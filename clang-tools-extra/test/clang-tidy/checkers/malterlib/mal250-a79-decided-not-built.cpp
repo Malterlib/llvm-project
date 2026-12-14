@@ -9,6 +9,8 @@
 // and union. An item the rows already do has its ordinary pins. An item still open says so in a FIXME with the
 // decided verdict: building it changes a pin here, which then must be updated. Where only the walk (off) differs from
 // a verdict the rows have, the line says so; the walk goes with its option.
+// The Owner rule's gap (R5 (7), built in Assignment 81 and pinned here as NOwnerGap) was reversed by the coordinator on
+// 2026-12-14: its pin is removed; mal250-a81-owner-gap.cpp tests the stated limit L13 that replaces it.
 
 // FIXME(NY19): decided: TypelessPlace's silence has a proof, or the line reports.
 // NY19: silent-reason {{.*}}mal250-round331-entries.cpp:32:3 TypelessPlace
@@ -448,25 +450,6 @@ namespace NDesign1
 			co_await fg_Work();
 			Internal.m_Owned.f_Remove(Key); // design 1 b
 			co_return 0;
-		}
-	};
-}
-
-namespace NOwnerGap
-{
-	struct CApp : CPhaseActor
-	{
-		DMibActorEntries(Destroy, Owner) CMap mp_Owned;
-		void f_Twice()
-		{
-			auto Key = fg_RandomID(mp_Owned);
-			mp_Owned[Key];
-			mp_Owned.f_Remove(Key);
-			// (owner-gap: built, Assignment 81: a removal by a key after a removal by the same key from the same
-			// collection is reported.)
-			mp_Owned.f_Remove(Key); // Owner gap
-// CHECK-MESSAGES-ON: :[[@LINE-1]]:4: warning: 'mp_Owned' is declared to lose entries only in Destroy, but is{{.*}}
-// CHECK-MESSAGES-UNION: :[[@LINE-2]]:4: warning: 'mp_Owned' is declared to lose entries only in Destroy, but is{{.*}}
 		}
 	};
 }

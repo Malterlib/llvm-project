@@ -1945,14 +1945,6 @@ key that it made fresh for the entry. All of these must hold:
      never walked, section 4). Any other function of an owner
      without a body gives what can't be told, ``f_GetFallback()``: no credit.
 
-7. Not removed before. No removal by the same key from the same collection is
-   on a way from the key's making to the removal: after its entry is gone the
-   key can only name someone else's. A removal that the check sees counts: a
-   direct removal, the end of a scope guard (an object made from a closure)
-   whose closure removes by the key it captured. A cleanup run through a call
-   of code whose body isn't seen, a subscription destroyed, is a stated limit
-   (L13).
-
 The credit is proven by what flows into the key and into the object and by
 their writes, never by the form of a capture. These are the same key and the
 same object: a pointer to the object the key was made through (``pThis =
@@ -2592,10 +2584,11 @@ capture refers to after the frame of the function that made the closure ends
 isn't followed. A use of it then dangles, which is
 malterlib-coroutine-reference-capture's domain.
 
-**L13. An Owner cleanup run through code that isn't seen.** A removal by a
-fresh key that a call of code whose body isn't seen runs, like a subscription
-destroyed, isn't seen as a removal before a later removal by the same key
-(R5 (7)).
+**L13. A key used again after its entry is gone.** The Owner credit (R5) does
+not look at whether the entry the key named was already removed, by the call's
+own cleanup or directly: a key used again after its entry is gone is not
+reported. The cleanup that removes "if it is still there" beside the call's own
+removal, as in R5's example, is the idiom this allows.
 
 
 These are allowed by the rules, not limits: a holder reached through a loaded

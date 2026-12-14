@@ -1052,12 +1052,6 @@ private:
     bool bReplaces = false;
   };
   void reachingIndex();
-  /// Of freshKeyIndex: the end \p End at \p Made of a scope guard, a local
-  /// made by a call or construction given a closure object this root made:
-  /// for each local of the root the closure captures, a write of it there,
-  /// conditional (GuardEndCaptures): the closure runs, and may remove by it.
-  void guardEndWrites(const CInstruction &Made, const CEnd &End,
-                      unsigned Block, unsigned Index);
   bool bReachingIndex = false;
   llvm::DenseMap<unsigned, llvm::SmallVector<CReachingStore, 2>> ReachingStoresOf;
   std::vector<llvm::SmallVector<std::pair<unsigned, bool>, 2>> ReachingPredecessors;
@@ -1209,22 +1203,6 @@ private:
   /// call's or construction's operand: the made-new owner proof looks only at
   /// the way from the owner's making to the use (ownerNewAtUse).
   llvm::DenseMap<unsigned, llvm::SmallVector<CReachingStore, 2>> KeyEscapeAt;
-  /// Of the Owner rule's gap: the ends of scope guards in KeyWritesOf (a
-  /// guard's end runs its closure), by instruction and key place: the
-  /// closure's capture of the key. A write only if the closure removes by
-  /// it (ClosureKeyRemovals, settled at the engine's end).
-  llvm::DenseMap<std::pair<const CInstruction *, unsigned>, const FieldDecl *>
-      GuardEndCaptures;
-  /// Of the Owner rule's gap: the removals by a key in KeyWritesOf, by
-  /// instruction and key place: the collection places removed from. A write
-  /// of the key only for a removal from the same collection.
-  llvm::DenseMap<std::pair<const CInstruction *, unsigned>,
-                 llvm::SmallVector<unsigned, 2>>
-      RemovalKeyWrites;
-  /// Of entriesFreshKey: the guard captures its credit depends on.
-  llvm::SmallVector<const FieldDecl *, 1> PendingGuardCaptures;
-  /// Of entriesReport: those of the finding it makes.
-  llvm::SmallVector<const FieldDecl *, 1> ReportGuardCaptures;
   /// Of each call of FreshKeyFunctions the replay met: the one place (of
   /// the solver's value in its state) of the collection it was given, -1
   /// where it isn't one.
@@ -12461,17 +12439,8 @@ void CVerification::entriesJudge(const CInstruction &Made, EEntriesHow How,
       if (const std::optional<unsigned> Phases =
               annotatedPhases(Member, AnnotationActorEntries);
           Phases && (*Phases & ActorPhase_Owner) && Place >= 0 &&
-          entriesFreshKey(*Key, static_cast<unsigned>(Place), *S)) {
-        // (The Owner rule's gap: unless a scope guard ending between the
-        // key's making and here runs a closure removing by the key, settled
-        // at the engine's end, CCaptureCredits::ClosureKeyRemovals.)
-        if (PendingGuardCaptures.empty())
-          return silent(ESilent::FreshKeyRemoval, Made);
-        silent(ESilent::FreshKeyRemoval, Made);
-        const llvm::SaveAndRestore<llvm::SmallVector<const FieldDecl *, 1>>
-            Guards(ReportGuardCaptures, PendingGuardCaptures);
-        return entriesReport(Made, Finding.Kind, Member, At, How);
-      }
+          entriesFreshKey(*Key, static_cast<unsigned>(Place), *S))
+        return silent(ESilent::FreshKeyRemoval, Made);
     break;
   // A function of its phases may keep one (they only begin); a
   // constructor or destructor gives it away. A view kept is given away.
@@ -13155,9 +13124,6 @@ void CVerification::entriesReport(const CInstruction &Made,
     Finding.bFollowedIfStays = bDeferredIfStays;
     Finding.bFollowedNotCoroutine = CaptureContentShift != 0;
   }
-  // (Of a removal credited by its fresh key but for the scope guards ending
-  // before it: the engine's to settle by what their closures remove.)
-  Finding.OwnerGuardCaptures = ReportGuardCaptures;
   // (Of a closure's store into its maker's local captured by reference: the
   // engine's to settle by how the closures are used, CFlowEngine::run.)
   if (OutParameterOf) {
@@ -13792,29 +13758,6 @@ void CVerification::freshKeyIndex() {
                   k < Shift && (Method->isCopyAssignmentOperator() ||
                                 Method->isMoveAssignmentOperator()));
         }
-        // (The Owner rule's gap, adopted: a removal by a key names nothing
-        // of the call's after it; the key's freshness ends there, a write of
-        // it for the fresh-key credit of a later removal: R5's condition.)
-        // (Of the same collection only: a removal from another names
-        // nothing of this one's; RemovalKeyWrites, freshKeyOrigin.)
-        for (const CInstruction::CListFact &Fact : Made.ListEffects)
-          if (Fact.Receiver == EListReceiver::Collection &&
-              Fact.Effect == EListEffect::Removes && Fact.KeyOperand >= 0 &&
-              static_cast<unsigned>(Fact.KeyOperand) < Made.Operands.size() &&
-              Fact.Operand < Made.Operands.size()) {
-            llvm::SmallVector<unsigned, 2> Keys, Collections;
-            llvm::DenseSet<unsigned> Seen, SeenCollections;
-            formPlaces(Made.Operands[Fact.KeyOperand], Keys, Seen);
-            formPlaces(Made.Operands[Fact.Operand], Collections,
-                       SeenCollections);
-            for (const unsigned Key : Keys) {
-              auto &Writes = KeyWritesOf[Key];
-              if (Writes.empty() || Writes.back().Made != &Made)
-                Writes.push_back({Block, Index, &Made, false});
-              auto &Of = RemovalKeyWrites[{&Made, Key}];
-              Of.append(Collections.begin(), Collections.end());
-            }
-          }
         break;
       }
       case EOp::Store:
@@ -13822,10 +13765,8 @@ void CVerification::freshKeyIndex() {
         Write(Made.Target, true);
         break;
       case EOp::Ends:
-        for (const CEnd &End : Made.Ends) {
+        for (const CEnd &End : Made.Ends)
           Write(End.Object, true);
-          guardEndWrites(Made, End, Block, Index);
-        }
         break;
       // (No write of what they designate; an `unknown`'s operands are taken,
       // which no key's place the credit accepts is.)
@@ -13860,49 +13801,8 @@ void CVerification::freshKeyIndex() {
   }
 }
 
-void CVerification::guardEndWrites(const CInstruction &Made, const CEnd &End,
-                                   unsigned Block, unsigned Index) {
-  if (End.Object.Kind != EOperand::Place && End.Object.Kind != EOperand::Object &&
-      End.Object.Kind != EOperand::Address)
-    return;
-  const unsigned Guard = End.Object.Id;
-  // (What made the guard: a call or construction into it given a closure.)
-  for (const CBlock &Each : IR.Blocks)
-    for (const CInstruction &Making : Each.Instructions) {
-      if ((Making.Op != EOp::Call && Making.Op != EOp::Construct) ||
-          !Making.Target || Making.Target.Id != Guard ||
-          (Making.Target.Kind != EOperand::Place &&
-           Making.Target.Kind != EOperand::Object &&
-           Making.Target.Kind != EOperand::Address))
-        continue;
-      for (const COperand &Given : Making.Operands) {
-        if (Given.Kind != EOperand::Place && Given.Kind != EOperand::Object &&
-            Given.Kind != EOperand::Address)
-          continue;
-        const CXXRecordDecl *Closure = classOf(Solver.placeType(Given.Id));
-        if (!Closure || !Closure->isLambda())
-          continue;
-        llvm::DenseMap<const ValueDecl *, FieldDecl *> Captures;
-        FieldDecl *ThisCapture = nullptr;
-        Closure->getCaptureFields(Captures, ThisCapture);
-        for (const auto &[Captured, Field] : Captures)
-          for (unsigned Place = 0; Place < IR.Places.size(); ++Place) {
-            const CPlace &Key = Solver.place(Place);
-            if (Key.Root != ERoot::Local || !Key.Path.empty() ||
-                Key.anchorDecl() != Captured)
-              continue;
-            auto &Writes = KeyWritesOf[Place];
-            if (Writes.empty() || Writes.back().Made != &Made)
-              Writes.push_back({Block, Index, &Made, false});
-            GuardEndCaptures[{&Made, Place}] = Field;
-          }
-      }
-    }
-}
-
 bool CVerification::entriesFreshKey(const COperand &Key, unsigned Collection,
                                     CState &S) {
-  PendingGuardCaptures.clear();
   freshKeyIndex();
   if (!*bFreshKeys && IR.Kind != ERootKind::Lambda)
     return false;
@@ -13985,22 +13885,6 @@ bool CVerification::freshKeyOrigin(unsigned Place,
   for (const CInstruction *Write : Writes) {
     if (Write == ReachingAll)
       return false;
-    // (A removal by the key: a write of it only from the same collection.)
-    if (const auto Removal = RemovalKeyWrites.find({Write, Place});
-        Removal != RemovalKeyWrites.end()) {
-      if (Collection < 0 ||
-          llvm::is_contained(Removal->second, static_cast<unsigned>(Collection)))
-        return false;
-      continue;
-    }
-    // (A scope guard's end that runs a closure capturing the key: a write
-    // only if the closure removes by it, settled at the engine's end.)
-    if (const auto Guarded = GuardEndCaptures.find({Write, Place});
-        Guarded != GuardEndCaptures.end()) {
-      if (!llvm::is_contained(PendingGuardCaptures, Guarded->second))
-        PendingGuardCaptures.push_back(Guarded->second);
-      continue;
-    }
     if (Write == ReachingEntry) {
       // What the capture was made with, in the maker: a key fresh for a
       // member of the maker's own object, removed here from that member of
@@ -14012,9 +13896,6 @@ bool CVerification::freshKeyOrigin(unsigned Place,
         return false;
       if (freshKeyOwnMember(static_cast<unsigned>(Collection)) != It->second)
         return false;
-      // (A removal by the capture: a guard ending this closure removes by
-      // the maker's key.)
-      Credits->ClosureKeyRemovals.insert({Capture, It->second});
       continue;
     }
     const CReachingStore *Found = nullptr;

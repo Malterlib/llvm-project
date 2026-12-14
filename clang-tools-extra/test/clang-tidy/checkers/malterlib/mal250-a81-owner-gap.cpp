@@ -1,10 +1,12 @@
 // RUN: %check_clang_tidy -std=c++23-or-later %s malterlib-actor-phase %t -- -config="{CheckOptions: {malterlib.OptionsFile: '%S/Inputs/ClangTidyOptions.yaml', malterlib-actor-phase.DebugPhaseRows: on}}" -- -I %S/Inputs
 
-// Assignment 81 item 4 (the Owner rule's gap, adopted; R5): the credit of a removal by the key the call made fresh
-// holds only when no removal by the same key from the same collection is on a way from the key's making to it: a
-// direct removal by the key, or a scope guard's end running a closure that removes by it (the second real-code
-// audit's D18). A cleanup run through code that isn't seen stays the stated limit L13 (D17). Lines marked W must warn,
-// C must stay clean.
+// Assignment 81 item 4 built the Owner rule's gap (R5 (7): no removal by the same key on a way from the key's making);
+// the coordinator reversed that decision on 2026-12-14 (Assignment 82, after the tenth review: it reported the
+// documentation's own cleanup idioms). These are now tests of the stated limit L13: the Owner credit does not look at
+// whether the entry the key named was already removed, by the call's own cleanup or directly; a key used again after
+// its entry is gone is not reported (f_Twice, f_Guard, f_Loop: the second real-code audit's D18 shape; D17 likewise).
+// A removal from another object's collection by the key stays reported (R5 (3)). Lines marked W must warn, C must stay
+// clean.
 #include "malterlib-actor-phase.h"
 using namespace NMib::NConcurrency;
 using CKeyed = TCMap<NMib::NStr::CStr, int>;
@@ -16,8 +18,7 @@ struct CApp : CPhaseActor
 		auto Key = fg_RandomID(mp_Owned);
 		mp_Owned[Key];
 		mp_Owned.f_Remove(Key);
-		mp_Owned.f_Remove(Key); // W
-// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Owned' is declared to lose entries only in Destroy, but is{{.*}}
+		mp_Owned.f_Remove(Key); // C: L13, the key used again after its entry is gone
 	}
 	void f_Once() // C
 	{
@@ -40,8 +41,7 @@ struct CApp : CPhaseActor
 		mp_Owned[InnerID];
 		{ auto InnerCleanup = g_OnScopeExit / [this, InnerID] { mp_Owned.f_Remove(InnerID); }; } // C
 		co_await fg_Dispatch([] {});
-		mp_Owned.f_Remove(InnerID); // W
-// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Owned' is declared to lose entries only in Destroy, but is{{.*}}
+		mp_Owned.f_Remove(InnerID); // C: L13, after the guard's removal by the key
 		co_return 0;
 	}
 	TCFuture<int> f_GuardReads()
@@ -66,8 +66,7 @@ struct CApp : CPhaseActor
 		auto Key = fg_RandomID(mp_Owned);
 		mp_Owned[Key];
 		for (int i = 0; i < _n; ++i)
-			mp_Owned.f_Remove(Key); // W: the next turn removes by the key again
-// CHECK-MESSAGES: :[[@LINE-1]]:4: warning: 'mp_Owned' is declared to lose entries only in Destroy, but is{{.*}}
+			mp_Owned.f_Remove(Key); // C: L13, the next turn removes by the key again
 	}
 	TCFuture<int> f_GuardOnly()
 	{

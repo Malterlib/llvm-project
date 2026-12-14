@@ -1891,8 +1891,7 @@ void CFlowEngine::run(std::function<void(const CRowFinding &)> Report,
     }
     bAnalysed = !Without && !bPhaseRefused && IR->bListFacts;
     for (const CRowFinding &Finding : Found)
-      if (Finding.FollowedInto || Finding.OutParameterOf ||
-          !Finding.OwnerGuardCaptures.empty())
+      if (Finding.FollowedInto || Finding.OutParameterOf)
         FollowedFindings.emplace_back(Finding, ThisOrder);
       else
         Report(Finding);
@@ -1962,14 +1961,6 @@ void CFlowEngine::run(std::function<void(const CRowFinding &)> Report,
     return false;
   };
   for (const auto &[Finding, Maker] : FollowedFindings) {
-    // (The Owner rule's gap: made only when a guard's closure ending before
-    // the removal removed by the key, ClosureKeyRemovals.)
-    if (!Finding.OwnerGuardCaptures.empty() &&
-        llvm::none_of(Finding.OwnerGuardCaptures, [&](const FieldDecl *Capture) {
-          return Credits.ClosureKeyRemovals.contains(
-              {Capture, dyn_cast_or_null<FieldDecl>(Finding.Declared)});
-        }))
-      continue;
     if (Finding.FollowedInto) {
       const auto It = ClosuresAnalysed.find(Finding.FollowedInto);
       if (It != ClosuresAnalysed.end() && !It->second.bNotAnalysed &&
