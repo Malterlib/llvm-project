@@ -238,9 +238,14 @@ CClassSupport supportOf(const Stmt *S) {
   case Stmt::ObjCSelectorExprClass:
   case Stmt::ObjCStringLiteralClass:
     return Unknown;
-  // Objective-C expressions that run code (a message is sent; it can throw
-  // and initialize a C++ result object): refused (review 6's #4).
+  // An Objective-C message send: a call of code that isn't known (T13; the
+  // coordinator's decision of 2026-12-13), lowered as a call (ECall::Message)
+  // that can throw, with its result object.
   case Stmt::ObjCMessageExprClass:
+    return Supported;
+  // Objective-C expressions that run code other than a message send as
+  // written (a property or a subscript outside a pseudo-object, a literal
+  // that boxes, a copy-restore): refused (review 6's #4).
   case Stmt::ObjCPropertyRefExprClass:
   case Stmt::ObjCSubscriptRefExprClass:
   case Stmt::ObjCIndirectCopyRestoreExprClass:
@@ -790,6 +795,15 @@ void CSubsetWalk::walk(const Stmt *Top) {
     if (const auto *Coreturn = dyn_cast<CoreturnStmt>(S);
         Coreturn && Coreturn->getPromiseCall()) {
       Work.push_back({Coreturn->getPromiseCall(), false});
+      continue;
+    }
+    // An Objective-C property or subscript access, a pseudo-object: what
+    // runs are its semantic expressions (the message sends the lowering
+    // lowers, CLowering::of(PseudoObjectExpr)); its syntactic form is only
+    // their spelling.
+    if (const auto *Pseudo = dyn_cast<PseudoObjectExpr>(S)) {
+      for (const Expr *Semantic : Pseudo->semantics())
+        Work.push_back({Semantic, false});
       continue;
     }
     for (const Stmt *Child : S->children())

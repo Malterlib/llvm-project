@@ -19,6 +19,7 @@
 #include "clang/AST/ASTContext.h"
 #include "clang/AST/ParentMapContext.h"
 #include "clang/AST/StmtCXX.h"
+#include "clang/AST/ExprObjC.h"
 #include "clang/Basic/Builtins.h"
 #include "clang/ASTMatchers/ASTMatchFinder.h"
 #include "llvm/ADT/DenseSet.h"
@@ -2943,6 +2944,9 @@ void ActorPhaseCheck::reportStatic(const CStaticFinding &Each,
       } else if (const auto *Construct =
                      dyn_cast_or_null<CXXConstructExpr>(Each.Site))
         To = Construct->getConstructor();
+      // (An Objective-C message send: its method, by its selector.)
+      else if (const auto *Message = dyn_cast_or_null<ObjCMessageExpr>(Each.Site))
+        To = Message->getMethodDecl();
       diag(Each.At, "%0%1 is given away here%select{|, to %3,}2 where the "
                     "check can't follow it, so removals from it can't be "
                     "checked (DMibActorEntries); use it only through what the "

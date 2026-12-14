@@ -5799,7 +5799,6 @@ REFUSED(IndirectGotoStmt)
 REFUSED(EmbedExpr)
 REFUSED(ObjCSubscriptRefExpr)
 REFUSED(ObjCPropertyRefExpr)
-REFUSED(ObjCMessageExpr)
 REFUSED(ObjCIndirectCopyRestoreExpr)
 REFUSED(ObjCArrayLiteral)
 REFUSED(ObjCDictionaryLiteral)
@@ -6368,6 +6367,67 @@ COperand CLowering::of(unsigned Ctx, const PackIndexingExpr *S) {
   if (S->isInstantiationDependent())
     return unknown(Ctx, S, EExclusion::DependentInRoot);
   return valueOf(Ctx, S->getSelectedExpr());
+}
+COperand CLowering::of(unsigned Ctx, const ObjCMessageExpr *S) {
+  // An Objective-C message send: a call of code that isn't known (T13, the
+  // coordinator's decision of 2026-12-13; ECall::Message, no function it
+  // calls is named): its receiver (an instance's: of `super` or a class, none)
+  // and its arguments are given to it by their types (a glvalue as its
+  // address); it can throw; a C++ class it returns by value is made in its
+  // result object.
+  llvm::SmallVector<COperand, 4> Arguments;
+  llvm::SmallVector<const Stmt *, 4> Sources;
+  // (Of a glvalue given for a reference to const, the address as a pointer
+  // to const: by its type, only read.)
+  auto Give = [&](const Expr *Given, QualType Parameter) {
+    COperand Value = valueOf(Ctx, Given);
+    if (Given->isGLValue()) {
+      Value = addressOf(Ctx, Given, Value);
+      if (!Parameter.isNull() && Parameter->isReferenceType() &&
+          Parameter.getNonReferenceType().isConstQualified()) {
+        Value = {EOperand::Register,
+                 emitResult(EOp::Pointer, Ctx, Given, false, {}, {Value},
+                            nullptr, static_cast<uint8_t>(EPointer::Const))};
+        IR.Blocks[Current].Instructions.back().Type =
+            Parameter.getNonReferenceType();
+      }
+    }
+    Arguments.push_back(Value);
+    Sources.push_back(Given);
+  };
+  const ObjCMethodDecl *Method = S->getMethodDecl();
+  if (const Expr *Receiver = S->getInstanceReceiver())
+    Give(Receiver, QualType());
+  for (unsigned k = 0; k < S->getNumArgs(); ++k)
+    Give(S->getArg(k), Method && k < Method->param_size()
+                           ? Method->parameters()[k]->getType()
+                           : QualType());
+  COperand ResultObject;
+  bool Places = false;
+  if (initializesObject(S))
+    ResultObject = resultObjectOf(Ctx, S);
+  else
+    Places = S->isGLValue();
+  const unsigned Register = S->getType()->isVoidType() || ResultObject
+                                ? 0
+                                : IR.registerOf(S, Places);
+  CInstruction &Made = emit(EOp::Call, Ctx, S);
+  Made.Result = Register;
+  Made.Kind = static_cast<uint8_t>(ECall::Message);
+  Made.Declaration = Method;
+  Made.Operands.assign(Arguments.begin(), Arguments.end());
+  Made.OperandSources.assign(Sources.begin(), Sources.end());
+  for (const Stmt *Source : Sources)
+    Made.OperandOwnTypes.push_back(ownTypesOf(Source));
+  Made.Target = ResultObject;
+  throwing(Ctx, S);
+  if (ResultObject)
+    return ResultObject.Kind == EOperand::Place
+               ? COperand{EOperand::Object, ResultObject.Id}
+               : ResultObject;
+  if (!Register)
+    return {};
+  return {EOperand::Register, Register};
 }
 COperand CLowering::of(unsigned Ctx, const PseudoObjectExpr *S) {
   // The semantic expressions, in order; the result is the result expression.
@@ -8566,7 +8626,7 @@ void CLowering::markConstViews() {
     const COperand &Given = Made.Operands[k];
     if ((Made.Op != EOp::Call && Made.Op != EOp::Construct) ||
         (Made.Op == EOp::Call &&
-         static_cast<ECall>(Made.Kind) == ECall::Indirect) ||
+         callNotNamed(static_cast<ECall>(Made.Kind))) ||
         Given.Kind != EOperand::Address || Given.Id >= IR.Places.size() ||
         IR.Places[Given.Id].Root != ERoot::Local ||
         ((Made.CastsAwayOperands >> k) & 1))
@@ -8820,7 +8880,7 @@ void CLowering::markReturnsTwice() {
   for (CBlock &Block : IR.Blocks)
     for (CInstruction &Made : Block.Instructions)
       if (Made.Op == EOp::Call &&
-          static_cast<ECall>(Made.Kind) != ECall::Indirect)
+          !callNotNamed(static_cast<ECall>(Made.Kind)))
         Made.bReturnsTwice =
             returnsTwice(dyn_cast_or_null<FunctionDecl>(Made.Declaration));
 }

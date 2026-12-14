@@ -288,8 +288,15 @@ enum class EOp : uint8_t {
 enum class EStore : uint8_t { Init, Assign, Bind };
 /// Of a call.
 /// Of a call: whether the callee is the declared one (`direct`), the
-/// dynamic type's overrider (`virtual`), or a value (`indirect`).
-enum class ECall : uint8_t { Direct, Virtual, Indirect };
+/// dynamic type's overrider (`virtual`), a value (`indirect`), or an
+/// Objective-C message send (`message`: code that isn't known, T13; no
+/// FunctionDecl, Declaration its ObjCMethodDecl if any).
+enum class ECall : uint8_t { Direct, Virtual, Indirect, Message };
+/// Whether a call of the kind \p Kind names no function it calls: a call
+/// through a value, or a message send.
+inline bool callNotNamed(ECall Kind) {
+  return Kind == ECall::Indirect || Kind == ECall::Message;
+}
 /// Of a pointer conversion.
 /// `dynamic`: a `dynamic_cast` to a pointer, its source's targets or null;
 /// `ornull`: what a non-throwing allocation gives, the object or null.

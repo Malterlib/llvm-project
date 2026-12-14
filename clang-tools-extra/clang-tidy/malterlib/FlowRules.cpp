@@ -2846,7 +2846,7 @@ bool CVerification::proven(const COperand &Operand, CState &S,
       const auto *Callee = dyn_cast_or_null<FunctionDecl>(Made.Declaration);
       const bool bSource =
           (Made.Op == EOp::Construct ||
-           static_cast<ECall>(Made.Kind) != ECall::Indirect) &&
+           !callNotNamed(static_cast<ECall>(Made.Kind))) &&
           ((Made.Awaited && sourceOf(Made.Awaited, ESite::AwaitResult)) ||
            (Callee && sourceOf(Callee, ESite::CallResult)));
       if (bSource)
@@ -2899,7 +2899,7 @@ const COperand *CVerification::movedArgument(const COperand &Operand) const {
       IR.Blocks[It->second[0].first].Instructions[It->second[0].second];
   const auto *Callee = dyn_cast_or_null<FunctionDecl>(Made.Declaration);
   if (Made.Op != EOp::Call || !Callee ||
-      static_cast<ECall>(Made.Kind) == ECall::Indirect)
+      callNotNamed(static_cast<ECall>(Made.Kind)))
     return nullptr;
   const CCallContract Contract = CDefaultContracts(Types).contractOf(
       Callee, Made.Operands.size(), ECallForm::Call);
@@ -3603,7 +3603,7 @@ bool CVerification::ownerConstTwinArgument(const CInstruction &Instruction,
   const auto *Method = dyn_cast_or_null<CXXMethodDecl>(Instruction.Declaration);
   if (Instruction.Op != EOp::Call || !onObject(Method) || !Types ||
       iOperand >= Instruction.Operands.size() || iOperand < 1 ||
-      static_cast<ECall>(Instruction.Kind) == ECall::Indirect)
+      callNotNamed(static_cast<ECall>(Instruction.Kind)))
     return false;
   const QualType Object =
       !Instruction.OperandOwnTypes.empty() &&
@@ -4774,7 +4774,7 @@ bool CVerification::threadLocalCall(const CInstruction &Made,
   // it is loaded from names (the old engine's `provenCallTarget`: one
   // function, never several); else nothing is proven.
   const bool bIndirect =
-      Made.Op == EOp::Call && static_cast<ECall>(Made.Kind) == ECall::Indirect;
+      Made.Op == EOp::Call && callNotNamed(static_cast<ECall>(Made.Kind));
   const FunctionDecl *Callee =
       bIndirect ? calledFunction(Made.Callee)
                 : dyn_cast_or_null<FunctionDecl>(Made.Declaration);
@@ -5907,7 +5907,7 @@ bool CVerification::partCall(const CInstruction &Made, const COperand &Operand,
     return partProven(*Moved, Seen);
   const auto *Callee = dyn_cast_or_null<FunctionDecl>(Made.Declaration);
   if (Made.Op != EOp::Call || !Callee ||
-      static_cast<ECall>(Made.Kind) == ECall::Indirect)
+      callNotNamed(static_cast<ECall>(Made.Kind)))
     return false;
   const auto *Method = dyn_cast<CXXMethodDecl>(Callee);
   const unsigned Offset =
@@ -6198,7 +6198,7 @@ bool CVerification::partUnchanged(unsigned Place,
         for (unsigned i = 0; i < Each.Operands.size(); ++i) {
           if (!Names(Each.Operands[i]))
             continue;
-          if (!Callee || static_cast<ECall>(Each.Kind) == ECall::Indirect)
+          if (!Callee || callNotNamed(static_cast<ECall>(Each.Kind)))
             return false;
           if (Offset && i == 0) {
             if (!Method->isConst())
@@ -6454,7 +6454,7 @@ static const ParmVarDecl *ownParameterOf(const CInstruction &Made,
                                          unsigned iOperand) {
   const auto *Callee = dyn_cast_or_null<FunctionDecl>(Made.Declaration);
   if (!Callee ||
-      (Made.Op == EOp::Call && static_cast<ECall>(Made.Kind) == ECall::Indirect))
+      (Made.Op == EOp::Call && callNotNamed(static_cast<ECall>(Made.Kind))))
     return nullptr;
   const auto *Method = dyn_cast<CXXMethodDecl>(Callee);
   const unsigned Offset = Made.Op == EOp::Call && Method &&
@@ -6477,7 +6477,7 @@ bool CVerification::ownCall(const CInstruction &Made, CProofs &Seen) {
   if (const auto *Constructor = dyn_cast_or_null<CXXConstructorDecl>(Callee))
     Result = Context.getCanonicalTagType(Constructor->getParent());
   else if (Callee && !(Made.Op == EOp::Call &&
-                       static_cast<ECall>(Made.Kind) == ECall::Indirect))
+                       callNotNamed(static_cast<ECall>(Made.Kind))))
     Result = Callee->getReturnType();
   if (!Result.isNull() && !ownMayCarry(Result, Context, Types))
     return true;
@@ -6541,7 +6541,7 @@ static bool ownWritable(const CInstruction &Made, ASTContext &Context,
                         CTypeSummary *Types) {
   const auto *Callee = dyn_cast_or_null<FunctionDecl>(Made.Declaration);
   if (!Callee ||
-      (Made.Op == EOp::Call && static_cast<ECall>(Made.Kind) == ECall::Indirect))
+      (Made.Op == EOp::Call && callNotNamed(static_cast<ECall>(Made.Kind))))
     return !Made.Operands.empty();
   // A builtin that gives its argument back writes nothing, as a recognised
   // move or forward doesn't.
@@ -6902,7 +6902,7 @@ bool CVerification::keptVouched(const CKeptState &State,
       (!Callee || Callee->getOverloadedOperator() == OO_Call ||
        Called == "f_Bind" || Called == "f_BindByValue" || Called == "f_Call"))
     return false;
-  if (!Callee || static_cast<ECall>(Made.Kind) == ECall::Indirect)
+  if (!Callee || callNotNamed(static_cast<ECall>(Made.Kind)))
     return false;
   const ParmVarDecl *Parameter = ownParameterOf(Made, k);
   if (!Parameter || AddressTaken(Parameter))
@@ -7088,7 +7088,7 @@ CVerification::EKeptUse CVerification::keptUse(CKeptState &State,
     if (const auto *Method = dyn_cast_or_null<CXXMethodDecl>(Made.Declaration);
         Position == 0 && Method && !Method->isStatic() &&
         Method->getOverloadedOperator() == OO_Call &&
-        static_cast<ECall>(Made.Kind) != ECall::Indirect)
+        !callNotNamed(static_cast<ECall>(Made.Kind)))
       return State.Rule == EAnnotation::RunsGivenFunctionInPlace ||
                      keptAwaited(Made, bCoroutine)
                  ? EKeptUse::Consumed
@@ -7144,7 +7144,7 @@ bool CVerification::keptInPlaceGiven(const CInstruction &Made, unsigned k,
   const auto *Callee = dyn_cast_or_null<FunctionDecl>(Made.Declaration);
   if (!Callee || boundCallOf(Made) ||
       (Made.Op == EOp::Call &&
-       static_cast<ECall>(Made.Kind) == ECall::Indirect))
+       callNotNamed(static_cast<ECall>(Made.Kind))))
     return false;
   const ParmVarDecl *Parameter =
       Made.Op == EOp::Construct
@@ -7851,7 +7851,7 @@ CVerification::EGives CVerification::memberGives(const CInstruction &Call,
                                                  const CEntryOf &Expected) {
   const auto *Method = dyn_cast_or_null<CXXMethodDecl>(Call.Declaration);
   if (Call.Op != EOp::Call || !onObject(Method) || Call.Operands.empty() ||
-      static_cast<ECall>(Call.Kind) == ECall::Indirect || !Expected.Of)
+      callNotNamed(static_cast<ECall>(Call.Kind)) || !Expected.Of)
     return EGives::None;
   if (!(objectPath(Call.Operands[0]) == member(Expected.Path, Expected.Of)))
     return EGives::None;
@@ -7938,7 +7938,7 @@ CVerification::EGives CVerification::givesOf(const CInstruction &Call,
                                              const CEntryOf &Expected) {
   const auto *Method = dyn_cast_or_null<CXXMethodDecl>(Call.Declaration);
   if (Call.Op != EOp::Call || !onObject(Method) || Call.Operands.empty() ||
-      static_cast<ECall>(Call.Kind) == ECall::Indirect || !Expected.Of)
+      callNotNamed(static_cast<ECall>(Call.Kind)) || !Expected.Of)
     return EGives::None;
   const unsigned Shift = objectShift(Method);
   const QualType Type =
@@ -8039,7 +8039,7 @@ bool CVerification::iteratorOf(const COperand &Object, const CEntryOf &Expected,
           !Copy->isStatic() && Copy->getNumParams() == 0 &&
           Copy->getIdentifier() && Copy->getName() == "f_GetIterator" &&
           Write->Operands.size() == 1 &&
-          static_cast<ECall>(Write->Kind) != ECall::Indirect &&
+          !callNotNamed(static_cast<ECall>(Write->Kind)) &&
           Copy->getReturnType()->getAsCXXRecordDecl() &&
           Copy->getReturnType()->getAsCXXRecordDecl()->getCanonicalDecl() ==
               Class->getCanonicalDecl() &&
@@ -8218,7 +8218,7 @@ bool CVerification::memberIteratorGives(const CInstruction &Call,
                                         const CEntryOf &Expected) {
   const auto *Method = dyn_cast_or_null<CXXMethodDecl>(Call.Declaration);
   if (Call.Op != EOp::Call || Call.Operands.size() != 1 || !Method ||
-      Method->isStatic() || static_cast<ECall>(Call.Kind) == ECall::Indirect ||
+      Method->isStatic() || callNotNamed(static_cast<ECall>(Call.Kind)) ||
       !memberDereference(Method, Expected))
     return false;
   llvm::DenseSet<unsigned> Iterators;
@@ -8286,7 +8286,8 @@ bool CVerification::slotPointer(const COperand &Pointer,
   if (!Made)
     return false;
   // A pointer to a slot a call gives.
-  if (Made->Op == EOp::Call && Made->Declaration &&
+  if (Made->Op == EOp::Call &&
+      isa_and_nonnull<FunctionDecl>(Made->Declaration) &&
       cast<FunctionDecl>(Made->Declaration)->getReturnType()->isPointerType())
     return collectionGives(*Made, Expected) == EGives::Slot;
   if (Made->Op == EOp::Addr)
@@ -8592,7 +8593,7 @@ bool CVerification::entryProven(const COperand &Operand, CState &S,
     case EOp::Call: {
       const auto *Callee = dyn_cast_or_null<FunctionDecl>(Made.Declaration);
       const auto *Method = dyn_cast_or_null<CXXMethodDecl>(Callee);
-      if (!Callee || static_cast<ECall>(Made.Kind) == ECall::Indirect)
+      if (!Callee || callNotNamed(static_cast<ECall>(Made.Kind)))
         break;
       if (const COperand *Moved = movedArgument(Operand)) {
         bProven = entryProven(*Moved, S, Expected, Seen);
@@ -8674,7 +8675,7 @@ bool CVerification::entryDesignated(const COperand &Operand, CState &S,
   case EOp::Call: {
     const auto *Callee = dyn_cast_or_null<FunctionDecl>(Made->Declaration);
     const auto *Method = dyn_cast_or_null<CXXMethodDecl>(Callee);
-    if (!Callee || static_cast<ECall>(Made->Kind) == ECall::Indirect ||
+    if (!Callee || callNotNamed(static_cast<ECall>(Made->Kind)) ||
         !Callee->getReturnType()->isReferenceType())
       return false;
     if (const COperand *Moved = movedArgument(Operand))
@@ -10546,6 +10547,10 @@ const FunctionDecl *CVerification::calledFunction(const CInstruction &Made,
     bUnknown = !(Method && (Method->hasAttr<FinalAttr>() ||
                             Method->getParent()->hasAttr<FinalAttr>()));
     return Declared;
+  // An Objective-C message send: code that isn't known (T13).
+  case ECall::Message:
+    bUnknown = true;
+    return Declared;
   case ECall::Indirect: {
     const FunctionDecl *One = nullptr;
     bool bOther = false;
@@ -11034,7 +11039,7 @@ void CVerification::entriesLost(const CInstruction &Made, CState &S) {
     // object too: the lists' facts are only of direct calls.)
     const bool bResolved =
         Made.Op == EOp::Call &&
-        static_cast<ECall>(Made.Kind) == ECall::Indirect && !bUnknownCallee;
+        callNotNamed(static_cast<ECall>(Made.Kind)) && !bUnknownCallee;
     for (unsigned k = bResolved ? 0 : Shift; k < Made.Operands.size(); ++k) {
       if (llvm::is_contained(Listed, k) ||
           (k < 32 && ((Made.RvalueBound >> k) & 1))) {
@@ -17066,7 +17071,7 @@ CVerification::handleUse(const CInstruction &Made, unsigned Position) const {
     if (bTarget)
       return bMaking ? EHandleUse::Trusted : EHandleUse::Untrusted;
     const auto *Callee = dyn_cast_or_null<FunctionDecl>(Made.Declaration);
-    if (static_cast<ECall>(Made.Kind) == ECall::Indirect || !Callee ||
+    if (callNotNamed(static_cast<ECall>(Made.Kind)) || !Callee ||
         Position >= Made.Operands.size() ||
         (Made.BoundTarget && Position >= Made.BoundFirst))
       return EHandleUse::Untrusted;
@@ -17814,7 +17819,7 @@ void CVerification::fixedUses() {
       const auto *Callee = dyn_cast_or_null<FunctionDecl>(Made.Declaration);
       const auto *Method = dyn_cast_or_null<CXXMethodDecl>(Callee);
       const bool bIndirect = Made.Op == EOp::Call &&
-                             static_cast<ECall>(Made.Kind) == ECall::Indirect;
+                             callNotNamed(static_cast<ECall>(Made.Kind));
       const unsigned Offset =
           Made.Op == EOp::Call && Method &&
                   Method->isImplicitObjectMemberFunction() &&

@@ -1033,7 +1033,7 @@ void CCellPass::propagate() {
           break;
         case EOp::Call: {
           const auto *Callee = dyn_cast_or_null<FunctionDecl>(Made.Declaration);
-          if (static_cast<ECall>(Made.Kind) == ECall::Indirect || !Callee)
+          if (callNotNamed(static_cast<ECall>(Made.Kind)) || !Callee)
             break;
           // A recognised move or forward gives its argument.
           const CCallContract Contract = Contracts.contractOf(
@@ -1236,7 +1236,7 @@ void CCellPass::classify(unsigned Block, unsigned Index) {
     return;
   case EOp::Call: {
     // Row 8.
-    const auto *Callee = static_cast<ECall>(Made.Kind) == ECall::Indirect
+    const auto *Callee = callNotNamed(static_cast<ECall>(Made.Kind))
                              ? nullptr
                              : dyn_cast_or_null<FunctionDecl>(Made.Declaration);
     if (returnsTwice(Callee)) {

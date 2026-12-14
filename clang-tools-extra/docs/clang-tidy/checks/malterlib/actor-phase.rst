@@ -1232,8 +1232,10 @@ of a class template's specialization that has no body in the unit and whose
 parameters are the class template's own parameter pack,
 ``TCErased<void (CMap &)>::operator()``: what it calls is set at run time.
 
-.. decided 2026-12-13, not yet in the binary: an Objective-C message send is a
-   call of code that isn't known (the log of 2026-12-13 07:52).
+An Objective-C message send is given its receiver and its arguments by their
+types: the collection or a holder given by a non-const reference or pointer is
+given away; given by a reference or pointer to const, or by value, it is read.
+What a message send returns can't be told: it is no view of what it was given.
 
 A call through a function wrapper (``std::function``, ``TCFunction``) is such
 an indirect call: what the closure it holds returns isn't followed, and the

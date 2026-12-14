@@ -1513,7 +1513,7 @@ void CFlowSolver::CImpl::viewUses(CState &S, unsigned Block, unsigned Index) {
   switch (Made.Op) {
   case EOp::Call: {
     // LEAVE: each operand and the callee value.
-    const bool bIndirect = static_cast<ECall>(Made.Kind) == ECall::Indirect;
+    const bool bIndirect = callNotNamed(static_cast<ECall>(Made.Kind));
     for (unsigned iOperand = 0; iOperand < Made.Operands.size(); ++iOperand)
       Leaves(iOperand, Made.Operands[iOperand]);
     if (bIndirect)
@@ -2236,6 +2236,12 @@ void CFlowSolver::CImpl::call(CState &S, const FunctionDecl *Callee,
       Type = Type->isPointerType() ? Type->getPointeeType()
                                    : Type.getNonReferenceType();
     Result.join(sourceValue(Source, Kind, Type));
+  } else if (Form == ECallForm::Call && Instruction.Op == EOp::Call &&
+             static_cast<ECall>(Instruction.Kind) == ECall::Message) {
+    // An Objective-C message send, code that isn't known (T13): what it is
+    // given is judged where it is given (given away); what it returns is what
+    // can't be told, no view of what it was given.
+    Result.add(unknownTarget(CurrentSite));
   } else if (Form == ECallForm::Call && IR.bListFacts && !Arguments.empty() &&
              relatedAccess(Callee, Instruction, Context)) {
     // (The coordinator's D3 decision) An access of a class related to a
@@ -3521,7 +3527,7 @@ void CFlowSolver::CImpl::transfer(CState &S, unsigned Block, unsigned Index) {
       Arguments.push_back(valueOf(S, Operand));
     const CValue ResultObject = valueOf(S, Instruction.Target);
     const CValue *Into = Instruction.Target ? &ResultObject : nullptr;
-    if (static_cast<ECall>(Instruction.Kind) != ECall::Indirect) {
+    if (!callNotNamed(static_cast<ECall>(Instruction.Kind))) {
       const auto *Callee =
           dyn_cast_or_null<FunctionDecl>(Instruction.Declaration);
       // A trivial assignment of a cell-kind object: a cell copy.
@@ -4320,7 +4326,7 @@ bool CFlowSolver::calleeConversions(
     CState &S, const CInstruction &Made, bool bChangeable,
     llvm::SmallVectorImpl<std::pair<unsigned, CValue>> &Out) {
   if (Made.Op != EOp::Call ||
-      static_cast<ECall>(Made.Kind) == ECall::Indirect)
+      callNotNamed(static_cast<ECall>(Made.Kind)))
     return false;
   llvm::SmallVector<CValue, 4> Arguments;
   for (const COperand &Operand : Made.Operands)

@@ -502,6 +502,8 @@ static std::string kindText(const CInstruction &Instruction) {
       return "virtual";
     case ECall::Indirect:
       return "indirect";
+    case ECall::Message:
+      return "message";
     }
     break;
   case EOp::Pointer:

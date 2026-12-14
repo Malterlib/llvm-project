@@ -862,14 +862,14 @@ void verifyIR(const CFunctionIR &IR, ASTContext &Context, bool bExceptions,
       switch (Made.Op) {
       case EOp::Call:
         // A callee that returns twice is marked (C4).
-        if (static_cast<ECall>(Made.Kind) != ECall::Indirect &&
+        if (!callNotNamed(static_cast<ECall>(Made.Kind)) &&
             returnsTwice(dyn_cast_or_null<FunctionDecl>(Made.Declaration)) &&
             !Made.bReturnsTwice)
           Stats.add("a call that returns twice not marked", Made.Anchor);
         // Through a value: by the callee's type, from the call (review 6's
         // verifier); of no declaration nor call (a cleanup, `va_arg`): not
         // asked.
-        if (static_cast<ECall>(Made.Kind) == ECall::Indirect) {
+        if (callNotNamed(static_cast<ECall>(Made.Kind))) {
           bCan = indirectCanThrow(dyn_cast_or_null<CallExpr>(Made.Source));
           bAsked = isa_and_nonnull<CallExpr>(Made.Source);
         } else {
