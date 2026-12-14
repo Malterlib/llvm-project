@@ -103,7 +103,8 @@ std::optional<EExclusion> notVerified(const CRoot &Root,
 /// to bytes is as much a transport of what it is made from); its conversions
 /// of what it is given whatever it returns.
 static const FunctionDecl *summarizedDefinition(const FunctionDecl *Callee);
-static bool listedOwnCode(const Decl *Code, const ASTContext &Context);
+static bool listedOwnCode(const Decl *Code, const ASTContext &Context,
+                          const CListLists *Lists);
 
 /// The reason a root is refused for the phase rule when its solve passed the
 /// budget \p Which (Assignment 74; CSolveBudget): of its work, of the places
@@ -379,7 +380,7 @@ public:
     // (A listed collection's or an owner's own code is never walked: the
     // lists and the owner facts decide its calls' results, stores and
     // conversions; Assignment 76, D3.)
-    if (listedOwnCode(Definition, Engine.Context))
+    if (listedOwnCode(Definition, Engine.Context, Engine.Lists))
       return nullptr;
     std::unique_ptr<CCallee> &Slot = Callees[Definition];
     if (!Slot)
@@ -781,7 +782,8 @@ static const FunctionDecl *summarizedDefinition(const FunctionDecl *Callee) {
 /// summarized), and the phase rows don't judge its body: what the user's
 /// code gives it is judged at the user's call (the configuration's trust:
 /// listing a class says its functions keep the lists' promises).
-static bool listedOwnCode(const Decl *Code, const ASTContext &Context) {
+static bool listedOwnCode(const Decl *Code, const ASTContext &Context,
+                          const CListLists *Lists) {
   const DeclContext *In = nullptr;
   if (Code)
     In = isa<DeclContext>(Code) ? cast<DeclContext>(Code)
@@ -791,10 +793,13 @@ static bool listedOwnCode(const Decl *Code, const ASTContext &Context) {
     if (!Record || Record->isLambda())
       continue;
     const QualType Type = Context.getCanonicalTagType(Record);
-    // (The innermost class that isn't a closure decides: a class nested in
-    // a listed one, its iterators and views, is judged as its own.)
+    // (The innermost class that isn't a closure decides; a class related to
+    // a listed container is its own code too: nested in it, its iterators,
+    // its views, its node class, the coordinator's D3 decision of
+    // 2026-12-13, relatedContainerOf.)
     return isListedContainer(Type, Context) ||
-           ownerKindOf(Type, Context) != EOwnerKind::None;
+           ownerKindOf(Type, Context) != EOwnerKind::None ||
+           (Lists && relatedContainerOf(Record, *Lists, Context));
   }
   return false;
 }
@@ -845,7 +850,7 @@ bool CFlowEngine::phaseScoped(const CRoot &Root) {
     return It->second;
   // (A listed collection's or an owner's own code: its body isn't judged,
   // the lists decide at the user's call; Assignment 76, D3.)
-  if (listedOwnCode(ownerOf(Root), Context)) {
+  if (listedOwnCode(ownerOf(Root), Context, Lists)) {
     PhaseScoped[Key] = false;
     return false;
   }
@@ -1323,6 +1328,13 @@ void CFlowEngine::run(std::function<void(const CRowFinding &)> Report,
     Whole = rootsOf(Context, Exclusions, true, &AnnotatedDecls);
   if (!BodyDefinitions.empty() && (bWithin || Exclusions))
     InBodies = rootsOf(Context, nullptr, false, nullptr, BodyDefinitions);
+  // (D3) The classes related to the listed containers of the members the
+  // phase rows follow: their code is the containers' own (listedOwnCode).
+  if (Lists)
+    for (const Decl *Declared : AnnotatedDecls)
+      if (const auto *Field = dyn_cast<FieldDecl>(Declared);
+          Field && entriesFollowed(Field))
+        registerListedContainer(Field->getType(), *Lists, Context);
   const std::vector<CRoot> &Roots = bWithin ? InBodies : Whole;
   if (Exclusions) {
     // The roots a body rule has, found both ways (CONTRACTS.md §2.5.0 point

@@ -970,6 +970,201 @@ bool mayHoldAddressOf(QualType Type, QualType Pointee) {
   return !Work.empty();
 }
 
+namespace {
+/// The classes related to the listed containers met so far (D3).
+struct CRelatedClasses {
+  /// A related class (canonical) and its container (canonical).
+  llvm::DenseMap<const CXXRecordDecl *, const CXXRecordDecl *> Related;
+  /// The containers whose related classes are known.
+  llvm::DenseSet<const CXXRecordDecl *> Expanded;
+};
+} // namespace
+
+static CRelatedClasses &relatedClasses(const ASTContext &Context) {
+  static llvm::DenseMap<const ASTContext *, CRelatedClasses> PerUnit;
+  return PerUnit[&Context];
+}
+
+/// The classes in \p Type's template arguments, at any depth.
+static void argumentClasses(QualType Type,
+                            llvm::SmallPtrSetImpl<const CXXRecordDecl *> &Out,
+                            unsigned Depth = 0) {
+  if (Type.isNull() || Depth > 8)
+    return;
+  Type = Type.getNonReferenceType();
+  while (Type->isPointerType() || Type->isArrayType())
+    Type = Type->isPointerType() ? Type->getPointeeType()
+                                 : QualType(Type->getBaseElementTypeUnsafe(), 0);
+  const auto *Record = Type->getAsCXXRecordDecl();
+  if (!Record || !Out.insert(Record->getCanonicalDecl()).second)
+    return;
+  if (const auto *Specialization =
+          dyn_cast<ClassTemplateSpecializationDecl>(Record))
+    for (const TemplateArgument &Argument :
+         Specialization->getTemplateArgs().asArray())
+      if (Argument.getKind() == TemplateArgument::Type)
+        argumentClasses(Argument.getAsType(), Out, Depth + 1);
+}
+
+/// The record a type names, through references, pointers and arrays.
+static const CXXRecordDecl *namedRecord(QualType Type) {
+  if (Type.isNull())
+    return nullptr;
+  Type = Type.getNonReferenceType();
+  while (Type->isPointerType() || Type->isArrayType())
+    Type = Type->isPointerType() ? Type->getPointeeType()
+                                 : QualType(Type->getBaseElementTypeUnsafe(), 0);
+  return Type->getAsCXXRecordDecl();
+}
+
+static void expandRelated(const CXXRecordDecl *Container,
+                          const CListLists &Lists, const ASTContext &Context) {
+  CRelatedClasses &Cache = relatedClasses(Context);
+  Container = Container->getCanonicalDecl();
+  if (!Cache.Expanded.insert(Container).second)
+    return;
+  const CXXRecordDecl *Definition = Container->getDefinition();
+  if (!Definition)
+    return;
+  const QualType ContainerType = Context.getCanonicalTagType(Definition);
+  const DeclContext *Namespace = Definition->getEnclosingNamespaceContext();
+  // (The user's elements: the classes of its template arguments.)
+  llvm::SmallPtrSet<const CXXRecordDecl *, 8> Arguments;
+  if (const auto *Specialization =
+          dyn_cast<ClassTemplateSpecializationDecl>(Definition))
+    for (const TemplateArgument &Argument :
+         Specialization->getTemplateArgs().asArray())
+      if (Argument.getKind() == TemplateArgument::Type)
+        argumentClasses(Argument.getAsType(), Arguments);
+  llvm::SmallVector<const CXXRecordDecl *, 8> Work{Definition};
+  auto Consider = [&](const CXXRecordDecl *Record) {
+    if (!Record || Record->isLambda())
+      return;
+    Record = Record->getCanonicalDecl();
+    if (Record == Container || Arguments.contains(Record) ||
+        Cache.Related.contains(Record))
+      return;
+    const CXXRecordDecl *Defined =
+        Record->getDefinition() ? Record->getDefinition() : Record;
+    if (!Namespace->Encloses(Defined->getEnclosingNamespaceContext()) ||
+        isListedContainer(Context.getCanonicalTagType(Defined), Context) ||
+        derivesFromActorClass(Defined))
+      return;
+    Cache.Related[Record] = Container;
+    Work.push_back(Defined);
+  };
+  while (!Work.empty()) {
+    const CXXRecordDecl *Class = Work.pop_back_val();
+    if (!Class->hasDefinition())
+      continue;
+    Class = Class->getDefinition();
+    const bool bContainer = Class->getCanonicalDecl() == Container;
+    for (const Decl *Member : Class->decls())
+      if (const auto *Nested = dyn_cast<CXXRecordDecl>(Member);
+          Nested && !Nested->isImplicit())
+        Consider(Nested);
+    // (Its member functions, and the specializations of its member function
+    // templates the unit has.)
+    llvm::SmallVector<const CXXMethodDecl *, 32> Methods(Class->methods());
+    for (const Decl *Member : Class->decls())
+      if (const auto *Template = dyn_cast<FunctionTemplateDecl>(Member))
+        for (const FunctionDecl *Specialization : Template->specializations())
+          if (const auto *Method = dyn_cast<CXXMethodDecl>(Specialization))
+            Methods.push_back(Method);
+    for (const CXXMethodDecl *Method : Methods) {
+      if (bContainer) {
+        // (Of the container itself: what the lists say makes an iterator
+        // or a view, or gives an entry.)
+        CListUse Use;
+        Use.Callee = Method;
+        Use.Operand = EListOperand::Object;
+        Use.Receiver = EListReceiver::Collection;
+        Use.Collection = ContainerType;
+        const EListEffect Effect = listEffectOf(Use, Lists, Context).Effect;
+        if (Effect != EListEffect::MakesIterator &&
+            Effect != EListEffect::MakesView &&
+            !entryListingOf(Method).bGivesEntry)
+          continue;
+      }
+      Consider(namedRecord(Method->getReturnType()));
+    }
+    if (!bContainer)
+      for (const CXXBaseSpecifier &Base : Class->bases())
+        Consider(Base.getType()->getAsCXXRecordDecl());
+  }
+}
+
+const CXXRecordDecl *relatedContainerKnown(const CXXRecordDecl *Class,
+                                           const ASTContext &Context) {
+  if (!Class)
+    return nullptr;
+  CRelatedClasses &Cache = relatedClasses(Context);
+  const CXXRecordDecl *Canonical = Class->getCanonicalDecl();
+  if (const auto It = Cache.Related.find(Canonical); It != Cache.Related.end())
+    return It->second;
+  // (A class of the container's own namespace made with the container
+  // itself as a template argument, its iterator or view however a function
+  // makes it, `TCMapIterator<TCMap<K, V>, ...>`.)
+  if (const auto *Specialization =
+          dyn_cast<ClassTemplateSpecializationDecl>(Class);
+      Specialization && !derivesFromActorClass(Class))
+    for (const TemplateArgument &Argument :
+         Specialization->getTemplateArgs().asArray())
+      if (Argument.getKind() == TemplateArgument::Type)
+        if (const CXXRecordDecl *Container =
+                namedRecord(Argument.getAsType());
+            Container && Container->hasDefinition() &&
+            isListedContainer(
+                Context.getCanonicalTagType(Container->getDefinition()),
+                Context) &&
+            Container->getDefinition()->getEnclosingNamespaceContext()->Encloses(
+                Class->getEnclosingNamespaceContext())) {
+          Cache.Related[Canonical] = Container->getCanonicalDecl();
+          return Container->getCanonicalDecl();
+        }
+  return nullptr;
+}
+
+void registerListedContainer(QualType Type, const CListLists &Lists,
+                             const ASTContext &Context) {
+  const CXXRecordDecl *Record = namedRecord(Type);
+  if (Record && Record->hasDefinition() &&
+      isListedContainer(Context.getCanonicalTagType(Record->getDefinition()),
+                        Context))
+    expandRelated(Record, Lists, Context);
+}
+
+const CXXRecordDecl *relatedContainerOf(const CXXRecordDecl *Class,
+                                        const CListLists &Lists,
+                                        const ASTContext &Context) {
+  if (!Class || Class->isLambda())
+    return nullptr;
+  CRelatedClasses &Cache = relatedClasses(Context);
+  const CXXRecordDecl *Canonical = Class->getCanonicalDecl();
+  if (const auto It = Cache.Related.find(Canonical); It != Cache.Related.end())
+    return It->second;
+  // (Its containers: an enclosing class, a template argument's class.)
+  for (const DeclContext *In = Class->getDeclContext(); In; In = In->getParent())
+    if (const auto *Enclosing = dyn_cast<CXXRecordDecl>(In))
+      registerListedContainer(Context.getCanonicalTagType(Enclosing), Lists,
+                              Context);
+  llvm::SmallPtrSet<const CXXRecordDecl *, 8> Arguments;
+  if (const auto *Specialization =
+          dyn_cast<ClassTemplateSpecializationDecl>(Class))
+    for (const TemplateArgument &Argument :
+         Specialization->getTemplateArgs().asArray())
+      if (Argument.getKind() == TemplateArgument::Type)
+        argumentClasses(Argument.getAsType(), Arguments);
+  for (const CXXRecordDecl *Argument : Arguments)
+    if (Argument->hasDefinition())
+      registerListedContainer(Context.getCanonicalTagType(Argument), Lists,
+                              Context);
+  if (const auto It = Cache.Related.find(Canonical); It != Cache.Related.end())
+    return It->second;
+  return relatedContainerKnown(Class, Context);
+
+}
+
 bool derivesFromActorClass(const CXXRecordDecl *Record) {
   llvm::SmallVector<const CXXRecordDecl *, 8> Work{Record};
   llvm::SmallPtrSet<const CXXRecordDecl *, 16> Visited;

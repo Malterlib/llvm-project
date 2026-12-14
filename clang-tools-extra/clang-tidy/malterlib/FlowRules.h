@@ -692,6 +692,14 @@ enum class ESilent : uint8_t {
   EntryNotView,
   /// An actor is no holder handed out (the stated limit).
   ActorNotHolder,
+  /// A call on a handle of a function of a class related to the handle's
+  /// listed container (relatedContainerOf, the coordinator's D3 decision of
+  /// 2026-12-13: nested in it, made by a function the lists say makes an
+  /// iterator or a view, the class an entry-giving function gives, or a base
+  /// of one in the container's namespace), whose fact as the handle is no
+  /// removal and makes no handle: an access gives the container's entry (no
+  /// view, no handle), everything else of it reads (the lists' trust).
+  RelatedClassReads,
   /// Of a return, the object the function was called on is its caller's.
   ReturnOwnObject,
   /// Of a keeping into a closure's capture (Assignment 77, F1b, the

@@ -1087,9 +1087,6 @@ collection:
   also the node of a ``TCMap`` reached through ``operator TCMapNode *``, whose
   ``f_Key()`` is a read.
 
-.. decided 2026-12-13, not yet in the binary: D3's iterators and nodes (the
-   F4 false reports; the log of 2026-12-12 17:11 and 2026-12-13 06:53).
-
 **T6. Changeable.** A view or a handle can change the collection when nothing
 on the way from it to the collection is a pointer or reference to const.
 ``TCMap<...> const *`` can't. A const pointer to the collection,
@@ -2327,10 +2324,16 @@ owner's of ``OwnerTypes`` (their member functions, also static ones, and the
 closures written in them), is never walked: the lists and the owner facts
 decide what its calls give, store and convert, and the rule doesn't judge its
 body. What the user's code gives it is judged at the user's call. So is the
-code of the classes nested in a listed container, its iterators and nodes.
-
-.. decided 2026-12-13, not yet in the binary: the last sentence, D3's
-   iterators and nodes (the log of 2026-12-12 17:11 and 2026-12-13 06:53).
+code of the classes related to a listed container: a class nested in it, one
+that a function of it the lists say makes an iterator or a view gives, the
+class an entry-giving function gives (its node), a class any function of such a
+class gives, and a base of one; each in the container's own namespace, never a
+class of its template arguments (the user's elements). An iterator's or a
+node's access to the entry, its key or its value gives the container's entry,
+no view of the collection and no handle; an iterator's removing function is
+the removal; what makes another iterator or view makes a handle; what gives
+the collection itself, is virtual or is given a callable is judged as the
+handle's; everything else of them reads.
 
 Everything else is the lists' data, in the
 options file (:doc:`/clang-tidy/MalterlibOptionsFile`) or in the options of

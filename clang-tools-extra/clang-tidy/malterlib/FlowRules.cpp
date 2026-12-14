@@ -12976,6 +12976,7 @@ llvm::StringRef silentName(ESilent Reason) {
     D(LoadedHolder)
     D(EntryNotView)
     D(ActorNotHolder)
+    D(RelatedClassReads)
     D(ReturnOwnObject)
     D(FollowedIntoClosure)
     D(ClosureOutParameter)
@@ -15176,11 +15177,18 @@ void CVerification::entriesUnlinked(const CInstruction &Made, CState &S,
       silent(ESilent::NotAPlace, Made);
       continue;
     }
-    // What an iterator or a view of a member gives (its handle's sources).
+    // What an iterator or a view of a member gives (its handle's sources;
+    // also the entry an access of the handle gives, D3).
     if (const auto Found = HandleSources.find(Target.id());
-        Found != HandleSources.end()) {
+        Found != HandleSources.end() ||
+        HandleSources.contains(entryCollectionOf(Target.id()))) {
+      const auto &Sources = Found != HandleSources.end()
+                                ? Found->second
+                                : HandleSources.find(entryCollectionOf(
+                                                     Target.id()))
+                                      ->second;
       bKnown = true;
-      for (const CHandleOf &Source : Found->second)
+      for (const CHandleOf &Source : Sources)
         Removed(Source.Place);
       handedOn();
       continue;
@@ -15374,8 +15382,21 @@ void CVerification::entriesHandles(const CInstruction &Made, CState &S) {
       if (const auto Found = HandleHolders.find(Place);
           Found != HandleHolders.end())
         Held.append(Found->second.begin(), Found->second.end());
-      // Or a part of one: a member of a copy of what holds one.
-      for (int Up = Solver.parentOf(Place); Up >= 0;
+      // Or a part of one: a member of a copy of what holds one. (Not past an
+      // entry's step: an entry an access of the handle gave is no part of
+      // it, D3.)
+      for (int Up = Solver.parentOf(Place);
+           Up >= 0 && !(Solver.place(Place).Path.size() >
+                            Solver.place(static_cast<unsigned>(Up)).Path.size() &&
+                        llvm::any_of(
+                            llvm::ArrayRef<CStep>(Solver.place(Place).Path)
+                                .drop_front(Solver.place(static_cast<unsigned>(
+                                                             Up))
+                                                .Path.size()),
+                            [](const CStep &Step) {
+                              return Step.Kind == EStep::Element &&
+                                     Step.Index == EntryIndex;
+                            }));
            Up = Solver.parentOf(static_cast<unsigned>(Up))) {
         HandlePartUses[static_cast<unsigned>(Up)].push_back({&Made, Position});
         Held.push_back(static_cast<unsigned>(Up));
@@ -15840,6 +15861,61 @@ void CVerification::entriesHandleUse(const CInstruction &Made,
           Made.ListEffects, [&](const CInstruction::CListFact &Each) {
             return Each.Operand == 0 && Each.Receiver == Source.Kind;
           });
+      // A function of a class related to the handle's container (D3: nested
+      // in it, its iterators, views, node class): its removing function is
+      // the removal, what makes another iterator or view makes a handle,
+      // everything else reads; an access gives the container's entry, no
+      // view and no handle. By its fact as an iterator, then as the handle.
+      if (const CXXRecordDecl *Container =
+              relatedContainerKnown(Method->getParent(), Context);
+          Container && classOf(Solver.placeType(Source.Place)) &&
+          Container == classOf(Solver.placeType(Source.Place))
+                           ->getCanonicalDecl()) {
+        // (Its fact as the handle it is, else as an iterator.)
+        const auto *AsIterator = llvm::find_if(
+            Made.ListEffects, [&](const CInstruction::CListFact &Each) {
+              return Each.Operand == 0 &&
+                     Each.Receiver == EListReceiver::Iterator;
+            });
+        const EListEffect Effect = Fact != Made.ListEffects.end()
+                                       ? Fact->Effect
+                                   : AsIterator != Made.ListEffects.end()
+                                       ? AsIterator->Effect
+                                       : EListEffect::Harmless;
+        switch (Effect) {
+        case EListEffect::Consumes:
+        case EListEffect::MovesElements:
+        case EListEffect::Removes:
+          return entriesFinding(Made, EEntriesHow::Removed, Source.Place,
+                                nullptr, entriesAt(Made, Position));
+        case EListEffect::MakesIterator:
+          return addHandle(~0u, {Source.Place, EListReceiver::Iterator},
+                           Made);
+        case EListEffect::MakesView:
+          return addHandle(~0u, {Source.Place, EListReceiver::View}, Made);
+        // (What gives the collection itself, calls a callable it is given
+        // or isn't seen (a virtual function): judged as of the handle, the
+        // reporting side.)
+        case EListEffect::IsCollection:
+        case EListEffect::Virtual:
+        case EListEffect::GivenCallable:
+          return entriesFinding(Made, EEntriesHow::Away, Source.Place,
+                                nullptr, entriesAt(Made, Position));
+        // (An access to the entry, its key or its value: the entry.)
+        case EListEffect::GivesUnfollowed:
+        case EListEffect::ConstObject:
+        case EListEffect::Lookup:
+        case EListEffect::Adds:
+        case EListEffect::MakesValue:
+        case EListEffect::NotListed:
+        case EListEffect::ElementAccess:
+        case EListEffect::Harmless:
+        case EListEffect::UnlinksEntry:
+        case EListEffect::Copies:
+          return silent(ESilent::RelatedClassReads, Made);
+        }
+        return silent(ESilent::RelatedClassReads, Made);
+      }
       // (No fact: a call the lowering didn't classify, given away.)
       if (Fact == Made.ListEffects.end())
         return entriesFinding(Made, EEntriesHow::Away, Source.Place, nullptr,

@@ -562,6 +562,16 @@ public:
   void call(CState &S, const FunctionDecl *Callee, ECallForm Form,
             llvm::ArrayRef<CValue> Arguments, const CInstruction &Instruction,
             const CValue *ResultObject);
+  /// Whether \p Callee, called by \p Instruction, is an access of a class
+  /// related to a listed container (D3, relatedContainerKnown): a member
+  /// function giving a reference or pointer that makes no iterator or view
+  /// and removes nothing.
+  bool relatedAccess(const FunctionDecl *Callee,
+                     const CInstruction &Instruction,
+                     const ASTContext &Context) const;
+  /// \p Place as an entry: itself when a step of it is an entry's, else its
+  /// entry (`Element` EntryIndex).
+  unsigned entryOfPlace(unsigned Place);
   bool trustedCall(CState &S, const FunctionDecl *Callee,
                    llvm::ArrayRef<CValue> Arguments,
                    const CInstruction &Instruction, const CValue *Into);
@@ -2161,6 +2171,36 @@ bool resultMayReferToOperand(const CContractResolver &Contracts,
   });
 }
 
+bool CFlowSolver::CImpl::relatedAccess(const FunctionDecl *Callee,
+                                       const CInstruction &Instruction,
+                                       const ASTContext &Context) const {
+  const auto *Method = dyn_cast_or_null<CXXMethodDecl>(Callee);
+  if (!Method || !Method->isImplicitObjectMemberFunction() ||
+      !relatedContainerKnown(Method->getParent(), Context))
+    return false;
+  const QualType Result = Method->getReturnType();
+  if (!Result->isReferenceType() && !Result->isPointerType())
+    return false;
+  // (What makes another iterator or view, or removes, is a handle's own
+  // function: not an access.)
+  return llvm::none_of(Instruction.ListEffects,
+                       [](const CInstruction::CListFact &Fact) {
+                         return Fact.Operand == 0 &&
+                                (Fact.Effect == EListEffect::MakesIterator ||
+                                 Fact.Effect == EListEffect::MakesView ||
+                                 Fact.Effect == EListEffect::Removes ||
+                                 Fact.Effect == EListEffect::Consumes ||
+                                 Fact.Effect == EListEffect::MovesElements);
+                       });
+}
+
+unsigned CFlowSolver::CImpl::entryOfPlace(unsigned Place) {
+  for (const CStep &Step : Places[Place].Place.Path)
+    if (Step.Kind == EStep::Element && Step.Index == EntryIndex)
+      return Place;
+  return stepPlace(Place, {EStep::Element, nullptr, EntryIndex});
+}
+
 void CFlowSolver::CImpl::call(CState &S, const FunctionDecl *Callee,
                               ECallForm Form,
                               llvm::ArrayRef<CValue> Arguments,
@@ -2196,6 +2236,55 @@ void CFlowSolver::CImpl::call(CState &S, const FunctionDecl *Callee,
       Type = Type->isPointerType() ? Type->getPointeeType()
                                    : Type.getNonReferenceType();
     Result.join(sourceValue(Source, Kind, Type));
+  } else if (Form == ECallForm::Call && IR.bListFacts && !Arguments.empty() &&
+             relatedAccess(Callee, Instruction, Context)) {
+    // (The coordinator's D3 decision) An access of a class related to a
+    // listed container (an iterator's `*`, `->` or conversion to its node, a
+    // node's key or value: a reference or pointer it gives that makes no
+    // other iterator or view) gives the container's entry, no view and no
+    // handle: of each place of its object, that place as an entry (already
+    // one, or its entry), nothing of its other arguments; its body is never
+    // walked (FlowEngine listedOwnCode).
+    // (An object that is an entry already, a node: itself; an iterator or
+    // a view: the entry of what it holds.)
+    for (const CTarget Target : Arguments[0].Targets) {
+      if (Target.kind() != ETarget::Place) {
+        Result.add(Target);
+        continue;
+      }
+      if (entryOfPlace(Target.id()) == Target.id()) {
+        Result.add(Target);
+        continue;
+      }
+      CValue Object;
+      Object.add(Target);
+      const CValue Held = load(S, Object);
+      // (Holding no place the solver knows: the entry of the handle itself,
+      // which stands for its collection, CVerification's handles.)
+      if (llvm::none_of(Held.Targets, [](const CTarget &Each) {
+            return Each.kind() == ETarget::Place;
+          }))
+        Result.add(CTarget::make(ETarget::Place, entryOfPlace(Target.id()),
+                                 Target.mut()));
+      for (const CTarget Each : Held.Targets) {
+        // (What the solver has of its own contents, a place within the
+        // object itself: the handle's own entry.)
+        bool bWithin = false;
+        for (int Up = Each.kind() == ETarget::Place
+                          ? static_cast<int>(Each.id())
+                          : -1;
+             Up >= 0 && !bWithin; Up = Places[static_cast<unsigned>(Up)].Parent)
+          bWithin = static_cast<unsigned>(Up) == Target.id();
+        Result.add(Each.kind() != ETarget::Place ? Each
+                   : bWithin ? CTarget::make(ETarget::Place,
+                                             entryOfPlace(Target.id()),
+                                             Each.mut())
+                             : CTarget::make(ETarget::Place,
+                                             entryOfPlace(Each.id()),
+                                             Each.mut()));
+      }
+    }
+    Result.bStale = derivedStale({&Arguments[0]});
   } else if (Contract.bResolved && Contract.Result == EResult::Argument &&
       Contract.ResultArgument < Arguments.size()) {
     Result = Arguments[Contract.ResultArgument];
@@ -2639,6 +2728,19 @@ bool CFlowSolver::CImpl::trustedCall(CState &S, const FunctionDecl *Callee,
     Result = load(S, Object);
     if (!(ResultType->isReferenceType() || ResultType->isAnyPointerType()))
       Result.add(unknownTarget(CurrentSite));
+    // (Of a class related to a listed container, an access: the entry of
+    // what it points to, D3; no part of what it points to as an object.)
+    else if (IR.bListFacts && relatedAccess(Callee, Instruction, Context)) {
+      CValue Entries;
+      Entries.bStale = Result.bStale;
+      for (const CTarget Target : Result.Targets)
+        Entries.add(Target.kind() == ETarget::Place
+                        ? CTarget::make(ETarget::Place,
+                                        entryOfPlace(Target.id()),
+                                        Target.mut())
+                        : Target);
+      Result = std::move(Entries);
+    }
   }
   if (Into)
     store(S, *Into, Result);

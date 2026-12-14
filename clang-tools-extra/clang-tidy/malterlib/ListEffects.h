@@ -325,6 +325,31 @@ bool mayHoldAddressOf(QualType Type, QualType Pointee);
 /// only an actor's pimpl struct (`CActorInternal`), each class once.
 bool derivesFromActorClass(const CXXRecordDecl *Record);
 
+/// (The coordinator's D3 decision, 2026-12-13) The listed container (a class
+/// of NodeStableContainers or a buffer owner, isListedContainer) whose own
+/// code \p Class is, or null: a class nested in it; the class a function of
+/// it gives that the lists say makes an iterator or a view (MakesIterator,
+/// MakesView) or gives an entry (entryListingOf), its node class; the class
+/// any function of such a related class gives (an iterator's iterators, its
+/// access's node); a base of a related class. Only classes of the
+/// container's own namespace (its headers'), never a class of its template
+/// arguments (the user's elements), another listed container or an actor.
+/// The container is found from \p Class itself (an enclosing class, a
+/// template argument) or among those registered (registerListedContainer).
+const CXXRecordDecl *relatedContainerOf(const CXXRecordDecl *Class,
+                                        const CListLists &Lists,
+                                        const ASTContext &Context);
+
+/// The listed container \p Class is related to among those already known
+/// (relatedContainerOf's answers, the registered containers'), or null.
+const CXXRecordDecl *relatedContainerKnown(const CXXRecordDecl *Class,
+                                           const ASTContext &Context);
+
+/// Makes the classes related to the listed container \p Type (stripped of
+/// references, pointers and arrays) known to relatedContainerOf.
+void registerListedContainer(QualType Type, const CListLists &Lists,
+                             const ASTContext &Context);
+
 } // namespace clang::tidy::malterlib
 
 #endif // LLVM_CLANG_TOOLS_EXTRA_CLANG_TIDY_MALTERLIB_LISTEFFECTS_H
