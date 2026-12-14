@@ -14040,9 +14040,19 @@ CVerification::objectWrites(const FieldDecl *Field) {
       case EOp::Unknown:
         bMay = true;
         break;
+      // (A destructor run at an object's end, a scope's end among them, whose
+      // body is seen and writes the member: a call with a body; the ninth
+      // review's D4.)
+      case EOp::Ends:
+        for (const CEnd &End : Made.Ends)
+          if (const auto *Destructor =
+                  dyn_cast_or_null<FunctionDecl>(End.Destructor);
+              Destructor && Destructor->isDefined() &&
+              writesField(Destructor, Field))
+            bMay = true;
+        break;
       case EOp::Default:
       case EOp::EndLife:
-      case EOp::Ends:
       case EOp::Field:
       case EOp::Base:
       case EOp::Element:
@@ -14100,6 +14110,17 @@ bool CVerification::sameWrites(unsigned Place,
       switch (Each.Made->Op) {
       case EOp::Call:
       case EOp::Construct: {
+        // (A function the lists say swaps or exchanges what it is given,
+        // given the member: a replacement of it, a write whatever its body;
+        // the ninth review's D5.)
+        for (unsigned k = 0; k < Each.Made->Operands.size() && k < 32; ++k)
+          if ((Each.Made->Replaced >> k) & 1) {
+            llvm::SmallVector<unsigned, 2> Places;
+            llvm::DenseSet<unsigned> Seen;
+            formPlaces(Each.Made->Operands[k], Places, Seen);
+            if (llvm::is_contained(Places, Place))
+              return false;
+          }
         const auto *Called =
             dyn_cast_or_null<FunctionDecl>(Each.Made->Declaration);
         const auto *Method = dyn_cast_or_null<CXXMethodDecl>(Called);

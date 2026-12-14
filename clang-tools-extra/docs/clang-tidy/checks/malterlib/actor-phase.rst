@@ -1899,9 +1899,12 @@ key that it made fresh for the entry. All of these must hold:
      or one that keeps that status by its name), read on the own object, nor a
      const one: a member that is the own actor read on the own object is the
      same object across suspensions. A write of it whose code the check sees
-     ends that: a store, or a call or a closure whose body writes it. The
-     suspension's own machinery and a call of code whose body isn't seen
-     don't. The own object's unique owner of its pimpl, read on the own object,
+     ends that: a store, a call or a closure whose body writes it, a
+     destructor run at an object's end, a scope's end among them, whose body
+     writes it, and a function the lists say swaps or exchanges what it is
+     given (``std::swap(m_pThis, _pOther)``), given it. The suspension's own
+     machinery and a call of code whose body isn't seen, that the lists don't
+     describe, don't. The own object's unique owner of its pimpl, read on the own object,
      ``mp_pInternal->m_Owned``, is the same object across suspensions alike;
 
      .. decided 2026-12-13, not yet in the binary for the second real-code
