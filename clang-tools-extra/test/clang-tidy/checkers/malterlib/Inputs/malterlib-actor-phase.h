@@ -44,6 +44,8 @@ namespace NMib::NContainer
 		t_CValue *f_FindEqual(t_CKey const &_Key) { return fg_ModelResult<t_CValue *>(*this); }
 		t_CValue const *f_FindEqual(t_CKey const &_Key) const;
 		bool f_Remove(t_CKey const &_Key);
+		// By the entry, as TCMap (the documentation's DMibActorEntryCleared example, docex.py).
+		void f_Remove(t_CValue *_pValue);
 		// Takes the key by a forwarding reference, like TCMap.
 		template <typename tf_CKey>
 		bool f_RemoveKey(tf_CKey &&_Key);

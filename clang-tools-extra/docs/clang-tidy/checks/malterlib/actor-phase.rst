@@ -1388,6 +1388,17 @@ its entries only in its constructor or destructor". A function or a lambda in a
 template argument is named by its line ("the lambda at line 61"), never by a
 path.
 
+.. example-before
+   struct CSyncVersionKey
+   {
+     bool operator<(CSyncVersionKey const &_Other) const;
+   };
+   struct CSyncVersionState
+   {
+   };
+   // (The model's actor with the phase flags.)
+   #define CActor CPhaseActor
+
 .. code-block:: c++
 
   struct CServer : CActor
@@ -1639,6 +1650,11 @@ Where it is reported: where the view leaves, at the argument, the value
 stored, the capture, the ``return`` or what a cast converts (``&mp_Map`` of
 ``mp_pKept = &mp_Map`` and of ``(char *)&mp_Map``).
 
+.. example-before
+   struct CSubscription
+   {
+   };
+
 .. code-block:: c++
 
   struct CSyncActor : CActor
@@ -1780,6 +1796,25 @@ These are not handed out, as decided:
   The object itself is handed out as itself (H6). What it reaches through
   pointers was put there by a store judged where it was made.
 
+.. example-before
+   struct CAddress
+   {
+     bool operator<(CAddress const &_Other) const;
+   };
+   struct CListenState
+   {
+   };
+   template <typename t_CType>
+   struct TCUniquePointer
+   {
+     t_CType *m_p = nullptr;
+     t_CType &operator*() const { return *m_p; }
+     t_CType *operator->() const { return m_p; }
+     void f_Clear();
+   };
+   // (The model's CActor has no virtual fp_Destroy.)
+   #define override
+
 .. code-block:: c++
 
   struct CTrustManager : CActor
@@ -1847,6 +1882,13 @@ generically. This is one rule, for every kind of template code.
 
 A local alias, iterator or view declared in a generic lambda is followed in
 each instantiation's call operator.
+
+.. example-before
+   struct CEntry
+   {
+   };
+   // (The model's CActor has no virtual fp_Destroy.)
+   #define override
 
 .. code-block:: c++
 
@@ -1961,6 +2003,29 @@ reported by R1, with the ``Owner`` text of the message.
 This rule follows the changes of a pointer member. The deliberate limit of the
 other annotations, that a pointer or owner member isn't taken to be pointed
 elsewhere within a body, isn't one of this rule.
+
+.. example-before
+   struct CDownload
+   {
+   };
+   struct CAssetDownload
+   {
+     struct CResult
+     {
+     };
+   };
+   struct CDebugManagerApp : CDistributedAppActor
+   {
+     struct CServer : CActor
+     {
+       DMibDelegatedActorImplementation(CDebugManagerApp);
+       TCFuture<CAssetDownload::CResult> f_DownloadAsset(CAssetDownload _Params);
+       TCFuture<void> fp_Transfer();
+     };
+     DMibActorPhase(Destroy, StopApp) TCFuture<void> fp_DestroyAll();
+     DMibActorEntries(Destroy, StopApp, Owner) TCMap<CStr, CDownload> mp_Downloads;
+     void f_Cancel(CStr const &_DownloadID);
+   };
 
 .. code-block:: c++
 
@@ -2083,6 +2148,37 @@ A member that only ``DMibActorEntryCleared`` names, with no
 ``DMibActorEntries``, may lose entries anywhere. Only the clearing of its
 pointers is verified at each removal.
 
+.. example-before
+   struct CAddress
+   {
+     bool operator<(CAddress const &_Other) const;
+   };
+   struct CListenState
+   {
+   };
+   template <typename t_CType>
+   struct TCUniquePointer
+   {
+     t_CType *m_p = nullptr;
+     t_CType &operator*() const { return *m_p; }
+     t_CType *operator->() const { return m_p; }
+   };
+   struct CInternal;
+   struct CTrustManager : CActor
+   {
+     TCUniquePointer<CInternal> mp_pInternal;
+     TCFuture<void> f_RemoveListen(CAddress _Address);
+     TCFuture<void> f_AddListen(CAddress _Address);
+     TCFuture<void> f_SetPrimaryListen(CAddress _Address);
+     TCFuture<bool> fp_Save(CAddress _Address);
+   };
+   // (The model's CActorInternal has no f_WaitForInit.)
+   struct CActorInternalWithInit : NMib::NConcurrency::CActorInternal
+   {
+     TCFuture<void> f_WaitForInit();
+   };
+   #define CActorInternal CActorInternalWithInit
+
 .. code-block:: c++
 
   struct CInternal : CActorInternal
@@ -2133,6 +2229,8 @@ function, against declarations, as the section on ``DMibActorEntriesOf(Member)``
 and ``DMibStaticStorage`` above says for both annotations. This rule adds what
 is particular to entries.
 
+.. example-skip a fragment; the example-check block after it is its compilable form
+
 .. code-block:: c++
 
   struct CPostgresDatabaseBackend : CActor
@@ -2146,6 +2244,42 @@ is particular to entries.
   pEntry = mp_FreeConnectionPoolEntries.f_Pop(); // fine: a collection annotated with the same member
   pEntry = &mp_ConnectionPool.f_InsertLast(); // fine: an entry of mp_ConnectionPool
   mp_FreeConnectionPoolEntries.f_InsertLast(pEntry); // fine: a proven entry
+
+.. example-check (the compilable form of the fragment above)
+
+  namespace NDocPool
+  {
+    template <typename t_CValue>
+    struct TCLinkedList
+    {
+      t_CValue &f_InsertLast();
+      t_CValue *f_GetFirst();
+      void f_Clear();
+    };
+    template <typename t_CValue>
+    struct DMibIntrusiveCollection TCIntrusiveList
+    {
+      using value_type = t_CValue;
+      t_CValue *f_Pop();
+      void f_InsertLast(t_CValue *_pValue);
+    };
+  }
+  struct CPostgresConnectionPoolEntry
+  {
+  };
+  struct CPostgresDatabaseBackend : CActor
+  {
+    DMibActorEntries() NDocPool::TCLinkedList<CPostgresConnectionPoolEntry> mp_ConnectionPool;
+    DMibActorEntriesOf(mp_ConnectionPool) NDocPool::TCIntrusiveList<CPostgresConnectionPoolEntry> mp_FreeConnectionPoolEntries;
+    void fp_CheckoutConnection(bool _bNew)
+    {
+      CPostgresConnectionPoolEntry *pEntry = nullptr;
+      pEntry = mp_FreeConnectionPoolEntries.f_Pop(); // fine: a collection annotated with the same member
+      if (_bNew)
+        pEntry = &mp_ConnectionPool.f_InsertLast(); // fine: an entry of mp_ConnectionPool
+      mp_FreeConnectionPoolEntries.f_InsertLast(pEntry); // fine: a proven entry
+    }
+  };
 
 R7.1. Where. On members, and on parameters and results of member functions.
 These are misuses, reported at the declaration and credited nowhere:
@@ -2223,6 +2357,13 @@ the heap, an out parameter, a parameter declared ``DMibKeepsArgument``. It is
 verified in the annotated function's own body, at each return and each such
 store, and reported there. A callee given only a view to const that isn't
 declared to keep it is trusted.
+
+.. example-headers malterlib-actor-phase.h malterlib-concurrency-void.h malterlib-not-given-back.h
+
+.. example-before
+   struct CEntry
+   {
+   };
 
 .. code-block:: c++
 
@@ -2477,10 +2618,27 @@ unqualified entry, ``TCMap``, matches a user's ``NMine::TCMap`` too, which is
 then trusted as the framework's. The same holds for an unqualified entry of
 ``MoveFunctions`` or ``ForwardFunctions``.
 
+.. example-skip a fragment; the example-check block after it is its compilable form
+
 .. code-block:: c++
 
   namespace NMine { template <typename K, typename V> struct TCMap { void f_Wipe(); }; }
   mp_Mine.f_Wipe(); // not reported: f_Wipe isn't a removing name
+
+.. example-check (the compilable form of the fragment above)
+
+  namespace NMine { template <typename K, typename V> struct TCMap { void f_Wipe(); }; }
+  struct CMineEntry
+  {
+  };
+  struct CApp : CDistributedAppActor
+  {
+    DMibActorEntries(Destroy) NMine::TCMap<CStr, CMineEntry> mp_Mine;
+    void f_Wipe()
+    {
+      mp_Mine.f_Wipe(); // not reported: f_Wipe isn't a removing name
+    }
+  };
 
 Instead: qualify the entries of the lists, and list each removing function.
 
@@ -2491,10 +2649,31 @@ checks has it, a removal there isn't seen. This is so for a body in a system
 header and for a library compiled without the checks. The entry credits of R7.5
 are given across such a removal.
 
+.. example-skip a fragment; the example-check block after it is its compilable form
+
 .. code-block:: c++
 
   void fg_ResetState(CState &_State); // its body: _State.m_Items.f_Clear();
   fg_ResetState(mp_State); // not reported here; reported where the body is compiled with the checks
+
+.. example-check (the compilable form of the fragment above)
+
+  struct CEntry
+  {
+  };
+  struct CDocState
+  {
+    DMibActorEntries(Destroy) TCMap<CStr, CEntry> m_Items;
+  };
+  void fg_ResetState(CDocState &_State); // its body: _State.m_Items.f_Clear();
+  struct CApp : CDistributedAppActor
+  {
+    CDocState mp_State;
+    void f_Reset()
+    {
+      fg_ResetState(mp_State); // not reported here; reported where the body is compiled with the checks
+    }
+  };
 
 Instead: compile the callee's unit with the checks, or give the holder by
 reference to const where the callee only reads.
