@@ -63,19 +63,19 @@ namespace NA2
 		TCVector<CState> mp_Vec;
 		DMibActorEntries(Destroy) TCMap<int, CState> mp_States;
 		void f_E1() { fg_Reset(mp_Map[1]); } // W
-// CHECK-MESSAGES: :[[@LINE-1]]:{{[0-9]+}}: warning: 'm_Items' is declared to lose entries only in Destroy, but {{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:{{[0-9]+}}: warning: 'm_Items' is given here by non-const reference or pointer to{{.*}}
 		void f_E2() { fg_ResetPtr(mp_Map.f_FindEqual(1)); } // W
-// CHECK-MESSAGES: :[[@LINE-1]]:{{[0-9]+}}: warning: 'm_Items' is declared to lose entries only in Destroy, but {{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:{{[0-9]+}}: warning: 'm_Items' is given here by non-const reference or pointer to{{.*}}
 		void f_E3() { fg_Reset(mp_Vec[0]); } // W
-// CHECK-MESSAGES: :[[@LINE-1]]:{{[0-9]+}}: warning: 'm_Items' is declared to lose entries only in Destroy, but {{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:{{[0-9]+}}: warning: 'm_Items' is given here by non-const reference or pointer to{{.*}}
 		void f_E4() { auto &rState = mp_Map[1]; fg_Reset(rState); } // W
-// CHECK-MESSAGES: :[[@LINE-1]]:{{[0-9]+}}: warning: 'm_Items' is declared to lose entries only in Destroy, but {{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:{{[0-9]+}}: warning: 'm_Items' is given here by non-const reference or pointer to{{.*}}
 		DMibActorPhase(Destroy) void f_E5() { fg_Reset(mp_Map[1]); } // C (the own object's, in the phase)
 		void f_E6() { (void)mp_Map[1].m_Items.f_FindEqual(1); } // C
 		void f_K1() { g_pKept = &mp_Map[1]; } // W
-// CHECK-MESSAGES: :[[@LINE-1]]:{{[0-9]+}}: warning: 'm_Items' is declared to lose entries only in Destroy, but {{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:{{[0-9]+}}: warning: 'm_Items' is kept here in memory that outlives 'f_K1', throu{{.*}}
 		void f_K2() { g_pKept = mp_Map.f_FindEqual(1); } // W
-// CHECK-MESSAGES: :[[@LINE-1]]:{{[0-9]+}}: warning: 'm_Items' is declared to lose entries only in Destroy, but {{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:{{[0-9]+}}: warning: 'm_Items' is kept here in memory that outlives 'f_K2', throu{{.*}}
 		void f_K3() { g_pKept = &mp_States[1]; } // C (an entry of a followed collection: the stated limit)
 	};
 }
@@ -103,11 +103,11 @@ namespace NA3
 	{
 		NA69::TCOwner<COwned> mp_pState;
 		DMibActorPhase(Destroy) void f_O1() { mp_pState.f_GetFallback()->m_Owned.f_Clear(); } // W (not what it owns)
-// CHECK-MESSAGES: :[[@LINE-1]]:{{[0-9]+}}: warning: 'm_Owned' is declared to lose entries only in Destroy and Owner, but {{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:{{[0-9]+}}: warning: 'm_Owned' is declared to lose entries only in Destroy, but i{{.*}}
 		DMibActorPhase(Destroy) void f_O2() { mp_pState->m_Owned.f_Clear(); } // C
 		DMibActorPhase(Destroy) void f_O3() { mp_pState.f_Get()->m_Owned.f_Clear(); } // C (OwnerAccessMethods)
 		void f_O4() { auto K = fg_RandomID(mp_pState->m_Owned); mp_pState->m_Owned[K]; mp_pState.f_GetFallback()->m_Owned.f_Remove(K); } // W
-// CHECK-MESSAGES: :[[@LINE-1]]:{{[0-9]+}}: warning: 'm_Owned' is declared to lose entries only in Destroy and Owner, but {{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:{{[0-9]+}}: warning: 'm_Owned' is declared to lose entries only in Destroy, but i{{.*}}
 		void f_O5() { auto K = fg_RandomID(mp_pState->m_Owned); (*mp_pState).m_Owned[K]; mp_pState.f_Get()->m_Owned.f_Remove(K); } // C
 	};
 }
@@ -162,7 +162,7 @@ namespace NBb
 	{
 		DMibActorEntries(Destroy, Owner) NA69B::TCMap<CStr, int> mp_Owned;
 		void f_L1() { auto K = fg_RandomID(mp_Owned); auto const &rOwned = mp_Owned; (void)rOwned[K]; mp_Owned.f_Remove(K); } // W (never added)
-// CHECK-MESSAGES: :[[@LINE-1]]:{{[0-9]+}}: warning: 'mp_Owned' is declared to lose entries only in Destroy and Owner, but {{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:{{[0-9]+}}: warning: 'mp_Owned' is declared to lose entries only in Destroy, but {{.*}}
 		void f_L2() { auto K = fg_RandomID(mp_Owned); mp_Owned.f_TryEmplace(nullptr, K); mp_Owned.f_Remove(K); } // C (the key second)
 		void f_L3() { auto K = fg_RandomID(mp_Owned); mp_Owned.f_TryEmplace(K); mp_Owned.f_Remove(K); } // C
 		void f_L4() { auto K = fg_RandomID(mp_Owned); mp_Owned[K]; mp_Owned.f_Remove(K); } // C
@@ -197,9 +197,9 @@ namespace NBc
 		COwnedState *CCursor2::*mp_pmCur = &CCursor2::m_pCur;
 		void f_T1() { auto &[rCur] = mp_Cursor; mp_ppKept = &rCur; } // C
 		void f_W1() { auto K = fg_RandomID(mp_Cursor.m_pCur->m_Owned); mp_Cursor.m_pCur->m_Owned[K]; *mp_ppKept = mp_pOther; mp_Cursor.m_pCur->m_Owned.f_Remove(K); } // W
-// CHECK-MESSAGES: :[[@LINE-1]]:{{[0-9]+}}: warning: 'm_Owned' is declared to lose entries only in Destroy and Owner, but {{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:{{[0-9]+}}: warning: 'm_Owned' is declared to lose entries only in Destroy, but i{{.*}}
 		void f_W2() { auto K = fg_RandomID(mp_Cursor2.m_pCur->m_Owned); mp_Cursor2.m_pCur->m_Owned[K]; *mp_ppKept = mp_pOther; mp_Cursor2.m_pCur->m_Owned.f_Remove(K); } // W
-// CHECK-MESSAGES: :[[@LINE-1]]:{{[0-9]+}}: warning: 'm_Owned' is declared to lose entries only in Destroy and Owner, but {{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:{{[0-9]+}}: warning: 'm_Owned' is declared to lose entries only in Destroy, but i{{.*}}
 		void f_W3() { auto K = fg_RandomID(mp_Cursor.m_pCur->m_Owned); mp_Cursor.m_pCur->m_Owned[K]; mp_Cursor.m_pCur->m_Owned.f_Remove(K); } // C
 	};
 }
@@ -228,11 +228,11 @@ namespace NBd
 		CHelper mp_Helper{this};
 		CBase *mp_pBase = this;
 		void f_A1() { auto K = fg_RandomID(mp_pCur->m_Owned); mp_pCur->m_Owned[K]; mp_pSelf->mp_pCur = mp_pOther; mp_pCur->m_Owned.f_Remove(K); } // W
-// CHECK-MESSAGES: :[[@LINE-1]]:{{[0-9]+}}: warning: 'm_Owned' is declared to lose entries only in Destroy and Owner, but {{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:{{[0-9]+}}: warning: 'm_Owned' is declared to lose entries only in Destroy, but i{{.*}}
 		void f_A2() { auto K = fg_RandomID(mp_pCur->m_Owned); mp_pCur->m_Owned[K]; mp_Helper.f_Advance(); mp_pCur->m_Owned.f_Remove(K); } // W
-// CHECK-MESSAGES: :[[@LINE-1]]:{{[0-9]+}}: warning: 'm_Owned' is declared to lose entries only in Destroy and Owner, but {{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:{{[0-9]+}}: warning: 'm_Owned' is declared to lose entries only in Destroy, but i{{.*}}
 		void f_A3() { auto K = fg_RandomID(mp_pCur->m_Owned); mp_pCur->m_Owned[K]; mp_pBase->mp_pCur = mp_pOther; mp_pCur->m_Owned.f_Remove(K); } // W
-// CHECK-MESSAGES: :[[@LINE-1]]:{{[0-9]+}}: warning: 'm_Owned' is declared to lose entries only in Destroy and Owner, but {{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:{{[0-9]+}}: warning: 'm_Owned' is declared to lose entries only in Destroy, but i{{.*}}
 		void f_A4() { auto K = fg_RandomID(mp_pCur->m_Owned); mp_pCur->m_Owned[K]; mp_Helper.f_Nothing(); mp_pCur->m_Owned.f_Remove(K); } // C
 		void f_A5() { auto K = fg_RandomID(mp_pCur->m_Owned); mp_pCur->m_Owned[K]; mp_pCur->m_Owned.f_Remove(K); } // C
 	};
@@ -253,7 +253,7 @@ namespace NF
 		void f_B2() { ^{ mp_Items.f_Clear(); }(); } // W
 // CHECK-MESSAGES: :[[@LINE-1]]:{{[0-9]+}}: warning: 'mp_Items' is declared to lose entries only in Destroy, but {{.*}}
 		void f_K1() { fg_KeepForward(&mp_State); } // W
-// CHECK-MESSAGES: :[[@LINE-1]]:{{[0-9]+}}: warning: 'm_Items' is declared to lose entries only in Destroy, but {{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:{{[0-9]+}}: warning: 'm_Items' is given here by non-const reference or pointer to{{.*}}
 		DMibActorPhase(Destroy) void f_K2() { fg_KeepForward(&mp_State); } // C
 	};
 }

@@ -31,19 +31,19 @@ namespace NC
 		void f_C2()
 		{
 			mp_fKept = [this] { auto Key = NMib::NCryptography::fg_RandomID(mp_Nodes[1].m_Owned); mp_Nodes[1].m_Owned[Key]; mp_Nodes[2].m_Owned.f_Remove(Key); }; // W (another element)
-// CHECK-MESSAGES: :[[@LINE-1]]:116: warning: 'm_Owned' is declared to lose entries only in Destroy and Owner, but {{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:116: warning: 'm_Owned' is declared to lose entries only in Destroy, but i{{.*}}
 		}
 		void f_C3()
 		{
 			mp_fKept = [this] { auto Key = NMib::NCryptography::fg_RandomID(mp_Nodes[1].m_Owned); mp_Nodes[1].m_Owned[Key]; mp_Nodes.f_Clear(); mp_Nodes[1].m_Owned.f_Remove(Key); }; // W (the collection changed between; its clearing too)
-// CHECK-MESSAGES: :[[@LINE-1]]:116: warning: 'm_Owned' is declared to lose entries only in Destroy and Owner, but {{.*}}
-// CHECK-MESSAGES: :[[@LINE-2]]:136: warning: 'm_Owned' is declared to lose entries only in Destroy and Owner, but {{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:116: warning: 'm_Owned' is declared to lose entries only in Destroy, but i{{.*}}
+// CHECK-MESSAGES: :[[@LINE-2]]:136: warning: 'm_Owned' is declared to lose entries only in Destroy, but i{{.*}}
 		}
 		void f_C4()
 		{
 			CApp *pSelf = this;
 			mp_fKept = [pSelf]() mutable { auto Key = NMib::NCryptography::fg_RandomID(pSelf->mp_Nodes[1].m_Owned); pSelf->mp_Nodes[1].m_Owned[Key]; pSelf = nullptr; pSelf->mp_Nodes[1].m_Owned.f_Remove(Key); }; // W (a written capture: no form)
-// CHECK-MESSAGES: :[[@LINE-1]]:158: warning: 'm_Owned' is declared to lose entries only in Destroy and Owner, but {{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:158: warning: 'm_Owned' is declared to lose entries only in Destroy, but i{{.*}}
 		}
 		void f_C5()
 		{
@@ -72,15 +72,15 @@ namespace NB
 			NMib::NStorage::TCSharedPointer<CState> pLocal;
 			pLocal = mp_pState;
 			(void)[&]() -> TCFuture<TCMap<int, int> *> { pLocal = {}; co_return &pLocal->m_Items; }(); // W (the closure writes it)
-// CHECK-MESSAGES: :[[@LINE-1]]:11: warning: 'm_Items' is declared to lose entries only in Destroy, but {{.*}}
-// CHECK-MESSAGES: :[[@LINE-2]]:62: warning: 'm_Items' is declared to lose entries only in Destroy, but {{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:11: warning: 'm_Items' is captured here by the lambda at line 74, which c{{.*}}
+// CHECK-MESSAGES: :[[@LINE-2]]:62: warning: 'm_Items' is returned here by non-const reference or pointer{{.*}}
 		}
 		void f_B3()
 		{
 			NMib::NStorage::TCSharedPointer<CState> pLocal;
 			pLocal = mp_pState;
 			(void)[&]() -> TCFuture<TCMap<int, int> *> { co_return &pLocal->m_Items; }(); // W (outside the phase: a change)
-// CHECK-MESSAGES: :[[@LINE-1]]:11: warning: 'm_Items' is declared to lose entries only in Destroy, but {{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:11: warning: 'm_Items' is captured here by the lambda at line 82, which c{{.*}}
 		}
 	};
 }
@@ -103,20 +103,20 @@ namespace NA
 		{
 			auto const &rG = fp_Get();
 			(void)[&]() -> TCFuture<CMap *> { co_return &const_cast<CMap &>(rG); }(); // W (what the reference designates)
-// CHECK-MESSAGES: :[[@LINE-1]]:38: warning: 'mp_Items' is declared to lose entries only in Destroy, but {{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:38: warning: 'mp_Items' is returned here by non-const reference or pointe{{.*}}
 		}
 		void f_A2()
 		{
 			auto pG = fp_GetPtr();
 			(void)[&]() -> TCFuture<CMap *> { co_return const_cast<CMap *>(pG); }(); // W (what the maker stores into it)
-// CHECK-MESSAGES: :[[@LINE-1]]:38: warning: 'mp_Items' is declared to lose entries only in Destroy, but {{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:38: warning: 'mp_Items' is returned here by non-const reference or pointe{{.*}}
 		}
 		void f_A3()
 		{
 			CMap const *pO = nullptr;
 			fp_GetOut(pO);
 			(void)[&]() -> TCFuture<CMap *> { co_return const_cast<CMap *>(pO); }(); // W (an out-parameter's store)
-// CHECK-MESSAGES: :[[@LINE-1]]:38: warning: 'mp_Items' is declared to lose entries only in Destroy, but {{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:38: warning: 'mp_Items' is returned here by non-const reference or pointe{{.*}}
 		}
 		void f_A4()
 		{
@@ -124,13 +124,13 @@ namespace NA
 			auto fLater = [&]() -> TCFuture<CMap *> { co_return const_cast<CMap *>(pG); }; // W (flow-insensitive: what it holds anywhere)
 			pG = fp_GetPtr(); // (after the capture: the closure runs later)
 			(void)fLater();
-// CHECK-MESSAGES: :[[@LINE-3]]:46: warning: 'mp_Items' is declared to lose entries only in Destroy, but {{.*}}
+// CHECK-MESSAGES: :[[@LINE-3]]:46: warning: 'mp_Items' is returned here by non-const reference or pointe{{.*}}
 		}
 		void f_A5()
 		{
 			auto pG = fp_GetPtr();
 			(void)[pG]() -> TCFuture<CMap *> { co_return const_cast<CMap *>(pG); }(); // W (a by-copy member)
-// CHECK-MESSAGES: :[[@LINE-1]]:39: warning: 'mp_Items' is declared to lose entries only in Destroy, but {{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:39: warning: 'mp_Items' is returned here by non-const reference or pointe{{.*}}
 		}
 		void f_A6()
 		{

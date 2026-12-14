@@ -333,6 +333,7 @@ CEngineRun runFlowEngine(
       [&](const flow::CRowFinding &Finding) {
         SourceLocation Loc;
         CEngineFinding::EKind Kind = CEngineFinding::EKind::Unproven;
+        QualType ConvertedTo;
         switch (Finding.Kind) {
         case flow::CRowFinding::EKind::Consumed: {
           // A view consumed on the spot (CONTRACTS.md §2.5.0, 2026-12-03):
@@ -367,6 +368,19 @@ CEngineRun runFlowEngine(
           if (!Finding.Declared || !Credited(Finding))
             return excluded(flow::EExclusion::NotAnnotated, Finding.Anchor);
           Loc = findingAt(Finding.At, Finding.Anchor, Context);
+          // (The phase rows' finding at a conversion: at what a cast
+          // converts, as written, `&mp_Map` of `(char *)&mp_Map`; the type
+          // converted to, named in the text.)
+          if (Finding.bConversion)
+            if (const auto *Cast = dyn_cast_or_null<CastExpr>(
+                    static_cast<const Stmt *>(Finding.At))) {
+              ConvertedTo = Cast->getType();
+              if (const auto *Written = dyn_cast<ExplicitCastExpr>(Cast))
+                if (const SourceLocation Operand = findingAt(
+                        Written->getSubExprAsWritten(), Finding.Anchor, Context);
+                    Operand.isValid())
+                  Loc = Operand;
+            }
           Kind = Finding.Kind == flow::CRowFinding::EKind::Unfollowed
                      ? CEngineFinding::EKind::Unfollowed
                  : Finding.Kind == flow::CRowFinding::EKind::NoValue
@@ -417,6 +431,14 @@ CEngineRun runFlowEngine(
         Found.back().Where = Finding.Where;
         Found.back().WhereKind = Finding.WhereKind;
         Found.back().Site = static_cast<const Stmt *>(Finding.At);
+        Found.back().HandOut = Finding.HandOut;
+        Found.back().HandOutTo = Finding.HandOutTo;
+        Found.back().HandOutClosure = Finding.HandOutClosure;
+        Found.back().HandOutType =
+            Finding.HandOut == flow::EHandOut::Converted ? ConvertedTo
+                                                          : Finding.HandOutType;
+        Found.back().ThroughLocal = Finding.ThroughLocal;
+        Found.back().ThroughValue = Finding.ThroughValue;
       },
       [&](const flow::CRefusedRoot &Refused) {
         // CONTRACTS.md §5.14: one warning, which NOLINT suppresses like any

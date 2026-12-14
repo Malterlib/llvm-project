@@ -38,7 +38,7 @@ inline TCFuture<int> CApp::CImpl::f_D4(CApp *_pOther)
 	m_pThis->mp_Uploads[ID];
 	{ CSwitchAtEnd Switch{*this, _pOther}; }
 	m_pThis->mp_Uploads.f_Remove(ID); // W (the destructor re-pointed m_pThis)
-// CHECK-MESSAGES: :[[@LINE-1]]:2: warning: 'mp_Uploads' is declared to lose entries only in Destroy and{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:2: warning: 'mp_Uploads' is declared to lose entries only in Destroy, bu{{.*}}
 	co_return 0;
 }
 inline TCFuture<int> CApp::CImpl::f_D4Reads(CApp *_pOther)
@@ -55,7 +55,7 @@ inline TCFuture<int> CApp::CImpl::f_D5(CApp *_pOther)
 	m_pThis->mp_Uploads[ID];
 	std::swap(m_pThis, _pOther);
 	m_pThis->mp_Uploads.f_Remove(ID); // W (swapped: another object)
-// CHECK-MESSAGES: :[[@LINE-1]]:2: warning: 'mp_Uploads' is declared to lose entries only in Destroy and{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:2: warning: 'mp_Uploads' is declared to lose entries only in Destroy, bu{{.*}}
 	co_return 0;
 }
 inline TCFuture<int> CApp::CImpl::f_D5Other(CApp *_pOther)

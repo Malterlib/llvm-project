@@ -63,9 +63,9 @@ struct CApp : CPhaseActor
 // CHECK-MESSAGES: :[[@LINE-1]]:30: warning: 'm_Items' is declared to lose entries only in Destroy, but i{{.*}}
 	// A2: a `pointer`-kind owner's accesses give the object it refers to; a copy refers to the same.
 	void f_P1() { fg_Reset(*mp_pAuto); } // W (generic code given a view of a holder)
-// CHECK-MESSAGES: :[[@LINE-1]]:16: warning: 'm_Items' is declared to lose entries only in Destroy, but i{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:16: warning: 'm_Items' is given here by non-const reference or pointer to{{.*}}
 	DMibActorPhase(Destroy) void f_P2() { fg_Reset(*mp_pAuto); } // W (another object's)
-// CHECK-MESSAGES: :[[@LINE-1]]:40: warning: 'm_Items' is declared to lose entries only in Destroy, but i{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:40: warning: 'm_Items' is given here by non-const reference or pointer to{{.*}}
 	void f_P3() { auto pLocal = mp_pAuto; pLocal->m_Items.f_Clear(); } // W
 // CHECK-MESSAGES: :[[@LINE-1]]:40: warning: 'm_Items' is declared to lose entries only in Destroy, but i{{.*}}
 	DMibActorPhase(Destroy) void f_P4() { mp_pAuto->m_Items.f_Clear(); } // W (another object's)

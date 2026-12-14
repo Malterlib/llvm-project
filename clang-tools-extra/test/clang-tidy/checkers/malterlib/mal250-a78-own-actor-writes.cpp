@@ -38,7 +38,7 @@ inline TCFuture<int> CApp::CImpl::f_O1(CApp *_pOther)
 	m_pThis->mp_Uploads[ID];
 	m_pThis = _pOther;
 	m_pThis->mp_Uploads.f_Remove(ID); // W (another actor's collection by this call's key)
-// CHECK-MESSAGES: :[[@LINE-1]]:2: warning: 'mp_Uploads' is declared to lose entries only in Destroy and Owner, but is changed here {{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:2: warning: 'mp_Uploads' is declared to lose entries only in Destroy, bu{{.*}}
 	co_return 0;
 }
 // O2: the same written by a call.
@@ -48,7 +48,7 @@ inline TCFuture<int> CApp::CImpl::f_O2(CApp *_pOther)
 	m_pThis->mp_Uploads[ID];
 	fp_Switch(_pOther);
 	m_pThis->mp_Uploads.f_Remove(ID); // W
-// CHECK-MESSAGES: :[[@LINE-1]]:2: warning: 'mp_Uploads' is declared to lose entries only in Destroy and Owner, but is changed here {{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:2: warning: 'mp_Uploads' is declared to lose entries only in Destroy, bu{{.*}}
 	co_return 0;
 }
 // O3: a closure writes the key through a pointer to it.
@@ -61,7 +61,7 @@ inline TCFuture<int> CApp::CImpl::f_O3()
 	auto fChange = [pKey] { *pKey = "x"; };
 	fChange();
 	pThis->mp_Uploads.f_Remove(ID); // W
-// CHECK-MESSAGES: :[[@LINE-1]]:2: warning: 'mp_Uploads' is declared to lose entries only in Destroy and Owner, but is changed here {{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:2: warning: 'mp_Uploads' is declared to lose entries only in Destroy, bu{{.*}}
 	co_return 0;
 }
 // O4a: the key copied, the copy changed, the copy removed.
@@ -73,7 +73,7 @@ inline TCFuture<int> CApp::CImpl::f_O4a()
 	NMib::NStr::CStr ID2 = ID;
 	ID2 = "x";
 	pThis->mp_Uploads.f_Remove(ID2); // W
-// CHECK-MESSAGES: :[[@LINE-1]]:2: warning: 'mp_Uploads' is declared to lose entries only in Destroy and Owner, but is changed here {{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:2: warning: 'mp_Uploads' is declared to lose entries only in Destroy, bu{{.*}}
 	co_return 0;
 }
 // O4b: the key copied, the original changed, the copy removed.
@@ -99,7 +99,7 @@ inline TCFuture<int> CApp::CImpl::f_O5()
 	auto Cleanup = g_ActorSubscription / [pThis, ID]() -> TCFuture<int>
 		{
 			pThis->mp_Uploads.f_Remove(ID); // W
-// CHECK-MESSAGES: :[[@LINE-1]]:4: warning: 'mp_Uploads' is declared to lose entries only in Destroy and Owner, but is changed here {{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:4: warning: 'mp_Uploads' is declared to lose entries only in Destroy, bu{{.*}}
 			co_return 0;
 		}
 	;
@@ -112,7 +112,7 @@ inline TCFuture<int> CApp::CImpl::f_O6()
 	m_pAlso->mp_Uploads[ID];
 	co_await fg_Suspend();
 	m_pAlso->mp_Uploads.f_Remove(ID); // W (m_pAlso may be another actor, or re-pointed during the suspension)
-// CHECK-MESSAGES: :[[@LINE-1]]:2: warning: 'mp_Uploads' is declared to lose entries only in Destroy and Owner, but is changed here {{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:2: warning: 'mp_Uploads' is declared to lose entries only in Destroy, bu{{.*}}
 	co_return 0;
 }
 // O7: a closure capturing this writes m_pThis, called between.
@@ -123,7 +123,7 @@ inline TCFuture<int> CApp::CImpl::f_O7(CApp *_pOther)
 	auto fSwitch = [this, _pOther] { m_pThis = _pOther; };
 	fSwitch();
 	m_pThis->mp_Uploads.f_Remove(ID); // W
-// CHECK-MESSAGES: :[[@LINE-1]]:2: warning: 'mp_Uploads' is declared to lose entries only in Destroy and Owner, but is changed here {{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:2: warning: 'mp_Uploads' is declared to lose entries only in Destroy, bu{{.*}}
 	co_return 0;
 }
 // O8: the own-actor member written in a guard that runs at the scope's end, before the removal in a subscription that runs later.
@@ -134,7 +134,7 @@ inline TCFuture<int> CApp::CImpl::f_O8(CApp *_pOther)
 	auto Cleanup = g_ActorSubscription / [this, ID]() -> TCFuture<int>
 		{
 			m_pThis->mp_Uploads.f_Remove(ID); // W (m_pThis re-pointed below before it runs)
-// CHECK-MESSAGES: :[[@LINE-1]]:4: warning: 'mp_Uploads' is declared to lose entries only in Destroy and Owner, but is changed here {{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:4: warning: 'mp_Uploads' is declared to lose entries only in Destroy, bu{{.*}}
 			co_return 0;
 		}
 	;
@@ -166,12 +166,12 @@ struct CApp2 : CPhaseActor
 	{
 		auto ID = fg_RandomID(mp_Subscriptions);
 		auto Rollback = g_OnScopeExit / [&] { ID = "x"; mp_Subscriptions.f_Remove(ID); }; // W (another key)
-// CHECK-MESSAGES: :[[@LINE-1]]:51: warning: 'mp_Subscriptions' is declared to lose entries only in Destroy and Owner, but is changed here {{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:51: warning: 'mp_Subscriptions' is declared to lose entries only in Destr{{.*}}
 		mp_Subscriptions[ID];
 		auto Cleanup = g_ActorSubscription / [this, ID]() -> TCFuture<int>
 			{
 				mp_Subscriptions.f_Remove(ID); // W
-// CHECK-MESSAGES: :[[@LINE-1]]:5: warning: 'mp_Subscriptions' is declared to lose entries only in Destroy and Owner, but is changed here {{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:5: warning: 'mp_Subscriptions' is declared to lose entries only in Destr{{.*}}
 				co_return 0;
 			}
 		;

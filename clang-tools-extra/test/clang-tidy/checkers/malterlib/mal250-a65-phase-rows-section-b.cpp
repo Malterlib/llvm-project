@@ -36,12 +36,12 @@ struct CApp : CPhaseActor
 	void f_B1a() { mp_pNotActor = nullptr; } // W: B1, a holder: its owner reset ends it
 // CHECK-MESSAGES: :[[@LINE-1]]:17: warning: 'm_Items' is declared to lose entries only in Destroy, but i{{.*}}
 	void f_B1b() { fg_Assign(mp_NotActor); } // W: B1, a holder given to generic code: a change at the call
-// CHECK-MESSAGES: :[[@LINE-1]]:17: warning: 'm_Items' is declared to lose entries only in Destroy, but i{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:17: warning: 'm_Items' is given here by non-const reference or pointer to{{.*}}
 	// B2: by the conversion to void *, and as generic code.
 	void f_B2a() { std::memset(&mp_State, 0, sizeof(mp_State)); } // W
-// CHECK-MESSAGES: :[[@LINE-1]]:29: warning: 'm_Items' is declared to lose entries only in Destroy, but i{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:29: warning: 'm_Items' has its address converted here to 'void *', throug{{.*}}
 	void f_B2b() { std::destroy(&mp_State, &mp_State + 1); } // W
-// CHECK-MESSAGES: :[[@LINE-1]]:17: warning: 'm_Items' is declared to lose entries only in Destroy, but i{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:17: warning: 'm_Items' is given here by non-const reference or pointer to{{.*}}
 	// B5: a closure that leaves, its capture of a view: judged in its body.
 	void f_B5a() { mp_fLater = [&Items = mp_Items] { Items.f_Clear(); }; } // W
 // (Assignment 79: an init-capture by reference designates what it is bound to, followed into the body; the capture at :39 before.)

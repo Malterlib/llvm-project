@@ -45,10 +45,10 @@ struct CFresh : CDistributedAppActor
 		auto Key = fg_RandomID(mp_Owned);
 		mp_Owned[Key];
 		mp_Owned.f_Remove(_Existing); // W
-// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Owned' is declared to lose entries only in Destroy and O{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Owned' is declared to lose entries only in Destroy, but {{.*}}
 		Key = _Existing;
 		mp_Owned.f_Remove(Key); // W
-// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Owned' is declared to lose entries only in Destroy and O{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Owned' is declared to lose entries only in Destroy, but {{.*}}
 	}
 	void f_OtherCollection(CFresh *_pOther)
 	{
@@ -56,7 +56,7 @@ struct CFresh : CDistributedAppActor
 		mp_Other.f_Remove(Key); // W
 // CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Other' is declared to lose entries only by the calls tha{{.*}}
 		_pOther->mp_Owned.f_Remove(Key); // W
-// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Owned' is declared to lose entries only in Destroy and O{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Owned' is declared to lose entries only in Destroy, but {{.*}}
 	}
 };
 

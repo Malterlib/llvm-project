@@ -67,6 +67,16 @@ struct CEngineFinding {
   unsigned WhereKind = 0;
   /// Of a finding of the rows: the statement it is about (null: none).
   const Stmt *Site = nullptr;
+  /// Of the phase rows' Changed finding: how the view leaves and what it is
+  /// kept in, given to or converted to (flow::CRowFinding); the local or the
+  /// value a removal is reached through, or a hand-out makes (one defect, one
+  /// report).
+  flow::EHandOut HandOut = flow::EHandOut::None;
+  const NamedDecl *HandOutTo = nullptr;
+  const CXXRecordDecl *HandOutClosure = nullptr;
+  QualType HandOutType;
+  const VarDecl *ThroughLocal = nullptr;
+  const Stmt *ThroughValue = nullptr;
 };
 
 /// The names of \p Rules, separated by commas: what a refusal's warning

@@ -35,30 +35,30 @@ struct CApp : CPhaseActor
 	CState *mp_pKept = nullptr;
 	void f_G1() { fg_ResetGlobal<CState>(); } // C (reported in the body)
 	void f_G2() { mp_Registry.m_pState = &mp_State; } // W (a holder's address kept)
-// CHECK-MESSAGES: :[[@LINE-1]]:{{[0-9]+}}: warning: 'm_Items' is declared to lose entries only in Destroy, but {{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:{{[0-9]+}}: warning: 'm_Items' is kept here in the member 'm_pState', through whi{{.*}}
 	void f_G3() { fg_ResetVia<CState>(mp_Registry); } // C (reported in the body)
 	void f_G4() { fg_ResetActor<CState>(mp_Registry); } // C (reported in the body)
 	void f_P1() { void (*pReset)(CState &) = &fg_Reset<CState>; pReset(mp_State); } // W (resolved: the generic callee's caller side)
-// CHECK-MESSAGES: :[[@LINE-1]]:{{[0-9]+}}: warning: 'm_Items' is declared to lose entries only in Destroy, but {{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:{{[0-9]+}}: warning: 'm_Items' is given here by non-const reference or pointer to{{.*}}
 	void f_P2() { TCFunction<void (CState &)> fReset = &fg_Reset<CState>; fReset(mp_State); } // W (the model's call operator, its parameters the class template's own pack, has no body: a type-erased callable, code that isn't known (T13): given away, Assignment 80)
 // CHECK-MESSAGES: :[[@LINE-1]]:{{[0-9]+}}: warning: 'm_Items' is given away here, to 'operator()', where the che{{.*}}
 	void f_P3() { mp_pHandler->f_On(mp_State); } // W (virtual)
 // CHECK-MESSAGES: :[[@LINE-1]]:{{[0-9]+}}: warning: 'm_Items' is given away here, to 'f_On', where the check can{{.*}}
 	void f_P4() { auto pReset = &CResetter::f_Reset<CState>; (mp_Resetter.*pReset)(mp_State); } // W
-// CHECK-MESSAGES: :[[@LINE-1]]:{{[0-9]+}}: warning: 'm_Items' is declared to lose entries only in Destroy, but {{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:{{[0-9]+}}: warning: 'm_Items' is given here by non-const reference or pointer to{{.*}}
 	void f_P5() { fg_Reset(mp_State); } // W (direct)
-// CHECK-MESSAGES: :[[@LINE-1]]:{{[0-9]+}}: warning: 'm_Items' is declared to lose entries only in Destroy, but {{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:{{[0-9]+}}: warning: 'm_Items' is given here by non-const reference or pointer to{{.*}}
 	void f_P6() { fg_ResetPointer(&mp_State); } // W
-// CHECK-MESSAGES: :[[@LINE-1]]:{{[0-9]+}}: warning: 'm_Items' is declared to lose entries only in Destroy, but {{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:{{[0-9]+}}: warning: 'm_Items' is given here by non-const reference or pointer to{{.*}}
 	void f_P7(bool _b) { void (*pDo)(CState &) = _b ? &fg_Plain : &fg_Reset<CState>; pDo(mp_State); } // W (not one function)
 // CHECK-MESSAGES: :[[@LINE-1]]:{{[0-9]+}}: warning: 'm_Items' is given away here, to 'pDo', where the check can'{{.*}}
 	void f_P8() { void (*pDo)(CState &) = &fg_Plain; pDo(mp_State); } // C (resolved: a function with a body that changes nothing)
 	void f_O1() { mp_Optional.f_Reset(); } // W (the object of a class template made with the holder; what it holds by value is a holder's, not a container's element: one report, Assignment 70)
-// CHECK-MESSAGES: :[[@LINE-1]]:{{[0-9]+}}: warning: 'm_Items' is declared to lose entries only in Destroy, but {{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:{{[0-9]+}}: warning: 'm_Items' is given here by non-const reference or pointer to{{.*}}
 	void f_K1() { mp_pKept = &mp_State; } // W (a holder's address kept, as the collection's)
-// CHECK-MESSAGES: :[[@LINE-1]]:{{[0-9]+}}: warning: 'm_Items' is declared to lose entries only in Destroy, but {{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:{{[0-9]+}}: warning: 'm_Items' is kept here in the member 'mp_pKept', through whi{{.*}}
 	CState &fp_State() { return mp_State; } // W (returned changeable)
-// CHECK-MESSAGES: :[[@LINE-1]]:{{[0-9]+}}: warning: 'm_Items' is declared to lose entries only in Destroy, but {{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:{{[0-9]+}}: warning: 'm_Items' is returned here by non-const reference or pointer{{.*}}
 	CState const &fp_StateConst() const { return mp_State; } // C
 };
 CApp *g_pApp = nullptr;
@@ -77,8 +77,8 @@ struct TCApp : CPhaseActor
 	t_CState mp_State;
 	DMibActorEntries(Destroy) CMap mp_Items;
 	void f_A1() { fg_ResetState(*this); } // W of m_Items only
-// CHECK-MESSAGES: :[[@LINE-1]]:{{[0-9]+}}: warning: 'm_Items' is declared to lose entries only in Destroy, but {{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:{{[0-9]+}}: warning: 'm_Items' is given here by non-const reference or pointer to{{.*}}
 	void f_A3() { fg_ClearMember(*this); } // W of m_Items only
-// CHECK-MESSAGES: :[[@LINE-1]]:{{[0-9]+}}: warning: 'm_Items' is declared to lose entries only in Destroy, but {{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:{{[0-9]+}}: warning: 'm_Items' is given here by non-const reference or pointer to{{.*}}
 };
 template struct TCApp<CState>;

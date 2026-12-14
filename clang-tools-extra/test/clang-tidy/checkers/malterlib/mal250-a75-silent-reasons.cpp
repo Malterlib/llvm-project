@@ -30,7 +30,7 @@ struct CApp : CPhaseActor
 	void f_ConstView() { fg_Read(mp_Items); }
 // CHECK-DAG: silent-reason {{.*}}a75-silent-reasons.cpp:[[@LINE-1]]:{{[0-9]+}} ConstView {{.*}}
 	void f_ConstViewW() { fg_Write(mp_Items); }
-// CHECK-DAG: a75-silent-reasons.cpp:[[@LINE-1]]:{{[0-9]+}}: warning: 'mp_Items' is declared to lose entries only in Destroy, but is changed here in 'f_ConstViewW'
+// CHECK-DAG: a75-silent-reasons.cpp:[[@LINE-1]]:{{[0-9]+}}: warning: 'mp_Items' is given here by non-const reference or pointer to 'fg_Write', which may remove from it; it is decl
 	// ListsHarmless / a removal by the lists.
 	void f_Lists() { (void)mp_Items.f_FindEqual(1); }
 // CHECK-DAG: silent-reason {{.*}}a75-silent-reasons.cpp:[[@LINE-1]]:{{[0-9]+}} ListsHarmless {{.*}}
@@ -58,12 +58,12 @@ struct CApp : CPhaseActor
 	void f_StoreFollowed() { CMap *pItems = &mp_Items; (void)pItems; }
 // CHECK-DAG: silent-reason {{.*}}a75-silent-reasons.cpp:[[@LINE-1]]:{{[0-9]+}} StoreFollowed {{.*}}
 	void f_StoreFollowedW() { g_pKept = &mp_Items; }
-// CHECK-DAG: a75-silent-reasons.cpp:[[@LINE-1]]:{{[0-9]+}}: warning: 'mp_Items' is declared to lose entries only in Destroy, but is changed here in 'f_StoreFollowedW'
+// CHECK-DAG: a75-silent-reasons.cpp:[[@LINE-1]]:{{[0-9]+}}: warning: 'mp_Items' is kept here in memory that outlives 'f_StoreFollowedW', through which it can lose entries later; i
 	// NotGenericCallee (a callee taking another class) / generic code given the holder.
 	void f_NotGeneric() { fg_TakeState(mp_State); }
 // CHECK-DAG: silent-reason {{.*}}a75-silent-reasons.cpp:[[@LINE-1]]:{{[0-9]+}} NotGenericCallee {{.*}}
 	void f_NotGenericW() { fg_ResetHolder(mp_State); }
-// CHECK-DAG: a75-silent-reasons.cpp:[[@LINE-1]]:{{[0-9]+}}: warning: 'm_Items' is declared to lose entries only in Destroy, but is changed here in 'f_NotGenericW'
+// CHECK-DAG: a75-silent-reasons.cpp:[[@LINE-1]]:{{[0-9]+}}: warning: 'm_Items' is given here by non-const reference or pointer to 'fg_ResetHolder<CState>', which may remove from i
 };
 // GenericBody: generic code given the holder, exempt in its body (its user's call, f_NotGenericW, is judged).
 // CHECK-DAG: silent-reason {{.*}}a75-silent-reasons.cpp:15:{{[0-9]+}} GenericBody {{.*}}fg_ResetHolder

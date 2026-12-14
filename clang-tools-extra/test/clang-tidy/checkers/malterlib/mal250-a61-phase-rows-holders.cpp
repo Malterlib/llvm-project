@@ -263,9 +263,9 @@ struct CA : NMib::NConcurrency::CActor
 // CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'm_M' is declared to lose entries only in Destroy, but is cha{{.*}}
 		{ auto Copy = mp_H; (void)Copy; } // C
 		(void)reinterpret_cast<char *>(&mp_H); // W
-// CHECK-MESSAGES: :[[@LINE-1]]:9: warning: 'm_M' is declared to lose entries only in Destroy, but is cha{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:34: warning: 'm_M' has its address converted here to 'char *', through wh{{.*}}
 		NPh::fg_TakeRef(mp_H); // W (generic code without a body: a change at the call, decided Assignment 68 item 2)
-// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'm_M' is declared to lose entries only in Destroy, but is cha{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'm_M' is given here by non-const reference or pointer to 'fg{{.*}}
 		mp_HH = {}; // W
 // CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'm_M' is declared to lose entries only in Destroy, but is cha{{.*}}
 		mp_HH.m_Inner = {}; // W
@@ -289,10 +289,10 @@ struct CA : NMib::NConcurrency::CActor
 		{ auto pMember = &CA::mp_H; (this->*pMember) = {}; } // W (where the pointer to the holder member is formed)
 // CHECK-MESSAGES: :[[@LINE-1]]:20: warning: 'm_M' is declared to lose entries only in Destroy, but is cha{{.*}}
 		(void)reinterpret_cast<unsigned long>(&mp_H + 0); // W
-// CHECK-MESSAGES: :[[@LINE-1]]:9: warning: 'm_M' is declared to lose entries only in Destroy, but is cha{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:41: warning: 'm_M' has its address converted here to 'unsigned long', thr{{.*}}
 	}
 	CH &fp_H() { return mp_H; } // W (a holder's reference returned is a hand-out, as the collection's: Assignment 67 A2)
-// CHECK-MESSAGES: :[[@LINE-1]]:15: warning: 'm_M' is declared to lose entries only in Destroy, but is cha{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:15: warning: 'm_M' is returned here by non-const reference or pointer, so{{.*}}
 	void f_Containers()
 	{
 		mp_HV.f_Clear(); // W

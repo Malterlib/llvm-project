@@ -203,11 +203,11 @@ struct CA : NMib::NConcurrency::CActor
 		{ auto Entries = mp_M.f_Entries(); auto Copy = Entries; Copy.f_GetIterator().f_Remove(); } // W
 // CHECK-MESSAGES: :[[@LINE-1]]:59: warning: 'mp_M' is declared to lose entries only in Destroy, but is c{{.*}}
 		{ auto It = mp_M.f_GetIterator(); NPh::fg_TakeRef(It); } // W
-// CHECK-MESSAGES: :[[@LINE-1]]:37: warning: 'mp_M' is declared to lose entries only in Destroy, but is c{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:37: warning: 'mp_M' is given here by non-const reference or pointer to 'f{{.*}}
 		{ auto Entries = mp_M.f_Entries(); NPh::fg_Keep(Entries); } // W
-// CHECK-MESSAGES: :[[@LINE-1]]:38: warning: 'mp_M' is declared to lose entries only in Destroy, but is c{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:38: warning: 'mp_M' is given here by non-const reference or pointer to 'f{{.*}}
 		{ auto It = mp_M.f_GetIterator(); NPh::fg_TakeConst(It); } // W (Assignment 64: given to a function, a hand-out whatever its constness)
-// CHECK-MESSAGES: :[[@LINE-1]]:37: warning: 'mp_M' is declared to lose entries only in Destroy, but is c{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:37: warning: 'mp_M' is given here by non-const reference or pointer to 'f{{.*}}
 		{ auto It = mp_M.f_GetIterator(); auto &rIt = It; rIt.f_Remove(); } // W
 // CHECK-MESSAGES: :[[@LINE-1]]:53: warning: 'mp_M' is declared to lose entries only in Destroy, but is c{{.*}}
 		{ auto It = mp_M.f_GetIterator(); auto It2 = fg_Move(It); It2.f_Remove(); } // W
@@ -241,7 +241,7 @@ struct CA : NMib::NConcurrency::CActor
 		{ auto It = mp_M.f_GetIterator(); mp_fKept = [It]() mutable { It.f_Remove(); }; } // C
 	}
 	static CMap::CIterator fs_Ret(CA &_This) { return _This.mp_M.f_GetIterator(); } // W
-// CHECK-MESSAGES: :[[@LINE-1]]:52: warning: 'mp_M' is declared to lose entries only in Destroy, but is c{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:52: warning: 'mp_M' is given here by non-const reference or pointer to 'f{{.*}}
 	void f_Held()
 	{
 		struct CWrap { CMap::CIterator m_It; CMap::CIterator *operator->() { return &m_It; } };

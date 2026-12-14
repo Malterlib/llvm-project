@@ -1377,9 +1377,12 @@ Where it is reported: at the call, the operator or the write. The message
 names the collection, its phases and the function:
 "'mp_SyncVersionStates' is declared to lose entries only in Destroy, but is
 changed here in 'fp_SyncOnVersionRemoved'; change it in a function of that
-phase (DMibActorPhase)". With ``Owner`` it adds "or remove only the entry this
-call added, by its fresh key". With no phase: "is declared to never lose
-entries ... remove its entries only in its constructor or destructor".
+phase (DMibActorPhase)". ``Owner`` is no phase and isn't listed among them:
+with ``Owner`` the message adds "or remove only the entry this call added, by
+its fresh key". With no phase: "is declared to never lose entries ... remove
+its entries only in its constructor or destructor". A function or a lambda in a
+template argument is named by its line ("the lambda at line 61"), never by a
+path.
 
 .. code-block:: c++
 
@@ -1445,8 +1448,20 @@ A changeable view or handle that leaves the function is a hand-out. A hand-out
 is judged in one of two ways:
 
 - **a change where it is made**: judged as a removal at that point. It is
-  allowed where R1 allows a removal, and reported elsewhere with the R1
-  message;
+  allowed where R1 allows a removal, and reported elsewhere. The message says
+  how the view leaves, then the rule: "'mp_Items' is kept here in the member
+  'mp_pKept', through which it can lose entries after 'f_Keep' returns; it is
+  declared to lose entries only in Destroy, but is changed here in 'f_Keep' by
+  this; do this only in a function of that phase (DMibActorPhase), or use a
+  pointer or reference to const" (likewise "is kept here in memory that
+  outlives", "is kept here by the 'CWalker' constructed from it", "is put here
+  in 'p', which a lambda captures by reference", "is captured here by the
+  lambda at line 12", "is given here by non-const reference or pointer to
+  'fg_Dump'", "is returned here by non-const reference or pointer", "has its
+  address converted here to 'void *'"). Where the removal that such a view
+  leads to is reported in the same function, the view put in the local the
+  removal loads, or the conversion the removal is given, the hand-out is a note
+  of the removal's report: one defect, one report;
 - **given away**: reported in every function, with the message "is given away
   here where the check can't follow it, so removals from it can't be checked".
 
@@ -1616,8 +1631,9 @@ Not hand-outs:
   wasn't given a changeable view of it (R2): it is judged at its ``return``, in
   the unit that has its body.
 
-Where it is reported: where the view leaves, at the argument, the store, the
-capture, the ``return`` or the conversion.
+Where it is reported: where the view leaves, at the argument, the value
+stored, the capture, the ``return`` or what a cast converts (``&mp_Map`` of
+``mp_pKept = &mp_Map`` and of ``(char *)&mp_Map``).
 
 .. code-block:: c++
 

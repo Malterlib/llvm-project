@@ -337,8 +337,8 @@ struct CApp : CPhaseActor
 		m_pCur = mp_Pool.f_FindKey(_Key); // b-accessor-key-no-twin C?
 		m_pCur = mp_Pool.f_FindKeyTwin(_Key); // b-accessor-key-twin C
 		m_pCur = mp_Pool.f_SlotRef(0); // b-member-slot-not-entry W
-// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Pool' is declared to lose entries only in Destroy, but is changed here in 'f{{.*}}
-// CHECK-MESSAGES: :[[@LINE-2]]:12: warning: 'm_pCur' is declared to point to an entry of 'mp_Pool' (DMibActorEntriesOf), but what is given to it here may not b{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:12: warning: 'm_pCur' is declared to point to an entry of 'mp_Pool' (DMibActorEntriesOf), but what is given to it here may not b{{.*}}
+// CHECK-MESSAGES: :[[@LINE-2]]:12: warning: 'mp_Pool' is kept here in the member 'm_pCur', through which{{.*}}
 		m_pCur = mp_Pool.f_Variadic(0); // b-variadic-accessor W
 // CHECK-MESSAGES: :[[@LINE-1]]:12: warning: 'm_pCur' is declared to point to an entry of 'mp_Pool' (DMibActorEntriesOf), but what is given to it here may not b{{.*}}
 		m_pCur = mp_Pool.f_Virtual(); // b-virtual-accessor W

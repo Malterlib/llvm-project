@@ -403,6 +403,31 @@ private:
   const CCaptureCredits *Captures;
 };
 
+/// How a view or handle that the phase rows judge as a change where it is
+/// made leaves the function (the definition's hand-out list, H1 to H9): what
+/// the report's text says happened. None: a removal (R1).
+enum class EHandOut : uint8_t {
+  None,
+  /// H2: stored into a member (the member: HandOutTo).
+  KeptInMember,
+  /// H2: stored into other memory that outlives the function.
+  Kept,
+  /// H2: kept by an object constructed from it (the class: HandOutTo).
+  KeptByObject,
+  /// H3: stored into a local that a closure captures by reference (the
+  /// local: HandOutTo).
+  PutInCaptured,
+  /// H3: captured by a closure (the closure: HandOutClosure).
+  Captured,
+  /// H1, H8, H9: given to a function by a non-const reference or pointer
+  /// (the callee: HandOutTo; none when it can't be named).
+  Given,
+  /// H4: returned, also by a `co_return` or a `co_yield`.
+  Returned,
+  /// H5: its address converted (to what: HandOutType).
+  Converted,
+};
+
 /// A finding of the verification query.
 struct CRowFinding {
   enum class EKind : uint8_t {
@@ -471,6 +496,24 @@ struct CRowFinding {
   /// a call the maker's solve sees (CFlowEngine::run, closureOutParameters).
   const CXXRecordDecl *OutParameterOf = nullptr;
   const VarDecl *OutParameter = nullptr;
+  /// Of the phase rows' Changed finding: how the view leaves (EHandOut), and
+  /// what it is kept in, given to or converted to.
+  EHandOut HandOut = EHandOut::None;
+  const NamedDecl *HandOutTo = nullptr;
+  const CXXRecordDecl *HandOutClosure = nullptr;
+  QualType HandOutType;
+  /// One defect, one report (the ninth review's message 7): of a removal,
+  /// the local the removed object is reached through (its pointer loaded),
+  /// and the expression giving the removed operand; of a hand-out, the local
+  /// it is put in (PutInCaptured) and the expression its conversion makes
+  /// (Converted). A hand-out a removal of the same member is reached through
+  /// becomes a note of the removal's report (ActorPhaseCheck).
+  const VarDecl *ThroughLocal = nullptr;
+  const Stmt *ThroughValue = nullptr;
+  /// Of the phase rows' finding at a conversion (EOp::Pointer) placed at its
+  /// expression: placed at what a cast converts, as written (the ninth
+  /// review's message 10), and the type it converts to (FlowEntry).
+  bool bConversion = false;
 };
 
 /// The phase rule's removal events of the members a pointer of their class is

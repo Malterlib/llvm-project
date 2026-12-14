@@ -67,9 +67,9 @@ namespace NE
 		TCVector<CState> mp_Holders;
 		TCVector<int> mp_Numbers;
 		void f_E1() { fg_Reset(*mp_Owners[0]); } // W (an owner element's object)
-// CHECK-MESSAGES: :[[@LINE-1]]:17: warning: 'm_Items' is declared to lose entries only in Destroy, but {{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:17: warning: 'm_Items' is given here by non-const reference or pointer to{{.*}}
 		void f_E2() { fg_Reset(mp_Holders[0]); } // W (a holder element)
-// CHECK-MESSAGES: :[[@LINE-1]]:17: warning: 'm_Items' is declared to lose entries only in Destroy, but {{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:17: warning: 'm_Items' is given here by non-const reference or pointer to{{.*}}
 		void f_E3() { fg_Reset(mp_Numbers[0]); } // C (a number)
 		void f_E4() { (void)mp_Owners[0]->m_Items; } // C (only read)
 	};
@@ -112,7 +112,7 @@ namespace NB
 		DMibActorEntries(Destroy) TCPool<CE> mp_Pool;
 		CState mp_State;
 		void f_B1() { mp_Pool.f_ResetOther(mp_State); } // W (a holder given)
-// CHECK-MESSAGES: :[[@LINE-1]]:17: warning: 'm_Items' is declared to lose entries only in Destroy, but {{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:17: warning: 'm_Items' is given here by non-const reference or pointer to{{.*}}
 		void f_B2() { mp_Pool.f_Clear(); } // W (the lists: a removal from the pool)
 // CHECK-MESSAGES: :[[@LINE-1]]:17: warning: 'mp_Pool' is declared to lose entries only in Destroy, but {{.*}}
 		void f_B3() { mp_Pool.f_ReadOther(mp_State); } // C (a const view)
@@ -131,8 +131,8 @@ namespace NK
 		void f_K1() { auto Key = fg_RandomID(mp_Nodes[7].m_Owned); mp_Nodes[7].m_Owned[Key]; mp_Nodes[7].m_Owned.f_Remove(Key); } // C
 		void f_K2() { auto Key = fg_RandomID(mp_Nodes[0x10].m_Owned); mp_Nodes[16].m_Owned[Key]; mp_Nodes[0x10].m_Owned.f_Remove(Key); } // C (one value)
 		void f_K3() { auto Key = fg_RandomID(mp_Nodes[7].m_Owned); mp_Nodes[7].m_Owned[Key]; mp_Nodes[8].m_Owned.f_Remove(Key); } // W
-// CHECK-MESSAGES: :[[@LINE-1]]:88: warning: 'm_Owned' is declared to lose entries only in Destroy and Owner, but {{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:88: warning: 'm_Owned' is declared to lose entries only in Destroy, but i{{.*}}
 		void f_K4(int _i) { auto Key = fg_RandomID(mp_Nodes[_i].m_Owned); mp_Nodes[_i].m_Owned[Key]; mp_Nodes[_i].m_Owned.f_Remove(Key); } // W (not a constant)
-// CHECK-MESSAGES: :[[@LINE-1]]:96: warning: 'm_Owned' is declared to lose entries only in Destroy and Owner, but {{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:96: warning: 'm_Owned' is declared to lose entries only in Destroy, but i{{.*}}
 	};
 }

@@ -23,6 +23,7 @@
 #include "clang/ASTMatchers/ASTMatchFinder.h"
 #include "llvm/ADT/DenseSet.h"
 #include "llvm/ADT/ScopeExit.h"
+#include "llvm/Support/Regex.h"
 
 using namespace clang::ast_matchers;
 
@@ -2572,6 +2573,7 @@ void ActorPhaseCheck::onEndOfTranslationUnit() {
 
 static bool rootRemovesFrom(const Decl *Owner, const FieldDecl *Member,
                             ASTContext &Context);
+static std::string diagnosticName(const NamedDecl *Named, ASTContext &Context);
 
 void ActorPhaseCheck::runNewEngine(ASTContext &Context) {
   const bool bPhaseRows = DebugPhaseRows == "on" ||
@@ -2705,8 +2707,74 @@ void ActorPhaseCheck::runNewEngine(ASTContext &Context) {
             << flow::annotationName(flow::EAnnotation::ActorEntryCleared);
     }
   }
-  for (const CStaticFinding &Each : Run.Findings)
-    reportStatic(Each, Context);
+  // One defect, one report (the ninth review's message 7; the rows alone): a
+  // hand-out that a removal of the same member is reached through, its view
+  // put in the local whose pointer the removal loads, or its conversion the
+  // value the removal is given, is a note of the removal's report.
+  llvm::DenseMap<size_t, llvm::SmallVector<size_t, 1>> NotesOf;
+  llvm::DenseSet<size_t> Noted;
+  if (DebugPhaseRows == "on")
+    for (size_t i = 0; i < Run.Findings.size(); ++i) {
+      const CStaticFinding &HandOut = Run.Findings[i];
+      if (HandOut.Annotation != flow::EAnnotation::ActorEntries ||
+          HandOut.Kind != EStaticKind::Changed ||
+          HandOut.HandOut == flow::EHandOut::None ||
+          (!HandOut.ThroughLocal && !HandOut.ThroughValue))
+        continue;
+      for (size_t j = 0; j < Run.Findings.size(); ++j) {
+        const CStaticFinding &Removal = Run.Findings[j];
+        if (j == i || Removal.Annotation != HandOut.Annotation ||
+            Removal.Kind != EStaticKind::Changed ||
+            Removal.HandOut != flow::EHandOut::None ||
+            Removal.Declared != HandOut.Declared ||
+            !((HandOut.ThroughLocal &&
+               HandOut.ThroughLocal == Removal.ThroughLocal) ||
+              (HandOut.ThroughValue &&
+               HandOut.ThroughValue == Removal.ThroughValue)))
+          continue;
+        NotesOf[j].push_back(i);
+        Noted.insert(i);
+        break;
+      }
+    }
+  for (size_t i = 0; i < Run.Findings.size(); ++i) {
+    if (Noted.contains(i))
+      continue;
+    reportStatic(Run.Findings[i], Context);
+    if (const auto It = NotesOf.find(i); It != NotesOf.end())
+      for (const size_t Note : It->second) {
+        const CStaticFinding &HandOut = Run.Findings[Note];
+        diag(HandOut.At,
+             "%0 %select{is put here in %2|has its address converted "
+             "here}1, through which it loses entries there",
+             DiagnosticIDs::Note)
+            << HandOut.Declared
+            << (HandOut.HandOut == flow::EHandOut::Converted)
+            << (HandOut.HandOutTo ? diagnosticName(HandOut.HandOutTo, Context)
+                                  : std::string());
+      }
+  }
+}
+
+/// \p Named as a diagnostic names it, quoted, with each lambda in its
+/// template arguments named by its line, never by a path (the ninth review's
+/// message 6): `'f_BatchMap<(the lambda at line 61)>'`.
+static std::string diagnosticName(const NamedDecl *Named,
+                                  ASTContext &Context) {
+  std::string Name;
+  llvm::raw_string_ostream Stream(Name);
+  Named->getNameForDiagnostic(Stream, Context.getPrintingPolicy(),
+                              /*Qualified=*/false);
+  static const llvm::Regex Lambda("\\(lambda at [^()]*:([0-9]+):[0-9]+\\)");
+  llvm::SmallVector<llvm::StringRef, 2> Matches;
+  std::string Rest = Name, Result;
+  while (Lambda.match(Rest, &Matches)) {
+    const size_t At = Matches[0].data() - Rest.data();
+    Result += Rest.substr(0, At) + "(the lambda at line " + Matches[1].str() +
+              ")";
+    Rest = Rest.substr(At + Matches[0].size());
+  }
+  return "'" + Result + Rest + "'";
 }
 
 void ActorPhaseCheck::reportStatic(const CStaticFinding &Each,
@@ -2732,26 +2800,111 @@ void ActorPhaseCheck::reportStatic(const CStaticFinding &Each,
       // text: the member's class.)
       assert(Each.Where && "a phase rows finding names where it is");
       const NamedDecl *Where = Each.Where ? Each.Where : Field->getParent();
+      const std::string WhereName = diagnosticName(Where, Context);
       const unsigned EntryPhases = *Phases & ~ActorPhase_Owner;
       const StringRef Prefix =
           DebugPhaseRows == "both" ? "phase rows: " : "";
+      // A hand-out judged as a change where it is made (R2's list): what
+      // happened, then the rule (the ninth review's messages 3 to 5, 8;
+      // MESSAGES.md's hand-out rows). Owner is no phase: it is named by its
+      // own clause.
+      if (Each.HandOut != flow::EHandOut::None) {
+        std::string Format = "%0%1 ";
+        switch (Each.HandOut) {
+        case flow::EHandOut::None:
+        case flow::EHandOut::Kept:
+          Format += "is kept here in memory that outlives %3, through which "
+                    "it can lose entries later";
+          break;
+        case flow::EHandOut::KeptInMember:
+          Format += "is kept here in the member %2, through which it can "
+                    "lose entries after %3 returns";
+          break;
+        case flow::EHandOut::KeptByObject:
+          Format += Each.HandOutTo
+                        ? "is kept here by the %2 constructed from it, which "
+                          "can remove from it after %3 returns"
+                        : "is kept here by the object constructed from it, "
+                          "which can remove from it after %3 returns";
+          break;
+        case flow::EHandOut::PutInCaptured:
+          Format += Each.HandOutTo
+                        ? "is put here in %2, which a lambda captures by "
+                          "reference and can use after this"
+                        : "is put here in a local that a lambda captures by "
+                          "reference and can use after this";
+          break;
+        case flow::EHandOut::Captured:
+          Format += "is captured here by %2, which can run after %3 returns";
+          break;
+        case flow::EHandOut::Given:
+          Format += Each.HandOutTo
+                        ? "is given here by non-const reference or pointer "
+                          "to %2, which may remove from it"
+                        : "is given here by non-const reference or pointer to "
+                          "a function that may remove from it";
+          break;
+        case flow::EHandOut::Returned:
+          Format += "is returned here by non-const reference or pointer, so "
+                    "the callers of %3 can remove from it anywhere";
+          break;
+        case flow::EHandOut::Converted:
+          Format += Each.HandOutType.isNull()
+                        ? "has its address converted here, through which it "
+                          "can be changed anywhere"
+                        : "has its address converted here to %2, through "
+                          "which it can be changed anywhere";
+          break;
+        }
+        std::string What;
+        if (Each.HandOut == flow::EHandOut::Captured) {
+          const SourceManager &SM = Context.getSourceManager();
+          What = Each.HandOutClosure
+                     ? "the lambda at line " +
+                           std::to_string(SM.getExpansionLineNumber(
+                               Each.HandOutClosure->getLocation()))
+                     : "a lambda";
+        } else if (Each.HandOut == flow::EHandOut::Converted &&
+                   !Each.HandOutType.isNull())
+          What = "'" +
+                 Each.HandOutType.getAsString(Context.getPrintingPolicy()) +
+                 "'";
+        else if (Each.HandOutTo)
+          What = diagnosticName(Each.HandOutTo, Context);
+        if (!*Phases)
+          Format += "; it is declared to never lose entries, but is changed "
+                    "here in %3 by this; use a pointer or reference to const";
+        else if (!EntryPhases)
+          Format += "; it is declared to lose entries only by the calls that "
+                    "added them, but is changed here in %3 by this; use a "
+                    "pointer or reference to const";
+        else
+          Format += "; it is declared to lose entries only in %4, but is "
+                    "changed here in %3 by this; do this only in a function "
+                    "of %select{that phase|those phases}5 (DMibActorPhase), "
+                    "or use a pointer or reference to const";
+        diag(Each.At, Format)
+            << Prefix << Field << What << WhereName << phaseNames(EntryPhases)
+            << (llvm::popcount(EntryPhases) > 1);
+        return;
+      }
       if (!*Phases)
         diag(Each.At, "%0%1 is declared to never lose entries, but is "
                       "changed here in %2; remove its entries only in its "
                       "constructor or destructor")
-            << Prefix << Field << Where;
+            << Prefix << Field << WhereName;
       else if (!EntryPhases)
         diag(Each.At, "%0%1 is declared to lose entries only by the calls "
                       "that added them, but is changed here in %2; remove "
                       "only the entry this call added, by its fresh key")
-            << Prefix << Field << Where;
+            << Prefix << Field << WhereName;
       else
         diag(Each.At,
              "%0%1 is declared to lose entries only in %2, but is changed "
              "here in %3; change it in a function of %select{that "
              "phase|those phases}4 (DMibActorPhase)%select{|, or remove "
              "only the entry this call added, by its fresh key}5")
-            << Prefix << Field << phaseNames(*Phases) << Where
+            << Prefix << Field << phaseNames(EntryPhases) << WhereName
             << (llvm::popcount(EntryPhases) > 1)
             << ((*Phases & ActorPhase_Owner) != 0);
       return;
@@ -2795,7 +2948,8 @@ void ActorPhaseCheck::reportStatic(const CStaticFinding &Each,
                     "checked (DMibActorEntries); use it only through what the "
                     "check follows")
           << StringRef(DebugPhaseRows == "both" ? "phase rows: " : "")
-          << Each.Declared << (To != nullptr) << To;
+          << Each.Declared << (To != nullptr)
+          << (To ? diagnosticName(To, Context) : std::string());
       return;
     }
     // A removal from the member a pointer is declared to be cleared with
@@ -6422,7 +6576,7 @@ void ActorPhaseCheck::checkChange(const Expr *Site, const Expr *Object,
        "change it in a function of %select{that phase|those phases}3 "
        "(DMibActorPhase)%select{|, or remove only the entry this call added, "
        "by its fresh key}4")
-      << Field << phaseNames(Phases) << Where
+      << Field << phaseNames(EntryPhases) << Where
       << (llvm::popcount(EntryPhases) > 1)
       << ((Phases & ActorPhase_Owner) != 0);
 }

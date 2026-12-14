@@ -87,7 +87,7 @@ namespace NCopies
 		void f_MoveAssigned(CMap &_Out) { _Out = static_cast<CMap &&>(mp_Map); } // W
 // CHECK-MESSAGES: :[[@LINE-1]]:37: warning: 'mp_Map' is declared to lose entries only in Destroy, but is c{{.*}}
 		void f_User() { CUser User(mp_Map); (void)User; } // W: a class of no list
-// CHECK-MESSAGES: :[[@LINE-1]]:25: warning: 'mp_Map' is declared to lose entries only in Destroy, but is c{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:25: warning: 'mp_Map' is kept here by the 'CUser' constructed from it, wh{{.*}}
 		void f_CopyThenClear() { auto Copy = mp_Map; Copy.f_Clear(); mp_Map.f_Clear(); } // W: the copy's own clear is clean, the member's isn't
 // CHECK-MESSAGES: :[[@LINE-1]]:64: warning: 'mp_Map' is declared to lose entries only in Destroy, but is c{{.*}}
 	};

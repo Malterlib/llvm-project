@@ -184,7 +184,7 @@ struct CA : NMib::NConcurrency::CActor
 	CMap &fp_M()
 	{
 		return mp_M; // W
-// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_M' is declared to lose entries only in Destroy, but is c{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_M' is returned here by non-const reference or pointer, s{{.*}}
 	}
 	CMap const &fp_ConstM()
 	{
@@ -195,42 +195,42 @@ struct CA : NMib::NConcurrency::CActor
 		NPh::fg_TakeRef(mp_M); // C
 		NPh::fg_Keep(&mp_M); // C
 		(void)reinterpret_cast<unsigned long>(&mp_M); // W
-// CHECK-MESSAGES: :[[@LINE-1]]:9: warning: 'mp_M' is given away here where the check can't follow it, s{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:41: warning: 'mp_M' is given away here where the check can't follow it, s{{.*}}
 		(void)reinterpret_cast<unsigned long>(&mp_pH->m_M); // W
-// CHECK-MESSAGES: :[[@LINE-1]]:9: warning: 'm_M' is declared to lose entries only in Destroy, but is ch{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:41: warning: 'm_M' has its address converted here to 'unsigned long', thr{{.*}}
 	}
 	void f_Normal()
 	{
 		NPh::fg_TakeRef(mp_M); // W
-// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_M' is declared to lose entries only in Destroy, but is c{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_M' is given here by non-const reference or pointer to 'f{{.*}}
 		NPh::fg_TakeConst(mp_M); // C
 		NPh::fg_ClearBody(mp_M); // W
-// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_M' is declared to lose entries only in Destroy, but is c{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_M' is given here by non-const reference or pointer to 'f{{.*}}
 		NPh::fg_Keep(&mp_M); // W
-// CHECK-MESSAGES: :[[@LINE-1]]:16: warning: 'mp_M' is declared to lose entries only in Destroy, but is c{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:16: warning: 'mp_M' is kept here in memory that outlives 'f_Normal', thro{{.*}}
 		mp_M.f_ForEach([](auto &) {}); // W
-// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_M' is given away here, to 'f_ForEach<(lambda at /opt/Sou{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_M' is given away here, to 'f_ForEach<(the lambda at line{{.*}}
 		mp_M.f_Visit(); // W
 // CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_M' is given away here, to 'f_Visit', where the check can{{.*}}
 		(void)reinterpret_cast<unsigned long>(&mp_M); // W
-// CHECK-MESSAGES: :[[@LINE-1]]:9: warning: 'mp_M' is declared to lose entries only in Destroy, but is c{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:41: warning: 'mp_M' has its address converted here to 'unsigned long', th{{.*}}
 		struct { CMap *m_p; } Kept{&mp_M}; // W
-// CHECK-MESSAGES: :[[@LINE-1]]:30: warning: 'mp_M' is declared to lose entries only in Destroy, but is c{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:30: warning: 'mp_M' is kept here in the member 'm_p', through which it ca{{.*}}
 		(void)Kept;
 		void *pV = &mp_M; // W
-// CHECK-MESSAGES: :[[@LINE-1]]:14: warning: 'mp_M' is declared to lose entries only in Destroy, but is c{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:14: warning: 'mp_M' has its address converted here to 'void *', through w{{.*}}
 		(void)pV;
 		mp_Other = mp_M; // C
 		auto *pA = &mp_M + 0;
 		(void)pA->f_GetLen(); // C
 		(void)NPh::fg_IdBodiless(mp_M).f_GetLen(); // W
-// CHECK-MESSAGES: :[[@LINE-1]]:9: warning: 'mp_M' is declared to lose entries only in Destroy, but is c{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:9: warning: 'mp_M' is given here by non-const reference or pointer to 'f{{.*}}
 	}
 	DMibActorPhase(Destroy) void f_Phase()
 	{
 		NPh::fg_TakeRef(mp_M); // C
 		NPh::fg_Keep(&mp_M); // C
 		mp_M.f_ForEach([](auto &) {}); // W
-// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_M' is given away here, to 'f_ForEach<(lambda at /opt/Sou{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_M' is given away here, to 'f_ForEach<(the lambda at line{{.*}}
 	}
 };

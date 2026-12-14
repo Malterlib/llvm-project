@@ -38,7 +38,7 @@ struct CA : CPhaseActor
 	CA()
 	{
 		CMap *pM = &mp_M;
-// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_M' is given away here where the check can't follow it{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:14: warning: 'mp_M' is given away here where the check can't follow it, s{{.*}}
 		fg_TakePtrRef(pM); // W (given away)
 		auto It = mp_M.f_GetIterator();
 		fg_KeepIterator(It); // W (given away)

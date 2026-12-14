@@ -189,12 +189,12 @@ namespace NA33Handles
 // CHECK-MESSAGES-NEW: :[[@LINE-1]]:18: warning: '_pEntry' is declared to point to an entry of 'mp_ById' (DMibActorEntriesOf), bu{{.*}}
 			auto Reset = mp_ById.f_GetIterator();
 			Reset = _Other.mp_ById;
-// CHECK-MESSAGES-NEW: :[[@LINE-1]]:4: warning: 'mp_ById' is declared to lose entries only in Destroy, but is changed here in 'f{{.*}}
+// CHECK-MESSAGES-NEW: :[[@LINE-1]]:4: warning: 'mp_ById' is given here by non-const reference or pointer to{{.*}}
 			fp_UsePointer(Reset); // W: re-pointed at another map
 // CHECK-MESSAGES-NEW: :[[@LINE-1]]:18: warning: '_pEntry' is declared to point to an entry of 'mp_ById' (DMibActorEntriesOf), bu{{.*}}
 			auto Given = mp_ById.f_GetIterator();
 			fg_Repoint(Given);
-// CHECK-MESSAGES-NEW: :[[@LINE-1]]:4: warning: 'mp_ById' is declared to lose entries only in Destroy, but is changed here in 'f{{.*}}
+// CHECK-MESSAGES-NEW: :[[@LINE-1]]:4: warning: 'mp_ById' is given here by non-const reference or pointer to{{.*}}
 			fp_UsePointer(Given); // W: given by non-const reference
 // CHECK-MESSAGES-NEW: :[[@LINE-1]]:18: warning: '_pEntry' is declared to point to an entry of 'mp_ById' (DMibActorEntriesOf), bu{{.*}}
 			auto Captured = mp_ById.f_GetIterator();

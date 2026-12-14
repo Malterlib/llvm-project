@@ -212,7 +212,7 @@ struct CA : NMib::NConcurrency::CActor
 	CMap::CEntries f_Returned()
 	{
 		return mp_M.f_Entries(); // W
-// CHECK-MESSAGES: :[[@LINE-1]]:10: warning: 'mp_M' is declared to lose entries only in Destroy, but is c{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:10: warning: 'mp_M' is given here by non-const reference or pointer to 'f{{.*}}
 	}
 	void f_Generic()
 	{

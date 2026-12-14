@@ -49,9 +49,9 @@ namespace NA2
 		void f_E1() { *mp_SharedVec[0] = {}; } // W
 // CHECK-MESSAGES: :[[@LINE-1]]:17: warning: 'm_Items' is declared to lose entries only in Destroy, but {{.*}}
 		void f_E2() { fg_Reset(*mp_SharedVec[0]); } // W
-// CHECK-MESSAGES: :[[@LINE-1]]:17: warning: 'm_Items' is declared to lose entries only in Destroy, but {{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:17: warning: 'm_Items' is given here by non-const reference or pointer to{{.*}}
 		void f_E3() { fg_Reset(**mp_SharedMap.f_FindEqual(1)); } // W
-// CHECK-MESSAGES: :[[@LINE-1]]:17: warning: 'm_Items' is declared to lose entries only in Destroy, but {{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:17: warning: 'm_Items' is given here by non-const reference or pointer to{{.*}}
 		DMibActorPhase(Destroy) void f_E4() { *mp_SharedVec[0] = {}; } // C (the own holder, in its phase)
 		void f_E5() { (void)mp_SharedVec[0]->m_Items; } // C
 	};
@@ -74,7 +74,7 @@ namespace NA3
 		TCPool<CE> mp_Pool;
 		CState mp_State;
 		void f_T1() { mp_Pool.f_ResetOther(mp_State); } // W
-// CHECK-MESSAGES: :[[@LINE-1]]:17: warning: 'm_Items' is declared to lose entries only in Destroy, but {{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:17: warning: 'm_Items' is given here by non-const reference or pointer to{{.*}}
 		DMibActorPhase(Destroy) void f_T2() { mp_Pool.f_ResetOther(mp_State); } // C (in its phase)
 		void f_T3() { mp_Pool.f_Clear(); } // C (the pool's own entries aren't followed)
 	};

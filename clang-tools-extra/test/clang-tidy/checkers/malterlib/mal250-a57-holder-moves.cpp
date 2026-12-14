@@ -48,9 +48,9 @@ namespace NHolderMoves
 		TCUniquePointer<CState> mp_pState;
 
 		CState &fp_State() { return mp_State; } // W: a holder returned changeable (Assignment 67 A2; the rows, in the default union since Assignment 73)
-// CHECK-MESSAGES: :[[@LINE-1]]:24: warning: 'm_Items' is declared to lose entries only in Destroy, but i{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:24: warning: 'm_Items' is returned here by non-const reference or pointer{{.*}}
 		CState *fp_StatePtr() { return &mp_State; } // W (ROWS): the same
-// CHECK-MESSAGES: :[[@LINE-1]]:27: warning: 'm_Items' is declared to lose entries only in Destroy, but i{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:27: warning: 'm_Items' is returned here by non-const reference or pointer{{.*}}
 
 		void f_Accessor() { CState Moved = fg_Move(fp_State()); } // W: A1, H31
 // CHECK-MESSAGES: :[[@LINE-1]]:38: warning: 'm_Items' is declared to lose entries only in Destroy, but i{{.*}}

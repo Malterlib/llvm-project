@@ -35,17 +35,17 @@ namespace NRepresentationCasts
 		void f_R03() { g_Kept = std::bit_cast<uintptr>(&mp_State); } // W: a holder's address through std::bit_cast
 // CHECK-MESSAGES: :[[@LINE-1]]:27: warning: 'm_Items' is declared to lose entries only in Destroy{{.*}}
 		void f_R03b() { g_Kept = __builtin_bit_cast(uintptr, &mp_State); } // W: the builtin, its own expression class
-// CHECK-MESSAGES: :[[@LINE-1]]:28: warning: 'm_Items' is declared to lose entries only in Destroy{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:56: warning: 'm_Items' has its address converted here to 'uintptr', throu{{.*}}
 		void f_R06() { auto *pState = &mp_State; g_Kept = reinterpret_cast<uintptr>(pState); } // W: through an unchanged local
-// CHECK-MESSAGES: :[[@LINE-1]]:53: warning: 'm_Items' is declared to lose entries only in Destroy{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:79: warning: 'm_Items' has its address converted here to 'uintptr', throu{{.*}}
 		void f_R06b() { CApp *pSelf = this; g_Kept = std::bit_cast<uintptr>(pSelf); } // W: the actor's, through a local
 // CHECK-MESSAGES: :[[@LINE-1]]:48: warning: 'm_Items' is declared to lose entries only in Destroy{{.*}}
 		void f_R07() { g_pKept = std::launder(&mp_State); } // W: a laundered address kept as void *
-// CHECK-MESSAGES: :[[@LINE-1]]:28: warning: 'm_Items' is declared to lose entries only in Destroy{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:28: warning: 'm_Items' has its address converted here to 'void *', throug{{.*}}
 		void f_R08() { g_Kept = reinterpret_cast<uintptr>(std::addressof(mp_State)); } // W: std::addressof
-// CHECK-MESSAGES: :[[@LINE-1]]:27: warning: 'm_Items' is declared to lose entries only in Destroy{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:53: warning: 'm_Items' has its address converted here to 'uintptr', throu{{.*}}
 		void f_R09() { reinterpret_cast<CBytes &>(mp_State).m_Bytes[0] = 0; } // W: the object reinterpreted, a reference
-// CHECK-MESSAGES: :[[@LINE-1]]:18: warning: 'm_Items' is declared to lose entries only in Destroy{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:45: warning: 'm_Items' has its address converted here to 'CBytes', throug{{.*}}
 		void f_C01() { auto *pState = &mp_State; pState = nullptr; g_Kept = reinterpret_cast<uintptr>(pState); } // C: pointed elsewhere
 		void f_C02() { g_Kept = std::bit_cast<uintptr>(&mp_State.m_Other); } // C: not a holder
 		void f_C03() { CState const *pState = &mp_State; g_Kept = static_cast<uintptr>(pState != nullptr); } // C: a test

@@ -11,7 +11,7 @@ using namespace NMib::NConcurrency;
 using CMap = TCMap<NMib::NStr::CStr, int>;
 struct CState { DMibActorEntries(Destroy, Owner) CMap m_Owned; };
 struct CHelper { CState **m_ppCur = nullptr; void f_Repoint(CState *_pTo) { *m_ppCur = _pTo; } void f_Read() const {} }; // W (a holder's address, a pointer parameter's, kept in memory: A2)
-// CHECK-MESSAGES: :[[@LINE-1]]:77: warning: 'm_Owned' is declared to lose entries only in Destroy and Owner, but {{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:88: warning: 'm_Owned' is kept here in memory that outlives 'f_Repoint', {{.*}}
 void fg_Bodiless(CState **_ppCur);
 void fg_Other(int *_pValue);
 struct CApp : CPhaseActor
@@ -23,11 +23,11 @@ struct CApp : CPhaseActor
 	int *mp_pInt = nullptr;
 	// The pointer member re-pointed through what holds its address: W.
 	void f_A1() { auto K = fg_RandomID(mp_pCur->m_Owned); mp_pCur->m_Owned[K]; *mp_ppCur = mp_pOther; mp_pCur->m_Owned.f_Remove(K); } // W
-// CHECK-MESSAGES: :[[@LINE-1]]:{{[0-9]+}}: warning: 'm_Owned' is declared to lose entries only in Destroy and Owner, but {{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:{{[0-9]+}}: warning: 'm_Owned' is declared to lose entries only in Destroy, but i{{.*}}
 	void f_A4() { auto K = fg_RandomID(mp_pCur->m_Owned); mp_pCur->m_Owned[K]; mp_Helper.f_Repoint(mp_pOther); mp_pCur->m_Owned.f_Remove(K); } // W
-// CHECK-MESSAGES: :[[@LINE-1]]:{{[0-9]+}}: warning: 'm_Owned' is declared to lose entries only in Destroy and Owner, but {{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:{{[0-9]+}}: warning: 'm_Owned' is declared to lose entries only in Destroy, but i{{.*}}
 	void f_A7() { auto K = fg_RandomID(mp_pCur->m_Owned); mp_pCur->m_Owned[K]; fg_Bodiless(mp_ppCur); mp_pCur->m_Owned.f_Remove(K); } // W
-// CHECK-MESSAGES: :[[@LINE-1]]:{{[0-9]+}}: warning: 'm_Owned' is declared to lose entries only in Destroy and Owner, but {{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:{{[0-9]+}}: warning: 'm_Owned' is declared to lose entries only in Destroy, but i{{.*}}
 	// Nothing in between that can write it: C.
 	void f_A6() { auto K = fg_RandomID(mp_pCur->m_Owned); mp_pCur->m_Owned[K]; mp_pCur->m_Owned.f_Remove(K); } // C
 	void f_A8() { auto K = fg_RandomID(mp_pCur->m_Owned); mp_pCur->m_Owned[K]; mp_Helper.f_Read(); mp_pCur->m_Owned.f_Remove(K); } // C (a const call)

@@ -66,7 +66,7 @@ struct CApp : CActor
 	{
 		auto &Internal = *mp_pInternal;
 		mp_fKept = [pThis = &Internal]() { g_pKept = pThis; }; // W (kept in the body)
-// CHECK-MESSAGES: :[[@LINE-1]]:38: warning: 'm_Items' is declared to lose entries only in Destroy, but {{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:48: warning: 'm_Items' is kept here in memory that outlives 'f_A5', throu{{.*}}
 	}
 	void f_A6()
 	{
@@ -93,7 +93,7 @@ struct CApp : CActor
 	{
 		auto &Internal = *mp_pInternal;
 		mp_fKept = [pThis = &Internal]() { pThis->m_pLinks->m_pNext->m_pNext->m_pNext->m_pNext->m_pNext->m_pNext->m_pNext->m_Items.f_Clear(); }; // W at the capture (the closure's root is refused; the walk reports the body's removal in the union)
-// CHECK-MESSAGES: :[[@LINE-1]]:23: warning: 'm_Items' is declared to lose entries only in Destroy, but {{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:23: warning: 'm_Items' is captured here by the lambda at line 95, which c{{.*}}
 // CHECK-MESSAGES-UNION: :[[@LINE-2]]:38: warning: 'm_Items' is declared to lose entries only in Destroy, but {{.*}}
 // CHECK-MESSAGES: :[[@LINE-3]]:38: warning: 'operator()' is not analysed by the malterlib checks because it uses a chain {{.*}}
 	}
@@ -101,6 +101,6 @@ struct CApp : CActor
 	{
 		auto &Internal = *mp_pInternal;
 		mp_fKept = [pThis = &Internal](auto...) { (void)pThis; }; // W at the capture (a generic closure with no specialization: no root)
-// CHECK-MESSAGES: :[[@LINE-1]]:23: warning: 'm_Items' is declared to lose entries only in Destroy, but {{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:23: warning: 'm_Items' is captured here by the lambda at line 103, which {{.*}}
 	}
 };

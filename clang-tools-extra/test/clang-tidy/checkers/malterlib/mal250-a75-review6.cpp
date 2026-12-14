@@ -44,16 +44,16 @@ struct CApp : CPhaseActor
 
 	// A1
 	void f_NA1() { (void)NMine::fg_Move(mp_State); } // C (the lit options' bare fg_Move: their trust) / W (QUALIFIED)
-// CHECK-MESSAGES-QUALIFIED: :[[@LINE-1]]:23: warning: 'm_Items' is declared to lose entries only in Destroy, but {{.*}}
+// CHECK-MESSAGES-QUALIFIED: :[[@LINE-1]]:23: warning: 'm_Items' is given here by non-const reference or pointer to{{.*}}
 	void f_NA1b() { (void)NMib::fg_Move(mp_State); } // C (the framework's: the list's, its result followed)
 	// A2
 	void f_NA2() { fg_ResetPointee(mp_pAuto); } // W (generic code given the owner reaches what it refers to)
-// CHECK-MESSAGES: :[[@LINE-1]]:17: warning: 'm_Items' is declared to lose entries only in Destroy, but {{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:17: warning: 'm_Items' is given here by non-const reference or pointer to{{.*}}
 	void f_NA2b() { (void)fg_ReadPointee(mp_pAuto); } // C (a const view)
 	void f_NA2c() { mp_pAuto = nullptr; } // C (replacing the owner itself ends nothing)
 	void f_NA2d() { TCAutoClearPtr<CState> pLocal; pLocal = &mp_State; fg_ResetPointee(pLocal); } // W (S17: a local owner of the pointer kind)
-// CHECK-MESSAGES: :[[@LINE-1]]:49: warning: 'm_Items' is declared to lose entries only in Destroy, but {{.*}}
-// CHECK-MESSAGES: :[[@LINE-2]]:69: warning: 'm_Items' is declared to lose entries only in Destroy, but {{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:49: warning: 'm_Items' is given here by non-const reference or pointer to{{.*}}
+// CHECK-MESSAGES: :[[@LINE-2]]:69: warning: 'm_Items' is given here by non-const reference or pointer to{{.*}}
 	// A3
 	void f_NA3() { TCSharedPointer<CState> pLocal(new CState); fg_Fill(pLocal); pLocal->m_Items.f_Clear(); } // W
 // CHECK-MESSAGES: :[[@LINE-1]]:78: warning: 'm_Items' is declared to lose entries only in Destroy, but {{.*}}
@@ -67,6 +67,6 @@ struct CApp : CPhaseActor
 	void f_NA4b() { fg_ReadDerived(static_cast<CMapDerived const &>(mp_Items)); } // C (a const view)
 	// S9
 	void f_NS9() { alignas(CResets) unsigned char Buffer[sizeof(CResets)]; std::construct_at(reinterpret_cast<CResets *>(Buffer), &mp_State); } // W
-// CHECK-MESSAGES: :[[@LINE-1]]:73: warning: 'm_Items' is declared to lose entries only in Destroy, but {{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:73: warning: 'm_Items' is given here by non-const reference or pointer to{{.*}}
 	void f_NS9b() { alignas(CReads) unsigned char Buffer[sizeof(CReads)]; std::construct_at(reinterpret_cast<CReads *>(Buffer), &mp_State); } // C
 };

@@ -1894,7 +1894,17 @@ private:
   /// The finding \p Kind at \p Made of \p Member, at \p At (none: the
   /// instruction's source).
   void entriesReport(const CInstruction &Made, CRowFinding::EKind Kind,
-                     const FieldDecl *Member, const Stmt *At = nullptr);
+                     const FieldDecl *Member, const Stmt *At = nullptr,
+                     EEntriesHow How = EEntriesHow::Removed);
+  /// What the report's text of a change at \p Made, judged as \p How, says
+  /// happened (EHandOut: how the view leaves, by the instruction that makes
+  /// the hand-out), and what a removal is reached through (one defect, one
+  /// report), into \p Finding.
+  void entriesHandOut(const CInstruction &Made, EEntriesHow How,
+                      CRowFinding &Finding) const;
+  /// The local variable whose pointer \p Operand is loaded from and
+  /// dereferenced (`p->f_Clear()`: `p`), or null.
+  const VarDecl *throughLocal(COperand Operand) const;
   /// THE HOLDERS OF THE PHASE ROWS (sinks 3 to 6; Assignment 61 item 2): the
   /// finding of \p How at \p Made on the solver's place \p Place, an object
   /// that holds members declared DMibActorEntries (phaseHeldEntries: a holder
@@ -12216,7 +12226,7 @@ void CVerification::entriesHolder(const CInstruction &Made, EEntriesHow How,
       Kind = CRowFinding::EKind::Unfollowed;
       break;
     }
-    entriesReport(Made, Kind, Member, At);
+    entriesReport(Made, Kind, Member, At, How);
   }
 }
 
@@ -12418,7 +12428,7 @@ void CVerification::entriesJudge(const CInstruction &Made, EEntriesHow How,
     Finding.Kind = CRowFinding::EKind::Unfollowed;
     break;
   }
-  return entriesReport(Made, Finding.Kind, Member, At);
+  return entriesReport(Made, Finding.Kind, Member, At, How);
 }
 
 void CVerification::entriesRepresentation(const CInstruction &Made,
@@ -13010,15 +13020,35 @@ void CVerification::silent(ESilent Reason, const CInstruction &Made) {
 
 void CVerification::entriesReport(const CInstruction &Made,
                                   CRowFinding::EKind Kind,
-                                  const FieldDecl *Member, const Stmt *At) {
+                                  const FieldDecl *Member, const Stmt *At,
+                                  EEntriesHow How) {
   CRowFinding Finding;
   Finding.Kind = Kind;
   Finding.Annotation = EAnnotation::ActorEntries;
   Finding.At = At ? At : Made.Source;
+  // (The ninth review's message 10: a view stored or converted is reported at
+  // the value stored or converted, `&mp_Map` of `mp_pBody = &mp_Map`, not at
+  // the start of the whole expression; a capture at the capture.)
+  if (How != EEntriesHow::Removed && Finding.At == Made.Source &&
+      Made.Op == EOp::Store && !Made.Operands.empty() &&
+      !(Made.Target.Kind == EOperand::Place &&
+        isCaptureMember(Solver.place(Made.Target.Id)))) {
+    const Stmt *Value =
+        !Made.OperandSources.empty() ? Made.OperandSources[0] : nullptr;
+    if (!Value && Made.Operands[0].Kind == EOperand::Register &&
+        Made.Operands[0].Id < IR.RegisterSources.size())
+      Value = IR.RegisterSources[Made.Operands[0].Id];
+    if (Value)
+      Finding.At = Value;
+  }
+  // (Of a conversion: placed at what it converts, as written, FlowEntry.)
+  Finding.bConversion = Made.Op == EOp::Pointer && Finding.At == Made.Source;
   Finding.Anchor = Made.Anchor;
   Finding.Declared = Member;
   fixedWhere(Made, Finding.Where, Finding.WhereKind,
              /*bGenericInEnclosing=*/true);
+  if (Kind == CRowFinding::EKind::Changed)
+    entriesHandOut(Made, How, Finding);
   // (Of a keeping the closure's body follows: the closure root's to settle,
   // CFlowEngine::run.)
   // (Of a closure called where it is made: its body is this root's, which
@@ -13039,6 +13069,136 @@ void CVerification::entriesReport(const CInstruction &Made,
     Finding.OutParameter = OutParameter;
   }
   Report(Finding);
+}
+
+void CVerification::entriesHandOut(const CInstruction &Made, EEntriesHow How,
+                                   CRowFinding &Finding) const {
+  // A removal (R1): what it is reached through, the operand judged.
+  if (How == EEntriesHow::Removed && Made.Op != EOp::Pointer) {
+    if (const COperand *Removed = FreshRemovalOperand) {
+      if (Removed->Kind == EOperand::Register &&
+          Removed->Id < IR.RegisterSources.size())
+        Finding.ThroughValue = IR.RegisterSources[Removed->Id];
+      Finding.ThroughLocal = throughLocal(*Removed);
+    }
+    return;
+  }
+  // H4: returned.
+  if (Made.bCoreturn || Made.bYield || Made.Op == EOp::Ret) {
+    Finding.HandOut = EHandOut::Returned;
+    return;
+  }
+  switch (Made.Op) {
+  // H5: its address converted (also a holder's, R3.1: a view of its
+  // representation, judged as a removal of what it holds).
+  case EOp::Pointer:
+    // (To what: the type its expression has, FlowEntry.)
+    Finding.HandOut = EHandOut::Converted;
+    if (Made.Result && Made.Result < IR.RegisterSources.size())
+      Finding.ThroughValue = IR.RegisterSources[Made.Result];
+    return;
+  case EOp::Store: {
+    // H3: a closure's store into its maker's local captured by reference.
+    if (OutParameter) {
+      Finding.HandOut = EHandOut::PutInCaptured;
+      Finding.HandOutTo = OutParameter;
+      Finding.ThroughLocal = OutParameter;
+      return;
+    }
+    if (Made.Target.Kind != EOperand::Place) {
+      Finding.HandOut = EHandOut::Kept;
+      return;
+    }
+    const CPlace &Into = Solver.place(Made.Target.Id);
+    // H3: captured by a closure (its capture member).
+    if (isCaptureMember(Into)) {
+      Finding.HandOut = EHandOut::Captured;
+      if (const int Closure = Solver.parentOf(Made.Target.Id); Closure >= 0)
+        Finding.HandOutClosure =
+            classOf(Solver.placeType(static_cast<unsigned>(Closure)));
+      return;
+    }
+    // H3: a local that a closure captures by reference (a store into it is
+    // judged where it is made only then).
+    if ((Into.Root == ERoot::Local || Into.Root == ERoot::Captured) &&
+        Into.Path.empty())
+      if (const auto *Local = dyn_cast_or_null<VarDecl>(Into.anchorDecl())) {
+        Finding.HandOut = EHandOut::PutInCaptured;
+        Finding.HandOutTo = Local;
+        Finding.ThroughLocal = Local;
+        return;
+      }
+    // H2: kept in a member.
+    if (!Into.Path.empty() && Into.Path.back().Kind == EStep::Field)
+      if (const auto *Field =
+              dyn_cast_or_null<FieldDecl>(Into.Path.back().Declaration)) {
+        Finding.HandOut = EHandOut::KeptInMember;
+        Finding.HandOutTo = Field;
+        return;
+      }
+    Finding.HandOut = EHandOut::Kept;
+    return;
+  }
+  case EOp::Construct:
+    // H2: kept by the object constructed from it.
+    if (How != EEntriesHow::Given) {
+      const auto *Constructor =
+          dyn_cast_or_null<CXXConstructorDecl>(Made.Declaration);
+      Finding.HandOut = EHandOut::KeptByObject;
+      Finding.HandOutTo = Constructor ? Constructor->getParent() : nullptr;
+      return;
+    }
+    [[fallthrough]];
+  case EOp::Call:
+    // H1, H8, H9: given to the function the call names.
+    Finding.HandOut = EHandOut::Given;
+    Finding.HandOutTo = dyn_cast_or_null<FunctionDecl>(Made.Declaration);
+    return;
+  default:
+    Finding.HandOut = EHandOut::Kept;
+    return;
+  }
+}
+
+const VarDecl *CVerification::throughLocal(COperand Operand) const {
+  // (A pointer loaded from the variable and dereferenced, through the steps
+  // that keep what it designates: a member, a base.)
+  bool bDeref = false;
+  for (unsigned n = 0; n < 8; ++n) {
+    if (Operand.Kind == EOperand::Place || Operand.Kind == EOperand::Address) {
+      const CPlace &Place = Solver.place(Operand.Id);
+      if ((Place.Root != ERoot::Local && Place.Root != ERoot::Captured) ||
+          Place.Path.empty() || Place.Path.front().Kind != EStep::Deref)
+        return nullptr;
+      return dyn_cast_or_null<VarDecl>(Place.anchorDecl());
+    }
+    const CInstruction *Defined = definition(Operand);
+    if (!Defined || !stepBase(*Defined))
+      return nullptr;
+    switch (Defined->Op) {
+    case EOp::Load: {
+      const COperand From = stepBase(*Defined);
+      if (!bDeref ||
+          (From.Kind != EOperand::Place && From.Kind != EOperand::Address))
+        return nullptr;
+      const CPlace &Place = Solver.place(From.Id);
+      if ((Place.Root != ERoot::Local && Place.Root != ERoot::Captured) ||
+          !Place.Path.empty())
+        return nullptr;
+      return dyn_cast_or_null<VarDecl>(Place.anchorDecl());
+    }
+    case EOp::Deref:
+      bDeref = true;
+      [[fallthrough]];
+    case EOp::Field:
+    case EOp::Base:
+      Operand = stepBase(*Defined);
+      continue;
+    default:
+      return nullptr;
+    }
+  }
+  return nullptr;
 }
 
 const CXXRecordDecl *

@@ -21,7 +21,7 @@ struct CD3 : CPhaseActor
 	// The closure is a function of its own: both reports.
 	void f_D3() { mp_States[1].m_Items.f_Clear(); [this] { fg_Visit(mp_States); }(); } // W twice
 // CHECK-MESSAGES: :[[@LINE-1]]:16: warning: 'm_Items' is declared to lose entries only in Destroy, but is changed here in 'f_D3'{{.*}}
-// CHECK-MESSAGES: :[[@LINE-2]]:57: warning: 'm_Items' is declared to lose entries only in Destroy, but is changed here in 'f_D3'{{.*}}
+// CHECK-MESSAGES: :[[@LINE-2]]:57: warning: 'm_Items' is given here by non-const reference or pointer to{{.*}}
 	// The same kind, member and line in one function: shown once (another actor's removal, the walk's; the own one
 	// through a summary, the rows').
 	void f_V1() { mp_pOther->mp_A.m_Items.f_Clear(); fg_Keep(const_cast<CMap *>(&fg_Pick(mp_A, mp_B, 2))); } // W, once

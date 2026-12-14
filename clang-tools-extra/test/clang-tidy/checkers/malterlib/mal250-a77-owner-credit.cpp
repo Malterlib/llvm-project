@@ -100,7 +100,7 @@ inline TCFuture<int> CApp::CImpl::f_Bad1()
 	auto Handle = g_ActorSubscription / [pThis, Other]() -> TCFuture<int>
 		{
 			pThis->mp_Uploads.f_Remove(Other); // W
-// CHECK-MESSAGES: :[[@LINE-1]]:{{[0-9]+}}: warning: 'mp_Uploads' is declared to lose entries only in Destroy and Owner, but {{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:{{[0-9]+}}: warning: 'mp_Uploads' is declared to lose entries only in Destroy, bu{{.*}}
 			co_return 0;
 		}
 	;
@@ -187,7 +187,7 @@ inline TCFuture<int> CApp::CImpl::f_Bad2()
 	NMib::NStr::CStr DeleteID = fg_RandomID(pThis->mp_Uploads);
 	pThis->mp_Uploads[DeleteID];
 	auto RemoveDelete = g_OnScopeExit / [&] { DeleteID = "x"; pThis->mp_Uploads.f_Remove(DeleteID); }; // W
-// CHECK-MESSAGES: :[[@LINE-1]]:{{[0-9]+}}: warning: 'mp_Uploads' is declared to lose entries only in Destroy and Owner, but {{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:{{[0-9]+}}: warning: 'mp_Uploads' is declared to lose entries only in Destroy, bu{{.*}}
 	co_return 0;
 }
 // Another closure capturing pThis by reference writes it: no credit.
@@ -199,7 +199,7 @@ inline TCFuture<int> CApp::CImpl::f_Bad3(CApp *_pOther)
 	auto fSwitch = [&] { pThis = _pOther; };
 	fSwitch();
 	auto RemoveDelete = g_OnScopeExit / [&] { pThis->mp_Uploads.f_Remove(DeleteID); }; // W
-// CHECK-MESSAGES: :[[@LINE-1]]:{{[0-9]+}}: warning: 'mp_Uploads' is declared to lose entries only in Destroy and Owner, but {{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:{{[0-9]+}}: warning: 'mp_Uploads' is declared to lose entries only in Destroy, bu{{.*}}
 	co_return 0;
 }
 // The maker changes pThis after the guard is made: no credit.
@@ -209,7 +209,7 @@ inline TCFuture<int> CApp::CImpl::f_Bad4(CApp *_pOther)
 	auto const DeleteID = fg_RandomID(pThis->mp_Uploads);
 	pThis->mp_Uploads[DeleteID];
 	auto RemoveDelete = g_OnScopeExit / [&] { pThis->mp_Uploads.f_Remove(DeleteID); }; // W
-// CHECK-MESSAGES: :[[@LINE-1]]:{{[0-9]+}}: warning: 'mp_Uploads' is declared to lose entries only in Destroy and Owner, but {{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:{{[0-9]+}}: warning: 'mp_Uploads' is declared to lose entries only in Destroy, bu{{.*}}
 	pThis = _pOther;
 	co_return 0;
 }
@@ -224,7 +224,7 @@ inline TCFuture<int> CApp::CImpl::f_Bad5()
 	auto Cleanup = g_ActorSubscription / [pThis, UploadID]() -> TCFuture<int>
 		{
 			pThis->mp_Uploads.f_Remove(UploadID); // W
-// CHECK-MESSAGES: :[[@LINE-1]]:{{[0-9]+}}: warning: 'mp_Uploads' is declared to lose entries only in Destroy and Owner, but {{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:{{[0-9]+}}: warning: 'mp_Uploads' is declared to lose entries only in Destroy, bu{{.*}}
 			co_return 0;
 		}
 	;

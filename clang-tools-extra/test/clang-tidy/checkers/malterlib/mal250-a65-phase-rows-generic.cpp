@@ -72,19 +72,19 @@ struct CApp : CPhaseActor
 	TCKeyedState<int> mp_Keyed;
 
 	void f_G1() { mp_Optional.f_Emplace(); } // W: a class template's member function given its object
-// CHECK-MESSAGES: :[[@LINE-1]]:16: warning: 'm_Items' is declared to lose entries only in Destroy, but i{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:16: warning: 'm_Items' is given here by non-const reference or pointer to{{.*}}
 	void f_G2() { mp_Box.f_Reset(); } // W (what it holds by value is a holder's, not a container's element: one report, Assignment 70)
-// CHECK-MESSAGES: :[[@LINE-1]]:16: warning: 'm_Items' is declared to lose entries only in Destroy, but i{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:16: warning: 'm_Items' is given here by non-const reference or pointer to{{.*}}
 	void f_G3() { TCRef<CState> Ref{&mp_State}; fg_ResetRef(Ref); } // W: through an aggregate holding a pointer (and the holder's address kept in the aggregate, Assignment 67 A2)
-// CHECK-MESSAGES: :[[@LINE-1]]:34: warning: 'm_Items' is declared to lose entries only in Destroy, but i{{.*}}
-// CHECK-MESSAGES: :[[@LINE-2]]:46: warning: 'm_Items' is declared to lose entries only in Destroy, but i{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:34: warning: 'm_Items' is kept here in the member 'm_pValue', through whi{{.*}}
+// CHECK-MESSAGES: :[[@LINE-2]]:46: warning: 'm_Items' is given here by non-const reference or pointer to{{.*}}
 	void f_G4() { CState *pState = &mp_State; fg_ResetPointer(&pState); } // W: through a pointer to a pointer (and the holder's address kept in a local whose address is given, Assignment 67 A2)
-// CHECK-MESSAGES: :[[@LINE-1]]:16: warning: 'm_Items' is declared to lose entries only in Destroy, but i{{.*}}
-// CHECK-MESSAGES: :[[@LINE-2]]:44: warning: 'm_Items' is declared to lose entries only in Destroy, but i{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:33: warning: 'm_Items' is put here in 'pState', which a lambda captures b{{.*}}
+// CHECK-MESSAGES: :[[@LINE-2]]:44: warning: 'm_Items' is given here by non-const reference or pointer to{{.*}}
 	void f_G5() { std::ranges::destroy_at(&mp_State); } // W: a function object's call operator
-// CHECK-MESSAGES: :[[@LINE-1]]:16: warning: 'm_Items' is declared to lose entries only in Destroy, but i{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:16: warning: 'm_Items' is given here by non-const reference or pointer to{{.*}}
 	void f_G6() { g_Reset(mp_State); } // W
-// CHECK-MESSAGES: :[[@LINE-1]]:16: warning: 'm_Items' is declared to lose entries only in Destroy, but i{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:16: warning: 'm_Items' is given here by non-const reference or pointer to{{.*}}
 	void f_G7() { auto fReset = [](auto &_Value) { _Value = {}; }; fReset(mp_State); } // W: a generic lambda held in a local
 // CHECK-MESSAGES: :[[@LINE-1]]:49: warning: 'm_Items' is declared to lose entries only in Destroy, but i{{.*}}
 	void f_G8() { fg_Read(mp_State); } // C: a const view

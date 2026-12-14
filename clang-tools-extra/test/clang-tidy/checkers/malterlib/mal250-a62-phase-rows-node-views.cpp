@@ -127,7 +127,7 @@ namespace NViews
 		void f_GiveView()
 		{
 			fg_Give(m_Listen.f_Entries()); // W
-// CHECK-MESSAGES: :[[@LINE-1]]:4: warning: 'm_Listen' is declared to lose entries only in Destroy, but {{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:4: warning: 'm_Listen' is given here by non-const reference or pointer t{{.*}}
 // CHECK-MESSAGES: :[[@LINE-2]]:4: warning: 'm_Listen' loses an entry here in 'f_GiveView', but 'm_pPrim{{.*}}
 		}
 	};

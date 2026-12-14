@@ -158,9 +158,9 @@ namespace NNY8
 		void f_Line() { mp_Items.f_Clear(); auto fKeep = [this] { mp_pCurrent = &mp_State; }; fKeep(); } // NY8
 // CHECK-MESSAGES-OFF: :[[@LINE-1]]:19: warning: 'mp_Items' is declared to lose entries only in Destroy, but{{.*}}
 // CHECK-MESSAGES-ON: :[[@LINE-2]]:19: warning: 'mp_Items' is declared to lose entries only in Destroy, but{{.*}}
-// CHECK-MESSAGES-ON: :[[@LINE-3]]:61: warning: 'm_Items' is declared to lose entries only in Destroy, but i{{.*}}
+// CHECK-MESSAGES-ON: :[[@LINE-3]]:75: warning: 'm_Items' is kept here in memory that outlives 'f_Line', thr{{.*}}
 // CHECK-MESSAGES-UNION: :[[@LINE-4]]:19: warning: 'mp_Items' is declared to lose entries only in Destroy, but{{.*}}
-// CHECK-MESSAGES-UNION: :[[@LINE-5]]:61: warning: 'm_Items' is declared to lose entries only in Destroy, but i{{.*}}
+// CHECK-MESSAGES-UNION: :[[@LINE-5]]:75: warning: 'm_Items' is kept here in memory that outlives 'f_Line', thr{{.*}}
 	};
 }
 
@@ -251,17 +251,17 @@ namespace NNY15
 			mp_Transfers[State.m_ID];
 			// NY15: a fresh key copied into a followed local struct member is an unchanged copy (the rows). FIXME(NY15): decided: silent; the union shows the walk's report.
 			mp_Transfers.f_Remove(State.m_ID); // NY15
-// CHECK-MESSAGES-OFF: :[[@LINE-1]]:4: warning: 'mp_Transfers' is declared to lose entries only in Destroy a{{.*}}
-// CHECK-MESSAGES-UNION: :[[@LINE-2]]:4: warning: 'mp_Transfers' is declared to lose entries only in Destroy a{{.*}}
+// CHECK-MESSAGES-OFF: :[[@LINE-1]]:4: warning: 'mp_Transfers' is declared to lose entries only in Destroy{{.*}}
+// CHECK-MESSAGES-UNION: :[[@LINE-2]]:4: warning: 'mp_Transfers' is declared to lose entries only in Destroy{{.*}}
 		}
 		void f_NeverAdded()
 		{
 			auto ID = fg_RandomID(mp_Owned);
 			// NY16: a fresh key never added: reported, also by the rows.
 			mp_Owned.f_Remove(ID); // NY16
-// CHECK-MESSAGES-OFF: :[[@LINE-1]]:4: warning: 'mp_Owned' is declared to lose entries only in Destroy and O{{.*}}
-// CHECK-MESSAGES-ON: :[[@LINE-2]]:4: warning: 'mp_Owned' is declared to lose entries only in Destroy and O{{.*}}
-// CHECK-MESSAGES-UNION: :[[@LINE-3]]:4: warning: 'mp_Owned' is declared to lose entries only in Destroy and O{{.*}}
+// CHECK-MESSAGES-OFF: :[[@LINE-1]]:4: warning: 'mp_Owned' is declared to lose entries only in Destroy{{.*}}
+// CHECK-MESSAGES-ON: :[[@LINE-2]]:4: warning: 'mp_Owned' is declared to lose entries only in Destroy, but {{.*}}
+// CHECK-MESSAGES-UNION: :[[@LINE-3]]:4: warning: 'mp_Owned' is declared to lose entries only in Destroy{{.*}}
 		}
 	};
 }
@@ -277,7 +277,7 @@ namespace NNY17
 			// NY17: a non-const iterator given to a function without a body: a change where given, also by the rows.
 			fg_Process(mp_Requests.f_GetIterator()); // NY17
 // CHECK-MESSAGES-OFF: :[[@LINE-1]]:4: warning: 'mp_Requests' is declared to lose entries only in Destroy, b{{.*}}
-// CHECK-MESSAGES-ON: :[[@LINE-2]]:4: warning: 'mp_Requests' is declared to lose entries only in Destroy, b{{.*}}
+// CHECK-MESSAGES-ON: :[[@LINE-2]]:4: warning: 'mp_Requests' is given here by non-const reference or pointe{{.*}}
 // CHECK-MESSAGES-UNION: :[[@LINE-3]]:4: warning: 'mp_Requests' is declared to lose entries only in Destroy, b{{.*}}
 		}
 	};
@@ -302,7 +302,7 @@ namespace NNY18
 			// FIXME(NY18): decided: an object too large for the solver's cells is "not analysed", said at the function (this shape is reported as given away by the keeping, H2).
 			Large.m_pLast = &mp_Items; // NY18
 // CHECK-MESSAGES-OFF: :[[@LINE-1]]:20: warning: 'mp_Items' is given away here where the check can't follow i{{.*}}
-// CHECK-MESSAGES-ON: :[[@LINE-2]]:4: warning: 'mp_Items' is given away here where the check can't follow i{{.*}}
+// CHECK-MESSAGES-ON: :[[@LINE-2]]:20: warning: 'mp_Items' is given away here where the check can't follow i{{.*}}
 // CHECK-MESSAGES-UNION: :[[@LINE-3]]:20: warning: 'mp_Items' is given away here where the check can't follow i{{.*}}
 			(void)Large;
 		}
@@ -356,7 +356,7 @@ namespace NU1
 			// U1: the address converted in a constructor: given away; in a function of the phases: allowed.
 			(void)reinterpret_cast<unsigned long>(&mp_Items); // U1 constructor
 // CHECK-MESSAGES-OFF: :[[@LINE-1]]:42: warning: 'mp_Items' is given away here where the check can't follow i{{.*}}
-// CHECK-MESSAGES-ON: :[[@LINE-2]]:10: warning: 'mp_Items' is given away here where the check can't follow i{{.*}}
+// CHECK-MESSAGES-ON: :[[@LINE-2]]:42: warning: 'mp_Items' is given away here where the check can't follow i{{.*}}
 // CHECK-MESSAGES-UNION: :[[@LINE-3]]:42: warning: 'mp_Items' is given away here where the check can't follow i{{.*}}
 		}
 		DMibActorPhase(Destroy) TCFuture<int> fp_Destroy() override

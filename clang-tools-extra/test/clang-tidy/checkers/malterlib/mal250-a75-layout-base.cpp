@@ -28,5 +28,5 @@ struct CA_L : CActor
 	TCArray_L<CH_L> mp_A;
 	void f_Run() { mp_D.f_Reset(); } // W
 	void f_RunArray() { mp_A.f_Reset(); } // W
-// CHECK-MESSAGES: :[[@LINE-1]]:22: warning: 'm_M' is declared to lose entries only in Destroy, but is changed here in 'f_RunArray'{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:22: warning: 'm_M' is given here by non-const reference or pointer to 'f_{{.*}}
 };

@@ -59,7 +59,7 @@ struct CGetters : CDistributedAppActor
 	void f_Kept()
 	{
 		fg_Keep(const_cast<TCMap<int, CEntry> *>(fp_Pointer())); // W
-		// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Items' is declared to lose entries only in Destroy, but is changed here in 'f_Kept'{{.*}}
+		// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Items' is given here by non-const reference or pointer t{{.*}}
 	}
 	void f_Read()
 	{
@@ -103,7 +103,7 @@ struct CFreshAdded : CDistributedAppActor
 		auto Other = fg_RandomID(mp_Owned);
 		mp_Owned[Key];
 		mp_Owned.f_Remove(Other); // W
-		// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Owned' is declared to lose entries only in Destroy and Owner, but is changed here in 'f_NeverAdded'{{.*}}
+		// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Owned' is declared to lose entries only in Destroy, but {{.*}}
 	}
 	void f_Added()
 	{
@@ -116,7 +116,7 @@ struct CFreshAdded : CDistributedAppActor
 		auto Key = fg_RandomID(mp_Owned);
 		mp_Held.m_Owned[Key];
 		mp_Owned.f_Remove(Key); // W
-		// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Owned' is declared to lose entries only in Destroy and Owner, but is changed here in 'f_AddedToOther'{{.*}}
+		// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Owned' is declared to lose entries only in Destroy, but {{.*}}
 	}
 	CFreshAdded()
 	{

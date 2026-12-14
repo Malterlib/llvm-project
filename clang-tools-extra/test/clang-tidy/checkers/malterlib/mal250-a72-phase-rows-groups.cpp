@@ -45,14 +45,14 @@ namespace NC
 		{
 			auto *pItems = &mp_Items;
 			(void)[&]() -> TCFuture<CMap *> { co_return pItems; }(); // W (at the closure)
-// CHECK-MESSAGES: :[[@LINE-1]]:11: warning: 'mp_Items' is declared to lose entries only in Destroy, but {{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:11: warning: 'mp_Items' is captured here by the lambda at line 47, which {{.*}}
 		}
 		void f_C2()
 		{
 			CMap *pItems = &mp_Other;
 			(void)[&]() -> TCFuture<CMap *> { co_return pItems; }(); // C
 			pItems = &mp_Items; // W (the closure may still see it)
-// CHECK-MESSAGES: :[[@LINE-1]]:4: warning: 'mp_Items' is declared to lose entries only in Destroy, but {{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:13: warning: 'mp_Items' is put here in 'pItems', which a lambda captures {{.*}}
 		}
 		void f_C3()
 		{
@@ -63,13 +63,13 @@ namespace NC
 		{
 			decltype(&mp_Items) aItems[] = {&mp_Items};
 			(void)[&]() -> TCFuture<CMap *> { co_return aItems[0]; }(); // W (an element of a local array)
-// CHECK-MESSAGES: :[[@LINE-1]]:11: warning: 'mp_Items' is declared to lose entries only in Destroy, but {{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:11: warning: 'mp_Items' is captured here by the lambda at line 65, which {{.*}}
 		}
 		void f_C5()
 		{
 			auto pLocal = mp_pState;
 			(void)[&]() -> TCFuture<CMap *> { co_return &pLocal->m_Items; }(); // W (a copy of a shared owner: the actor's state)
-// CHECK-MESSAGES: :[[@LINE-1]]:11: warning: 'm_Items' is declared to lose entries only in Destroy, but {{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:11: warning: 'm_Items' is captured here by the lambda at line 71, which c{{.*}}
 		}
 		void f_C6()
 		{
@@ -103,7 +103,7 @@ namespace NR
 			mp_fKept = [this]
 				{
 					mp_pHolder->m_Pool.mp_pImpl->m_Count = 0; // W (given away)
-// CHECK-MESSAGES: :[[@LINE-1]]:6: warning: 'm_Pool' is given away here {{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:45: warning: 'm_Pool' is given away here where the check can't follow it,{{.*}}
 				}
 			;
 		}
@@ -112,12 +112,12 @@ namespace NR
 			mp_fKept = [this]
 				{
 					mp_pHolder->m_Pool.mp_pImpl->m_Count = 0; // W (given away, also in its phase)
-// CHECK-MESSAGES: :[[@LINE-1]]:6: warning: 'm_Pool' is given away here {{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:45: warning: 'm_Pool' is given away here where the check can't follow it,{{.*}}
 				}
 			;
 		}
 		void f_R3() { mp_pHolder->m_Pool.mp_pImpl->m_Count = 0; } // W (given away)
-// CHECK-MESSAGES: :[[@LINE-1]]:17: warning: 'm_Pool' is given away here {{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:56: warning: 'm_Pool' is given away here where the check can't follow it,{{.*}}
 	};
 }
 
@@ -147,11 +147,11 @@ namespace NK
 		TCMap<int, CNode> mp_Nodes;
 		void f_K1() { auto Key = fg_RandomID(mp_Nodes[1].m_Owned); mp_Nodes[1].m_Owned[Key]; mp_Nodes[1].m_Owned.f_Remove(Key); } // C
 		void f_K2() { auto Key = fg_RandomID(mp_Nodes[1].m_Owned); mp_Nodes[1].m_Owned[Key]; mp_Nodes[2].m_Owned.f_Remove(Key); } // W (another element)
-// CHECK-MESSAGES: :[[@LINE-1]]:88: warning: 'm_Owned' is declared to lose entries only in Destroy and Owner, but {{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:88: warning: 'm_Owned' is declared to lose entries only in Destroy, but i{{.*}}
 		void f_K3() { auto Key = fg_RandomID(mp_Nodes[1].m_Owned); mp_Nodes[1].m_Owned[Key]; mp_Nodes.f_Clear(); mp_Nodes[1].m_Owned.f_Remove(Key); } // W (the clear; the collection changed between)
-// CHECK-MESSAGES: :[[@LINE-1]]:88: warning: 'm_Owned' is declared to lose entries only in Destroy and Owner, but {{.*}}
-// CHECK-MESSAGES: :[[@LINE-2]]:108: warning: 'm_Owned' is declared to lose entries only in Destroy and Owner, but {{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:88: warning: 'm_Owned' is declared to lose entries only in Destroy, but i{{.*}}
+// CHECK-MESSAGES: :[[@LINE-2]]:108: warning: 'm_Owned' is declared to lose entries only in Destroy, but i{{.*}}
 		void f_K4() { auto Key = fg_RandomID(mp_Nodes[1].m_Owned); mp_Nodes[1].m_Owned[Key]; mp_Nodes[3]; mp_Nodes[1].m_Owned.f_Remove(Key); } // W (an add between)
-// CHECK-MESSAGES: :[[@LINE-1]]:101: warning: 'm_Owned' is declared to lose entries only in Destroy and Owner, but {{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:101: warning: 'm_Owned' is declared to lose entries only in Destroy, but i{{.*}}
 	};
 }

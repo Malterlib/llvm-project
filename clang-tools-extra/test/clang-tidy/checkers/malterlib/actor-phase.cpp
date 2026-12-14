@@ -54,7 +54,7 @@ struct CApp : CDistributedAppActor
 // CHECK-MESSAGES: :[[@LINE-1]]:19: warning: 'fp_DestroyAll' runs only in the Destroy and StopApp phases of its actor, but a pointer to it is taken here, {{.*}}
 		(void)pMember;
 		mp_Downloads.f_Remove("Key");
-// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Downloads' is declared to lose entries only in Destroy, StopApp and Owner, but is changed here in 'f_Other'; change it in a function of those phases (DMibActorPhase), or remove only the entry this call added, by its fresh key [malterlib-actor-phase]
+// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Downloads' is declared to lose entries only in Destroy and StopApp, but is changed here in 'f_Other'; change it in a function of those phases (DMibActorPhase), or remove only the entry this call added, by its fresh key [malterlib-actor-phase]
 		for (auto iEntry = mp_Cache.f_GetIterator(); iEntry; )
 			iEntry.f_Remove();
 // CHECK-MESSAGES: :[[@LINE-1]]:4: warning: 'mp_Cache' is declared to lose entries only in Destroy, {{.*}}
@@ -96,7 +96,7 @@ struct CApp : CDistributedAppActor
 		CStr Other = "Other";
 		mp_Downloads[Other];
 		mp_Downloads.f_Remove(Other);
-// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Downloads' is declared to lose entries only in Destroy, StopApp and Owner, {{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Downloads' is declared to lose entries only in Destroy and StopApp, {{.*}}
 		mp_Cache[DownloadID];
 		mp_Cache.f_Remove(DownloadID);
 // CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Cache' is declared to lose entries only in Destroy, {{.*}}
@@ -126,7 +126,7 @@ struct CApp : CDistributedAppActor
 		mp_Downloads[DownloadID];
 		mp_Downloads.f_Remove(DownloadID);
 		mp_Downloads.f_Remove(ID);
-// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Downloads' is declared to lose entries only in Destroy, StopApp and Owner, {{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Downloads' is declared to lose entries only in Destroy and StopApp, {{.*}}
 		(void)ID;
 		co_return 0;
 	}
@@ -2961,7 +2961,7 @@ void fg_Clear(CData *_pThis) {
 struct CApp : CDistributedAppActor {
   CData m_Data;
   CData *f_GetData() { return &m_Data; }
-// CHECK-MESSAGES: :[[@LINE-1]]:24: warning: 'm_Items' is declared to lose entries only in StopApp, but is changed here in 'f{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:24: warning: 'm_Items' is returned here by non-const reference or pointer{{.*}}
 
   DMibActorPhase(StopApp)
   void f_StopOther(CApp *_pOther) {
@@ -3814,7 +3814,7 @@ struct CApp : CActor {
   }
   void f_Reset() {
     mp_State->m_bStopping = true;
-// CHECK-MESSAGES: :[[@LINE-1]]:5: warning: 'm_Items' is declared to lose entries only in Destroy, but is changed here in 'f{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:5: warning: 'm_Items' is given here by non-const reference or pointer to{{.*}}
     mp_State.f_CreateNew();
 // CHECK-MESSAGES: :[[@LINE-1]]:5: warning: 'm_Items' is declared to lose entries only in Destroy, but is changed here in 'f_Reset'; change it in a function of that phase (DMibActorPhase) [malterlib-actor-phase]
 // CHECK-MESSAGES: :[[@LINE-2]]:5: warning: assigning the object overwrites 'm_bStopping', the flag of a phase, which is only ever set to true, so that what runs in the phase can rely on it staying set [malterlib-actor-phase]
@@ -4221,7 +4221,7 @@ struct CApp : CDistributedAppActor
 	{
 		auto *pItems = &mp_Items;
 		CHolder Holder{pItems};
-// CHECK-MESSAGES: :[[@LINE-1]]:18: warning: 'mp_Items' is declared to lose entries only in Destroy, but is changed here in '{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:18: warning: 'mp_Items' is kept here in the member 'm_pItems', through wh{{.*}}
 		(void)Holder.m_pItems;
 	}
 };

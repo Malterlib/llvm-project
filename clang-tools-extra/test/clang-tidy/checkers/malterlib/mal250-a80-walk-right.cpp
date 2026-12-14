@@ -53,16 +53,16 @@ struct CApp : CPhaseActor
 	void f_E4() { TCErasedA80<void (CMap const &)> fRead; fRead(mp_Items); } // C (a reference to const only reads)
 	void f_E5() { TCErasedA80<void (bool)> fCount; fCount(mp_Items.f_FindEqual(1) != nullptr); } // C (no view given)
 	void f_E6() { TCOptionalA80<CMap> fNot; fNot(mp_Items); } // W (a parameter of the class's type, not its pack: a change at the call, H1)
-// CHECK-MESSAGES: :[[@LINE-1]]:42: warning: 'mp_Items' is declared to lose entries only in Destroy, but {{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:42: warning: 'mp_Items' is given here by non-const reference or pointer t{{.*}}
 
 	// #1: the round trip through `void *` designates the collection again.
 	void f_R1() { void *pV = &mp_Items; auto *pBack = static_cast<CMap *>(pV); (void)pBack; } // W (the conversion: a change where formed, H5)
-// CHECK-MESSAGES: :[[@LINE-1]]:27: warning: 'mp_Items' is declared to lose entries only in Destroy, but {{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:27: warning: 'mp_Items' has its address converted here to 'void *', throu{{.*}}
 	DMibActorPhase(Destroy) TCFuture<int> fp_R2() { void *pV = &mp_Items; static_cast<CMap *>(pV)->f_Clear(); co_return 0; } // C (in its phase)
 	void f_R3()
 	{
 		void *pV = &mp_State.m_Items; // W (the conversion)
-// CHECK-MESSAGES: :[[@LINE-1]]:14: warning: 'm_Items' is declared to lose entries only in Destroy, but i{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:14: warning: 'm_Items' has its address converted here to 'void *', throug{{.*}}
 		auto *pBack = static_cast<CMap *>(pV);
 		pBack->f_Clear(); // W (the removal through the cast back)
 // CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'm_Items' is declared to lose entries only in Destroy, but i{{.*}}
@@ -77,13 +77,13 @@ struct CApp : CPhaseActor
 
 	// L1: a by-copy capture `co_return`ed by a coroutine lambda.
 	void f_L1() { (void)[pItems = &mp_Items]() -> TCFuture<CMap *> { co_return pItems; }(); } // W
-// CHECK-MESSAGES: :[[@LINE-1]]:67: warning: 'mp_Items' is declared to lose entries only in Destroy, but {{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:67: warning: 'mp_Items' is returned here by non-const reference or pointe{{.*}}
 	void f_L2() { mp_fKept = [pItems = &mp_Items]() -> TCFuture<CMap *> { co_return pItems; }; } // W
-// CHECK-MESSAGES: :[[@LINE-1]]:72: warning: 'mp_Items' is declared to lose entries only in Destroy, but {{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:72: warning: 'mp_Items' is returned here by non-const reference or pointe{{.*}}
 	void f_L3() { mp_Future = [pItems = &mp_Items]() -> TCFuture<CMap *> { co_return pItems; }(); } // W
-// CHECK-MESSAGES: :[[@LINE-1]]:73: warning: 'mp_Items' is declared to lose entries only in Destroy, but {{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:73: warning: 'mp_Items' is returned here by non-const reference or pointe{{.*}}
 	void f_L4() { CMap *pItems = &mp_Items; mp_Future = [=]() -> TCFuture<CMap *> { co_return pItems; }(); } // W
-// CHECK-MESSAGES: :[[@LINE-1]]:82: warning: 'mp_Items' is declared to lose entries only in Destroy, but {{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:82: warning: 'mp_Items' is returned here by non-const reference or pointe{{.*}}
 	DMibActorPhase(Destroy) void fp_L5() { mp_fKept = [pItems = &mp_Items]() -> TCFuture<CMap *> { co_return pItems; }; } // C (made in its phase)
 	void f_L6() { (void)[pItems = &mp_Items]() -> TCFuture<int> { co_return pItems->f_FindEqual(1) ? 1 : 0; }(); } // C (a number)
 	void f_L7() { CMap const *pItems = &mp_Items; (void)[=]() -> TCFuture<CMap const *> { co_return pItems; }(); } // C (a pointer to const)

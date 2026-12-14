@@ -96,33 +96,33 @@ struct CApp : CPhaseActor
 
 	// Views at a depth past the first.
 	void f_D1() { CMap *pItems = &mp_Items; fg_ByConstRefToPointer(pItems); } // W
-// CHECK-MESSAGES: :[[@LINE-1]]:42: warning: 'mp_Items' is declared to lose entries only in Destroy, but {{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:42: warning: 'mp_Items' is given here by non-const reference or pointer t{{.*}}
 	void f_D2() { CMap *pItems = &mp_Items; fg_GenericConstRef(pItems); } // W
-// CHECK-MESSAGES: :[[@LINE-1]]:42: warning: 'mp_Items' is declared to lose entries only in Destroy, but {{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:42: warning: 'mp_Items' is given here by non-const reference or pointer t{{.*}}
 	void f_D3() { CMap *pItems = &mp_Items; CMap **ppItems = &pItems; fg_ByPointerToPointer(ppItems); } // W
-// CHECK-MESSAGES: :[[@LINE-1]]:16: warning: 'mp_Items' is declared to lose entries only in Destroy, but {{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:31: warning: 'mp_Items' is put here in 'pItems', which a lambda captures {{.*}}
 	void f_D4() { fg_ByRvaluePointer(&mp_Items); } // W
-// CHECK-MESSAGES: :[[@LINE-1]]:35: warning: 'mp_Items' is declared to lose entries only in Destroy, but {{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:35: warning: 'mp_Items' is kept here in memory that outlives 'f_D4', thro{{.*}}
 	void f_D5() { CMap *pItems = &mp_Items; CMap *const &rItems = pItems; fg_ByConstRefToPointer(rItems); } // W
-// CHECK-MESSAGES: :[[@LINE-1]]:72: warning: 'mp_Items' is declared to lose entries only in Destroy, but {{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:72: warning: 'mp_Items' is given here by non-const reference or pointer t{{.*}}
 	void f_D6() { CMap const *pItems = &mp_Items; fg_GenericConstRef(pItems); } // C: const where it is reached
 	void f_D7() { CMap *pItems = &mp_Items; fg_ByConstRefToConstPointer(pItems); } // C
 	DMibActorPhase(Destroy) void f_D8() { CMap *pItems = &mp_Items; fg_ByConstRefToPointer(pItems); } // C
 
 	// Returned by a `co_return` or a `co_yield`.
 	TCFuture<CMap *> f_R1() { CMap *pItems = &mp_Items; co_return pItems; } // W
-// CHECK-MESSAGES: :[[@LINE-1]]:54: warning: 'mp_Items' is declared to lose entries only in Destroy, but {{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:54: warning: 'mp_Items' is returned here by non-const reference or pointe{{.*}}
 	TCFuture<CMap *> f_R2() { co_return &mp_Items; } // W
-// CHECK-MESSAGES: :[[@LINE-1]]:28: warning: 'mp_Items' is declared to lose entries only in Destroy, but {{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:28: warning: 'mp_Items' is returned here by non-const reference or pointe{{.*}}
 	TCGenerator<CMap *> f_R3() { co_yield &mp_Items; } // W
-// CHECK-MESSAGES: :[[@LINE-1]]:40: warning: 'mp_Items' is declared to lose entries only in Destroy, but {{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:40: warning: 'mp_Items' is kept here in memory that outlives 'f_R3', thro{{.*}}
 	DMibActorPhase(Destroy) TCFuture<CMap *> f_R4() { co_return &mp_Items; } // C
 
 	// The collection's data members: its representation.
 	void f_P1() { mp_ppFirst = &mp_Pool.mp_pFirst; } // W
-// CHECK-MESSAGES: :[[@LINE-1]]:16: warning: 'mp_Pool' is declared to lose entries only in Destroy, but i{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:29: warning: 'mp_Pool' is kept here in the member 'mp_ppFirst', through w{{.*}}
 	void f_P2() { mp_pCount = &mp_Pool.mp_Count; } // W
-// CHECK-MESSAGES: :[[@LINE-1]]:16: warning: 'mp_Pool' is declared to lose entries only in Destroy, but i{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:28: warning: 'mp_Pool' is kept here in the member 'mp_pCount', through wh{{.*}}
 	void f_P3() { int const *pCount = &mp_Pool.mp_Count; (void)pCount; } // C: only read
 
 	// What a list call gives of an entry is no view of the collection.
@@ -145,6 +145,6 @@ struct CApp : CPhaseActor
 	void f_H2() { auto It = mp_Items.f_GetIterator(); auto Tuple = std::tie(It); std::get0(Tuple).f_Remove(); } // W
 // CHECK-MESSAGES: :[[@LINE-1]]:79: warning: 'mp_Items' is declared to lose entries only in Destroy, but {{.*}}
 	void f_H3() { auto Ref = std::ref(mp_Items); Ref.get().f_Clear(); } // W
-// CHECK-MESSAGES: :[[@LINE-1]]:27: warning: 'mp_Items' is declared to lose entries only in Destroy, but {{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:27: warning: 'mp_Items' is given here by non-const reference or pointer t{{.*}}
 // CHECK-MESSAGES: :[[@LINE-2]]:47: warning: 'mp_Items' is declared to lose entries only in Destroy, but {{.*}}
 };

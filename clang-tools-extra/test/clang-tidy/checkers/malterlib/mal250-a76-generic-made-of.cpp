@@ -49,6 +49,6 @@ struct CApp : CActor
 	void f_Unknown()
 	{
 		NA76::fg_Unknown(&mp_pHolder->m_Items); // W: the user's own code, a holder's collection given changeable to a declared function
-// CHECK-MESSAGES: :[[@LINE-1]]:20: warning: 'm_Items' is declared to lose entries only in Destroy, but is changed here in 'f_Unknown'{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:20: warning: 'm_Items' has its address converted here to 'void *', throug{{.*}}
 	}
 };

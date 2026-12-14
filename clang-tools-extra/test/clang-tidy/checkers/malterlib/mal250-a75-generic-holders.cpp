@@ -32,7 +32,7 @@ struct CApp : CPhaseActor
 	void f_Given()
 	{
 		fg_Visit(mp_States); // W (generic code given the holders, at the user's call)
-// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'm_Items' is declared to lose entries only in Destroy, but {{.*}}
-// CHECK-MESSAGES-ROWS: :[[@LINE-2]]:3: warning: 'm_Items' is declared to lose entries only in Destroy, but {{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'm_Items' is given here by non-const reference or pointer to{{.*}}
+// CHECK-MESSAGES-ROWS: :[[@LINE-2]]:3: warning: 'm_Items' is given here by non-const reference or pointer to{{.*}}
 	}
 };

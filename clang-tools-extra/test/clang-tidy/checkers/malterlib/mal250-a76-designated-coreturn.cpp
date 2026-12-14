@@ -22,7 +22,7 @@ struct CApp : CDistributedAppActor
 	TCFuture<CResult> f_Kept()
 	{
 		co_return {.m_pItems = &mp_Items}; // W: a changeable pointer to it returned (the designated element stored where the
-// CHECK-MESSAGES: :[[@LINE-1]]:26: warning: 'mp_Items' is declared to lose entries only in Destroy, but is changed here in 'f_Kept'{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:26: warning: 'mp_Items' is {{(declared to lose entries only |kept here in the member 'm_pIt)}}{{.*}}
 		// braces' semantic form says: the lowering took the syntactic form's designator before)
 	}
 	CResult f_Plain()

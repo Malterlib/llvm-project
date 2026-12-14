@@ -130,7 +130,7 @@ struct CEntries : CPhaseActor
 		// Entries 2: a part isn't an entry.
 		m_pCurrent = fg_Next(mp_Pool); // W (and given by a non-const reference, the phase rule of mp_Pool)
 // CHECK-MESSAGES: :[[@LINE-1]]:16: warning: 'm_pCurrent' is declared to point to an entry of 'mp_Pool' ({{.*}}
-// CHECK-MESSAGES: :[[@LINE-2]]:16: warning: 'mp_Pool' is declared to lose entries only in Destroy, but i{{.*}}
+// CHECK-MESSAGES: :[[@LINE-2]]:16: warning: 'mp_Pool' is given here by non-const reference or pointer to{{.*}}
 		// Entries 3: an iterator is the owner's iterator type.
 		m_pCurrent = &*mp_Pool.f_Copy(0); // W a pointer into a temporary
 // CHECK-MESSAGES: :[[@LINE-1]]:16: warning: 'm_pCurrent' is declared to point to an entry of 'mp_Pool' ({{.*}}

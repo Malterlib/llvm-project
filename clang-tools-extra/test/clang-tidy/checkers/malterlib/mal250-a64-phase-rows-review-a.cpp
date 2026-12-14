@@ -51,9 +51,9 @@ struct CHandles : CPhaseActor
 {
 	DMibActorEntries(Destroy) CMap mp_Items;
 	void f_Body() { auto It = mp_Items.f_GetIterator(); fg_KeepBody(It); } // W
-// CHECK-MESSAGES: :[[@LINE-1]]:54: warning: 'mp_Items' is declared to lose entries only in Destroy, but is changed{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:54: warning: 'mp_Items' is given here by non-const reference or pointer t{{.*}}
 	void f_NoBody() { auto It = mp_Items.f_GetIterator(); fg_KeepNoBody(It); } // W
-// CHECK-MESSAGES: :[[@LINE-1]]:56: warning: 'mp_Items' is declared to lose entries only in Destroy, but is changed{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:56: warning: 'mp_Items' is given here by non-const reference or pointer t{{.*}}
 	void f_Local() { auto It = mp_Items.f_GetIterator(); CItHolderBase Kept(It); Kept.f_Remove(); } // W
 // CHECK-MESSAGES: :[[@LINE-1]]:79: warning: 'mp_Items' is declared to lose entries only in Destroy, but is changed{{.*}}
 	void f_LocalOnly() { auto It = mp_Items.f_GetIterator(); CItHolderBase Kept(It); (void)Kept; } // C
@@ -77,9 +77,9 @@ struct CFresh : CPhaseActor
 	CState *mp_pOther = nullptr;
 	void fp_Advance();
 	void f_Called() { auto Key = fg_RandomID(mp_pCur->m_Owned); mp_pCur->m_Owned[Key]; fp_Advance(); mp_pCur->m_Owned.f_Remove(Key); } // W
-// CHECK-MESSAGES: :[[@LINE-1]]:99: warning: 'm_Owned' is declared to lose entries only in Destroy and Owner, but i{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:99: warning: 'm_Owned' is declared to lose entries only in Destroy, but i{{.*}}
 	void f_Stored() { auto Key = fg_RandomID(mp_pCur->m_Owned); mp_pCur->m_Owned[Key]; mp_pCur = mp_pOther; mp_pCur->m_Owned.f_Remove(Key); } // W
-// CHECK-MESSAGES: :[[@LINE-1]]:106: warning: 'm_Owned' is declared to lose entries only in Destroy and Owner, but i{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:106: warning: 'm_Owned' is declared to lose entries only in Destroy, but i{{.*}}
 	void f_Unchanged() { auto Key = fg_RandomID(mp_pCur->m_Owned); mp_pCur->m_Owned[Key]; mp_pCur->m_Owned.f_Remove(Key); } // C
 	void f_InStruct() { CKeyBox Box; Box.m_Key = fg_RandomID(mp_Owned); mp_Owned[Box.m_Key]; mp_Owned.f_Remove(Box.m_Key); } // C
 };
@@ -92,7 +92,7 @@ struct CReferring : CPhaseActor
 	CReferring *mp_pOther = nullptr;
 	void f_Own() { mp_pR = &mp_Items; } // C
 	void f_Other() { mp_pR = &mp_pOther->mp_Items; } // W
-// CHECK-MESSAGES: :[[@LINE-1]]:19: warning: 'mp_Items' is declared to lose entries only in Destroy, but is changed{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:27: warning: 'mp_Items' is kept here in the member 'mp_pR', through which{{.*}}
 	void f_IntoOther() { mp_pOther->mp_pR = &mp_Items; } // W
-// CHECK-MESSAGES: :[[@LINE-1]]:23: warning: 'mp_Items' is declared to lose entries only in Destroy, but is changed{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:42: warning: 'mp_Items' is kept here in memory that outlives 'f_IntoOther{{.*}}
 };
