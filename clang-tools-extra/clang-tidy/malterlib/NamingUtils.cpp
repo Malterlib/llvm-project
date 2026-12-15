@@ -4728,6 +4728,12 @@ std::string abbreviatedName(const NamedDecl *Declaration) {
 bool hasQualifiedName(const NamedDecl *Declaration, StringRef Name) {
   if (!Declaration->getIdentifier())
     return false;
+  // (The last part first, without splitting the rest: most names asked
+  // differ there.)
+  if (const size_t Last = Name.rfind("::");
+      (Last == StringRef::npos ? Name.ltrim(':') : Name.substr(Last + 2)) !=
+      identifierTextOf(Declaration))
+    return false;
   SmallVector<StringRef, 4> Parts;
   Name.ltrim(':').split(Parts, "::");
   if (Parts.pop_back_val() != identifierTextOf(Declaration))

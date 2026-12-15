@@ -14573,11 +14573,11 @@ bool CVerification::keyWrites(unsigned Place,
         !Written.Path.empty() && Written.Path.back().Kind == EStep::Field
             ? dyn_cast_or_null<FieldDecl>(Written.Path.back().Declaration)
             : nullptr;
-    const bool bAliasModelled = Aliased &&
-                                Aliased->getType()->isPointerType() &&
-                                memberAddressTaken(Aliased);
-    if (!(bThisSeen && bOwnObject) && !bAliasModelled &&
-        (KeyEscapes.contains(Each) || BoundPlaces.contains(Each)))
+    // (Asked only where it decides: the unit's scan is costly.)
+    if (!(bThisSeen && bOwnObject) &&
+        (KeyEscapes.contains(Each) || BoundPlaces.contains(Each)) &&
+        !(Aliased && Aliased->getType()->isPointerType() &&
+          memberAddressTaken(Aliased)))
       return false;
     if (const auto It = KeyWritesOf.find(Each); It != KeyWritesOf.end())
       for (const CReachingStore &Write : It->second)
@@ -14592,8 +14592,11 @@ bool CVerification::keyWrites(unsigned Place,
       if (const auto *Field =
               dyn_cast_or_null<FieldDecl>(Named.Path.back().Declaration);
           Field && Field->getType()->isPointerType()) {
-        if (memberAddressTaken(Field))
-          for (const CReachingStore &Write : aliasWrites(Field))
+        // (The root's own writes first: the unit's scan only when there
+        // are any.)
+        if (const auto &Writes = aliasWrites(Field);
+            !Writes.empty() && memberAddressTaken(Field))
+          for (const CReachingStore &Write : Writes)
             if (llvm::none_of(Out, [&](const CReachingStore &Other) {
                   return Other.Made == Write.Made;
                 }))

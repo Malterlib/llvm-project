@@ -332,9 +332,41 @@ static bool namesMemberFunction(const FunctionDecl *Method, StringRef Entry) {
 /// of the entry's kind: a pointer, or a non-const lvalue reference; none of a
 /// function of none, or of an overload whose parameter is of another kind,
 /// `f_InsertAfter(t_CData const &, ...)`, which copies.
+namespace {
+/// Of each member function asked, what the lists say of it (entryListingOf,
+/// unlinkedParameterOf), read once while the lists (the vocabulary) are the
+/// same.
+struct CListingsAsked {
+  const CVocabulary *Of = nullptr;
+  llvm::DenseMap<std::pair<const FunctionDecl *, unsigned>, CEntryListing> Entries;
+  llvm::DenseMap<const CXXMethodDecl *, const ParmVarDecl *> Unlinked;
+};
+} // namespace
+
+static CListingsAsked &listingsAsked(const ASTContext &Context) {
+  CListingsAsked &Asked = astCache<CListingsAsked>(Context);
+  if (Asked.Of != &vocabulary()) {
+    Asked.Of = &vocabulary();
+    Asked.Entries.clear();
+    Asked.Unlinked.clear();
+  }
+  return Asked;
+}
+
+static const ParmVarDecl *unlinkedParameterOfUncached(const CXXMethodDecl *Method);
+
 const ParmVarDecl *unlinkedParameterOf(const CXXMethodDecl *Method) {
   if (!Method || !Method->getIdentifier())
     return nullptr;
+  auto &Cache = listingsAsked(Method->getASTContext()).Unlinked;
+  if (const auto It = Cache.find(Method); It != Cache.end())
+    return It->second;
+  const ParmVarDecl *Parameter = unlinkedParameterOfUncached(Method);
+  Cache[Method] = Parameter;
+  return Parameter;
+}
+
+static const ParmVarDecl *unlinkedParameterOfUncached(const CXXMethodDecl *Method) {
   for (StringRef Entry : vocabulary().EntryUnlinkingMethods.names()) {
     const auto [Name, Rest] = Entry.split('=');
     const auto [IndexText, Kind] = Rest.split(',');
@@ -354,10 +386,24 @@ const ParmVarDecl *unlinkedParameterOf(const CXXMethodDecl *Method) {
   return nullptr;
 }
 
+static CEntryListing entryListingOfUncached(const FunctionDecl *Method,
+                                            bool bExact);
+
 CEntryListing entryListingOf(const FunctionDecl *Method, bool bExact) {
-  CEntryListing Listing;
   if (!Method)
-    return Listing;
+    return CEntryListing();
+  auto &Cache = listingsAsked(Method->getASTContext()).Entries;
+  const auto Key = std::make_pair(Method, static_cast<unsigned>(bExact));
+  if (const auto It = Cache.find(Key); It != Cache.end())
+    return It->second;
+  const CEntryListing Listing = entryListingOfUncached(Method, bExact);
+  Cache[Key] = Listing;
+  return Listing;
+}
+
+static CEntryListing entryListingOfUncached(const FunctionDecl *Method,
+                                            bool bExact) {
+  CEntryListing Listing;
   // (Not exact, the walk's: every overload of a name, the first entry naming
   // it; Assignment 69.)
   auto Names = [&](StringRef Entry) {
@@ -977,6 +1023,10 @@ struct CRelatedClasses {
   llvm::DenseMap<const CXXRecordDecl *, const CXXRecordDecl *> Related;
   /// The containers whose related classes are known.
   llvm::DenseSet<const CXXRecordDecl *> Expanded;
+  /// The classes relatedContainerOf found related to none: their own
+  /// containers registered, the answer is the same until Related names them
+  /// (asked first).
+  llvm::DenseSet<const CXXRecordDecl *> NotRelated;
 };
 } // namespace
 
@@ -1143,6 +1193,8 @@ const CXXRecordDecl *relatedContainerOf(const CXXRecordDecl *Class,
   const CXXRecordDecl *Canonical = Class->getCanonicalDecl();
   if (const auto It = Cache.Related.find(Canonical); It != Cache.Related.end())
     return It->second;
+  if (Cache.NotRelated.contains(Canonical))
+    return nullptr;
   // (Its containers: an enclosing class, a template argument's class.)
   for (const DeclContext *In = Class->getDeclContext(); In; In = In->getParent())
     if (const auto *Enclosing = dyn_cast<CXXRecordDecl>(In))
@@ -1161,7 +1213,10 @@ const CXXRecordDecl *relatedContainerOf(const CXXRecordDecl *Class,
                               Context);
   if (const auto It = Cache.Related.find(Canonical); It != Cache.Related.end())
     return It->second;
-  return relatedContainerKnown(Class, Context);
+  const CXXRecordDecl *Known = relatedContainerKnown(Class, Context);
+  if (!Known)
+    Cache.NotRelated.insert(Canonical);
+  return Known;
 
 }
 
