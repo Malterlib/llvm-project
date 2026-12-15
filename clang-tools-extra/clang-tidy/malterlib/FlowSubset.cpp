@@ -557,9 +557,10 @@ static const Stmt *jumpOutOf(const ObjCAtFinallyStmt *Finally) {
   };
   llvm::SmallVector<CAt, 16> Work{{Finally->getFinallyBody(), 0, 0}};
   llvm::SmallVector<CAt, 16> Jumps;
+  llvm::DenseSet<const Stmt *> Seen;
   while (!Work.empty()) {
     const CAt At = Work.pop_back_val();
-    if (!At.S || isa<LambdaExpr, BlockExpr>(At.S))
+    if (!At.S || isa<LambdaExpr, BlockExpr>(At.S) || !Seen.insert(At.S).second)
       continue;
     if (const auto *Label = dyn_cast<LabelStmt>(At.S))
       Labels.insert(Label->getDecl());

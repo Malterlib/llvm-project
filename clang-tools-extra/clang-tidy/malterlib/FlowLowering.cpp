@@ -1028,10 +1028,13 @@ std::unique_ptr<CFG> CLowering::graphOf(const Decl *Owner, const Stmt *Body,
   // right after the build (which asks for no parents).
   llvm::SmallVector<std::tuple<ObjCAtTryStmt *, Stmt *, Stmt *>, 2> Restore;
   {
+    // (Each node once: the tree is a DAG, a suspension's operand is also in
+    // its common expression.)
     llvm::SmallVector<const Stmt *, 32> Work{Body};
+    llvm::DenseSet<const Stmt *> Seen;
     while (!Work.empty()) {
       const Stmt *S = Work.pop_back_val();
-      if (!S)
+      if (!S || !Seen.insert(S).second)
         continue;
       // (A lambda's body is a graph of its own; its captures' initializers
       // are this one's.)
@@ -2770,9 +2773,10 @@ void CLowering::finallyRegions(const ObjCAtTryStmt *Try) {
   llvm::SmallVector<const Stmt *, 32> Work{Try->getTryBody()};
   for (const ObjCAtCatchStmt *Catch : Try->catch_stmts())
     Work.push_back(Catch);
+  llvm::DenseSet<const Stmt *> Seen;
   while (!Work.empty()) {
     const Stmt *S = Work.pop_back_val();
-    if (!S)
+    if (!S || !Seen.insert(S).second)
       continue;
     auto &Of = FinallyRegion[S];
     if (!llvm::is_contained(Of, Try))
