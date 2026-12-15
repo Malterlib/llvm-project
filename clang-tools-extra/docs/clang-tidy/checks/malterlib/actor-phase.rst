@@ -1594,9 +1594,22 @@ isn't followed (stated limit L12).
 
 H4. Returned by a non-const reference or pointer, ``TCMap<...> &fp_Items() {
 return mp_Items; }``: a change at the ``return``. Its caller can remove
-anywhere. A ``co_return`` or ``co_yield`` of a view is a return. In a coroutine
-lambda made in a constructor or destructor it is the closure's, which leaves:
-a change there.
+anywhere. A ``co_return`` or ``co_yield`` is a return by the promise's value
+type: the parameter of the promise's ``return_value`` or ``yield_value`` the
+call is made to, or, of one that is a function template's (its parameter is
+deduced from what it is given), of the promise's own functions of that name
+that aren't templates. Of a reference to non-const (a future or generator of
+a reference) the promise keeps a reference to what the operand names: it is
+returned by non-const reference, as by a ``return`` from a function with that
+result type, ``TCFuture<TCMap<...> &> f_Items() { co_return mp_Items; }`` a
+change at the ``co_return``. Otherwise the value is the promise's copy: what
+it refers or points to is returned, by the type the call takes it as (a
+pointer given to a generic ``return_value`` as a pointer to non-const is
+returned so, also into a future of a pointer to const). When the value type
+can't be told (a promise with only generic functions, or ones that
+disagree), the reference the call takes decides. In a coroutine lambda
+made in a constructor or destructor it is the closure's, which leaves: a
+change there.
 
 H5. Converted to bytes: the collection's address converted to ``void *``, to
 another unrelated pointer, or to an integer is a view of its representation. A

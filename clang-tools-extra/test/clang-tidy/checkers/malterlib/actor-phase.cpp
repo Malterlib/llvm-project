@@ -489,10 +489,9 @@ struct CRound27 : CDistributedAppActor
 
 	TCFuture<TCMap<CStr, CDownload> &> f_ItemsFuture()
 	{
-		// FIXME(A84): the walk reported this (the member returned by non-const reference, through a future of a
-		// reference); the phase rows don't (ByValueDepth: the value a `co_return` gives is taken as the promise's copy,
-		// which a promise of a reference doesn't make). Reported to the coordinator with the deletion's commit 2.
+		// A future of a reference: the promise keeps a reference to the member, returned by non-const reference (H4).
 		co_return mp_Items;
+// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Items' is returned here by non-const reference or pointer, so the {{.*}}
 	}
 
 	void f_ChangedThis(CRound27 *_pOther)

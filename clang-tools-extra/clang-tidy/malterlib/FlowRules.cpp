@@ -10630,6 +10630,50 @@ static bool inRepresentation(const CPlace &Inside, const FieldDecl *Member) {
 
 /// The position of \p Operand among \p Made's operands (~0u: none, the
 /// target).
+/// The type a coroutine's promise keeps the value of a `co_return` or a
+/// `co_yield` as (its value type), from the promise call's callee \p Called
+/// (`return_value`, `yield_value`) by declarations alone: the callee's
+/// parameter; of a callee that is a function template's specialization,
+/// whose parameter is deduced from what it is given (how the operand is
+/// given, not what the promise keeps), the parameter of the promise class's
+/// own functions of that name that aren't templates and take one parameter,
+/// when they agree on what they keep (a reference to non-const, a pointer
+/// to non-const, or neither). Null: what the promise keeps can't be told (a
+/// promise with only generic ones, or ones that disagree).
+static QualType promiseValueType(const FunctionDecl *Called) {
+  if (!Called || Called->getNumParams() < 1)
+    return QualType();
+  if (!Called->getPrimaryTemplate())
+    return Called->getParamDecl(0)->getType();
+  const auto *Method = dyn_cast<CXXMethodDecl>(Called);
+  if (!Method)
+    return QualType();
+  // 0: neither; 1: a reference to non-const; 2: a pointer to non-const.
+  auto Kind = [](QualType Type) {
+    if (Type->isLValueReferenceType() &&
+        !Type->getPointeeType().isConstQualified())
+      return 1;
+    const QualType Value = Type.getNonReferenceType();
+    if (Value->isPointerType() && !Value->getPointeeType().isConstQualified())
+      return 2;
+    return 0;
+  };
+  QualType Found;
+  for (const NamedDecl *Each :
+       Method->getParent()->lookup(Called->getDeclName())) {
+    const auto *Sibling = dyn_cast<CXXMethodDecl>(Each);
+    if (!Sibling || Sibling->getPrimaryTemplate() ||
+        Sibling->getNumParams() != 1)
+      continue;
+    const QualType Type = Sibling->getParamDecl(0)->getType();
+    if (Found.isNull())
+      Found = Type;
+    else if (Kind(Found) != Kind(Type))
+      return QualType();
+  }
+  return Found;
+}
+
 static unsigned operandPosition(const CInstruction &Made,
                                 const COperand &Operand) {
   for (unsigned k = 0; k < Made.Operands.size(); ++k)
@@ -10898,21 +10942,33 @@ void CVerification::entriesLost(const CInstruction &Made, CState &S) {
                Made.bCoreturn || Made.bYield ? EHow::Kept : EHow::Given,
                Called->getParamDecl(k - CalledShift)->getType(), 1);
       }
-    // (2b) A `co_return` or a `co_yield` of a value is a return (H4), whatever
-    // the promise's `return_value` / `yield_value` takes it as (a reference
-    // to const, a generic parameter): what the value refers or points to,
-    // from depth 1, is returned; the value itself is the promise's copy
-    // (Assignment 80, the ninth review's L1: a by-copy capture `co_return`ed
-    // by a coroutine lambda).
+    // (2b) A `co_return` or a `co_yield` of a value is a return (H4). When
+    // the promise's value type (promiseValueType) is a reference to non-const
+    // (a future or generator of a reference), the promise keeps a reference
+    // to what the operand designates: returned by non-const reference, as by
+    // a `return` from a function with that result type, from depth 0, its
+    // holders too (Assignment 85). Otherwise the value is the promise's copy,
+    // whatever its `return_value` / `yield_value` takes it as (a reference to
+    // const, a generic parameter): what the value refers or points to, from
+    // depth 1, is returned (Assignment 80, the ninth review's L1: a by-copy
+    // capture `co_return`ed by a coroutine lambda). When what the promise
+    // keeps can't be told: its call's parameter as instantiated (a reference
+    // to non-const: a reference kept).
     if ((Made.bCoreturn || Made.bYield) && bEntriesHandOuts &&
         *bEntriesHandOuts && Called && Made.Operands.size() > CalledShift &&
         Called->getNumParams() > 0) {
-      const QualType Value = Called->getParamDecl(0)
-                                 ->getType()
-                                 .getNonReferenceType()
-                                 .getUnqualifiedType();
-      View(Made.Operands[CalledShift], EHow::Kept,
-           Context.getLValueReferenceType(Value), 1);
+      const QualType Parameter = Called->getParamDecl(0)->getType();
+      QualType Kept = promiseValueType(Called);
+      if (Kept.isNull())
+        Kept = Parameter;
+      if (Kept->isLValueReferenceType() &&
+          !Kept->getPointeeType().isConstQualified())
+        View(Made.Operands[CalledShift], EHow::Kept, Kept, 0, true);
+      else
+        View(Made.Operands[CalledShift], EHow::Kept,
+             Context.getLValueReferenceType(
+                 Parameter.getNonReferenceType().getUnqualifiedType()),
+             1);
     }
     // (3) an object made where a pointer points (placement).
     if (Made.Op == EOp::Construct && Made.Target.Kind == EOperand::Register)
