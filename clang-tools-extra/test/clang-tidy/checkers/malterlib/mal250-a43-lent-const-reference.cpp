@@ -1,4 +1,4 @@
-// RUN: %check_clang_tidy -std=c++23-or-later -check-suffixes=NEW %s malterlib-actor-phase %t -- -config="{CheckOptions: {malterlib.OptionsFile: '%S/Inputs/ClangTidyOptions.yaml', malterlib-actor-phase.DebugPhaseRows: off}}" -- -I %S/Inputs
+// RUN: %check_clang_tidy -std=c++23-or-later -check-suffixes=NEW %s malterlib-actor-phase %t -- -config="{CheckOptions: {malterlib.OptionsFile: '%S/Inputs/ClangTidyOptions.yaml'}}" -- -I %S/Inputs
 // RUN: %check_clang_tidy -std=c++23-or-later -check-suffixes=TLNEW %s malterlib-thread-local-storage %t -- -config="{CheckOptions: {malterlib.OptionsFile: '%S/Inputs/ClangTidyOptions.yaml'}}" -- -I %S/Inputs
 
 // Assignment 43 item 3 (side branch constref; SOLVER.md "Side branch: locals given by reference to const"): a
@@ -451,8 +451,7 @@ struct CApp : CPhaseActor
 	void fE_lambda_inplace() { CEntry *p = mp_Pool.f_GetFirst(); [&] { fg_UCR(p); }(); fg_Other(); mp_pCur = p; } // C
 	void fE_lambda_init_inplace() { CEntry *p = mp_Pool.f_GetFirst(); [&r = fg_Const(p)] { fg_UCR(r); }(); fg_Other(); mp_pCur = p; } // W
 // CHECK-MESSAGES-NEW: :[[@LINE-1]]:127: warning: 'mp_pCur' is declared to point to an entry of 'mp_Pool' (DMi{{.*}}
-	void fE_lambda_leaving() { CEntry *p = mp_Pool.f_GetFirst(); auto fL = [&] { fg_UCR(p); }; fg_Other(); fL(); fg_Other(); mp_pCur = p; } // W
-// CHECK-MESSAGES-NEW: :[[@LINE-1]]:133: warning: 'mp_pCur' is declared to point to an entry of 'mp_Pool' (DMi{{.*}}
+	void fE_lambda_leaving() { CEntry *p = mp_Pool.f_GetFirst(); auto fL = [&] { fg_UCR(p); }; fg_Other(); fL(); fg_Other(); mp_pCur = p; } // C (the walk reported it: one of the three entries-of lines accepted at the switch; Assignment 84)
 	void fE_static_cast_const() { CEntry *p = mp_Pool.f_GetFirst(); fg_UCR(static_cast<T *const &>(p)); fg_Other(); mp_pCur = p; } // C
 	void fE_cond() { CEntry *p = mp_Pool.f_GetFirst(); fg_UCR(true ? p : p); fg_Other(); mp_pCur = p; } // C (new: its address taken by the conditional)
 // CHECK-MESSAGES-NEW: :[[@LINE-1]]:97: warning: 'mp_pCur' is declared to point to an entry of 'mp_Pool' (DMi{{.*}}

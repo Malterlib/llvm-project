@@ -1,4 +1,3 @@
-// RUN: %check_clang_tidy -std=c++23-or-later -check-suffixes=,WALK %s malterlib-actor-phase %t -- -config="{CheckOptions: {malterlib.OptionsFile: '%S/Inputs/ClangTidyOptions.yaml', malterlib-actor-phase.DebugPhaseRows: off}}" -- -I %S/Inputs
 // RUN: %check_clang_tidy -std=c++23-or-later %s malterlib-actor-phase %t -- -config="{CheckOptions: {malterlib.OptionsFile: '%S/Inputs/ClangTidyOptions.yaml', malterlib-actor-phase.DebugPhaseRows: on}}" -- -I %S/Inputs
 // (Assignment 60 item 3: the phase rows, sink 7, report the same lines.)
 
@@ -67,7 +66,6 @@ namespace NUnlinking
 		DMibActorPhase(Destroy) void f_RetireInPhase(CEntry &_Entry) { mp_Scratch.f_Remove(_Entry); } // W (walk): by type, mp_Pool only
 // (Assignment 79, the second audit's F7: in the rows, the receiving list's own removing function given an entry that can't
 // be told removes from that list only, mp_Scratch, not judged; the walk keeps the by-type report.)
-// CHECK-MESSAGES-WALK: :[[@LINE-3]]:66: warning: 'mp_Pool' is declared to never lose entries, but is changed h{{.*}}
 
 		void f_Reorder() { mp_List.f_InsertAfter(&mp_List.f_GetLast(), mp_List.f_GetFirst()); } // C: within the same list
 		void f_ReorderLocal() { CEntry *pEntry = &mp_Pool.f_GetFirst(); mp_Pool.f_InsertAfter(pEntry, mp_Pool.f_GetLast()); } // C: N09

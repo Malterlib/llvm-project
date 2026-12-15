@@ -1,4 +1,4 @@
-// RUN: %check_clang_tidy -std=c++23-or-later -check-suffixes=NEW %s malterlib-actor-phase %t -- -config="{CheckOptions: {malterlib.OptionsFile: '%S/Inputs/ClangTidyOptions.yaml', malterlib-actor-phase.DebugPhaseRows: off}}" -- -I %S/Inputs
+// RUN: %check_clang_tidy -std=c++23-or-later -check-suffixes=NEW %s malterlib-actor-phase %t -- -config="{CheckOptions: {malterlib.OptionsFile: '%S/Inputs/ClangTidyOptions.yaml'}}" -- -I %S/Inputs
 
 // Assignment 33, item 3 (CONTRACTS.md §2.3 "Usability on real actors", P4a and P4b; the new engine only).
 // P4a: an iterator of Member itself, when Member is a declared owner (it owns its nodes: an element leaves it only by a
@@ -174,12 +174,12 @@ namespace NA33Iteration
 // CHECK-MESSAGES-NEW: :[[@LINE-1]]:18: warning: '_pEntry' is declared to point to an entry of 'mp_Map' (DMibActorEntriesOf), but{{.*}}
 			auto Reset = mp_Map.f_GetIterator();
 			Reset = _Other.mp_Map;
-// CHECK-MESSAGES-NEW: :[[@LINE-1]]:4: warning: 'mp_Map' is declared to lose entries only in Destroy, but is changed here in 'f_{{.*}}
+// CHECK-MESSAGES-NEW: :[[@LINE-1]]:4: warning: 'mp_Map' is given here by non-const reference or pointer to {{.*}}
 			fp_UsePointer(Reset); // W: re-pointed at another map
 // CHECK-MESSAGES-NEW: :[[@LINE-1]]:18: warning: '_pEntry' is declared to point to an entry of 'mp_Map' (DMibActorEntriesOf), but{{.*}}
 			auto Moved = mp_Map.f_GetIterator();
 			Moved.f_Repoint(_Other.mp_Map);
-// CHECK-MESSAGES-NEW: :[[@LINE-1]]:4: warning: 'mp_Map' is declared to lose entries only in Destroy, but is changed here in 'f_{{.*}}
+// CHECK-MESSAGES-NEW: :[[@LINE-1]]:4: warning: 'mp_Map' is given here by non-const reference or pointer to {{.*}}
 			fp_UsePointer(Moved); // W: a member function that re-points it
 // CHECK-MESSAGES-NEW: :[[@LINE-1]]:18: warning: '_pEntry' is declared to point to an entry of 'mp_Map' (DMibActorEntriesOf), but{{.*}}
 			auto Other = _Other.mp_Map.f_GetIterator();
@@ -190,12 +190,12 @@ namespace NA33Iteration
 // CHECK-MESSAGES-NEW: :[[@LINE-1]]:18: warning: '_pEntry' is declared to point to an entry of 'mp_Map' (DMibActorEntriesOf), but{{.*}}
 			auto Given = mp_Map.f_GetIterator();
 			fg_Repoint(Given);
-// CHECK-MESSAGES-NEW: :[[@LINE-1]]:4: warning: 'mp_Map' is declared to lose entries only in Destroy, but is changed here in 'f_{{.*}}
+// CHECK-MESSAGES-NEW: :[[@LINE-1]]:4: warning: 'mp_Map' is given here by non-const reference or pointer to {{.*}}
 			fp_UsePointer(Given); // W: given by non-const reference
 // CHECK-MESSAGES-NEW: :[[@LINE-1]]:18: warning: '_pEntry' is declared to point to an entry of 'mp_Map' (DMibActorEntriesOf), but{{.*}}
 			auto Kept = mp_Map.f_GetIterator();
 			fg_Keep(&Kept);
-// CHECK-MESSAGES-NEW: :[[@LINE-1]]:12: warning: 'mp_Map' is declared to lose entries only in Destroy, but is changed here in 'f_{{.*}}
+// CHECK-MESSAGES-NEW: :[[@LINE-1]]:4: warning: 'mp_Map' is given here by non-const reference or pointer to {{.*}}
 			fp_UsePointer(Kept); // W: its address taken
 // CHECK-MESSAGES-NEW: :[[@LINE-1]]:18: warning: '_pEntry' is declared to point to an entry of 'mp_Map' (DMibActorEntriesOf), but{{.*}}
 			auto Captured = mp_Map.f_GetIterator();

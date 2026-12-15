@@ -1,7 +1,7 @@
 // UNSUPPORTED: system-windows
 // RUN: %python %S/Inputs/actor-matrix.py code > %t.cpp
 // RUN: %python %S/Inputs/actor-matrix.py expect > %t-expect.txt
-// RUN: clang-tidy %t.cpp '-checks=-*,malterlib-actor-dispatch-this,malterlib-actor-phase,malterlib-continue-running-on-actor' -config="{CheckOptions: {malterlib.OptionsFile: '%S/Inputs/ClangTidyOptions.yaml', malterlib-actor-phase.DebugPhaseRows: union}}" -- -std=c++20 -I %S/Inputs 2>&1 | sed -n -E 's/^.*[.]cpp:([0-9]+):[0-9]+: warning: .*[[](malterlib-[a-z-]+)[]]$/\1 \2/p' | sort -u -n > %t-actual.txt
+// RUN: clang-tidy %t.cpp '-checks=-*,malterlib-actor-dispatch-this,malterlib-actor-phase,malterlib-continue-running-on-actor' -config="{CheckOptions: {malterlib.OptionsFile: '%S/Inputs/ClangTidyOptions.yaml'}}" -- -std=c++20 -I %S/Inputs 2>&1 | sed -n -E 's/^.*[.]cpp:([0-9]+):[0-9]+: warning: .*[[](malterlib-[a-z-]+)[]]$/\1 \2/p' | sort -u -n > %t-actual.txt
 // RUN: diff %t-expect.txt %t-actual.txt
 
 // The rules of the three actor checks over the forms they meet

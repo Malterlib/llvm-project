@@ -1,4 +1,4 @@
-// RUN: %check_clang_tidy -std=c++23-or-later -check-suffixes=NEW %s malterlib-actor-phase %t -- -config="{CheckOptions: {malterlib.OptionsFile: '%S/Inputs/ClangTidyOptions.yaml', malterlib-actor-phase.DebugPhaseRows: off}}" -- -I %S/Inputs
+// RUN: %check_clang_tidy -std=c++23-or-later -check-suffixes=NEW %s malterlib-actor-phase %t -- -config="{CheckOptions: {malterlib.OptionsFile: '%S/Inputs/ClangTidyOptions.yaml'}}" -- -I %S/Inputs
 // RUN: %check_clang_tidy -std=c++23-or-later -check-suffixes=INPLACE %s malterlib-coroutine-lambda-call %t -- -config="{CheckOptions: {malterlib.OptionsFile: '%S/Inputs/ClangTidyOptions.yaml'}}" -- -I %S/Inputs
 
 // Assignment 40, item 1 (CONTRACTS.md §2.3 "Usability on real actors", P3; SOLVER.md §9c): the credit of
@@ -136,10 +136,8 @@ namespace NInPlaceCredit
 		void f_L1(int _Key)
 		{
 			auto *pEntry = mp_List.f_Find(_Key);
-			fg_Visit(_Key, [&](int) { if (pEntry) mp_pCurrent = pEntry; }); // W (a stated limit: two closures capture it, so it is taken twice)
-// CHECK-MESSAGES-NEW: :[[@LINE-1]]:56: warning: 'mp_pCurrent' is declared to point to an entry of 'mp_List' (DMibActorEntriesOf), but what{{.*}}
-			fg_Visit(_Key, [&](int) { if (pEntry) mp_pCurrent = pEntry; }); // W (the same)
-// CHECK-MESSAGES-NEW: :[[@LINE-1]]:56: warning: 'mp_pCurrent' is declared to point to an entry of 'mp_List' (DMibActorEntriesOf), but what{{.*}}
+			fg_Visit(_Key, [&](int) { if (pEntry) mp_pCurrent = pEntry; }); // C (the walk reported it, a stated limit: two closures capture it, so it is taken twice; one of the three entries-of lines accepted at the switch; the walk's RUN line removed, Assignment 84)
+			fg_Visit(_Key, [&](int) { if (pEntry) mp_pCurrent = pEntry; }); // C (the same)
 		}
 		void f_L2(int _Key)
 		{

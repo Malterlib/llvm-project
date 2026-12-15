@@ -1,4 +1,4 @@
-// RUN: %check_clang_tidy -std=c++23-or-later %s malterlib-actor-phase %t -- -config="{CheckOptions: {malterlib.OptionsFile: '%S/Inputs/ClangTidyOptions.yaml', malterlib-actor-phase.DebugPhaseRows: union}}" -- -I %S/Inputs
+// RUN: %check_clang_tidy -std=c++23-or-later %s malterlib-actor-phase %t -- -config="{CheckOptions: {malterlib.OptionsFile: '%S/Inputs/ClangTidyOptions.yaml'}}" -- -I %S/Inputs
 
 // Assignment 75, the coordinator's decisions on the definition audit. X3+O4: code that isn't known (a virtual function
 // that isn't final, a function pointer the call doesn't resolve) given a holder by a non-const reference gives it away,
@@ -32,7 +32,7 @@ struct CA : CPhaseActor
 // CHECK-MESSAGES: :[[@LINE-1]]:48: warning: 'mp_M' is given away here, to 'f_Take', where the check can'{{.*}}
 	DMibActorPhase(Destroy) void f_Declared() { fg_Declared(mp_M); } // C (a change, in the phase)
 	void f_DeclaredOutside() { fg_Declared(mp_M); } // W (a change)
-// CHECK-MESSAGES: :[[@LINE-1]]:29: warning: 'mp_M' is declared to lose entries only in Destroy, but is changed here in 'f_DeclaredOutside'{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:29: warning: 'mp_M' is given here by non-const reference or pointer to 'f{{.*}}
 	void f_Loaded() { g_pfTake(mp_pOther->mp_H); } // W (given away at the call)
 // CHECK-MESSAGES: :[[@LINE-1]]:20: warning: 'm_M' is given away here, to 'g_pfTake', where the check can{{.*}}
 	CA()

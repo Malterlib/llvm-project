@@ -1,4 +1,4 @@
-// RUN: %check_clang_tidy -std=c++23-or-later -check-suffixes=NEW %s malterlib-actor-phase %t -- -config="{CheckOptions: {malterlib.OptionsFile: '%S/Inputs/ClangTidyOptions.yaml', malterlib-actor-phase.DebugPhaseRows: off}}" -- -I %S/Inputs
+// RUN: %check_clang_tidy -std=c++23-or-later -check-suffixes=NEW %s malterlib-actor-phase %t -- -config="{CheckOptions: {malterlib.OptionsFile: '%S/Inputs/ClangTidyOptions.yaml'}}" -- -I %S/Inputs
 
 // The credit of DMibRunsGivenFunctionInPlace in the entries rule and removals from the Member (fix list 11 item 4), by
 // how the Member is named: a call of a non-const member function of the Member through a pointer to the actor, and
@@ -36,11 +36,11 @@ namespace NV
 		void f_ThisPointer(int _Key) { CE *p = mp_List.f_Find(_Key); CApp *pThis = this; fg_Visit(_Key, [&](int) { pThis->mp_List.f_Compact(); mp_pCurrent = p; }); } // W (as above)
 // CHECK-MESSAGES-NEW: :[[@LINE-1]]:110: warning: 'mp_List' is declared to lose entries only in Destroy, but is changed here in 'f_ThisPointer{{.*}}
 		void f_GivenReference(int _Key) { CE *p = mp_List.f_Find(_Key); fg_VisitL(mp_List, [&](int) { mp_pCurrent = p; }); } // W (and a phase report)
-// CHECK-MESSAGES-NEW: :[[@LINE-1]]:67: warning: 'mp_List' is declared to lose entries only in Destroy, but i{{.*}}
+// CHECK-MESSAGES-NEW: :[[@LINE-1]]:67: warning: 'mp_List' is given here by non-const reference or pointer to{{.*}}
 		void f_GivenPointer(int _Key) { CE *p = mp_List.f_Find(_Key); fg_VisitP(&mp_List, [&](int) { mp_pCurrent = p; }); } // W (and a phase report)
-// CHECK-MESSAGES-NEW: :[[@LINE-1]]:75: warning: 'mp_List' is declared to lose entries only in Destroy, but i{{.*}}
+// CHECK-MESSAGES-NEW: :[[@LINE-1]]:65: warning: 'mp_List' is given here by non-const reference or pointer to{{.*}}
 		void f_GivenTemplate(int _Key) { CE *p = mp_List.f_Find(_Key); fg_VisitList(mp_List, [&](int) { mp_pCurrent = p; }); } // W (and a phase report)
-// CHECK-MESSAGES-NEW: :[[@LINE-1]]:66: warning: 'mp_List' is declared to lose entries only in Destroy, but i{{.*}}
+// CHECK-MESSAGES-NEW: :[[@LINE-1]]:66: warning: 'mp_List' is given here by non-const reference or pointer to{{.*}}
 		void f_GivenConst(int _Key) { CE *p = mp_List.f_Find(_Key); fg_VisitLC(mp_List, [&](int) { mp_pCurrent = p; }); } // C
 		void f_ConstCall(int _Key) { CE *p = mp_List.f_Find(_Key); fg_Visit(_Key, [&](int) { (void)mp_List.f_Count(); mp_pCurrent = p; }); } // C
 		void f_ConstVisitor(int _Key) { CE *p = mp_List.f_Find(_Key); mp_List.f_ForEach([&](CE &) { mp_pCurrent = p; }); } // C

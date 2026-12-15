@@ -1,6 +1,4 @@
-// RUN: %check_clang_tidy -std=c++23-or-later -check-suffixes=OFF %s malterlib-actor-phase %t -- -config="{CheckOptions: {malterlib.OptionsFile: '%S/Inputs/ClangTidyOptions.yaml', malterlib-actor-phase.DebugPhaseRows: off}}" -- -I %S/Inputs -fblocks
 // RUN: %check_clang_tidy -std=c++23-or-later -check-suffixes=ON %s malterlib-actor-phase %t -- -config="{CheckOptions: {malterlib.OptionsFile: '%S/Inputs/ClangTidyOptions.yaml', malterlib-actor-phase.DebugPhaseRows: on}}" -- -I %S/Inputs -fblocks
-// RUN: %check_clang_tidy -std=c++23-or-later -check-suffixes=UNION %s malterlib-actor-phase %t -- -config="{CheckOptions: {malterlib.OptionsFile: '%S/Inputs/ClangTidyOptions.yaml', malterlib-actor-phase.DebugPhaseRows: union}}" -- -I %S/Inputs -fblocks
 // RUN: clang-tidy --checks='-*,malterlib-actor-phase' --config="{CheckOptions: {malterlib.OptionsFile: '%S/Inputs/ClangTidyOptions.yaml', malterlib-actor-phase.DebugPhaseRows: reasons}}" %S/mal250-round331-entries.cpp -- -std=c++23 -I %S/Inputs 2>/dev/null | FileCheck %s --check-prefix=NY19
 
 // The verdicts decided for malterlib-actor-phase's collections (the definition's rewrite, definition-rewrite-1
@@ -9,6 +7,8 @@
 // and union. An item the rows already do has its ordinary pins. An item still open says so in a FIXME with the
 // decided verdict: building it changes a pin here, which then must be updated. Where only the walk (off) differs from
 // a verdict the rows have, the line says so; the walk goes with its option.
+// Assignment 84: the off and union RUN lines and their pins are removed (the walk stops running; the ON pins are the
+// default's).
 // The Owner rule's gap (R5 (7), built in Assignment 81 and pinned here as NOwnerGap) was reversed by the coordinator on
 // 2026-12-14: its pin is removed; mal250-a81-owner-gap.cpp tests the stated limit L13 that replaces it.
 
@@ -39,14 +39,12 @@ namespace NNY1
 			// NY1: code that isn't known given the collection in a constructor: given away (the rows; the walk is silent).
 			g_pTaker->f_Take(mp_Items); // NY1
 // CHECK-MESSAGES-ON: :[[@LINE-1]]:4: warning: 'mp_Items' is given away here, to 'f_Take', where the check {{.*}}
-// CHECK-MESSAGES-UNION: :[[@LINE-2]]:4: warning: 'mp_Items' is given away here, to 'f_Take', where the check {{.*}}
 		}
 		DMibActorPhase(Destroy) TCFuture<int> fp_Destroy() override
 		{
 			// NY2: the same in a function of the phases: given away (the rows; the walk is silent).
 			g_pTaker->f_Take(mp_Items); // NY2
 // CHECK-MESSAGES-ON: :[[@LINE-1]]:4: warning: 'mp_Items' is given away here, to 'f_Take', where the check {{.*}}
-// CHECK-MESSAGES-UNION: :[[@LINE-2]]:4: warning: 'mp_Items' is given away here, to 'f_Take', where the check {{.*}}
 			co_return 0;
 		}
 	};
@@ -70,7 +68,6 @@ namespace NNY3
 			// NY4: an iterator given by value in a constructor: given away (the rows; the walk is silent).
 			fg_KeepIterator(mp_Items.f_GetIterator()); // NY4
 // CHECK-MESSAGES-ON: :[[@LINE-1]]:4: warning: 'mp_Items' is given away here, to 'fg_KeepIterator', where t{{.*}}
-// CHECK-MESSAGES-UNION: :[[@LINE-2]]:4: warning: 'mp_Items' is given away here, to 'fg_KeepIterator', where t{{.*}}
 		}
 	};
 }
@@ -158,11 +155,8 @@ namespace NNY8
 		CState *mp_pCurrent = nullptr;
 		// NY8: the union shows the rows' report beside the walk's on one line.
 		void f_Line() { mp_Items.f_Clear(); auto fKeep = [this] { mp_pCurrent = &mp_State; }; fKeep(); } // NY8
-// CHECK-MESSAGES-OFF: :[[@LINE-1]]:19: warning: 'mp_Items' is declared to lose entries only in Destroy, but{{.*}}
-// CHECK-MESSAGES-ON: :[[@LINE-2]]:19: warning: 'mp_Items' is declared to lose entries only in Destroy, but{{.*}}
-// CHECK-MESSAGES-ON: :[[@LINE-3]]:75: warning: 'm_Items' is kept here in memory that outlives 'f_Line', thr{{.*}}
-// CHECK-MESSAGES-UNION: :[[@LINE-4]]:19: warning: 'mp_Items' is declared to lose entries only in Destroy, but{{.*}}
-// CHECK-MESSAGES-UNION: :[[@LINE-5]]:75: warning: 'm_Items' is kept here in memory that outlives 'f_Line', thr{{.*}}
+// CHECK-MESSAGES-ON: :[[@LINE-1]]:19: warning: 'mp_Items' is declared to lose entries only in Destroy, but{{.*}}
+// CHECK-MESSAGES-ON: :[[@LINE-2]]:75: warning: 'm_Items' is kept here in memory that outlives 'f_Line', thr{{.*}}
 	};
 }
 
@@ -175,9 +169,7 @@ namespace NNY9
 		union
 		{
 			DMibActorEntryCleared(m_Map) CE *m_pEntry;
-// CHECK-MESSAGES-OFF: :[[@LINE-1]]:37: warning: 'm_pEntry' is declared to be cleared with the entry of 'm_Ma{{.*}}
-// CHECK-MESSAGES-ON: :[[@LINE-2]]:37: warning: 'm_pEntry' is declared to be cleared with the entry of 'm_Ma{{.*}}
-// CHECK-MESSAGES-UNION: :[[@LINE-3]]:37: warning: 'm_pEntry' is declared to be cleared with the entry of 'm_Ma{{.*}}
+// CHECK-MESSAGES-ON: :[[@LINE-1]]:37: warning: 'm_pEntry' is declared to be cleared with the entry of 'm_Ma{{.*}}
 			long m_Bits;
 		};
 	};
@@ -194,8 +186,6 @@ namespace NNY10
 {
 	struct CH { DMibActorEntries(Destroy) CMap m_M; };
 	template <class t_CType> void fg_ResetT(t_CType &_V) { _V = {}; }
-// CHECK-MESSAGES-OFF: :[[@LINE-1]]:57: warning: 'm_M' is declared to lose entries only in Destroy, but is ch{{.*}}
-// CHECK-MESSAGES-UNION: :[[@LINE-2]]:57: warning: 'm_M' is declared to lose entries only in Destroy, but is ch{{.*}}
 	void (*g_pfTake)(CH &) = &fg_ResetT<CH>;
 	struct CVirtualTaker { virtual void f_Take(CH &_H); };
 	CVirtualTaker *g_pVirtualTaker;
@@ -208,10 +198,8 @@ namespace NNY10
 			// NY10: a holder reached through a loaded pointer, given to generic or unknown code: given away at the call (the rows; the walk is silent here and reports in fg_ResetT's body: NY12).
 			g_pfTake(mp_pOther->mp_H); // NY10 a
 // CHECK-MESSAGES-ON: :[[@LINE-1]]:4: warning: 'm_M' is given away here, to 'g_pfTake', where the check can{{.*}}
-// CHECK-MESSAGES-UNION: :[[@LINE-2]]:4: warning: 'm_M' is given away here, to 'g_pfTake', where the check can{{.*}}
 			g_pVirtualTaker->f_Take(mp_pOther->mp_H); // NY10 b
 // CHECK-MESSAGES-ON: :[[@LINE-1]]:4: warning: 'm_M' is given away here, to 'f_Take', where the check can't{{.*}}
-// CHECK-MESSAGES-UNION: :[[@LINE-2]]:4: warning: 'm_M' is given away here, to 'f_Take', where the check can't{{.*}}
 		}
 	};
 }
@@ -220,17 +208,13 @@ namespace NNY11
 {
 	struct CH { DMibActorEntries(Destroy) CMap m_M; };
 	template <typename t_CType> void g_Reset(t_CType &_V) { _V = {}; } // NY12 body
-// CHECK-MESSAGES-OFF: :[[@LINE-1]]:58: warning: 'm_M' is declared to lose entries only in Destroy, but is ch{{.*}}
-// CHECK-MESSAGES-UNION: :[[@LINE-2]]:58: warning: 'm_M' is declared to lose entries only in Destroy, but is ch{{.*}}
 	struct CApp : CPhaseActor
 	{
 		CH mp_H;
 		DMibActorPhase(Destroy) TCFuture<int> fp_Destroy() override
 		{
 			auto fReset = [](auto &_V) { _V = {}; }; // NY11 body
-// CHECK-MESSAGES-OFF: :[[@LINE-1]]:33: warning: 'm_M' is declared to lose entries only in Destroy, but is ch{{.*}}
-// CHECK-MESSAGES-ON: :[[@LINE-2]]:33: warning: 'm_M' is declared to lose entries only in Destroy, but is ch{{.*}}
-// CHECK-MESSAGES-UNION: :[[@LINE-3]]:33: warning: 'm_M' is declared to lose entries only in Destroy, but is ch{{.*}}
+// CHECK-MESSAGES-ON: :[[@LINE-1]]:33: warning: 'm_M' is declared to lose entries only in Destroy, but is ch{{.*}}
 			// FIXME(NY11): decided: a local generic lambda on the own holder in a function of the phases is allowed; its body isn't judged.
 			fReset(mp_H); // NY11
 			// NY12: generic code's body isn't judged for a holder that entered it generically (the rows). FIXME(NY12): decided: the union shows the walk's report in the body (g_Reset above, fg_ResetT in NY10).
@@ -253,17 +237,13 @@ namespace NNY15
 			mp_Transfers[State.m_ID];
 			// NY15: a fresh key copied into a followed local struct member is an unchanged copy (the rows). FIXME(NY15): decided: silent; the union shows the walk's report.
 			mp_Transfers.f_Remove(State.m_ID); // NY15
-// CHECK-MESSAGES-OFF: :[[@LINE-1]]:4: warning: 'mp_Transfers' is declared to lose entries only in Destroy{{.*}}
-// CHECK-MESSAGES-UNION: :[[@LINE-2]]:4: warning: 'mp_Transfers' is declared to lose entries only in Destroy{{.*}}
 		}
 		void f_NeverAdded()
 		{
 			auto ID = fg_RandomID(mp_Owned);
 			// NY16: a fresh key never added: reported, also by the rows.
 			mp_Owned.f_Remove(ID); // NY16
-// CHECK-MESSAGES-OFF: :[[@LINE-1]]:4: warning: 'mp_Owned' is declared to lose entries only in Destroy{{.*}}
-// CHECK-MESSAGES-ON: :[[@LINE-2]]:4: warning: 'mp_Owned' is declared to lose entries only in Destroy, but {{.*}}
-// CHECK-MESSAGES-UNION: :[[@LINE-3]]:4: warning: 'mp_Owned' is declared to lose entries only in Destroy{{.*}}
+// CHECK-MESSAGES-ON: :[[@LINE-1]]:4: warning: 'mp_Owned' is declared to lose entries only in Destroy, but {{.*}}
 		}
 	};
 }
@@ -278,9 +258,7 @@ namespace NNY17
 		{
 			// NY17: a non-const iterator given to a function without a body: a change where given, also by the rows.
 			fg_Process(mp_Requests.f_GetIterator()); // NY17
-// CHECK-MESSAGES-OFF: :[[@LINE-1]]:4: warning: 'mp_Requests' is declared to lose entries only in Destroy, b{{.*}}
-// CHECK-MESSAGES-ON: :[[@LINE-2]]:4: warning: 'mp_Requests' is given here by non-const reference or pointe{{.*}}
-// CHECK-MESSAGES-UNION: :[[@LINE-3]]:4: warning: 'mp_Requests' is declared to lose entries only in Destroy, b{{.*}}
+// CHECK-MESSAGES-ON: :[[@LINE-1]]:4: warning: 'mp_Requests' is given here by non-const reference or pointe{{.*}}
 		}
 	};
 }
@@ -303,9 +281,7 @@ namespace NNY18
 			CLarge Large{};
 			// FIXME(NY18): decided: an object too large for the solver's cells is "not analysed", said at the function (this shape is reported as given away by the keeping, H2).
 			Large.m_pLast = &mp_Items; // NY18
-// CHECK-MESSAGES-OFF: :[[@LINE-1]]:20: warning: 'mp_Items' is given away here where the check can't follow i{{.*}}
-// CHECK-MESSAGES-ON: :[[@LINE-2]]:20: warning: 'mp_Items' is given away here where the check can't follow i{{.*}}
-// CHECK-MESSAGES-UNION: :[[@LINE-3]]:20: warning: 'mp_Items' is given away here where the check can't follow i{{.*}}
+// CHECK-MESSAGES-ON: :[[@LINE-1]]:20: warning: 'mp_Items' is given away here where the check can't follow i{{.*}}
 			(void)Large;
 		}
 	};
@@ -341,7 +317,6 @@ namespace NNY21
 			// NY21: a member function of the collection called through a pointer that can be more than one function: given away, also in a function of the phases (the rows; the walk is silent).
 			(void)(mp_Items.*pfMake)(); // NY21
 // CHECK-MESSAGES-ON: :[[@LINE-1]]:10: warning: 'mp_Items' is given away here, to 'pfMake', where the check {{.*}}
-// CHECK-MESSAGES-UNION: :[[@LINE-2]]:10: warning: 'mp_Items' is given away here, to 'pfMake', where the check {{.*}}
 			co_return 0;
 		}
 	};
@@ -357,9 +332,7 @@ namespace NU1
 		{
 			// U1: the address converted in a constructor: given away; in a function of the phases: allowed.
 			(void)reinterpret_cast<unsigned long>(&mp_Items); // U1 constructor
-// CHECK-MESSAGES-OFF: :[[@LINE-1]]:42: warning: 'mp_Items' is given away here where the check can't follow i{{.*}}
-// CHECK-MESSAGES-ON: :[[@LINE-2]]:42: warning: 'mp_Items' is given away here where the check can't follow i{{.*}}
-// CHECK-MESSAGES-UNION: :[[@LINE-3]]:42: warning: 'mp_Items' is given away here where the check can't follow i{{.*}}
+// CHECK-MESSAGES-ON: :[[@LINE-1]]:42: warning: 'mp_Items' is given away here where the check can't follow i{{.*}}
 		}
 		DMibActorPhase(Destroy) TCFuture<int> fp_Destroy() override
 		{
@@ -382,7 +355,6 @@ namespace NU4
 			// U4: what a function without a body gives back may be the view it was given: given away to unknown code (the rows; the walk is silent).
 			g_pTaker->f_Take(fg_IdBodiless(mp_Items)); // U4
 // CHECK-MESSAGES-ON: :[[@LINE-1]]:4: warning: 'mp_Items' is given away here, to 'f_Take', where the check {{.*}}
-// CHECK-MESSAGES-UNION: :[[@LINE-2]]:4: warning: 'mp_Items' is given away here, to 'f_Take', where the check {{.*}}
 			co_return 0;
 		}
 	};

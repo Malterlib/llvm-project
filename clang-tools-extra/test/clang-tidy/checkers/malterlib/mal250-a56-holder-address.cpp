@@ -1,4 +1,4 @@
-// RUN: %check_clang_tidy -std=c++20-or-later %s malterlib-actor-phase %t -- -config="{CheckOptions: {malterlib.OptionsFile: '%S/Inputs/ClangTidyOptions.yaml', malterlib-actor-phase.DebugPhaseRows: off}}" -- -I %S/Inputs
+// RUN: %check_clang_tidy -std=c++20-or-later %s malterlib-actor-phase %t -- -config="{CheckOptions: {malterlib.OptionsFile: '%S/Inputs/ClangTidyOptions.yaml'}}" -- -I %S/Inputs
 
 // Assignment 56 item 3 (the third audit of the phase rule, N5): the address of a holder (an object that holds annotated
 // collections) or of the actor is walked as the collection's own aliases are, one walk: through a conditional, a local
@@ -53,27 +53,27 @@ namespace NHolderAddress
 		void f_Q04() { CState Scratch; std::destroy_at(fg_Cond() ? &Scratch : &mp_State); } // W: a conditional given at once
 // CHECK-MESSAGES: :[[@LINE-1]]:34: warning: 'm_Items' is declared to lose entries only in Destroy, but i{{.*}}
 		void f_Q07() { CState Scratch; CState *p = fg_Cond() ? &Scratch : &mp_State; memset(static_cast<void *>(p), 0, sizeof(CState)); } // W
-// CHECK-MESSAGES: :[[@LINE-1]]:107: warning: 'm_Items' is declared to lose entries only in Destroy, but i{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:80: warning: 'm_Items' is declared to lose entries only in Destroy, but i{{.*}}
 		void f_Q08() { std::destroy_at(mp_pState.f_Get()); } // W: an owning pointer's accessor
 // CHECK-MESSAGES: :[[@LINE-1]]:18: warning: 'm_Items' is declared to lose entries only in Destroy, but i{{.*}}
 		void f_Q09() { std::destroy_at(&*mp_pState); } // W
 // CHECK-MESSAGES: :[[@LINE-1]]:18: warning: 'm_Items' is declared to lose entries only in Destroy, but i{{.*}}
 		void f_Q10() { new (mp_pState.operator->()) CState{}; } // W: placement new
-// CHECK-MESSAGES: :[[@LINE-1]]:18: warning: 'm_Items' is declared to lose entries only in Destroy, but i{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:23: warning: 'm_Items' has its address converted here to 'void *', throug{{.*}}
 		void f_Q11() { delete mp_pState.f_Get(); } // W: delete
 // CHECK-MESSAGES: :[[@LINE-1]]:18: warning: 'm_Items' is declared to lose entries only in Destroy, but i{{.*}}
 		void f_R01() { g_pKept = dynamic_cast<void *>(this); } // W: the untyped address
-// CHECK-MESSAGES: :[[@LINE-1]]:28: warning: 'm_Items' is declared to lose entries only in Destroy, but i{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:49: warning: 'm_Items' has its address converted here to 'void *', throug{{.*}}
 		void f_R04() { g_Kept = reinterpret_cast<uintptr>(&mp_State + 0); } // W: an offset
-// CHECK-MESSAGES: :[[@LINE-1]]:27: warning: 'm_Items' is declared to lose entries only in Destroy, but i{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:53: warning: 'm_Items' has its address converted here to 'uintptr', throu{{.*}}
 		void f_R05() { g_Kept = reinterpret_cast<uintptr>(std::to_address(&mp_State)); } // W: given back
-// CHECK-MESSAGES: :[[@LINE-1]]:27: warning: 'm_Items' is declared to lose entries only in Destroy, but i{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:53: warning: 'm_Items' has its address converted here to 'uintptr', throu{{.*}}
 		void f_R09() { CState Scratch; CState *p = &Scratch; if (fg_Cond()) p = &mp_State; g_Kept = reinterpret_cast<uintptr>(p); } // W
-// CHECK-MESSAGES: :[[@LINE-1]]:95: warning: 'm_Items' is declared to lose entries only in Destroy, but i{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:121: warning: 'm_Items' has its address converted here to 'uintptr', throu{{.*}}
 		void f_R19() { CState *p = &mp_State; CState **pp = &p; std::destroy_at(*pp); } // W: through a pointer to the pointer
 // CHECK-MESSAGES: :[[@LINE-1]]:59: warning: 'm_Items' is declared to lose entries only in Destroy, but i{{.*}}
 		void f_R23() { CState *p = &mp_State; p = p + 0; g_pKept = static_cast<void *>(p); } // W
-// CHECK-MESSAGES: :[[@LINE-1]]:82: warning: 'm_Items' is declared to lose entries only in Destroy, but i{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:82: warning: 'm_Items' has its address converted here to 'void *', throug{{.*}}
 		void f_R27() { CState *Pointers[] = {&mp_State}; std::destroy_at(Pointers[0]); } // W: a local array's element
 // CHECK-MESSAGES: :[[@LINE-1]]:52: warning: 'm_Items' is declared to lose entries only in Destroy, but i{{.*}}
 

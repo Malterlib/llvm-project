@@ -1,4 +1,3 @@
-// RUN: %check_clang_tidy -std=c++23-or-later -check-suffixes=,WALK %s malterlib-actor-phase %t -- -config="{CheckOptions: {malterlib.OptionsFile: '%S/Inputs/ClangTidyOptions.yaml', malterlib-actor-phase.DebugPhaseRows: off}}" -- -I %S/Inputs
 // RUN: %check_clang_tidy -std=c++23-or-later %s malterlib-actor-phase %t -- -config="{CheckOptions: {malterlib.OptionsFile: '%S/Inputs/ClangTidyOptions.yaml', malterlib-actor-phase.DebugPhaseRows: on}}" -- -I %S/Inputs
 
 // Assignment 62 item 1: a member moved out by a recognised move FUNCTION, `auto Taken = fg_Move(I.m_Map);`, with the
@@ -53,7 +52,6 @@ namespace NClearedMoved
 
 		void f_RefBefore() { auto &I = *mp_pInternal; I.m_pPrimary = nullptr; auto Taken = fg_Move(I.m_Map); } // C
 		void f_RefAfter() { auto &I = *mp_pInternal; auto Taken = fg_Move(I.m_Map); I.m_pPrimary = nullptr; } // C (WALK W)
-// CHECK-MESSAGES-WALK: :[[@LINE-1]]:61: warning: 'm_Map' loses an entry here in 'f_RefAfter', but 'm_pPrimary', decl{{.*}}
 		void f_RefNot() { auto &I = *mp_pInternal; auto Taken = fg_Move(I.m_Map); } // W
 // CHECK-MESSAGES: :[[@LINE-1]]:59: warning: 'm_Map' loses an entry here in 'f_RefNot', but 'm_pPrimary', decl{{.*}}
 		void f_RefCallBetween() { auto &I = *mp_pInternal; I.m_pPrimary = nullptr; fg_Other(); auto Taken = fg_Move(I.m_Map); } // W
@@ -61,10 +59,8 @@ namespace NClearedMoved
 		void f_RawBefore() { auto &I = *mp_pRaw; I.m_pPrimary = nullptr; auto Taken = fg_Move(I.m_Map); } // C
 		void f_PtrBefore() { auto *pI = &*mp_pInternal; pI->m_pPrimary = nullptr; auto Taken = fg_Move(pI->m_Map); } // C
 		void f_PtrAfter() { auto *pI = mp_pRaw; auto Taken = fg_Move(pI->m_Map); pI->m_pPrimary = nullptr; } // C (WALK W)
-// CHECK-MESSAGES-WALK: :[[@LINE-1]]:56: warning: 'm_Map' loses an entry here in 'f_PtrAfter', but 'm_pPrimary', decl{{.*}}
 		void f_OwnBefore() { mp_Own.m_pPrimary = nullptr; auto Taken = fg_Move(mp_Own.m_Map); } // C
 		void f_OwnAfter() { auto Taken = fg_Move(mp_Own.m_Map); mp_Own.m_pPrimary = nullptr; } // C (WALK W)
-// CHECK-MESSAGES-WALK: :[[@LINE-1]]:36: warning: 'm_Map' loses an entry here in 'f_OwnAfter', but 'm_pPrimary', decl{{.*}}
 		void f_OwnNot() { auto Taken = fg_Move(mp_Own.m_Map); } // W
 // CHECK-MESSAGES: :[[@LINE-1]]:34: warning: 'm_Map' loses an entry here in 'f_OwnNot', but 'm_pPrimary', decl{{.*}}
 		void f_CastAfter() { auto Taken = static_cast<TCMap<int, CEntry> &&>(mp_Own.m_Map); mp_Own.m_pPrimary = nullptr; } // C

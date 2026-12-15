@@ -1,5 +1,4 @@
 // RUN: %check_clang_tidy -std=c++23-or-later %s malterlib-actor-phase %t -- -config="{CheckOptions: {malterlib.OptionsFile: '%S/Inputs/ClangTidyOptions.yaml', malterlib-actor-phase.DebugPhaseRows: on}}" -- -I %S/Inputs
-// RUN: %check_clang_tidy -check-suffixes=,UNION -std=c++23-or-later %s malterlib-actor-phase %t -- -config="{CheckOptions: {malterlib.OptionsFile: '%S/Inputs/ClangTidyOptions.yaml', malterlib-actor-phase.DebugPhaseRows: union}}" -- -I %S/Inputs
 
 // Assignment 77, F1b (the coordinator's decision): a view captured by a closure is followed into the closure's body,
 // never a hand-out by itself. Capturing a holder's address (here the actor's pimpl, owned through a unique owner) by
@@ -93,14 +92,13 @@ struct CApp : CActor
 	{
 		auto &Internal = *mp_pInternal;
 		mp_fKept = [pThis = &Internal]() { pThis->m_pLinks->m_pNext->m_pNext->m_pNext->m_pNext->m_pNext->m_pNext->m_pNext->m_Items.f_Clear(); }; // W at the capture (the closure's root is refused; the walk reports the body's removal in the union)
-// CHECK-MESSAGES: :[[@LINE-1]]:23: warning: 'm_Items' is captured here by the lambda at line 95, which c{{.*}}
-// CHECK-MESSAGES-UNION: :[[@LINE-2]]:38: warning: 'm_Items' is declared to lose entries only in Destroy, but {{.*}}
-// CHECK-MESSAGES: :[[@LINE-3]]:38: warning: 'operator()' is not analysed by the malterlib checks because it uses a chain {{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:23: warning: 'm_Items' is captured here by the lambda at line {{[0-9]+}}, which c{{.*}}
+// CHECK-MESSAGES: :[[@LINE-2]]:38: warning: 'operator()' is not analysed by the malterlib checks because it uses a chain {{.*}}
 	}
 	void f_A11()
 	{
 		auto &Internal = *mp_pInternal;
 		mp_fKept = [pThis = &Internal](auto...) { (void)pThis; }; // W at the capture (a generic closure with no specialization: no root)
-// CHECK-MESSAGES: :[[@LINE-1]]:23: warning: 'm_Items' is captured here by the lambda at line 103, which {{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:23: warning: 'm_Items' is captured here by the lambda at line {{[0-9]+}}, which {{.*}}
 	}
 };

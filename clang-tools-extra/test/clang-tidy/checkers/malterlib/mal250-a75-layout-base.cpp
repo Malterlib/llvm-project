@@ -1,4 +1,4 @@
-// RUN: %check_clang_tidy -std=c++23-or-later %s malterlib-actor-phase %t -- -config="{CheckOptions: {malterlib.OptionsFile: '%S/Inputs/ClangTidyOptions.yaml', malterlib-actor-phase.DebugPhaseRows: union}}" -- -I %S/Inputs
+// RUN: %check_clang_tidy -std=c++23-or-later %s malterlib-actor-phase %t -- -config="{CheckOptions: {malterlib.OptionsFile: '%S/Inputs/ClangTidyOptions.yaml'}}" -- -I %S/Inputs
 
 // Assignment 75 (the coordinator's decision LIM-4 on the definition audit): a class no list names, made with the
 // holder's class, holds one when its layout can: a data member, a base, an owner, an array, a pointer or reference to
@@ -19,7 +19,6 @@ struct TCArray_L
 {
 	t_CType m_Items[2];
 	void f_Reset() { m_Items[1] = t_CType{}; }
-// CHECK-MESSAGES: :[[@LINE-1]]:19: warning: 'm_M' is declared to lose entries only in Destroy, but is changed here in 'f_Reset'{{.*}}
 };
 struct CH_L { DMibActorEntries(Destroy) TCMap<int, int> m_M; };
 struct CA_L : CActor

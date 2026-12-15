@@ -1,4 +1,4 @@
-// RUN: %check_clang_tidy -std=c++20-or-later %s malterlib-actor-phase %t -- -config="{CheckOptions: {malterlib.OptionsFile: '%S/Inputs/ClangTidyOptions.yaml', malterlib-actor-phase.DebugPhaseRows: off}}" -- -I %S/Inputs
+// RUN: %check_clang_tidy -std=c++20-or-later %s malterlib-actor-phase %t -- -config="{CheckOptions: {malterlib.OptionsFile: '%S/Inputs/ClangTidyOptions.yaml'}}" -- -I %S/Inputs
 
 #include "malterlib-actor-phase.h"
 
@@ -291,7 +291,7 @@ struct CAliases : CPhaseActor
 	TCMap<CStr, CEntry> *mp_pAlias = &mp_Map; // W
 // CHECK-MESSAGES: :[[@LINE-1]]:35: warning: 'mp_Map' is given away here where the check can't follow it,{{.*}}
 	CRefHolder mp_RefHolder{mp_Map}; // W
-// CHECK-MESSAGES: :[[@LINE-1]]:25: warning: 'mp_Map' is given away here where the check can't follow it,{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:26: warning: 'mp_Map' is given away here where the check can't follow it,{{.*}}
 	TCMap<CStr, CEntry> &mr_Init;
 	TCMap<CStr, CEntry> *mp_pInit;
 	TCMap<CStr, CEntry> *mp_pBody = nullptr;
@@ -314,7 +314,7 @@ struct CAliases : CPhaseActor
 		mp_Inners[0].m_pMap = &mp_Map; // W
 // CHECK-MESSAGES: :[[@LINE-1]]:25: warning: 'mp_Map' is given away here where the check can't follow it,{{.*}}
 		CKeeper Keeper(mp_Map); // W
-// CHECK-MESSAGES: :[[@LINE-1]]:11: warning: 'mp_Map' is given away here where the check can't follow it,{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:11: warning: 'mp_Map' is given away here, to 'CKeeper', where the check c{{.*}}
 		mp_pFollowed = &mp_Map; // C
 		auto *pLocal = &mp_Map; // C
 		pLocal->f_Clear(); // C
@@ -337,7 +337,7 @@ struct CAliases : CPhaseActor
 	void f_Normal() // W (as before)
 	{
 		mp_pBody = &mp_Map;
-// CHECK-MESSAGES: :[[@LINE-1]]:14: warning: 'mp_Map' is declared to lose entries only in Destroy, but is{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:14: warning: 'mp_Map' is kept here in the member 'mp_pBody', through whic{{.*}}
 	}
 };
 

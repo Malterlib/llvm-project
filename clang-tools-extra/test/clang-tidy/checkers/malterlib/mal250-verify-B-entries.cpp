@@ -1,4 +1,4 @@
-// RUN: %check_clang_tidy -std=c++23-or-later %s malterlib-actor-phase %t -- -config="{CheckOptions: {malterlib.OptionsFile: '%S/Inputs/ClangTidyOptions.yaml', malterlib-actor-phase.DebugPhaseRows: union}}" -- -I %S/Inputs
+// RUN: %check_clang_tidy -std=c++23-or-later %s malterlib-actor-phase %t -- -config="{CheckOptions: {malterlib.OptionsFile: '%S/Inputs/ClangTidyOptions.yaml'}}" -- -I %S/Inputs
 
 // VERIFY-GRAMMAR B, DMibActorEntriesOf: one case for each line of proven(V)
 // and of where it is asked (accepted, marked C), and one for each "otherwise"
@@ -217,14 +217,12 @@ struct CApp : CPhaseActor
 // holder's type is a parameter of the function's own template substituted.
 template <typename T> void fg_CopyGeneric(T &_To, T const &_From)
 {
-	_To = _From; // W generic code (the phase rule of mp_Pool, not this list, reports the copy)
-// CHECK-MESSAGES: :[[@LINE-1]]:2: warning: 'mp_Pool' is declared to lose entries only in Destroy, but i{{.*}}
+	_To = _From; // C generic code: judged at the user's call (T14; the walk's RUN line removed, Assignment 84) (the phase rule of mp_Pool, not this list, reports the copy)
 }
 template <typename T> struct TCBox { T m_Value; };
 template <typename T> void fg_CopyBoxed(TCBox<T> &_To, TCBox<T> const &_From)
 {
-	_To.m_Value = _From.m_Value; // W generic code for this list: the holder's type is a template argument of the specialization, decided by types (round 324); the phase rule of mp_Pool reports the copy
-// CHECK-MESSAGES: :[[@LINE-1]]:2: warning: 'mp_Pool' is declared to lose entries only in Destroy, but i{{.*}}
+	_To.m_Value = _From.m_Value; // C generic code: judged at the user's call (T14; Assignment 84); for this list: the holder's type is a template argument of the specialization, decided by types (round 324); the phase rule of mp_Pool reports the copy
 }
 void fg_InstantiateHolders(CState &_To, CState const &_From, TCBox<CState> &_BoxTo, TCBox<CState> const &_BoxFrom)
 {

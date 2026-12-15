@@ -1,5 +1,5 @@
-// RUN: %check_clang_tidy -std=c++23-or-later %s malterlib-actor-phase %t -- -config="{CheckOptions: {malterlib.OptionsFile: '%S/Inputs/ClangTidyOptions.yaml', malterlib-actor-phase.DebugPhaseRows: union}}" -- -I %S/Inputs
-// RUN: %check_clang_tidy -check-suffixes=,QUALIFIED -std=c++23-or-later %s malterlib-actor-phase %t -- -config="{CheckOptions: {malterlib.OptionsFile: '%S/Inputs/ClangTidyOptions.yaml', malterlib-actor-phase.DebugPhaseRows: union, MoveFunctions: '-fg_Move', ForwardFunctions: '-fg_Forward'}}" -- -I %S/Inputs
+// RUN: %check_clang_tidy -std=c++23-or-later %s malterlib-actor-phase %t -- -config="{CheckOptions: {malterlib.OptionsFile: '%S/Inputs/ClangTidyOptions.yaml'}}" -- -I %S/Inputs
+// RUN: %check_clang_tidy -check-suffixes=,QUALIFIED -std=c++23-or-later %s malterlib-actor-phase %t -- -config="{CheckOptions: {malterlib.OptionsFile: '%S/Inputs/ClangTidyOptions.yaml', MoveFunctions: '-fg_Move', ForwardFunctions: '-fg_Forward'}}" -- -I %S/Inputs
 
 // Assignment 75 item 2: the sixth review's misses, each at its general fact (reviews/code-review-phase-rows-6).
 // A1: the move and forward lists' built-in entries are qualified, the standard's and the framework's real functions
@@ -24,10 +24,8 @@ namespace NMine
 {
 	// A user's function named like the framework's move that replaces what it is given.
 	template <typename t_CType> t_CType &&fg_Move(t_CType &_Value) { _Value = t_CType{}; return static_cast<t_CType &&>(_Value); }
-// CHECK-MESSAGES: :[[@LINE-1]]:67: warning: 'm_Items' is declared to lose entries only in Destroy, but {{.*}}
 }
 template <typename t_CPointer> void fg_ResetPointee(t_CPointer &_pPointer) { *_pPointer = {}; }
-// CHECK-MESSAGES: :[[@LINE-1]]:78: warning: 'm_Items' is declared to lose entries only in Destroy, but {{.*}}
 template <typename t_CPointer> int fg_ReadPointee(t_CPointer const &_pPointer) { return (*_pPointer).m_Items.f_FindEqual(1) != nullptr; }
 struct CResets { template <typename t_CValue> CResets(t_CValue *_pValue) { *_pValue = t_CValue{}; } };
 struct CReads { template <typename t_CValue> CReads(t_CValue const *_pValue) { (void)_pValue->m_Items.f_FindEqual(1); } };
@@ -58,12 +56,10 @@ struct CApp : CPhaseActor
 	void f_NA3() { TCSharedPointer<CState> pLocal(new CState); fg_Fill(pLocal); pLocal->m_Items.f_Clear(); } // W
 // CHECK-MESSAGES: :[[@LINE-1]]:78: warning: 'm_Items' is declared to lose entries only in Destroy, but {{.*}}
 	void f_NA3b() { TCSharedPointer<CState> pLocal(new CState); pLocal->m_Items.f_Clear(); } // C (its own)
-// CHECK-MESSAGES: :[[@LINE-1]]:62: warning: 'm_Items' is declared to lose entries only in Destroy, but {{.*}}
 	void f_NA3c() { TCSharedPointer<CState> pLocal(new CState); pLocal->m_Items.f_Clear(); fg_Fill(pLocal); } // C (the fill comes after the use)
-// CHECK-MESSAGES: :[[@LINE-1]]:62: warning: 'm_Items' is declared to lose entries only in Destroy, but {{.*}}
 	// A4
 	void f_NA4() { fg_TakeDerived(static_cast<CMapDerived &>(mp_Items)); } // W
-// CHECK-MESSAGES: :[[@LINE-1]]:17: warning: 'mp_Items' is declared to lose entries only in Destroy, but {{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:17: warning: 'mp_Items' is given here by non-const reference or pointer t{{.*}}
 	void f_NA4b() { fg_ReadDerived(static_cast<CMapDerived const &>(mp_Items)); } // C (a const view)
 	// S9
 	void f_NS9() { alignas(CResets) unsigned char Buffer[sizeof(CResets)]; std::construct_at(reinterpret_cast<CResets *>(Buffer), &mp_State); } // W

@@ -1,4 +1,3 @@
-// RUN: %check_clang_tidy -std=c++23-or-later -check-suffixes=,WALK %s malterlib-actor-phase %t -- -config="{CheckOptions: {malterlib.OptionsFile: '%S/Inputs/ClangTidyOptions.yaml', malterlib-actor-phase.DebugPhaseRows: union}}" -- -I %S/Inputs
 // RUN: %check_clang_tidy -std=c++23-or-later -check-suffixes=,ROWS %s malterlib-actor-phase %t -- -config="{CheckOptions: {malterlib.OptionsFile: '%S/Inputs/ClangTidyOptions.yaml', malterlib-actor-phase.DebugPhaseRows: on}}" -- -I %S/Inputs
 
 // Assignment 68 item 1 (the second review's A6 and A9): what gives an entry, and what adds one by a key, is list data
@@ -36,7 +35,6 @@ struct CPoolApp : CPhaseActor
 	CE *mp_pEntry = nullptr;
 	void f_U1() { mp_pKept = &mp_Pool.mp_Count; } // W (its representation, an anonymous union's member)
 // CHECK-MESSAGES-ROWS: :[[@LINE-1]]:27: warning: 'mp_Pool' is kept here in the member 'mp_pKept', through whi{{.*}}
-// CHECK-MESSAGES-WALK: :[[@LINE-2]]:28: warning: 'mp_Pool' is declared to lose entries only in Destroy, but {{.*}}
 	void f_U4() { mp_pKept = &mp_Pool.f_CountRef(); } // W (a reference to its own data: given away; the walk misses it)
 // CHECK-MESSAGES: :[[@LINE-1]]:27: warning: 'mp_Pool' is kept here in the member 'mp_pKept', through whi{{.*}}
 	void f_U5() { fg_SetInt(mp_Pool.f_SizePtr()); } // W

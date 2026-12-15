@@ -1,4 +1,4 @@
-// RUN: %check_clang_tidy -std=c++23-or-later %s malterlib-actor-phase %t -- -config="{CheckOptions: {malterlib.OptionsFile: '%S/Inputs/ClangTidyOptions.yaml', malterlib-actor-phase.DebugPhaseRows: union}}" -- -I %S/Inputs
+// RUN: %check_clang_tidy -std=c++23-or-later %s malterlib-actor-phase %t -- -config="{CheckOptions: {malterlib.OptionsFile: '%S/Inputs/ClangTidyOptions.yaml'}}" -- -I %S/Inputs
 
 // Assignment 75, the coordinator's decisions on the definition audit (D3) and on the seventh review: the `union` mode's
 // key is the kind of the report (a change, given away, a removal nothing verifies the cleared pointers at), the member,
@@ -24,6 +24,7 @@ struct CD3 : CPhaseActor
 // CHECK-MESSAGES: :[[@LINE-2]]:57: warning: 'm_Items' is given here by non-const reference or pointer to{{.*}}
 	// The same kind, member and line in one function: shown once (another actor's removal, the walk's; the own one
 	// through a summary, the rows').
-	void f_V1() { mp_pOther->mp_A.m_Items.f_Clear(); fg_Keep(const_cast<CMap *>(&fg_Pick(mp_A, mp_B, 2))); } // W, once
+	void f_V1() { mp_pOther->mp_A.m_Items.f_Clear(); fg_Keep(const_cast<CMap *>(&fg_Pick(mp_A, mp_B, 2))); } // W twice in the default (another actor's removal; the own map given by a cast that takes const away); the union showed it once
 // CHECK-MESSAGES: :[[@LINE-1]]:16: warning: 'm_Items' is declared to lose entries only in Destroy, but is changed here in 'f_V1'{{.*}}
+// CHECK-MESSAGES: :[[@LINE-2]]:51: warning: 'm_Items' is given here by non-const reference or pointer to 'fg_Keep'{{.*}}
 };

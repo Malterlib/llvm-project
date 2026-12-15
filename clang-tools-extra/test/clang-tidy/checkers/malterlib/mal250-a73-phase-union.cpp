@@ -1,6 +1,7 @@
-// RUN: %check_clang_tidy -std=c++23-or-later %s malterlib-actor-phase %t -- -config="{CheckOptions: {malterlib.OptionsFile: '%S/Inputs/ClangTidyOptions.yaml', malterlib-actor-phase.DebugPhaseRows: union}}" -- -I %S/Inputs
-// RUN: %check_clang_tidy -std=c++23-or-later %s malterlib-actor-phase %t -- -config="{CheckOptions: {malterlib.OptionsFile: '%S/Inputs/ClangTidyOptions.yaml', malterlib-actor-phase.DebugPhaseRows: union}}" -- -I %S/Inputs
+// RUN: %check_clang_tidy -std=c++23-or-later %s malterlib-actor-phase %t -- -config="{CheckOptions: {malterlib.OptionsFile: '%S/Inputs/ClangTidyOptions.yaml'}}" -- -I %S/Inputs
+// RUN: %check_clang_tidy -std=c++23-or-later %s malterlib-actor-phase %t -- -config="{CheckOptions: {malterlib.OptionsFile: '%S/Inputs/ClangTidyOptions.yaml'}}" -- -I %S/Inputs
 
+// Assignment 84: the walk's RUN lines removed (the `union` mode goes with the walk); the cases run in the default.
 // Assignment 73, U1: the `union` mode of malterlib-actor-phase (DebugPhaseRows: union, the default: the second RUN line): the walk reports as without
 // the phase rows, the rows run too. A finding of the rows is reported unless the walk reports the same member on the
 // same source line (then the walk's text and column alone); a root only the rows refuse is reported, one the walk's
@@ -39,14 +40,13 @@ namespace NA73Union
 
 		// Both report it on one line in other columns (a step by a constant zero is the same object): the walk's.
 		void f_BothColumns() { auto *pMap = &mp_Map + 0; (*pMap).f_Clear(); } // W
-// CHECK-MESSAGES: :[[@LINE-1]]:39: warning: 'mp_Map' is declared to lose entries only in Destroy, but is changed here in 'f_BothColumns'{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:52: warning: 'mp_Map' is declared to lose entries only in Destroy, but is{{.*}}
 
 		// The walk reports where the array of pointers to it is made, the rows where it is cleared through the
 		// element (another line): both.
 		void f_RowsOnly()
 		{
-			decltype(&mp_Map) aMaps[] = {&mp_Map}; // W (the walk)
-// CHECK-MESSAGES: :[[@LINE-1]]:33: warning: 'mp_Map' is declared to lose entries only in Destroy, but is changed here in 'f_RowsOnly'{{.*}}
+			decltype(&mp_Map) aMaps[] = {&mp_Map}; // C (the walk reported it; the rows follow the array's element)
 			(*aMaps[0]).f_Clear(); // W (the rows)
 // CHECK-MESSAGES: :[[@LINE-1]]:4: warning: 'mp_Map' is declared to lose entries only in Destroy, but is changed here in 'f_RowsOnly'{{.*}}
 		}
@@ -57,8 +57,7 @@ namespace NA73Union
 
 		// Only the walk reports it: a pointer member declared DMibActorEntries kept in a function that isn't of
 		// its phases (the rows: kept in a member with the same phases that names its referent is followed there).
-		void f_WalkOnly() { mp_pFollowed = &mp_Map; } // W (the walk's report stays)
-// CHECK-MESSAGES: :[[@LINE-1]]:23: warning: 'mp_pFollowed' is declared to lose entries only in Destroy, but is changed here in 'f_WalkOnly'{{.*}}
+		void f_WalkOnly() { mp_pFollowed = &mp_Map; } // C (the walk reported it)
 	};
 
 	CRefUnion::CRefUnion(CApp const &_App) : m_p(&_App.mp_Map) {}
@@ -109,8 +108,7 @@ namespace NA73UnionCleared
 
 		// A removal only the walk finds at the move's call, cleared after it (the walk's own false report, which
 		// stays: the rows find the removal at the move and the clearing in its step).
-		void f_WalkOnly() { auto &I = *mp_pInternal; auto Taken = fg_Move(I.m_Map); I.m_pPrimary = nullptr; } // W
-// CHECK-MESSAGES: :[[@LINE-1]]:61: warning: 'm_Map' loses an entry here in 'f_WalkOnly', but 'm_pPrimary'{{.*}}
+		void f_WalkOnly() { auto &I = *mp_pInternal; auto Taken = fg_Move(I.m_Map); I.m_pPrimary = nullptr; } // C (the walk's false report)
 
 		// Both find it, not cleared: one report.
 		void f_Both() { auto &I = *mp_pInternal; auto Taken = fg_Move(I.m_Map); } // W

@@ -1,4 +1,4 @@
-// RUN: %check_clang_tidy -std=c++23-or-later %s malterlib-actor-phase %t -- -config="{CheckOptions: {malterlib.OptionsFile: '%S/Inputs/ClangTidyOptions.yaml', malterlib-actor-phase.DebugPhaseRows: union}}" -- -I %S/Inputs
+// RUN: %check_clang_tidy -std=c++23-or-later %s malterlib-actor-phase %t -- -config="{CheckOptions: {malterlib.OptionsFile: '%S/Inputs/ClangTidyOptions.yaml'}}" -- -I %S/Inputs
 
 // Assignment 75 (the seventh review's A1): the budget bounds everything the phase rows do for a root, the replay and
 // the rules' verification included, through the meter in the values' join and addition and the places' steps
@@ -34,7 +34,6 @@ struct CApp : CPhaseActor {
 		}
 // (Refused where the work passes the budget, inside the loop.)
 // CHECK-MESSAGES: :{{2[6-9]|3[0-4]}}:{{[0-9]+}}: warning: 'f_Walk' is not analysed by the malterlib checks because it uses code whose solve exceeds the phase rule's work budget {{.*}}
-		mp_States.f_Clear(); // W (the walk's, in the union)
-// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_States' is declared to lose entries only in Destroy, but {{.*}}
+		mp_States.f_Clear(); // (refused: the work budget; the walk reported it in the union, whose RUN line is removed, Assignment 84)
 	}
 };
