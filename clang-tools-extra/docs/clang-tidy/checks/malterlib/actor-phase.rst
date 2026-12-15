@@ -1257,13 +1257,8 @@ object pointer, is no view, the collection given to the enumeration, code
 that isn't known; ``@throw`` is a throw; ``@try`` with ``@catch`` and
 ``@finally`` is a block whose exceptions may reach each handler (``@catch
 (...)`` catches all), its ``@finally`` run on every way out of the block and
-the handlers.
-
-.. TODO(decision): a jump out of an ``@finally`` block (a ``return``,
-   ``co_return``, a ``break`` or ``continue`` of a statement around it, a
-   ``goto`` to a label outside it) is refused by the binary ("a jump out of an
-   @finally block", Assignment 83); not decided whether F6 states it or it is
-   built.
+the handlers. A jump out of an ``@finally`` block is refused (section 6,
+F6).
 
 A call through a function wrapper (``std::function``, ``TCFunction``) is such
 an indirect call: what the closure it holds returns isn't followed, and the
@@ -2852,7 +2847,11 @@ member of a named class.
 
 **F6. A construct no check analyses.** "the address of a label" (a computed
 ``goto``) and "a variably modified type" (a variable-length array). Instead:
-write the function without it.
+write the function without it. "a jump out of an @finally block" (a
+``return``, ``co_return``, a ``break`` or ``continue`` of a statement around
+the block, a ``goto`` to a label outside it). Instead: restructure it, with
+no ``return``, ``break``, ``continue`` or ``goto`` out of the ``@finally``
+block (set a flag in it and act on the flag after the ``@try``).
 
 The checks' other general refusals are documented with the checks. With ``DebugPhaseRows`` `union`, the walk's
 reports in a function that only the rows refuse stay, and the other rules of

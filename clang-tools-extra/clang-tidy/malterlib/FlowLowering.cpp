@@ -2309,6 +2309,91 @@ void CLowering::lowerGraph(const CFG &Graph, unsigned Ctx, unsigned ExitTo,
       }
     }
   }
+  // (Assignment 84) The element variable of each fast enumeration of this
+  // graph, `for (id x in c)`: made at each turn where the graph puts it (the
+  // block the loop's statement ends, its head), it ends at the turn's end, as
+  // a range-for's loop variable does (clang's graph ends none): on an edge
+  // back to the head from inside the loop and on an edge out of the loop. The
+  // loop's blocks by their statements (its element, its body, the loop
+  // itself); a block without statements is in the loops every block it goes
+  // to is in (to a fixpoint, as the `@finally` regions above).
+  struct CForIn {
+    const ObjCForCollectionStmt *Loop;
+    const VarDecl *Element;
+    const CFGBlock *Head;
+    llvm::DenseSet<const Stmt *> Statements;
+  };
+  std::vector<CForIn> ForIns;
+  for (const CFGBlock *Block : Order)
+    if (const auto *Loop =
+            dyn_cast_or_null<ObjCForCollectionStmt>(Block->getTerminatorStmt()))
+      if (const auto *Declaration =
+              dyn_cast_or_null<DeclStmt>(Loop->getElement());
+          Declaration && Declaration->isSingleDecl())
+        if (const auto *Element =
+                dyn_cast<VarDecl>(Declaration->getSingleDecl())) {
+          CForIn Each{Loop, Element, Block, {}};
+          llvm::SmallVector<const Stmt *, 32> Work{Loop};
+          while (!Work.empty()) {
+            const Stmt *S = Work.pop_back_val();
+            if (!S || !Each.Statements.insert(S).second)
+              continue;
+            // (Not the collection, evaluated once before the loop.)
+            for (const Stmt *Child : S->children())
+              if (!(S == Loop && Child == Loop->getCollection()))
+                Work.push_back(Child);
+          }
+          ForIns.push_back(std::move(Each));
+        }
+  std::vector<llvm::SmallVector<unsigned, 1>> ForInOf(
+      ForIns.empty() ? 0 : Graph.getNumBlockIDs());
+  if (!ForIns.empty()) {
+    std::vector<bool> Statements(Graph.getNumBlockIDs(), false);
+    for (const CFGBlock *Block : Order) {
+      auto &In = ForInOf[Block->getBlockID()];
+      bool bAny = false;
+      auto Note = [&](const Stmt *S) {
+        if (!S)
+          return;
+        bAny = true;
+        for (unsigned i = 0; i < ForIns.size(); ++i)
+          if (ForIns[i].Statements.contains(S) && !llvm::is_contained(In, i))
+            In.push_back(i);
+      };
+      for (const CFGElement &Element : *Block)
+        if (const auto Statement = Element.getAs<CFGStmt>())
+          Note(Statement->getStmt());
+      Note(Block->getTerminatorStmt());
+      Note(Block->getLabel());
+      Statements[Block->getBlockID()] = bAny;
+    }
+    for (bool bChanged = true; bChanged;) {
+      bChanged = false;
+      for (const CFGBlock *Block : llvm::reverse(Order)) {
+        if (Statements[Block->getBlockID()] || Block == &Graph.getExit())
+          continue;
+        llvm::SmallVector<unsigned, 1> In;
+        bool bFirst = true;
+        for (const CFGBlock::AdjacentBlock &Succ : Block->succs()) {
+          const CFGBlock *To = Succ.getReachableBlock();
+          if (!To)
+            continue;
+          const auto &Of = ForInOf[To->getBlockID()];
+          if (bFirst)
+            In.assign(Of.begin(), Of.end());
+          else
+            llvm::erase_if(In, [&](unsigned i) {
+              return !llvm::is_contained(Of, i);
+            });
+          bFirst = false;
+        }
+        if (In != ForInOf[Block->getBlockID()]) {
+          ForInOf[Block->getBlockID()] = std::move(In);
+          bChanged = true;
+        }
+      }
+    }
+  }
   // The static locals whose initializers run once, as a splice of their own
   // where the declaration is: their elements here are left out.
   for (const CFGBlock *Block : Order)
@@ -2603,6 +2688,43 @@ void CLowering::lowerGraph(const CFG &Graph, unsigned Ctx, unsigned ExitTo,
       unsigned Target = Start.lookup(To);
       if (To == &Graph.getExit() && CoreturnTo && EndsInCoreturn)
         Target = CoreturnTo;
+      // (Assignment 84) The turns of the fast enumerations it ends: an edge
+      // out of the loop, or back to its head from inside it. A loop in the
+      // body or a handler of an `@try` with an `@finally` this edge leaves
+      // ends its element first (made below, after the `@finally`'s blocks);
+      // the others after the `@finally` runs (made here, before them).
+      llvm::SmallVector<unsigned, 1> TurnsEnded, TurnsEndedFirst;
+      if (!ForInOf.empty() && !EndsInThrow && !Block->hasNoReturnElement())
+        for (const unsigned i : ForInOf[Block->getBlockID()]) {
+          const bool bOut =
+              !llvm::is_contained(ForInOf[To->getBlockID()], i);
+          const bool bBack = To == ForIns[i].Head && Block != ForIns[i].Head;
+          if (!bOut && !bBack)
+            continue;
+          bool bInLeftTry = false;
+          if (!RegionsOf.empty())
+            if (const auto It = FinallyRegion.find(ForIns[i].Loop);
+                It != FinallyRegion.end())
+              for (const ObjCAtTryStmt *Try : It->second)
+                bInLeftTry |=
+                    llvm::is_contained(RegionsOf[Block->getBlockID()], Try) &&
+                    !llvm::is_contained(RegionsOf[To->getBlockID()], Try);
+          (bInLeftTry ? TurnsEndedFirst : TurnsEnded).push_back(i);
+        }
+      auto EndTurns = [&](llvm::ArrayRef<unsigned> Turns) {
+        for (const unsigned i : Turns) {
+          const unsigned Saved = Current;
+          const unsigned Ends = IR.block();
+          Current = Ends;
+          addEnd(Ctx, ForIns[i].Loop, slotOf(ForIns[i].Element), nullptr,
+                 false);
+          flushEnds();
+          endWith({{Target, EEdge::Normal}});
+          Current = Saved;
+          Target = Ends;
+        }
+      };
+      EndTurns(TurnsEnded);
       // (Assignment 83) Out of the body or a handler of an `@try` with an
       // `@finally`: the `@finally` runs on the way, the innermost first (not
       // of a dispatch, whose edges are made below, nor of a block that ends
@@ -2630,6 +2752,7 @@ void CLowering::lowerGraph(const CFG &Graph, unsigned Ctx, unsigned ExitTo,
           Target = Runs;
         }
       }
+      EndTurns(TurnsEndedFirst);
       // Leaving a condition that no element ends (`if (a && f(T()))`): its
       // temporaries end on the way out.
       if (LeftCondition && !continuesIn(*To, LeftCondition))

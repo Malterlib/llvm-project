@@ -1,4 +1,5 @@
 // RUN: %check_clang_tidy -std=c++23-or-later %s malterlib-actor-phase %t -- -config="{CheckOptions: {malterlib.OptionsFile: '%S/Inputs/ClangTidyOptions.yaml'}}" -- -I %S/Inputs -fblocks -fobjc-exceptions
+// RUN: clang-tidy --checks='-*,malterlib-thread-local-storage' --config="{CheckOptions: {malterlib.OptionsFile: '%S/Inputs/ClangTidyOptions.yaml', malterlib-thread-local-storage.DebugLowering: count}}" %s -- -std=c++23 -fblocks -fobjc-exceptions -I %S/Inputs 2>/dev/null | FileCheck %s --check-prefix=VERIFY
 
 // Assignment 82 (the tenth review's M1 to M5): the Objective-C statements are lowered as the C++ constructs they
 // correspond to for this analysis, no longer refused: `@autoreleasepool` its body; `@synchronized` a call of code that
@@ -93,3 +94,6 @@ struct CApp : CPhaseActor
 		}
 	}
 };
+// (the lowering verified (Assignment 84 item 3: the element of `for (id x in c)` is made at each turn and ends at its end))
+// VERIFY: lowering-verify-roots
+// VERIFY-NOT: lowering-verify{{ |-at }}

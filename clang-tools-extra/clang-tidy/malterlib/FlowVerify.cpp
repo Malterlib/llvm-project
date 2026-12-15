@@ -455,12 +455,17 @@ public:
           (isa<DoStmt>(Above) && cast<DoStmt>(Above)->getBody() == At) ||
           (isa<CXXForRangeStmt>(Above) &&
            cast<CXXForRangeStmt>(Above)->getBody() == At) ||
+          (isa<ObjCForCollectionStmt>(Above) &&
+           cast<ObjCForCollectionStmt>(Above)->getBody() == At) ||
           (If && (If->getThen() == At || If->getElse() == At)))
         return At;
     }
+    // (A fast enumeration is an iteration statement, its element's scope:
+    // Assignment 84.)
     for (At = At ? Parent.lookup(At) : nullptr; At; At = Parent.lookup(At))
       if (isa<CompoundStmt, IfStmt, SwitchStmt, WhileStmt, DoStmt, ForStmt,
-              CXXForRangeStmt, CXXCatchStmt, ObjCAtCatchStmt>(At))
+              CXXForRangeStmt, ObjCForCollectionStmt, CXXCatchStmt,
+              ObjCAtCatchStmt>(At))
         return At;
     return nullptr;
   }
@@ -607,14 +612,20 @@ static void checkEndPoints(const CFunctionIR &IR, const CScopes &Scopes,
           continue;
         ++Stats.EndPoints;
         // A loop's condition variable or range-based `for`'s variable is
-        // made again before each condition or iteration.
+        // made again before each condition or iteration; so is a fast
+        // enumeration's element (Assignment 84).
+        const auto *ForIn = dyn_cast<ObjCForCollectionStmt>(Scope);
+        const auto *ForInElement =
+            ForIn ? dyn_cast_or_null<DeclStmt>(ForIn->getElement()) : nullptr;
         const bool bCondition =
             (isa<WhileStmt>(Scope) &&
              cast<WhileStmt>(Scope)->getConditionVariable() == Variable) ||
             (isa<ForStmt>(Scope) &&
              cast<ForStmt>(Scope)->getConditionVariable() == Variable) ||
             (isa<CXXForRangeStmt>(Scope) &&
-             cast<CXXForRangeStmt>(Scope)->getLoopVariable() == Variable);
+             cast<CXXForRangeStmt>(Scope)->getLoopVariable() == Variable) ||
+            (ForInElement && ForInElement->isSingleDecl() &&
+             ForInElement->getSingleDecl() == Variable);
         // A statement after the end that makes the local again (a `goto`
         // back before its declaration) is no statement of the scope after
         // its end.

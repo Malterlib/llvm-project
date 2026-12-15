@@ -1,4 +1,5 @@
 // RUN: %check_clang_tidy -std=c++23-or-later %s malterlib-actor-phase %t -- -config="{CheckOptions: {malterlib.OptionsFile: '%S/Inputs/ClangTidyOptions.yaml'}}" -- -I %S/Inputs -fblocks -fobjc-exceptions
+// RUN: clang-tidy --checks='-*,malterlib-thread-local-storage' --config="{CheckOptions: {malterlib.OptionsFile: '%S/Inputs/ClangTidyOptions.yaml', malterlib-thread-local-storage.DebugLowering: count}}" %s -- -std=c++23 -fblocks -fobjc-exceptions -I %S/Inputs 2>/dev/null | FileCheck %s --check-prefix=VERIFY
 
 // Assignment 83 item 2 (the coordinator's design B): `@try`, `@catch` and `@finally` are lowered. Exceptions from an
 // `@try`'s body go to its dispatch and its `@catch` handlers (`@catch (...)` catches all); its `@finally` is spliced on
@@ -196,3 +197,6 @@ struct CApp : CPhaseActor
 		}
 	}
 };
+// (the lowering verified (Assignment 84 item 3))
+// VERIFY: lowering-verify-roots
+// VERIFY-NOT: lowering-verify{{ |-at }}
