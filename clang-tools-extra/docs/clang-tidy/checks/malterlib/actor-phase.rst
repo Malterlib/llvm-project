@@ -1486,15 +1486,19 @@ is judged in one of two ways:
   this; do this only in a function of that phase (DMibActorPhase), or use a
   pointer or reference to const" (likewise "is kept here in memory that
   outlives", "is kept here by the 'CWalker' constructed from it", "is put here
-  in 'p', which a lambda captures by reference", "is captured here by the
-  lambda at line 12", "is given here by non-const reference or pointer to
+  in 'p', which a lambda captures by reference", "is put here in 'p', whose
+  address is given to 'fg_KeepPtr', which can keep it", "is captured here by
+  the lambda at line 12", "is given here by non-const reference or pointer to
   'fg_Dump'", "is returned here by non-const reference or pointer", "has its
   address converted here to 'void *'"). Where the removal that such a view
   leads to is reported in the same function, the view put in the local the
-  removal loads, or the conversion the removal is given, the hand-out is a note
-  of the removal's report: one defect, one report;
+  removal loads, or the conversion the removal is given (also through a cast
+  back of the local it is put in), the hand-out is a note of the removal's
+  report: one defect, one report;
 - **given away**: reported in every function, with the message "is given away
-  here where the check can't follow it, so removals from it can't be checked".
+  here where the check can't follow it, so removals from it can't be checked"
+  (of a handle kept in a member: "is kept here in the member 'mp_iKept' by an
+  iterator or a view of it, and so is given away here").
 
 The closed list of the ways a changeable view or handle leaves a function:
 

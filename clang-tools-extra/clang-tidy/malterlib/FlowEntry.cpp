@@ -437,6 +437,11 @@ CEngineRun runFlowEngine(
         Found.back().HandOutType =
             Finding.HandOut == flow::EHandOut::Converted ? ConvertedTo
                                                           : Finding.HandOutType;
+        Found.back().HandOutVia = Finding.HandOutVia;
+        Found.back().bLocalEscapes = Finding.bLocalEscapes;
+        Found.back().Detail = Finding.Detail;
+        Found.back().Holder = Finding.Holder;
+        Found.back().bHolderOwner = Finding.bHolderOwner;
         Found.back().ThroughLocal = Finding.ThroughLocal;
         Found.back().ThroughValue = Finding.ThroughValue;
       },

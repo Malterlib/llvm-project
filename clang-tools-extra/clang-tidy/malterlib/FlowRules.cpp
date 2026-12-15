@@ -1769,6 +1769,15 @@ private:
   /// Of DeferredTo: the closure is called where it is made (its body lowered
   /// in this root, which judges what it does: nothing is deferred).
   bool bDeferredInPlace = false;
+  /// (Assignment 83) Of the change being reported: what else its text says
+  /// (EChangeDetail; entriesJudge, entriesHolder); of a handle kept where it
+  /// isn't followed, the member it is kept in (addHandle); whether a fresh
+  /// key's call was met whose entry was never added (entriesFreshKey).
+  EChangeDetail ReportDetail = EChangeDetail::None;
+  const NamedDecl *ReportHolder = nullptr;
+  bool bReportHolderOwner = false;
+  const FieldDecl *KeptHandleMember = nullptr;
+  bool bFreshNotAdded = false;
   /// Of the views judged at a capture by reference of a local (what the
   /// stores reaching the capture put into the local): their depth d is the
   /// depth d + 1 of what the capture binds (the local's address), as
@@ -1913,6 +1922,15 @@ private:
   /// The local variable whose pointer \p Operand is loaded from and
   /// dereferenced (`p->f_Clear()`: `p`), or null.
   const VarDecl *throughLocal(COperand Operand) const;
+  /// (Assignment 83, T8) The local a conversion's value is stored into,
+  /// whose address isn't used and whose value only conversions back read;
+  /// else null.
+  const VarDecl *convertedInto(const CInstruction &Converted) const;
+  /// (Assignment 83, T1 and T7) The uses of \p Local's address: captured by
+  /// reference by a closure that leaves, or leaving otherwise (given to a
+  /// call, the function \p Via; kept, converted).
+  void localAddressUses(const VarDecl *Local, bool &bCaptured, bool &bEscapes,
+                        const NamedDecl *&Via) const;
   /// THE HOLDERS OF THE PHASE ROWS (sinks 3 to 6; Assignment 61 item 2): the
   /// finding of \p How at \p Made on the solver's place \p Place, an object
   /// that holds members declared DMibActorEntries (phaseHeldEntries: a holder
@@ -12242,6 +12260,28 @@ void CVerification::entriesHolder(const CInstruction &Made, EEntriesHow How,
                    bByValue);
   if (bInside)
     bByValue = false;
+  // (Assignment 83, T6) The member that holds it, named in the text: the
+  // last member of its path (past a dereference: an owner's, what it owns).
+  const FieldDecl *HolderMember = nullptr;
+  bool bHolderThroughOwner = false;
+  std::tie(HolderMember, bHolderThroughOwner) =
+      [&]() -> std::pair<const FieldDecl *, bool> {
+    bool bDeref = false;
+    for (size_t i = Object.Path.size(); i-- > 0;) {
+      const CStep &Step = Object.Path[i];
+      if (Step.Kind == EStep::Field)
+        return {dyn_cast_or_null<FieldDecl>(Step.Declaration), bDeref};
+      if (Step.Kind == EStep::Deref)
+        bDeref = true;
+      else if (Step.Kind != EStep::Base)
+        return {nullptr, false};
+    }
+    return {nullptr, false};
+  }();
+  // (An owner of OwnerTypes itself: what it owns, it may hold the last
+  // reference to.)
+  if (HolderMember && Class->hasDefinition() && !ownedType(Class).isNull())
+    bHolderThroughOwner = true;
   // What ends with it as a whole, the pointers it holds too (as the walk's
   // record has it): the holder ended, or an owner of OwnerTypes, whatever is
   // done with it.
@@ -12259,6 +12299,19 @@ void CVerification::entriesHolder(const CInstruction &Made, EEntriesHow How,
     const bool bOfReferred = llvm::is_contained(ReferredHeld, Member) &&
                              !llvm::is_contained(HeldOwn, Member);
     const bool bMemberOwn = bOwn && !bOfReferred;
+    // (Assignment 83) What else the text says: the holder replaced or ended
+    // (T6), or a function of the member's phases on another object (T5).
+    const llvm::SaveAndRestore<EChangeDetail> Detail(
+        ReportDetail,
+        !bMemberOwn && !bMakes && Credits && Credits->RemovesFrom &&
+                Credits->RemovesFrom(IR.Owner, Member)
+            ? EChangeDetail::OtherObject
+        : HolderMember ? EChangeDetail::Holder
+                       : EChangeDetail::None);
+    const llvm::SaveAndRestore<const NamedDecl *> NamedHolder(ReportHolder,
+                                                              HolderMember);
+    const llvm::SaveAndRestore<bool> NamedOwner(bReportHolderOwner,
+                                                bHolderThroughOwner);
     // (An element of a container of holders ends or moves whole, with the
     // pointers its class holds.)
     if (How != EHow::Away)
@@ -12479,6 +12532,17 @@ void CVerification::entriesJudge(const CInstruction &Made, EEntriesHow How,
     return bOwn && !bMakes && Credits && Credits->RemovesFrom &&
            Credits->RemovesFrom(IR.Owner, Member);
   };
+  // (Assignment 83) What else the text says: a function of the member's
+  // phases on another object (T5); a removal by a key made fresh here for the
+  // collection with which no entry was added (T4).
+  const llvm::SaveAndRestore<EChangeDetail> Detail(
+      ReportDetail,
+      !bOwn && !bMakes && Credits && Credits->RemovesFrom &&
+              Credits->RemovesFrom(IR.Owner, Member)
+          ? EChangeDetail::OtherObject
+          : EChangeDetail::None);
+  const llvm::SaveAndRestore<const NamedDecl *> NoHolder(ReportHolder,
+                                                          nullptr);
   switch (How) {
   case EHow::Removed:
   case EHow::Given:
@@ -12492,9 +12556,13 @@ void CVerification::entriesJudge(const CInstruction &Made, EEntriesHow How,
     if (How == EHow::Removed && Key && S)
       if (const std::optional<unsigned> Phases =
               annotatedPhases(Member, AnnotationActorEntries);
-          Phases && (*Phases & ActorPhase_Owner) && Place >= 0 &&
-          entriesFreshKey(*Key, static_cast<unsigned>(Place), *S))
-        return silent(ESilent::FreshKeyRemoval, Made);
+          Phases && (*Phases & ActorPhase_Owner) && Place >= 0) {
+        bFreshNotAdded = false;
+        if (entriesFreshKey(*Key, static_cast<unsigned>(Place), *S))
+          return silent(ESilent::FreshKeyRemoval, Made);
+        if (bFreshNotAdded && ReportDetail == EChangeDetail::None)
+          ReportDetail = EChangeDetail::FreshNotAdded;
+      }
     break;
   // A function of its phases may keep one (they only begin); a
   // constructor or destructor gives it away. A view kept is given away.
@@ -13167,6 +13235,17 @@ void CVerification::entriesReport(const CInstruction &Made,
              /*bGenericInEnclosing=*/true);
   if (Kind == CRowFinding::EKind::Changed)
     entriesHandOut(Made, How, Finding);
+  // (Assignment 83) What else the change's text says; a handle kept in a
+  // member: that member (H9 with H2, the tenth review's T2).
+  if (Kind == CRowFinding::EKind::Changed && Finding.HandOut == EHandOut::None) {
+    Finding.Detail = ReportDetail;
+    Finding.Holder = ReportHolder;
+    Finding.bHolderOwner = bReportHolderOwner;
+  }
+  if (How == EEntriesHow::KeptView && KeptHandleMember) {
+    Finding.HandOut = EHandOut::KeptInMember;
+    Finding.HandOutTo = KeptHandleMember;
+  }
   // (Of a keeping the closure's body follows: the closure root's to settle,
   // CFlowEngine::run.)
   // (Of a closure called where it is made: its body is this root's, which
@@ -13226,6 +13305,9 @@ void CVerification::entriesHandOut(const CInstruction &Made, EEntriesHow How,
     Finding.HandOut = EHandOut::Converted;
     if (Made.Result && Made.Result < IR.RegisterSources.size())
       Finding.ThroughValue = IR.RegisterSources[Made.Result];
+    // (Assignment 83, T8) Stored into a local whose value only a cast back
+    // reads: the removal through that cast is reached through the local.
+    Finding.ThroughLocal = convertedInto(Made);
     return;
   case EOp::Store: {
     // H3: a closure's store into its maker's local captured by reference.
@@ -13249,7 +13331,26 @@ void CVerification::entriesHandOut(const CInstruction &Made, EEntriesHow How,
       return;
     }
     // H3: a local that a closure captures by reference (a store into it is
-    // judged where it is made only then).
+    // judged where it is made only then). (Assignment 83, T1 and T7: chosen
+    // by the local's own facts: a local, or a member of one, whose address
+    // leaves otherwise, given to a function or kept, is put there, H8.)
+    if (Into.Root == ERoot::Local &&
+        llvm::all_of(Into.Path, [](const CStep &Step) {
+          return Step.Kind == EStep::Field || Step.Kind == EStep::Element;
+        }))
+      if (const auto *Local = dyn_cast_or_null<VarDecl>(Into.anchorDecl())) {
+        bool bCaptured = false, bEscapes = false;
+        const NamedDecl *Via = nullptr;
+        localAddressUses(Local, bCaptured, bEscapes, Via);
+        if (bEscapes || !Into.Path.empty()) {
+          Finding.HandOut = EHandOut::PutInEscaped;
+          Finding.HandOutTo = Local;
+          Finding.HandOutVia = Via;
+          Finding.bLocalEscapes = bEscapes;
+          Finding.ThroughLocal = Local;
+          return;
+        }
+      }
     if ((Into.Root == ERoot::Local || Into.Root == ERoot::Captured) &&
         Into.Path.empty())
       if (const auto *Local = dyn_cast_or_null<VarDecl>(Into.anchorDecl())) {
@@ -13324,11 +13425,116 @@ const VarDecl *CVerification::throughLocal(COperand Operand) const {
     case EOp::Base:
       Operand = stepBase(*Defined);
       continue;
+    // (Assignment 83, T8) A cast back of what was loaded: the same object.
+    case EOp::Pointer:
+      if (Defined->Operands.empty())
+        return nullptr;
+      Operand = Defined->Operands[0];
+      continue;
     default:
       return nullptr;
     }
   }
   return nullptr;
+}
+
+const VarDecl *CVerification::convertedInto(const CInstruction &Converted) const {
+  if (!Converted.Result)
+    return nullptr;
+  // The one local the conversion is stored into (its whole, by value).
+  const VarDecl *Local = nullptr;
+  unsigned LocalPlace = 0;
+  for (const CBlock &Block : IR.Blocks)
+    for (const CInstruction &Each : Block.Instructions)
+      for (const COperand &Operand : Each.Operands)
+        if (Operand.Kind == EOperand::Register &&
+            Operand.Id == Converted.Result) {
+          if (Each.Op != EOp::Store || Each.Target.Kind != EOperand::Place ||
+              Local)
+            return nullptr;
+          const CPlace &Into = Solver.place(Each.Target.Id);
+          Local = Into.Root == ERoot::Local && Into.Path.empty()
+                      ? dyn_cast_or_null<VarDecl>(Into.anchorDecl())
+                      : nullptr;
+          if (!Local)
+            return nullptr;
+          LocalPlace = Each.Target.Id;
+        }
+  if (!Local)
+    return nullptr;
+  // Whose address is never used, and whose every load only a conversion
+  // back reads.
+  llvm::DenseSet<unsigned> Loaded;
+  for (const CBlock &Block : IR.Blocks)
+    for (const CInstruction &Each : Block.Instructions) {
+      for (const COperand &Operand : Each.Operands)
+        if (Operand.Kind == EOperand::Address && Operand.Id == LocalPlace)
+          return nullptr;
+      if (Each.Op == EOp::Load && Each.Target.Kind == EOperand::Place &&
+          Each.Target.Id == LocalPlace && Each.Result)
+        Loaded.insert(Each.Result);
+    }
+  for (const CBlock &Block : IR.Blocks)
+    for (const CInstruction &Each : Block.Instructions)
+      for (const COperand &Operand : Each.Operands)
+        if (Operand.Kind == EOperand::Register && Loaded.contains(Operand.Id) &&
+            Each.Op != EOp::Pointer)
+          return nullptr;
+  return Local;
+}
+
+void CVerification::localAddressUses(const VarDecl *Local, bool &bCaptured,
+                                     bool &bEscapes,
+                                     const NamedDecl *&Via) const {
+  // (The closures that leave, by their places.)
+  llvm::DenseSet<unsigned> Leaving;
+  for (const CBlock &Block : IR.Blocks)
+    for (const CInstruction &Made : Block.Instructions)
+      if (Made.Op == EOp::MkClosure &&
+          static_cast<EClosure>(Made.Kind) == EClosure::Leaves &&
+          Made.Target.Kind == EOperand::Place)
+        Leaving.insert(Made.Target.Id);
+  for (const CBlock &Block : IR.Blocks)
+    for (const CInstruction &Made : Block.Instructions)
+      for (unsigned k = 0; k < Made.Operands.size(); ++k) {
+        const COperand &Operand = Made.Operands[k];
+        if (Operand.Kind != EOperand::Address)
+          continue;
+        const CPlace &Of = Solver.place(Operand.Id);
+        if (Of.Root != ERoot::Local || !Of.Path.empty() ||
+            Of.anchorDecl() != Local)
+          continue;
+        // (A by-reference capture: bound into a member of a closure that
+        // leaves.)
+        if (Made.Op == EOp::Store && k == 0 &&
+            static_cast<EStore>(Made.Kind) == EStore::Bind &&
+            Made.Target.Kind == EOperand::Place &&
+            isCaptureMember(Solver.place(Made.Target.Id)) &&
+            Solver.parentOf(Made.Target.Id) >= 0 &&
+            Leaving.contains(
+                static_cast<unsigned>(Solver.parentOf(Made.Target.Id)))) {
+          bCaptured = true;
+          continue;
+        }
+        // (Loaded or stored whole: what the solver follows.)
+        if ((Made.Op == EOp::Load || Made.Op == EOp::Store) &&
+            Made.Target.Kind == EOperand::Place && Made.Target.Id == Operand.Id)
+          continue;
+        bEscapes = true;
+        if (!Via && (Made.Op == EOp::Call || Made.Op == EOp::Construct))
+          Via = dyn_cast_or_null<NamedDecl>(Made.Declaration);
+        // (Its address converted, `fg_Bytes(&Local)` of a `void *`: the call
+        // the conversion is given to.)
+        if (!Via && Made.Op == EOp::Pointer && Made.Result)
+          for (const CBlock &Each : IR.Blocks)
+            for (const CInstruction &Use : Each.Instructions)
+              if (!Via && (Use.Op == EOp::Call || Use.Op == EOp::Construct) &&
+                  llvm::any_of(Use.Operands, [&](const COperand &Given) {
+                    return Given.Kind == EOperand::Register &&
+                           Given.Id == Made.Result;
+                  }))
+                Via = dyn_cast_or_null<NamedDecl>(Use.Declaration);
+      }
 }
 
 const CXXRecordDecl *
@@ -13984,9 +14190,12 @@ bool CVerification::freshKeyWrite(const CReachingStore &Write, unsigned Place,
       const int Of = Met != FreshCollections.end()
                          ? Met->second
                          : Single(Call.Operands[Fact.Operand]);
-      // The entry added with it, to the same collection.
-      if (!freshKeyAdded(Place, Call, Call.Operands[Fact.Operand], Of))
+      // The entry added with it, to the same collection (none: the text of
+      // the removal says so, Assignment 83's T4).
+      if (!freshKeyAdded(Place, Call, Call.Operands[Fact.Operand], Of)) {
+        bFreshNotAdded = true;
         return false;
+      }
       // (No one place: by the form alone, below.)
       if (Of < 0)
         return FreshRemovalOperand &&
@@ -15897,12 +16106,23 @@ void CVerification::addHandle(unsigned Place, CHandleOf Source,
       bDeferredIfStays, Follows ? bIfStays : bDeferredIfStays);
   const llvm::SaveAndRestore<bool> FollowsInPlace(
       bDeferredInPlace, Follows ? false : bDeferredInPlace);
-  if (!bFollowed)
+  if (!bFollowed) {
+    // (Assignment 83, T2) Kept in a member: that member (H9 with H2).
+    const auto *Member =
+        !Object.Path.empty() && Object.Path.back().Kind == EStep::Field
+            ? dyn_cast_or_null<FieldDecl>(Object.Path.back().Declaration)
+            : nullptr;
+    const auto *Holder =
+        Member ? dyn_cast<CXXRecordDecl>(Member->getParent()) : nullptr;
+    const llvm::SaveAndRestore<const FieldDecl *> KeptIn(
+        KeptHandleMember,
+        Member && !(Holder && Holder->isLambda()) ? Member : nullptr);
     return entriesFinding(Made,
                           Object.Root == ERoot::ReturnSlot
                               ? EEntriesHow::Kept
                               : EEntriesHow::KeptView,
                           Source.Place, nullptr, entriesAt(Made, ~0u));
+  }
   // (What made it a handle here: a use is of the handle only where one of
   // them reaches it, entriesHandleReaches.)
   if (auto &Makings = HandleMakings[Place]; !llvm::is_contained(Makings, &Made))

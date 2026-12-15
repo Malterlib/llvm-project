@@ -4221,7 +4221,7 @@ struct CApp : CDistributedAppActor
 	{
 		auto *pItems = &mp_Items;
 		CHolder Holder{pItems};
-// CHECK-MESSAGES: :[[@LINE-1]]:18: warning: 'mp_Items' is kept here in the member 'm_pItems', through wh{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:18: warning: 'mp_Items' is put here in a member of the local 'Holder', wh{{.*}}
 		(void)Holder.m_pItems;
 	}
 };

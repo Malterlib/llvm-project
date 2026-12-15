@@ -178,12 +178,12 @@ struct CA : NMib::NConcurrency::CActor
 	CMap *mp_pAlias = &mp_M; // W
 // CHECK-MESSAGES: :[[@LINE-1]]:20: warning: 'mp_M' is given away here where the check can't follow it, s{{.*}}
 	CMap::CEntries mp_Kept = mp_M.f_Entries(); // W
-// CHECK-MESSAGES: :[[@LINE-1]]:27: warning: 'mp_M' is given away here, to 'f_Entries', where the check c{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:27: warning: 'mp_M' is kept here in the member 'mp_Kept' by an iterator o{{.*}}
 	NPh::TCFunctionModel<void ()> mp_fKept;
 	CA() {}
 	CA(int) {}
 	CA(char) : mp_pAlias(nullptr), mp_Kept(mp_M.f_Entries()) {} // W
-// CHECK-MESSAGES: :[[@LINE-1]]:41: warning: 'mp_M' is given away here, to 'f_Entries', where the check c{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:41: warning: 'mp_M' is kept here in the member 'mp_Kept' by an iterator o{{.*}}
 	void f_Captured()
 	{
 		auto View = mp_M.f_Entries();

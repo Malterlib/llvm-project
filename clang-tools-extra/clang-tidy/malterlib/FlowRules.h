@@ -426,6 +426,26 @@ enum class EHandOut : uint8_t {
   Returned,
   /// H5: its address converted (to what: HandOutType).
   Converted,
+  /// H2, H8 (Assignment 83, the tenth review's T1 and T7): stored into a
+  /// local, or a member of a local, whose address leaves otherwise than by a
+  /// closure's capture by reference (the local: HandOutTo; the function its
+  /// address is given to: HandOutVia, none when it is kept or converted).
+  PutInEscaped,
+};
+
+/// (Assignment 83, the tenth review's T4 to T6) What else a change's text
+/// says.
+enum class EChangeDetail : uint8_t {
+  None,
+  /// T4: removed by a key the root made fresh for the collection, with which
+  /// no entry was added.
+  FreshNotAdded,
+  /// T5: in a function of the member's phases, on another object than its
+  /// own.
+  OtherObject,
+  /// T6: the holder of the member replaced or ended (the holder: Holder; an
+  /// owner of OwnerTypes: bHolderOwner).
+  Holder,
 };
 
 /// A finding of the verification query.
@@ -502,6 +522,15 @@ struct CRowFinding {
   const NamedDecl *HandOutTo = nullptr;
   const CXXRecordDecl *HandOutClosure = nullptr;
   QualType HandOutType;
+  /// Of PutInEscaped: the function the local's address is given to, and
+  /// whether its address leaves at all (else: a member of a local).
+  const NamedDecl *HandOutVia = nullptr;
+  bool bLocalEscapes = false;
+  /// Of a change (Assignment 83): what else its text says, and of
+  /// EChangeDetail::Holder the holder's member.
+  EChangeDetail Detail = EChangeDetail::None;
+  const NamedDecl *Holder = nullptr;
+  bool bHolderOwner = false;
   /// One defect, one report (the ninth review's message 7): of a removal,
   /// the local the removed object is reached through (its pointer loaded),
   /// and the expression giving the removed operand; of a hand-out, the local

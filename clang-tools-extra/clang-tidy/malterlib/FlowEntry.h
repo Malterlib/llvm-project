@@ -75,6 +75,11 @@ struct CEngineFinding {
   const NamedDecl *HandOutTo = nullptr;
   const CXXRecordDecl *HandOutClosure = nullptr;
   QualType HandOutType;
+  const NamedDecl *HandOutVia = nullptr;
+  bool bLocalEscapes = false;
+  flow::EChangeDetail Detail = flow::EChangeDetail::None;
+  const NamedDecl *Holder = nullptr;
+  bool bHolderOwner = false;
   const VarDecl *ThroughLocal = nullptr;
   const Stmt *ThroughValue = nullptr;
 };

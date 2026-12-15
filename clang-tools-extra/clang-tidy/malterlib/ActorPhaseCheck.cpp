@@ -2849,6 +2849,26 @@ void ActorPhaseCheck::reportStatic(const CStaticFinding &Each,
           Format += "is returned here by non-const reference or pointer, so "
                     "the callers of %3 can remove from it anywhere";
           break;
+        // (Assignment 83, T1 and T7) A local whose address leaves.
+        case flow::EHandOut::PutInEscaped:
+          if (Each.HandOutVia) {
+            std::string Via = diagnosticName(Each.HandOutVia, Context);
+            std::string Escaped;
+            for (const char C : Via)
+              Escaped += C == '%' ? std::string("%%") : std::string(1, C);
+            Format += "is put here in %2, whose address is given to " +
+                      Escaped +
+                      ", which can keep it, through which it can lose "
+                      "entries later";
+          } else if (Each.bLocalEscapes)
+            Format += "is put here in %2, whose address is kept where the "
+                      "check doesn't follow it, through which it can lose "
+                      "entries later";
+          else
+            Format += "is put here in a member of the local %2, which the "
+                      "check doesn't follow, through which it can lose "
+                      "entries later";
+          break;
         case flow::EHandOut::Converted:
           Format += Each.HandOutType.isNull()
                         ? "has its address converted here, through which it "
@@ -2889,22 +2909,66 @@ void ActorPhaseCheck::reportStatic(const CStaticFinding &Each,
             << (llvm::popcount(EntryPhases) > 1);
         return;
       }
-      if (!*Phases)
+      // (Assignment 83, T4 to T6) What else the change's text says.
+      std::string Also;
+      if (Each.Detail == flow::EChangeDetail::Holder && Each.Holder)
+        Also = Each.bHolderOwner
+                   ? ", where the owner " +
+                         diagnosticName(Each.Holder, Context) +
+                         ", which may hold the last reference to it, is "
+                         "cleared or replaced"
+                   : ", where " + diagnosticName(Each.Holder, Context) +
+                         ", which holds it, is replaced or ended";
+      else if (Each.Detail == flow::EChangeDetail::OtherObject)
+        Also = ", on another object than the one " + WhereName +
+               " runs on";
+      std::string Escaped;
+      for (const char C : Also)
+        Escaped += C == '%' ? std::string("%%") : std::string(1, C);
+      Also = Escaped;
+      if (Each.Detail == flow::EChangeDetail::OtherObject && *Phases &&
+          (*Phases & ~ActorPhase_Owner))
+        diag(Each.At,
+             "%0%1 is declared to lose entries only in %2, but is changed "
+             "here in %3" + Also +
+                 "; a function of %select{that phase|those phases}4 "
+                 "(DMibActorPhase) may change it only on its own object")
+            << Prefix << Field << phaseNames(EntryPhases) << WhereName
+            << (llvm::popcount(EntryPhases) > 1);
+      else if (Each.Detail == flow::EChangeDetail::FreshNotAdded &&
+               !EntryPhases)
+        diag(Each.At, "%0%1 is declared to lose entries only by the calls "
+                      "that added them, but is changed here in %2; the key "
+                      "was made here for it, but no entry was added with "
+                      "that key in %2")
+            << Prefix << Field << WhereName;
+      else if (Each.Detail == flow::EChangeDetail::FreshNotAdded)
+        diag(Each.At,
+             "%0%1 is declared to lose entries only in %2, but is changed "
+             "here in %3; change it in a function of %select{that "
+             "phase|those phases}4 (DMibActorPhase); the key was made here "
+             "for it, but no entry was added with that key in %3")
+            << Prefix << Field << phaseNames(EntryPhases) << WhereName
+            << (llvm::popcount(EntryPhases) > 1);
+      else if (!*Phases)
         diag(Each.At, "%0%1 is declared to never lose entries, but is "
-                      "changed here in %2; remove its entries only in its "
-                      "constructor or destructor")
+                      "changed here in %2" + Also +
+                          "; remove its entries only in its constructor or "
+                          "destructor")
             << Prefix << Field << WhereName;
       else if (!EntryPhases)
         diag(Each.At, "%0%1 is declared to lose entries only by the calls "
-                      "that added them, but is changed here in %2; remove "
-                      "only the entry this call added, by its fresh key")
+                      "that added them, but is changed here in %2" + Also +
+                          "; remove only the entry this call added, by its "
+                          "fresh key")
             << Prefix << Field << WhereName;
       else
         diag(Each.At,
              "%0%1 is declared to lose entries only in %2, but is changed "
-             "here in %3; change it in a function of %select{that "
-             "phase|those phases}4 (DMibActorPhase)%select{|, or remove "
-             "only the entry this call added, by its fresh key}5")
+             "here in %3" + Also +
+                 "; change it in a function of %select{that phase|those "
+                 "phases}4 (DMibActorPhase)%select{|, or remove only the "
+                 "entry this call added, by its fresh key}5")
             << Prefix << Field << phaseNames(EntryPhases) << WhereName
             << (llvm::popcount(EntryPhases) > 1)
             << ((*Phases & ActorPhase_Owner) != 0);
@@ -2947,6 +3011,17 @@ void ActorPhaseCheck::reportStatic(const CStaticFinding &Each,
       // (An Objective-C message send: its method, by its selector.)
       else if (const auto *Message = dyn_cast_or_null<ObjCMessageExpr>(Each.Site))
         To = Message->getMethodDecl();
+      // (Assignment 83, T2) A handle of it kept in a member (H9 with H2).
+      if (Each.HandOut == flow::EHandOut::KeptInMember && Each.HandOutTo) {
+        diag(Each.At, "%0%1 is kept here in the member %2 by an iterator or "
+                      "a view of it, and so is given away here where the "
+                      "check can't follow it, so removals from it can't be "
+                      "checked (DMibActorEntries); use it only through what "
+                      "the check follows")
+            << StringRef(DebugPhaseRows == "both" ? "phase rows: " : "")
+            << Each.Declared << diagnosticName(Each.HandOutTo, Context);
+        return;
+      }
       diag(Each.At, "%0%1 is given away here%select{|, to %3,}2 where the "
                     "check can't follow it, so removals from it can't be "
                     "checked (DMibActorEntries); use it only through what the "

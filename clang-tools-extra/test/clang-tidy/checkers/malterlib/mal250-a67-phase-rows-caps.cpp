@@ -148,7 +148,7 @@ struct CApp : CPhaseActor
 	}
 	// An object with more cells than the solver keeps (CellCountLimit): memory, its places still named.
 	void f_C1() { struct { CMap *m_Ptrs[300]; } Big{}; Big.m_Ptrs[1] = &mp_Items; Big.m_Ptrs[1]->f_Clear(); } // W
-// CHECK-MESSAGES: :[[@LINE-1]]:69: warning: 'mp_Items' is kept here in memory that outlives 'f_C1', thro{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:69: warning: 'mp_Items' is put here in a member of the local 'Big', which{{.*}}
 // CHECK-MESSAGES: :[[@LINE-2]]:80: warning: 'mp_Items' is declared to lose entries only in Destroy, but {{.*}}
 	// The path limit: steps by value into the followed member aren't cut.
 	void f_P1() { mp_Deep.m_Next.m_Next.m_Next.m_Next.m_Next.m_Next.m_Items.f_Clear(); } // W

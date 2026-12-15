@@ -125,7 +125,8 @@ namespace NConv
 // CHECK-MESSAGES-WALK: :[[@LINE-1]]:27: warning: 'm_Items' is declared to lose entries only in Destroy, but i{{.*}}
 // CHECK-MESSAGES-ROWS: :[[@LINE-2]]:59: warning: 'm_Items' has its address converted here to 'unsigned long',{{.*}}
 		void f_H02() { g_Kept = std::bit_cast<unsigned long>(&mp_State); } // W
-// CHECK-MESSAGES: :[[@LINE-1]]:27: warning: 'm_Items' is declared to lose entries only in Destroy, but i{{.*}}
+// CHECK-MESSAGES-WALK: :[[@LINE-1]]:27: warning: 'm_Items' is declared to lose entries only in Destroy, but i{{.*}}
+// CHECK-MESSAGES-ROWS: :[[@LINE-2]]:27: warning: 'm_Items' is declared to lose entries only in Destroy, but i{{.*}}
 		void f_H03() { g_Kept = __builtin_bit_cast(unsigned long, &mp_State); } // W
 // CHECK-MESSAGES-WALK: :[[@LINE-1]]:27: warning: 'm_Items' is declared to lose entries only in Destroy, but i{{.*}}
 // CHECK-MESSAGES-ROWS: :[[@LINE-2]]:61: warning: 'm_Items' has its address converted here to 'unsigned long',{{.*}}
@@ -135,7 +136,8 @@ namespace NConv
 		void f_H05() { g_pcKept = static_cast<void const *>(&mp_State); } // C
 		void f_H06() { unsigned long Kept = 0; memcpy(&Kept, &mp_State, sizeof(Kept)); (void)Kept; } // C: memcpy FROM it
 		void f_H07() { memcpy(&mp_State, &g_Kept, sizeof(g_Kept)); } // W: memcpy INTO it (ROWS: also at the conversion to void *)
-// CHECK-MESSAGES: :[[@LINE-1]]:18: warning: 'm_Items' is declared to lose entries only in Destroy, but i{{.*}}
+// CHECK-MESSAGES-WALK: :[[@LINE-1]]:18: warning: 'm_Items' is declared to lose entries only in Destroy, but i{{.*}}
+// CHECK-MESSAGES-ROWS: :[[@LINE-2]]:18: warning: 'm_Items' is declared to lose entries only in Destroy, but i{{.*}}
 		void f_H08() { g_pKept = dynamic_cast<void *>(&mp_VirtualState); } // W (ROWS: also where the holder's address is kept, Assignment 67 A2)
 // CHECK-MESSAGES-ROWS: :[[@LINE-1]]:28: warning: 'm_Items' is kept here in memory that outlives 'f_H08', thro{{.*}}
 // CHECK-MESSAGES-WALK: :[[@LINE-2]]:28: warning: 'm_Items' is declared to lose entries only in Destroy, but i{{.*}}
@@ -175,7 +177,7 @@ namespace NConv
 // CHECK-MESSAGES-WALK: :[[@LINE-1]]:82: warning: 'mp_Map' is declared to lose entries only in Destroy, but is{{.*}}
 		void f_M09() { auto &Other = reinterpret_cast<CUnrelated const &>(mp_Map); (void)Other; } // C
 		void f_M10() { CMap *pMap = &mp_Map; g_Kept = std::bit_cast<unsigned long>(pMap); } // W
-// CHECK-MESSAGES: :[[@LINE-1]]:31: warning: 'mp_Map' is put here in 'pMap', which a lambda captures by r{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:31: warning: 'mp_Map' is put here in 'pMap', whose address is given to 'b{{.*}}
 // CHECK-MESSAGES: :[[@LINE-2]]:49: warning: 'mp_Map' is given here by non-const reference or pointer to {{.*}}
 		void f_M11() { CMap const *pMap = &mp_Map; g_Kept = std::bit_cast<unsigned long>(pMap); } // W: to an integer (also of a pointer to const)
 // CHECK-MESSAGES: :[[@LINE-1]]:55: warning: 'mp_Map' is given here by non-const reference or pointer to {{.*}}

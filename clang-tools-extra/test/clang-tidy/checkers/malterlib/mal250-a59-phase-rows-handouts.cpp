@@ -215,7 +215,7 @@ struct CA : NMib::NConcurrency::CActor
 		(void)reinterpret_cast<unsigned long>(&mp_M); // W
 // CHECK-MESSAGES: :[[@LINE-1]]:41: warning: 'mp_M' has its address converted here to 'unsigned long', th{{.*}}
 		struct { CMap *m_p; } Kept{&mp_M}; // W
-// CHECK-MESSAGES: :[[@LINE-1]]:30: warning: 'mp_M' is kept here in the member 'm_p', through which it ca{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:30: warning: 'mp_M' is put here in a member of the local 'Kept', which th{{.*}}
 		(void)Kept;
 		void *pV = &mp_M; // W
 // CHECK-MESSAGES: :[[@LINE-1]]:14: warning: 'mp_M' has its address converted here to 'void *', through w{{.*}}
