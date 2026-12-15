@@ -574,7 +574,8 @@ void ActorPhaseCheck::registerMatchers(MatchFinder *Finder) {
           Entry.split('=').first.trim().rsplit("::").second.empty()
               ? Entry.split('=').first.trim().str()
               : Entry.split('=').first.trim().rsplit("::").second.str());
-    if (!Unlinking.empty())
+    // (Not with the phase rows, DebugPhaseRows `on`: their sink 7.)
+    if (!Unlinking.empty() && DebugPhaseRows != "on")
       Finder->addMatcher(
           callExpr(isMemberCallExpr(),
                    callee(cxxMethodDecl(hasIdentifierName(Unlinking))),
@@ -608,18 +609,22 @@ void ActorPhaseCheck::registerMatchers(MatchFinder *Finder) {
   // there or ends it, and to a view of its representation (holderSink).
   // By the kinds of expression that can (not every expression, whose count
   // the matcher would cost on).
-  const auto Origin = allOf(mayDesignateHolder(),
-                            unless(isInUnevaluatedContext()));
-  Finder->addMatcher(declRefExpr(Origin).bind("holderOrigin"), this);
-  Finder->addMatcher(memberExpr(Origin).bind("holderOrigin"), this);
-  Finder->addMatcher(arraySubscriptExpr(Origin).bind("holderOrigin"), this);
-  Finder->addMatcher(unaryOperator(Origin).bind("holderOrigin"), this);
-  Finder->addMatcher(binaryOperator(Origin).bind("holderOrigin"), this);
-  Finder->addMatcher(conditionalOperator(Origin).bind("holderOrigin"), this);
-  Finder->addMatcher(binaryConditionalOperator(Origin).bind("holderOrigin"),
-                     this);
-  Finder->addMatcher(callExpr(Origin).bind("holderOrigin"), this);
-  Finder->addMatcher(cxxThisExpr(Origin).bind("holderOrigin"), this);
+  // (Not with the phase rows, DebugPhaseRows `on`: their holders' sinks 3 to
+  // 6, and the phase flags a holder holds, entriesFlag.)
+  if (DebugPhaseRows != "on") {
+    const auto Origin = allOf(mayDesignateHolder(),
+                              unless(isInUnevaluatedContext()));
+    Finder->addMatcher(declRefExpr(Origin).bind("holderOrigin"), this);
+    Finder->addMatcher(memberExpr(Origin).bind("holderOrigin"), this);
+    Finder->addMatcher(arraySubscriptExpr(Origin).bind("holderOrigin"), this);
+    Finder->addMatcher(unaryOperator(Origin).bind("holderOrigin"), this);
+    Finder->addMatcher(binaryOperator(Origin).bind("holderOrigin"), this);
+    Finder->addMatcher(conditionalOperator(Origin).bind("holderOrigin"), this);
+    Finder->addMatcher(binaryConditionalOperator(Origin).bind("holderOrigin"),
+                       this);
+    Finder->addMatcher(callExpr(Origin).bind("holderOrigin"), this);
+    Finder->addMatcher(cxxThisExpr(Origin).bind("holderOrigin"), this);
+  }
   // (Assignment 84) A sink of a holder of a phase flag: the phase rows run in
   // the translation unit (bPhaseFlagSinks).
   {
@@ -1296,8 +1301,9 @@ void ActorPhaseCheck::check(const MatchFinder::MatchResult &Result) {
                      Field->getType());
   // The members whose removals are judged or recorded (walkedPhases): an
   // annotated one, or the member a pointer is declared to be cleared with.
+  // (Not with the phase rows, DebugPhaseRows `on`: only the walk reads them.)
   if (const auto *Field = Result.Nodes.getNodeAs<FieldDecl>("annotatedField");
-      Field && !Field->getType()->isDependentType())
+      Field && !Field->getType()->isDependentType() && DebugPhaseRows != "on")
     for (const FieldDecl *Walked : {Field, creditedEntryCleared(Field)})
       if (Walked && !Walked->getType()->isDependentType() &&
           walkedPhases(Walked) && !llvm::is_contained(WalkedMembers, Walked))
@@ -3930,9 +3936,11 @@ void ActorPhaseCheck::checkFlagHolderAssignment(const Expr *Assignment,
                             ? Target->getType()->getPointeeType()
                             : Target->getType().getNonReferenceType();
   // Assigning an object that holds an annotated collection replaces it, and
-  // with it its entries.
+  // with it its entries: the walk's (with DebugPhaseRows `on`, the phase rows'
+  // sinks 3 to 6).
   if (const auto *Member = dyn_cast<MemberExpr>(Target->IgnoreParenImpCasts());
-      !Member || !walkedPhases(Member->getMemberDecl()))
+      DebugPhaseRows != "on" &&
+      (!Member || !walkedPhases(Member->getMemberDecl())))
   {
     llvm::SmallVector<const FieldDecl *, 4> Collections;
     heldCollections(Type, Collections);
@@ -4872,11 +4880,11 @@ void ActorPhaseCheck::checkEntriesUse(const Expr *Use, const CWalked &Walked,
                                       int Depth, const Expr *Object) {
   if (stackNearlyExhausted())
     return withStack([&] { checkEntriesUse(Use, Walked, Phases, Context, Depth, Object); });
-  // The phase rows follow the collections instead (DebugPhaseRows: on): a
-  // collection's walk doesn't run (the rows credit a removal by the root's
-  // own fresh key per removal themselves). A holder's walk still runs: it
-  // also finds what moves or ends a phase flag.
-  if (Depth == 0 && DebugPhaseRows == "on" && !Walked.Holder)
+  // The phase rows follow the collections and the holders instead
+  // (DebugPhaseRows: on): the walk doesn't run (the rows credit a removal by
+  // the root's own fresh key per removal themselves, and judge the phase
+  // flags a holder holds, Assignment 84).
+  if (Depth == 0 && DebugPhaseRows == "on")
     return;
   // Also an alias of it that isn't run, `if constexpr (false)
   // Items.f_Clear()`.
