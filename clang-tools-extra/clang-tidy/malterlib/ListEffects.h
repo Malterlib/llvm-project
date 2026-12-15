@@ -92,6 +92,12 @@ struct CEntryListing {
   /// iterator to one (EntryGivingMethods; EntryAddingMethods of the kind
   /// `entry`).
   bool bGivesEntry = false;
+  /// Of one that gives an entry: its result is the entry's key
+  /// (EntryGivingMethods of the kind `key`). Of the phase rows, a key given
+  /// through a non-const pointer or reference is a view of the collection's
+  /// representation (writing a key in place breaks the collection's order),
+  /// not an entry (givesEntry).
+  bool bGivesKey = false;
   /// It adds an entry (EntryAddingMethods).
   bool bAdds = false;
   /// Of one that adds: the parameter given the key it adds the entry by.

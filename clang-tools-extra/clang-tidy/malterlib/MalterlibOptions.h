@@ -79,7 +79,7 @@ bool isOptionsFileKey(StringRef Key);
 /// What is wrong with \p Entry of the list option \p List (its plain name),
 /// of a list whose entries are `Name=...`: OwnerTypes `Type=kind`,
 /// ConstructionFunctions `Name=kind[,skip]`, EntryUnlinkingMethods
-/// `Class::Name=Index,kind`, EntryGivingMethods `Class::Name`,
+/// `Class::Name=Index,kind`, EntryGivingMethods `Class::Name[=key]`,
 /// EntryAddingMethods `Class::Name=kind[,index]`, NodeStableContainers
 /// `Name[=kind[,index]]`;
 /// empty when it is well formed or the list has no such form. A malformed
@@ -255,9 +255,10 @@ struct CVocabulary {
   /// it first), `f_Remove` / `f_Extract` given an entry of another list.
   CNameList EntryUnlinkingMethods;
   /// The member functions of a listed container whose result is an entry of
-  /// it (or a reference, pointer or iterator to one, an entry's key),
-  /// EntryGivingMethods, each `Class::Name`: its lookups, TCMap's
-  /// `f_FindEqual`, TCLinkedList's `f_GetFirst`.
+  /// it (or a reference, pointer or iterator to one), EntryGivingMethods,
+  /// each `Class::Name`: its lookups, TCMap's `f_FindEqual`, TCLinkedList's
+  /// `f_GetFirst`; `Class::Name=key` of one whose result is an entry's key
+  /// (TCMap's `f_FindSmallestKey`).
   CNameList EntryGivingMethods;
   /// The member functions of a listed container that add an entry,
   /// EntryAddingMethods, each `Class::Name=kind[,index]`: the kind `entry`

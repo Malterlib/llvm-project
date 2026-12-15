@@ -413,11 +413,14 @@ static CEntryListing entryListingOfUncached(const FunctionDecl *Method,
         Entry = Written;
     return namesMemberFunction(Method, Entry);
   };
-  for (StringRef Entry : vocabulary().EntryGivingMethods.names())
-    if (Names(Entry)) {
+  for (StringRef Entry : vocabulary().EntryGivingMethods.names()) {
+    const auto [Name, Kind] = Entry.split('=');
+    if (Names(Name)) {
       Listing.bGivesEntry = true;
+      Listing.bGivesKey = Kind.trim() == "key";
       break;
     }
+  }
   // (A const member function never adds, whatever list names it: a const
   // `operator[]` is a lookup, an entry only by EntryGivingMethods; Assignment
   // 69, the third review's B'.)
@@ -636,8 +639,12 @@ CListEffect listEffectOf(const CListUse &Use, const CListLists &Lists,
     // row decides its effect (a const object): the entry lists, an iterator
     // (IteratorMethods), or of a buffer owner its element access (its names,
     // ElementAccessMethods, and by kind `operator[]`, `operator()`).
+    // (An entry's key, `f_FindSmallestKey`, is no entry here: what it gives
+    // through a non-const pointer or reference is a view of the collection's
+    // representation, through a const one a read; Assignment 86, M9.)
+    const CEntryListing Listing = entryListingOf(Method);
     Effect.bListedEntry =
-        entryListingOf(Method).bGivesEntry ||
+        (Listing.bGivesEntry && !Listing.bGivesKey) ||
         (Method->getIdentifier() &&
          matchesNamePattern(identifierTextOf(Method), Lists.IteratorMethods)) ||
         isElementAccess(Method, Use.Collection, Lists, Context) ||

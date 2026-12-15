@@ -388,8 +388,8 @@ std::string entryFormatError(StringRef List, StringRef Entry) {
     return {};
   }
   if (List == "EntryGivingMethods") {
-    if (HasValue || !Name.trim().contains("::"))
-      return "an entry-giving function is 'Class::Name'";
+    if ((HasValue && Rest.trim() != "key") || !Name.trim().contains("::"))
+      return "an entry-giving function is 'Class::Name[=key]'";
     return {};
   }
   if (List == "OwnerAccessMethods") {
@@ -570,9 +570,9 @@ constexpr std::pair<llvm::StringLiteral, llvm::StringLiteral> BuiltInLists[] = {
      "NMib::NContainer::TCMap::f_FindSmallest;"
      "NMib::NContainer::TCMap::f_FindLargest;"
      "NMib::NContainer::TCMap::f_FindAny;"
-     "NMib::NContainer::TCMap::f_FindSmallestKey;"
-     "NMib::NContainer::TCMap::f_FindLargestKey;"
-     "NMib::NContainer::TCMap::f_FindAnyKey;"
+     "NMib::NContainer::TCMap::f_FindSmallestKey=key;"
+     "NMib::NContainer::TCMap::f_FindLargestKey=key;"
+     "NMib::NContainer::TCMap::f_FindAnyKey=key;"
      "NMib::NContainer::TCMap::operator[];"
      "NMib::NContainer::TCLinkedList::f_GetFirst;"
      "NMib::NContainer::TCLinkedList::f_GetLast;"

@@ -21,8 +21,8 @@
 // CHECK-DAG: error: the entry 'TCIndexed=set,first' of 'NodeStableContainers' in '{{.*}}' (line 27) is malformed: the index 'first' is not a number; it is ignored [clang-tidy-config]
 // CHECK-DAG: error: the entry '=list' of 'NodeStableContainers' in '{{.*}}' (line 28) is malformed: a container is 'Name' or 'Name=kind[,index]'; it is ignored [clang-tidy-config]
 // Assignment 68 item 1: EntryGivingMethods `Class::Name`, EntryAddingMethods `Class::Name=kind[,index]`.
-// CHECK-DAG: error: the entry 'f_FindEqual' of 'EntryGivingMethods' in '{{.*}}' (line 31) is malformed: an entry-giving function is 'Class::Name'; it is ignored [clang-tidy-config]
-// CHECK-DAG: error: the entry 'NMine::TCMap::f_Find=entry' of 'EntryGivingMethods' in '{{.*}}' (line 31) is malformed: an entry-giving function is 'Class::Name'; it is ignored [clang-tidy-config]
+// CHECK-DAG: error: the entry 'f_FindEqual' of 'EntryGivingMethods' in '{{.*}}' (line 31) is malformed: an entry-giving function is 'Class::Name[=key]'; it is ignored [clang-tidy-config]
+// CHECK-DAG: error: the entry 'NMine::TCMap::f_Find=entry' of 'EntryGivingMethods' in '{{.*}}' (line 31) is malformed: an entry-giving function is 'Class::Name[=key]'; it is ignored [clang-tidy-config]
 // CHECK-DAG: error: the entry 'NMine::TCMap::f_Add' of 'EntryAddingMethods' in '{{.*}}' (line 32) is malformed: an adding function is 'Class::Name=kind[,index]'; it is ignored [clang-tidy-config]
 // CHECK-DAG: error: the entry 'NMine::TCMap::f_Put=value' of 'EntryAddingMethods' in '{{.*}}' (line 32) is malformed: the kind 'value' is neither entry nor none; it is ignored [clang-tidy-config]
 // CHECK-DAG: error: the entry 'NMine::TCMap::f_Hinted=entry,x' of 'EntryAddingMethods' in '{{.*}}' (line 32) is malformed: the index 'x' is not a number; it is ignored [clang-tidy-config]

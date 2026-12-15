@@ -110,16 +110,19 @@ check:
 - ``EntryGivingMethods``: the member functions of a listed container whose
   result is an entry of it, or a reference, pointer or iterator to one (its
   lookups), each ``Class::Name`` (an operator by its spelling,
-  ``Class::operator[]``). Of ``malterlib-actor-phase``: what such a function
-  gives is an entry, not a view of the collection; a function of a listed
+  ``Class::operator[]``), or ``Class::Name=key`` of one whose result is an
+  entry's key. Of ``malterlib-actor-phase``: what such a function gives is an
+  entry, not a view of the collection, but an entry's key given through a
+  non-const pointer or reference is a view of the collection's representation
+  (changing a key in place breaks its order); a function of a listed
   container on neither this list nor ``EntryAddingMethods`` (nor
   ``IteratorMethods``, nor a buffer owner's element access) that gives a
   reference or pointer through which something can be changed gives a view
   of the collection's representation. Built in are the framework's lookups,
   ``NMib::NContainer::TCMap``'s ``f_FindEqual``,
   ``f_FindSmallestGreaterThanEqual``, ``f_FindLargestLessThanEqual``,
-  ``f_FindSmallest``, ``f_FindLargest``, ``f_FindAny``, ``f_FindSmallestKey``,
-  ``f_FindLargestKey`` and ``f_FindAnyKey`` (which ``TCSet``,
+  ``f_FindSmallest``, ``f_FindLargest``, ``f_FindAny``, and of the kind ``key``
+  ``f_FindSmallestKey``, ``f_FindLargestKey`` and ``f_FindAnyKey`` (which ``TCSet``,
   ``TCMapWithPool`` and ``TCSetWithPool`` inherit),
   ``NMib::NContainer::TCLinkedList``'s ``f_GetFirst`` and ``f_GetLast``, and
   the standard library's ``find``, ``lower_bound``, ``upper_bound``, ``at``,
@@ -348,7 +351,7 @@ that has it. An option of no list, also a misspelled one, or one with the
 name of a check that has none of that name, is a configuration error, as is a
 malformed entry of a ``Name=...`` list (``OwnerTypes`` ``Type=kind``,
 ``ConstructionFunctions`` ``Name=kind[,skip]``, ``EntryUnlinkingMethods``
-``Class::Name=Index,kind``, ``EntryGivingMethods`` ``Class::Name``,
+``Class::Name=Index,kind``, ``EntryGivingMethods`` ``Class::Name[=key]``,
 ``EntryAddingMethods`` ``Class::Name=kind[,index]``, ``OwnerAccessMethods``
 ``Class::Name``): each is reported once, naming the file, its
 line and the option or entry (``error: ... [clang-tidy-config]``, and

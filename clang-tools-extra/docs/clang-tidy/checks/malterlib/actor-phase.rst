@@ -1051,11 +1051,18 @@ What a function of the collection gives of an entry is an entry too, by the
 lists alone: a lookup of ``EntryGivingMethods`` (``f_FindEqual``), an adding
 function of ``EntryAddingMethods`` of the kind ``entry`` (``operator[]``), an
 iterator that ``IteratorMethods`` makes and what it gives, a buffer owner's
-element access. So is an element's key or value and anything inside them.
-A call that the lists say gives an entry of a listed container gives that
-entry, or null where it gives a pointer, and nothing else, of an annotated
-container or not. A function with a body that returns such an entry gives it
-to its callers.
+element access. So is an element's value and anything inside it, and its key
+that an iterator or a node gives. A call that the lists say gives an entry of
+a listed container gives that entry, or null where it gives a pointer, and
+nothing else, of an annotated container or not. A function with a body that
+returns such an entry gives it to its callers.
+
+An entry's key that a function of ``EntryGivingMethods`` of the kind ``key``
+gives (``f_FindSmallestKey``) is not an entry: through a non-const pointer or
+reference it is a view of the collection's representation (T4), since changing
+a key in place breaks the collection's order. ``*mp_Subs.f_FindSmallestKey() =
+"x"`` changes the collection (R1.5); keeping that pointer or giving it by
+non-const reference is a hand-out. Through a const one it is read.
 
 An entry designates its element wherever a type is read. In a container of
 owners the entry is the owner, and what that owns is reached through it:
@@ -1377,7 +1384,9 @@ R1.5. Writing the representation:
   discarded, bound to a reference to const, a const member function called on
   it, or of a const type, it is a read;
 - a write through a view of the representation (T4), also one that is neither
-  given, kept nor returned, ``*mp_Map.f_Unlisted() = {}``;
+  given, kept nor returned, ``*mp_Map.f_Unlisted() = {}``, and through an
+  entry's key that a function of the kind ``key`` gives,
+  ``*mp_Subs.f_FindSmallestKey() = "x"`` (T2);
 - a pointer to the collection given to ``delete``.
 
 A pointer or reference member of the collection, only read, is followed to what
@@ -1678,7 +1687,8 @@ Not hand-outs:
   language only steps, compares and dereferences. Its loop variable is an
   entry;
 - a copy (T7);
-- an entry, and a pointer to an entry, its key or its value (stated limit L7);
+- an entry, and a pointer to an entry or its value (stated limit L7), or to its
+  key that an iterator or a node gives (T2);
 - the object of a member function with a body in the unit: that body judges
   its own ``this``;
 - the object a member function was called on, returned by it: it is its
@@ -2549,8 +2559,9 @@ Key                                 An entry says                               
 ``IteratorMethods``                 a member function that gives an iterator      T5: a handle. R1.2: its removing functions
                                                                                   remove.
 ``FreshKeyFunctions``               a function that makes a key no entry has      R5 (1). Given the collection: a read.
-``EntryGivingMethods``              ``Class::Name``: a lookup whose result is     T2: its result is an entry, not a view.
-                                    an entry
+``EntryGivingMethods``              ``Class::Name[=key]``: a lookup whose         T2: its result is an entry, not a view;
+                                    result is an entry; ``key`` when it is the    of ``key``, through a non-const pointer
+                                    entry's key                                   or reference a view of the representation.
 ``EntryAddingMethods``              ``Class::Name=kind[,index]``: an adding       R5 (2): "added with" the key at ``index``.
                                     function; ``entry`` when it gives the         T2: of ``entry``, its result is an entry.
                                     entry; ``index`` is the key's parameter       A const member function never adds.
@@ -2757,8 +2768,9 @@ the framework's own lifetime of an actor, its deletion through the reference
 count. A use of one of its annotated members in the generic body is judged
 there (R4).
 
-**L7. A pointer to an entry, its key or its value** is not a view of the
-collection, whatever is done with it. Only the collection's own functions and
+**L7. A pointer to an entry or its value** is not a view of the collection,
+whatever is done with it (an entry's key that a function of the kind ``key``
+gives is one, T2). Only the collection's own functions and
 the lists can remove.
 
 **L8. DMibActorEntryCleared.** The constructor and destructor of the member's
