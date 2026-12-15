@@ -1578,19 +1578,21 @@ there it is reported at the capture.
 
 A closure that captures a local by reference leaves with what the stores that
 reach the capture put into the local, also into an element of a local array: a
-view of the collection there is kept where the closure is made. A store of a
-view into such a local is a change where it is stored, since the closure may
-see it, as a store into a member of a local struct always is. A closure's
-captures are what its maker gave them: a by-copy pointer's value, what a
-captured reference designates, what a captured local holds anywhere in the
-maker. A local that a closure only reads stays the maker's. What a by-reference
-capture refers to after the frame of the function that made the closure ends
-isn't followed (stated limit L12).
-
-.. TODO(decision): whether the general capture rule (the first paragraph)
-   covers a view stored into a local after a closure captured that local by
-   reference (then followed into the closure's body), or whether such a store
-   stays a change where it is stored (this paragraph); OPEN-2.md item 2.
+view of the collection there is kept where the closure is made. A view stored
+into a pointer local after the closure that captures it by reference captured
+it is followed into the closure's body too, as what the local holds: the
+closure's body is analysed with everything the maker stores into the local,
+and what it does with it is judged there. Such a store is a change where it is
+stored when the closure's body isn't analysed, when the closure is a coroutine
+lambda, when more than one closure captures the local, or when the closure
+can't name what is stored (another object's collection reached through a
+parameter); so is a store into an element of a local array after the capture,
+and a store into a member of a local struct always. A closure's captures are
+what its maker gave them: a by-copy pointer's value, what a captured reference
+designates, what a captured local holds anywhere in the maker. A local that a
+closure only reads stays the maker's. What a by-reference capture refers to
+after the frame of the function that made the closure ends isn't followed
+(stated limit L12).
 
 H4. Returned by a non-const reference or pointer, ``TCMap<...> &fp_Items() {
 return mp_Items; }``: a change at the ``return``. Its caller can remove

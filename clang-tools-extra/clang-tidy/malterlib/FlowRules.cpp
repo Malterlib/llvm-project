@@ -1801,6 +1801,12 @@ private:
   /// Of DeferredTo: only when the closure doesn't leave either
   /// (CRowFinding::bFollowedIfStays).
   bool bDeferredIfStays = false;
+  /// (Assignment 85, D1 of the ninth review) Of a store into a pointer
+  /// local after the one closure that captures it by reference (a closure
+  /// that leaves) captured it: the closure's class and the local; what is
+  /// stored is followed into the closure's body (closureFollows).
+  const CXXRecordDecl *StoreCapturedInto = nullptr;
+  const VarDecl *StoreCapturedLocal = nullptr;
   /// (The eighth review's F2) Of a capture of an object of class type
   /// \p Made makes (a by-reference binding, a by-copy construction): the
   /// handles the object is, seeded for the closure's root in its names
@@ -10763,6 +10769,10 @@ void CVerification::entriesLost(const CInstruction &Made, CState &S) {
     unsigned From;
   };
   llvm::SmallVector<CJudged, 4> Judged;
+  // (Assignment 85, D1) Of a store into a pointer local reached by the
+  // captures of one closure: the closure and the local (closureFollows).
+  const CXXRecordDecl *CapturedInto = nullptr;
+  const VarDecl *CapturedLocal = nullptr;
   auto Judge = [&](const COperand &Operand, EHow How,
                    const CXXRecordDecl *Of = nullptr,
                    unsigned Applies = JudgeMember, COperand Key = {},
@@ -11473,6 +11483,29 @@ void CVerification::entriesLost(const CInstruction &Made, CState &S) {
         bBeforeCaptures = llvm::none_of(Reaching, [&](const CInstruction *Each) {
           return Each != ReachingEntry && Each != ReachingAll;
         });
+        // (The local itself, a pointer, every capture of it by one closure
+        // class.)
+        const auto *Local = dyn_cast_or_null<VarDecl>(
+            Solver.place(static_cast<unsigned>(Whole)).anchorDecl());
+        if (!bBeforeCaptures && static_cast<unsigned>(Whole) == Made.Target.Id &&
+            Local && Local->getType()->isPointerType()) {
+          bool bOne = true;
+          for (const CReachingStore &Each : Captures) {
+            const int Closure = Solver.parentOf(Each.Made->Target.Id);
+            const CXXRecordDecl *Class =
+                Closure >= 0
+                    ? classOf(Solver.placeType(static_cast<unsigned>(Closure)))
+                    : nullptr;
+            if (!Class || (CapturedInto && CapturedInto != Class))
+              bOne = false;
+            else
+              CapturedInto = Class;
+          }
+          if (!bOne)
+            CapturedInto = nullptr;
+          if (CapturedInto)
+            CapturedLocal = Local;
+        }
       }
     // (The capture itself: what the stores reaching it put into the local,
     // by THE VIEW RELATION through the local's type, kept where the closure
@@ -11731,6 +11764,10 @@ void CVerification::entriesLost(const CInstruction &Made, CState &S) {
       OutParameterOf, closureOutParameter(Made, OutVariable));
   const llvm::SaveAndRestore<const VarDecl *> OutLocal(OutParameter,
                                                        OutVariable);
+  const llvm::SaveAndRestore<const CXXRecordDecl *> CapturedClosure(
+      StoreCapturedInto, CapturedInto);
+  const llvm::SaveAndRestore<const VarDecl *> CapturedVariable(
+      StoreCapturedLocal, CapturedLocal);
   for (const auto &[Operand, How, Of, Position, Applies, Key, Through, From] :
        Judged) {
     FreshRemovalOperand = &Operand;
@@ -13438,7 +13475,8 @@ void CVerification::entriesReport(const CInstruction &Made,
     silent(ESilent::FollowedIntoClosure, Made);
     Finding.FollowedInto = DeferredTo;
     Finding.bFollowedIfStays = bDeferredIfStays;
-    Finding.bFollowedNotCoroutine = CaptureContentShift != 0;
+    Finding.bFollowedNotCoroutine =
+        CaptureContentShift != 0 || StoreCapturedInto;
   }
   // (Of a closure's store into its maker's local captured by reference: the
   // engine's to settle by how the closures are used, CFlowEngine::run.)
@@ -13888,6 +13926,38 @@ const CXXRecordDecl *CVerification::closureFollows(const CInstruction &Made,
   if (Made.Op != EOp::Store || Made.Operands.empty() ||
       Made.Target.Kind != EOperand::Place)
     return nullptr;
+  // (Assignment 85, D1) A store into a pointer local after the closure that
+  // captures it by reference captured it: what it points to (depth 0 of the
+  // store) is what the local holds, seeded for the closure's root as what
+  // the maker stores into it (CClosureSeeds::Holds) when the closure names
+  // it; else judged here.
+  if (StoreCapturedInto && StoreCapturedLocal) {
+    if (Depth != 0 || !Credits)
+      return nullptr;
+    CClosureSeeds &Seeds = Credits->Seeds[StoreCapturedInto];
+    std::optional<CPlace> In = inClosure(Solver.place(Place), StoreCapturedInto);
+    if (!In) {
+      Seeds.HoldsPartial.insert(StoreCapturedLocal);
+      return nullptr;
+    }
+    Seeds.Makers.insert(IR.Owner);
+    Seeds.HoldsPartial.insert(StoreCapturedLocal);
+    CSeedTarget Seed;
+    Seed.Kind = ETarget::Place;
+    Seed.bMut = true;
+    Seed.Place = std::move(*In);
+    auto &Kept = Seeds.Holds[StoreCapturedLocal];
+    if (llvm::none_of(Kept, [&](const CSeedTarget &Each) {
+          return Each.Kind == Seed.Kind && Each.bMut == Seed.bMut &&
+                 Each.Place.Root == Seed.Place.Root &&
+                 Each.Place.anchorKey() == Seed.Place.anchorKey() &&
+                 Each.Place.Context == Seed.Place.Context &&
+                 Each.Place.Path == Seed.Place.Path &&
+                 Each.Place.Type == Seed.Place.Type;
+        }))
+      Kept.push_back(std::move(Seed));
+    return StoreCapturedInto;
+  }
   const CPlace &Into = Solver.place(Made.Target.Id);
   const auto *Field =
       !Into.Path.empty() && Into.Path.back().Kind == EStep::Field
