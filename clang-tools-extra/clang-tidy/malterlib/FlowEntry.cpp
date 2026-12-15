@@ -204,7 +204,8 @@ CEngineRun runFlowEngine(
     flow::CRemovals *Removals, const CListLists *Lists,
     std::function<bool(const Decl *Owner, const FieldDecl *Member)>
         WalkRemovesFrom,
-    std::function<void(const flow::CSilence &)> Silences) {
+    std::function<void(const flow::CSilence &)> Silences,
+    bool bPhaseFlagSinks) {
   CEngineRun Run;
   const SourceManager &SM = Context.getSourceManager();
   // The engine runs for a rule only when the translation unit declares
@@ -236,6 +237,14 @@ CEngineRun runFlowEngine(
     return false;
   };
   llvm::SmallVector<bool, 4> DeclaredOf(Rules.size(), false);
+  // (Assignment 84) The phase rows judge the holders of phase flags too: they
+  // run where the translation unit has a sink of one (bPhaseFlagSinks).
+  if (bPhaseFlagSinks)
+    for (size_t i = 0; i < Rules.size(); ++i)
+      if (llvm::any_of(Rules[i], [](const flow::CRow &Row) {
+            return Row.Annotation == flow::EAnnotation::ActorEntries;
+          }))
+        DeclaredOf[i] = true;
   // Of a body rule (below) the list of definitions decides.
   if (llvm::any_of(Rules, [](llvm::ArrayRef<flow::CRow> Rule) {
         return !flow::bodyRule(Rule);
@@ -364,6 +373,7 @@ CEngineRun runFlowEngine(
         case flow::CRowFinding::EKind::NoValue:
         case flow::CRowFinding::EKind::Changed:
         case flow::CRowFinding::EKind::HolderChanged:
+        case flow::CRowFinding::EKind::PhaseFlag:
           // Every finding of the rows is about a declaration annotated so.
           if (!Finding.Declared || !Credited(Finding))
             return excluded(flow::EExclusion::NotAnnotated, Finding.Anchor);
@@ -389,6 +399,8 @@ CEngineRun runFlowEngine(
                      ? CEngineFinding::EKind::Changed
                  : Finding.Kind == flow::CRowFinding::EKind::HolderChanged
                      ? CEngineFinding::EKind::HolderChanged
+                 : Finding.Kind == flow::CRowFinding::EKind::PhaseFlag
+                     ? CEngineFinding::EKind::PhaseFlag
                      : CEngineFinding::EKind::Unproven;
           break;
         case flow::CRowFinding::EKind::PointerToLambda:
@@ -444,6 +456,7 @@ CEngineRun runFlowEngine(
         Found.back().bHolderOwner = Finding.bHolderOwner;
         Found.back().ThroughLocal = Finding.ThroughLocal;
         Found.back().ThroughValue = Finding.ThroughValue;
+        Found.back().bFlagMovedOut = Finding.bFlagMovedOut;
       },
       [&](const flow::CRefusedRoot &Refused) {
         // CONTRACTS.md §5.14: one warning, which NOLINT suppresses like any

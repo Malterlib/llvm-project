@@ -383,6 +383,10 @@ struct CInstruction {
   /// Of a call: the promise call a `co_yield` makes (`yield_value`), with the
   /// lists (the phase rows): what it is given is returned (a view kept).
   bool bYield = false;
+  /// Of EndLife: the end of what a `delete` expression is given (not a
+  /// destructor called explicitly): with the lists (the phase rows), a holder
+  /// of a phase flag ended there is reported (Assignment 84).
+  bool bDeleted = false;
   /// Of a call, with the lists (the phase rows): an owner's access (ListEffects
   /// ownerAccessOf: `operator*`, `operator->` or a function OwnerAccessMethods
   /// names, of an owner of OwnerTypes, const, taking nothing and returning a

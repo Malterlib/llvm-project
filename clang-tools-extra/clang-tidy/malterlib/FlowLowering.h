@@ -279,9 +279,15 @@ std::vector<CRoot> rootsOf(ASTContext &Context,
 /// calls a function \p Calls accepts; or (\p Holds, the phase rows' holders)
 /// names a declaration, an explicit `this` or a call whose type (or what it
 /// refers or points to) \p Holds accepts, or has a cast that can remove const
-/// to a type (or what it refers or points to) \p CastTo accepts. Every sink of the rule is an
-/// instruction lowered from such a name, holder operation, cast or call in
-/// the root's own code.
+/// to a type (or what it refers or points to) \p CastTo accepts; or (\p
+/// FlagHolds, the phase rows' holders of a phase flag, Assignment 84) has a
+/// sink of such a holder whose object's type \p FlagHolds accepts: an
+/// argument bound to a parameter of rvalue-reference type (moved out), a
+/// `new` with a placement (its placement argument's pointee or the type it
+/// makes), a placement function's call (placementOfCallee: its first
+/// argument's pointee) or a `delete` (the type it destroys). Every sink of
+/// the rule is an instruction lowered from such a name, holder operation,
+/// cast or call in the root's own code.
 bool rootMayChangeFixed(const CRoot &Root, ASTContext &Context,
                         CCastAwayConstFacts &Facts,
                         llvm::function_ref<bool(const FieldDecl *)> Set,
@@ -289,7 +295,8 @@ bool rootMayChangeFixed(const CRoot &Root, ASTContext &Context,
                         llvm::function_ref<bool(const FunctionDecl *)> Calls =
                             nullptr,
                         llvm::function_ref<bool(QualType)> Holds = nullptr,
-                        llvm::function_ref<bool(QualType)> CastTo = nullptr);
+                        llvm::function_ref<bool(QualType)> CastTo = nullptr,
+                        llvm::function_ref<bool(QualType)> FlagHolds = nullptr);
 
 /// The debug mode's second, independent answer to rootMayChangeFixed's
 /// question (the gate of the scoping): a plain walk of

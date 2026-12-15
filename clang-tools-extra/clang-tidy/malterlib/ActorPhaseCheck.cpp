@@ -357,6 +357,88 @@ AST_MATCHER(Expr, mayDesignateHolder) {
   return holdsWalkedType(Node.getType(), Context);
 }
 
+namespace {
+/// Of each type, whether an object of it holds a phase flag
+/// (flow::phaseHeldFlags), of the translation unit.
+struct CFlagHolderTypes {
+  llvm::DenseMap<const Type *, bool> Holds;
+};
+} // namespace
+
+/// Whether an object of \p Type (or what it points to, with \p bPointee)
+/// holds a phase flag, once per type of the translation unit.
+static bool holdsPhaseFlag(QualType Type, bool bPointee,
+                           const ASTContext &Context) {
+  if (Type.isNull())
+    return false;
+  Type = Type.getNonReferenceType();
+  if (bPointee) {
+    if (!Type->isPointerType())
+      return false;
+    Type = Type->getPointeeType();
+  }
+  Type = Type.getCanonicalType().getUnqualifiedType();
+  if (Type->isDependentType() ||
+      !Type->getBaseElementTypeUnsafe()->isRecordType())
+    return false;
+  auto [It, bNew] = astCache<CFlagHolderTypes>(Context).Holds.try_emplace(
+      Type.getTypePtr(), false);
+  if (bNew) {
+    llvm::SmallVector<const FieldDecl *, 1> Flags;
+    flow::phaseHeldFlags(Type, Flags, /*bFirst=*/true);
+    It->second = !Flags.empty();
+  }
+  return It->second;
+}
+
+/// (Assignment 84) A sink of a holder of a phase flag, where the phase rows
+/// judge one (flow::CVerification::entriesFlag; the same sinks the scoping
+/// of their roots finds, rootMayChangeFixed): an argument of a type that
+/// holds a phase flag bound to a parameter of rvalue-reference type, a `new`
+/// with a placement of such a type, a placement function given a pointer to
+/// one, a `delete` of one. Only whether a translation unit has one is read:
+/// the phase rows run there.
+AST_MATCHER(Expr, phaseFlagSink) {
+  const ASTContext &Context = Finder->getASTContext();
+  if (const auto *Delete = dyn_cast<CXXDeleteExpr>(&Node))
+    return holdsPhaseFlag(Delete->getDestroyedType(), false, Context);
+  if (const auto *New = dyn_cast<CXXNewExpr>(&Node))
+    return New->getNumPlacementArgs() >= 1 &&
+           (holdsPhaseFlag(New->getAllocatedType(), false, Context) ||
+            holdsPhaseFlag(
+                New->getPlacementArg(0)->IgnoreParenCasts()->getType(), true,
+                Context));
+  const FunctionDecl *Callee = nullptr;
+  llvm::ArrayRef<const Expr *> Arguments;
+  unsigned Shift = 0;
+  if (const auto *Construct = dyn_cast<CXXConstructExpr>(&Node)) {
+    Callee = Construct->getConstructor();
+    Arguments = llvm::ArrayRef<const Expr *>(Construct->getArgs(),
+                                             Construct->getNumArgs());
+  } else if (const auto *Call = dyn_cast<CallExpr>(&Node)) {
+    Callee = Call->getDirectCallee();
+    Arguments = llvm::ArrayRef<const Expr *>(Call->getArgs(), Call->getNumArgs());
+    // (The type first: placementOfCallee prints the callee's name.)
+    if (Callee && !Arguments.empty() &&
+        holdsPhaseFlag(Arguments[0]->IgnoreParenCasts()->getType(), true,
+                       Context) &&
+        placementOfCallee(Callee) != EPlacement::None)
+      return true;
+    if (isa<CXXOperatorCallExpr>(Call) && Callee &&
+        isa<CXXMethodDecl>(Callee) &&
+        cast<CXXMethodDecl>(Callee)->isImplicitObjectMemberFunction())
+      Shift = 1;
+  }
+  if (!Callee)
+    return false;
+  for (unsigned i = Shift; i < Arguments.size(); ++i)
+    if (i - Shift < Callee->getNumParams() &&
+        Callee->getParamDecl(i - Shift)->getType()->isRValueReferenceType() &&
+        holdsPhaseFlag(Arguments[i]->getType(), false, Context))
+      return true;
+  return false;
+}
+
 /// Whether \p Type is a class with a member declared `DMibOwnActor`
 /// (declaredOwnActor).
 bool hasOwnActorMember(QualType Type) {
@@ -538,6 +620,16 @@ void ActorPhaseCheck::registerMatchers(MatchFinder *Finder) {
                      this);
   Finder->addMatcher(callExpr(Origin).bind("holderOrigin"), this);
   Finder->addMatcher(cxxThisExpr(Origin).bind("holderOrigin"), this);
+  // (Assignment 84) A sink of a holder of a phase flag: the phase rows run in
+  // the translation unit (bPhaseFlagSinks).
+  {
+    const auto FlagSink =
+        allOf(phaseFlagSink(), unless(isInUnevaluatedContext()));
+    Finder->addMatcher(cxxDeleteExpr(FlagSink).bind("flagSink"), this);
+    Finder->addMatcher(cxxNewExpr(FlagSink).bind("flagSink"), this);
+    Finder->addMatcher(callExpr(FlagSink).bind("flagSink"), this);
+    Finder->addMatcher(cxxConstructExpr(FlagSink).bind("flagSink"), this);
+  }
   // An override restricted to phases, which callers of what it overrides
   // don't know about.
   Finder->addMatcher(cxxMethodDecl(isOverride()).bind("override"), this);
@@ -2293,6 +2385,10 @@ void ActorPhaseCheck::check(const MatchFinder::MatchResult &Result) {
     }
     return;
   }
+  if (Result.Nodes.getNodeAs<Expr>("flagSink")) {
+    bPhaseFlagSinks = true;
+    return;
+  }
   if (const auto *Origin = Result.Nodes.getNodeAs<Expr>("holderOrigin")) {
     QualType Type = Origin->getType();
     if (isa<CXXThisExpr>(Origin))
@@ -2569,6 +2665,7 @@ void ActorPhaseCheck::onEndOfTranslationUnit() {
           << OwnActorMacro;
   OwnActorUnknownConstructs.clear();
   bOwnActorConstructors = false;
+  bPhaseFlagSinks = false;
   Unit = nullptr;
 }
 
@@ -2608,8 +2705,12 @@ void ActorPhaseCheck::runNewEngine(ASTContext &Context) {
         // The phase rows' members: declared DMibActorEntries, or named only
         // by a pointer declared DMibActorEntryCleared (of which only its
         // being given away is reported).
+        // (Of a holder of a phase flag moved out, made again or ended: the
+        // flag, declared DMibActorPhaseFlag; Assignment 84.)
         case flow::EAnnotation::ActorEntries:
-          return flow::entriesFollowed(Finding.Declared);
+          return Finding.Kind == flow::CRowFinding::EKind::PhaseFlag
+                     ? flow::phaseFlagMember(Finding.Declared)
+                     : flow::entriesFollowed(Finding.Declared);
         default:
           return staticStorageOfDeclaration(Finding.Declared);
         }
@@ -2659,7 +2760,10 @@ void ActorPhaseCheck::runNewEngine(ASTContext &Context) {
                 [this](const flow::CSilence &Silence) {
                   Silences.push_back(Silence);
                 })
-          : std::function<void(const flow::CSilence &)>());
+          : std::function<void(const flow::CSilence &)>(),
+      // (Assignment 84) With the phase rows: where the unit has a sink of a
+      // holder of a phase flag, they run, annotated collections or not.
+      bPhaseRows && bPhaseFlagSinks);
   // (The debug modes `dump` and `reasons`: each root's silent outcomes, by
   // reason, with the instruction's position: its block and index in the
   // root's IR, and its source.)
@@ -2781,6 +2885,27 @@ static std::string diagnosticName(const NamedDecl *Named,
 void ActorPhaseCheck::reportStatic(const CStaticFinding &Each,
                                    ASTContext &Context) {
   switch (Each.Kind) {
+  // (Assignment 84) The phase flags' rule for a holder of a phase flag moved
+  // out, made again where it is, or ended by `delete`, wherever the phase
+  // rows reach it: the texts the holder walk had (checkMovedOut,
+  // checkFlagHolderAssignment). Only with DebugPhaseRows `on`; in the other
+  // modes the walk reports them.
+  case EStaticKind::PhaseFlag:
+    if (DebugPhaseRows != "on")
+      return;
+    if (Each.bFlagMovedOut)
+      diag(Each.At,
+           "moving the object out takes %0, the flag of a phase, which is "
+           "only ever set to true, so that what runs in the phase can rely on "
+           "it staying set")
+          << Each.Declared;
+    else
+      diag(Each.At,
+           "assigning the object overwrites %0, the flag of a phase, which is "
+           "only ever set to true, so that what runs in the phase can rely on "
+           "it staying set")
+          << Each.Declared;
+    return;
   case EStaticKind::Changed:
   case EStaticKind::HolderChanged: {
     // The phase rows (DebugPhaseRows): the walk's texts of a change
@@ -3425,52 +3550,13 @@ static bool bindsMutableReferenceMember(const Expr *List, const Expr *Child) {
   return false;
 }
 
-/// The type of what a member of type \p Type holds by value: itself, or the
-/// elements of an array.
-static QualType heldType(QualType Type) {
-  return QualType(Type->getBaseElementTypeUnsafe(), 0);
-}
-
-/// The flags of phases an object of \p Type holds, as heldPhaseFlag tells,
-/// each of them, or with \p First only the first.
+/// The flags of phases an object of \p Type holds, each of them, or with
+/// \p First only the first: the one definition the phase rows' holder
+/// judgement shares (flow::phaseHeldFlags).
 static void heldPhaseFlags(QualType Type,
                            llvm::SmallVectorImpl<const FieldDecl *> &Flags,
                            bool First = false) {
-  // Each class once, also of a deep hierarchy, or one that holds itself
-  // through an owning pointer, also the elements of an array that is
-  // replaced as a whole, `fg_Swap(mp_States, Empty)`.
-  llvm::SmallVector<QualType, 8> Work{heldType(Type)};
-  llvm::SmallPtrSet<const CXXRecordDecl *, 16> Visited;
-  while (!Work.empty()) {
-    const auto *Record = Work.pop_back_val()->getAsCXXRecordDecl();
-    if (!Record || !Record->hasDefinition() ||
-        !Visited.insert(Record->getDefinition()).second)
-      continue;
-    Record = Record->getDefinition();
-    // Also through an owning pointer, `TCSharedPointer<CState>`, whose
-    // replacement replaces the flag, but not a handle to an actor.
-    if (const QualType Owned = ownedType(Record); !Owned.isNull()) {
-      const CXXRecordDecl *OwnedRecord = Owned->getAsCXXRecordDecl();
-      if (OwnedRecord && !isActorClass(OwnedRecord))
-        Work.push_back(Owned);
-      continue;
-    }
-    for (const FieldDecl *Field : Record->fields()) {
-      if (annotatedPhases(Field, AnnotationActorPhaseFlag)) {
-        Flags.push_back(Field);
-        if (First)
-          return;
-        continue;
-      }
-      // Also in the elements of an array.
-      const QualType Held = heldType(Field->getType());
-      if (!Held->isReferenceType() && !Held->isPointerType())
-        Work.push_back(Held);
-    }
-    // Also one it inherits.
-    for (const CXXBaseSpecifier &Base : Record->bases())
-      Work.push_back(Base.getType());
-  }
+  flow::phaseHeldFlags(Type, Flags, First);
 }
 
 static const FieldDecl *heldPhaseFlag(QualType Type) {
@@ -3824,7 +3910,8 @@ void ActorPhaseCheck::checkEntryClearedDeclaration(const Decl *Declared,
 void ActorPhaseCheck::checkFlagHolderAssignment(const Expr *Assignment,
                                                 const Expr *Target,
                                                 ASTContext &Context,
-                                                bool Pointee, bool Destroys) {
+                                                bool Pointee, bool Destroys,
+                                                bool bWalk) {
   if (unanswerable(Target))
     return;
   // Not what never runs, like in a branch of an `if constexpr` that is
@@ -3862,6 +3949,10 @@ void ActorPhaseCheck::checkFlagHolderAssignment(const Expr *Assignment,
                   *walkedPhases(Collection), Context, /*Kept=*/false,
                   /*Receiver=*/nullptr, Whole);
   }
+  // (The holder walk's placement or `delete`: with DebugPhaseRows `on` the
+  // phase rows report the flags it holds, Assignment 84.)
+  if (bWalk && DebugPhaseRows == "on")
+    return;
   llvm::SmallVector<const FieldDecl *, 2> Flags;
   heldPhaseFlags(Type, Flags);
   if (Flags.empty())
@@ -6077,6 +6168,10 @@ void ActorPhaseCheck::checkMovedOut(const Expr *Site, const Expr *Moved,
   for (const FieldDecl *Collection : Collections)
     if (const std::optional<unsigned> Phases = walkedPhases(Collection))
       checkChange(Site, Walked.Holder, nullptr, Collection, *Phases, Context);
+  // (With DebugPhaseRows `on` the phase rows report a held flag moved out,
+  // Assignment 84.)
+  if (DebugPhaseRows == "on")
+    return;
   if (const FieldDecl *Flag = heldPhaseFlag(Type))
     diag(Site->getBeginLoc(),
          "moving the object out takes %0, the flag of a phase, which is only "
@@ -6138,13 +6233,15 @@ bool ActorPhaseCheck::holderSink(const Expr *Given, const CWalked &Walked,
         Placement != EPlacement::None) {
       checkFlagHolderAssignment(Parent.get<Expr>(), Walked.Holder, Context,
                                 /*Pointee=*/Pointer,
-                                /*Destroys=*/Placement == EPlacement::Ends);
+                                /*Destroys=*/Placement == EPlacement::Ends,
+                                /*bWalk=*/true);
       return true;
     }
     // Ended by `delete`.
     if (const auto *Delete = Parent.get<CXXDeleteExpr>()) {
       checkFlagHolderAssignment(Delete, Walked.Holder, Context,
-                                /*Pointee=*/Pointer, /*Destroys=*/true);
+                                /*Pointee=*/Pointer, /*Destroys=*/true,
+                                /*bWalk=*/true);
       return true;
     }
     // Moved out: an rvalue of it bound to a parameter of rvalue-reference

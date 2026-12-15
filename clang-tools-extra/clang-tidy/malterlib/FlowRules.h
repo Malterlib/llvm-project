@@ -355,6 +355,19 @@ void phaseHeldEntries(QualType Type,
                       llvm::SmallVectorImpl<const FieldDecl *> &Elements,
                       const ASTContext &Context,
                       llvm::DenseSet<const CXXRecordDecl *> *Empty = nullptr);
+/// THE ONE DEFINITION of what holds a phase flag (Assignment 84, shared by the
+/// phase flags' rule, malterlib-actor-phase's checkFlagHolderAssignment, and
+/// the phase rows' holder judgement): the data members declared
+/// DMibActorPhaseFlag an object of \p Type holds (or the elements of an array
+/// of it): by value at any depth, in its bases, through an owning pointer of
+/// OwnerTypes that isn't to an actor; each class once. Into \p Flags, each of
+/// them, or with \p bFirst only the first.
+void phaseHeldFlags(QualType Type,
+                    llvm::SmallVectorImpl<const FieldDecl *> &Flags,
+                    bool bFirst = false);
+/// Whether \p Declared is a data member declared DMibActorPhaseFlag (what
+/// phaseHeldFlags gives).
+bool phaseFlagMember(const Decl *Declared);
 /// Whether an object of \p Class can hold an object of \p Element by its
 /// layout: a data member (of a base, of a member held by value, of an array's
 /// element, at any depth) of that type, a pointer or reference to one, or
@@ -477,8 +490,15 @@ struct CRowFinding {
     /// What holds a member declared `DMibSetInConstructor` (Declared) is
     /// replaced or moved from by a holder operation (FixedHolder).
     HolderChanged,
+    /// (Assignment 84, the phase rows) An object that holds a data member
+    /// declared DMibActorPhaseFlag (Declared, the first phaseHeldFlags gives)
+    /// is moved out (bFlagMovedOut), made again where it is (a placement) or
+    /// ended by `delete`: the flag, only ever set, is taken or overwritten.
+    PhaseFlag,
   };
   EKind Kind = EKind::Unproven;
+  /// Of PhaseFlag: moved out (else made again or ended).
+  bool bFlagMovedOut = false;
   /// The annotation whose row it is of.
   EAnnotation Annotation = EAnnotation::StaticStorage;
   /// Where it is reported: the expression the IR's operand was lowered
@@ -675,6 +695,21 @@ enum class ESilent : uint8_t {
   /// base of, holds by value, owns, nor holds as elements: the place is what
   /// the solver joins into the operand's value, not what it acts on.
   NotOfTheClass,
+  /// (Assignment 84) The object moved out, made again or ended holds no data
+  /// member declared DMibActorPhaseFlag (phaseHeldFlags, the one definition
+  /// the phase flags' rule has): no flag of a phase is taken or overwritten.
+  HoldsNoFlag,
+  /// (Assignment 84) The phase flag this instruction takes or overwrites is
+  /// reported once at it (one place among the operand's places, or a second
+  /// judgement of the same operand, gives the same report).
+  FlagReported,
+  /// (Assignment 84) The holder of a phase flag moved out or made again is a
+  /// temporary of the root's full expression (`mp_Flags = {}` moves from the
+  /// temporary `{}`): made here with the flags its initializer gives,
+  /// referred to by nothing else, so no function of a phase can rely on a
+  /// flag of it (as the phase flags' rule had it: a holder is an object
+  /// named, never a temporary).
+  FlagOfTemporary,
   /// The place is in the root's own local or temporary by value
   /// (entriesOwnLocal: made and ended in the root; through an owner only
   /// one that owns its own, ownerOwnsOwn, at the use): the copy's own.

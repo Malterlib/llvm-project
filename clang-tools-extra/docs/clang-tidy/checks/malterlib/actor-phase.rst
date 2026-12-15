@@ -169,7 +169,18 @@ headers that each one sees, so together they verify the whole program:
   ``bool const *&pAlias = pStopping``, also as a value of a conditional or the
   last of a comma, ``bChoose ? pStopping : &bLocal``, where it still points
   there; one cast to a pointer that isn't const and kept is reported where it
-  is cast.
+  is cast. An object that holds such a member (by value, in a base, in the
+  elements of an array, or through an owning pointer of ``OwnerTypes`` that
+  isn't to an actor) overwrites it where it is assigned, swapped, exchanged,
+  cleared through its owner or destroyed by its destructor's call, all at
+  what is written there; and takes or overwrites it where it is moved out
+  (bound to a parameter of rvalue-reference type), made again where it is
+  (``new (&mp_State) CState{}``, ``std::construct_at``, ``memset``) or ended
+  by ``delete``, wherever the check follows the object to: an accessor's
+  result, a local alias, a pointer (the same as for an object that holds a
+  collection declared ``DMibActorEntries``); not a temporary of the full
+  expression, ``mp_State = {}`` moving from ``{}``, nor what an
+  rvalue-reference parameter refers to, which its caller's binding moves.
 - ``DMibActorPhase``, ``DMibActorPhaseEntry`` and ``DMibActorPhaseGuard`` are
   read from a function's first declaration, which every caller sees, also for
   its body and for whether the function may remove from a collection declared

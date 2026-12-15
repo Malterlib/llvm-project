@@ -184,10 +184,12 @@ private:
                        const NamedDecl *To, ASTContext &Context);
   /// \p Pointee: \p Target points to the object (a destructor called
   /// through `->`). \p Destroys: \p Assignment destroys the object (a
-  /// destructor call, `std::destroy_at`).
+  /// destructor call, `std::destroy_at`). \p bWalk: called by the holder
+  /// walk (holderSink: a placement or `delete`), whose phase flags the phase
+  /// rows report instead with DebugPhaseRows `on` (Assignment 84).
   void checkFlagHolderAssignment(const Expr *Assignment, const Expr *Target,
                                  ASTContext &Context, bool Pointee = false,
-                                 bool Destroys = false);
+                                 bool Destroys = false, bool bWalk = false);
   /// \p Kept: \p Site keeps a view of the collection where it can outlive
   /// the function, in \p Receiver where that is a member: a constructor,
   /// destructor or default member initializer, which may remove themselves,
@@ -349,6 +351,10 @@ private:
   /// obtained from the receiving list itself.
   void checkEntryUnlinking(const CallExpr *Call, ASTContext &Context);
   bool bOwnActorConstructors = false;
+  /// (Assignment 84) The translation unit has a sink of a holder of a phase
+  /// flag (the matcher `phaseFlagSink`): the phase rows run, which judge it
+  /// (flow::CVerification::entriesFlag), annotated collections or not.
+  bool bPhaseFlagSinks = false;
   /// The new engine of the translation unit: the static-storage rows
   /// verified on every root, the refused roots the rule needs reported.
   void runNewEngine(ASTContext &Context);

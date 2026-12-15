@@ -159,6 +159,12 @@ private:
   /// type without qualifiers and reference: what phaseHeldEntries reads).
   bool phaseHoldsType(QualType Type);
   llvm::DenseMap<const clang::Type *, bool> HoldsActorEntries;
+  /// (Assignment 84) Whether \p Type holds a data member declared
+  /// DMibActorPhaseFlag (phaseHeldFlags), once per type: a holder of a phase
+  /// flag, whose move out, placement or `delete` the phase rows judge
+  /// (entriesFlag), followed and scoped as a holder of members they follow.
+  bool phaseHoldsFlag(QualType Type);
+  llvm::DenseMap<const clang::Type *, bool> HoldsPhaseFlag;
   /// The classes known to hold no member the phase rows follow.
   llvm::DenseSet<const clang::CXXRecordDecl *> HoldsNoEntries;
   /// Of the phase rows: whether \p Type is a listed container or a holder

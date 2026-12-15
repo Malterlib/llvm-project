@@ -519,7 +519,8 @@ public:
     for (const CStep &Step : Place.Path)
       if (Step.Declaration && followedDeclaration(Step.Declaration))
         return true;
-    return !Type.isNull() && Engine.phaseHoldsType(Type);
+    return !Type.isNull() &&
+           (Engine.phaseHoldsType(Type) || Engine.phaseHoldsFlag(Type));
   }
 
   /// entriesFollowed of \p Declared, once per declaration of the run (it reads
@@ -533,7 +534,9 @@ public:
   }
 
   bool followedClass(const CXXRecordDecl *Class) override {
-    return Class && Engine.phaseHoldsType(Engine.Context.getCanonicalTagType(Class));
+    return Class &&
+           (Engine.phaseHoldsType(Engine.Context.getCanonicalTagType(Class)) ||
+            Engine.phaseHoldsFlag(Engine.Context.getCanonicalTagType(Class)));
   }
 
   bool closureWrites(const CXXRecordDecl *Closure,
@@ -878,7 +881,10 @@ bool CFlowEngine::phaseScoped(const CRoot &Root) {
       // What a cast that takes const away gives of a listed container or a
       // holder (a getter's `const_cast<TCMap<...> &>(f_Items())`, which names
       // no member): the rows judge the members it may be.
-      [this](QualType Type) { return phaseFollowsType(Type); });
+      [this](QualType Type) { return phaseFollowsType(Type); },
+      // A holder of a phase flag moved out, made again or ended by `delete`
+      // (entriesFlag, Assignment 84): its flag taken or overwritten.
+      [this](QualType Type) { return phaseHoldsFlag(Type); });
   PhaseScoped[Key] = bScoped;
   return bScoped;
 }
@@ -912,6 +918,21 @@ bool CFlowEngine::phaseHoldsType(QualType Type) {
                                  .getCanonicalType()
                                  .getUnqualifiedType()
                                  .getTypePtr()];
+  }
+  return It->second;
+}
+
+bool CFlowEngine::phaseHoldsFlag(QualType Type) {
+  const auto [It, bNew] = HoldsPhaseFlag.try_emplace(
+      Type.getNonReferenceType()
+          .getCanonicalType()
+          .getUnqualifiedType()
+          .getTypePtr(),
+      false);
+  if (bNew) {
+    llvm::SmallVector<const FieldDecl *, 1> Flags;
+    phaseHeldFlags(Type.getNonReferenceType(), Flags, /*bFirst=*/true);
+    It->second = !Flags.empty();
   }
   return It->second;
 }

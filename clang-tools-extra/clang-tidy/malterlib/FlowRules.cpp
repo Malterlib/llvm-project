@@ -1656,6 +1656,21 @@ private:
                       bool bOwn, QualType Whole, bool bLocal = false);
   llvm::DenseSet<std::pair<const CInstruction *, const FieldDecl *>>
       ClearedDone;
+  /// THE PHASE FLAGS OF A HOLDER (Assignment 84, the coordinator's design
+  /// (A)): the solver's place \p Place, which \p Made moves out
+  /// (\p bMovedOut: bound to a parameter of rvalue-reference type), makes
+  /// again where it is (a placement: the reserved placement `new`, the
+  /// placement functions) or ends by `delete`, as an object of \p Of (the
+  /// class the instruction takes it as; none: the place's own): when it
+  /// holds a data member declared DMibActorPhaseFlag (phaseHeldFlags, the
+  /// definition the phase flags' rule shares), the first of them is taken or
+  /// overwritten there: reported once at the instruction, with the texts of
+  /// that rule. What it is reached through is what the solver follows (an
+  /// accessor's result, an alias, a pointer).
+  void entriesFlag(const CInstruction &Made, unsigned Place,
+                   const CXXRecordDecl *Of, bool bMovedOut);
+  /// The instructions entriesFlag reported at.
+  llvm::DenseSet<const CInstruction *> FlagsReported;
   /// The phase rows (EntriesLost): the removals \p Made makes, judged in
   /// \p S, the state before it.
   void entriesLost(const CInstruction &Made, CState &S);
@@ -10683,7 +10698,11 @@ void CVerification::entriesLost(const CInstruction &Made, CState &S) {
     JudgeHolders = 2048,
     // With JudgeView: what a local captured by reference holds, judged at
     // the capture (CaptureContentShift).
-    JudgeCaptureContent = 4096
+    JudgeCaptureContent = 4096,
+    // (Assignment 84) A holder of a phase flag moved out, or made again or
+    // ended (entriesFlag).
+    JudgeFlagMoved = 8192,
+    JudgeFlagOverwritten = 16384
   };
   struct CJudged {
     COperand Operand;
@@ -10872,7 +10891,7 @@ void CVerification::entriesLost(const CInstruction &Made, CState &S) {
     for (unsigned k = 0; k < Made.Operands.size() && k < 32; ++k)
       if ((Made.RvalueBound >> k) & 1) {
         Judge(Made.Operands[k], EHow::Removed, ClassOf(k),
-              JudgeMember | JudgeHolder | JudgeMovedFrom);
+              JudgeMember | JudgeHolder | JudgeMovedFrom | JudgeFlagMoved);
         if (bEntriesHandOuts && *bEntriesHandOuts && Called &&
             k >= CalledShift && k - CalledShift < Called->getNumParams())
           View(Made.Operands[k],
@@ -10915,8 +10934,17 @@ void CVerification::entriesLost(const CInstruction &Made, CState &S) {
     if (const EPlacement Placement = placementOfCallee(Called);
         Placement != EPlacement::None && CalledShift < Made.Operands.size())
       Judge(Made.Operands[CalledShift], EHow::Removed, nullptr,
-            JudgeHolder |
+            JudgeHolder | JudgeFlagOverwritten |
                 (Placement == EPlacement::Ends ? JudgeEnds : 0u));
+    // (Assignment 84) The reserved placement allocation function of a `new`
+    // with a placement (`operator new(std::size_t, void *)`, by its
+    // declaration): what its pointer designates is made again there; of the
+    // phase flags it holds (the object made, of a class with a constructor or
+    // not, is judged as a member or holder by its construction or stores).
+    if (Made.Op == EOp::Call && Called && !CalledShift &&
+        Called->isReservedGlobalPlacementOperator() &&
+        Made.Operands.size() == 2)
+      Judge(Made.Operands[1], EHow::Removed, nullptr, JudgeFlagOverwritten);
     // What the callee's body converts to an integer or other bytes (or makes
     // a pointer from) of what it is given (its conversion summary,
     // CFlowSolver::calleeConversions; `std::bit_cast<T>(&mp_M)`, a helper
@@ -11328,7 +11356,8 @@ void CVerification::entriesLost(const CInstruction &Made, CState &S) {
   // (3) an end of its lifetime.
   case EOp::EndLife:
     Judge(Made.Target, EHow::Removed, nullptr,
-          JudgeMember | JudgeHolder | JudgeEnds);
+          JudgeMember | JudgeHolder | JudgeEnds |
+              (Made.bDeleted ? JudgeFlagOverwritten : 0u));
     break;
   case EOp::Ends:
     for (const CEnd &End : Made.Ends)
@@ -11698,8 +11727,53 @@ void CVerification::entriesLost(const CInstruction &Made, CState &S) {
         entriesHolder(Made, How, Target.id(), Of, entriesAt(Made, Position),
                       !(Applies & JudgeHolder), Applies & JudgeEnds,
                       Applies & JudgeByValue);
+      if (Applies & (JudgeFlagMoved | JudgeFlagOverwritten))
+        entriesFlag(Made, Target.id(), Of, Applies & JudgeFlagMoved);
     }
   }
+}
+
+void CVerification::entriesFlag(const CInstruction &Made, unsigned Place,
+                                const CXXRecordDecl *Of, bool bMovedOut) {
+  // (Somewhere in an object, `&mp_State + 0`: that object.)
+  while (!Solver.place(Place).Path.empty() &&
+         Solver.place(Place).Path.back().Kind == EStep::Any &&
+         Solver.parentOf(Place) >= 0)
+    Place = static_cast<unsigned>(Solver.parentOf(Place));
+  if (Solver.place(Place).Root == ERoot::Temporary)
+    return silent(ESilent::FlagOfTemporary, Made);
+  QualType Type = Solver.placeType(Place);
+  const CXXRecordDecl *Class =
+      Type.isNull() ? nullptr
+                    : Type.getNonReferenceType()
+                          ->getBaseElementTypeUnsafe()
+                          ->getAsCXXRecordDecl();
+  if (Of) {
+    // (Of the class the instruction takes it as: a place of a class neither
+    // it, derived from it nor a base of it is what the solver joins into the
+    // operand's value, not what it acts on.)
+    if (Class && Class->hasDefinition() && Of->hasDefinition() &&
+        Class->getCanonicalDecl() != Of->getCanonicalDecl() &&
+        !Class->isDerivedFrom(Of) && !Of->isDerivedFrom(Class))
+      return silent(ESilent::NotOfTheClass, Made);
+    // (What the instruction acts on: an object of that class, as written.)
+    Type = Context.getCanonicalTagType(Of);
+  } else if (Type.isNull())
+    return silent(ESilent::TypelessPlace, Made);
+  llvm::SmallVector<const FieldDecl *, 1> Flags;
+  phaseHeldFlags(Type.getNonReferenceType(), Flags, /*bFirst=*/true);
+  if (Flags.empty())
+    return silent(ESilent::HoldsNoFlag, Made);
+  if (!FlagsReported.insert(&Made).second)
+    return silent(ESilent::FlagReported, Made);
+  CRowFinding Finding;
+  Finding.Kind = CRowFinding::EKind::PhaseFlag;
+  Finding.Annotation = EAnnotation::ActorEntries;
+  Finding.At = Made.Source;
+  Finding.Anchor = Made.Anchor;
+  Finding.Declared = Flags.front();
+  Finding.bFlagMovedOut = bMovedOut;
+  Report(Finding);
 }
 
 bool entriesReferring(const FieldDecl *Field) {
@@ -11715,6 +11789,55 @@ bool entriesFollowed(const Decl *Declared) {
   const auto *Field = dyn_cast_or_null<FieldDecl>(Declared);
   return Field && (carries(Field, EAnnotation::ActorEntries) ||
                    !entryClearedPointers(Field).empty());
+}
+
+bool phaseFlagMember(const Decl *Declared) {
+  return isa_and_nonnull<FieldDecl>(Declared) &&
+         annotatedPhases(Declared, AnnotationActorPhaseFlag).has_value();
+}
+
+void phaseHeldFlags(QualType Type,
+                    llvm::SmallVectorImpl<const FieldDecl *> &Flags,
+                    bool bFirst) {
+  // Each class once, also of a deep hierarchy, or one that holds itself
+  // through an owning pointer, also the elements of an array that is
+  // replaced as a whole, `fg_Swap(mp_States, Empty)`.
+  if (Type.isNull())
+    return;
+  llvm::SmallVector<QualType, 8> Work{
+      QualType(Type->getBaseElementTypeUnsafe(), 0)};
+  llvm::SmallPtrSet<const CXXRecordDecl *, 16> Visited;
+  while (!Work.empty()) {
+    const auto *Record = Work.pop_back_val()->getAsCXXRecordDecl();
+    if (!Record || !Record->hasDefinition() ||
+        !Visited.insert(Record->getDefinition()).second)
+      continue;
+    Record = Record->getDefinition();
+    // Also through an owning pointer, `TCSharedPointer<CState>`, whose
+    // replacement replaces the flag, but not a handle to an actor.
+    if (const QualType Owned = ownedType(Record); !Owned.isNull()) {
+      const CXXRecordDecl *OwnedRecord = Owned->getAsCXXRecordDecl();
+      if (OwnedRecord && !isActorClass(OwnedRecord))
+        Work.push_back(Owned);
+      continue;
+    }
+    for (const FieldDecl *Field : Record->fields()) {
+      if (phaseFlagMember(Field)) {
+        Flags.push_back(Field);
+        if (bFirst)
+          return;
+        continue;
+      }
+      // Also in the elements of an array.
+      const QualType Held =
+          QualType(Field->getType()->getBaseElementTypeUnsafe(), 0);
+      if (!Held->isReferenceType() && !Held->isPointerType())
+        Work.push_back(Held);
+    }
+    // Also one it inherits.
+    for (const CXXBaseSpecifier &Base : Record->bases())
+      Work.push_back(Base.getType());
+  }
 }
 
 void phaseHeldEntries(QualType Type,
@@ -13145,6 +13268,9 @@ llvm::StringRef silentName(ESilent Reason) {
     D(MemberOwnRows)
     D(HoldsNoFollowed)
     D(NotOfTheClass)
+    D(HoldsNoFlag)
+    D(FlagReported)
+    D(FlagOfTemporary)
     D(OwnLocalCopy)
     D(OwnLocalEnd)
     D(HolderJudgedAbove)
