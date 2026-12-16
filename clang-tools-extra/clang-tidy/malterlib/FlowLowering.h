@@ -280,15 +280,12 @@ std::vector<CRoot> rootsOf(ASTContext &Context,
 /// names a declaration, an explicit `this` or a call whose type (or what it
 /// refers or points to) \p Holds accepts, or has a cast that can remove const
 /// to a type (or what it refers or points to) \p CastTo accepts; or (\p
-/// FlagSink, the phase rows' holders of a phase flag) has a
-/// sink of such a holder that \p FlagSink accepts (malterlib-actor-phase's
-/// matcher's record of them): an argument of a holder bound
-/// to a parameter of rvalue-reference type (moved out), a `new` with a
-/// placement (its placement argument's pointee or the type it makes), a
-/// placement function's call (placementOfCallee: its first argument's
-/// pointee) or a `delete` (the type it destroys). Every sink of
-/// the rule is an instruction lowered from such a name, holder operation,
-/// cast or call in the root's own code.
+/// FlagSink, the phase rows' holders of a phase flag) has a sink of the
+/// closed list flow::EFlagSink (a call, a construction, a `new` or a
+/// `delete`) that \p FlagSink accepts, \p FlagNamed asked besides of each
+/// type \p Holds is asked of (the scan of a type-erased sink,
+/// CFlowEngine::CFlagScan). Every sink of the rule is an instruction lowered
+/// from such a name, holder operation, cast or call in the root's own code.
 bool rootMayChangeFixed(const CRoot &Root, ASTContext &Context,
                         CCastAwayConstFacts &Facts,
                         llvm::function_ref<bool(const FieldDecl *)> Set,
@@ -297,7 +294,8 @@ bool rootMayChangeFixed(const CRoot &Root, ASTContext &Context,
                             nullptr,
                         llvm::function_ref<bool(QualType)> Holds = nullptr,
                         llvm::function_ref<bool(QualType)> CastTo = nullptr,
-                        llvm::function_ref<bool(const Expr *)> FlagSink = nullptr);
+                        llvm::function_ref<bool(const Expr *)> FlagSink = nullptr,
+                        llvm::function_ref<bool(QualType)> FlagNamed = nullptr);
 
 /// The debug mode's second, independent answer to rootMayChangeFixed's
 /// question (the gate of the scoping): a plain walk of

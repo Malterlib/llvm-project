@@ -111,12 +111,12 @@ struct CEngineRun {
 /// is the phase rule's test the entries rule asks (CFlowEngine::RemovesFrom;
 /// unset: never); \p Lists the phase rule's lists for the phase rows
 /// (CFlowEngine::Lists; unset: none); \p Silences the phase rows' silent outcomes
-/// (CFlowEngine::Silences; unset: none recorded); \p FlagSinks: the sinks of
-/// a holder of a phase flag in the translation unit (malterlib-actor-phase's
-/// matchers: a move out, a placement or a `delete` of an object that holds
-/// one); where there is one, the phase rows run, whether it declares a
-/// collection DMibActorEntries or not, and their scoping of
-/// the flags asks them (CFlowEngine::FlagSinks).
+/// (CFlowEngine::Silences; unset: none recorded); \p FlagRecord: the sinks of
+/// a holder of a phase flag in the translation unit whose operand isn't proven
+/// not to be one (malterlib-actor-phase's record, the closed list
+/// flow::EFlagSink); where there is one, the phase rows run, whether it
+/// declares a collection DMibActorEntries or not, and their scoping of the
+/// flags asks them (CFlowEngine::FlagRecord).
 CEngineRun runFlowEngine(
     ASTContext &Context, llvm::ArrayRef<llvm::ArrayRef<flow::CRow>> Rules,
     llvm::StringRef DebugExclusions,
@@ -126,7 +126,7 @@ CEngineRun runFlowEngine(
     const CCastAwayConstOptions *CastAwayConst = nullptr,
     const CKeepsOptions *Keeps = nullptr, const CListLists *Lists = nullptr,
     std::function<void(const flow::CSilence &)> Silences = {},
-    const llvm::DenseSet<const Stmt *> *FlagSinks = nullptr);
+    const flow::CFlagSinkRecord *FlagRecord = nullptr);
 
 } // namespace clang::tidy::malterlib
 

@@ -367,12 +367,78 @@ void phaseHeldFlags(QualType Type,
 /// Whether an object of \p Type holds a phase flag: phaseHeldFlags gives one
 /// (the same closure of members, bases and owned objects), answered once per
 /// class of the translation unit and shared by every asker (the matcher of
-/// the flag sinks, the phase rows' scoping, the flag rule's assignment;
-/// The flag sinks' cost).
+/// the flag sinks, the phase rows' scoping, the flag rule's assignment).
 bool holdsPhaseFlag(QualType Type);
 /// Whether \p Declared is a data member declared DMibActorPhaseFlag (what
 /// phaseHeldFlags gives).
 bool phaseFlagMember(const Decl *Declared);
+
+/// THE SINKS OF A HOLDER OF A PHASE FLAG: the one closed list of what takes
+/// or overwrites the flags an object holds wherever the phase rows follow the
+/// object to. The scoping of the rows' roots asks it of the code
+/// (flagSinkOperands, the check's record CFlagSinkRecord) and the rows judge
+/// each kind at the instruction the lowering made of it
+/// (CVerification::entriesFlag). What the flag rule judges at the written
+/// target instead (checkFlagHolderAssignment) is no kind of it: an
+/// assignment, a swap, an exchange, an owner's clearing or reset (`f_Clear`,
+/// `= nullptr`), an explicit destructor call.
+enum class EFlagSink : uint8_t {
+  /// Bound to a reference to non-const rvalue: an argument of a parameter of
+  /// that type (a forwarding reference instantiated so too), the object of a
+  /// member function qualified `&&` that isn't const, an explicit object
+  /// parameter of that type: moved out.
+  RvalueBound,
+  /// Made again where it is or its bytes written: a `new` with a placement,
+  /// a function of placementOfCallee (`memset`, `memcpy`, `fg_MemClear`,
+  /// `std::construct_at`, `std::destroy_at`, ...) given the object or a
+  /// pointer to it.
+  Placement,
+  /// Ended by `delete`.
+  Delete,
+};
+
+/// An operand of a sink of the closed list EFlagSink.
+struct CFlagSinkOperand {
+  EFlagSink Kind = EFlagSink::RvalueBound;
+  /// The operand as written, past parentheses and casts.
+  const Expr *Operand = nullptr;
+  /// The object the sink acts on by the operand's type: the operand's own,
+  /// or what a pointer points to; null when the type tells nothing of it
+  /// (bErased).
+  QualType Object;
+  /// Given as a pointer that can point to any object (`void *`, a pointer to
+  /// a character or byte type): its type proves nothing.
+  bool bErased = false;
+};
+
+/// The operands of \p E that are sinks of a holder of a phase flag, by the
+/// closed list EFlagSink (none of an expression of no kind of it).
+void flagSinkOperands(const Expr *E,
+                      llvm::SmallVectorImpl<CFlagSinkOperand> &Out);
+
+/// What a translation unit has of the sinks of EFlagSink whose operand isn't
+/// proven not to be a holder of a phase flag (FlagsOnlyNoSink's proof): the
+/// check records it while it matches, the phase rows' scoping reads it, and
+/// their judgement of an end through a virtual destructor reads HolderBases.
+/// The unit's own, dropped with it.
+struct CFlagSinkRecord {
+  /// The sinks whose operand's class holds a phase flag, or is a base of a
+  /// class of the unit that does.
+  llvm::DenseSet<const Stmt *> Sinks;
+  /// The sinks whose operand is type-erased (CFlagSinkOperand::bErased), by
+  /// that operand: the scoping proves them by the root's code.
+  llvm::DenseMap<const Stmt *, const Expr *> Erased;
+  /// The classes that are a base of a class of the unit holding a phase
+  /// flag, each with the first flag of the first such class: of the classes
+  /// a sink's operand is (the only ones asked).
+  llvm::DenseMap<const CXXRecordDecl *, const FieldDecl *> HolderBases;
+  bool empty() const { return Sinks.empty() && Erased.empty(); }
+  void clear() {
+    Sinks.clear();
+    Erased.clear();
+    HolderBases.clear();
+  }
+};
 /// Whether an object of \p Class can hold an object of \p Element by its
 /// layout: a data member (of a base, of a member held by value, of an array's
 /// element, at any depth) of that type, a pointer or reference to one, or
@@ -584,10 +650,16 @@ enum class ESilent : uint8_t {
   /// The phase rows run only for the sinks of a phase flag's
   /// holders: the translation unit declares no member the collection rule
   /// follows (no DMibActorEntries, no DMibActorEntryCleared), so no finding
-  /// of a collection can be made anywhere in it; and the root has no such
-  /// sink in its own code (CFlowEngine::phaseScoped: the matcher's record of
-  /// the sinks), where every flag finding is made. One outcome per root, at
-  /// its code (CFlowEngine::rowsOf).
+  /// of a collection can be made anywhere in it; and the root's own code,
+  /// where every flag finding is made, has no sink of the closed list
+  /// EFlagSink whose operand isn't proven no holder (CFlowEngine::CFlagScan
+  /// over the check's CFlagSinkRecord): each sink's operand is of a class
+  /// that holds no flag and no class of the unit derived from it holds one,
+  /// or is no class (a scalar, a pointer to one); a type-erased one (`void
+  /// *`, a pointer to a character or byte type) only where the root names
+  /// no holder of a phase flag (a pointer or reference to one) and no call
+  /// gives the erased pointer. One outcome per root, at its code
+  /// (CFlowEngine::rowsOf).
   FlagsOnlyNoSink,
   /// The solve passed the phase rule's budget (in the fixpoint, the replay
   /// or a rule's verification during it): the root is refused for the phase
@@ -696,15 +768,20 @@ enum class ESilent : uint8_t {
   NotOfTheClass,
   /// The object moved out, made again or ended holds no data
   /// member declared DMibActorPhaseFlag (phaseHeldFlags, the one definition
-  /// the phase flags' rule has): no flag of a phase is taken or overwritten.
+  /// the phase flags' rule has): no flag of a phase is taken or overwritten;
+  /// ended through a virtual destructor, also no class of the unit derived
+  /// from its class holds one (CFlagSinkRecord::HolderBases).
   HoldsNoFlag,
   /// The phase flag this instruction takes or overwrites is
   /// reported once at it (one place among the operand's places, or a second
-  /// judgement of the same operand, gives the same report).
+  /// judgement of the same operand, gives the same report; another holder's
+  /// flag of the same instruction is a report of its own).
   FlagReported,
   /// The holder of a phase flag moved out or made again is a
-  /// temporary of the root's full expression (`mp_Flags = {}` moves from the
-  /// temporary `{}`): made here with the flags its initializer gives,
+  /// temporary of the root's full expression whose lifetime no reference
+  /// extends (`mp_Flags = {}` moves from the temporary `{}`; one bound to a
+  /// reference lives as a local and is judged as one): made here with the
+  /// flags its initializer gives,
   /// referred to by nothing else, so no function of a phase can rely on a
   /// flag of it (as the phase flags' rule had it: a holder is an object
   /// named, never a temporary).
@@ -985,6 +1062,10 @@ struct CCaptureCredits {
   /// set by malterlib-coroutine-lambda-call; unset: nothing vouches by name
   /// and no await waits for a future.
   const CKeepsOptions *Keeps = nullptr;
+  /// The phase flags' sinks of the translation unit (CFlowEngine::FlagRecord):
+  /// the judgement of an end through a virtual destructor asks HolderBases;
+  /// unset: no sink.
+  const CFlagSinkRecord *FlagRecord = nullptr;
   /// Whether malterlib-cast-away-const runs too (its option Enabled, a fact
   /// of the run): it then reports at the site a cast that takes const away
   /// from what its peeling traces to no declaration, and the rules don't

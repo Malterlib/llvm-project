@@ -871,14 +871,17 @@ bool CFlowEngine::phaseScoped(const CRoot &Root) {
   // root with such a sink in its own code can have a finding; the sink first,
   // the cheaper question.)
   if (bPhaseFlagsOnly) {
-    const bool bScoped =
-        flagSinkMayBeIn(Root) &&
-        rootMayChangeFixed(
-            Root, Context, *ConstFacts,
-            [](const FieldDecl *) { return false; },
-            [](const FieldDecl *) { return false; }, nullptr, nullptr, nullptr,
-            [this](const Expr *E) { return isFlagSink(E); }) &&
-        !listedOwnCode(ownerOf(Root), Context, Lists);
+    bool bScoped = flagSinkMayBeIn(Root);
+    if (bScoped) {
+      CFlagScan Scan = flagScan(Root);
+      bScoped = rootMayChangeFixed(
+                    Root, Context, *ConstFacts,
+                    [](const FieldDecl *) { return false; },
+                    [](const FieldDecl *) { return false; }, nullptr, nullptr,
+                    nullptr, [&Scan](const Expr *E) { return Scan.sink(E); },
+                    [&Scan](QualType Type) { return Scan.named(Type); }) &&
+                !listedOwnCode(ownerOf(Root), Context, Lists);
+    }
     PhaseScoped[Key] = bScoped;
     return bScoped;
   }
@@ -888,6 +891,7 @@ bool CFlowEngine::phaseScoped(const CRoot &Root) {
     PhaseScoped[Key] = false;
     return false;
   }
+  CFlagScan Scan = flagScan(Root);
   const bool bScoped = rootMayChangeFixed(
       Root, Context, *ConstFacts,
       [](const FieldDecl *Field) { return entriesFollowed(Field); },
@@ -914,63 +918,118 @@ bool CFlowEngine::phaseScoped(const CRoot &Root) {
       // no member): the rows judge the members it may be.
       [this](QualType Type) { return phaseFollowsType(Type); },
       // A holder of a phase flag moved out, made again or ended by `delete`
-      // (entriesFlag): its flag taken or overwritten; one the
-      // check's matcher recorded.
-      [this](const Expr *E) { return isFlagSink(E); });
+      // (entriesFlag): its flag taken or overwritten; a sink of the check's
+      // record (flagScan).
+      [&Scan](const Expr *E) { return Scan.sink(E); },
+      [&Scan](QualType Type) { return Scan.named(Type); });
   PhaseScoped[Key] = bScoped;
   return bScoped;
 }
 
-bool CFlowEngine::isFlagSink(const Expr *E) const {
-  return FlagSinks && FlagSinks->contains(E);
+CFlowEngine::CFlagScan CFlowEngine::flagScan(const CRoot &Root) {
+  CFlagScan Scan{*this};
+  Scan.bErasedOwner = FlagRecord && !FlagRecord->Erased.empty() &&
+                      flagSinkMayBeIn(Root, /*bErased=*/true);
+  return Scan;
 }
 
-bool CFlowEngine::flagSinkMayBeIn(const CRoot &Root) {
+bool CFlowEngine::CFlagScan::sink(const Expr *E) {
+  if (!Engine.FlagRecord)
+    return false;
+  if (Engine.FlagRecord->Sinks.contains(E))
+    return true;
+  // A type-erased operand: a holder only if the root also names one, or a
+  // call gives the pointer (what the call's summary gives the rows).
+  const auto It = Engine.FlagRecord->Erased.find(E);
+  if (It == Engine.FlagRecord->Erased.end())
+    return false;
+  bErased = true;
+  return bNamesHolder || erasedFromCall(It->second);
+}
+
+bool CFlowEngine::CFlagScan::named(QualType Type) {
+  if (!bErasedOwner || bNamesHolder || Type.isNull())
+    return false;
+  Type = Type.getNonReferenceType();
+  if (Type->isPointerType())
+    Type = Type->getPointeeType();
+  if (Type->isDependentType() || !Engine.phaseHoldsFlag(Type))
+    return false;
+  bNamesHolder = true;
+  return bErased;
+}
+
+bool CFlowEngine::erasedFromCall(const Expr *Operand) {
+  if (!Operand)
+    return false;
+  Operand = Operand->IgnoreParenCasts();
+  if (isa<CallExpr>(Operand))
+    return true;
+  if (const auto *Ref = dyn_cast<DeclRefExpr>(Operand))
+    if (const auto *Local = dyn_cast<VarDecl>(Ref->getDecl());
+        Local && Local->isLocalVarDecl() && Local->getInit())
+      return isa<CallExpr>(Local->getInit()->IgnoreParenCasts());
+  return false;
+}
+
+bool CFlowEngine::flagSinkMayBeIn(const CRoot &Root, bool bErased) {
   // (Once: the declarations each sink is written in, from the innermost one
   // its parents reach out through the declaration contexts around it. A sink
   // in a default argument or a default member initializer is code of the
   // roots that use it too: then every root is scanned.)
   if (!bFlagSinkOwnersKnown) {
     bFlagSinkOwnersKnown = true;
-    if (FlagSinks)
-      for (const Stmt *Sink : *FlagSinks) {
-        llvm::SmallVector<DynTypedNode, 4> Work{DynTypedNode::create(*Sink)};
-        llvm::DenseSet<const void *> Seen;
-        while (!Work.empty() && !bFlagSinkAnywhere) {
-          const DynTypedNode Node = Work.pop_back_val();
-          if (!Seen.insert(Node.getMemoizationData()).second)
-            continue;
-          // (A lambda's or a block's body: its call operator or its block,
-          // the root its code is, besides the code around it.)
-          if (const auto *Lambda = Node.get<LambdaExpr>())
-            if (const CXXMethodDecl *Operator = Lambda->getCallOperator()) {
-              FlagSinkOwners.insert(Operator);
-              FlagSinkOwners.insert(Operator->getCanonicalDecl());
-            }
-          if (const auto *Block = Node.get<BlockExpr>())
-            FlagSinkOwners.insert(Block->getBlockDecl());
-          if (const auto *Declared = Node.get<Decl>()) {
-            for (const Decl *Each = Declared; Each;
-                 Each = Each->getDeclContext()
-                            ? dyn_cast<Decl>(Each->getDeclContext())
-                            : nullptr) {
-              if (isa<ParmVarDecl, FieldDecl>(Each))
-                bFlagSinkAnywhere = true;
-              FlagSinkOwners.insert(Each->getCanonicalDecl());
-              FlagSinkOwners.insert(Each);
-            }
-            continue;
+    llvm::SmallVector<std::pair<const Stmt *, bool>, 0> Sinks;
+    if (FlagRecord) {
+      for (const Stmt *Sink : FlagRecord->Sinks)
+        Sinks.push_back({Sink, false});
+      for (const auto &[Sink, Operand] : FlagRecord->Erased)
+        Sinks.push_back({Sink, true});
+    }
+    for (const auto &[Sink, bSinkErased] : Sinks) {
+      llvm::DenseSet<const Decl *> &Owners =
+          bSinkErased ? ErasedSinkOwners : FlagSinkOwners;
+      llvm::SmallVector<DynTypedNode, 4> Work{DynTypedNode::create(*Sink)};
+      llvm::DenseSet<const void *> Seen;
+      while (!Work.empty() && !bFlagSinkAnywhere) {
+        const DynTypedNode Node = Work.pop_back_val();
+        if (!Seen.insert(Node.getMemoizationData()).second)
+          continue;
+        // (A lambda's or a block's body: its call operator or its block,
+        // the root its code is, besides the code around it.)
+        if (const auto *Lambda = Node.get<LambdaExpr>())
+          if (const CXXMethodDecl *Operator = Lambda->getCallOperator()) {
+            Owners.insert(Operator);
+            Owners.insert(Operator->getCanonicalDecl());
           }
-          for (const DynTypedNode &Parent : Context.getParents(Node))
-            Work.push_back(Parent);
+        if (const auto *Block = Node.get<BlockExpr>())
+          Owners.insert(Block->getBlockDecl());
+        if (const auto *Declared = Node.get<Decl>()) {
+          for (const Decl *Each = Declared; Each;
+               Each = Each->getDeclContext()
+                          ? dyn_cast<Decl>(Each->getDeclContext())
+                          : nullptr) {
+            if (isa<ParmVarDecl, FieldDecl>(Each))
+              bFlagSinkAnywhere = true;
+            Owners.insert(Each->getCanonicalDecl());
+            Owners.insert(Each);
+          }
+          continue;
         }
+        for (const DynTypedNode &Parent : Context.getParents(Node))
+          Work.push_back(Parent);
       }
+    }
   }
   if (bFlagSinkAnywhere || Root.Default)
     return true;
   const Decl *Owner = ownerOf(Root);
-  return Owner && (FlagSinkOwners.contains(Owner) ||
-                   FlagSinkOwners.contains(Owner->getCanonicalDecl()));
+  if (!Owner)
+    return false;
+  auto In = [&](const llvm::DenseSet<const Decl *> &Owners) {
+    return Owners.contains(Owner) || Owners.contains(Owner->getCanonicalDecl());
+  };
+  return In(ErasedSinkOwners) || (!bErased && In(FlagSinkOwners));
 }
 
 bool CFlowEngine::phaseHoldsType(QualType Type) {
@@ -1574,6 +1633,7 @@ void CFlowEngine::run(std::function<void(const CRowFinding &)> Report,
   Credits.RemovesFrom = RemovesFrom;
   Credits.Silences = Silences;
   Credits.Keeps = Keeps;
+  Credits.FlagRecord = FlagRecord;
   Credits.bConstCheckEnabled = CastAwayConst && CastAwayConst->bEnabled;
   // Also those the traversal scope leaves out, a precompiled header's (an
   // annotated declaration is a fact wherever it is declared), read when

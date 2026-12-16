@@ -172,15 +172,29 @@ headers that each one sees, so together they verify the whole program:
   is cast. An object that holds such a member (by value, in a base, in the
   elements of an array, or through an owning pointer of ``OwnerTypes`` that
   isn't to an actor) overwrites it where it is assigned, swapped, exchanged,
-  cleared through its owner or destroyed by its destructor's call, all at
-  what is written there; and takes or overwrites it where it is moved out
-  (bound to a parameter of rvalue-reference type), made again where it is
-  (``new (&mp_State) CState{}``, ``std::construct_at``, ``memset``) or ended
-  by ``delete``, wherever the check follows the object to: an accessor's
-  result, a local alias, a pointer (the same as for an object that holds a
-  collection declared ``DMibActorEntries``); not a temporary of the full
-  expression, ``mp_State = {}`` moving from ``{}``, nor what an
-  rvalue-reference parameter refers to, which its caller's binding moves.
+  cleared or reset through its owner (``mp_pState.f_Clear()``,
+  ``mp_pState = nullptr``: an owner of ``OwnerTypes`` assigned ends what it
+  owned) or destroyed by its destructor's call, all at what is written
+  there; an assignment by an ``operator=`` from what holds no flag,
+  ``mp_State = 0``, is no such overwrite: what the operator writes of the
+  flag is judged in its body, where that is compiled, and is not seen
+  otherwise. It takes or overwrites the flag where it is moved out (bound to
+  a reference to non-const rvalue: a parameter of that type, also the object
+  of a member function qualified ``&&``, ``fg_Move(mp_State).f_Consume()``,
+  and an explicit object parameter of that type), made again where it is or
+  its bytes written (``new (&mp_State) CState{}``, ``std::construct_at``,
+  ``memset``, ``fg_MemClear(mp_State)``) or ended by ``delete``, also
+  through a pointer to a base with a virtual destructor (which ends the
+  derived object: of a pointer whose object can't be told, when a class of
+  the translation unit derived from its class holds a flag), wherever the
+  check follows the object to: an accessor's result, a local alias, a
+  pointer, also one that can point to anything (``void *``, a pointer to a
+  character or byte type) (the same as for an object that holds a collection
+  declared ``DMibActorEntries``); not a temporary of the full expression,
+  ``mp_State = {}`` moving from ``{}`` (a temporary bound to a reference,
+  ``CState &&rTemp = CState{}``, lives as a local and is judged as one), nor
+  what an rvalue-reference parameter refers to, which its caller's binding
+  moves.
 - ``DMibActorPhase``, ``DMibActorPhaseEntry`` and ``DMibActorPhaseGuard`` are
   read from a function's first declaration, which every caller sees, also for
   its body and for whether the function may remove from a collection declared

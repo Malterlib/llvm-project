@@ -658,6 +658,17 @@ CListEffect listEffectOf(const CListUse &Use, const CListLists &Lists,
 EPlacement placementOfCallee(const FunctionDecl *Callee) {
   if (!Callee || !Callee->getIdentifier())
     return EPlacement::None;
+  // (The name's last part first, the one every entry has: most calls end
+  // here, before a qualified name is printed.)
+  if (!llvm::is_contained(
+          {StringRef("destroy_at"), StringRef("construct_at"),
+           StringRef("memset"), StringRef("memcpy"), StringRef("memmove"),
+           StringRef("bzero"), StringRef("__builtin_memset"),
+           StringRef("__builtin_memcpy"), StringRef("__builtin_memmove"),
+           StringRef("fg_MemClear"), StringRef("fg_MemCopy"),
+           StringRef("fg_MemMove")},
+          Callee->getName()))
+    return EPlacement::None;
   if (isNamedAs(Callee, "::std::destroy_at") ||
       isNamedAs(Callee, "::std::construct_at"))
     return EPlacement::Ends;

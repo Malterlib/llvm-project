@@ -1655,13 +1655,19 @@ private:
   /// class the instruction takes it as; none: the place's own): when it
   /// holds a data member declared DMibActorPhaseFlag (phaseHeldFlags, the
   /// definition the phase flags' rule shares), the first of them is taken or
-  /// overwritten there: reported once at the instruction, with the texts of
-  /// that rule. What it is reached through is what the solver follows (an
-  /// accessor's result, an alias, a pointer).
+  /// overwritten there: reported once per flag at the instruction (a call
+  /// given two holders, each), with the texts of that rule. What it is
+  /// reached through is what the solver follows (an accessor's result, an
+  /// alias, a pointer). A temporary whose lifetime a reference extends is a
+  /// local. An end through a virtual destructor ends the whole object: of a
+  /// base, the derived object the place is of, and of a place whose own class
+  /// holds no flag, a class of the unit that derives from it and holds one
+  /// (CFlagSinkRecord::HolderBases).
   void entriesFlag(const CInstruction &Made, unsigned Place,
                    const CXXRecordDecl *Of, bool bMovedOut);
   /// The instructions entriesFlag reported at.
-  llvm::DenseSet<const CInstruction *> FlagsReported;
+  llvm::DenseSet<std::pair<const CInstruction *, const FieldDecl *>>
+      FlagsReported;
   /// The phase rows (EntriesLost): the removals \p Made makes, judged in
   /// \p S, the state before it.
   void entriesLost(const CInstruction &Made, CState &S);
@@ -11818,8 +11824,30 @@ void CVerification::entriesFlag(const CInstruction &Made, unsigned Place,
          Solver.place(Place).Path.back().Kind == EStep::Any &&
          Solver.parentOf(Place) >= 0)
     Place = static_cast<unsigned>(Solver.parentOf(Place));
-  if (Solver.place(Place).Root == ERoot::Temporary)
-    return silent(ESilent::FlagOfTemporary, Made);
+  // (A temporary of the full expression; one whose lifetime a reference
+  // extends lives as a local does.)
+  if (const CPlace &Object = Solver.place(Place);
+      Object.Root == ERoot::Temporary) {
+    const auto *Materialized =
+        dyn_cast_or_null<MaterializeTemporaryExpr>(Object.anchorStmt());
+    if (!Materialized || !Materialized->getExtendingDecl())
+      return silent(ESilent::FlagOfTemporary, Made);
+  }
+  // (Ended through a virtual destructor: the most derived object the place
+  // names.)
+  const auto *Deleted = Made.bDeleted ? dyn_cast_or_null<CXXDeleteExpr>(
+                                            Made.Source)
+                                      : nullptr;
+  const CXXRecordDecl *DeletedClass =
+      Deleted ? Deleted->getDestroyedType()->getAsCXXRecordDecl() : nullptr;
+  const bool bVirtualEnd = DeletedClass && DeletedClass->hasDefinition() &&
+                           DeletedClass->getDestructor() &&
+                           DeletedClass->getDestructor()->isVirtual();
+  if (bVirtualEnd)
+    while (!Solver.place(Place).Path.empty() &&
+           Solver.place(Place).Path.back().Kind == EStep::Base &&
+           Solver.parentOf(Place) >= 0)
+      Place = static_cast<unsigned>(Solver.parentOf(Place));
   QualType Type = Solver.placeType(Place);
   const CXXRecordDecl *Class =
       Type.isNull() ? nullptr
@@ -11839,13 +11867,21 @@ void CVerification::entriesFlag(const CInstruction &Made, unsigned Place,
   } else if (Type.isNull())
     return silent(ESilent::TypelessPlace, Made);
   // (The one answer per class first: the flag itself only of a holder.)
-  if (!holdsPhaseFlag(Type.getNonReferenceType()))
-    return silent(ESilent::HoldsNoFlag, Made);
   llvm::SmallVector<const FieldDecl *, 1> Flags;
-  phaseHeldFlags(Type.getNonReferenceType(), Flags, /*bFirst=*/true);
+  if (holdsPhaseFlag(Type.getNonReferenceType()))
+    phaseHeldFlags(Type.getNonReferenceType(), Flags, /*bFirst=*/true);
+  // (Of a class that holds none, ended through a virtual destructor: a class
+  // of the unit derived from it that holds one may be what ends.)
+  if (Flags.empty() && bVirtualEnd && Credits && Credits->FlagRecord)
+    if (const CXXRecordDecl *Class =
+            Type.getNonReferenceType()->getAsCXXRecordDecl())
+      if (const auto It =
+              Credits->FlagRecord->HolderBases.find(Class->getCanonicalDecl());
+          It != Credits->FlagRecord->HolderBases.end())
+        Flags.push_back(It->second);
   if (Flags.empty())
     return silent(ESilent::HoldsNoFlag, Made);
-  if (!FlagsReported.insert(&Made).second)
+  if (!FlagsReported.insert({&Made, Flags.front()}).second)
     return silent(ESilent::FlagReported, Made);
   CRowFinding Finding;
   Finding.Kind = CRowFinding::EKind::PhaseFlag;
@@ -12007,6 +12043,105 @@ bool holdsPhaseFlag(QualType Type) {
   if (!bHolds)
     Memo[Record->getDefinition()] = 0;
   return bHolds;
+}
+
+/// Whether a pointer to \p Pointee can point to any object: `void`, a
+/// character or a byte type.
+static bool erasedPointee(QualType Pointee) {
+  Pointee = Pointee.getCanonicalType().getUnqualifiedType();
+  return Pointee->isVoidType() || Pointee->isAnyCharacterType() ||
+         Pointee->isStdByteType();
+}
+
+void flagSinkOperands(const Expr *E,
+                      llvm::SmallVectorImpl<CFlagSinkOperand> &Out) {
+  // The object an operand gives: its own (\p bPointer false) or what it
+  // points to, past parentheses and casts (an array: its elements).
+  auto Add = [&](EFlagSink Kind, const Expr *Operand, bool bPointer) {
+    if (!Operand)
+      return;
+    CFlagSinkOperand Each;
+    Each.Kind = Kind;
+    Each.Operand = Operand->IgnoreParenCasts();
+    QualType Type = Each.Operand->getType().getNonReferenceType();
+    if (Type.isNull() || Type->isDependentType())
+      return;
+    if (bPointer) {
+      if (const ArrayType *Array = Type->getAsArrayTypeUnsafe())
+        Type = Array->getElementType();
+      else if (Type->isPointerType())
+        Type = Type->getPointeeType();
+      else
+        return;
+      if (erasedPointee(Type)) {
+        Each.bErased = true;
+        Out.push_back(Each);
+        return;
+      }
+    }
+    Each.Object = Type;
+    Out.push_back(Each);
+  };
+  if (const auto *Delete = dyn_cast<CXXDeleteExpr>(E)) {
+    Add(EFlagSink::Delete, Delete->getArgument(), true);
+    return;
+  }
+  if (const auto *New = dyn_cast<CXXNewExpr>(E)) {
+    if (New->getNumPlacementArgs() < 1)
+      return;
+    const size_t First = Out.size();
+    Add(EFlagSink::Placement, New->getPlacementArg(0), true);
+    // (Over what can be any object, an object of a class made there: the
+    // object it makes again is of that class.)
+    if (Out.size() > First && Out.back().bErased &&
+        New->getAllocatedType()->getAsCXXRecordDecl()) {
+      Out.back().bErased = false;
+      Out.back().Object = New->getAllocatedType();
+    }
+    return;
+  }
+  const FunctionDecl *Callee = nullptr;
+  llvm::ArrayRef<const Expr *> Arguments;
+  unsigned Shift = 0;
+  if (const auto *Construct = dyn_cast<CXXConstructExpr>(E)) {
+    Callee = Construct->getConstructor();
+    Arguments = llvm::ArrayRef<const Expr *>(Construct->getArgs(),
+                                             Construct->getNumArgs());
+  } else if (const auto *Call = dyn_cast<CallExpr>(E)) {
+    Callee = Call->getDirectCallee();
+    if (!Callee)
+      return;
+    Arguments =
+        llvm::ArrayRef<const Expr *>(Call->getArgs(), Call->getNumArgs());
+    const auto *Method = dyn_cast<CXXMethodDecl>(Callee);
+    // (A member operator's first argument is its object.)
+    if (isa<CXXOperatorCallExpr>(Call) && Method &&
+        Method->isImplicitObjectMemberFunction())
+      Shift = 1;
+    // The object of a member function qualified `&&` that isn't const.
+    if (Method && Method->isImplicitObjectMemberFunction() &&
+        Method->getRefQualifier() == RQ_RValue && !Method->isConst()) {
+      if (const auto *Member = dyn_cast<CXXMemberCallExpr>(Call))
+        Add(EFlagSink::RvalueBound, Member->getImplicitObjectArgument(),
+            false);
+      else if (Shift && !Arguments.empty())
+        Add(EFlagSink::RvalueBound, Arguments[0], false);
+    }
+    // A function of placementOfCallee given the object, by reference or by
+    // a pointer.
+    if (!Arguments.empty() && placementOfCallee(Callee) != EPlacement::None)
+      Add(EFlagSink::Placement, Arguments[0],
+          !(Callee->getNumParams() > 0 &&
+            Callee->getParamDecl(0)->getType()->isReferenceType()));
+  }
+  if (!Callee)
+    return;
+  for (unsigned k = Shift; k < Arguments.size(); ++k)
+    if (k - Shift < Callee->getNumParams())
+      if (const QualType Type = Callee->getParamDecl(k - Shift)->getType();
+          Type->isRValueReferenceType() &&
+          !Type.getNonReferenceType().isConstQualified())
+        Add(EFlagSink::RvalueBound, Arguments[k], false);
 }
 
 void phaseHeldEntries(QualType Type,
@@ -16806,8 +16941,8 @@ void CVerification::entriesHandleUse(const CInstruction &Made,
       }
     }
     // (In a constructor or destructor a handle given by value, or to a
-    // function whose body isn't seen, may be kept past it: given away,
-    // The coordinator's O3. One given by reference to a body
+    // function whose body isn't seen, may be kept past it: given away.
+    // One given by reference to a body
     // that is seen is used there, while the object is made.)
     bool bMayKeep = !Callee || !Callee->hasBody();
     if (!bMayKeep) {

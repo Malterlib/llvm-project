@@ -204,72 +204,19 @@ AST_MATCHER(CallExpr, callsConstruct) {
   return isConstructionFunction(Node.getDirectCallee());
 }
 
-/// Whether an object of \p Type (or what it points to, with \p bPointee)
-/// holds a phase flag, once per type of the translation unit.
-static bool holdsPhaseFlag(QualType Type, bool bPointee,
-                           const ASTContext &Context) {
-  if (Type.isNull())
-    return false;
-  Type = Type.getNonReferenceType();
-  if (bPointee) {
-    if (!Type->isPointerType())
-      return false;
-    Type = Type->getPointeeType();
-  }
-  Type = Type.getCanonicalType().getUnqualifiedType();
-  if (Type->isDependentType() ||
-      !Type->getBaseElementTypeUnsafe()->isRecordType())
-    return false;
-  // (The one answer per class, shared with the phase rows' scoping.)
-  return flow::holdsPhaseFlag(Type);
-}
-
-/// A sink of a holder of a phase flag, where the phase rows
-/// judge one (flow::CVerification::entriesFlag; the same sinks the scoping
-/// of their roots finds, rootMayChangeFixed): an argument of a type that
-/// holds a phase flag bound to a parameter of rvalue-reference type, a `new`
-/// with a placement of such a type, a placement function given a pointer to
-/// one, a `delete` of one. Only whether a translation unit has one is read:
-/// the phase rows run there.
+/// A sink of a holder of a phase flag by the closed list flow::EFlagSink
+/// (flagSinkOperands) whose operand's type doesn't prove it no holder: a
+/// class, or a pointer that can point to any object. The check records it
+/// (CFlagSinkRecord); the phase rows run where the unit has one, and their
+/// scoping asks the record.
 AST_MATCHER(Expr, phaseFlagSink) {
-  const ASTContext &Context = Finder->getASTContext();
-  if (const auto *Delete = dyn_cast<CXXDeleteExpr>(&Node))
-    return holdsPhaseFlag(Delete->getDestroyedType(), false, Context);
-  if (const auto *New = dyn_cast<CXXNewExpr>(&Node))
-    return New->getNumPlacementArgs() >= 1 &&
-           (holdsPhaseFlag(New->getAllocatedType(), false, Context) ||
-            holdsPhaseFlag(
-                New->getPlacementArg(0)->IgnoreParenCasts()->getType(), true,
-                Context));
-  const FunctionDecl *Callee = nullptr;
-  llvm::ArrayRef<const Expr *> Arguments;
-  unsigned Shift = 0;
-  if (const auto *Construct = dyn_cast<CXXConstructExpr>(&Node)) {
-    Callee = Construct->getConstructor();
-    Arguments = llvm::ArrayRef<const Expr *>(Construct->getArgs(),
-                                             Construct->getNumArgs());
-  } else if (const auto *Call = dyn_cast<CallExpr>(&Node)) {
-    Callee = Call->getDirectCallee();
-    Arguments = llvm::ArrayRef<const Expr *>(Call->getArgs(), Call->getNumArgs());
-    // (The type first: placementOfCallee prints the callee's name.)
-    if (Callee && !Arguments.empty() &&
-        holdsPhaseFlag(Arguments[0]->IgnoreParenCasts()->getType(), true,
-                       Context) &&
-        placementOfCallee(Callee) != EPlacement::None)
-      return true;
-    if (isa<CXXOperatorCallExpr>(Call) && Callee &&
-        isa<CXXMethodDecl>(Callee) &&
-        cast<CXXMethodDecl>(Callee)->isImplicitObjectMemberFunction())
-      Shift = 1;
-  }
-  if (!Callee)
-    return false;
-  for (unsigned i = Shift; i < Arguments.size(); ++i)
-    if (i - Shift < Callee->getNumParams() &&
-        Callee->getParamDecl(i - Shift)->getType()->isRValueReferenceType() &&
-        holdsPhaseFlag(Arguments[i]->getType(), false, Context))
-      return true;
-  return false;
+  llvm::SmallVector<flow::CFlagSinkOperand, 2> Operands;
+  flow::flagSinkOperands(&Node, Operands);
+  return llvm::any_of(Operands, [](const flow::CFlagSinkOperand &Each) {
+    return Each.bErased ||
+           (!Each.Object.isNull() &&
+            Each.Object->getBaseElementTypeUnsafe()->isRecordType());
+  });
 }
 
 /// Whether \p Type is a class with a member declared `DMibOwnActor`
@@ -417,8 +364,8 @@ void ActorPhaseCheck::registerMatchers(MatchFinder *Finder) {
                                        unless(isInUnevaluatedContext()))
                          .bind("destroy"),
                      this);
-  // A sink of a holder of a phase flag: the phase rows run in
-  // the translation unit, each recorded (PhaseFlagSinks).
+  // A sink of a holder of a phase flag: the phase rows run in the
+  // translation unit, each recorded (FlagRecord).
   {
     const auto FlagSink =
         allOf(phaseFlagSink(), unless(isInUnevaluatedContext()));
@@ -2124,7 +2071,7 @@ void ActorPhaseCheck::check(const MatchFinder::MatchResult &Result) {
     return;
   }
   if (const auto *Sink = Result.Nodes.getNodeAs<Expr>("flagSink")) {
-    PhaseFlagSinks.insert(Sink);
+    recordFlagSink(Sink);
     return;
   }
   if (const auto *Swap = Result.Nodes.getNodeAs<CallExpr>("swap")) {
@@ -2371,7 +2318,8 @@ void ActorPhaseCheck::onEndOfTranslationUnit() {
           << OwnActorMacro;
   OwnActorUnknownConstructs.clear();
   bOwnActorConstructors = false;
-  PhaseFlagSinks.clear();
+  FlagRecord.clear();
+  PendingFlagSinks.clear();
   Unit = nullptr;
 }
 
@@ -2379,12 +2327,98 @@ static bool rootRemovesFrom(const Decl *Owner, const FieldDecl *Member,
                             ASTContext &Context);
 static std::string diagnosticName(const NamedDecl *Named, ASTContext &Context);
 
+void ActorPhaseCheck::recordFlagSink(const Expr *Sink) {
+  llvm::SmallVector<flow::CFlagSinkOperand, 2> Operands;
+  flow::flagSinkOperands(Sink, Operands);
+  for (const flow::CFlagSinkOperand &Each : Operands) {
+    if (Each.bErased) {
+      FlagRecord.Erased.try_emplace(Sink, Each.Operand);
+      continue;
+    }
+    const CXXRecordDecl *Class =
+        Each.Object.isNull()
+            ? nullptr
+            : Each.Object->getBaseElementTypeUnsafe()->getAsCXXRecordDecl();
+    if (!Class || !Class->hasDefinition())
+      continue;
+    // (The one answer per class first; a class that holds none is proven
+    // only when no class of the unit derived from it holds one, which the
+    // unit's end tells: resolveFlagSinks.)
+    if (flow::holdsPhaseFlag(Each.Object)) {
+      FlagRecord.Sinks.insert(Sink);
+      return;
+    }
+    PendingFlagSinks.push_back({Sink, Class->getCanonicalDecl()});
+  }
+}
+
+void ActorPhaseCheck::resolveFlagSinks(ASTContext &Context) {
+  if (PendingFlagSinks.empty())
+    return;
+  llvm::DenseSet<const CXXRecordDecl *> Candidates;
+  for (const auto &[Sink, Class] : PendingFlagSinks)
+    Candidates.insert(Class);
+  // Each class of the unit derived from one of them (its bases, at any
+  // depth) that holds a phase flag: its bases among them hold one through
+  // it (the first such class's first flag).
+  llvm::DenseMap<const CXXRecordDecl *, bool> Derives;
+  TCRecursive<bool(const CXXRecordDecl *)> DerivesFromCandidate;
+  DerivesFromCandidate = [&](const CXXRecordDecl *Record) -> bool {
+    const auto [It, bNew] = Derives.try_emplace(Record, false);
+    if (!bNew)
+      return It->second;
+    bool bAny = false;
+    for (const CXXBaseSpecifier &Base : Record->bases())
+      if (const CXXRecordDecl *Of = Base.getType()->getAsCXXRecordDecl();
+          Of && Of->hasDefinition()) {
+        Of = Of->getCanonicalDecl();
+        if (Candidates.contains(Of) || DerivesFromCandidate(Of->getDefinition()))
+          bAny = true;
+      }
+    Derives[Record] = bAny;
+    return bAny;
+  };
+  for (const clang::Type *Each : Context.getTypes()) {
+    const CXXRecordDecl *Class =
+        isa<RecordType>(Each) ? Each->getAsCXXRecordDecl() : nullptr;
+    if (!Class || !Class->hasDefinition() || Class->isDependentType())
+      continue;
+    Class = Class->getDefinition();
+    if (Class->getNumBases() == 0 || !DerivesFromCandidate(Class))
+      continue;
+    const QualType Type = Context.getCanonicalTagType(Class);
+    if (!flow::holdsPhaseFlag(Type))
+      continue;
+    llvm::SmallVector<const FieldDecl *, 1> Flags;
+    flow::phaseHeldFlags(Type, Flags, /*bFirst=*/true);
+    if (Flags.empty())
+      continue;
+    TCRecursive<void(const CXXRecordDecl *)> AddBases;
+    AddBases = [&](const CXXRecordDecl *Of) {
+      for (const CXXBaseSpecifier &Base : Of->bases())
+        if (const CXXRecordDecl *BaseClass = Base.getType()->getAsCXXRecordDecl();
+            BaseClass && BaseClass->hasDefinition()) {
+          if (Candidates.contains(BaseClass->getCanonicalDecl()))
+            FlagRecord.HolderBases.try_emplace(BaseClass->getCanonicalDecl(),
+                                               Flags.front());
+          AddBases(BaseClass->getDefinition());
+        }
+    };
+    AddBases(Class);
+  }
+  for (const auto &[Sink, Class] : PendingFlagSinks)
+    if (FlagRecord.HolderBases.contains(Class))
+      FlagRecord.Sinks.insert(Sink);
+  PendingFlagSinks.clear();
+}
+
 void ActorPhaseCheck::runNewEngine(ASTContext &Context) {
   const llvm::ArrayRef<flow::CRow> Rules[] = {
       flow::staticStorageRows(), flow::actorEntriesOfRows(),
       flow::returnsPartRows(),   flow::notGivenBackRows(),
       flow::fixedMemberRows(),   flow::entryClearedRows(),
       flow::actorEntriesRows()};
+  resolveFlagSinks(Context);
   CEngineRun Run = runFlowEngine(
       Context,
       llvm::ArrayRef<llvm::ArrayRef<flow::CRow>>(Rules),
@@ -2426,8 +2460,7 @@ void ActorPhaseCheck::runNewEngine(ASTContext &Context) {
           It->second = rootRemovesFrom(Owner, Member, Context);
         return It->second;
       },
-      // The phase rows' removals are the events the cleared pointers are
-      // verified against.
+      // The cast-away-const options, no keeps lists, the phase rows' lists.
       &CastAwayConst, nullptr, &PhaseLists,
       // The debug modes `dump` and `reasons`: each silent outcome of the
       // phase rows' judgements, listed below.
@@ -2439,7 +2472,7 @@ void ActorPhaseCheck::runNewEngine(ASTContext &Context) {
           : std::function<void(const flow::CSilence &)>(),
       // Where the unit has a sink of a holder of a phase
       // flag, the phase rows run, annotated collections or not.
-      &PhaseFlagSinks);
+      &FlagRecord);
   // (The debug modes `dump` and `reasons`: each root's silent outcomes, by
   // reason, with the instruction's position: its block and index in the
   // root's IR, and its source.)
@@ -3518,9 +3551,13 @@ void ActorPhaseCheck::checkFlagHolderAssignment(const Expr *Assignment,
            Operator && Operator->getOperator() == OO_Equal &&
            Operator->getNumArgs() == 2)
     Assigned = Operator->getArg(1);
+  // (An owner of OwnerTypes assigned ends what it owned whatever it is given,
+  // `mp_pUnique = nullptr`, as its clearing function does.)
+  const CXXRecordDecl *Assignee = Type->getAsCXXRecordDecl();
+  const bool bOwnerReset = Assignee && !ownedType(Assignee).isNull();
   const auto *Overwritten =
       llvm::find_if_not(Flags, [&](const FieldDecl *Flag) {
-        return Assigned && setsFlag(Assigned, Flag, Context);
+        return !bOwnerReset && Assigned && setsFlag(Assigned, Flag, Context);
       });
   if (Overwritten == Flags.end())
     return;

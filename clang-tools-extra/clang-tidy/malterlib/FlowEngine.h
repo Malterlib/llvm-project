@@ -85,13 +85,14 @@ public:
   /// rule, the run finds roots only in them (rootsOf's Within), not in the
   /// whole translation unit.
   std::vector<const Decl *> BodyDefinitions;
-  /// The sinks of a holder of a phase flag the check's matcher recorded in
-  /// the translation unit (malterlib-actor-phase's `phaseFlagSink`): the
-  /// phase rows' scoping of the flags asks whether code is one (isFlagSink);
-  /// none: null.
-  const llvm::DenseSet<const Stmt *> *FlagSinks = nullptr;
+  /// The sinks of a holder of a phase flag the check recorded in the
+  /// translation unit (malterlib-actor-phase's `phaseFlagSink`, the closed
+  /// list EFlagSink): the phase rows' scoping of the flags asks whether code
+  /// is one (flagScan), their judgement of an end through a virtual
+  /// destructor its HolderBases; none: null.
+  const CFlagSinkRecord *FlagRecord = nullptr;
   /// The phase rows run only because the translation unit has a sink of a
-  /// holder of a phase flag (the caller's FlagSinks): it declares no
+  /// holder of a phase flag (the caller's FlagRecord): it declares no
   /// member the collection rule follows, so no root can have a finding of it,
   /// and only a root with such a sink in its own code is scoped
   /// (phaseScoped).
@@ -161,19 +162,35 @@ private:
   /// flag, whose move out, placement or `delete` the phase rows judge
   /// (entriesFlag), followed and scoped as a holder of members they follow.
   bool phaseHoldsFlag(QualType Type);
-  /// Whether \p E is a sink of a holder of a phase flag (FlagSinks).
-  bool isFlagSink(const Expr *E) const;
-  /// Of a run for the flags only (bPhaseFlagsOnly): whether \p Root can have
-  /// a sink in its code, by the declarations the sinks are written in (its
-  /// owner one of them), before its code is scanned; true where a sink is in
-  /// a default argument or a default member initializer (code of other roots
-  /// too) and of a default member initializer's root.
-  bool flagSinkMayBeIn(const CRoot &Root);
+  /// The scan of \p Root's code for the sinks of FlagRecord (one of its
+  /// Sinks; one of its Erased whose root also names a holder of a phase
+  /// flag, a pointer or a reference to one, or whose operand's value a call
+  /// gives): FlagsOnlyNoSink's proof is that it finds none. Its two parts,
+  /// the sink expression and each type the code names, for
+  /// rootMayChangeFixed.
+  struct CFlagScan {
+    CFlowEngine &Engine;
+    /// The root can have an erased sink (flagSinkMayBeIn's Erased owners).
+    bool bErasedOwner = false;
+    bool bErased = false, bNamesHolder = false;
+    bool sink(const Expr *E);
+    bool named(QualType Type);
+  };
+  CFlagScan flagScan(const CRoot &Root);
+  /// Whether \p Operand, an erased sink's, is a value a call gives: a call,
+  /// or a local initialized by one.
+  static bool erasedFromCall(const Expr *Operand);
+  /// Whether \p Root can have a sink in its code (\p bErased: an erased
+  /// one), by the declarations the sinks are written in (its owner one of
+  /// them), before its code is scanned; true where a sink is in a default
+  /// argument or a default member initializer (code of other roots too) and
+  /// of a default member initializer's root.
+  bool flagSinkMayBeIn(const CRoot &Root, bool bErased = false);
   bool bFlagSinkOwnersKnown = false;
   /// The roots whose FlagsOnlyNoSink outcome was given (rowsOf).
   llvm::DenseSet<const Decl *> FlagsOnlyReported;
   bool bFlagSinkAnywhere = false;
-  llvm::DenseSet<const Decl *> FlagSinkOwners;
+  llvm::DenseSet<const Decl *> FlagSinkOwners, ErasedSinkOwners;
   /// The classes known to hold no member the phase rows follow.
   llvm::DenseSet<const clang::CXXRecordDecl *> HoldsNoEntries;
   /// Of the phase rows: whether \p Type is a listed container or a holder

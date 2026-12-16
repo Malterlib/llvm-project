@@ -156,11 +156,23 @@ private:
   /// it declares a constructor with a parameter declared so.
   std::vector<const Expr *> OwnActorUnknownConstructs;
   bool bOwnActorConstructors = false;
-  /// The sinks of a holder of a phase flag of the translation unit (the
-  /// matcher `phaseFlagSink`): where there is one the phase rows run, which
-  /// judge it (flow::CVerification::entriesFlag), annotated collections or
-  /// not; their scoping of the flags asks this record (CFlowEngine::FlagSinks).
-  llvm::DenseSet<const Stmt *> PhaseFlagSinks;
+  /// The sinks of a holder of a phase flag of the translation unit whose
+  /// operand isn't proven not to be one (the matcher `phaseFlagSink`, the
+  /// closed list flow::EFlagSink): where there is one the phase rows run,
+  /// which judge it (flow::CVerification::entriesFlag), annotated collections
+  /// or not; their scoping of the flags asks this record
+  /// (CFlowEngine::FlagRecord).
+  flow::CFlagSinkRecord FlagRecord;
+  /// The sinks whose operand's class holds no phase flag, until the unit's
+  /// end tells whether a class of the unit derived from it holds one.
+  std::vector<std::pair<const Stmt *, const CXXRecordDecl *>> PendingFlagSinks;
+  /// Records \p Sink's operands that aren't proven no holder of a phase flag
+  /// (FlagRecord, PendingFlagSinks).
+  void recordFlagSink(const Expr *Sink);
+  /// At the unit's end: of PendingFlagSinks, the sinks whose class a class of
+  /// the unit derived from it that holds a phase flag makes a holder
+  /// (FlagRecord's Sinks and HolderBases).
+  void resolveFlagSinks(ASTContext &Context);
   /// The flow engine of the translation unit: the static-storage rows and the
   /// phase rows verified on every root, the refused roots the rule needs
   /// reported.

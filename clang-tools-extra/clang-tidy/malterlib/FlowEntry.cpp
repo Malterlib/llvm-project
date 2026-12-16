@@ -203,7 +203,7 @@ CEngineRun runFlowEngine(
     const CCastAwayConstOptions *CastAwayConst, const CKeepsOptions *Keeps,
     const CListLists *Lists,
     std::function<void(const flow::CSilence &)> Silences,
-    const llvm::DenseSet<const Stmt *> *FlagSinks) {
+    const flow::CFlagSinkRecord *FlagRecord) {
   CEngineRun Run;
   const SourceManager &SM = Context.getSourceManager();
   // The engine runs for a rule only when the translation unit declares
@@ -271,11 +271,11 @@ CEngineRun runFlowEngine(
   // Those definitions are where the engine then finds the rule's roots
   // (CFlowEngine::BodyDefinitions).
   // The phase rows judge the holders of phase flags too: they
-  // run where the translation unit has a sink of one (FlagSinks); where
+  // run where the translation unit has a sink of one (FlagRecord); where
   // it declares nothing of the collection rule, for those sinks only
   // (CFlowEngine::bPhaseFlagsOnly).
   bool bPhaseFlagsOnly = false;
-  if (FlagSinks && !FlagSinks->empty())
+  if (FlagRecord && !FlagRecord->empty())
     for (size_t i = 0; i < Rules.size(); ++i)
       if (bPhaseRule(Rules[i]) && !DeclaredOf[i]) {
         DeclaredOf[i] = true;
@@ -325,7 +325,7 @@ CEngineRun runFlowEngine(
   NewEngine.Declared = Declared;
   NewEngine.BodyDefinitions = std::move(BodyDefinitions);
   NewEngine.bPhaseFlagsOnly = bPhaseFlagsOnly;
-  NewEngine.FlagSinks = FlagSinks;
+  NewEngine.FlagRecord = FlagRecord;
   NewEngine.RemovesFrom = std::move(RemovesFrom);
   NewEngine.Silences = std::move(Silences);
   NewEngine.Lists = Lists;

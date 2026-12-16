@@ -9682,7 +9682,8 @@ bool rootMayChangeFixed(const CRoot &Root, ASTContext &Context,
                         llvm::function_ref<bool(const FunctionDecl *)> Calls,
                         llvm::function_ref<bool(QualType)> Holds,
                         llvm::function_ref<bool(QualType)> CastTo,
-                        llvm::function_ref<bool(const Expr *)> FlagSink) {
+                        llvm::function_ref<bool(const Expr *)> FlagSink,
+                        llvm::function_ref<bool(QualType)> FlagNamed) {
   // The code of the root: what lowerRoot lowers, and the default member
   // initializers a constructor runs (each a node of every constructor's).
   llvm::SmallVector<const Stmt *, 4> Code;
@@ -9721,6 +9722,7 @@ bool rootMayChangeFixed(const CRoot &Root, ASTContext &Context,
     llvm::function_ref<bool(const FunctionDecl *)> Calls;
     llvm::function_ref<bool(QualType)> Holds, CastTo;
     llvm::function_ref<bool(const Expr *)> FlagSink;
+    llvm::function_ref<bool(QualType)> FlagNamed;
     bool bSet = false, bConst = false, bCast = false, bHolder = false;
     CScan(ASTContext &Context, CCastAwayConstFacts &Facts,
           llvm::function_ref<bool(const FieldDecl *)> Set,
@@ -9728,11 +9730,13 @@ bool rootMayChangeFixed(const CRoot &Root, ASTContext &Context,
           llvm::function_ref<bool(const FunctionDecl *)> Calls,
           llvm::function_ref<bool(QualType)> Holds,
           llvm::function_ref<bool(QualType)> CastTo,
-          llvm::function_ref<bool(const Expr *)> FlagSink)
+          llvm::function_ref<bool(const Expr *)> FlagSink,
+          llvm::function_ref<bool(QualType)> FlagNamed)
         : Context(Context), Facts(Facts), Set(Set), Const(Const),
-          Calls(Calls), Holds(Holds), CastTo(CastTo), FlagSink(FlagSink) {}
-    // A sink of a holder of a phase flag: one the check's
-    // matcher recorded (its one test, a set lookup here).
+          Calls(Calls), Holds(Holds), CastTo(CastTo), FlagSink(FlagSink),
+          FlagNamed(FlagNamed) {}
+    // A sink of a holder of a phase flag: one of the check's record (its
+    // one test, a set lookup here).
     void flagSink(const Expr *E) {
       if (FlagSink && !bSet && FlagSink(E))
         bSet = true;
@@ -9756,6 +9760,8 @@ bool rootMayChangeFixed(const CRoot &Root, ASTContext &Context,
     }
     // Of \p Type, or what it refers or points to: what Holds accepts.
     void holds(QualType Type) {
+      if (FlagNamed && !bSet && !Type.isNull() && FlagNamed(Type))
+        bSet = true;
       if (!Holds || bSet || Type.isNull())
         return;
       Type = Type.getNonReferenceType();
@@ -9868,7 +9874,8 @@ bool rootMayChangeFixed(const CRoot &Root, ASTContext &Context,
         TraverseStmt(Operator->getBody());
       return true;
     }
-  } Scan(Context, Facts, Set, Const, Calls, Holds, CastTo, FlagSink);
+  } Scan(Context, Facts, Set, Const, Calls, Holds, CastTo, FlagSink,
+         FlagNamed);
   for (const Stmt *Each : Code)
     if (Each)
       Scan.TraverseStmt(const_cast<Stmt *>(Each));
