@@ -11938,14 +11938,16 @@ void phaseHeldFlags(QualType Type,
 
 namespace {
 /// Of each class (its definition), whether an object of it holds a phase
-/// flag (holdsPhaseFlag), while the lists (the vocabulary: OwnerTypes) are
-/// the same.
+/// flag (holdsPhaseFlag), by the lists it was answered with (each check's
+/// vocabulary: OwnerTypes), which the checks run in turn with: 1, holds one;
+/// 0, holds none; -1, being answered (a class that holds itself through an
+/// owning pointer).
 struct CFlagHolders {
-  const CVocabulary *Of = nullptr;
-  /// 1: holds one; 0: holds none; -1: being answered (a class that holds
-  /// itself through an owning pointer).
-  llvm::DenseMap<const CXXRecordDecl *, int8_t> Holds;
+  llvm::DenseMap<const CVocabulary *,
+                 llvm::DenseMap<const CXXRecordDecl *, int8_t>>
+      ByVocabulary;
 };
+using CFlagHolds = llvm::DenseMap<const CXXRecordDecl *, int8_t>;
 } // namespace
 
 /// holdsPhaseFlag of \p Record's objects, phaseHeldFlags' closure answered
@@ -11953,16 +11955,16 @@ struct CFlagHolders {
 /// still being answered, which is then not remembered (its answer may still
 /// be true by that class).
 static bool recordHoldsPhaseFlag(const CXXRecordDecl *Record,
-                                 CFlagHolders &Memo, bool &bCycle) {
+                                 CFlagHolds &Memo, bool &bCycle) {
   if (!Record || !Record->hasDefinition())
     return false;
   Record = Record->getDefinition();
-  if (const auto It = Memo.Holds.find(Record); It != Memo.Holds.end()) {
+  if (const auto It = Memo.find(Record); It != Memo.end()) {
     if (It->second < 0)
       bCycle = true;
     return It->second > 0;
   }
-  Memo.Holds[Record] = -1;
+  Memo[Record] = -1;
   bool bMine = false;
   auto Of = [&](QualType Type) {
     return recordHoldsPhaseFlag(
@@ -11997,9 +11999,9 @@ static bool recordHoldsPhaseFlag(const CXXRecordDecl *Record,
         }
   }
   if (bHolds || !bMine)
-    Memo.Holds[Record] = bHolds ? 1 : 0;
+    Memo[Record] = bHolds ? 1 : 0;
   else {
-    Memo.Holds.erase(Record);
+    Memo.erase(Record);
     bCycle = true;
   }
   return bHolds;
@@ -12012,16 +12014,13 @@ bool holdsPhaseFlag(QualType Type) {
       Type->getBaseElementTypeUnsafe()->getAsCXXRecordDecl();
   if (!Record || !Record->hasDefinition())
     return false;
-  CFlagHolders &Memo = astCache<CFlagHolders>(Record->getASTContext());
-  if (Memo.Of != &vocabulary()) {
-    Memo.Of = &vocabulary();
-    Memo.Holds.clear();
-  }
+  CFlagHolds &Memo = astCache<CFlagHolders>(Record->getASTContext())
+                         .ByVocabulary[&vocabulary()];
   bool bCycle = false;
   const bool bHolds = recordHoldsPhaseFlag(Record, Memo, bCycle);
   // (The class asked: a false answer is its own, whatever it went through.)
   if (!bHolds)
-    Memo.Holds[Record->getDefinition()] = 0;
+    Memo[Record->getDefinition()] = 0;
   return bHolds;
 }
 

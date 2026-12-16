@@ -337,20 +337,18 @@ namespace {
 /// unlinkedParameterOf), read once while the lists (the vocabulary) are the
 /// same.
 struct CListingsAsked {
-  const CVocabulary *Of = nullptr;
   llvm::DenseMap<std::pair<const FunctionDecl *, unsigned>, CEntryListing> Entries;
   llvm::DenseMap<const CXXMethodDecl *, const ParmVarDecl *> Unlinked;
+};
+/// Of each vocabulary (each check's: the checks run in turn), its answers
+/// (Assignment 86: kept, not cleared when another check's is current).
+struct CListingsByVocabulary {
+  llvm::DenseMap<const CVocabulary *, CListingsAsked> Of;
 };
 } // namespace
 
 static CListingsAsked &listingsAsked(const ASTContext &Context) {
-  CListingsAsked &Asked = astCache<CListingsAsked>(Context);
-  if (Asked.Of != &vocabulary()) {
-    Asked.Of = &vocabulary();
-    Asked.Entries.clear();
-    Asked.Unlinked.clear();
-  }
-  return Asked;
+  return astCache<CListingsByVocabulary>(Context).Of[&vocabulary()];
 }
 
 static const ParmVarDecl *unlinkedParameterOfUncached(const CXXMethodDecl *Method);
