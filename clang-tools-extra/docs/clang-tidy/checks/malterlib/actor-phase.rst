@@ -2922,12 +2922,10 @@ rules of the checks analyse such a function as they do without this rule.
    - `dump`, for the checks' tests: as `on`, the lowering printed.
    - `reasons`, for the checks' tests: as `on`.
 
-   The values `off`, `union` and `both`, which ran the older analysis (a walk
-   over the code that names the collection) alone, beside the rows or with
-   both reporting, were removed with it: a configuration that still sets one
-   is reported as a configuration error naming the value and the option, and
-   the check runs as it does without it; remove the value from the
-   configuration.
+   The values `off`, `union` and `both` are no values of the option: a
+   configuration that sets one is reported as a configuration error naming
+   the value and the option, and the check runs as it does without it;
+   remove the value from the configuration.
 
    `dump` and `reasons` also list why each judgement of the rows that ends
    without a report ends so, one line each:

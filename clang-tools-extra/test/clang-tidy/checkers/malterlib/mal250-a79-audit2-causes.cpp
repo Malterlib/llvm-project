@@ -1,4 +1,4 @@
-// RUN: %check_clang_tidy -std=c++23-or-later %s malterlib-actor-phase %t -- -config="{CheckOptions: {malterlib.OptionsFile: '%S/Inputs/ClangTidyOptions.yaml', malterlib-actor-phase.DebugPhaseRows: on}}" -- -I %S/Inputs
+// RUN: %check_clang_tidy -std=c++23-or-later %s malterlib-actor-phase %t -- -config="{CheckOptions: {malterlib.OptionsFile: '%S/Inputs/ClangTidyOptions.yaml'}}" -- -I %S/Inputs
 
 // Assignment 79 item 2 (the second real-code edit audit's causes; the coordinator's decisions). F1's variant: a by-copy
 // pointer capture is followed into the closure's body at any closure depth, also when the closure's root can't name

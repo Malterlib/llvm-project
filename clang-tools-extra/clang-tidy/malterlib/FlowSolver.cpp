@@ -314,8 +314,7 @@ public:
   /// it starts, and inside them), joined over every store: what a call of
   /// it writes into what it gives (its out-parameters, calleeStores). Of a
   /// constructor's body, also what it (with its member initializers) stores
-  /// into the object it makes: the made object's content (Assignment 69, the
-  /// third review's B').
+  /// into the object it makes: the made object's content.
   std::map<unsigned, CValue> ParameterStores;
   /// Whether \p Id is in the object a constructor's body makes (rooted at
   /// its `this`), in a callee's body.
@@ -345,7 +344,7 @@ public:
       Stats.PhaseCutAt.push_back(siteLocation(CurrentSite));
   }
   std::vector<CPointState> Points;
-  /// THE BUDGET (Assignment 74; with the lists, CDefaultSolutions::Budget):
+  /// THE BUDGET (with the lists, CDefaultSolutions::Budget):
   /// the work counted so far, and whether the solve passed its budget: then
   /// it stops (every loop of the fixpoint ends at its next step) and nothing
   /// is replayed. Counted before the replay only: the replay runs the fixpoint
@@ -361,7 +360,7 @@ public:
   }
   /// (Counted in the replay too: the rules' verification runs there, and
   /// in every join and addition of a value and every place made, through
-  /// the meter of the solve, currentWorkMeter: Assignment 75.)
+  /// the meter of the solve, currentWorkMeter.)
   void spend(uint64_t Units) override {
     if (!IR.bListFacts)
       return;
@@ -387,7 +386,7 @@ public:
   /// one afterwards is cut too (storePlace).
   llvm::DenseSet<unsigned> CappedOpen;
   llvm::DenseMap<unsigned, llvm::SmallVector<unsigned, 2>> OpenLoaders;
-  /// With the lists (Assignment 71, the fourth review's A1): of an owner's
+  /// With the lists: of an owner's
   /// place whose value a copy, an assignment or a share made from another
   /// owner (CInstruction::OwnerValue), what it refers to: what that one
   /// referred to (flow-insensitive, joined; an assigned one also what it
@@ -607,7 +606,7 @@ public:
   /// Of a call of \p Callee given \p Arguments (its object first), where it
   /// is summarized (summarizedAt): what its body stores through what it is
   /// given (ParameterStores), stored into what the arguments designate here
-  /// (joined): its out-parameters (Assignment 67, A4's rest, design (a)).
+  /// (joined): its out-parameters.
   void calleeStores(CState &S, const FunctionDecl *Callee,
                     llvm::ArrayRef<CValue> Arguments, unsigned Context,
                     const CValue *Made = nullptr);
@@ -736,13 +735,13 @@ unsigned CFlowSolver::CImpl::stepPlace(unsigned Id, CStep Step) {
       Id = Object;
   }
   CPlace Place = Places[Id].Place;
-  // (With the lists: A RECURRENCE IS WIDENED (Assignment 69, the third
-  // review's A1; Assignment 74). A member stepped on a place whose path
+  // (With the lists: A RECURRENCE IS WIDENED. A member stepped on a place
+  // whose path
   // names the same member earlier, `p->m_pNext` repeated (`Field(m_pNext)
   // .Deref` ... `Field(m_pNext)`), is that earlier member: one summary place
   // for every node of the recurring structure, as an unknown index is one for
   // every element, under which the members the phase rows follow stay named
-  // and are judged as on any node. Also by value (Assignment 74): a member
+  // and are judged as on any node. Also by value: a member
   // can't recur on a path of steps each of its place's own class (a class
   // can't hold itself by value), so a recurrence without a dereference
   // between is a place taken as another class (an intrusive tree's slot
@@ -763,7 +762,7 @@ unsigned CFlowSolver::CImpl::stepPlace(unsigned Id, CStep Step) {
   // the same object, and bases don't recurse; past it the base would be an
   // `Any`, no one place, where the phase rows compare places. Nor a step
   // by value, a member or an element, into a place the phase rows follow
-  // (Assignment 67, A1): objects nest by value finitely; a dereference
+  //: objects nest by value finitely; a dereference
   // can recur, and one into an object that holds a member they follow is
   // a cut they can't judge: the root is refused for the phase rule.)
   bool bFollowedByValue = false, bCut = false;
@@ -882,8 +881,8 @@ QualType CFlowSolver::CImpl::stepType(QualType Parent,
     if (!Parent.isNull())
       if (const ArrayType *Array = Context.getAsArrayType(Parent))
         return Array->getElementType();
-    // (With the lists, THE TYPE OF AN ENTRY (Assignment 72, the fifth
-    // review's A2): what an entry of a collection designates is its element
+    // (With the lists, THE TYPE OF AN ENTRY: what an entry of a collection
+    // designates is its element
     // (elementTypesOf: a class among them first), with the collection's
     // constness, for every reader of the place's type: an owner's access on
     // it, the holder rows, generic code, the view relation.)
@@ -1752,7 +1751,7 @@ bool CFlowSolver::CImpl::settle(CValue &Value, unsigned Register,
     return false;
   // With the lists (the phase rows'), the cap never makes a place they
   // follow `unknown` (keptByCap): "unknown is not M" holds only where M
-  // left through a row; only the other places are cut (Assignment 67, A1).
+  // left through a row; only the other places are cut.
   if (IR.bListFacts &&
       llvm::all_of(Value.Targets, [&](CTarget Target) {
         return Target.kind() != ETarget::Place || keptByCap(Target.id());
@@ -2355,7 +2354,7 @@ void CFlowSolver::CImpl::call(CState &S, const FunctionDecl *Callee,
           Objects.push_back(Places[Target.id()].Type);
       // Of a listed collection a call gives no entry of where the lists
       // decide that (listsDecideEntry): a reference or pointer it gives is a
-      // view of its representation (Assignment 68, A6), whatever its type
+      // view of its representation, whatever its type
       // can refer to by the contract (what the collection's own pointers
       // point to is its representation too, A5).
       const bool bRepresentation =
@@ -2475,8 +2474,8 @@ void CFlowSolver::CImpl::ownerValue(const CInstruction &Instruction,
   case EOwnerValue::Made:
     // (Its own place stepped `Deref`: one object, the same at each access;
     // whether it is the root's own is the positive proof the rows ask for
-    // (ownerOwnsOwn): made from a new object (bOwnerNew, Assignment 72, the
-    // fifth review's A1). A default local nothing else can give a value to
+    // (ownerOwnsOwn): made from a new object (bOwnerNew). A default local
+    // nothing else can give a value to
     // (ownerLocalClosed): nothing, null until it is assigned.)
     if (ResultObject && IR.bListFacts)
       for (const CTarget Target : ResultObject->Targets)
@@ -3092,7 +3091,7 @@ bool CFlowSolver::CImpl::calleeSummary(CState &S, const FunctionDecl *Callee,
     return false;
   }
   // (A call of a callee whose summary is being made: the summary so far,
-  // from the empty result: the least fixed point, Assignment 67, A8.)
+  // from the empty result: the least fixed point.)
   if (bOpen && (!Solved || !Solved->Impl->Exit.bReached)) {
     llvm::SmallVector<const CValue *, 4> Given;
     for (const CValue &Argument : Arguments)
@@ -3289,8 +3288,7 @@ void CFlowSolver::CImpl::calleeStores(CState &S, const FunctionDecl *Callee,
           continue;
         // (Outside the cell invariant by its shape: a union member, a virtual
         // or repeated base, an anonymous member; or of a cell shape too large
-        // or nested too deep for the cells (NY18, the coordinator's decision,
-        // Assignment 86).)
+        // or nested too deep for the cells (NY18, the coordinator's decision).)
         if (const QualType Object = Places[Places[Target.id()].Root].Type;
             isConstructedCellShape(Object) && !tooLargeForCells(Object))
           continue;
@@ -3440,7 +3438,7 @@ void CFlowSolver::CImpl::transfer(CState &S, unsigned Block, unsigned Index) {
         // among what it may be), `fg_Some()->m_Items` of a function without
         // a body here: that member of SOME object,
         // never the own one; the object a place of its own, rooted at the
-        // step as an object made there (Assignment 69: else what is done to
+        // step as an object made there (else what is done to
         // it names no member the rows can judge, where the definition makes
         // each named use of an annotated member one).)
         if (Target.kind() == ETarget::Unknown && IR.bListFacts &&
@@ -3507,7 +3505,7 @@ void CFlowSolver::CImpl::transfer(CState &S, unsigned Block, unsigned Index) {
       Value = load(S, Source);
     } else
       Value = valueOf(S, Given);
-    // (NY18, the coordinator's decision, Assignment 86: a view of a place
+    // (NY18, the coordinator's decision: a view of a place
     // the phase rows follow stored into a frame object of a cell shape too
     // large or nested too deep for the cells: lost to the solver; the root is
     // refused for the phase rule, as of a constructor's store, below.)
@@ -3971,7 +3969,7 @@ void CFlowSolver::CImpl::prepare() {
     for (const CInstruction &Made : Block.Instructions)
       bCoroutine |= Made.Op == EOp::RampRet;
   // The pass, before solving (CONTRACTS.md §1.C.2).
-  // (Assignment 77 F5: of the phase rows, a variable bound into a closure's
+  // (Of the phase rows: a variable bound into a closure's
   // by-reference capture whose roots only read it stays a cell.)
   Plan = planCells(
       IR, Context, Contracts, Types,
@@ -4241,7 +4239,7 @@ void CFlowSolver::CImpl::solve() {
     checkExact(Value);
   checkExact(Returned);
   bReplaying = false;
-  // (With the replay's own work, the rules' verification: Assignment 75.)
+  // (With the replay's own work, the rules' verification.)
   Stats.BudgetWork = Spent;
   for (const unsigned Object : AfterSuspension) {
     ++Stats.PointersAfterSuspension;
@@ -4343,8 +4341,6 @@ void CFlowSolver::release() {
   std::vector<CState>().swap(Impl->In);
   std::vector<CPointState>().swap(Impl->Points);
 }
-
-const CState &CFlowSolver::exitState() const { return Impl->Exit; }
 
 bool CFlowSolver::calleeConversions(
     CState &S, const CInstruction &Made, bool bChangeable,

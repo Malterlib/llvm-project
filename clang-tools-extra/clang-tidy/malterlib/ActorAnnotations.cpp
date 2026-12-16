@@ -1278,7 +1278,7 @@ const FieldDecl *entryClearedDeclaration(const Decl *D) {
   if (!Name || Name->empty())
     return nullptr;
   // (Of a pointer in an anonymous struct or union, the class around it,
-  // whose member it is: NY9, the coordinator's decision, Assignment 86.)
+  // whose member it is: NY9, the coordinator's decision.)
   const auto *Class = dyn_cast_or_null<CXXRecordDecl>(namedClassOf(Field));
   llvm::SmallVector<const NamedDecl *, 2> Found;
   if (!Class ||

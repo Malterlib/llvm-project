@@ -1,13 +1,11 @@
 // RUN: %check_clang_tidy -std=c++23-or-later %s malterlib-actor-phase %t -- -config="{CheckOptions: {malterlib.OptionsFile: '%S/Inputs/ClangTidyOptions.yaml'}}" -- -I %S/Inputs
-// RUN: %check_clang_tidy -std=c++23-or-later %s malterlib-actor-phase %t -- -config="{CheckOptions: {malterlib.OptionsFile: '%S/Inputs/ClangTidyOptions.yaml', malterlib-actor-phase.DebugPhaseRows: on}}" -- -I %S/Inputs
 // (Assignment 61 item 3: with the phase rows, their removals are the events the pointers are verified against: the same lines.)
 
-// Assignment 52 item 1b: DMibActorEntryCleared(m_Listen) and a VIEW of the member (`f_Entries()`). A range-based `for`
-// over the view (the real DistributedTrust_Server.cpp f_EnumListens and DistributedTrust_Init.cpp f_Init, which only
-// read) was taken for a removal: the loop's `begin(__range)` and `end(__range)` were the view "given to a function"
-// that can remove through it. The walk now takes the range of a range-based `for` as the loop does: it makes the begin
-// iterator, whose uses are followed as any iterator's (and the loop variable's when `*` of it gives the iterator
-// itself), and the end, only compared with. The same walk serves the phase rule. W: reported; C: clean.
+// DMibActorEntryCleared(m_Listen) and a VIEW of the member (`f_Entries()`). A range-based `for` over the view (as in
+// DistributedTrust_Server.cpp f_EnumListens and DistributedTrust_Init.cpp f_Init, which only read) is no removal: the
+// range of a range-based `for` is taken as the loop does: it makes the begin iterator, whose uses are followed as any
+// iterator's (and the loop variable's when `*` of it gives the iterator itself), and the end, only compared with.
+// W: reported; C: clean.
 
 #include "malterlib-actor-phase.h"
 

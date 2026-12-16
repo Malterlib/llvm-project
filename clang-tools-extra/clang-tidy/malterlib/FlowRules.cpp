@@ -1064,7 +1064,7 @@ private:
                   std::pair<unsigned, unsigned> At,
                   llvm::SmallVectorImpl<const CInstruction *> &Out);
 
-  // The phase rows' fresh-key credit (Assignment 63; SOLVER.md §9l, "THE
+  // The phase rows' fresh-key credit (SOLVER.md §9l, "THE
   // FRESH KEY"): of a member declared to lose entries by the calls that added
   // them (Owner), a removal by a key the root made fresh for that collection
   // of that object, unchanged since, judged per removal.
@@ -1095,7 +1095,7 @@ private:
   /// down to the same places, each loaded with no write of it on a way from
   /// \p Left's load to \p Right's (\p Left comes first: the fresh key's).
   bool sameForm(const COperand &Left, const COperand &Right, unsigned Depth);
-  /// (Assignment 72, the coordinator's decision: constants are values the
+  /// (constants are values the
   /// rows compare.) The value of the integer constant \p Operand of the
   /// instruction at \p At is: a number with a constant (IR.Constants), or
   /// the address of a place whose one store reaching \p At stores one.
@@ -1131,7 +1131,7 @@ private:
   /// capture it by reference into a closure that leaves, when every use of
   /// its address is one (each as a reaching index entry, in block and
   /// instruction order); empty when another use of its address exists
-  /// (Assignment 72: such a closure leaves with what the stores reaching the
+  /// (such a closure leaves with what the stores reaching the
   /// capture put into the local; a store a capture reaches is a hand-out
   /// where it is made).
   llvm::ArrayRef<CReachingStore> entriesCapturedBy(unsigned Place);
@@ -1153,7 +1153,7 @@ private:
   bool keyWrites(unsigned Place, llvm::SmallVectorImpl<CReachingStore> &Out,
                  bool bThisSeen);
   /// Of a pointer data member whose address the unit takes other than for a
-  /// direct load or store (memberAddressTaken; Assignment 68, A7): the
+  /// direct load or store (memberAddressTaken): the
   /// instructions of this root that may write it where no place names it, a
   /// write of it for the fresh-key credit's identity through it. A store of
   /// its type (or of what can't be told) into what no place of the IR's form
@@ -1166,7 +1166,7 @@ private:
   llvm::DenseMap<const FieldDecl *, llvm::SmallVector<CReachingStore, 2>>
       AliasWritesOf;
   /// Of a pointer data member, whatever the unit does with its address
-  /// (Assignment 69, the third review's B'): the instructions of this root
+  ///: the instructions of this root
   /// that may write it through another way to its object (which may be the
   /// root's own: `this` kept in a member, a base class pointer): a store into
   /// it through a dereference or an `Any`, or of its type into what can't be
@@ -1237,8 +1237,7 @@ private:
 
   // `DMibReturnsPart` (CONTRACTS.md §2.9 (2), SOLVER.md §9e): what a `return`
   // gives, proven `partOf` the root the function declares, on value forms
-  // alone, form by form as the old engine accepted them (REDESIGN-STATE.md
-  // Assignment 34 item 1).
+  // alone, form by form as the old engine accepted them.
   /// The function whose returns are judged.
   const FunctionDecl *PartFunction = nullptr;
   /// What a `return` gives: the value a root slot parameter of the VALUE
@@ -1570,9 +1569,9 @@ private:
       FixedDone;
   /// Where a finding of the rule is: the function, member or variable, and
   /// whether in a lambda in it (1) or in an initializer (2). The call
-  /// operator of a generic lambda is a body named so (the old engine's
-  /// name), or with \p bGenericInEnclosing the function it is written in
-  /// (the phase rule's walk's name).
+  /// operator of a generic lambda is a body named so, or with
+  /// \p bGenericInEnclosing the function it is written in (the phase rule's
+  /// name).
   void fixedWhere(const CInstruction &Made, const NamedDecl *&Where,
                   unsigned &WhereKind, bool bGenericInEnclosing = false) const;
   /// Whether \p Operand holds Kept(f) of \p State, and how; \p bPart: it
@@ -1638,20 +1637,18 @@ private:
   /// cleared in its synchronous step (removalCleared); reported otherwise.
   void verifyRemoval(unsigned iBlock, unsigned iIndex, const FieldDecl *Member,
                      bool bThroughMoves = false);
-  /// THE CLEARED-POINTER SEAM (Assignment 61 item 3): with the phase rows,
-  /// their removals are the removal events the pointers declared
-  /// DMibActorEntryCleared are verified against, before the phase filter
-  /// (also where the phases allow it): a change of \p Member at \p Made
-  /// (\p bOwn: on the own object; \p Whole: of a holder ended or replaced as
-  /// a whole, which ends the pointers it holds with the entries), but in the
-  /// constructor or destructor of its class on its own object, as the walk
-  /// records them (checkChange).
+  /// THE CLEARED POINTERS: the phase rows' removals are the removal events
+  /// the pointers declared DMibActorEntryCleared are verified against, before
+  /// the phase filter (also where the phases allow it): a change of \p Member
+  /// at \p Made (\p bOwn: on the own object; \p Whole: of a holder ended or
+  /// replaced as a whole, which ends the pointers it holds with the entries),
+  /// but in the constructor or destructor of its class on its own object.
   void entriesCleared(const CInstruction &Made, const FieldDecl *Member,
                       bool bOwn, QualType Whole, bool bLocal = false);
   llvm::DenseSet<std::pair<const CInstruction *, const FieldDecl *>>
       ClearedDone;
-  /// THE PHASE FLAGS OF A HOLDER (Assignment 84, the coordinator's design
-  /// (A)): the solver's place \p Place, which \p Made moves out
+  /// THE PHASE FLAGS OF A HOLDER: the solver's place \p Place, which \p Made
+  /// moves out
   /// (\p bMovedOut: bound to a parameter of rvalue-reference type), makes
   /// again where it is (a placement: the reserved placement `new`, the
   /// placement functions) or ends by `delete`, as an object of \p Of (the
@@ -1725,12 +1722,12 @@ private:
   /// Of the solver's place \p Place: the member the rows follow whose
   /// representation it is a part of (a data member of the member's class or
   /// of a base of it, then any step but an entry's: a member, a base, an
-  /// element, an `Any`, a dereference of its own pointers; Assignment 67, A5), with
+  /// element, an `Any`, a dereference of its own pointers), with
   /// its own object and by-value path as entriesPlace has them; none from the
   /// code of that class (its own) or of the root's own local by value.
   const FieldDecl *entriesStorage(unsigned Place, bool &bOwn,
                                   bool &bByValue) const;
-  /// THE VIEW RELATION OF THE PHASE ROWS (SOLVER.md §9l, Assignment 65):
+  /// THE VIEW RELATION OF THE PHASE ROWS (SOLVER.md §9l):
   /// what a sink that takes \p Value through the type \p Through (a
   /// parameter's, a destination's, a result's; null: what can't be told, any
   /// type at any depth) is to a collection the rows follow. The value is a
@@ -1752,7 +1749,7 @@ private:
   /// entry of a container of holders is a holder.
   /// (\p GenericIndex: the parameter of \p Generic it is given by, ~0u its
   /// object.) With \p bHolders (a hand-out to code that isn't known, a
-  /// keeping or a return: Assignment 67, A2): also each changeable place of
+  /// keeping or a return): also each changeable place of
   /// an object that holds members the rows follow, not an actor, as a holder.
   void entriesViews(const CInstruction &Made, CState &S, const CValue &Value,
                     QualType Through, EEntriesHow How, const Stmt *At,
@@ -1778,7 +1775,7 @@ private:
   /// Of DeferredTo: the closure is called where it is made (its body lowered
   /// in this root, which judges what it does: nothing is deferred).
   bool bDeferredInPlace = false;
-  /// (Assignment 83) Of the change being reported: what else its text says
+  /// Of the change being reported: what else its text says
   /// (EChangeDetail; entriesJudge, entriesHolder); of a handle kept where it
   /// isn't followed, the member it is kept in (addHandle); whether a fresh
   /// key's call was met whose entry was never added (entriesFreshKey).
@@ -1795,7 +1792,7 @@ private:
   /// Of DeferredTo: only when the closure doesn't leave either
   /// (CRowFinding::bFollowedIfStays).
   bool bDeferredIfStays = false;
-  /// (Assignment 85, D1 of the ninth review) Of a store into a pointer
+  /// Of a store into a pointer
   /// local after the one closure that captures it by reference (a closure
   /// that leaves) captured it: the closure's class and the local; what is
   /// stored is followed into the closure's body (closureFollows).
@@ -1869,8 +1866,7 @@ private:
   /// USE for a frame owner: no write of it reaches the instruction but its
   /// making from a new object (an assignment, a call given it by a changeable
   /// reference or pointer, the freshKeyIndex's writes; its address kept where
-  /// that index doesn't see it: not proven; Assignment 75, the sixth
-  /// review's A3).
+  /// that index doesn't see it: not proven).
   bool ownerNewAtUse(unsigned Owner);
   /// A judgement of the phase rows at \p Made that ends without a report,
   /// for \p Reason (the closed list ESilent, each with its proof
@@ -1937,16 +1933,16 @@ private:
   /// The local variable whose pointer \p Operand is loaded from and
   /// dereferenced (`p->f_Clear()`: `p`), or null.
   const VarDecl *throughLocal(COperand Operand) const;
-  /// (Assignment 83, T8) The local a conversion's value is stored into,
+  /// The local a conversion's value is stored into,
   /// whose address isn't used and whose value only conversions back read;
   /// else null.
   const VarDecl *convertedInto(const CInstruction &Converted) const;
-  /// (Assignment 83, T1 and T7) The uses of \p Local's address: captured by
+  /// The uses of \p Local's address: captured by
   /// reference by a closure that leaves, or leaving otherwise (given to a
   /// call, the function \p Via; kept, converted).
   void localAddressUses(const VarDecl *Local, bool &bCaptured, bool &bEscapes,
                         const NamedDecl *&Via) const;
-  /// THE HOLDERS OF THE PHASE ROWS (sinks 3 to 6; Assignment 61 item 2): the
+  /// THE HOLDERS OF THE PHASE ROWS (sinks 3 to 6): the
   /// finding of \p How at \p Made on the solver's place \p Place, an object
   /// that holds members declared DMibActorEntries (phaseHeldEntries: a holder
   /// by value or through an owning pointer, or a container of holders by its
@@ -1991,7 +1987,7 @@ private:
                       bool bThisItself, const CXXRecordDecl *Class,
                       bool &bOwn, bool &bByValue) const;
   /// Whether a change of the object at \p Place, of type \p Type, is generic
-  /// code's change of what it was given (Assignment 67, A3): the place is
+  /// code's change of what it was given: the place is
   /// rooted at a parameter (what it refers to, what it points to as the
   /// function starts, a closure's by-reference capture of one) or the object,
   /// for which genericParameter holds of a holder class of \p Type
@@ -2002,7 +1998,7 @@ private:
   /// The type of the object at \p Place as a holder: of an entry of a
   /// container (an entry step), the container's element (elementTypesOf),
   /// so that an element of a container of holders is a holder wherever
-  /// holders are judged (Assignment 69, the third review's A2 / C2); else
+  /// holders are judged; else
   /// the place's own.
   QualType holderTypeOf(unsigned Place) const;
   /// Of a call of \p Callee given an object of \p Type by its parameter
@@ -2024,7 +2020,7 @@ private:
   /// place, which may have no type): the type the owner owns.
   QualType HolderReferredType;
   /// Of entriesHolder: the owners' places whose referents are being judged,
-  /// the outermost first (Assignment 74: the recursion through what owners
+  /// the outermost first (the recursion through what owners
   /// refer to is bounded by construction): a referent that is one of them,
   /// or comes back to one past the path limit's `Any`, is judged there.
   llvm::SmallVector<unsigned, 4> HolderReferring;
@@ -2040,10 +2036,10 @@ private:
   /// member declared DMibActorEntries whose entry it is by the solver's
   /// places, but a move within the receiving list itself; of a list that
   /// can't be told, by type (every such member of the receiving list's
-  /// class, on the own object), as the walk has it.
+  /// class, on the own object).
   void entriesUnlinked(const CInstruction &Made, CState &S,
                        const COperand &Entry);
-  /// THE HANDLES OF THE PHASE ROWS (sink 8; Assignment 60 item 2): the
+  /// THE HANDLES OF THE PHASE ROWS (sink 8): the
   /// objects that are a view or an iterator of a member declared
   /// DMibActorEntries, by provenance: the result object of a call whose
   /// list fact on the collection is MakesView / MakesIterator (with the
@@ -2310,8 +2306,7 @@ private:
   }
   /// \p Path stepped to the member \p Member, when that step is creditable
   /// (\p bCredit: not a reference; a `mutable` one and a member of a union
-  /// are, as the old engine has them: REDESIGN-STATE.md Assignment 24 item 1,
-  /// disagreements 2 and 8); to the base \p Base; through a pointer or owner member
+  /// are); to the base \p Base; through a pointer or owner member
   /// to an object of \p Pointee.
   static CPath member(CPath Path, const Decl *Member, bool bCredit = true);
   static CPath base(CPath Path, const Decl *Base);
@@ -2345,7 +2340,7 @@ private:
   /// of the class a constructor or a default member initializer makes, while
   /// that object isn't made (`This` doesn't have its value): the old
   /// engine's "has its value" of the entries sources there (REDESIGN-STATE.md
-  /// Assignment 24 item 1, disagreement 6).
+  /// Disagreement 6).
   bool fromBaseUnmade(const CPath &Path, CState &S);
 
   /// What a sink of the rows asks: an entry of Of on Path.
@@ -2415,8 +2410,7 @@ private:
   bool entryGiven(const COperand &Operand, bool bReference, CState &S,
                   const CEntryOf &Expected);
   /// What a call gives of Member or of a collection annotated alike on the
-  /// path (§3.6 as the old engine has it: REDESIGN-STATE.md Assignment 24
-  /// item 1, disagreement 1).
+  /// path (§3.6).
   enum class EGives : uint8_t { None, Entry, Slot, OwnerSlot, Iterator };
   EGives memberGives(const CInstruction &Call, const CEntryOf &Expected);
   /// memberGives by the declarations alone: of a call of \p Method on
@@ -4178,8 +4172,8 @@ void CVerification::inPlaceCapture(const CInstruction &Instruction,
     return;
   CCaptureCredits::CInPlaceCapture Recorded;
   // Taken by this store alone (the cells pass's record), or not taken at all
-  // (EXACT: declared const, or bound only into closures that read it,
-  // Assignment 77 F5: nothing else changes it), of a closure given only to a
+  // (EXACT: declared const, or bound only into closures that read it:
+  // nothing else changes it), of a closure given only to a
   // parameter declared so.
   const CCellObject *Object = Solver.cellObject(Local);
   if (Object && Object->Place == Local && !Object->bParameter &&
@@ -7477,7 +7471,7 @@ CVerification::CPath CVerification::member(CPath Path, const Decl *Member,
   if (!Path.bValid || !Field)
     return {};
   // (A member of a union is, as the old engine has it: REDESIGN-STATE.md
-  // Assignment 24, disagreement 8.)
+  // Disagreement 8.)
   if (bCredit && Field->getType()->isReferenceType())
     return {};
   // Of the base steps before it, only those that tell the subobject: none
@@ -7535,8 +7529,7 @@ CVerification::CPath CVerification::placePath(unsigned Place) const {
       (IR.Kind != ERootKind::Function &&
        IR.Kind != ERootKind::DefaultInitializer))
     return {};
-  // An explicit object parameter is no path, as the old engine has it
-  // (REDESIGN-STATE.md Assignment 24 item 1, disagreement 7).
+  // An explicit object parameter is no path, as the old engine has it.
   if (const auto *Method = dyn_cast_or_null<CXXMethodDecl>(IR.Owner);
       Method && Method->isExplicitObjectMemberFunction())
     return {};
@@ -8796,8 +8789,7 @@ CVerification::collectionOf(const COperand &Operand) {
             holderPath({EOperand::Place, Place, nullptr})};
   }
   // A conditional of collections annotated with the same member: one, on no
-  // path (the old engine's; REDESIGN-STATE.md Assignment 24 item 1,
-  // disagreement 3).
+  // path (the old engine's).
   // (Every arm annotated alike, or not annotated: the call on it is a call
   // on the annotated ones, as the old engine judges each arm.)
   if (llvm::SmallVector<COperand, 2> Arms; moveArms(Operand, Arms)) {
@@ -9004,7 +8996,7 @@ CVerification::argumentOf(QualType Parameter, const COperand &Operand,
   };
   // A callable (of the parameter, or the argument's own type): the
   // collection would run it on its slots; null of one too, as the old engine
-  // has it (REDESIGN-STATE.md Assignment 24 item 1, disagreement 4). An
+  // has it. An
   // element given to a pointer or reference to the element type is judged as
   // an element, whatever its class holds (an entry holding an actor handle,
   // whose class has a call operator), as the old engine has it.
@@ -9091,8 +9083,7 @@ CVerification::argumentOf(QualType Parameter, const COperand &Operand,
     // §3.4 canGiveBack: a string holds characters only, CONTRACTS.md §2.3
     // "Usability on real actors", P1a): only a collection on the same path
     // annotated with the same member, or one made empty.
-    // (Null too, as the old engine has it: REDESIGN-STATE.md Assignment 24
-    // item 1, disagreement 4.)
+    // (Null too.)
     Judged.bProven = Operand.Kind != EOperand::Null &&
                      collectionProven(Designated, S, Expected, Collection);
   } else {
@@ -10189,7 +10180,7 @@ bool CVerification::entriesOwnRoot(const CPlace &Made, size_t &First,
       Class = referredClass(Captured);
       First = 2;
     } else if (IR.Kind == ERootKind::Block) {
-      // (Assignment 69) An Objective-C block's `this` is the object of the
+      // An Objective-C block's `this` is the object of the
       // member function it is written in (its captured `this`; its captured
       // variables are its fields of their declarations, not members): the
       // own object, its body verified as part of that function's. Inside a
@@ -10260,7 +10251,7 @@ bool CVerification::entriesOwnRoot(const CPlace &Made, size_t &First,
     if (IR.Kind != ERootKind::Lambda || !Method ||
         !Method->getParent()->isLambda() || !Variable)
       return false;
-    // (Assignment 77 F5, by writes: what a pointer captured by reference
+    // (By writes: what a pointer captured by reference
     // points to, when the maker initialized it once with the own object
     // and nothing writes it after (CClosureSeeds::holdsReplaces): the own
     // object, as its seed says.)
@@ -10322,7 +10313,7 @@ const FieldDecl *CVerification::entriesPlace(unsigned Place, bool &bOwn,
       bInside = true;
       break;
     // (An entry of a collection, what its list call gives, is not the
-    // collection: SOLVER.md §9l, Assignment 65.)
+    // collection: SOLVER.md §9l.)
     case EStep::Element:
       bInside = Step.Index != EntryIndex;
       break;
@@ -10332,7 +10323,7 @@ const FieldDecl *CVerification::entriesPlace(unsigned Place, bool &bOwn,
       break;
     // A reference or pointer member itself declared DMibActorEntries names
     // its referent: what is done through it is done to the collection (the
-    // coordinator's decision 2, Assignment 63).
+    // coordinator's decision 2).
     case EStep::Deref:
       if (i > 0 && Made.Path[i - 1].Kind == EStep::Field)
         if (const auto *Field =
@@ -10514,7 +10505,7 @@ void CVerification::entriesOwnPath(const CPlace &Made, size_t First,
       if (Step.Index == EntryIndex) {
         bAfterEntry = true;
         bByValue = false;
-        // (Of the class its element is: the entry's type, Assignment 72.)
+        // (Of the class its element is: the entry's type.)
         if (Class && Class->hasDefinition())
           if (const CXXRecordDecl *Element = classOf(entryTypeOf(
                   Context.getCanonicalTagType(Class), Context)))
@@ -10738,7 +10729,7 @@ void CVerification::entriesLost(const CInstruction &Made, CState &S) {
     // With JudgeView: what a local captured by reference holds, judged at
     // the capture (CaptureContentShift).
     JudgeCaptureContent = 4096,
-    // (Assignment 84) A holder of a phase flag moved out, or made again or
+    // A holder of a phase flag moved out, or made again or
     // ended (entriesFlag).
     JudgeFlagMoved = 8192,
     JudgeFlagOverwritten = 16384
@@ -10758,7 +10749,7 @@ void CVerification::entriesLost(const CInstruction &Made, CState &S) {
     unsigned From;
   };
   llvm::SmallVector<CJudged, 4> Judged;
-  // (Assignment 85, D1) Of a store into a pointer local reached by the
+  // Of a store into a pointer local reached by the
   // captures of one closure: the closure and the local (closureFollows).
   const CXXRecordDecl *CapturedInto = nullptr;
   const VarDecl *CapturedLocal = nullptr;
@@ -10946,10 +10937,10 @@ void CVerification::entriesLost(const CInstruction &Made, CState &S) {
     // (a future or generator of a reference), the promise keeps a reference
     // to what the operand designates: returned by non-const reference, as by
     // a `return` from a function with that result type, from depth 0, its
-    // holders too (Assignment 85). Otherwise the value is the promise's copy,
+    // holders too. Otherwise the value is the promise's copy,
     // whatever its `return_value` / `yield_value` takes it as (a reference to
     // const, a generic parameter): what the value refers or points to, from
-    // depth 1, is returned (Assignment 80, the ninth review's L1: a by-copy
+    // depth 1, is returned (a by-copy
     // capture `co_return`ed by a coroutine lambda). When what the promise
     // keeps can't be told: its call's parameter as instantiated (a reference
     // to non-const: a reference kept).
@@ -10984,14 +10975,14 @@ void CVerification::entriesLost(const CInstruction &Made, CState &S) {
       if ((Made.Replaced >> k) & 1)
         Judge(Made.Operands[k], EHow::Removed, ClassOf(k), JudgeHolder);
     // What writes the bytes of what its first argument designates, ends it or
-    // makes it again (placementOfCallee, the walk's list: `memset`,
-    // `std::destroy_at`, `std::construct_at`, ...).
+    // makes it again (placementOfCallee: `memset`, `std::destroy_at`,
+    // `std::construct_at`, ...).
     if (const EPlacement Placement = placementOfCallee(Called);
         Placement != EPlacement::None && CalledShift < Made.Operands.size())
       Judge(Made.Operands[CalledShift], EHow::Removed, nullptr,
             JudgeHolder | JudgeFlagOverwritten |
                 (Placement == EPlacement::Ends ? JudgeEnds : 0u));
-    // (Assignment 84) The reserved placement allocation function of a `new`
+    // The reserved placement allocation function of a `new`
     // with a placement (`operator new(std::size_t, void *)`, by its
     // declaration): what its pointer designates is made again there; of the
     // phase flags it holds (the object made, of a class with a constructor or
@@ -11104,7 +11095,7 @@ void CVerification::entriesLost(const CInstruction &Made, CState &S) {
     // A data member of a collection (its representation) written from
     // outside its class: the object of a function that isn't const, an
     // argument for a changeable reference or pointer (the coordinator's
-    // decision 3, Assignment 63).
+    // decision 3).
     for (unsigned k = 0; k < Made.Operands.size(); ++k) {
       bool bChanges = false;
       if (k < CalledShift)
@@ -11120,8 +11111,8 @@ void CVerification::entriesLost(const CInstruction &Made, CState &S) {
         Judge(Made.Operands[k], EHow::Removed, nullptr, JudgeRepresentation);
     }
     // A member function of a holder that replaces or ends what it holds
-    // (replacesHeld, the walk's definition: by name, of an owner of
-    // OwnerTypes or a bodiless one that isn't const).
+    // (replacesHeld: by name, of an owner of OwnerTypes or a bodiless one
+    // that isn't const).
     // (Of a record that isn't an owner: what it holds by value, not the
     // elements a container's template arguments give.)
     if (Made.Op == EOp::Call && CalledShift && !Made.Operands.empty() &&
@@ -11185,7 +11176,7 @@ void CVerification::entriesLost(const CInstruction &Made, CState &S) {
       silent(ESilent::GivesBack, Made);
       break;
     }
-    // A call of code that isn't known (Assignment 67, A2): through a pointer
+    // A call of code that isn't known: through a pointer
     // to a function or a member function, unless the solver resolves it to
     // exactly one function (then a call of that function), or a virtual
     // call that isn't final: what it is given is handed out, the holders
@@ -11221,7 +11212,7 @@ void CVerification::entriesLost(const CInstruction &Made, CState &S) {
           Callee && k >= Shift && k - Shift < Callee->getNumParams()
               ? Callee->getParamDecl(k - Shift)->getType()
               : QualType();
-      // (Assignment 75, the coordinator's decisions on the definition audit:
+      // (the coordinator's decisions on the definition audit:
       // code that isn't known keeps what it is given: given away (X3, O4); a
       // pointer given by a reference to it, which the callee can keep or
       // re-point, is kept (O2: given away in a constructor).)
@@ -11249,7 +11240,7 @@ void CVerification::entriesLost(const CInstruction &Made, CState &S) {
     // decide, a listed container's own operand; nor what is moved from,
     // swapped, exchanged or written whole, judged above; not a listed
     // container's own function, whose lists decide.)
-    // (Also of a generic callee without a body here (Assignment 68 item 2):
+    // (Also of a generic callee without a body here:
     // its body, wherever it is, is exempt by the same predicate, so its call
     // is the one place the holder's change can be judged. A callee that isn't
     // generic in the holder is judged nothing here: its body, in the unit
@@ -11284,8 +11275,7 @@ void CVerification::entriesLost(const CInstruction &Made, CState &S) {
       Construction = constructionOf(Written, Context);
     // (A placement function that makes an object where its first argument
     // points, `std::construct_at(p, Args...)`: its other arguments are that
-    // construction's, of the class it points to (Assignment 75, the sixth
-    // review's S9 and C2).)
+    // construction's, of the class it points to.)
     if (!Construction && Callee && !bUnknownCallee &&
         placementOfCallee(Callee) == EPlacement::Ends &&
         Callee->getNumParams() > 1 &&
@@ -11384,8 +11374,7 @@ void CVerification::entriesLost(const CInstruction &Made, CState &S) {
       for (unsigned k = 0; k < Made.Operands.size(); ++k) {
         // (Of a listed container's function, the lists decide what it does
         // to the container, its object (and a listed container given):
-        // every other operand is given to code like any other, Assignment
-        // 72, the fifth review's A3.)
+        // every other operand is given to code like any other.)
         if (llvm::is_contained(Listed, k) ||
             (k < 32 && ((Made.Replaced >> k) & 1)) ||
             (bContainerDecides && k < Shift)) {
@@ -11400,7 +11389,7 @@ void CVerification::entriesLost(const CInstruction &Made, CState &S) {
         // (Bound to an rvalue reference: the object itself is what is moved
         // from, judged above; what it refers or points to, from depth 1, is
         // given to the generic code as any operand's: `fg_Keep(&mp_State)`
-        // of a forwarding `T &&` (Assignment 69).)
+        // of a forwarding `T &&`.)
         Judge(Made.Operands[k], EHow::Given, nullptr, JudgeGeneric, {},
               Through,
               k < 32 && ((Made.RvalueBound >> k) & 1) ? 1u : 0u);
@@ -11556,7 +11545,7 @@ void CVerification::entriesLost(const CInstruction &Made, CState &S) {
     // (A pointer in such a temporary, bound to a reference to a pointer,
     // `T *&&`, `T *const &`, a forwarding `T &&`: the callee is given the
     // pointer's slot, from which it can keep the pointer: a keeping, given
-    // away in a constructor (NY3, the coordinator's decision, Assignment 86);
+    // away in a constructor (NY3, the coordinator's decision);
     // a holder's address there as before.)
     if (!Into.isNull() && Into->isRecordType())
       Judge(Made.Operands[0], bArgument ? EHow::Given : EHow::Kept,
@@ -11686,8 +11675,7 @@ void CVerification::entriesLost(const CInstruction &Made, CState &S) {
     break;
   // A pointer to a member the rows follow formed: what is done through it
   // isn't followed, so a removal through it can't be verified against the
-  // pointers declared DMibActorEntryCleared of it (as the walk's record of
-  // the formation, met by no removal, had it).
+  // pointers declared DMibActorEntryCleared of it.
   case EOp::FormFn: {
     const auto *Field = dyn_cast_or_null<FieldDecl>(Made.Declaration);
     // (A pointer to a function formed: its calls are calls, of the function
@@ -12140,10 +12128,10 @@ void CVerification::genericHolders(
       Held);
   // (And the classes of a container's elements that hold such members, the
   // holders it holds: given to generic code with it, `fg_ResetVector(
-  // mp_Holders)` of a `TCVector<CState>`, Assignment 69's A2; of a listed
+  // mp_Holders)` of a `TCVector<CState>`; of a listed
   // container or an owner of OwnerTypes, whose elements the lists say. Its
   // own member functions are generic in them too: their bodies are exempt,
-  // the lists decide at the user's call (Assignment 75). A class no list
+  // the lists decide at the user's call. A class no list
   // names holding a pointer to a holder points to one judged where its
   // address was kept.)
   llvm::SmallVector<const FieldDecl *, 4> HeldFields, ElementFields;
@@ -12157,8 +12145,8 @@ void CVerification::genericHolders(
       Held.push_back(Declaring->getCanonicalDecl());
   // (And of an owner that refers to an object, of any kind (shared, weak,
   // `pointer`): the holder classes of what it refers to, which generic code
-  // given the owner reaches through it (Assignment 75, the sixth review's
-  // A2); "holds nothing" is of ending or replacing the owner itself.)
+  // given the owner reaches through it; "holds nothing" is of ending or
+  // replacing the owner itself.)
   QualType Referred;
   if (bReferent &&
       referringOwner(classOf(Type.getNonReferenceType()), &Referred) &&
@@ -12204,7 +12192,7 @@ bool CVerification::genericCallee(
 /// behind its own pointer member, `mp_Pool.mp_pImpl->m_Count`): what is done
 /// there can't be followed and is given away, in any function
 /// (actor-phase.rst: "to anything else ... a change through it ... is
-/// reported as given away"; Assignment 69).
+/// reported as given away").
 static bool pastOwnPointer(const CPlace &Place, const FieldDecl *Member) {
   for (size_t i = 0; i < Place.Path.size(); ++i)
     if (Place.Path[i].Kind == EStep::Field &&
@@ -12229,7 +12217,7 @@ static bool pastOwnPointer(const CPlace &Place, const FieldDecl *Member) {
 
 /// The collection the member the rows follow at step \p i of \p Path is (of a
 /// member that names its referent, entriesReferring, what it names: its
-/// dereference is that collection, Assignment 63's decision 2) and the step
+/// dereference is that collection) and the step
 /// past it and its base steps where its representation would start (\p Next).
 static const CXXRecordDecl *representationOf(llvm::ArrayRef<CStep> Path,
                                              size_t i, const FieldDecl *Member,
@@ -12262,7 +12250,7 @@ static bool entryOfFollowed(const CPlace &Place) {
 
 QualType CVerification::holderTypeOf(unsigned Place) const {
   // (The one accessor: an entry's type is its element's, the solver's
-  // stepType, Assignment 72.)
+  // stepType.)
   return Solver.placeType(Place);
 }
 
@@ -12305,7 +12293,7 @@ bool CVerification::genericRoot(unsigned Place, QualType Type) const {
   // predicate.)
   llvm::SmallVector<const CXXRecordDecl *, 4> Classes;
   genericHolders(Type, Classes);
-  // (Assignment 76, F2: and the holders the place's type is made of by its
+  // (and the holders the place's type is made of by its
   // template arguments, at any depth (`TCAggregate<TCSharedPointer<CH>>`, the
   // storage of a future's result): the type depends on the template's
   // parameters along the object's own structure, so what the template does
@@ -12337,7 +12325,7 @@ bool CVerification::genericRoot(unsigned Place, QualType Type) const {
       }
     }
   }
-  // (Assignment 82, the coordinator's decision on F2: a closure written in a
+  // (a closure written in a
   // template's instantiation is generic code of what that instantiation is
   // made of, at any depth (T14), as well as of its own captures: the future
   // and promise templates' internal closures are generic code of the holder
@@ -12406,7 +12394,7 @@ void CVerification::entriesHolder(const CInstruction &Made, EEntriesHow How,
   if (Type.isNull())
     Type = Referred;
   // (A place whose type can't be told in a followed collection's storage:
-  // that collection's, judged as it, Assignment 75.)
+  // that collection's, judged as it.)
   if (Type.isNull())
     return entriesTypeless(Made, How, Place, At);
   Type = Type.getNonReferenceType();
@@ -12418,15 +12406,14 @@ void CVerification::entriesHolder(const CInstruction &Made, EEntriesHow How,
   // what an owner of it refers to is that owner's value (the solver's
   // OwnerRefers: a copy, an assignment or a share of another owner gives
   // what that one refers to): only its own place's `Deref` is its own; any
-  // other object it refers to is judged as that object (Assignment 72).
+  // other object it refers to is judged as that object.
   if (entriesOwnLocal(Place)) {
     // (Handed out: given, kept, given away. Not its own end nor its
     // replacing: what it referred to before an assignment isn't what the
     // solver's OwnerRefers joins over the whole root, so a removal through
     // it stays the own local's.)
     // (Of any owner that refers to an object, the weak and `pointer` kinds
-    // too: what it refers to is handed out with it, Assignment 75, the sixth
-    // review's S17.)
+    // too: what it refers to is handed out with it.)
     QualType Owned =
         Class->hasDefinition() ? ownedType(Class) : QualType();
     if (QualType Referred; Owned.isNull() && Class->hasDefinition() &&
@@ -12509,8 +12496,8 @@ void CVerification::entriesHolder(const CInstruction &Made, EEntriesHow How,
   phaseHeldEntries(Type, Held, Elements, Context);
   // (Handed out, an owner that refers to an object of the weak or `pointer`
   // kind, which holds nothing: what it refers to is handed out with it, as
-  // another object's (not the own object's, not by value; Assignment 75,
-  // the sixth review's A2 and S17). Its end or replacing ends nothing.)
+  // another object's (not the own object's, not by value). Its end or replacing
+  // ends nothing.)
   llvm::SmallVector<const FieldDecl *, 4> ReferredHeld;
   if (QualType Of; How != EHow::Removed && !bInside &&
                    referringOwner(Class, &Of) && !Of.isNull() &&
@@ -12564,7 +12551,7 @@ void CVerification::entriesHolder(const CInstruction &Made, EEntriesHow How,
                    bByValue);
   if (bInside)
     bByValue = false;
-  // (Assignment 83, T6) The member that holds it, named in the text: the
+  // The member that holds it, named in the text: the
   // last member of its path (past a dereference: an owner's, what it owns).
   const FieldDecl *HolderMember = nullptr;
   bool bHolderThroughOwner = false;
@@ -12586,8 +12573,8 @@ void CVerification::entriesHolder(const CInstruction &Made, EEntriesHow How,
   // reference to.)
   if (HolderMember && Class->hasDefinition() && !ownedType(Class).isNull())
     bHolderThroughOwner = true;
-  // What ends with it as a whole, the pointers it holds too (as the walk's
-  // record has it): the holder ended, or an owner of OwnerTypes, whatever is
+  // What ends with it as a whole, the pointers it holds too: the holder
+  // ended, or an owner of OwnerTypes, whatever is
   // done with it.
   const QualType Whole =
       bEnds || (!bInside && Class->hasDefinition() &&
@@ -12603,7 +12590,7 @@ void CVerification::entriesHolder(const CInstruction &Made, EEntriesHow How,
     const bool bOfReferred = llvm::is_contained(ReferredHeld, Member) &&
                              !llvm::is_contained(HeldOwn, Member);
     const bool bMemberOwn = bOwn && !bOfReferred;
-    // (Assignment 83) What else the text says: the holder replaced or ended
+    // What else the text says: the holder replaced or ended
     // (T6), or a function of the member's phases on another object (T5).
     const llvm::SaveAndRestore<EChangeDetail> Detail(
         ReportDetail,
@@ -12707,10 +12694,10 @@ void CVerification::entriesFinding(const CInstruction &Made, EEntriesHow How,
     return entriesInside(Made, How, Place, Of, At, Key, S);
   // The member of a holder generic code was given (genericRoot: by a
   // parameter generic in the holder's class): judged at the callers
-  // (Assignment 67, A3 and C1). Not a member of an actor: generic code given
+  //. Not a member of an actor: generic code given
   // the whole actor is exempt only for what it does to the whole object (its
   // ending, entriesHolder); a use of one of its annotated members is judged in
-  // the body like in any function (Assignment 69, the third review's A4).
+  // the body like in any function.
   if (const int Object = memberObjectOf(Place, Member); Object >= 0) {
     const QualType ObjectType = Solver.placeType(static_cast<unsigned>(Object));
     const CXXRecordDecl *ObjectClass =
@@ -12791,14 +12778,14 @@ void CVerification::entriesJudge(const CInstruction &Made, EEntriesHow How,
   using EHow = EEntriesHow;
   const bool bMakes = madeClass() != nullptr;
   // (Somewhere in the member's representation, the `Any` 3 right after it:
-  // what a function of it on neither entry list gives (Assignment 68, A6),
+  // what a function of it on neither entry list gives,
   // of any class.)
   const bool bRepresentation =
       Place >= 0 &&
       inRepresentation(Solver.place(static_cast<unsigned>(Place)), Member);
   // (Of the class the instruction takes it as, a base of it or one derived
   // from it: a cast to a derived class, `static_cast<CMapDerived &>(
-  // mp_Items)`, is the same object (Assignment 75, the sixth review's A4).
+  // mp_Items)`, is the same object.
   // Of an unrelated class it is what the solver joins into an operand's
   // value: the collection taken as an unrelated class needs a conversion of
   // its address, judged where it is formed.)
@@ -12836,7 +12823,7 @@ void CVerification::entriesJudge(const CInstruction &Made, EEntriesHow How,
     return bOwn && !bMakes && Credits && Credits->RemovesFrom &&
            Credits->RemovesFrom(IR.Owner, Member);
   };
-  // (Assignment 83) What else the text says: a function of the member's
+  // What else the text says: a function of the member's
   // phases on another object (T5); a removal by a key made fresh here for the
   // collection with which no entry was added (T4).
   const llvm::SaveAndRestore<EChangeDetail> Detail(
@@ -12979,7 +12966,7 @@ const FieldDecl *CVerification::entriesStorage(unsigned Place, bool &bOwn,
       return nullptr;
     // (Everything reachable under it without an entry step is its
     // representation, through the dereferences of its own pointers too,
-    // `&mp_Pool.mp_pImpl->m_Count` (Assignment 67, A5): what a function of
+    // `&mp_Pool.mp_pImpl->m_Count`: what a function of
     // it gives of an entry is the entry step.)
     for (size_t j = Next + 1; j < Written.Path.size(); ++j)
       switch (Written.Path[j].Kind) {
@@ -13124,7 +13111,7 @@ void CVerification::entriesViews(const CInstruction &Made, CState &S,
         // named (its caller's call of a function that isn't generic judges
         // nothing), and so is what an owner of OwnerTypes owns (made by
         // `new`, its address kept by no judged store: the holder the owner
-        // holds, as heldFields has it; Assignment 68 item 4).)
+        // holds, as heldFields has it).)
         const CPlace &Named = Solver.place(Place);
         // (Not an entry of a collection the rows follow, which is no view of
         // it (the stated limits: a pointer to an entry is no view of the
@@ -13138,7 +13125,7 @@ void CVerification::entriesViews(const CInstruction &Made, CState &S,
         }
         // (Only of a keeping or a return: a holder reached through a loaded
         // pointer given to code is judged at that call like a named one,
-        // Assignment 75, the coordinator's decision on LIM-1.)
+        // The coordinator's decision on LIM-1.)
         if ((How == EEntriesHow::Kept || How == EEntriesHow::KeptView) &&
             loadedHolder(Place)) {
           silent(ESilent::LoadedHolder, Made);
@@ -13308,7 +13295,7 @@ bool CVerification::ownerNewAtUse(unsigned Owner) {
   const auto It = KeyWritesOf.find(Owner);
   // (Its address used where this index can't see what writes it (stored,
   // converted): only where such a use is on a way to this use, past no end
-  // of the owner (Assignment 82, the coordinator's decision on F8: the proof
+  // of the owner (the proof
   // looks at the way from the owner's making to the use; what the owner is
   // given to after the use doesn't matter. A use of the address before a
   // making on such a way stays: a making writes the same storage.)
@@ -13543,7 +13530,7 @@ void CVerification::entriesReport(const CInstruction &Made,
              /*bGenericInEnclosing=*/true);
   if (Kind == CRowFinding::EKind::Changed)
     entriesHandOut(Made, How, Finding);
-  // (Assignment 83) What else the change's text says; a handle kept in a
+  // What else the change's text says; a handle kept in a
   // member: that member (H9 with H2, the tenth review's T2).
   if (Kind == CRowFinding::EKind::Changed && Finding.HandOut == EHandOut::None) {
     Finding.Detail = ReportDetail;
@@ -13614,7 +13601,7 @@ void CVerification::entriesHandOut(const CInstruction &Made, EEntriesHow How,
     Finding.HandOut = EHandOut::Converted;
     if (Made.Result && Made.Result < IR.RegisterSources.size())
       Finding.ThroughValue = IR.RegisterSources[Made.Result];
-    // (Assignment 83, T8) Stored into a local whose value only a cast back
+    // Stored into a local whose value only a cast back
     // reads: the removal through that cast is reached through the local.
     Finding.ThroughLocal = convertedInto(Made);
     return;
@@ -13640,7 +13627,7 @@ void CVerification::entriesHandOut(const CInstruction &Made, EEntriesHow How,
       return;
     }
     // H3: a local that a closure captures by reference (a store into it is
-    // judged where it is made only then). (Assignment 83, T1 and T7: chosen
+    // judged where it is made only then). (chosen
     // by the local's own facts: a local, or a member of one, whose address
     // leaves otherwise, given to a function or kept, is put there, H8.)
     if (Into.Root == ERoot::Local &&
@@ -13734,7 +13721,7 @@ const VarDecl *CVerification::throughLocal(COperand Operand) const {
     case EOp::Base:
       Operand = stepBase(*Defined);
       continue;
-    // (Assignment 83, T8) A cast back of what was loaded: the same object.
+    // A cast back of what was loaded: the same object.
     case EOp::Pointer:
       if (Defined->Operands.empty())
         return nullptr;
@@ -14015,7 +14002,7 @@ const CXXRecordDecl *CVerification::closureFollows(const CInstruction &Made,
   if (Made.Op != EOp::Store || Made.Operands.empty() ||
       Made.Target.Kind != EOperand::Place)
     return nullptr;
-  // (Assignment 85, D1) A store into a pointer local after the closure that
+  // A store into a pointer local after the closure that
   // captures it by reference captured it: what it points to (depth 0 of the
   // store) is what the local holds, seeded for the closure's root as what
   // the maker stores into it (CClosureSeeds::Holds) when the closure names
@@ -14170,7 +14157,7 @@ void CVerification::entriesCleared(const CInstruction &Made,
   if (Pointers.empty())
     return silent(ESilent::ClearedNotARemoval, Made);
   // (Of the root's own local by value, `A.m_Items` of `CHolder A;`: its own
-  // object, as the walk's record leaves it.)
+  // object.)
   if (bLocal)
     return silent(ESilent::OwnLocalCopy, Made);
   if (!hasRow(Rows, EAnnotation::ActorEntryCleared, ECell::Sink,
@@ -14532,7 +14519,7 @@ bool CVerification::freshKeyWrite(const CReachingStore &Write, unsigned Place,
                          ? Met->second
                          : Single(Call.Operands[Fact.Operand]);
       // The entry added with it, to the same collection (none: the text of
-      // the removal says so, Assignment 83's T4).
+      // the removal says so).
       if (!freshKeyAdded(Place, Call, Call.Operands[Fact.Operand], Of)) {
         bFreshNotAdded = true;
         return false;
@@ -14675,7 +14662,7 @@ bool CVerification::keyWrites(unsigned Place,
             }))
           Out.push_back(Write);
     // (A pointer member whose address the unit keeps or gives: what may
-    // write it through that address, Assignment 68, A7.)
+    // write it through that address.)
     if (const CPlace &Named = Solver.place(Each);
         !Named.Path.empty() && Named.Path.back().Kind == EStep::Field)
       if (const auto *Field =
@@ -15002,7 +14989,7 @@ bool CVerification::sameWrites(unsigned Place,
     // of the member on a way from its making (the maker re-pointing it after
     // the removing closure was made), and is a write where its own body
     // writes the member (writesField of each call operator the unit has; one
-    // not instantiated here can't be told: a write). Assignment 82, P02:
+    // not instantiated here can't be told: a write).
     // `[this, SubscriptionID]` of a pimpl's `g_ActorSubscription` cleanup,
     // which removes from what the unique owner owns, made last.)
     auto Binding = [&](const CReachingStore &Each) -> const CXXRecordDecl * {
@@ -15155,8 +15142,7 @@ bool CVerification::derefsUnchanged(unsigned Place,
     // member. The coordinator's decision B6 + C6, as made precise after the
     // eighth review's R1.)
     // (And the own object's unique owner of its pimpl, read on the own
-    // object: the same object across suspensions alike, R5 (6) "design 1",
-    // Assignment 81 item 4.)
+    // object: the same object across suspensions alike, R5 (6) "design 1".)
     if (!sameWrites(static_cast<unsigned>(Pointer), First, Second,
                     ownActorMemberRead(static_cast<unsigned>(Pointer)) ||
                         ownUniqueOwnerRead(static_cast<unsigned>(Pointer))))
@@ -15374,7 +15360,7 @@ bool CVerification::sameForm(const COperand &Left, const COperand &Right,
     return sameForm(A.Target, B.Target, Depth + 1);
   // (Of a local, which may be given another value between, the same
   // identity: loaded from it with no write of it on a way between, a loop's
-  // variable within one turn (Assignment 70; the places tell other values
+  // variable within one turn (the places tell other values
   // apart); a local reference is never bound again.)
   case EOp::Load:
     // (Loaded from the same place with the same writes reaching both: a
@@ -15399,7 +15385,7 @@ bool CVerification::sameForm(const COperand &Left, const COperand &Right,
         return false;
     }
     return sameForm(A.Target, B.Target, Depth + 1);
-  // (Assignment 72) Two calls giving the element of one constant key of a
+  // Two calls giving the element of one constant key of a
   // listed collection (`mp_HM[1]` and `mp_HM[1]`): the same element while
   // the collection isn't changed between: the same writes of each place its
   // object designates reach both and none is on a way between, but such a
@@ -15976,7 +15962,7 @@ void CVerification::entriesUnlinked(const CInstruction &Made, CState &S,
     }
     const CPlace &Place = Solver.place(Target.id());
     // (The place or what it is part of is of a listed container's type: an
-    // entry of one, whose own type is its element's, Assignment 72.)
+    // entry of one, whose own type is its element's.)
     bool bListType = false;
     for (int Up = static_cast<int>(Target.id()); Up >= 0 && !bListType;
          Up = Solver.parentOf(static_cast<unsigned>(Up))) {
@@ -15998,7 +15984,7 @@ void CVerification::entriesUnlinked(const CInstruction &Made, CState &S,
                           0),
                  Context);
     });
-    // (Of no list the solver knows: judged by type below, Assignment 75: a
+    // (Of no list the solver knows: judged by type below: a
     // target whose list can't be told is so whatever the others are.)
     if (!bInList) {
       bUnknownList = true;
@@ -16024,7 +16010,7 @@ void CVerification::entriesUnlinked(const CInstruction &Made, CState &S,
       }))
     return silent(ESilent::RemovedFromReceiver, Made);
   // Of an entry whose list can't be told (a parameter, what a call gave): by
-  // type, as the walk has it, a removal from every member declared
+  // type, a removal from every member declared
   // DMibActorEntries of the receiving list's class, on the own object.
   const CXXRecordDecl *Class = classOf(Made.ObjectType);
   if (!Class)
@@ -16040,8 +16026,8 @@ void CVerification::entriesUnlinked(const CInstruction &Made, CState &S,
       return silent(ESilent::NotOfTheClass, Made);
     // (The receiving list itself, the member on the own object: an entry
     // that was in it is moved within it, which removes nothing; one of
-    // another member of the class is that member's removal (Assignment 76,
-    // U5: an entry unlinked into the same list is a move).)
+    // another member of the class is that member's removal (an entry unlinked
+    // into the same list is a move).)
     if (llvm::any_of(Receiving, [&](unsigned List) {
           const CPlace &Into = Solver.place(List);
           const int Up = Solver.parentOf(List);
@@ -16451,7 +16437,7 @@ void CVerification::addHandle(unsigned Place, CHandleOf Source,
   const llvm::SaveAndRestore<bool> FollowsInPlace(
       bDeferredInPlace, Follows ? false : bDeferredInPlace);
   if (!bFollowed) {
-    // (Assignment 83, T2) Kept in a member: that member (H9 with H2).
+    // Kept in a member: that member (H9 with H2).
     const auto *Member =
         !Object.Path.empty() && Object.Path.back().Kind == EStep::Field
             ? dyn_cast_or_null<FieldDecl>(Object.Path.back().Declaration)
@@ -16776,8 +16762,7 @@ void CVerification::entriesHandleUse(const CInstruction &Made,
       return silent(ESilent::HandleCarried, Made);
     }
     // A constructor of a local object given it: that object carries it (a
-    // removal through it is judged where made; Assignment 64, the
-    // coordinator's decision replacing Assignment 61's (iv)).
+    // removal through it is judged where made).
     if (Made.Op == EOp::Construct && Made.Target.Kind == EOperand::Place) {
       const CPlace &Into = Solver.place(Made.Target.Id);
       if ((Into.Root == ERoot::Local || Into.Root == ERoot::Temporary) &&
@@ -16786,7 +16771,7 @@ void CVerification::entriesHandleUse(const CInstruction &Made,
     }
     // Given to any other function, by value or by reference, const or not,
     // with or without a body: a hand-out (a copy made of it there can remove
-    // anywhere; Assignment 64, replacing Assignment 61's (iv)).
+    // anywhere).
     // (What its parameter takes it as: a scalar, `Iter->f_Key()`, or an
     // object that neither is nor holds one of the handle's class, a part of
     // it the solver joins the handle's place into, `Address.m_URL` of `auto
@@ -16822,7 +16807,7 @@ void CVerification::entriesHandleUse(const CInstruction &Made,
     }
     // (In a constructor or destructor a handle given by value, or to a
     // function whose body isn't seen, may be kept past it: given away,
-    // Assignment 75, the coordinator's O3. One given by reference to a body
+    // The coordinator's O3. One given by reference to a body
     // that is seen is used there, while the object is made.)
     bool bMayKeep = !Callee || !Callee->hasBody();
     if (!bMayKeep) {
@@ -17082,10 +17067,9 @@ bool CVerification::removalCleared(unsigned iBlock, unsigned iIndex,
   // actor, which can set the pointer or read it); a store into anything
   // but a local (it can be the pointer), unless into a member of a number or
   // enumeration type reached by its name (the definition's list; not one of
-  // a union that holds the pointer, which writes the pointer's storage:
-  // Assignment 75 reverses Assignment 68's review 1 a02:24); the end of an
-  // object whose destructor isn't trivial. A construction or the end of an
-  // object of Member's own class (a value a removal assigns, `Member = {}`,
+  // a union that holds the pointer, which writes the pointer's storage);
+  // the end of an object whose destructor isn't trivial. A construction or the
+  // end of an object of Member's own class (a value a removal assigns, `Member = {}`,
   // and its temporary's end) runs the collection's own code, trusted as its
   // accessors are. The clearing of another pointer declared so of Member on
   // the same object, `X.m_pSecond = nullptr`, is the same condition, of
@@ -17143,8 +17127,8 @@ bool CVerification::removalCleared(unsigned iBlock, unsigned iIndex,
         Each.Operands.size() == 1)
       return true;
     // By name, what RemovingMethods doesn't name; of the operators, the
-    // lookups and insertions `operator[]` and `operator()`, as the walk takes
-    // them, `X.Member[Key]` (the list knowledge's own facts, ListEffects:
+    // lookups and insertions `operator[]` and `operator()`, `X.Member[Key]`
+    // (the list knowledge's own facts, ListEffects:
     // isRemovingName, isLookupOperator).
     const auto *Method = dyn_cast<CXXMethodDecl>(Function);
     if (!Method || Method->isStatic() || Each.Operands.empty() ||
@@ -17240,8 +17224,7 @@ bool CVerification::removalCleared(unsigned iBlock, unsigned iIndex,
                Made && Made->Op == EOp::Field)
         Stored = dyn_cast_or_null<FieldDecl>(Made->Declaration);
       // (Not a member of a union that holds the pointer: it writes the
-      // pointer's storage, Assignment 75, the coordinator's decision on the
-      // definition audit.)
+      // pointer's storage.)
       if (Stored &&
           (Stored->getType()->isArithmeticType() ||
            Stored->getType()->isEnumeralType()) &&

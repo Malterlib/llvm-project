@@ -280,9 +280,9 @@ std::vector<CRoot> rootsOf(ASTContext &Context,
 /// names a declaration, an explicit `this` or a call whose type (or what it
 /// refers or points to) \p Holds accepts, or has a cast that can remove const
 /// to a type (or what it refers or points to) \p CastTo accepts; or (\p
-/// FlagSink, the phase rows' holders of a phase flag, Assignment 84) has a
+/// FlagSink, the phase rows' holders of a phase flag) has a
 /// sink of such a holder that \p FlagSink accepts (malterlib-actor-phase's
-/// matcher's record of them, Assignment 86): an argument of a holder bound
+/// matcher's record of them): an argument of a holder bound
 /// to a parameter of rvalue-reference type (moved out), a `new` with a
 /// placement (its placement argument's pointee or the type it makes), a
 /// placement function's call (placementOfCallee: its first argument's

@@ -1,10 +1,9 @@
-// RUN: %check_clang_tidy -std=c++23-or-later %s malterlib-actor-phase %t -- -config="{CheckOptions: {malterlib.OptionsFile: '%S/Inputs/ClangTidyOptions.yaml', malterlib-actor-phase.DebugPhaseRows: on}}" -- -I %S/Inputs
+// RUN: %check_clang_tidy -std=c++23-or-later %s malterlib-actor-phase %t -- -config="{CheckOptions: {malterlib.OptionsFile: '%S/Inputs/ClangTidyOptions.yaml'}}" -- -I %S/Inputs
 
-// Assignment 76 (the real-code edit audit's A23, CloudManager_Protocol.cpp:459): a `co_return` of braces with
-// designators, `co_return {.m_A = 1}`, was refused ("a designated initializer of an array element") because the subset
-// walk went into the written operand, the syntactic form of the braces; what runs is the promise call, given the
-// operand (its semantic form), which the lowering lowers. The root is analysed now, so the rows report its removal
-// (the audit's :333, before only the walk's). W: reported; C: not.
+// A `co_return` of braces with designators, `co_return {.m_A = 1}`, isn't refused as "a designated initializer of an
+// array element": the subset walk doesn't go into the written operand, the syntactic form of the braces; what runs is
+// the promise call, given the operand (its semantic form), which the lowering lowers. The root is analysed, so its
+// removal is reported. W: reported; C: not.
 
 #include "malterlib-actor-phase.h"
 

@@ -108,7 +108,7 @@ static bool listedOwnCode(const Decl *Code, const ASTContext &Context,
                           const CListLists *Lists);
 
 /// The reason a root is refused for the phase rule when its solve passed the
-/// budget \p Which (Assignment 74; CSolveBudget): of its work, of the places
+/// budget \p Which (CSolveBudget): of its work, of the places
 /// it made, or a callee's summary it applies passed its own.
 static const char *phaseBudgetReason(CSolverStats::EBudget Which) {
   switch (Which) {
@@ -348,7 +348,7 @@ public:
                  &Engine.Credits, this);
     Solver->solve();
     Solver->release();
-    // (Past its budget, Assignment 74: a default that isn't analysed; every
+    // (Past its budget: a default that isn't analysed; every
     // root applying it is refused, as for any default not analysed.)
     if (Solver->overBudget()) {
       OverBudgetDefaults[Key] = Solver->stats().PhaseBudget;
@@ -380,7 +380,7 @@ public:
       return nullptr;
     // (A listed collection's or an owner's own code is never walked: the
     // lists and the owner facts decide its calls' results, stores and
-    // conversions; Assignment 76, D3.)
+    // conversions.)
     if (listedOwnCode(Definition, Engine.Context, Engine.Lists))
       return nullptr;
     std::unique_ptr<CCallee> &Slot = Callees[Definition];
@@ -450,7 +450,7 @@ public:
       }
       Made.Entry->IR->bCalleeBody = true;
     }
-    // THE LEAST FIXED POINT (Assignment 67, A8): solved from the summary
+    // THE LEAST FIXED POINT: solved from the summary
     // made so far (none: the empty result) until a solve gives the summary
     // it was solved from. A summary that depends on one still being made
     // below it on the stack is that one's partial result: made again when
@@ -469,7 +469,7 @@ public:
                                                   Engine.Contracts, *this);
       Solver->solve();
       Solver->release();
-      // (Past its budget, Assignment 74: no summary; final, so that every
+      // (Past its budget: no summary; final, so that every
       // solve asking it stops whatever the order of the asks.)
       if (Solver->overBudget()) {
         Made.bOverBudget = true;
@@ -619,7 +619,7 @@ private:
     int Depth = -1;
     unsigned Consulted = ~0u;
     bool bFinal = false;
-    /// Its solve passed its budget (Assignment 74): no summary, final.
+    /// Its solve passed its budget: no summary, final.
     bool bOverBudget = false;
     /// While it is on the stack, its round being solved (a number of the
     /// run's, never reused); of a summary that isn't final, each summary on
@@ -792,7 +792,7 @@ static const FunctionDecl *summarizedDefinition(const FunctionDecl *Callee) {
   return Definition;
 }
 
-/// (Assignment 76, D3) Whether \p Code is a listed collection's or an
+/// Whether \p Code is a listed collection's or an
 /// owner's own code: a member function (also a static one) of a class of
 /// NodeStableContainers or a buffer owner (isListedContainer), or of an owner
 /// of OwnerTypes, or a closure written in such a function. The lists and the
@@ -869,7 +869,7 @@ bool CFlowEngine::phaseScoped(const CRoot &Root) {
   // (The rows run only for the sinks of a phase flag's holders, the
   // translation unit declaring no member the collection rule follows: only a
   // root with such a sink in its own code can have a finding; the sink first,
-  // the cheaper question; Assignment 86.)
+  // the cheaper question.)
   if (bPhaseFlagsOnly) {
     const bool bScoped =
         flagSinkMayBeIn(Root) &&
@@ -883,7 +883,7 @@ bool CFlowEngine::phaseScoped(const CRoot &Root) {
     return bScoped;
   }
   // (A listed collection's or an owner's own code: its body isn't judged,
-  // the lists decide at the user's call; Assignment 76, D3.)
+  // the lists decide at the user's call.)
   if (listedOwnCode(ownerOf(Root), Context, Lists)) {
     PhaseScoped[Key] = false;
     return false;
@@ -914,8 +914,8 @@ bool CFlowEngine::phaseScoped(const CRoot &Root) {
       // no member): the rows judge the members it may be.
       [this](QualType Type) { return phaseFollowsType(Type); },
       // A holder of a phase flag moved out, made again or ended by `delete`
-      // (entriesFlag, Assignment 84): its flag taken or overwritten; one the
-      // check's matcher recorded (Assignment 86).
+      // (entriesFlag): its flag taken or overwritten; one the
+      // check's matcher recorded.
       [this](const Expr *E) { return isFlagSink(E); });
   PhaseScoped[Key] = bScoped;
   return bScoped;
@@ -985,7 +985,7 @@ bool CFlowEngine::phaseHoldsType(QualType Type) {
     phaseHeldEntries(Type, Held, Elements, Context, &HoldsNoEntries);
     It->second = !Held.empty() || !Elements.empty();
     // (Or an owner of any kind that refers to such a holder: what it refers
-    // to is handed out with it, Assignment 75, the sixth review's A2.)
+    // to is handed out with it)
     QualType Referred;
     if (!It->second &&
         referringOwner(Type.getNonReferenceType()->getAsCXXRecordDecl(),
@@ -1384,7 +1384,7 @@ void CFlowEngine::run(std::function<void(const CRowFinding &)> Report,
     return;
   bRun = true;
   Defaults->Report = Report;
-  // The phase rows' budget of a solve (Assignment 74): the phase rule's
+  // The phase rows' budget of a solve: the phase rule's
   // options, with its lists.
   if (Lists)
     Defaults->Budget = {Lists->WorkBudget, Lists->PlaceBudget};
@@ -1853,7 +1853,7 @@ void CFlowEngine::run(std::function<void(const CRowFinding &)> Report,
         }
       }
     }
-    // THE BUDGET (Assignment 74): a solve with the phase rows that passed its
+    // THE BUDGET: a solve with the phase rows that passed its
     // budget (CSolveBudget, CSolverStats::PhaseBudget) stopped and judged
     // nothing: the root is refused for the phase rule, reported where the
     // root warns it; its other rules are solved as without the phase rows
@@ -1921,9 +1921,9 @@ void CFlowEngine::run(std::function<void(const CRowFinding &)> Report,
     // A dereference past the solver's path limit into an object holding a
     // member the phase rows follow (CSolverStats::PhaseCuts): no one place
     // names what is reached there, so the root is refused for the phase
-    // rule, reported where the root warns it (Assignment 67, A1).
+    // rule, reported where the root warns it.
     // (Only where the rows judged what was cut: a root that only reads there
-    // is analysed; Assignment 69, the third review's A1.)
+    // is analysed)
     if (const CSolverStats &Solved = Solver.stats();
         !Without && Solved.PhaseCuts && Solved.PhaseCutsJudged) {
       auto bPhase = [](EAnnotation Annotation) {
@@ -1947,7 +1947,7 @@ void CFlowEngine::run(std::function<void(const CRowFinding &)> Report,
       });
       bPhaseRefused = true;
     }
-    // (Assignment 72, the fifth review's C2) A view of a followed place
+    // A view of a followed place
     // stored by a summarized constructor or member function into a frame
     // object that is no cell (CSolverStats::PhaseUncelled): what it holds is
     // lost to the solver, so the root is refused for the phase rule.

@@ -9,7 +9,7 @@
 // The closed list of what a call does to a listed container (EListEffect),
 // apart from listEffectOf (ListEffects.h), which decides it: the lowering
 // records it on its instructions (CInstruction::ListEffects) for the phase
-// rule's rows, without the walk's headers.
+// rule's rows.
 //
 //===----------------------------------------------------------------------===//
 
@@ -22,7 +22,7 @@ namespace clang::tidy::malterlib {
 /// owner of OwnerTypes) it is called on or given, or to a view or an iterator
 /// of one, by the configuration's lists and the callee's declaration
 /// (actor-phase.rst, "What a listed container's function does"): the one
-/// closed list the phase rule's walk asks (listEffectOf). Each value is the
+/// closed list the phase rule asks (listEffectOf). Each value is the
 /// first that applies, in this order of precedence for the object of a call
 /// on the collection; a view and an iterator have their own orders.
 /// What \p Use's operand is to the collection.
@@ -91,7 +91,7 @@ enum class EListEffect {
 };
 
 /// Whether, of a call on a listed container itself with the list effect
-/// \p Effect, the lists decide if its result is an entry (Assignment 68, A6):
+/// \p Effect, the lists decide if its result is an entry:
 /// of a lookup, a const function or a harmless one, a reference, pointer or
 /// iterator it gives is an entry when the entry lists (or IteratorMethods, a
 /// buffer owner's element access) say so, and otherwise a view of the

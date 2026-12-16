@@ -96,10 +96,10 @@ namespace NB
 // CHECK-MESSAGES-DEF: :[[@LINE-1]]:81: warning: 'mp_List' is declared to lose entries only in Destroy, but i{{.*}}
 		void fK18(int _Key) { CE *p = mp_List.f_Find(_Key); fg_Visit(_Key, [&](int) { [](TCList<CE> &L) { L.f_Clear(); }(mp_List); mp_pCurrent = p; }); } // W
 // CHECK-MESSAGES-DEF: :[[@LINE-1]]:101: warning: 'mp_List' is declared to lose entries only in Destroy, but i{{.*}}
-// (The rows' report in the other function of the line, the closure or its maker: the union key is the innermost function, Assignment 75.)
+// (The report in the other function of the line, the closure or its maker: a closure is a function of its own.)
 		void fP18(int _Key) { CE *p = mp_List.f_Find(_Key); [](TCList<CE> &L) { L.f_Clear(); }(mp_List); mp_pCurrent = p; } // W
 // CHECK-MESSAGES-DEF: :[[@LINE-1]]:75: warning: 'mp_List' is declared to lose entries only in Destroy, but i{{.*}}
-// (The rows' report in the other function of the line, the closure or its maker: the union key is the innermost function, Assignment 75.)
+// (The report in the other function of the line, the closure or its maker: a closure is a function of its own.)
 		void fK19(int _Key) { CE *p = mp_List.f_Find(_Key); fg_Visit(_Key, [&](int) { mp_List.~TCList(); new (&mp_List) TCList<CE>(); mp_pCurrent = p; }); } // W
 // CHECK-MESSAGES-DEF: :[[@LINE-1]]:81: warning: 'mp_List' is declared to lose entries only in Destroy, but i{{.*}}
 // CHECK-MESSAGES-DEF: :[[@LINE-2]]:115: warning: 'mp_List' is declared to lose entries only in Destroy, but i{{.*}}

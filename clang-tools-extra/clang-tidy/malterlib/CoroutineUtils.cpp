@@ -9732,7 +9732,7 @@ static bool declaredByDelegatedActorMacro(const Decl *Declaration) {
 }
 
 /// The kinds a name still tells, STOPPED for the coordinator's decision
-/// (REDESIGN-STATE.md Assignment 48 item 2): each is the own object by a
+///: each is the own object by a
 /// convention of the checks that the rule doesn't state yet, so it keeps what
 /// it had. A parameter named for it, `_pThis`, of a static or free function
 /// of a phase, whose every call is checked to give no part of another actor
@@ -13589,7 +13589,7 @@ EEntriesOfMisuse entriesOfMisuse(const Decl *Declared,
   // A data member of a pointer form of a Member that loses entries by Owner
   // (no phase ends: phases only begin, so that is the one way to lose entries
   // in normal operation). A parameter or a result of such a form is a STOPPED
-  // question (REDESIGN-STATE.md Assignment 48 item 3): kept as before.
+  // question: kept as before.
   if (isa<FieldDecl>(Declared) && Shape != EEntriesOfShape::Intrusive &&
       (*annotatedPhases(Of, AnnotationActorEntries) & ActorPhase_Owner))
     return EEntriesOfMisuse::OwnerLoses;

@@ -1,12 +1,12 @@
-// RUN: %check_clang_tidy -std=c++23-or-later %s malterlib-actor-phase %t -- -config="{CheckOptions: {malterlib.OptionsFile: '%S/Inputs/ClangTidyOptions.yaml', malterlib-actor-phase.DebugPhaseRows: on}}" -- -I %S/Inputs
+// RUN: %check_clang_tidy -std=c++23-or-later %s malterlib-actor-phase %t -- -config="{CheckOptions: {malterlib.OptionsFile: '%S/Inputs/ClangTidyOptions.yaml'}}" -- -I %S/Inputs
 
-// Assignment 81 item 2 (the coordinator's D3 decision of 2026-12-13, the real-code audits' F4): a class counts as a
+// A class counts as a
 // listed container's own code when it is nested in it, a function of it the lists say makes it (an iterator, a view),
 // it is the class an entry-giving function gives (its node), or a base of one in the container's namespace. Their
-// functions are never walked; an iterator's or node's access to the entry, its key or its value gives the container's
+// functions are never lowered; an iterator's or node's access to the entry, its key or its value gives the container's
 // entry (no view, no handle); an iterator's removing function is the removal; everything else of theirs reads. The
-// model gives each class bodies here (in the real headers, walking them joined the view into the node the loop
-// variable is: `E.f_Key()` and an entry given to a function were "given away"). Lines marked W must warn, C must not.
+// model gives each class bodies here (lowering them would join the view into the node the loop variable is, so
+// `E.f_Key()` and an entry given to a function would be "given away"). Lines marked W must warn, C must not.
 #include "malterlib-actor-phase.h"
 
 namespace NMib::NRel

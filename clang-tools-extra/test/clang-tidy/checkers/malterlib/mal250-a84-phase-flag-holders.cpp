@@ -1,11 +1,11 @@
 // RUN: %check_clang_tidy -std=c++23-or-later %s malterlib-actor-phase %t -- -config="{CheckOptions: {malterlib.OptionsFile: '%S/Inputs/ClangTidyOptions.yaml'}}" -- -I %S/Inputs
 
-// Assignment 84 item 1 (the coordinator's design A): the phase rows' holder
+// The phase rows' holder
 // judgement reports a held PHASE FLAG where the holder is moved out (bound to
 // a parameter of rvalue-reference type), made again where it is (the reserved
 // placement `new`, a placement function) or ended by `delete`, wherever the
 // rows reach the holder (an accessor's result, an alias, a pointer), with the
-// texts the phase flags' rule had for the holder walk. An assignment, a swap,
+// texts of the phase flags' rule. An assignment, a swap,
 // an exchange, a clearing of an owner and an explicit destructor call stay the
 // rule's own (checkFlagHolderAssignment, at the written target). The unit has
 // no collection declared DMibActorEntries: the rows run for the flags' sinks.

@@ -1,10 +1,9 @@
-// RUN: %check_clang_tidy -std=c++23-or-later %s malterlib-actor-phase %t -- -config="{CheckOptions: {malterlib.OptionsFile: '%S/Inputs/ClangTidyOptions.yaml', malterlib-actor-phase.DebugPhaseRows: on}}" -- -I %S/Inputs
+// RUN: %check_clang_tidy -std=c++23-or-later %s malterlib-actor-phase %t -- -config="{CheckOptions: {malterlib.OptionsFile: '%S/Inputs/ClangTidyOptions.yaml'}}" -- -I %S/Inputs
 
 // D2: a call of a closure held in a local is a call of its body: its result is what the body returns of its captures,
 // translated through the closure object (its `this` capture, its by-copy members, what its by-reference members refer
 // to). The closure's body is lowered as the closure's own root, its `this` the object it captured. W: reported, C: not.
-// A member stepped on a place of another class is never the root's own local's (NG). The walk is silent on every W of
-// NL, so the default (`union`) reports the rows' lines.
+// A member stepped on a place of another class is never the root's own local's (NG).
 #include "malterlib-actor-phase.h"
 using namespace NMib::NConcurrency;
 using CMap = NMib::NContainer::TCMap<int, int>;

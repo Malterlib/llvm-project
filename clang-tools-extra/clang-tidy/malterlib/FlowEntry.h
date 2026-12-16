@@ -45,7 +45,7 @@ struct CEngineFinding {
     /// What holds a member declared `DMibSetInConstructor` replaced or moved
     /// from (FixedHolder).
     HolderChanged,
-    /// (Assignment 84) What holds a phase flag (Declared) moved out
+    /// What holds a phase flag (Declared) moved out
     /// (bFlagMovedOut), made again or ended by `delete`.
     PhaseFlag,
   };
@@ -115,8 +115,8 @@ struct CEngineRun {
 /// a holder of a phase flag in the translation unit (malterlib-actor-phase's
 /// matchers: a move out, a placement or a `delete` of an object that holds
 /// one); where there is one, the phase rows run, whether it declares a
-/// collection DMibActorEntries or not (Assignment 84), and their scoping of
-/// the flags asks them (CFlowEngine::FlagSinks, Assignment 86).
+/// collection DMibActorEntries or not, and their scoping of
+/// the flags asks them (CFlowEngine::FlagSinks).
 CEngineRun runFlowEngine(
     ASTContext &Context, llvm::ArrayRef<llvm::ArrayRef<flow::CRow>> Rules,
     llvm::StringRef DebugExclusions,

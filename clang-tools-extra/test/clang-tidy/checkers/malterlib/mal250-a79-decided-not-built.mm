@@ -1,8 +1,8 @@
-// RUN: %check_clang_tidy -std=c++23-or-later -check-suffixes=ON %s malterlib-actor-phase %t -- -config="{CheckOptions: {malterlib.OptionsFile: '%S/Inputs/ClangTidyOptions.yaml', malterlib-actor-phase.DebugPhaseRows: on}}" -- -I %S/Inputs -fblocks
+// RUN: %check_clang_tidy -std=c++23-or-later %s malterlib-actor-phase %t -- -config="{CheckOptions: {malterlib.OptionsFile: '%S/Inputs/ClangTidyOptions.yaml'}}" -- -I %S/Inputs -fblocks
 
-// The decided verdict for an Objective-C message send given a collection declared DMibActorEntries (the log of
-// 2026-12-13: a message send is a call of code that isn't known), built in Assignment 81 (item 3): the rows give it
-// away in every function, also in a function of the phases and a constructor. The walk (off) is silent.
+// The decided verdict for an Objective-C message send given a collection declared DMibActorEntries: a message send is
+// a call of code that isn't known, so the collection is given away in every function, also in a function of the
+// phases and a constructor.
 #include "malterlib-actor-phase.h"
 using namespace NMib::NConcurrency;
 using CMap = TCMap<CStr, int>;
@@ -24,7 +24,7 @@ struct CApp : CPhaseActor
 	DMibActorPhase(Destroy) TCFuture<int> fp_Destroy() override
 	{
 		[g_pObjTaker take:mp_Items];
-// CHECK-MESSAGES-ON: :[[@LINE-1]]:3: warning: 'mp_Items' is given away here, to 'take:', where the check can't follow it{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Items' is given away here, to 'take:', where the check can't follow it{{.*}}
 		co_return 0;
 	}
 	CState mp_State;
@@ -33,18 +33,18 @@ struct CApp : CPhaseActor
 		[g_pObjTaker read:mp_Items]; // C: by a reference to const, read
 		[g_pObjTaker readState:&mp_State]; // C: a holder by a pointer to const
 		[g_pObjTaker takeState:&mp_State]; // W: a holder by a non-const pointer, given away
-// CHECK-MESSAGES-ON: :[[@LINE-1]]:3: warning: 'm_Items' is given away here, to 'takeState:', where the check can't follow it{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'm_Items' is given away here, to 'takeState:', where the check can't follow it{{.*}}
 		if ([g_pObjTaker count] > 0) // C: what a message gives is no view
 			mp_Items.f_FindEqual(CStr());
 	}
 	void f_Normal()
 	{
 		[g_pObjTaker take:mp_Items];
-// CHECK-MESSAGES-ON: :[[@LINE-1]]:3: warning: 'mp_Items' is given away here, to 'take:', where the check can't follow it{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Items' is given away here, to 'take:', where the check can't follow it{{.*}}
 	}
 	CApp()
 	{
 		[g_pObjTaker take:mp_Items];
-// CHECK-MESSAGES-ON: :[[@LINE-1]]:3: warning: 'mp_Items' is given away here, to 'take:', where the check can't follow it{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Items' is given away here, to 'take:', where the check can't follow it{{.*}}
 	}
 };

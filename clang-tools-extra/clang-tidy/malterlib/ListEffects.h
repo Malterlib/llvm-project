@@ -30,7 +30,7 @@ enum class EListOperand {
   Argument,
 };
 
-/// A call (or a member function only named) and the operand the walk is at.
+/// A call (or a member function only named) and the operand it is asked of.
 struct CListUse {
   /// The function called, or named.
   const FunctionDecl *Callee = nullptr;
@@ -49,12 +49,9 @@ struct CListUse {
   QualType Collection;
   /// Of an iterator, its class.
   const CXXRecordDecl *IteratorClass = nullptr;
-  /// Reached through a pointer or reference data member of the collection
-  /// that isn't to the collection itself.
-  bool bUnfollowable = false;
 };
 
-/// The lists the walk reads, its check's options.
+/// The lists listEffectOf reads, its check's options.
 struct CListLists {
   llvm::ArrayRef<StringRef> RemovingMethods;
   llvm::ArrayRef<StringRef> IteratorMethods;
@@ -85,8 +82,7 @@ struct CListEffect {
 };
 
 /// What the entry lists say of a member function of a listed container
-/// (EntryGivingMethods, EntryAddingMethods; one definition for the walk and
-/// the phase rows).
+/// (EntryGivingMethods, EntryAddingMethods).
 struct CEntryListing {
   /// Its result is an entry of the collection, or a reference, pointer or
   /// iterator to one (EntryGivingMethods; EntryAddingMethods of the kind
@@ -110,20 +106,20 @@ struct CEntryListing {
 /// spelling, `operator[]`).
 /// \p bExact (the phase rows): an entry with an arity names only the
 /// overloads declared with that many parameters, and a const member function
-/// never adds; not exact (the walk's insertion search): every overload of the
-/// name, as before (Assignment 69).
+/// never adds; not exact (the fresh-key credit's insertion search,
+/// InsertionFinder): every overload of the name.
 CEntryListing entryListingOf(const FunctionDecl *Method, bool bExact = true);
 
 /// What \p Use does to the listed container, its view or its iterator: the
 /// one closed list of what the configuration's lists and the callee's
-/// declaration say (EListEffect), never by the walk's state.
+/// declaration say (EListEffect).
 CListEffect listEffectOf(const CListUse &Use, const CListLists &Lists,
                          const ASTContext &Context);
 
 /// Whether the result of the call whose list effect on the collection it is
 /// called on (its object) is \p Effect refers to an entry of it (an element,
 /// its key or value, anything inside them) and to nothing of the collection's
-/// own storage, by the lists alone (Assignment 68, A6): an iterator made of it
+/// own storage, by the lists alone: an iterator made of it
 /// (MakesIterator), a buffer owner's element access (ElementAccess), or what
 /// the entry lists say gives an entry (CListEffect::bListedEntry) of a call
 /// the earlier rows leave a lookup, a const function or a harmless one. A
@@ -147,9 +143,9 @@ bool isLookupOperator(OverloadedOperatorKind Operator);
 /// fresh-key credit's "and added the entry with"): of a function of
 /// EntryAddingMethods (entryListingOf), its argument for the key's parameter;
 /// null of any other call. \p Call is a member call with its operator calls
-/// (memberCallOf(S, true)). One definition, which the walk's insertion search
-/// and the lowering's list facts (CInstruction::CListFact::AddsKeyOperand)
-/// both read.
+/// (memberCallOf(S, true)). One definition, which the fresh-key credit's
+/// insertion search (InsertionFinder) and the lowering's list facts
+/// (CInstruction::CListFact::AddsKeyOperand) both read.
 const Expr *insertedKeyOf(const CMemberCall &Call, bool bExact);
 
 /// Whether \p Type is a reference or pointer through which the collection
@@ -182,7 +178,7 @@ enum class EPlacement {
 };
 
 /// What a call of \p Callee does with what its first argument designates
-/// (EPlacement, by the callee's name), for the walk and the phase rows.
+/// (EPlacement, by the callee's name).
 EPlacement placementOfCallee(const FunctionDecl *Callee);
 
 /// Whether a call of \p Callee gives back what it is given, only looking at
@@ -194,7 +190,7 @@ EPlacement placementOfCallee(const FunctionDecl *Callee);
 bool givesBackGiven(const FunctionDecl *Callee);
 /// Whether \p Callee is a function of MoveFunctions or ForwardFunctions,
 /// each entry matched as written (isNamedAs: a qualified entry names that
-/// function, a bare one any function of that name; Assignment 75).
+/// function, a bare one any function of that name).
 bool listedMoveOrForward(const FunctionDecl *Callee);
 
 /// What an owner of OwnerTypes, of \p Record's type, owns, like `CState` of
@@ -214,7 +210,7 @@ QualType ownerAccessOf(const FunctionDecl *Callee);
 /// ownerAccessOf's are, const, taking nothing, returning a reference or a
 /// pointer), the type it refers to (what the reference or pointer refers to);
 /// else null. It gives the object the pointer refers to, which it doesn't
-/// own (Assignment 71, the fourth review's A2 / C1).
+/// own.
 QualType referredAccessOf(const FunctionDecl *Callee);
 /// Whether \p Record is an owner of OwnerTypes a copy of which refers to the
 /// object its source refers to: of the `shared` or `weak` kind (ownerKindOf)
@@ -225,8 +221,7 @@ bool referringOwner(const CXXRecordDecl *Record, QualType *Referred = nullptr);
 /// The members that \p Holds is true of that an object of \p Type holds,
 /// also in the objects it holds by value or owns through an owning pointer
 /// (ownedType) that isn't to an actor, and its bases: what replacing or
-/// moving the object as a whole changes. The holders of the phase rule, one
-/// definition for its walk and its rows.
+/// moving the object as a whole changes. The holders of the phase rule.
 /// \p Empty, when given: classes known to hold none (with the same \p Holds),
 /// whose objects the walk doesn't enter; a walk that finds none adds every
 /// class it entered (what they hold is closed under the walk).
@@ -239,8 +234,7 @@ void heldFields(QualType Type,
 /// nothing it is given (not `std::invoke`, `std::apply`, `std::bind`,
 /// `std::visit`, `std::async` and the like, nor one given a function, a
 /// function pointer or a class with a call operator): an iterator given to
-/// it, `std::distance`, can't remove there. The walk's and the lowering's
-/// one definition.
+/// it, `std::distance`, can't remove there.
 bool standardCallsNothing(const CallExpr *Call);
 
 /// The types the template instantiations \p Owner's code is in are made
@@ -249,14 +243,7 @@ bool standardCallsNothing(const CallExpr *Call);
 void instantiationTypes(const Decl *Owner,
                         llvm::SmallPtrSetImpl<const clang::Type *> &Out);
 
-/// Whether \p Type, or what it is made from, is one of \p Types
-/// (instantiationTypes).
-bool madeWith(QualType Type,
-              const llvm::SmallPtrSetImpl<const clang::Type *> &Types,
-              const ASTContext &Context);
-
-/// THE ONE PREDICATE OF GENERIC CODE (Assignment 67, A3; replacing
-/// Assignment 65's genericFor): whether \p Function's parameter \p Index
+/// THE ONE PREDICATE OF GENERIC CODE: whether \p Function's parameter \p Index
 /// (~0u: its object) is how generic code is given a holder of class \p Holder:
 /// the parameter's declared type in the template's pattern (a function
 /// template's, a class template's member's, a generic lambda's) depends on
@@ -298,16 +285,15 @@ void holderClasses(QualType Type,
 
 /// The names of the member functions that replace or end what a holder
 /// holds (`mp_pState.f_Clear()`, `f_Detach()` of an owning pointer,
-/// `mp_State.f_CreateNew()` of a `TCOptional<CState>`): the walk's matcher
-/// and replacesHeld read them.
+/// `mp_State.f_CreateNew()` of a `TCOptional<CState>`): the check's matcher
+/// of a holder of a phase flag replaced and replacesHeld read them.
 llvm::ArrayRef<llvm::StringRef> holderReplacingNames();
 
 /// Whether \p Method, called on an object of \p Record, replaces or ends what
 /// the object holds (actor-phase.rst: "A non-const member function of a
 /// holder without a body is a change at the call"): a function of
 /// holderReplacingNames of an owner of OwnerTypes, or of any record one that
-/// isn't const and has no body here. One definition for the walk and the
-/// phase rows.
+/// isn't const and has no body here.
 /// With \p bAnyName (a debug option, the phase rows only): of any record, any
 /// member function that isn't const and has no body here, whatever its name.
 bool replacesHeld(const CXXMethodDecl *Method, const CXXRecordDecl *Record,
@@ -315,7 +301,7 @@ bool replacesHeld(const CXXMethodDecl *Method, const CXXRecordDecl *Record,
 
 /// Whether the address of the data member \p Field (a pointer, of the fresh-key
 /// credit's identity through it) is taken anywhere in its translation unit
-/// other than for a direct load or store (Assignment 68, A7; Assignment 69):
+/// other than for a direct load or store:
 /// any use of the member named (a member access or, forming a pointer to it,
 /// its qualified name) but THE CLOSED LIST of uses in place, a load, a store
 /// (an assignment's left side, `++` / `--`), a member access or member
@@ -329,7 +315,7 @@ bool memberAddressTaken(const FieldDecl *Field);
 /// Whether \p Function's body (with the bodies of the functions it calls
 /// directly, and the closures written in them) stores into the data member
 /// \p Field of any object: an assignment to it, `++` / `--` of it
-/// (Assignment 69, the third review's B': a write of a pointer member through
+/// (a write of a pointer member through
 /// an alias of its object, `m_pApp->mp_pCur = ...`).
 bool writesField(const FunctionDecl *Function, const FieldDecl *Field);
 

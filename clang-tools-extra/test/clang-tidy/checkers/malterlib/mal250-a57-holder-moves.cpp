@@ -1,7 +1,7 @@
-// RUN: %check_clang_tidy -std=c++23-or-later %s malterlib-actor-phase %t -- -config="{CheckOptions: {malterlib.OptionsFile: '%S/Inputs/ClangTidyOptions.yaml', malterlib-actor-phase.DebugPhaseRows: on}}" -- -I %S/Inputs
+// RUN: %check_clang_tidy -std=c++23-or-later %s malterlib-actor-phase %t -- -config="{CheckOptions: {malterlib.OptionsFile: '%S/Inputs/ClangTidyOptions.yaml'}}" -- -I %S/Inputs
 
-// Assignment 57 item 3 (the fourth audit, P3): a holder (an object that holds annotated collections or phase flags)
-// moved out is found by the holder walk itself, one walk with its addresses and placements: what reaches a parameter
+// A holder (an object that holds annotated collections or phase flags) moved out, followed as its addresses and
+// placements are: what reaches a parameter
 // of rvalue-reference type, by the callee's declaration and the value's own category (consumesGiven), a move
 // constructor, a move assignment or any function's `&&` parameter, is moved out. So through an accessor, an owning
 // pointer's `f_Get()`, a local pointer from either, an rvalue-reference local; a local holder of its own, or a copy,
@@ -48,7 +48,7 @@ namespace NHolderMoves
 
 		CState &fp_State() { return mp_State; } // W: a holder returned changeable (Assignment 67 A2; the rows, in the default union since Assignment 73)
 // CHECK-MESSAGES: :[[@LINE-1]]:24: warning: 'm_Items' is returned here by non-const reference or pointer{{.*}}
-		CState *fp_StatePtr() { return &mp_State; } // W (ROWS): the same
+		CState *fp_StatePtr() { return &mp_State; } // W: the same
 // CHECK-MESSAGES: :[[@LINE-1]]:27: warning: 'm_Items' is returned here by non-const reference or pointer{{.*}}
 
 		void f_Accessor() { CState Moved = fg_Move(fp_State()); } // W: A1, H31

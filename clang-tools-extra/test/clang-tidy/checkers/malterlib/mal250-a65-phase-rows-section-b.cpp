@@ -1,8 +1,8 @@
-// RUN: %check_clang_tidy -std=c++23-or-later %s malterlib-actor-phase %t -- -config="{CheckOptions: {malterlib.OptionsFile: '%S/Inputs/ClangTidyOptions.yaml', malterlib-actor-phase.DebugPhaseRows: on}}" -- -I %S/Inputs
+// RUN: %check_clang_tidy -std=c++23-or-later %s malterlib-actor-phase %t -- -config="{CheckOptions: {malterlib.OptionsFile: '%S/Inputs/ClangTidyOptions.yaml'}}" -- -I %S/Inputs
 
 // Assignment 65 item 3: the first review's section B with the phase rows, each item at its general fact or shown
-// sound. B1: an actor is a class derived from the framework's NMib::NConcurrency::CActor, by its qualified name (the
-// walk's shared definition; Assignment 66 item 4: a class named CActor in another namespace is no actor). B2: memset by the conversion of the address to `void *`, a
+// sound. B1: an actor is a class derived from the framework's NMib::NConcurrency::CActor, by its qualified name (a
+// class named CActor in another namespace is no actor). B2: memset by the conversion of the address to `void *`, a
 // destroying template by generic code. B5: a closure that leaves keeps what its captures hold. B6: what a call joins
 // into the object (a bodiless accessor's result) is not the own object. B9: a handle in a capture of a closure whose
 // body is a root of its own is given to it where the closure is called. W: reported, C: not.

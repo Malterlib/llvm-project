@@ -416,9 +416,9 @@ MalterlibCheck::MalterlibCheck(StringRef Name, ClangTidyContext *Context)
                            "engine, which verifies every rule; remove the "
                            "option from the configuration")
                               .str());
-  // The values of malterlib-actor-phase's DebugPhaseRows that ran the older
-  // implementation of its collection rule, removed with it (Assignment 86):
-  // told so, once; the check runs as it does without them.
+  // The values `off`, `union` and `both` of malterlib-actor-phase's
+  // DebugPhaseRows, which are no values of it: told so, once; the check runs
+  // as it does without them.
   if (auto It = CheckOptions.find("malterlib-actor-phase.DebugPhaseRows");
       It != CheckOptions.end() &&
       llvm::is_contained({StringRef("off"), StringRef("union"),

@@ -3,9 +3,9 @@
 // RUN: not clang-tidy --config="{CheckOptions: {malterlib.OptionsFile: '%S/Inputs/ClangTidyOptions.yaml', malterlib-actor-phase.DebugPhaseRows: both}}" --checks='-*,malterlib-actor-phase' %s -- -std=c++23 -I %S/Inputs 2>&1 | FileCheck --check-prefixes=CHECK-BOTH,CHECK-RUNS %s
 // RUN: clang-tidy --config="{CheckOptions: {malterlib.OptionsFile: '%S/Inputs/ClangTidyOptions.yaml', malterlib-actor-phase.DebugPhaseRows: on}}" --checks='-*,malterlib-actor-phase' %s -- -std=c++23 -I %S/Inputs 2>&1 | FileCheck --check-prefixes=CHECK-NONE,CHECK-RUNS %s
 
-// Assignment 86 item 4: the values `off`, `union` and `both` of malterlib-actor-phase's debug option DebugPhaseRows
-// ran the older walk of the collection rule, deleted; a configuration that still sets one is told so, once, as a
-// configuration error, and the check runs as it does without it (the phase rows alone, as `on`, the default).
+// The values `off`, `union` and `both` are no values of malterlib-actor-phase's debug option DebugPhaseRows: a
+// configuration that sets one is told so, once, as a configuration error, and the check runs as it does without it
+// (as `on`, the default).
 // CHECK-OFF: error: the value 'off' of the option 'malterlib-actor-phase.DebugPhaseRows' was removed with the older implementation of the collection rule: the phase rows are its only implementation; remove the value from the configuration [clang-tidy-config]
 // CHECK-UNION: error: the value 'union' of the option 'malterlib-actor-phase.DebugPhaseRows' was removed {{.*}} [clang-tidy-config]
 // CHECK-BOTH: error: the value 'both' of the option 'malterlib-actor-phase.DebugPhaseRows' was removed {{.*}} [clang-tidy-config]

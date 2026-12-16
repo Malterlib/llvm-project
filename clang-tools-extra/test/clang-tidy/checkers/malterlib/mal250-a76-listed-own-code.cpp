@@ -1,10 +1,10 @@
-// RUN: %check_clang_tidy -std=c++23-or-later %s malterlib-actor-phase %t -- -config="{CheckOptions: {malterlib.OptionsFile: '%S/Inputs/ClangTidyOptions.yaml', malterlib-actor-phase.DebugPhaseRows: on}}" -- -I %S/Inputs
+// RUN: %check_clang_tidy -std=c++23-or-later %s malterlib-actor-phase %t -- -config="{CheckOptions: {malterlib.OptionsFile: '%S/Inputs/ClangTidyOptions.yaml'}}" -- -I %S/Inputs
 
-// Assignment 76, design D3 (the coordinator's decision: yes): a listed container's own code, and an owner's, is never
-// walked: the lists and the owner facts decide what its calls give, store and convert, and the phase rule doesn't judge
-// its body; what the user's code gives it is judged at the user's call. The real-code edit audit's F3 (`fs_GetKey` of a
-// holder value: its body converts the value's address to the node's, reported as a change at the user's call) and the
-// rows' reports inside the map's own templates (F2: Map_Insert.hpp, Map_Iterator.hpp). W: reported; C: not.
+// A listed container's own code, and an owner's (D3), is never
+// lowered: the lists and the owner facts decide what its calls give, store and convert, and the phase rule doesn't judge
+// its body; what the user's code gives it is judged at the user's call (`fs_GetKey` of a holder value: its body converts the
+// value's address to the node's, reported as a change at the user's call; nothing is reported inside the map's own
+// templates). W: reported; C: not.
 
 #include "malterlib-actor-phase.h"
 
@@ -21,9 +21,9 @@ namespace NA76
 		}
 		t_CValue *f_FindEqual(t_CKey const &_Key);
 		void f_Clear();
-		// The container's own code, given what the user passes it: not walked (its body clears what it is given).
+		// The container's own code, given what the user passes it: not lowered (its body clears what it is given).
 		void f_TakeOver(t_CValue &_Value) { _Value = t_CValue(); }
-		// (The walk's report in the container's own code: the walk's, it goes with the walk; the rows' is at the call.)
+		// (Reported at the user's call, not in the container's own code.)
 	};
 }
 

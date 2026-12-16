@@ -87,14 +87,14 @@ public:
   std::vector<const Decl *> BodyDefinitions;
   /// The sinks of a holder of a phase flag the check's matcher recorded in
   /// the translation unit (malterlib-actor-phase's `phaseFlagSink`): the
-  /// phase rows' scoping of the flags asks whether code is one (isFlagSink,
-  /// Assignment 86); none: null.
+  /// phase rows' scoping of the flags asks whether code is one (isFlagSink);
+  /// none: null.
   const llvm::DenseSet<const Stmt *> *FlagSinks = nullptr;
   /// The phase rows run only because the translation unit has a sink of a
   /// holder of a phase flag (the caller's FlagSinks): it declares no
   /// member the collection rule follows, so no root can have a finding of it,
   /// and only a root with such a sink in its own code is scoped
-  /// (phaseScoped; Assignment 86, the flag sinks' cost).
+  /// (phaseScoped).
   bool bPhaseFlagsOnly = false;
   /// After a run that records exclusions (the debug mode): each root a body
   /// rule has that one way of finding them (the whole translation unit,
@@ -106,9 +106,8 @@ public:
   /// The phase rows' silent outcomes, set by the check in its debug modes
   /// (CCaptureCredits::Silences); unset: none recorded.
   std::function<void(const CSilence &)> Silences;
-  /// The phase rule's lists, set by the check when the phase rows run (its
-  /// debug option DebugPhaseRows): the lowering records what each call does
-  /// to a listed container (CLoweringStats::Lists); unset: nothing.
+  /// The phase rule's lists, set by the check: the lowering records what each
+  /// call does to a listed container (CLoweringStats::Lists); unset: nothing.
   const CListLists *Lists = nullptr;
   /// The configuration of malterlib-cast-away-const in this run, set by the
   /// check that runs the engine (castAwayConstOptions); unset: the built-in
@@ -120,11 +119,6 @@ public:
 
   /// Whether \p Owner's root was refused.
   bool refused(const Decl *Owner) const { return Refusals.count(Owner); }
-  /// The credit query of the captures (captureCredits): of each member of a
-  /// closure the roots stored into, whether every value it was given is
-  /// static or null.
-  const CCaptureCredits &captureCredits() const { return Credits; }
-
   const CRowContracts &contracts() const { return Contracts; }
 
   class CDefaults;
@@ -146,7 +140,7 @@ private:
   /// finding of it in a root outside these fails the accounting
   /// (BodyRootsDiffer).
   bool fixedScoped(const CRoot &Root);
-  /// Of the phase rows (Assignment 59): whether the code of \p Root can hold
+  /// Of the phase rows: whether the code of \p Root can hold
   /// one of their sinks: it names a member declared DMibActorEntries, or
   /// makes a holder operation that changes one (rootMayChangeFixed's walk
   /// with that member predicate). Their sinks are at places whose path
@@ -162,7 +156,7 @@ private:
   /// type without qualifiers and reference: what phaseHeldEntries reads).
   bool phaseHoldsType(QualType Type);
   llvm::DenseMap<const clang::Type *, bool> HoldsActorEntries;
-  /// (Assignment 84) Whether \p Type holds a data member declared
+  /// Whether \p Type holds a data member declared
   /// DMibActorPhaseFlag (holdsPhaseFlag, once per class): a holder of a phase
   /// flag, whose move out, placement or `delete` the phase rows judge
   /// (entriesFlag), followed and scoped as a holder of members they follow.

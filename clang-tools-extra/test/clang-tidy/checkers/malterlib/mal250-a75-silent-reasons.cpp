@@ -1,8 +1,8 @@
 // RUN: clang-tidy --checks='-*,malterlib-actor-phase' --config="{CheckOptions: {malterlib.OptionsFile: '%S/Inputs/ClangTidyOptions.yaml', malterlib-actor-phase.DebugPhaseRows: reasons}}" %s -- -std=c++23 -I %S/Inputs 2>/dev/null | FileCheck %s
 
-// Assignment 75 item 3: the phase rows' silent outcomes by construction. Every judgement that ends without a report
+// The phase rows' silent outcomes by construction. Every judgement that ends without a report
 // passes a reason of the closed list ESilent, each with its proof obligation (SOLVER.md §9l, THE SILENT OUTCOMES);
-// DebugPhaseRows `reasons` (the rows alone) lists each: `silent-reason FILE:LINE:COL REASON bBLOCK.INDEX ROOT`.
+// DebugPhaseRows `reasons` lists each: `silent-reason FILE:LINE:COL REASON bBLOCK.INDEX ROOT`.
 // Each pair: a function clean by the reason named (C), and the same shape with the obligation failing, reported (W).
 #include "malterlib-actor-phase.h"
 using namespace NMib::NConcurrency;

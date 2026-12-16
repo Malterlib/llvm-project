@@ -292,8 +292,7 @@ static bool givenCallable(const CMemberCall &Call) {
 /// function by its name or, of an operator, its spelling (`operator[]`,
 /// `operator()`); every overload of that name, or with `/Arity` only those
 /// DECLARED with that many parameters before a parameter pack that ends them
-/// (`try_emplace(Key, Args...)` has 1, `try_emplace(Hint, Key, Args...)` 2;
-/// Assignment 69).
+/// (`try_emplace(Key, Args...)` has 1, `try_emplace(Hint, Key, Args...)` 2).
 static bool namesMemberFunction(const FunctionDecl *Method, StringRef Entry) {
   const auto *Member = dyn_cast_or_null<CXXMethodDecl>(Method);
   if (!Member)
@@ -341,7 +340,7 @@ struct CListingsAsked {
   llvm::DenseMap<const CXXMethodDecl *, const ParmVarDecl *> Unlinked;
 };
 /// Of each vocabulary (each check's: the checks run in turn), its answers
-/// (Assignment 86: kept, not cleared when another check's is current).
+/// (kept, not cleared when another check's is current).
 struct CListingsByVocabulary {
   llvm::DenseMap<const CVocabulary *, CListingsAsked> Of;
 };
@@ -402,8 +401,8 @@ CEntryListing entryListingOf(const FunctionDecl *Method, bool bExact) {
 static CEntryListing entryListingOfUncached(const FunctionDecl *Method,
                                             bool bExact) {
   CEntryListing Listing;
-  // (Not exact, the walk's: every overload of a name, the first entry naming
-  // it; Assignment 69.)
+  // (Not exact, the insertion search's: every overload of a name, the first
+  // entry naming it.)
   auto Names = [&](StringRef Entry) {
     if (!bExact)
       if (const auto [Written, Arity] = Entry.trim().rsplit('/');
@@ -420,8 +419,7 @@ static CEntryListing entryListingOfUncached(const FunctionDecl *Method,
     }
   }
   // (A const member function never adds, whatever list names it: a const
-  // `operator[]` is a lookup, an entry only by EntryGivingMethods; Assignment
-  // 69, the third review's B'.)
+  // `operator[]` is a lookup, an entry only by EntryGivingMethods.)
   if (const auto *Member = dyn_cast<CXXMethodDecl>(Method);
       bExact && Member && Member->isConst())
     return Listing;
@@ -469,7 +467,7 @@ resultEffectOf(const FunctionDecl *Method, const CXXRecordDecl *Collection) {
 bool givesEntry(const CListEffect &Effect) {
   // An iterator refers to an element, and so does a buffer owner's element
   // access; of a lookup, a const function or a harmless one, what the entry
-  // lists say (Assignment 68, A6: any other reference or pointer it gives is
+  // lists say (any other reference or pointer it gives is
   // a view of its representation, the solver's row; through const, a read).
   if (Effect.Effect == EListEffect::MakesIterator ||
       Effect.Effect == EListEffect::ElementAccess)
@@ -509,8 +507,6 @@ static CListEffect namedEffectOf(const CXXMethodDecl *Method,
     return {EListEffect::Virtual};
   if (givenCallable(Use.Call))
     return {EListEffect::GivenCallable};
-  if (Use.bUnfollowable)
-    return {EListEffect::NotListed};
   if (isElementAccess(Method, Use.Collection, Lists, Context))
     return {EListEffect::ElementAccess};
   return {EListEffect::Harmless};
@@ -639,7 +635,7 @@ CListEffect listEffectOf(const CListUse &Use, const CListLists &Lists,
     // ElementAccessMethods, and by kind `operator[]`, `operator()`).
     // (An entry's key, `f_FindSmallestKey`, is no entry here: what it gives
     // through a non-const pointer or reference is a view of the collection's
-    // representation, through a const one a read; Assignment 86, M9.)
+    // representation, through a const one a read.)
     const CEntryListing Listing = entryListingOf(Method);
     Effect.bListedEntry =
         (Listing.bGivesEntry && !Listing.bGivesKey) ||
@@ -703,7 +699,7 @@ bool givesBackGiven(const FunctionDecl *Callee) {
 }
 
 /// Whether \p Method is an owner's access by its name, never by its
-/// declaration alone (Assignment 69, the third review's A3): `operator*` and
+/// declaration alone: `operator*` and
 /// `operator->` of every owner, and the functions OwnerAccessMethods names
 /// (`f_Get`); another const function giving a pointer to the owned type,
 /// `f_GetFallback()`, may give another object. Const, of an implicit object,
@@ -845,7 +841,7 @@ public:
   /// Whether \p Parent uses its operand \p Child (a member named) only as
   /// what the IR loads, stores or calls a member function on in place: THE
   /// CLOSED LIST of uses that don't take the member's address; every other
-  /// use takes it (Assignment 69, the third review's B': a reference
+  /// use takes it (a reference
   /// binding, `&`, a structured binding, a pointer to a member formed, an
   /// argument for a reference parameter, a returned glvalue, ...).
   static bool inPlace(const Stmt *Parent, const Expr *Child) {
@@ -1360,39 +1356,6 @@ void instantiationTypes(const Decl *Owner,
   }
 }
 
-/// Whether \p Type, or what it is made from, is one of \p Types
-/// (instantiationTypes).
-bool madeWith(QualType Type,
-                     const llvm::SmallPtrSetImpl<const clang::Type *> &Types,
-                     const ASTContext &Context) {
-  if (Types.empty())
-    return false;
-  llvm::SmallVector<QualType, 8> Work{Type};
-  for (int Budget = 256; !Work.empty() && Budget > 0; --Budget) {
-    const QualType Each =
-        Work.pop_back_val().getCanonicalType().getUnqualifiedType();
-    if (Types.contains(Each.getTypePtr()))
-      return true;
-    if (Each->isPointerType() || Each->isReferenceType())
-      Work.push_back(Each->getPointeeType());
-    else if (const ArrayType *Array = Context.getAsArrayType(Each))
-      Work.push_back(Array->getElementType());
-    else if (const auto *Class = dyn_cast_or_null<ClassTemplateSpecializationDecl>(
-                 Each->getAsCXXRecordDecl())) {
-      llvm::SmallVector<TemplateArgument, 4> Arguments(
-          Class->getTemplateArgs().asArray());
-      while (!Arguments.empty()) {
-        const TemplateArgument Argument = Arguments.pop_back_val();
-        if (Argument.getKind() == TemplateArgument::Pack)
-          Arguments.append(Argument.pack_begin(), Argument.pack_end());
-        else if (Argument.getKind() == TemplateArgument::Type)
-          Work.push_back(Argument.getAsType());
-      }
-    }
-  }
-  return false;
-}
-
 /// Whether \p Function is the own code of \p Holder's class or of an actor:
 /// a member function of an actor's class or of \p Holder's own class (or a
 /// class related to it by derivation), or a closure written in one.
@@ -1488,7 +1451,7 @@ bool genericParameter(const FunctionDecl *Function, unsigned Index,
     if (!Types.insert(Each.getTypePtr()).second)
       continue;
     // (A closure is made of what it captures: a lambda written in a template,
-    // whose captures' types depend on its parameters; Assignment 76.)
+    // whose captures' types depend on its parameters.)
     if (const CXXRecordDecl *Closure = Each->getAsCXXRecordDecl();
         Closure && Closure->isLambda() && writtenInInstantiation(Closure)) {
       // (Not its `this`: the object of the code it is written in, judged as

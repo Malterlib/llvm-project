@@ -1,8 +1,8 @@
-// RUN: %check_clang_tidy -std=c++23-or-later %s malterlib-actor-phase %t -- -config="{CheckOptions: {malterlib.OptionsFile: '%S/Inputs/ClangTidyOptions.yaml', malterlib-actor-phase.DebugPhaseRows: on}}" -- -I %S/Inputs
-// RUN: %check_clang_tidy -std=c++23-or-later -check-suffixes=,NONAMES %s malterlib-actor-phase %t -- -config="{CheckOptions: {malterlib.OptionsFile: '%S/Inputs/ClangTidyOptions.yaml', malterlib-actor-phase.DebugPhaseRows: on, malterlib-actor-phase.DebugNoNamedOwnObject: true}}" -- -I %S/Inputs
+// RUN: %check_clang_tidy -std=c++23-or-later %s malterlib-actor-phase %t -- -config="{CheckOptions: {malterlib.OptionsFile: '%S/Inputs/ClangTidyOptions.yaml'}}" -- -I %S/Inputs
+// RUN: %check_clang_tidy -std=c++23-or-later -check-suffixes=,NONAMES %s malterlib-actor-phase %t -- -config="{CheckOptions: {malterlib.OptionsFile: '%S/Inputs/ClangTidyOptions.yaml', malterlib-actor-phase.DebugNoNamedOwnObject: true}}" -- -I %S/Inputs
 
-// Assignment 60 item 1: the own object of the phase rows beyond `this`, by the
-// walk's predicate's declaration part (ownActorDeclaration): the member the
+// The own object of the phase rows beyond `this`, by the own-object
+// predicate's declaration part (ownActorDeclaration): the member the
 // framework macro DMibDelegatedActorImplementation declares and a member
 // declared DMibOwnActor, read on the own object (also through a local made
 // from it, which the solver follows); a hand-written `m_pThis` of a helper
@@ -201,7 +201,7 @@ struct CB : NMib::NConcurrency::CActor
 // CHECK-MESSAGES: :[[@LINE-1]]:94: warning: 'mp_M' is declared to lose entries only in Destroy, but is c{{.*}}
 		DMibActorPhase(Destroy) void f_W3() { auto pThis = m_pThis; pThis = pThis->mp_pOther; pThis->mp_M.f_Clear(); } // W
 // CHECK-MESSAGES: :[[@LINE-1]]:89: warning: 'mp_M' is declared to lose entries only in Destroy, but is c{{.*}}
-		CImpl() { m_pThis->mp_M.f_Clear(); } // W (the walk: silent, it takes the member `m_pThis` of `this` as held by value)
+		CImpl() { m_pThis->mp_M.f_Clear(); } // W (outside the phases)
 // CHECK-MESSAGES: :[[@LINE-1]]:13: warning: 'mp_M' is declared to lose entries only in Destroy, but is c{{.*}}
 	};
 	DMibActorPhase(Destroy) static void fs_D1(CB *_pApp) { _pApp->mp_M.f_Clear(); } // C

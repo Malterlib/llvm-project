@@ -1,11 +1,9 @@
 // RUN: %check_clang_tidy -std=c++23-or-later %s malterlib-actor-phase %t -- -config="{CheckOptions: {malterlib.OptionsFile: '%S/Inputs/ClangTidyOptions.yaml'}}" -- -I %S/Inputs
-// RUN: %check_clang_tidy -std=c++23-or-later %s malterlib-actor-phase %t -- -config="{CheckOptions: {malterlib.OptionsFile: '%S/Inputs/ClangTidyOptions.yaml', malterlib-actor-phase.DebugPhaseRows: on}}" -- -I %S/Inputs
 
-// Assignment 62 item 2: mal250-entry-cleared-views.cpp with the member also declared DMibActorEntries(Destroy):
-// the phase rows judged the use of a node an iterator's `operator CNode *` gives (`ListenEntry.f_Key()` of a
-// range-based `for` over the view) as a use of the view handle the solver joins into it, and gave the collection
-// away; an object of a class that is neither the handle's nor related to it is not the handle. The same lines with the
-// walk and with the rows. W: reported; C: clean.
+// mal250-entry-cleared-views.cpp with the member also declared DMibActorEntries(Destroy): the use of a node an
+// iterator's `operator CNode *` gives (`ListenEntry.f_Key()` of a range-based `for` over the view) isn't a use of the
+// view handle the solver joins into it, which would give the collection away; an object of a class that is neither
+// the handle's nor related to it is not the handle. W: reported; C: clean.
 
 #include "malterlib-actor-phase.h"
 

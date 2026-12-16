@@ -207,7 +207,7 @@ CEngineRun runFlowEngine(
   CEngineRun Run;
   const SourceManager &SM = Context.getSourceManager();
   // The engine runs for a rule only when the translation unit declares
-  // something its rows verify (SOLVER.md §9, decided after Assignment 22):
+  // something its rows verify (SOLVER.md §9):
   // every finding of a row is about such a declaration, a pointer formation
   // needs such a parameter or member, a refusal is warned only then, and the
   // capture credits have no consumer outside the engine. The debug mode runs
@@ -270,10 +270,10 @@ CEngineRun runFlowEngine(
   // tells, not when it merely declares one (SOLVER.md §9f).
   // Those definitions are where the engine then finds the rule's roots
   // (CFlowEngine::BodyDefinitions).
-  // (Assignment 84) The phase rows judge the holders of phase flags too: they
+  // The phase rows judge the holders of phase flags too: they
   // run where the translation unit has a sink of one (FlagSinks); where
   // it declares nothing of the collection rule, for those sinks only
-  // (CFlowEngine::bPhaseFlagsOnly; Assignment 86).
+  // (CFlowEngine::bPhaseFlagsOnly).
   bool bPhaseFlagsOnly = false;
   if (FlagSinks && !FlagSinks->empty())
     for (size_t i = 0; i < Rules.size(); ++i)

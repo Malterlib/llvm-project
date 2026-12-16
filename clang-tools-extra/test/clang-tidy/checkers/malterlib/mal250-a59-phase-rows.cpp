@@ -1,6 +1,6 @@
-// RUN: %check_clang_tidy -std=c++23-or-later %s malterlib-actor-phase %t -- -config="{CheckOptions: {malterlib.OptionsFile: '%S/Inputs/ClangTidyOptions.yaml', malterlib-actor-phase.DebugPhaseRows: on}}" -- -I %S/Inputs
+// RUN: %check_clang_tidy -std=c++23-or-later %s malterlib-actor-phase %t -- -config="{CheckOptions: {malterlib.OptionsFile: '%S/Inputs/ClangTidyOptions.yaml'}}" -- -I %S/Inputs
 
-// Assignment 59 slice b: the phase rows (DebugPhaseRows: on), sinks 1 to 3 of
+// The phase rows, sinks 1 to 3 of
 // the map kind: a removal, a consumption by declaration or an end of a member
 // declared DMibActorEntries, designated by whatever the solver follows (the
 // member, `this->`, a reference or pointer local, a conditional, `+ 0`, a

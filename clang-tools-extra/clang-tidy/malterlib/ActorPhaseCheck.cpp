@@ -224,7 +224,7 @@ static bool holdsPhaseFlag(QualType Type, bool bPointee,
   return flow::holdsPhaseFlag(Type);
 }
 
-/// (Assignment 84) A sink of a holder of a phase flag, where the phase rows
+/// A sink of a holder of a phase flag, where the phase rows
 /// judge one (flow::CVerification::entriesFlag; the same sinks the scoping
 /// of their roots finds, rootMayChangeFixed): an argument of a type that
 /// holds a phase flag bound to a parameter of rvalue-reference type, a `new`
@@ -417,7 +417,7 @@ void ActorPhaseCheck::registerMatchers(MatchFinder *Finder) {
                                        unless(isInUnevaluatedContext()))
                          .bind("destroy"),
                      this);
-  // (Assignment 84) A sink of a holder of a phase flag: the phase rows run in
+  // A sink of a holder of a phase flag: the phase rows run in
   // the translation unit, each recorded (PhaseFlagSinks).
   {
     const auto FlagSink =
@@ -2404,7 +2404,7 @@ void ActorPhaseCheck::runNewEngine(ASTContext &Context) {
         // by a pointer declared DMibActorEntryCleared (of which only its
         // being given away is reported).
         // (Of a holder of a phase flag moved out, made again or ended: the
-        // flag, declared DMibActorPhaseFlag; Assignment 84.)
+        // flag, declared DMibActorPhaseFlag.)
         case flow::EAnnotation::ActorEntries:
           return Finding.Kind == flow::CRowFinding::EKind::PhaseFlag
                      ? flow::phaseFlagMember(Finding.Declared)
@@ -2427,17 +2427,17 @@ void ActorPhaseCheck::runNewEngine(ASTContext &Context) {
         return It->second;
       },
       // The phase rows' removals are the events the cleared pointers are
-      // verified against (Assignment 61 item 3).
+      // verified against.
       &CastAwayConst, nullptr, &PhaseLists,
       // The debug modes `dump` and `reasons`: each silent outcome of the
-      // phase rows' judgements (Assignment 75), listed below.
+      // phase rows' judgements, listed below.
       DebugPhaseRowsOption == "dump" || DebugPhaseRowsOption == "reasons"
           ? std::function<void(const flow::CSilence &)>(
                 [this](const flow::CSilence &Silence) {
                   Silences.push_back(Silence);
                 })
           : std::function<void(const flow::CSilence &)>(),
-      // (Assignment 84) Where the unit has a sink of a holder of a phase
+      // Where the unit has a sink of a holder of a phase
       // flag, the phase rows run, annotated collections or not.
       &PhaseFlagSinks);
   // (The debug modes `dump` and `reasons`: each root's silent outcomes, by
@@ -2462,7 +2462,7 @@ void ActorPhaseCheck::runNewEngine(ASTContext &Context) {
       llvm::outs() << Line << "\n";
     Silences.clear();
   }
-  // One defect, one report (the ninth review's message 7; the rows alone): a
+  // One defect, one report: a
   // hand-out that a removal of the same member is reached through, its view
   // put in the local whose pointer the removal loads, or its conversion the
   // value the removal is given, is a note of the removal's report.
@@ -2534,10 +2534,10 @@ static std::string diagnosticName(const NamedDecl *Named,
 void ActorPhaseCheck::reportStatic(const CStaticFinding &Each,
                                    ASTContext &Context) {
   switch (Each.Kind) {
-  // (Assignment 84) The phase flags' rule for a holder of a phase flag moved
-  // out, made again where it is, or ended by `delete`, wherever the phase
-  // rows reach it: the texts the holder walk had (checkMovedOut,
-  // checkFlagHolderAssignment).
+  // The phase flags' rule for a holder of a phase flag moved out, made again
+  // where it is, or ended by `delete`, wherever the phase rows reach it: the
+  // texts of the flag rule's own reports of a holder
+  // (checkFlagHolderAssignment).
   case EStaticKind::PhaseFlag:
     if (Each.bFlagMovedOut)
       diag(Each.At,
@@ -2612,7 +2612,7 @@ void ActorPhaseCheck::reportStatic(const CStaticFinding &Each,
           Format += "is returned here by non-const reference or pointer, so "
                     "the callers of %2 can remove from it anywhere";
           break;
-        // (Assignment 83, T1 and T7) A local whose address leaves.
+        // A local whose address leaves.
         case flow::EHandOut::PutInEscaped:
           if (Each.HandOutVia) {
             std::string Via = diagnosticName(Each.HandOutVia, Context);
@@ -2672,7 +2672,7 @@ void ActorPhaseCheck::reportStatic(const CStaticFinding &Each,
             << (llvm::popcount(EntryPhases) > 1);
         return;
       }
-      // (Assignment 83, T4 to T6) What else the change's text says.
+      // What else the change's text says.
       std::string Also;
       if (Each.Detail == flow::EChangeDetail::Holder && Each.Holder)
         Also = Each.bHolderOwner
@@ -2737,7 +2737,8 @@ void ActorPhaseCheck::reportStatic(const CStaticFinding &Each,
             << ((*Phases & ActorPhase_Owner) != 0);
       return;
     }
-    // The members that never change: the old engine's texts.
+    // The members that never change: the texts of the verification's
+    // findings (reportVerificationAt).
     CVerifyFinding Finding;
     Finding.Kind = Each.Kind == EStaticKind::HolderChanged
                        ? EVerifyFinding::FixedHolder
@@ -2754,9 +2755,9 @@ void ActorPhaseCheck::reportStatic(const CStaticFinding &Each,
   case EStaticKind::Unfollowed: {
     // The phase rows' hand-out to what isn't followed.
     if (Each.Annotation == flow::EAnnotation::ActorEntries) {
-      // (Given to a call: the callee it is given to, as the walk's text names
-      // it (the ninth review's message 1): a function or constructor the
-      // call's written callee names; none through a pointer.)
+      // (Given to a call: the callee it is given to, a function or
+      // constructor the call's written callee names; none through a
+      // pointer.)
       const NamedDecl *To = nullptr;
       if (const auto *Call = dyn_cast_or_null<CallExpr>(Each.Site)) {
         if (const Expr *Callee = Call->getCallee();
@@ -2769,7 +2770,7 @@ void ActorPhaseCheck::reportStatic(const CStaticFinding &Each,
       // (An Objective-C message send: its method, by its selector.)
       else if (const auto *Message = dyn_cast_or_null<ObjCMessageExpr>(Each.Site))
         To = Message->getMethodDecl();
-      // (Assignment 83, T2) A handle of it kept in a member (H9 with H2).
+      // A handle of it kept in a member (H9 with H2).
       if (Each.HandOut == flow::EHandOut::KeptInMember && Each.HandOutTo) {
         diag(Each.At, "%0 is kept here in the member %1 by an iterator or "
                       "a view of it, and so is given away here where the "
@@ -2910,7 +2911,7 @@ void ActorPhaseCheck::reportStatic(const CStaticFinding &Each,
           << entriesOfDeclaration(Each.Declared);
       return;
     }
-    // The old engine's "no value" text, of a read (CONTRACTS.md §2.5).
+    // The "no value" text, of a read (CONTRACTS.md §2.5).
     const auto *Value = dyn_cast_or_null<ValueDecl>(Each.Declared);
     diag(Each.At, "%0 is declared to %select{point|refer}1 to what has static "
                   "storage duration (DMibStaticStorage), but is read here "

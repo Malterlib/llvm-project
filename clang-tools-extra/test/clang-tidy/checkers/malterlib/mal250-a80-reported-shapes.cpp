@@ -1,7 +1,6 @@
-// RUN: %check_clang_tidy -std=c++23-or-later %s malterlib-actor-phase %t -- -config="{CheckOptions: {malterlib.OptionsFile: '%S/Inputs/ClangTidyOptions.yaml', malterlib-actor-phase.DebugPhaseRows: on}}" -- -I %S/Inputs
+// RUN: %check_clang_tidy -std=c++23-or-later %s malterlib-actor-phase %t -- -config="{CheckOptions: {malterlib.OptionsFile: '%S/Inputs/ClangTidyOptions.yaml'}}" -- -I %S/Inputs
 
-// Assignment 80 item 1 (the phase rows): the walk-right inventory's rows (reviews/walk-right-inventory-1.md) and the
-// ninth review's L1, each a shape the walk reported rightly and the rows didn't.
+// Shapes malterlib-actor-phase reports by the definition:
 // - #2: a type-erased callable's call operator (a member of a class template's specialization without a body, its
 //   parameters the class template's own pack: what it calls is set at run time) is code that isn't known (T13): the
 //   collection or a holder given to it by a changeable reference or pointer is given away, in a function of the

@@ -76,7 +76,7 @@ enum class EAnnotation : uint8_t {
   /// suspension); this rule has the removals.
   ActorEntryCleared,
   /// `DMibActorEntries(Phases)` on a member of a listed container: the phase
-  /// rows (Assignment 59, behind malterlib-actor-phase's debug option
+  /// rows (behind malterlib-actor-phase's debug option
   /// DebugPhaseRows), a removal from it, by the closed list of sinks,
   /// judged by the function's phases on the own object.
   ActorEntries,
@@ -326,14 +326,14 @@ llvm::ArrayRef<CRow> fixedMemberRows();
 /// (verified by malterlib-actor-phase; its stores and loads are the entries
 /// rows').
 llvm::ArrayRef<CRow> entryClearedRows();
-/// The phase rows of `DMibActorEntries` (Assignment 59; run only with
+/// The phase rows of `DMibActorEntries` (run only with
 /// malterlib-actor-phase's debug option DebugPhaseRows): each removal from an
 /// annotated collection outside the functions its phases allow.
 llvm::ArrayRef<CRow> actorEntriesRows();
 /// Whether the phase rows follow \p Declared: a member declared
 /// DMibActorEntries, or one a pointer declared DMibActorEntryCleared of
 /// names (followed for its removals only, the events that pointer is
-/// verified against: Assignment 61 item 3).
+/// verified against).
 bool entriesFollowed(const Decl *Declared);
 /// Whether \p Field is a reference or a pointer to a listed container itself
 /// declared DMibActorEntries: it names its referent (what is done through it
@@ -354,7 +354,7 @@ void phaseHeldEntries(QualType Type,
                       llvm::SmallVectorImpl<const FieldDecl *> &Elements,
                       const ASTContext &Context,
                       llvm::DenseSet<const CXXRecordDecl *> *Empty = nullptr);
-/// THE ONE DEFINITION of what holds a phase flag (Assignment 84, shared by the
+/// THE ONE DEFINITION of what holds a phase flag (shared by the
 /// phase flags' rule, malterlib-actor-phase's checkFlagHolderAssignment, and
 /// the phase rows' holder judgement): the data members declared
 /// DMibActorPhaseFlag an object of \p Type holds (or the elements of an array
@@ -368,7 +368,7 @@ void phaseHeldFlags(QualType Type,
 /// (the same closure of members, bases and owned objects), answered once per
 /// class of the translation unit and shared by every asker (the matcher of
 /// the flag sinks, the phase rows' scoping, the flag rule's assignment;
-/// Assignment 86, the flag sinks' cost).
+/// The flag sinks' cost).
 bool holdsPhaseFlag(QualType Type);
 /// Whether \p Declared is a data member declared DMibActorPhaseFlag (what
 /// phaseHeldFlags gives).
@@ -444,14 +444,14 @@ enum class EHandOut : uint8_t {
   Returned,
   /// H5: its address converted (to what: HandOutType).
   Converted,
-  /// H2, H8 (Assignment 83, the tenth review's T1 and T7): stored into a
+  /// H2, H8: stored into a
   /// local, or a member of a local, whose address leaves otherwise than by a
   /// closure's capture by reference (the local: HandOutTo; the function its
   /// address is given to: HandOutVia, none when it is kept or converted).
   PutInEscaped,
 };
 
-/// (Assignment 83, the tenth review's T4 to T6) What else a change's text
+/// What else a change's text
 /// says.
 enum class EChangeDetail : uint8_t {
   None,
@@ -495,7 +495,7 @@ struct CRowFinding {
     /// What holds a member declared `DMibSetInConstructor` (Declared) is
     /// replaced or moved from by a holder operation (FixedHolder).
     HolderChanged,
-    /// (Assignment 84, the phase rows) An object that holds a data member
+    /// An object that holds a data member
     /// declared DMibActorPhaseFlag (Declared, the first phaseHeldFlags gives)
     /// is moved out (bFlagMovedOut), made again where it is (a placement) or
     /// ended by `delete`: the flag, only ever set, is taken or overwritten.
@@ -551,7 +551,7 @@ struct CRowFinding {
   /// whether its address leaves at all (else: a member of a local).
   const NamedDecl *HandOutVia = nullptr;
   bool bLocalEscapes = false;
-  /// Of a change (Assignment 83): what else its text says, and of
+  /// Of a change: what else its text says, and of
   /// EChangeDetail::Holder the holder's member.
   EChangeDetail Detail = EChangeDetail::None;
   const NamedDecl *Holder = nullptr;
@@ -570,7 +570,7 @@ struct CRowFinding {
   bool bConversion = false;
 };
 
-/// Why a judgement of the phase rows ends without a report (Assignment 75):
+/// Why a judgement of the phase rows ends without a report:
 /// the closed list of silent outcomes, each with its PROOF OBLIGATION, what
 /// must be true for the silence to be right. Every exit of the rows' judging
 /// functions that doesn't report passes one (CVerification::silent; the lint
@@ -581,7 +581,7 @@ enum class ESilent : uint8_t {
   /// The phase rule isn't verified in this run (its rows aren't among the
   /// run's rules), or its hand-out rows aren't.
   NoPhaseRows,
-  /// (Assignment 86) The phase rows run only for the sinks of a phase flag's
+  /// The phase rows run only for the sinks of a phase flag's
   /// holders: the translation unit declares no member the collection rule
   /// follows (no DMibActorEntries, no DMibActorEntryCleared), so no finding
   /// of a collection can be made anywhere in it; and the root has no such
@@ -643,7 +643,7 @@ enum class ESilent : uint8_t {
   /// copies or owns them (the axiom, trusted), so what its body converts of
   /// them is the computing of their links. Linking a node into an intrusive
   /// collection is an addition to that collection, no change of what owns
-  /// the node (the coordinator's decision, Assignment 83).
+  /// the node (the coordinator's decision).
   IntrusiveLinks,
   /// A conversion to a pointer to const, or one that keeps the address as a
   /// pointer the solver follows (EConversion::None): it only reads.
@@ -694,15 +694,15 @@ enum class ESilent : uint8_t {
   /// base of, holds by value, owns, nor holds as elements: the place is what
   /// the solver joins into the operand's value, not what it acts on.
   NotOfTheClass,
-  /// (Assignment 84) The object moved out, made again or ended holds no data
+  /// The object moved out, made again or ended holds no data
   /// member declared DMibActorPhaseFlag (phaseHeldFlags, the one definition
   /// the phase flags' rule has): no flag of a phase is taken or overwritten.
   HoldsNoFlag,
-  /// (Assignment 84) The phase flag this instruction takes or overwrites is
+  /// The phase flag this instruction takes or overwrites is
   /// reported once at it (one place among the operand's places, or a second
   /// judgement of the same operand, gives the same report).
   FlagReported,
-  /// (Assignment 84) The holder of a phase flag moved out or made again is a
+  /// The holder of a phase flag moved out or made again is a
   /// temporary of the root's full expression (`mp_Flags = {}` moves from the
   /// temporary `{}`): made here with the flags its initializer gives,
   /// referred to by nothing else, so no function of a phase can rely on a
@@ -756,7 +756,7 @@ enum class ESilent : uint8_t {
   NoDeeperView,
   /// A holder reached through a pointer loaded from memory, kept or
   /// returned: its address was judged where it was kept (the store row); one
-  /// given to code is judged there (Assignment 75, LIM-1).
+  /// given to code is judged there.
   LoadedHolder,
   /// An entry of a collection the rows follow is no view of it (the stated
   /// limit: a pointer to an entry is no view of the collection).
@@ -773,8 +773,8 @@ enum class ESilent : uint8_t {
   RelatedClassReads,
   /// Of a return, the object the function was called on is its caller's.
   ReturnOwnObject,
-  /// Of a keeping into a closure's capture (Assignment 77, F1b, the
-  /// coordinator's decision: a view captured by a closure is followed into
+  /// Of a keeping into a closure's capture (a view captured by a closure is
+  /// followed into
   /// the closure's body, never a hand-out by itself): the place kept is what
   /// the closure's root names it by (its `this` capture, or the seed its
   /// maker gives the capture: CVerification::closureFollows), so what the

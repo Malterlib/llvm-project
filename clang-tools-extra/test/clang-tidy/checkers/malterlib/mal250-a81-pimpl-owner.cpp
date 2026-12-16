@@ -1,9 +1,9 @@
-// RUN: %check_clang_tidy -std=c++23-or-later %s malterlib-actor-phase %t -- -config="{CheckOptions: {malterlib.OptionsFile: '%S/Inputs/ClangTidyOptions.yaml', malterlib-actor-phase.DebugPhaseRows: on}}" -- -I %S/Inputs
+// RUN: %check_clang_tidy -std=c++23-or-later %s malterlib-actor-phase %t -- -config="{CheckOptions: {malterlib.OptionsFile: '%S/Inputs/ClangTidyOptions.yaml'}}" -- -I %S/Inputs
 
-// Assignment 81 item 4 (the second real-code audit's pimpl cleanups P01 / P02): an owner's access with a body in the
+// An owner's access with a body in the
 // unit (`operator->` of the own object's unique owner of its pimpl) gives the owned object, as a bodiless one does:
-// the owner's own code is never walked (D3), so the owner fact decides (before, its result was the owner itself and
-// the fresh-key credit's collection, `This.Field(mp_pInternal).Field(m_Owned)`, no member of the own object: P01).
+// the owner's own code is never lowered (D3), so the owner fact decides, and the fresh-key credit's collection is a
+// member of the own object.
 // The unique owner read on the own object is the same object across suspensions (R5 (6), "design 1"); its own
 // function that isn't const (an assignment) ends that. Lines marked W must warn, C must stay clean.
 #include "malterlib-actor-phase.h"

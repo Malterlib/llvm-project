@@ -136,7 +136,7 @@ namespace NInPlaceCredit
 		void f_L1(int _Key)
 		{
 			auto *pEntry = mp_List.f_Find(_Key);
-			fg_Visit(_Key, [&](int) { if (pEntry) mp_pCurrent = pEntry; }); // C (the walk reported it, a stated limit: two closures capture it, so it is taken twice; one of the three entries-of lines accepted at the switch; the walk's RUN line removed, Assignment 84)
+			fg_Visit(_Key, [&](int) { if (pEntry) mp_pCurrent = pEntry; }); // C (an entry, T2)
 			fg_Visit(_Key, [&](int) { if (pEntry) mp_pCurrent = pEntry; }); // C (the same)
 		}
 		void f_L2(int _Key)

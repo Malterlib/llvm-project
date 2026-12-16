@@ -1,11 +1,10 @@
 // RUN: %check_clang_tidy -std=c++23-or-later %s malterlib-actor-phase %t -- -config="{CheckOptions: {malterlib.OptionsFile: '%S/Inputs/ClangTidyOptions.yaml'}}" -- -I %S/Inputs
-// RUN: %check_clang_tidy -check-suffixes=UNDER -std=c++23-or-later %s malterlib-actor-phase %t -- -config="{CheckOptions: {malterlib.OptionsFile: '%S/Inputs/ClangTidyOptions.yaml', malterlib-actor-phase.DebugPhaseRows: on, malterlib-actor-phase.PhaseWorkBudget: 748}}" -- -I %S/Inputs
-// RUN: %check_clang_tidy -check-suffixes=OVER -std=c++23-or-later %s malterlib-actor-phase %t -- -config="{CheckOptions: {malterlib.OptionsFile: '%S/Inputs/ClangTidyOptions.yaml', malterlib-actor-phase.DebugPhaseRows: on, malterlib-actor-phase.PhaseWorkBudget: 747}}" -- -I %S/Inputs
+// RUN: %check_clang_tidy -check-suffixes=UNDER -std=c++23-or-later %s malterlib-actor-phase %t -- -config="{CheckOptions: {malterlib.OptionsFile: '%S/Inputs/ClangTidyOptions.yaml', malterlib-actor-phase.PhaseWorkBudget: 748}}" -- -I %S/Inputs
+// RUN: %check_clang_tidy -check-suffixes=OVER -std=c++23-or-later %s malterlib-actor-phase %t -- -config="{CheckOptions: {malterlib.OptionsFile: '%S/Inputs/ClangTidyOptions.yaml', malterlib-actor-phase.PhaseWorkBudget: 747}}" -- -I %S/Inputs
 
-// Assignment 74 (the phase rows' budget): a function whose solve with the phase rows passes the budget (the options
+// The phase rows' budget: a function whose solve with the phase rows passes the budget (the options
 // PhaseWorkBudget and PhasePlaceBudget: the work the solver counts, the places it makes) is refused for the phase rule
-// ("not analysed"); the walk's reports of it stay (the default, `union`). f_Walk is the program reduced from the
-// blocker of Assignment 73 (audit 4's usab edit of DistributedTrust_TrustedActors): a tree's slot taken as a link
+// ("not analysed"). f_Walk is the program reduced from an audit's edit of DistributedTrust_TrustedActors: a tree's slot taken as a link
 // (`(CLink *)&m_pRoot`, as intrusive trees do), inside an entry of a followed collection, descended in a loop through a
 // summarized function. Before item 2 every round of the fixpoint stepped the slot's member once more by value, a place
 // one step deeper, so the solve never ended whatever the program's size (its work grew with the cube of the places

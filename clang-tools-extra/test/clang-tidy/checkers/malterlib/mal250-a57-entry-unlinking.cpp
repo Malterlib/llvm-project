@@ -1,12 +1,13 @@
-// RUN: %check_clang_tidy -std=c++23-or-later %s malterlib-actor-phase %t -- -config="{CheckOptions: {malterlib.OptionsFile: '%S/Inputs/ClangTidyOptions.yaml', malterlib-actor-phase.DebugPhaseRows: on}}" -- -I %S/Inputs
+// RUN: %check_clang_tidy -std=c++23-or-later %s malterlib-actor-phase %t -- -config="{CheckOptions: {malterlib.OptionsFile: '%S/Inputs/ClangTidyOptions.yaml'}}" -- -I %S/Inputs
 // (Assignment 60 item 3: the phase rows, sink 7, report the same lines.)
 
-// Assignment 57 item 4 (the fourth audit, P1): a list's function that unlinks an entry it is given from whatever list
+// A list's function that unlinks an entry it is given from whatever list
 // holds it (EntryUnlinkingMethods: TCLinkedList's f_InsertAfter / f_InsertBefore given an entry pointer, f_Remove /
 // f_Extract given an entry) names no annotated list, but removes from the one the entry is in. The entry obtained from
-// a walked member (in the same expression, or through unchanged locals) is a removal from that member; from the
+// a followed member (in the same expression, or through unchanged locals) is a removal from that member; from the
 // receiving list itself, a move within it; from a list whose entries aren't judged, nothing; from what can't be told (a
-// parameter), by type: a removal from every walked member of the receiving list's class. Lines marked // W must warn,
+// parameter), by type: a removal from every followed member of the receiving list's class, except where the receiving list's own
+// removing function is given it (that list only). Lines marked // W must warn,
 // // C must stay clean.
 
 #include "malterlib-actor-phase.h"
@@ -63,15 +64,15 @@ namespace NUnlinking
 		void f_Retire(CEntry *_pEntry) { mp_Scratch.f_InsertAfter(_pEntry, mp_Scratch.f_GetFirst()); } // W: by type, both (chain C)
 // CHECK-MESSAGES: :[[@LINE-1]]:36: warning: 'mp_List' is declared to lose entries only in Destroy, but is {{.*}}
 // CHECK-MESSAGES: :[[@LINE-2]]:36: warning: 'mp_Pool' is declared to never lose entries, but is changed h{{.*}}
-		DMibActorPhase(Destroy) void f_RetireInPhase(CEntry &_Entry) { mp_Scratch.f_Remove(_Entry); } // W (walk): by type, mp_Pool only
-// (Assignment 79, the second audit's F7: in the rows, the receiving list's own removing function given an entry that can't
-// be told removes from that list only, mp_Scratch, not judged; the walk keeps the by-type report.)
+		DMibActorPhase(Destroy) void f_RetireInPhase(CEntry &_Entry) { mp_Scratch.f_Remove(_Entry); } // C
+// (The receiving list's own removing function given an entry that can't be told removes from that list only,
+// mp_Scratch, not judged.)
 
 		void f_Reorder() { mp_List.f_InsertAfter(&mp_List.f_GetLast(), mp_List.f_GetFirst()); } // C: within the same list
 		void f_ReorderLocal() { CEntry *pEntry = &mp_Pool.f_GetFirst(); mp_Pool.f_InsertAfter(pEntry, mp_Pool.f_GetLast()); } // C: N09
 		void f_Scratch() { mp_Scratch.f_InsertAfter(&mp_Scratch.f_GetFirst(), mp_Scratch.f_GetLast()); } // C
-		// (Assignment 76, U5) An entry that can't be told unlinked into a walked member of the own object: if it was in
-		// it, a move within it; the class's other walked members lose it (the real-code edit audit's N09).
+		// An entry that can't be told unlinked into a followed member of the own object: if it was in it, a move within
+		// it; the class's other followed members lose it (the real-code edit audit's N09).
 		void f_RetireIntoPool(CEntry *_pEntry) { mp_Pool.f_InsertAfter(_pEntry, mp_Pool.f_GetLast()); } // W: mp_List only
 // CHECK-MESSAGES: :[[@LINE-1]]:44: warning: 'mp_List' is declared to lose entries only in Destroy, but is {{.*}}
 		void f_KnownOther(TCLinkedList<CEntry> &_Other) { mp_Scratch.f_Remove(_Other.f_GetFirst()); } // C: of a list whose entries aren't judged

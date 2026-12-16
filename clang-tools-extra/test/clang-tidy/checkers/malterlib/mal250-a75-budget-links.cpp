@@ -1,9 +1,9 @@
 // RUN: %check_clang_tidy -std=c++23-or-later %s malterlib-actor-phase %t -- -config="{CheckOptions: {malterlib.OptionsFile: '%S/Inputs/ClangTidyOptions.yaml'}}" -- -I %S/Inputs
 
-// Assignment 75 (the seventh review's A1): the budget bounds everything the phase rows do for a root, the replay and
+// The budget bounds everything the phase rows do for a root, the replay and
 // the rules' verification included, through the meter in the values' join and addition and the places' steps
-// (CWorkMeter). The a74 shape with eight link fields: refused within a second at the default (before: the solve ended
-// under the budget, then the verification's loads ran for minutes uncounted, and the walk's report was lost with them).
+// (CWorkMeter). The a74 shape with eight link fields: refused within a second (the verification's loads after a
+// solve under the budget are counted too).
 #include "malterlib-actor-phase.h"
 using namespace NMib::NConcurrency;
 struct CLink { CLink *m_p0 = nullptr; CLink *m_p1 = nullptr; CLink *m_p2 = nullptr; CLink *m_p3 = nullptr; CLink *m_p4 = nullptr; CLink *m_p5 = nullptr; CLink *m_p6 = nullptr; CLink *m_p7 = nullptr; };
@@ -34,6 +34,6 @@ struct CApp : CPhaseActor {
 		}
 // (Refused where the work passes the budget, inside the loop.)
 // CHECK-MESSAGES: :{{2[6-9]|3[0-4]}}:{{[0-9]+}}: warning: 'f_Walk' is not analysed by the malterlib checks because it uses code whose solve exceeds the phase rule's work budget {{.*}}
-		mp_States.f_Clear(); // (refused: the work budget; the walk reported it in the union, whose RUN line is removed, Assignment 84)
+		mp_States.f_Clear(); // (refused: the work budget)
 	}
 };

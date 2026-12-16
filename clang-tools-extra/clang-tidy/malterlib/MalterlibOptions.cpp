@@ -502,7 +502,7 @@ namespace {
 constexpr std::pair<llvm::StringLiteral, llvm::StringLiteral> BuiltInLists[] = {
     // (Qualified, the standard's and the framework's real functions; a check
     // that matches by a bare name takes an entry's last component, the phase
-    // rows match each entry as written: Assignment 75, the sixth review's A1.)
+    // rows match each entry as written.)
     {"MoveFunctions", "::std::move;::NMib::fg_Move"},
     {"ForwardFunctions", "::std::forward;::NMib::fg_Forward"},
     {"ExchangeFunctions", "exchange"},
@@ -520,7 +520,7 @@ constexpr std::pair<llvm::StringLiteral, llvm::StringLiteral> BuiltInLists[] = {
      "std::forward_list;NMib::NContainer::TCMap=map;"
      "NMib::NContainer::TCSet=set;NMib::NContainer::TCMapWithPool=map;"
      "NMib::NContainer::TCSetWithPool=set;NMib::NContainer::TCLinkedList=list"},
-    // (Assignment 70) The framework's clearing pointers
+    // The framework's clearing pointers
     // (Storage/Source/Malterlib_Storage_Pointer.h), of the `pointer` kind.
     {"OwnerTypes", "std::shared_ptr=shared;std::weak_ptr=weak;"
                    "std::unique_ptr=unique;std::vector=buffer;"
@@ -535,7 +535,7 @@ constexpr std::pair<llvm::StringLiteral, llvm::StringLiteral> BuiltInLists[] = {
     {"ElementTypeAliases",
      "value_type;mapped_type;element_type;CData;CValue;CChar"},
     {"KeyTypeAliases", "key_type;CKey"},
-    // (Assignment 70) The framework's actor constructions
+    // The framework's actor constructions
     // (Concurrency/Source/Actor/Malterlib_Concurrency_Manager.h,
     // DistributedActor/Malterlib_Concurrency_DistributedActor.h): the actor
     // class, the first template argument, made with the arguments past the
@@ -582,7 +582,7 @@ constexpr std::pair<llvm::StringLiteral, llvm::StringLiteral> BuiltInLists[] = {
      "std::set::upper_bound;std::multiset::find;std::multiset::lower_bound;"
      "std::multiset::upper_bound;std::list::front;std::list::back;"
      "std::forward_list::front"},
-    // (Assignment 69, the third review's A3) Besides `operator*` and
+    // Besides `operator*` and
     // `operator->` of every owner: the standard owners' `get` and the
     // framework's `f_Get` (Storage/Source/Malterlib_Storage_Pointer.h,
     // Malterlib_Storage_UniquePointer.h: `t_CType *f_Get() const`).

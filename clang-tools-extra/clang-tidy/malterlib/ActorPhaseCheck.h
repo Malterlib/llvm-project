@@ -100,24 +100,22 @@ private:
   /// credit is printed.
   const std::string DebugNoNamedOwnObject;
   /// The debug option DebugPhaseRows: `on` (the default) and no value, the
-  /// phase rows alone, the only implementation of the collection rule;
-  /// `dump`, also the lowering of each root of the main file printed with
-  /// what each call does to a listed container (CInstruction::ListEffects),
-  /// and the reasons of the rows' silent outcomes; `reasons`, those reasons
-  /// alone (Assignment 75): `silent-reason FILE:LINE:COL REASON
-  /// bBLOCK.INDEX ROOT`. The values `off`, `union` and `both`, which ran the
-  /// older walk, were removed with it (Assignment 86): a configuration
-  /// error (MalterlibCheck).
+  /// phase rows as they always run; `dump`, also the lowering of each root of
+  /// the main file printed with what each call does to a listed container
+  /// (CInstruction::ListEffects), and the reasons of the rows' silent
+  /// outcomes; `reasons`, those reasons alone: `silent-reason FILE:LINE:COL
+  /// REASON bBLOCK.INDEX ROOT`. The values `off`, `union` and `both` are a
+  /// configuration error (MalterlibCheck).
   const std::string DebugPhaseRowsOption;
   /// Of the debug modes `dump` and `reasons`: the rows' silent outcomes of
   /// the translation unit, printed after the engine's run.
   std::vector<flow::CSilence> Silences;
-  /// The debug option DebugBodilessHolders (Assignment 65 item 5, the C3
-  /// measurement): `any`, the phase rows take any member function of a holder
-  /// that isn't const and has no body here as replacing what it holds, not
-  /// only one of holderReplacingNames; empty (the default): the names.
+  /// The debug option DebugBodilessHolders: `any`, the phase rows take any
+  /// member function of a holder that isn't const and has no body here as
+  /// replacing what it holds, not only one of holderReplacingNames; empty (the
+  /// default): the names.
   const std::string DebugBodilessHolders;
-  /// The options PhaseWorkBudget and PhasePlaceBudget (Assignment 74): the
+  /// The options PhaseWorkBudget and PhasePlaceBudget: the
   /// phase rows' budget of one function's solve (flow::CSolveBudget): its
   /// work (the instructions it transfers, the targets the summaries it
   /// applies give) and the places it makes; past either, the function is
@@ -158,14 +156,14 @@ private:
   /// it declares a constructor with a parameter declared so.
   std::vector<const Expr *> OwnActorUnknownConstructs;
   bool bOwnActorConstructors = false;
-  /// (Assignment 84) The sinks of a holder of a phase flag of the translation
-  /// unit (the matcher `phaseFlagSink`): where there is one the phase rows
-  /// run, which judge it (flow::CVerification::entriesFlag), annotated
-  /// collections or not; their scoping of the flags asks this record
-  /// (CFlowEngine::FlagSinks, Assignment 86).
+  /// The sinks of a holder of a phase flag of the translation unit (the
+  /// matcher `phaseFlagSink`): where there is one the phase rows run, which
+  /// judge it (flow::CVerification::entriesFlag), annotated collections or
+  /// not; their scoping of the flags asks this record (CFlowEngine::FlagSinks).
   llvm::DenseSet<const Stmt *> PhaseFlagSinks;
-  /// The new engine of the translation unit: the static-storage rows
-  /// verified on every root, the refused roots the rule needs reported.
+  /// The flow engine of the translation unit: the static-storage rows and the
+  /// phase rows verified on every root, the refused roots the rule needs
+  /// reported.
   void runNewEngine(ASTContext &Context);
 
   const std::string RemovingMethods;

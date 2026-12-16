@@ -31,7 +31,7 @@ namespace {
 /// Of each class of a translation unit, an answer of a question asked
 /// recursively over its members: each class's once, so that a class whose
 /// members repeat a class (a DAG) costs its size, never the tree's
-/// (Assignment 9: an object's class hierarchy took minutes). Kept for the
+/// (an object's class hierarchy took minutes). Kept for the
 /// AST it is of (astIdentity), not by its context's address: the next
 /// translation unit's context and classes can be at the addresses of this
 /// one's.
@@ -597,7 +597,7 @@ private:
           return true;
       }
     // (Assigned by a copy or move assignment with a body or one the compiler
-    // defines: what it copies is the cells' content too, Assignment 72.)
+    // defines: what it copies is the cells' content too.)
     for (const CBlock &Block : IR.Blocks)
       for (const CInstruction &Made : Block.Instructions) {
         const auto *Assignment =
@@ -813,12 +813,11 @@ void CCellPass::objects() {
     bool bTooDeep = false;
     bool bTooLarge = false;
     ECellKind Kind = cellKindOf(Type, Types, &bTooDeep, &bTooLarge);
-    // (With the phase rows' lists, Assignment 70: a frame object a
+    // (With the phase rows' lists: a frame object a
     // constructor with a body in the unit runs on is one: OPEN, so that what
     // the constructor stored into it, its summary applied at the
     // construction, is remembered as any member function's stores are;
-    // whatever its class's operations and bases (Assignment 71, the fourth
-    // review's B': isConstructedCellShape).)
+    // whatever its class's operations and bases (isConstructedCellShape).)
     // (D2: also a closure made here and called where it is held, so that a
     // call of it translates its body's summary through what it captured.)
     bool bMadeByBody = false;
@@ -1229,8 +1228,8 @@ void CCellPass::classify(unsigned Block, unsigned Index) {
   case EOp::Store:
     // Rows 2 and 3: the destination doesn't take; the value stored does.
     // (Row 3 of a variable bound into a closure's by-reference capture of it
-    // whose roots only read it (ClosureReads, the phase rows, Assignment 77
-    // F5): a read, as a reference to const is; the closure's root sees the
+    // whose roots only read it (ClosureReads, the phase rows): a
+    // read, as a reference to const is; the closure's root sees the
     // variable through its seed.)
     if (capturedRead(Made))
       return;

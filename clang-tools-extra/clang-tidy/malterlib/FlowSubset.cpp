@@ -95,8 +95,8 @@ CClassSupport supportOf(const Stmt *S) {
   case Stmt::SEHLeaveStmtClass:
   case Stmt::SEHTryStmtClass:
     return Refused("an SEH statement");
-  // (Assignment 82: `@autoreleasepool`, `@synchronized`, `for (id x in c)`
-  // and `@throw` are lowered; Assignment 83: `@try`, `@catch` and `@finally`,
+  // (`@autoreleasepool`, `@synchronized`, `for (id x in c)`
+  // and `@throw` are lowered: `@try`, `@catch` and `@finally`,
   // the `@finally` spliced on each way out, LOWERING.md §5.14.)
   case Stmt::ObjCAtCatchStmtClass:
   case Stmt::ObjCAtFinallyStmtClass:
@@ -543,7 +543,7 @@ private:
   }
 };
 
-/// (Assignment 83) A jump out of \p Finally's block: a `return` or
+/// A jump out of \p Finally's block: a `return` or
 /// `co_return`, a `break` or `continue` of a statement around the block, a
 /// `goto` to a label outside it. The lowering splices the block on each way
 /// out of its `@try` (LOWERING.md §5.14), and such a jump leaves that
@@ -840,8 +840,8 @@ void CSubsetWalk::walk(const Stmt *Top) {
     // A `co_return` of an operand its promise call is given: the call is
     // what runs (the lowering lowers it, CLowering::of(CoreturnStmt)); the
     // written operand, of braces the syntactic form with its designators
-    // (`co_return {.m_A = 1}`), is the call's argument there (Assignment 76:
-    // the real-code edit audit's A23 refused as "a designated initializer of
+    // (`co_return {.m_A = 1}`), is the call's argument there (the real-code
+    // edit audit's A23 refused as "a designated initializer of
     // an array element").
     if (const auto *Coreturn = dyn_cast<CoreturnStmt>(S);
         Coreturn && Coreturn->getPromiseCall()) {

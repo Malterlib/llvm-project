@@ -65,8 +65,8 @@ bool isTrustedHandleType(QualType Type, CTypeSummary *Types);
 /// those.
 bool isSimpleAggregate(QualType Type);
 /// Whether an object of \p Type, which a constructor with a body in the unit
-/// makes, can be a cell object (with the phase rows' lists, Assignment 71,
-/// the fourth review's B'): whatever its operations (constructors,
+/// makes, can be a cell object (with the phase rows' lists): whatever its
+/// operations (constructors,
 /// assignments, destructor, `mutable` members, an empty or any other base),
 /// every place of it has one name: no union (its members overlap), no
 /// virtual base and no base twice in it (a member of a base is named on the
@@ -176,7 +176,7 @@ struct CCellPlan {
 /// taken (OPEN) and which aren't (EXACT): one switch over the instruction
 /// kinds and operand positions of every instruction of every context of
 /// the root's IR, no default.
-/// \p ClosureReads (the phase rows, Assignment 77 F5): whether a closure's
+/// \p ClosureReads (the phase rows): whether a closure's
 /// roots only read a variable it captures by reference (D1b's closureWrites
 /// false); its binding then takes nothing.
 CCellPlan planCells(

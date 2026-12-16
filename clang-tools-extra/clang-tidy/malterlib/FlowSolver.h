@@ -47,8 +47,8 @@ struct CTarget {
   CTarget withMut(bool bMut) const { return {(Bits & ~1u) | (bMut ? 1u : 0u)}; }
 };
 
-/// THE BUDGET'S GUARD IN THE PRIMITIVES (Assignment 75, the seventh review's
-/// A1): the solve with the phase rows that runs on this thread meters the
+/// THE BUDGET'S GUARD IN THE PRIMITIVES: the solve with the phase rows that
+/// runs on this thread meters the
 /// values' joins and additions (CValue::join, add, addAll) and the places it
 /// makes, whoever asks for them: the fixpoint, the replay and every rule's
 /// verification during it. Past its budget the joins and additions do
@@ -135,7 +135,7 @@ struct CClosureSeeds {
   /// later).
   llvm::DenseMap<const VarDecl *, llvm::SmallVector<CSeedTarget, 2>>
       Designates, Holds;
-  /// (Assignment 77 F5) Of Holds: the pointers whose seed is everything the
+  /// Of Holds: the pointers whose seed is everything the
   /// capture can hold: the maker initializes the variable once and nothing
   /// writes it after (no closure capturing it by reference writes it,
   /// closureWrites; its address is given nowhere else), and every value was
@@ -201,9 +201,9 @@ struct CSolverStats {
   /// Of those cuts, whether the phase rows judged (a sink or a hand-out of)
   /// what a cut place designates (CFlowSolver::noteCutJudged): only then is
   /// the root refused for the phase rule; a root that only reads there isn't
-  /// (Assignment 69, the third review's A1).
+  ///.
   unsigned PhaseCutsJudged = 0;
-  /// With the lists (Assignment 72, the fifth review's C2): a summarized
+  /// With the lists: a summarized
   /// constructor or member function storing a view of a place the rows follow
   /// into a frame object that is no cell (outside the cell invariant: a
   /// union, a virtual or repeated base, an anonymous member; or too large):
@@ -211,7 +211,7 @@ struct CSolverStats {
   /// phase rule (PhaseUncelledAt: where).
   unsigned PhaseUncelled = 0;
   std::vector<SourceLocation> PhaseUncelledAt;
-  /// With the lists (Assignment 74): the solve passed its budget
+  /// With the lists: the solve passed its budget
   /// (CSolveBudget) and stopped, of its work (Work), of the places it made
   /// (Places), or a callee's summary it applies passed its own (Callee); the
   /// root is refused for the phase rule (PhaseBudgetAt: where it stopped).
@@ -275,7 +275,7 @@ struct CSolverStats {
 
 class CFlowSolver;
 
-/// The phase rows' budget of one solve (Assignment 74): of a root lowered
+/// The phase rows' budget of one solve: of a root lowered
 /// with the lists (the phase rows' roots and the bodies of the callees they
 /// summarize), what its solve may do, each counted by the solver itself (the
 /// same number on every platform and build type, never time or bytes): past
@@ -362,8 +362,6 @@ public:
   /// what is returned: what a default's use needs of it.
   void release();
 
-  /// The state where the root returns: at the end of its exit block.
-  const CState &exitState() const;
   /// The value the root returns: the join of every `ret`.
   const CValue &returned() const;
   /// Of a closure's root verified with the phase rows: what its makers gave
@@ -496,8 +494,8 @@ public:
   /// Whether what the owner at \p Place refers to through its own place's
   /// `Deref` is its own object: a member or another object that isn't a
   /// frame owner of the shared, weak or `pointer` kind (as before), or a
-  /// frame one made from a new object (Assignment 72, the fifth review's A1:
-  /// the positive proof; one set by a call's result, an out-parameter, a
+  /// frame one made from a new object (the positive proof; one set by a call's
+  /// result, an out-parameter, a
   /// swap, a by-value parameter can't be told: not the own object).
   bool ownerOwnsOwn(unsigned Place) const;
 

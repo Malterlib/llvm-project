@@ -45,7 +45,7 @@
 
 namespace clang::tidy::malterlib::flow {
 
-/// Whether \p Made is a new object (Assignment 72): a `new` expression, or a
+/// Whether \p Made is a new object: a `new` expression, or a
 /// call of ConstructionFunctions (`fg_Construct()`, `std::make_shared<T>()`),
 /// through parentheses, implicit conversions and temporaries.
 static bool madeFromNewObject(const Expr *Made) {
@@ -859,7 +859,7 @@ private:
   llvm::DenseMap<const Stmt *, const CXXForRangeStmt *> RangeLoops;
   /// The dispatch block of each copy of each `try`.
   TCPerInstance<Stmt, unsigned> Dispatches;
-  /// (Assignment 83) Of each `@try` with an `@finally` a graph was built
+  /// Of each `@try` with an `@finally` a graph was built
   /// for: the marker its body starts with in the graph and that body
   /// (graphOf); the statements of each one's body and handlers, by the
   /// `@try`s they are in (finallyRegions); the markers.
@@ -1019,7 +1019,7 @@ std::unique_ptr<CFG> CLowering::graphOf(const Decl *Owner, const Stmt *Body,
   Options.AddCXXDefaultInitExprInCtors = true;
   // A virtual base is made only by the most derived class's constructor.
   Options.AddVirtualBaseBranches = true;
-  // (Assignment 83, the coordinator's design B) clang's graph has no
+  // Clang's graph has no
   // `@finally` (CFG.cpp builds none for a body with one): each `@try` with
   // one is built as the `@try` without it, its body starting with a marker
   // (a block of the graph is then in the body even when it is empty), and
@@ -1440,7 +1440,7 @@ static bool discardsChild(const Stmt *S, const Stmt *Child) {
 namespace {
 
 /// THE condition of a const view (CONTRACTS.md §2.5.0, 2026-12-03; SOLVER.md
-/// §9, Assignment 29 item 1): the old engine's, taken from its code (its
+/// §9): the old engine's, taken from its code (its
 /// walks of a slot's and a collection's uses). A view of
 /// the declaration an expression names is const only where the walk from that
 /// expression through its parents meets one of the old engine's exemptions;
@@ -1886,7 +1886,7 @@ static llvm::SmallVector<const Stmt *, 2> triesOf(const Stmt *S,
     if (const auto *Try = dyn_cast<CXXTryStmt>(Parent);
         Try && Child == Try->getTryBlock())
       Tries.push_back(Try);
-    // (Assignment 83) An `@try`: from its body, its dispatch; from a handler
+    // An `@try`: from its body, its dispatch; from a handler
     // of one with an `@finally`, that `@finally`, which runs on the way out
     // and throws on (LOWERING.md §5.14).
     if (const auto *Try = dyn_cast<ObjCAtTryStmt>(Parent)) {
@@ -2188,7 +2188,7 @@ SourceLocation CLowering::anchorOf(unsigned Ctx, const Stmt *S) const {
 
 void CLowering::lowerGraph(const CFG &Graph, unsigned Ctx, unsigned ExitTo,
                            unsigned CoreturnTo) {
-  // (Assignment 83) The `@try`s with an `@finally` of this graph, and the
+  // The `@try`s with an `@finally` of this graph, and the
   // blocks where their handlers' exceptions go (filled at the end).
   llvm::SmallVector<const ObjCAtTryStmt *, 2> FinallyTries;
   llvm::SmallVector<std::pair<const ObjCAtTryStmt *, unsigned>, 2>
@@ -2231,7 +2231,7 @@ void CLowering::lowerGraph(const CFG &Graph, unsigned Ctx, unsigned ExitTo,
     if (const auto *Try =
             dyn_cast_or_null<CXXTryStmt>(Block->getTerminatorStmt()))
       Dispatches[{Contexts[Ctx].Instance, Try}] = Start.lookup(Block);
-    // (Assignment 83) An `@try`'s dispatch; of one with an `@finally`, the
+    // An `@try`'s dispatch; of one with an `@finally`, the
     // `@finally`'s too: the block where what its handlers throw, and what
     // none of them catches, goes (filled below, after the graph's blocks).
     if (const auto *Try =
@@ -2247,7 +2247,7 @@ void CLowering::lowerGraph(const CFG &Graph, unsigned Ctx, unsigned ExitTo,
       }
     }
   }
-  // (Assignment 83) The `@finally` regions each block is in: the body or a
+  // The `@finally` regions each block is in: the body or a
   // handler of each `@try` with an `@finally` of this graph, by the
   // statements of the block (its elements, terminator and label; the
   // marker a body starts with); a block without statements is in those
@@ -2309,7 +2309,7 @@ void CLowering::lowerGraph(const CFG &Graph, unsigned Ctx, unsigned ExitTo,
       }
     }
   }
-  // (Assignment 84) The element variable of each fast enumeration of this
+  // The element variable of each fast enumeration of this
   // graph, `for (id x in c)`: made at each turn where the graph puts it (the
   // block the loop's statement ends, its head), it ends at the turn's end, as
   // a range-for's loop variable does (clang's graph ends none): on an edge
@@ -2688,7 +2688,7 @@ void CLowering::lowerGraph(const CFG &Graph, unsigned Ctx, unsigned ExitTo,
       unsigned Target = Start.lookup(To);
       if (To == &Graph.getExit() && CoreturnTo && EndsInCoreturn)
         Target = CoreturnTo;
-      // (Assignment 84) The turns of the fast enumerations it ends: an edge
+      // The turns of the fast enumerations it ends: an edge
       // out of the loop, or back to its head from inside it. A loop in the
       // body or a handler of an `@try` with an `@finally` this edge leaves
       // ends its element first (made below, after the `@finally`'s blocks);
@@ -2725,7 +2725,7 @@ void CLowering::lowerGraph(const CFG &Graph, unsigned Ctx, unsigned ExitTo,
         }
       };
       EndTurns(TurnsEnded);
-      // (Assignment 83) Out of the body or a handler of an `@try` with an
+      // Out of the body or a handler of an `@try` with an
       // `@finally`: the `@finally` runs on the way, the innermost first (not
       // of a dispatch, whose edges are made below, nor of a block that ends
       // in a throw or a call that doesn't return).
@@ -2806,7 +2806,7 @@ void CLowering::lowerGraph(const CFG &Graph, unsigned Ctx, unsigned ExitTo,
       endWith(Handlers, ETerminator::Dispatch, {}, Try);
       continue;
     }
-    // (Assignment 83) An `@try`'s dispatch: its handlers, by their label;
+    // An `@try`'s dispatch: its handlers, by their label;
     // what none of them catches (none is `@catch (...)`) goes on as any
     // exception from the `@try`, or first to its `@finally`.
     if (const auto *Try = dyn_cast_or_null<ObjCAtTryStmt>(Terminator)) {
@@ -2872,7 +2872,7 @@ void CLowering::lowerGraph(const CFG &Graph, unsigned Ctx, unsigned ExitTo,
     }
     endWith(Successors);
   }
-  // (Assignment 83) Where what the handlers of an `@try` with an `@finally`
+  // Where what the handlers of an `@try` with an `@finally`
   // throw, and what none of them catches, goes: a dispatch of the
   // `@finally` (the verifier's handlers of that exception), its body, then
   // the exception goes on as any from the `@try` itself.
@@ -3668,7 +3668,7 @@ const CEffectIndex::CUse *CLowering::useOf(unsigned Ctx,
   // form, the operand of a `co_return`, whose promise call is given the
   // semantic form: the semantic form's use, which says where it is stored;
   // the designator's only gives it on to the syntactic form, which isn't
-  // evaluated. Assignment 76, the real-code edit audit's A23.)
+  // evaluated.)
   const CEffectIndex::CUse *Found = nullptr, *Designated = nullptr;
   for (const CEffectIndex *Index : Contexts[Ctx].Indexes)
     for (const CEffectIndex::CUse &Use : Index->usesOf(S)) {
@@ -6160,12 +6160,12 @@ STRUCTURAL(DoStmt)
 STRUCTURAL(CompoundStmt)
 STRUCTURAL(CXXTryStmt)
 STRUCTURAL(CXXForRangeStmt)
-// (Assignment 82) `@autoreleasepool`: the graph has its body in place; the
+// `@autoreleasepool`: the graph has its body in place; the
 // pool's push and pop touch nothing of the program's.
 STRUCTURAL(ObjCAutoreleasePoolStmt)
 #undef STRUCTURAL
 
-// (Assignment 82) `for (id Object in Collection)`, the element the graph puts
+// `for (id Object in Collection)`, the element the graph puts
 // in the loop's condition block: the loop's branch is the graph's (either
 // way); the element is an Objective-C object pointer, never a view of a C++
 // object, so what the enumeration gives it is no view; the collection, an
@@ -6173,7 +6173,7 @@ STRUCTURAL(ObjCAutoreleasePoolStmt)
 // which keeps nothing of the program's C++ objects.
 COperand CLowering::of(unsigned, const ObjCForCollectionStmt *) { return {}; }
 
-// (Assignment 82) `@synchronized (Object) { ... }`, the element the graph puts
+// `@synchronized (Object) { ... }`, the element the graph puts
 // after the object's evaluation, before the body: taking the lock is a call of
 // code that isn't known given the object (ECall::Message, as a message send);
 // it can throw. Its release at the body's end gives nothing more.
@@ -6191,16 +6191,16 @@ COperand CLowering::of(unsigned Ctx, const ObjCAtSynchronizedStmt *S) {
   return {};
 }
 
-// (Assignment 82) `@throw Object;`: a throw (LOWERING.md §5.6) of an
+// `@throw Object;`: a throw (LOWERING.md §5.6) of an
 // Objective-C object pointer, a value that is no view: where it goes is the
 // route of any exception from here. (`@throw;` is only in an `@catch`, which
 // stays refused.)
-// (Assignment 83) An `@try`: its dispatch is its graph's terminator (the
+// An `@try`: its dispatch is its graph's terminator (the
 // handlers, lowerGraph); its `@finally` is spliced where it runs (graphOf).
 COperand CLowering::of(unsigned, const ObjCAtTryStmt *) { return {}; }
 COperand CLowering::of(unsigned, const ObjCAtFinallyStmt *) { return {}; }
 
-// (Assignment 83) An `@catch`'s parameter: an Objective-C object pointer to
+// An `@catch`'s parameter: an Objective-C object pointer to
 // what was thrown, which no rule follows (an object of the runtime's, no
 // view of the program's), given by `catchparam`. No `decl`: clang's graph
 // ends no `@catch` parameter (as it ends no exception object), so it has no
@@ -8636,7 +8636,7 @@ bool CLowering::run() {
 void CLowering::markListEffects() {
   // Of a closure: its captures of the own object other than `this`, a
   // pointer to it or a reference to it the maker proves by what it is made
-  // from (isOwnActorObject, the walk's predicate, at the capture's
+  // from (isOwnActorObject, the own-object predicate, at the capture's
   // initializer in the maker's code): `[pThis]` of `auto pThis = m_pThis`.
   if (Root.Kind == ERootKind::Lambda && Root.Lambda)
     for (const auto &[Capture, Init] :
@@ -8662,7 +8662,7 @@ void CLowering::markListEffects() {
   IR.bListFacts = true;
   IR.bAnyBodilessHolder = Stats.Lists->bAnyBodilessHolder;
   // Of a closure: the constructor or destructor that makes it and runs it
-  // before it ends (the walk's definitions).
+  // before it ends.
   if (Root.Kind == ERootKind::Lambda && Root.Lambda && Root.Lambda->getBody() &&
       !inDeferredLambda(Root.Lambda->getBody(), Context))
     if (const auto *Making = dyn_cast_or_null<CXXMethodDecl>(
@@ -8714,10 +8714,11 @@ void CLowering::markListEffects() {
       // An owner's access whose body isn't here (its body, where it is, is
       // summarized instead).
       // (Of a `pointer`-kind owner, referredAccessOf: what it refers to, the
-      // same step, which the rows' own-object walk takes as a pointer's.)
-      // (With the phase rows' lists an owner's own code is never walked,
+      // same step, which the rows' own-object predicate takes as a
+      // pointer's.)
+      // (With the phase rows' lists an owner's own code is never lowered,
       // FlowEngine listedOwnCode: its access is the owner fact whatever its
-      // body, Assignment 81 item 4.)
+      // body.)
       if (Made.Op == EOp::Call && Method &&
           (!Callee->isDefined() || Stats.Lists))
         if (QualType Owned = ownerAccessOf(Callee);
@@ -8730,7 +8731,7 @@ void CLowering::markListEffects() {
                    !ownedType(Method->getParent()).isNull())
           Made.bOwnerOther = true;
       Made.OwnerValue = ownerValueOf(Made.Op == EOp::Construct, Callee);
-      // (Assignment 72) Made from a new object: the construction's first
+      // Made from a new object: the construction's first
       // argument a `new` or a call of ConstructionFunctions.
       if (Made.OwnerValue == EOwnerValue::Made)
         if (const auto *Construction =
@@ -9730,8 +9731,8 @@ bool rootMayChangeFixed(const CRoot &Root, ASTContext &Context,
           llvm::function_ref<bool(const Expr *)> FlagSink)
         : Context(Context), Facts(Facts), Set(Set), Const(Const),
           Calls(Calls), Holds(Holds), CastTo(CastTo), FlagSink(FlagSink) {}
-    // (Assignment 84) A sink of a holder of a phase flag: one the check's
-    // matcher recorded (Assignment 86: its one test, a set lookup here).
+    // A sink of a holder of a phase flag: one the check's
+    // matcher recorded (its one test, a set lookup here).
     void flagSink(const Expr *E) {
       if (FlagSink && !bSet && FlagSink(E))
         bSet = true;
@@ -11082,7 +11083,7 @@ const CXXMethodDecl *inlinedOperator(const LambdaExpr *Lambda,
     return nullptr;
   // A lambda whose call operator, result or a parameter carries one of this
   // work's annotations is a root of its own, and a call of it is bound by
-  // its declaration (decided after Assignment 17b): its body is verified as
+  // its declaration (SOLVER.md §9): its body is verified as
   // a function's.
   auto Annotated = [](const Decl *Declared) {
     return llvm::any_of(Declared->specific_attrs<AnnotateAttr>(),

@@ -299,7 +299,7 @@ static const Stmt *expectedTry(const CFunctionIR &IR, ASTContext &Context,
           // From its block, not from a handler.
           if (!Previous.get<CXXCatchStmt>())
             return Try;
-        // (Assignment 83) An `@try`: from its body; from a handler of one
+        // An `@try`: from its body; from a handler of one
         // with an `@finally`, that `@finally` (LOWERING.md §5.14).
         if (const auto *Try = Node.get<ObjCAtTryStmt>()) {
           if (Previous.get<Stmt>() == Try->getTryBody())
@@ -460,8 +460,7 @@ public:
           (If && (If->getThen() == At || If->getElse() == At)))
         return At;
     }
-    // (A fast enumeration is an iteration statement, its element's scope:
-    // Assignment 84.)
+    // (A fast enumeration is an iteration statement, its element's scope.)
     for (At = At ? Parent.lookup(At) : nullptr; At; At = Parent.lookup(At))
       if (isa<CompoundStmt, IfStmt, SwitchStmt, WhileStmt, DoStmt, ForStmt,
               CXXForRangeStmt, ObjCForCollectionStmt, CXXCatchStmt,
@@ -613,7 +612,7 @@ static void checkEndPoints(const CFunctionIR &IR, const CScopes &Scopes,
         ++Stats.EndPoints;
         // A loop's condition variable or range-based `for`'s variable is
         // made again before each condition or iteration; so is a fast
-        // enumeration's element (Assignment 84).
+        // enumeration's element.
         const auto *ForIn = dyn_cast<ObjCForCollectionStmt>(Scope);
         const auto *ForInElement =
             ForIn ? dyn_cast_or_null<DeclStmt>(ForIn->getElement()) : nullptr;
@@ -1015,7 +1014,7 @@ void verifyIR(const CFunctionIR &IR, ASTContext &Context, bool bExceptions,
       for (unsigned iHandler = 0; iHandler < CXXTry->getNumHandlers();
            ++iHandler)
         bCatchesAll |= !CXXTry->getHandler(iHandler)->getExceptionDecl();
-    // (Assignment 83) Of an `@try`: `@catch (...)`.
+    // Of an `@try`: `@catch (...)`.
     if (ObjCTry)
       for (const ObjCAtCatchStmt *Catch : ObjCTry->catch_stmts())
         bCatchesAll |= Catch->hasEllipsis();
@@ -1054,7 +1053,7 @@ void verifyIR(const CFunctionIR &IR, ASTContext &Context, bool bExceptions,
       To = Land.Successors[0].Block;
     }
     bool bTerminates = false;
-    // (Assignment 83) Of an `@try` with an `@finally`: that `@finally`.
+    // Of an `@try` with an `@finally`: that `@finally`.
     const Stmt *Expected =
         ObjCTry && ObjCTry->getFinallyStmt()
             ? ObjCTry->getFinallyStmt()
@@ -1571,7 +1570,7 @@ void verifyIR(const CFunctionIR &IR, ASTContext &Context, bool bExceptions,
         const auto [Source, Ctx] = MadeFor(Object, Thrower.Context);
         // The statements whose objects an exception to it leaves: of a C++
         // `try`, its block; of an `@try`, its body; of an `@finally`, the
-        // handlers of its `@try` (Assignment 83).
+        // handlers of its `@try`.
         llvm::SmallVector<const Stmt *, 2> Regions;
         if (const auto *Try = dyn_cast<CXXTryStmt>(Target->second))
           Regions.push_back(Try->getTryBlock());

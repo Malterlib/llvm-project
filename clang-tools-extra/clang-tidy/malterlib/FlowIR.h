@@ -95,7 +95,7 @@ enum class EStep : uint8_t {
   /// designates (as 1 for the solver, which keeps nothing of either); 3:
   /// somewhere in the representation of the listed collection the prefix is,
   /// in it or reached through its own pointers, what a function of it on
-  /// neither entry list gives (Assignment 68, A6; as 1 for the solver).
+  /// neither entry list gives (as 1 for the solver).
   Any,
 };
 
@@ -103,8 +103,8 @@ enum class EStep : uint8_t {
 /// a list call that gives an element gives (CInstruction::CListFact::
 /// bGivesEntry), only the solver makes it, after the collection's place. It
 /// stands for every entry (a wildcard), its key or value and anything inside
-/// them, never for the collection's own storage (SOLVER.md §9l, Assignment
-/// 65). declarationNamed reads through it to the collection.
+/// them, never for the collection's own storage (SOLVER.md §9l).
+/// declarationNamed reads through it to the collection.
 inline constexpr int EntryIndex = -2;
 
 struct CStep {
@@ -120,7 +120,7 @@ struct CStep {
 /// Whether a root of the kind \p Root is anchored at a declaration (Local,
 /// ParamReferent, Global, ThreadLocal, Captured, Synthetic, MakerObject), at
 /// an expression (StaticLiteral, Temporary, Heap, Exception) or at nothing
-/// (This, ReturnSlot). A switch over the closed list (Assignment 76: the
+/// (This, ReturnSlot). A switch over the closed list (the
 /// sanitizer lane's use-after-poison reads of an expression's anchor as a
 /// declaration).
 enum class EAnchorKind : uint8_t { None, Declaration, Expression };
@@ -319,7 +319,7 @@ enum class EConstruct : uint8_t { Plain, Delegating, Inherited };
 /// With the lists (the phase rows): what a call or construction does to the
 /// value of an owner that refers to what another one does (an owner of
 /// OwnerTypes of the `shared`, `weak` or `pointer` kind: a copy refers to the
-/// same object; Assignment 71, the fourth review's A1). None: nothing of that.
+/// same object). None: nothing of that.
 /// Copy: a construction of one given another (copy, move or converting): the
 /// object made refers to what operand 0 refers to. Assign: an assignment of
 /// one given another: operand 0 refers to what operand 1 refers to, too.
@@ -385,7 +385,7 @@ struct CInstruction {
   bool bYield = false;
   /// Of EndLife: the end of what a `delete` expression is given (not a
   /// destructor called explicitly): with the lists (the phase rows), a holder
-  /// of a phase flag ended there is reported (Assignment 84).
+  /// of a phase flag ended there is reported.
   bool bDeleted = false;
   /// Of a call, with the lists (the phase rows): an owner's access (ListEffects
   /// ownerAccessOf: `operator*`, `operator->` or a function OwnerAccessMethods
@@ -397,12 +397,12 @@ struct CInstruction {
   /// Of a const member function of an owner of OwnerTypes without a body here
   /// that isn't one of its accesses (ownerAccessOf; with the lists): what it gives
   /// doesn't refer to the owner's object, whose places the solver steps
-  /// through to what it owns (Assignment 69, the third review's A3: a
+  /// through to what it owns (a
   /// `f_GetFallback()` may give another object).
   bool bOwnerOther = false;
   /// Of a call or construct, with the lists: EOwnerValue.
   EOwnerValue OwnerValue = EOwnerValue::None;
-  /// Of EOwnerValue::Made (Assignment 72, the fifth review's A1): the owner
+  /// Of EOwnerValue::Made: the owner
   /// is made from a new object, the positive proof that it owns its own: its
   /// construction's first argument is a `new` expression or a call of
   /// ConstructionFunctions, or it is the result of such a call. Any other
@@ -719,7 +719,7 @@ enum class EContext : uint8_t {
   StaticInitializer,
   Filler,
   Binding,
-  /// (Assignment 83) An `@finally` block spliced on a way out of its `@try`
+  /// An `@finally` block spliced on a way out of its `@try`
   /// (LOWERING.md §5.14): code of its own, an instance of its own.
   Finally,
 };
@@ -852,7 +852,7 @@ struct CFunctionIR {
   /// is lowered and solved as without the phase rows.
   bool bListFacts = false;
   /// With the lists: the values of the integer constants the code computes
-  /// (Assignment 72: constants are values the phase rows compare): a number
+  /// (constants are values the phase rows compare): a number
   /// operand whose expression is an integer constant expression has Id k + 1
   /// for Constants[k] (else Id 0, as without the lists).
   std::vector<llvm::APSInt> Constants;
@@ -895,7 +895,7 @@ std::string placeText(const CFunctionIR &IR, unsigned Place);
 /// The qualified name of \p D for a dump: clang's, but with the template
 /// arguments of its contexts left out (`TCVector<…>::end`) when printing them
 /// would be large (a type built to be exponential when printed as a tree; its
-/// printing took gigabytes, Assignment 9); "?" of no name.
+/// printing took gigabytes); "?" of no name.
 std::string dumpName(const Decl *D);
 /// The declaration the last step of \p Place names, which the contract
 /// table's rows are keyed by (CONTRACTS.md §2.5.0): of a root without steps

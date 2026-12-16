@@ -1,6 +1,6 @@
-// RUN: %check_clang_tidy -std=c++23-or-later %s malterlib-actor-phase %t -- -config="{CheckOptions: {malterlib.OptionsFile: '%S/Inputs/ClangTidyOptions.yaml', malterlib-actor-phase.DebugPhaseRows: on}}" -- -I %S/Inputs
+// RUN: %check_clang_tidy -std=c++23-or-later %s malterlib-actor-phase %t -- -config="{CheckOptions: {malterlib.OptionsFile: '%S/Inputs/ClangTidyOptions.yaml'}}" -- -I %S/Inputs
 
-// Assignment 59 slice d: the phase rows' hand-outs (DebugPhaseRows: on): a
+// The phase rows' hand-outs: a
 // changeable view of a member declared DMibActorEntries that leaves what the
 // solver follows is a change where it leaves: returned by a non-const
 // reference (an accessor), stored into a struct (a local one too), converted
