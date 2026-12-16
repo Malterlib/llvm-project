@@ -6,10 +6,11 @@
 // it changes a pin here, which then must be updated. The Owner rule's stated limit L13 is tested by
 // mal250-a81-owner-gap.cpp.
 
-// FIXME(NY19): decided: TypelessPlace's silence has a proof, or the line reports. Not built:
-// a fact that types the place where the view relation meets it (the type through which the instruction takes it) is
-// the candidate; what has no such type then reports.
-// NY19: silent-reason {{.*}}mal250-round331-entries.cpp:32:3 TypelessPlace
+// (NY19) Decided: TypelessPlace's silence has a proof, or the line reports. A place whose type the solver doesn't know
+// is typed by the class the instruction takes it as at that depth (the view's type), and judged as a holder of that
+// class; with no such class (a pointer that can point to anything) the silence stays TypelessPlace's (stated open).
+// NY19: silent-reason {{.*}}mal250-round331-entries.cpp:32:3 MemberOwnRows
+// NY19-NOT: silent-reason {{.*}}mal250-round331-entries.cpp:32:3 TypelessPlace
 #include "malterlib-actor-phase.h"
 using namespace NMib::NConcurrency;
 using CMap = TCMap<CStr, int>;

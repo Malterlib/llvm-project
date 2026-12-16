@@ -54,6 +54,10 @@ struct CApp : CPhaseActor
 	// InItsPhase / outside it (f_MadeHereW above).
 	DMibActorPhase(Destroy) void f_InItsPhase() { mp_Items.f_Clear(); }
 // CHECK-DAG: silent-reason {{.*}}a75-silent-reasons.cpp:[[@LINE-1]]:{{[0-9]+}} InItsPhase {{.*}}
+	// InItsPhaseOnParameter: a static function of the phases on its actor parameter, the own object by its verified
+	// calls (T9).
+	DMibActorPhase(Destroy) static void fs_InItsPhase(CApp &_App) { _App.mp_Items.f_Clear(); }
+// CHECK-DAG: silent-reason {{.*}}a75-silent-reasons.cpp:[[@LINE-1]]:{{[0-9]+}} InItsPhaseOnParameter {{.*}}
 	// StoreFollowed (a local pointer) / kept in a global.
 	void f_StoreFollowed() { CMap *pItems = &mp_Items; (void)pItems; }
 // CHECK-DAG: silent-reason {{.*}}a75-silent-reasons.cpp:[[@LINE-1]]:{{[0-9]+}} StoreFollowed {{.*}}

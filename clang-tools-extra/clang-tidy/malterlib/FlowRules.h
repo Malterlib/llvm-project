@@ -749,11 +749,12 @@ enum class ESilent : uint8_t {
   NotTheCollection,
   /// The object is of no class type: it holds no member.
   NotAClass,
-  /// The place has no type the solver knows and isn't in a followed
-  /// collection's storage (entriesTypeless judges that as the collection):
-  /// what it holds can't be told. OPEN (the review's S20): no proof; measured
-  /// in lit only at instructions reported by another judgement, an applied
-  /// pointer to a member (reported where formed), or generic code's `new`.
+  /// The place has no type the solver knows, isn't in a followed
+  /// collection's storage (entriesTypeless judges that as the collection),
+  /// and the instruction takes it as no class at that depth (a pointer that
+  /// can point to anything; of a class, the place is judged as one, NY19):
+  /// what it holds can't be told. OPEN: no proof (no member to name in a
+  /// report).
   TypelessPlace,
   /// The place is the member or a part of it: judged by the member's own
   /// rows (entriesFinding) where the instruction judges members, else by the
@@ -820,6 +821,11 @@ enum class ESilent : uint8_t {
   /// A function of the member's phases (RemovesFrom) on the own object: the
   /// definition allows it.
   InItsPhase,
+  /// A static or free function of the member's phases (RemovesFrom) on its
+  /// actor parameter, which is the own object by the calls verified to give
+  /// it (T9; the own-object predicate's case of such a parameter): the
+  /// definition allows it.
+  InItsPhaseOnParameter,
   /// A constructor, destructor or default member initializer of the
   /// member's class on its own object by value: allowed.
   MadeHere,

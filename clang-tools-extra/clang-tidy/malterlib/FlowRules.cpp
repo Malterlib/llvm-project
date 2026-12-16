@@ -13101,6 +13101,16 @@ void CVerification::entriesJudge(const CInstruction &Made, EEntriesHow How,
     return bOwn && !bMakes && Credits && Credits->RemovesFrom &&
            Credits->RemovesFrom(IR.Owner, Member);
   };
+  // (Of which own object: an actor parameter of a static or free function
+  // of the phases, the own object by the calls verified to give it (T9).)
+  auto OnParameter = [&] {
+    const auto *Function = dyn_cast_or_null<FunctionDecl>(IR.Owner);
+    const auto *Method = dyn_cast_or_null<CXXMethodDecl>(Function);
+    return Function && !(Method && Method->isImplicitObjectMemberFunction()) &&
+           Place >= 0 &&
+           isa_and_nonnull<ParmVarDecl>(
+               Solver.place(static_cast<unsigned>(Place)).anchorDecl());
+  };
   // What else the text says: a function of the member's
   // phases on another object (T5); a removal by a key made fresh here for the
   // collection with which no entry was added (T4).
@@ -13117,6 +13127,8 @@ void CVerification::entriesJudge(const CInstruction &Made, EEntriesHow How,
   case EHow::Given:
     if (bOwn && bMakes && bByValue)
       return silent(ESilent::MadeHere, Made);
+    if (InItsPhase() && OnParameter())
+      return silent(ESilent::InItsPhaseOnParameter, Made);
     if (InItsPhase())
       return silent(ESilent::InItsPhase, Made);
     // Of a member declared to lose entries by the calls that added them
@@ -13147,6 +13159,8 @@ void CVerification::entriesJudge(const CInstruction &Made, EEntriesHow How,
       return silent(ESilent::KeptIntoOwn, Made);
     if ((bOwn && bMakes && bByValue) || How == EHow::KeptView)
       Finding.Kind = CRowFinding::EKind::Unfollowed;
+    if (InItsPhase() && OnParameter())
+      return silent(ESilent::InItsPhaseOnParameter, Made);
     if (InItsPhase())
       return silent(ESilent::InItsPhase, Made);
     break;
@@ -13429,7 +13443,11 @@ void CVerification::entriesViews(const CInstruction &Made, CState &S,
           silent(ESilent::ReturnOwnObject, Made);
           continue;
         }
-        const QualType Holder = holderTypeOf(Place);
+        // (Of a place whose type the solver doesn't know: the class the
+        // instruction takes it as at this depth, NY19.)
+        QualType Holder = holderTypeOf(Place);
+        if (Holder.isNull() && !bAny && Pointee->isRecordType())
+          Holder = Pointee;
         if (Holder.isNull()) {
           silent(ESilent::TypelessPlace, Made);
           continue;
@@ -13739,6 +13757,7 @@ llvm::StringRef silentName(ESilent Reason) {
     D(NotGenericCallee)
     D(ClearedOnly)
     D(InItsPhase)
+    D(InItsPhaseOnParameter)
     D(MadeHere)
     D(FreshKeyRemoval)
     D(KeptIntoOwn)
