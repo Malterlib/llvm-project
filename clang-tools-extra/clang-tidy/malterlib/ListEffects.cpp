@@ -1068,9 +1068,16 @@ struct CRelatedClasses {
 };
 } // namespace
 
+/// The related classes of an AST, per vocabulary (the entry lists decide
+/// what a container's functions give): dropped with the AST's facts
+/// (astCache, releaseAstFacts), never keyed by an address another AST can
+/// have.
+struct CRelatedClassesOfAst {
+  llvm::DenseMap<const CVocabulary *, CRelatedClasses> ByVocabulary;
+};
+
 static CRelatedClasses &relatedClasses(const ASTContext &Context) {
-  static llvm::DenseMap<const ASTContext *, CRelatedClasses> PerUnit;
-  return PerUnit[&Context];
+  return astCache<CRelatedClassesOfAst>(Context).ByVocabulary[&vocabulary()];
 }
 
 /// The classes in \p Type's template arguments, at any depth.

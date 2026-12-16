@@ -1,0 +1,2 @@
+# A debugging option set in the options file (mal250-a86-phase-rows-removed-values.cpp): no check reads it there.
+DebugPhaseRows: dump

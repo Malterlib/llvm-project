@@ -416,22 +416,31 @@ MalterlibCheck::MalterlibCheck(StringRef Name, ClangTidyContext *Context)
                            "engine, which verifies every rule; remove the "
                            "option from the configuration")
                               .str());
-  // The values `off`, `union` and `both` of malterlib-actor-phase's
-  // DebugPhaseRows, which are no values of it: told so, once; the check runs
-  // as it does without them.
+  // The values of malterlib-actor-phase's DebugPhaseRows, a closed set: `on`,
+  // `dump`, `reasons`; `off`, `union` and `both` are told so as removed, any
+  // other value as none of them, once; the check runs as with `on`.
   if (auto It = CheckOptions.find("malterlib-actor-phase.DebugPhaseRows");
-      It != CheckOptions.end() &&
-      llvm::is_contained({StringRef("off"), StringRef("union"),
-                          StringRef("both")},
-                         StringRef(It->second.Value).trim()))
-    ReportOnce("malterlib-actor-phase.DebugPhaseRows",
-               (llvm::Twine("the value '") +
-                StringRef(It->second.Value).trim() +
-                "' of the option 'malterlib-actor-phase.DebugPhaseRows' was "
-                "removed with the older implementation of the collection "
-                "rule: the phase rows are its only implementation; remove the "
-                "value from the configuration")
-                   .str());
+      It != CheckOptions.end()) {
+    const StringRef Value = StringRef(It->second.Value).trim();
+    if (llvm::is_contained({StringRef("off"), StringRef("union"),
+                            StringRef("both")},
+                           Value))
+      ReportOnce("malterlib-actor-phase.DebugPhaseRows",
+                 (llvm::Twine("the value '") + Value +
+                  "' of the option 'malterlib-actor-phase.DebugPhaseRows' "
+                  "was removed with the older implementation of the "
+                  "collection rule: the phase rows are its only "
+                  "implementation; remove the value from the configuration")
+                     .str());
+    else if (!llvm::is_contained({StringRef("on"), StringRef("dump"),
+                                  StringRef("reasons")},
+                                 Value))
+      ReportOnce("malterlib-actor-phase.DebugPhaseRows",
+                 (llvm::Twine("the value '") + Value +
+                  "' of the option 'malterlib-actor-phase.DebugPhaseRows' is "
+                  "none of on, dump, reasons; the check runs as with on")
+                     .str());
+  }
   if (auto It = CheckOptions.find(OptionsFileOption);
       It == CheckOptions.end() || It->second.Value.empty())
     ReportOnce(

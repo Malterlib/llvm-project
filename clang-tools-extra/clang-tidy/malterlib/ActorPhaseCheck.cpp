@@ -34,7 +34,8 @@ ActorPhaseCheck::ActorPhaseCheck(StringRef Name, ClangTidyContext *Context)
     : MalterlibCheck(Name, Context),
       DebugExclusions(Options.get("DebugExclusions", "")),
       DebugNoNamedOwnObject(Options.get("DebugNoNamedOwnObject", "")),
-      DebugPhaseRowsOption(Options.get("DebugPhaseRows", "on")),
+      DebugPhaseRowsOption(
+          StringRef(Options.get("DebugPhaseRows", "on")).trim().str()),
       DebugBodilessHolders(Options.get("DebugBodilessHolders", "")),
       PhaseWorkBudget(Options.get<uint64_t>("PhaseWorkBudget", 250000000)),
       PhasePlaceBudget(Options.get<uint64_t>("PhasePlaceBudget", 300000)),

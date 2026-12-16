@@ -42,6 +42,11 @@ public:
   void registerMatchers(ast_matchers::MatchFinder *Finder) override;
   void check(const ast_matchers::MatchFinder::MatchResult &Result) override;
   void onStartOfTranslationUnit() override {
+    // (What a unit records of its own is dropped at its end, never seen by
+    // the next unit, whose declarations can be at the same addresses.)
+    assert(FlagRecord.empty() && FlagRecord.HolderBases.empty() &&
+           PendingFlagSinks.empty() && Silences.empty() &&
+           "a unit's flag sinks or silences left from the unit before");
     Repeated.invalidate();
     EntriesOfClassesChecked.clear();
     WrittenMisuses.clear();

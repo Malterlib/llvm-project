@@ -9753,8 +9753,15 @@ void setNamedOwnObject(bool bEnabled, bool bList) {
 /// Under the debug option's `list`, each declaration a name rule credits,
 /// once: where it is declared, its kind and its name.
 static bool listedNamedOwnObject(const ValueDecl *Declared, const char *Kind) {
-  static llvm::DenseSet<const Decl *> Listed;
-  if (ListNamedOwnObject && Listed.insert(Declared).second) {
+  // (Of this AST, dropped with its facts: never keyed by an address another
+  // AST can have.)
+  struct CListed {
+    llvm::DenseSet<const Decl *> Declarations;
+  };
+  if (ListNamedOwnObject &&
+      astCache<CListed>(Declared->getASTContext())
+          .Declarations.insert(Declared)
+          .second) {
     const SourceManager &SM = Declared->getASTContext().getSourceManager();
     llvm::outs() << "named-own-object " << Kind << " "
                  << SM.getExpansionLoc(Declared->getLocation()).printToString(SM)

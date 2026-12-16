@@ -329,7 +329,8 @@ names:
   ``DebugPhaseRows`` (``malterlib-actor-phase``),
   ``DebugEffects`` and ``DebugLowering``
   (``malterlib-thread-local-storage``): debugging output of the analyses,
-  for their tests, not for an options file. ``DebugNoNamedOwnObject`` acts
+  for their tests, read from the check options only: set in an options file
+  each is an option no check reads, reported as such. ``DebugNoNamedOwnObject`` acts
   for the whole process: set for one of its checks, it turns the names off
   for the others that run in the same clang-tidy too.
 

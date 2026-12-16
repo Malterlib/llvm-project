@@ -2955,10 +2955,14 @@ rules of the checks analyse such a function as they do without this rule.
    - `dump`, for the checks' tests: as `on`, the lowering printed.
    - `reasons`, for the checks' tests: as `on`.
 
-   The values `off`, `union` and `both` are no values of the option: a
-   configuration that sets one is reported as a configuration error naming
-   the value and the option, and the check runs as it does without it;
-   remove the value from the configuration.
+   Its values are a closed set: the values `off`, `union` and `both` are
+   reported as removed, any other value (also `on` in another case, `Off`)
+   as none of `on`, `dump` and `reasons`, each as a configuration error
+   naming the value and the option, and the check runs as with `on`. It is
+   read from the check options only: set in the Malterlib options file it is
+   an option no check reads there, reported as such. A misspelled option name
+   under the check's prefix in the check options isn't reported, as of every
+   Malterlib check (clang-tidy's ``--verify-config`` reports it).
 
    `dump` and `reasons` also list why each judgement of the rows that ends
    without a report ends so, one line each:

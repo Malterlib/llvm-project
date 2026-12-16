@@ -98,14 +98,9 @@ constexpr COptionsFileKey OptionsFileKeys[] = {
     {"DeclarationFileExtensions", "header-declarations-only"},
     {"OutOfClassFileExtensions", "header-declarations-only"},
     {"WorkLimit", "*"},
-    // The debugging options of the flow checks.
-    {"DebugExclusions",
-     "actor-phase;coroutine-lambda-call;thread-local-storage"},
-    {"DebugNoNamedOwnObject",
-     "actor-phase;coroutine-actor-reference;actor-dispatch-this"},
-    {"DebugPhaseRows", "actor-phase"},
-    {"DebugEffects", "thread-local-storage"},
-    {"DebugLowering", "thread-local-storage"},
+    // (Not the debugging options of the flow checks, `Debug...`: the checks
+    // read them from their check options only, so in the file each is an
+    // option no check reads.)
 };
 
 /// The scalar of \p Node, or none.
