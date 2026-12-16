@@ -1068,10 +1068,6 @@ struct CRelatedClasses {
   /// containers registered, the answer is the same until Related names them
   /// (asked first).
   llvm::DenseSet<const CXXRecordDecl *> NotRelated;
-  /// Whether every listed container of the AST was expanded (the answers
-  /// are then facts of the containers' declarations, whatever is asked
-  /// first).
-  bool bAllExpanded = false;
 };
 } // namespace
 
@@ -1275,23 +1271,6 @@ const CXXRecordDecl *relatedContainerOf(const CXXRecordDecl *Class,
     return It->second;
   if (Cache.NotRelated.contains(Canonical))
     return nullptr;
-  // (Every listed container of the AST first, once: whether a class is
-  // related is a fact of the containers' declarations, not of which were
-  // met before it was asked.)
-  if (!Cache.bAllExpanded) {
-    Cache.bAllExpanded = true;
-    for (const clang::Type *Each : Context.getTypes()) {
-      const CXXRecordDecl *Record =
-          isa<RecordType>(Each) ? Each->getAsCXXRecordDecl() : nullptr;
-      if (Record && Record->hasDefinition() && !Record->isDependentType() &&
-          isListedContainer(
-              Context.getCanonicalTagType(Record->getDefinition()), Context))
-        expandRelated(Record, Lists, Context);
-    }
-    if (const auto It = Cache.Related.find(Canonical);
-        It != Cache.Related.end())
-      return It->second;
-  }
   // (Its containers: an enclosing class, a template argument's class.)
   for (const DeclContext *In = Class->getDeclContext(); In; In = In->getParent())
     if (const auto *Enclosing = dyn_cast<CXXRecordDecl>(In))
@@ -1505,6 +1484,13 @@ bool genericParameter(const FunctionDecl *Function, unsigned Index,
                       const CXXRecordDecl *Holder, const ASTContext &Context) {
   if (!Function || !Holder)
     return false;
+  // (An inheriting constructor's parameters are the inherited
+  // constructor's, `using CBase::CBase;`.)
+  if (const auto *Constructor = dyn_cast<CXXConstructorDecl>(Function);
+      Constructor && Constructor->isInheritingConstructor())
+    if (const CXXConstructorDecl *Inherited =
+            Constructor->getInheritedConstructor().getConstructor())
+      Function = Inherited;
   const FunctionDecl *Pattern = Function->getTemplateInstantiationPattern();
   if (!Pattern)
     return false;

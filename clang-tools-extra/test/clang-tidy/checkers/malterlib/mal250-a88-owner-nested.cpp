@@ -1,0 +1,49 @@
+// RUN: %check_clang_tidy -std=c++23-or-later %s malterlib-actor-phase %t -- -config="{CheckOptions: {malterlib.OptionsFile: '%S/Inputs/ClangTidyOptions.yaml'}}" -- -I %S/Inputs
+
+// Assignment 88 item 2 (the third real-code audit's F12, probes P09 to P12): R5.5's "a lambda that it made" includes
+// the lambdas made by that lambda, transitively: the Owner credit follows the fresh key's value into every closure it is
+// copied into. Lines marked W must warn, C must stay clean.
+#include "malterlib-actor-phase.h"
+using namespace NMib;
+using namespace NMib::NConcurrency;
+using namespace NMib::NContainer;
+struct CEntry
+{
+	int m_Value = 0;
+};
+void fg_Later(NFunction::TCFunction<void ()> _fLater);
+struct CApp : CPhaseActor
+{
+	DMibActorEntries(Destroy, Owner) TCMap<NStr::CStr, CEntry> mp_States;
+	void f_Nested()
+	{
+		auto Key = fg_RandomID(mp_States);
+		mp_States[Key];
+		fg_Later([this, Key] { fg_Later([this, Key] { mp_States.f_Remove(Key); }); }); // C: the key's value, two lambdas deep
+	}
+	void f_NestedMutable()
+	{
+		auto Key = fg_RandomID(mp_States);
+		mp_States[Key];
+		fg_Later([this, Key]() mutable { fg_Later([this, Key] { mp_States.f_Remove(Key); }); }); // C
+	}
+	void f_NestedCopy()
+	{
+		auto Key = fg_RandomID(mp_States);
+		mp_States[Key];
+		fg_Later([this, Key] { auto Copy = Key; fg_Later([this, Copy] { mp_States.f_Remove(Copy); }); }); // C: a copy in the outer lambda
+	}
+	void f_NestedChanged()
+	{
+		auto Key = fg_RandomID(mp_States);
+		mp_States[Key];
+		fg_Later([this, Key]() mutable { Key = "x"; fg_Later([this, Key] { mp_States.f_Remove(Key); }); }); // W: the outer lambda changed the key
+// CHECK-MESSAGES: :[[@LINE-1]]:70: warning: 'mp_States' is declared to lose entries only in Destroy, but{{.*}}
+	}
+	void f_NestedNotAdded()
+	{
+		auto Key = fg_RandomID(mp_States);
+		fg_Later([this, Key] { fg_Later([this, Key] { mp_States.f_Remove(Key); }); }); // W: no entry added with it
+// CHECK-MESSAGES: :[[@LINE-1]]:49: warning: 'mp_States' is declared to lose entries only in Destroy, but{{.*}}
+	}
+};

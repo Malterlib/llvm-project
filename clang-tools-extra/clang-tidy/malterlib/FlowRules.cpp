@@ -1238,6 +1238,16 @@ private:
   /// A by-copy capture \p Made makes (a construction or a store into a
   /// closure's member): records what it is made with (FreshKeyOf).
   void freshKeyCapture(const CInstruction &Made, CState &S);
+  /// Of freshKeyCapture in a closure's root: the member a by-copy capture of
+  /// this closure that a key is copied from unchanged was made fresh for
+  /// (FreshKeyOf of that capture), the same for every such capture; null
+  /// when none was met. The key's value followed into a closure made in the
+  /// closure the key was given to (R5.5: a lambda that it made, also a
+  /// lambda made by that lambda).
+  const FieldDecl *FreshEntryMember = nullptr;
+  /// Whether freshKeyOrigin may take a capture's entry value without the
+  /// collection (freshKeyCapture's question; FreshEntryMember).
+  bool bFreshEntryWithoutCollection = false;
   /// Of the phase rows (D1a): a capture \p Made makes (a store into a
   /// closure's member, in the replay): what it is made with, in the closure's
   /// root's names, joined into the closure's seeds (CCaptureCredits::Seeds):
@@ -1704,6 +1714,8 @@ private:
   /// it as an argument (a parameter's referent or pointee, also captured by a
   /// closure written there) (ESilent::ListedOwnObject).
   bool listedOwnObject(unsigned Place) const;
+  /// Of entriesOwnRoot: actorPartParameter of each parameter asked, once.
+  mutable llvm::DenseMap<const ParmVarDecl *, bool> ActorParts;
   /// Of entriesFlag: the holder of \p Type's class (as the instruction acts
   /// on it) judged: its first flag reported, once per instruction and flag.
   void entriesFlagOf(const CInstruction &Made, QualType Type,
@@ -10291,11 +10303,16 @@ bool CVerification::entriesOwnRoot(const CPlace &Made, size_t &First,
   // A parameter that is the own object while it isn't given another value
   // (the shared predicate's declaration part, ownActorDeclaration): what it
   // was given is its referent as the root starts.
-  auto OwnParameter = [](const Decl *Declared) {
+  auto OwnParameter = [this](const Decl *Declared) {
     const auto *Parameter = dyn_cast_or_null<ParmVarDecl>(declaredAs(Declared));
     // (A part of the actor given to a static phase function: its own.)
-    if (actorPartParameter(Parameter))
-      return Parameter;
+    if (Parameter) {
+      const auto [It, bNew] = ActorParts.try_emplace(Parameter, false);
+      if (bNew)
+        It->second = actorPartParameter(Parameter);
+      if (It->second)
+        return Parameter;
+    }
     switch (ownActorDeclaration(Parameter)) {
     case EOwnActorDeclaration::DeclaredParameter:
     case EOwnActorDeclaration::NamedParameter:
@@ -12685,6 +12702,18 @@ QualType CVerification::holderTypeOf(unsigned Place) const {
   return Solver.placeType(Place);
 }
 
+bool listedArgumentType(QualType Type, const ASTContext &Context) {
+  while (!Type.isNull() && (Type->isReferenceType() || Type->isPointerType()))
+    Type = Type->getPointeeType();
+  if (Type.isNull())
+    return false;
+  const CXXRecordDecl *Class = Type->getAsCXXRecordDecl();
+  return Class && Class->hasDefinition() &&
+         (isListedContainer(Context.getCanonicalTagType(Class->getDefinition()),
+                            Context) ||
+          relatedContainerKnown(Class, Context));
+}
+
 bool writtenWithTemplateParameter(QualType Type) {
   llvm::SmallVector<QualType, 8> Work{Type};
   for (int Budget = 64; !Work.empty() && Budget > 0; --Budget) {
@@ -12726,9 +12755,8 @@ bool writtenWithTemplateParameter(QualType Type) {
 /// templates TCFuture, TCUnsafeFuture, TCFutureWithFlags and TCPromise of
 /// NMib::NConcurrency): its closures are generic code of the holder they were
 /// instantiated for, whatever they capture (T14).
-static bool promiseMachinery(const CXXRecordDecl *Closure) {
-  for (const DeclContext *In = Closure->getDeclContext(); In;
-       In = In->getParent()) {
+static bool promiseMachinery(const DeclContext *Code) {
+  for (const DeclContext *In = Code; In; In = In->getParent()) {
     if (const auto *Namespace = dyn_cast<NamespaceDecl>(In))
       if (Namespace->getQualifiedNameAsString() ==
           "NMib::NConcurrency::NPrivate")
@@ -12751,7 +12779,7 @@ bool CVerification::closureEntryDependent(const CPlace &Changed) const {
   if (IR.Kind != ERootKind::Lambda || !Operator ||
       !Operator->getParent()->isLambda())
     return false;
-  if (promiseMachinery(Operator->getParent()))
+  if (promiseMachinery(Operator->getParent()->getDeclContext()))
     return true;
   const ValueDecl *Entered = nullptr;
   switch (Changed.Root) {
@@ -12831,6 +12859,7 @@ bool CVerification::genericRoot(unsigned Place, QualType Type) const {
   // predicate.)
   llvm::SmallVector<const CXXRecordDecl *, 4> Classes;
   genericHolders(Type, Classes);
+
   // (and the holders the place's type is made of by its
   // template arguments, at any depth (`TCAggregate<TCSharedPointer<CH>>`, the
   // storage of a future's result): the type depends on the template's
@@ -13326,14 +13355,19 @@ bool CVerification::listedOwnObject(unsigned Place) const {
   // pointer parameter points to, also captured by a closure written there:
   // judged as in any code. Everything else it reaches, its object, its
   // representation and the nodes it keeps, is its own.)
+  // (A parameter of a listed container or a related class: what the call
+  // does to it the lists decide at the user's call, as to its object.)
   const CPlace &Object = Solver.place(Place);
+  const auto *Parameter = dyn_cast_or_null<ParmVarDecl>(Object.anchorDecl());
+  if (Parameter && listedArgumentType(Parameter->getType(), Context))
+    return true;
   switch (Object.Root) {
   case ERoot::ParamReferent:
   case ERoot::Captured:
-    return !isa_and_nonnull<ParmVarDecl>(Object.anchorDecl());
+    return !Parameter;
   case ERoot::Local:
-    return !(isa_and_nonnull<ParmVarDecl>(Object.anchorDecl()) &&
-             !Object.Path.empty() && Object.Path.front().Kind == EStep::Deref);
+    return !(Parameter && !Object.Path.empty() &&
+             Object.Path.front().Kind == EStep::Deref);
   // (A variable of static or thread storage: no object of its own.)
   case ERoot::Global:
   case ERoot::ThreadLocal:
@@ -15146,11 +15180,20 @@ bool CVerification::freshKeyOrigin(unsigned Place,
       // What the capture was made with, in the maker: a key fresh for a
       // member of the maker's own object, removed here from that member of
       // the object the closure's `this` capture points to.
-      if (!Capture || !Credits || Collection < 0)
+      if (!Capture || !Credits)
         return false;
       const auto It = Credits->FreshKeyOf.find(Capture);
       if (It == Credits->FreshKeyOf.end() || !It->second)
         return false;
+      // (Copied unchanged into a capture of a closure this one makes: fresh
+      // for the same member, which the copy's capture records.)
+      if (Collection < 0) {
+        if (!bFreshEntryWithoutCollection ||
+            (FreshEntryMember && FreshEntryMember != It->second))
+          return false;
+        FreshEntryMember = It->second;
+        continue;
+      }
       if (freshKeyOwnMember(static_cast<unsigned>(Collection)) != It->second)
         return false;
       continue;
@@ -16505,8 +16548,13 @@ void CVerification::freshKeyCapture(const CInstruction &Made, CState &S) {
     return;
   freshKeyIndex();
   const FieldDecl *Member = nullptr;
-  if (*bFreshKeys) {
+  // (In a closure's root also without a call of FreshKeyFunctions: a key
+  // copied from its own capture.)
+  if (*bFreshKeys || IR.Kind == ERootKind::Lambda) {
     int Collection = -1;
+    FreshEntryMember = nullptr;
+    const llvm::SaveAndRestore<bool> EntryValue(bFreshEntryWithoutCollection,
+                                                true);
     const CReachingStore Self{CurrentBlock, CurrentIndex, &Made, true};
     // Of a capture by reference, the variable it refers to: a key made
     // fresh by every write of it in the maker (whenever the closure runs).
@@ -16534,6 +16582,11 @@ void CVerification::freshKeyCapture(const CInstruction &Made, CState &S) {
       bFresh = freshKeyWrite(Self, Made.Target.Id, Collection, 0);
     if (bFresh && Collection >= 0)
       Member = freshKeyOwnMember(static_cast<unsigned>(Collection));
+    else if (bFresh)
+      Member = FreshEntryMember;
+    // (Made fresh both by a call here and in a maker: for one member only.)
+    if (Member && FreshEntryMember && Member != FreshEntryMember)
+      Member = nullptr;
   }
   const auto [It, bNew] = Credits->FreshKeyOf.try_emplace(Field, Member);
   if (!bNew && It->second != Member)

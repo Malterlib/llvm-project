@@ -159,6 +159,12 @@ private:
   std::optional<EGate> phaseGate(const CRoot &Root);
   /// The reason of phaseGate in a run for the flags only (bPhaseFlagsOnly).
   std::optional<EGate> flagsOnlyGate(const CRoot &Root);
+  /// Whether \p Root is a function of a listed collection's or an owner's
+  /// own code that no parameter can bring anything into: each is written
+  /// with a template's parameter (generic), of a listed container or a
+  /// related class (the lists'), by value of no class, or a reference or
+  /// pointer to const at every level (EGate::ListedOwnCodeNoArgument).
+  bool listedCodeTakesNothing(const CRoot &Root);
   /// The lists a root with the rows \p Had is lowered with: the phase rows'
   /// (Lists) when it has them (phaseScoped), else none: a root without them
   /// is lowered and solved as without the phase rows (no list facts, no
@@ -189,9 +195,11 @@ private:
     bool named(QualType Type);
   };
   CFlagScan flagScan(const CRoot &Root);
-  /// Whether \p Operand, an erased sink's, is a value a call gives: a call,
-  /// or a local initialized by one.
-  static bool erasedFromCall(const Expr *Operand);
+  /// Whether \p Operand, an erased sink's, is a value a call gives whose
+  /// result the rows can take as a place: a call (or a local initialized by
+  /// one) of a member function of a class that holds a phase flag (what the
+  /// solver summarizes when nothing of a holder is named in the root).
+  bool erasedFromCall(const Expr *Operand);
   /// Whether \p Root can have a sink in its code (\p bErased: an erased
   /// one), by the declarations the sinks are written in (its owner one of
   /// them), before its code is scanned; true where a sink is in a default

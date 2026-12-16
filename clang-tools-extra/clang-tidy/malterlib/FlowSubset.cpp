@@ -231,32 +231,35 @@ CClassSupport supportOf(const Stmt *S) {
     return Supported;
   // An atomic builtin: an `unknown` over its operands (LOWERING.md §9).
   case Stmt::AtomicExprClass:
-  // Objective-C expressions that run no code: an `unknown` over their
-  // operands.
+  // Objective-C expressions that run no code and make no object: an
+  // `unknown` over their operands.
   case Stmt::ObjCAvailabilityCheckExprClass:
-  case Stmt::ObjCBoolLiteralExprClass:
   case Stmt::ObjCBridgedCastExprClass:
   case Stmt::ObjCIsaExprClass:
   case Stmt::ObjCIvarRefExprClass:
-  case Stmt::ObjCProtocolExprClass:
-  case Stmt::ObjCSelectorExprClass:
-  case Stmt::ObjCStringLiteralClass:
     return Unknown;
-  // An Objective-C message send: a call of code that isn't known (T13; the
-  // coordinator's decision of 2026-12-13), lowered as a call (ECall::Message)
-  // that can throw, with its result object.
+  // An Objective-C message send, and the literals: calls of code that isn't
+  // known (T13; the coordinator's decisions of 2026-12-13 and 2026-12-16),
+  // each lowered as a call (ECall::Message) that can throw, given its
+  // receiver and arguments, or its elements, keys and values, or the boxed
+  // value (CLowering::unknownCode); an out-parameter's copy-restore under
+  // ARC, as the operand's address given.
   case Stmt::ObjCMessageExprClass:
-    return Supported;
-  // Objective-C expressions that run code other than a message send as
-  // written (a property or a subscript outside a pseudo-object, a literal
-  // that boxes, a copy-restore): refused (review 6's #4).
-  case Stmt::ObjCPropertyRefExprClass:
-  case Stmt::ObjCSubscriptRefExprClass:
-  case Stmt::ObjCIndirectCopyRestoreExprClass:
   case Stmt::ObjCArrayLiteralClass:
   case Stmt::ObjCDictionaryLiteralClass:
   case Stmt::ObjCBoxedExprClass:
-    return Refused("an Objective-C expression that runs code");
+  case Stmt::ObjCStringLiteralClass:
+  case Stmt::ObjCSelectorExprClass:
+  case Stmt::ObjCProtocolExprClass:
+  case Stmt::ObjCBoolLiteralExprClass:
+  case Stmt::ObjCIndirectCopyRestoreExprClass:
+    return Supported;
+  // A property or a subscript as written (its syntactic form: the lowering
+  // reads a pseudo-object's semantic form, message sends): outside the
+  // subset (F6 names them).
+  case Stmt::ObjCPropertyRefExprClass:
+  case Stmt::ObjCSubscriptRefExprClass:
+    return Refused("an Objective-C property or subscript expression");
   // C++26 `#embed`, which stands for several elements of braces (#13).
   case Stmt::EmbedExprClass:
     return Refused("#embed");

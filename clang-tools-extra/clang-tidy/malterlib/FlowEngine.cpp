@@ -339,8 +339,10 @@ public:
     Engine.Lowering.Lists = Lists;
     if (!Entry.IR)
       return nullptr;
-    Entry.IR->bListedOwnCode =
-        listedOwnCode(ownerOf(Entry.Root), Engine.Context, Engine.Lists);
+    // (Of a root with the phase rows, the only reader.)
+    if (Entry.IR->bListFacts)
+      Entry.IR->bListedOwnCode =
+          listedOwnCode(ownerOf(Entry.Root), Engine.Context, Engine.Lists);
     auto Solver = std::make_unique<CFlowSolver>(*Entry.IR, Engine.Context,
                                                 Engine.Contracts, *this);
     if (Report &&
@@ -880,22 +882,7 @@ std::optional<EGate> CFlowEngine::phaseGate(const CRoot &Root) {
   // for what it does to its own object, which the lists decide at the user's
   // call: CFunctionIR::bListedOwnCode, ESilent::ListedOwnObject; a function
   // of it that nothing judged can enter by a parameter has nothing else.)
-  if (Root.Kind == ERootKind::Function && Root.Function &&
-      listedOwnCode(ownerOf(Root), Context, Lists) &&
-      llvm::none_of(Root.Function->parameters(), [](const ParmVarDecl *Each) {
-        const QualType Type = Each->getType();
-        if (writtenWithTemplateParameter(Type))
-          return false;
-        // (Any level of a reference or pointer that isn't to const, or a
-        // class by value, which can hold one.)
-        QualType Each_ = Type;
-        while (Each_->isReferenceType() || Each_->isPointerType()) {
-          Each_ = Each_->getPointeeType();
-          if (!Each_.isConstQualified())
-            return true;
-        }
-        return Each_->getAsCXXRecordDecl() != nullptr;
-      }))
+  if (listedCodeTakesNothing(Root))
     return PhaseScoped[Key] = EGate::ListedOwnCodeNoArgument;
   CFlagScan Scan = flagScan(Root);
   if (!rootMayChangeFixed(
@@ -934,6 +921,26 @@ std::optional<EGate> CFlowEngine::phaseGate(const CRoot &Root) {
   return PhaseScoped[Key] = std::nullopt;
 }
 
+bool CFlowEngine::listedCodeTakesNothing(const CRoot &Root) {
+  return Root.Kind == ERootKind::Function && Root.Function &&
+         listedOwnCode(ownerOf(Root), Context, Lists) &&
+         llvm::none_of(Root.Function->parameters(), [&](const ParmVarDecl *Each) {
+           const QualType Type = Each->getType();
+           if (writtenWithTemplateParameter(Type) ||
+               listedArgumentType(Type, Context))
+             return false;
+           // (Any level of a reference or pointer that isn't to const, or a
+           // class by value, which can hold one.)
+           QualType Level = Type;
+           while (Level->isReferenceType() || Level->isPointerType()) {
+             Level = Level->getPointeeType();
+             if (!Level.isConstQualified())
+               return true;
+           }
+           return Level->getAsCXXRecordDecl() != nullptr;
+         });
+}
+
 std::optional<EGate> CFlowEngine::flagsOnlyGate(const CRoot &Root) {
   // (The sink's declarations first, the cheaper question.)
   if (!flagSinkMayBeIn(Root))
@@ -945,6 +952,10 @@ std::optional<EGate> CFlowEngine::flagsOnlyGate(const CRoot &Root) {
           [&Scan](const Expr *E) { return Scan.sink(E); },
           [&Scan](QualType Type) { return Scan.named(Type); }))
     return EGate::FlagsOnlyNoSink;
+  // (A function of a listed collection's or an owner's own code that no
+  // parameter can bring anything into: ListedOwnObject's, as in phaseGate.)
+  if (listedCodeTakesNothing(Root))
+    return EGate::ListedOwnCodeNoArgument;
   return std::nullopt;
 }
 
@@ -966,7 +977,7 @@ bool CFlowEngine::CFlagScan::sink(const Expr *E) {
   if (It == Engine.FlagRecord->Erased.end())
     return false;
   bErased = true;
-  return bNamesHolder || erasedFromCall(It->second);
+  return bNamesHolder || Engine.erasedFromCall(It->second);
 }
 
 bool CFlowEngine::CFlagScan::named(QualType Type) {
@@ -984,13 +995,25 @@ bool CFlowEngine::CFlagScan::named(QualType Type) {
 bool CFlowEngine::erasedFromCall(const Expr *Operand) {
   if (!Operand)
     return false;
+  // (A call whose result the rows can take as a place: one the solver
+  // summarizes, a member function of a class that holds a phase flag
+  // (followedClass); any other call's result is what can't be told, of no
+  // class here, which no flag judgement takes, NotAPlace.)
+  auto Summarized = [&](const Expr *Made) {
+    const auto *Call = dyn_cast<CallExpr>(Made);
+    if (!Call)
+      return false;
+    const auto *Method = dyn_cast_or_null<CXXMethodDecl>(Call->getDirectCallee());
+    return Method && phaseHoldsFlag(Context.getCanonicalTagType(
+                         Method->getParent()));
+  };
   Operand = Operand->IgnoreParenCasts();
   if (isa<CallExpr>(Operand))
-    return true;
+    return Summarized(Operand);
   if (const auto *Ref = dyn_cast<DeclRefExpr>(Operand))
     if (const auto *Local = dyn_cast<VarDecl>(Ref->getDecl());
         Local && Local->isLocalVarDecl() && Local->getInit())
-      return isa<CallExpr>(Local->getInit()->IgnoreParenCasts());
+      return Summarized(Local->getInit()->IgnoreParenCasts());
   return false;
 }
 
@@ -1821,7 +1844,7 @@ void CFlowEngine::run(std::function<void(const CRowFinding &)> Report,
     std::unique_ptr<CFunctionIR> IR =
         lowerRoot(Root, Context, Lowering, &Need);
     Lowering.Lists = Lists;
-    if (IR)
+    if (IR && IR->bListFacts)
       IR->bListedOwnCode = listedOwnCode(ownerOf(Root), Context, this->Lists);
     if (IR)
       bCoroutine = llvm::any_of(IR->Contexts, [](const CContextInfo &Each) {

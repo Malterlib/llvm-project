@@ -755,6 +755,14 @@ private:
   unsigned conditionalRegister(unsigned Ctx, const Expr *Conditional);
   void storeInto(unsigned Ctx, const Stmt *Source, COperand Destination,
                  const Expr *Value, COperand Operand);
+  /// An Objective-C expression that runs code, lowered as a call of code
+  /// that isn't known (T13; ECall::Message, no function it calls is named
+  /// but \p Method, when the expression says one): \p Given, each with the
+  /// type of the parameter it is given to (null: by its own type), given to
+  /// it by their types (a glvalue as its address); it can throw; a C++ class
+  /// it returns by value is made in its result object.
+  COperand unknownCode(unsigned Ctx, const Expr *S, const ObjCMethodDecl *Method,
+                       llvm::ArrayRef<std::pair<const Expr *, QualType>> Given);
 
   // The per-class lowering, an overload for each concrete class (lowerStmt's
   // dispatch is generated from clang's list); the template is deleted so a
@@ -6239,14 +6247,10 @@ COperand CLowering::of(unsigned Ctx, const ObjCAtThrowStmt *S) {
   COperand CLowering::of(unsigned Ctx, const Type *S) { return unknown(Ctx, S); }
 UNKNOWN(MSAsmStmt)
 UNKNOWN(GCCAsmStmt)
-UNKNOWN(ObjCSelectorExpr)
-UNKNOWN(ObjCProtocolExpr)
 UNKNOWN(ObjCIvarRefExpr)
 UNKNOWN(ObjCIsaExpr)
-UNKNOWN(ObjCBoolLiteralExpr)
 UNKNOWN(ObjCAvailabilityCheckExpr)
 UNKNOWN(ObjCBridgedCastExpr)
-UNKNOWN(ObjCStringLiteral)
 #undef UNKNOWN
 
 // Outside the supported subset: a root that has one is refused before it is
@@ -6259,10 +6263,6 @@ REFUSED(IndirectGotoStmt)
 REFUSED(EmbedExpr)
 REFUSED(ObjCSubscriptRefExpr)
 REFUSED(ObjCPropertyRefExpr)
-REFUSED(ObjCIndirectCopyRestoreExpr)
-REFUSED(ObjCArrayLiteral)
-REFUSED(ObjCDictionaryLiteral)
-REFUSED(ObjCBoxedExpr)
 REFUSED(AddrLabelExpr)
 REFUSED(SEHTryStmt)
 REFUSED(SEHLeaveStmt)
@@ -6821,40 +6821,29 @@ COperand CLowering::of(unsigned Ctx, const PackIndexingExpr *S) {
     return unknown(Ctx, S, EExclusion::DependentInRoot);
   return valueOf(Ctx, S->getSelectedExpr());
 }
-COperand CLowering::of(unsigned Ctx, const ObjCMessageExpr *S) {
-  // An Objective-C message send: a call of code that isn't known (T13, the
-  // coordinator's decision of 2026-12-13; ECall::Message, no function it
-  // calls is named): its receiver (an instance's: of `super` or a class, none)
-  // and its arguments are given to it by their types (a glvalue as its
-  // address); it can throw; a C++ class it returns by value is made in its
-  // result object.
+COperand CLowering::unknownCode(
+    unsigned Ctx, const Expr *S, const ObjCMethodDecl *Method,
+    llvm::ArrayRef<std::pair<const Expr *, QualType>> Given) {
   llvm::SmallVector<COperand, 4> Arguments;
   llvm::SmallVector<const Stmt *, 4> Sources;
   // (Of a glvalue given for a reference to const, the address as a pointer
   // to const: by its type, only read.)
-  auto Give = [&](const Expr *Given, QualType Parameter) {
-    COperand Value = valueOf(Ctx, Given);
-    if (Given->isGLValue()) {
-      Value = addressOf(Ctx, Given, Value);
+  for (const auto &[Each, Parameter] : Given) {
+    COperand Value = valueOf(Ctx, Each);
+    if (Each->isGLValue()) {
+      Value = addressOf(Ctx, Each, Value);
       if (!Parameter.isNull() && Parameter->isReferenceType() &&
           Parameter.getNonReferenceType().isConstQualified()) {
         Value = {EOperand::Register,
-                 emitResult(EOp::Pointer, Ctx, Given, false, {}, {Value},
+                 emitResult(EOp::Pointer, Ctx, Each, false, {}, {Value},
                             nullptr, static_cast<uint8_t>(EPointer::Const))};
         IR.Blocks[Current].Instructions.back().Type =
             Parameter.getNonReferenceType();
       }
     }
     Arguments.push_back(Value);
-    Sources.push_back(Given);
-  };
-  const ObjCMethodDecl *Method = S->getMethodDecl();
-  if (const Expr *Receiver = S->getInstanceReceiver())
-    Give(Receiver, QualType());
-  for (unsigned k = 0; k < S->getNumArgs(); ++k)
-    Give(S->getArg(k), Method && k < Method->param_size()
-                           ? Method->parameters()[k]->getType()
-                           : QualType());
+    Sources.push_back(Each);
+  }
   COperand ResultObject;
   bool Places = false;
   if (initializesObject(S))
@@ -6881,6 +6870,66 @@ COperand CLowering::of(unsigned Ctx, const ObjCMessageExpr *S) {
   if (!Register)
     return {};
   return {EOperand::Register, Register};
+}
+
+// The Objective-C expressions that run code, each a call of code that isn't
+// known (T13, the coordinator's decisions of 2026-12-13 and 2026-12-16):
+// a message send (its receiver, an instance's: of `super` or a class, none;
+// its arguments), an array, dictionary or boxed literal (its elements, keys
+// and values, the boxed value, given to the class's method that makes the
+// object), and the literals that make or name an object of the runtime (a
+// string, a selector, a protocol, a boolean), given nothing.
+COperand CLowering::of(unsigned Ctx, const ObjCMessageExpr *S) {
+  llvm::SmallVector<std::pair<const Expr *, QualType>, 4> Given;
+  const ObjCMethodDecl *Method = S->getMethodDecl();
+  if (const Expr *Receiver = S->getInstanceReceiver())
+    Given.push_back({Receiver, QualType()});
+  for (unsigned k = 0; k < S->getNumArgs(); ++k)
+    Given.push_back({S->getArg(k), Method && k < Method->param_size()
+                                       ? Method->parameters()[k]->getType()
+                                       : QualType()});
+  return unknownCode(Ctx, S, Method, Given);
+}
+COperand CLowering::of(unsigned Ctx, const ObjCArrayLiteral *S) {
+  llvm::SmallVector<std::pair<const Expr *, QualType>, 4> Given;
+  for (const Expr *Element : S->elements())
+    Given.push_back({Element, QualType()});
+  return unknownCode(Ctx, S, S->getArrayWithObjectsMethod(), Given);
+}
+COperand CLowering::of(unsigned Ctx, const ObjCDictionaryLiteral *S) {
+  llvm::SmallVector<std::pair<const Expr *, QualType>, 4> Given;
+  for (unsigned k = 0; k < S->getNumElements(); ++k) {
+    const ObjCDictionaryElement Element = S->getKeyValueElement(k);
+    Given.push_back({Element.Key, QualType()});
+    Given.push_back({Element.Value, QualType()});
+  }
+  return unknownCode(Ctx, S, S->getDictWithObjectsMethod(), Given);
+}
+COperand CLowering::of(unsigned Ctx, const ObjCBoxedExpr *S) {
+  llvm::SmallVector<std::pair<const Expr *, QualType>, 1> Given;
+  if (const Expr *Boxed = S->getSubExpr())
+    Given.push_back({Boxed, QualType()});
+  return unknownCode(Ctx, S, S->getBoxingMethod(), Given);
+}
+COperand CLowering::of(unsigned Ctx, const ObjCStringLiteral *S) {
+  return unknownCode(Ctx, S, nullptr, {});
+}
+COperand CLowering::of(unsigned Ctx, const ObjCSelectorExpr *S) {
+  return unknownCode(Ctx, S, nullptr, {});
+}
+COperand CLowering::of(unsigned Ctx, const ObjCProtocolExpr *S) {
+  return unknownCode(Ctx, S, nullptr, {});
+}
+COperand CLowering::of(unsigned Ctx, const ObjCBoolLiteralExpr *S) {
+  return unknownCode(Ctx, S, nullptr, {});
+}
+// An argument of a message send whose parameter is an out-parameter of an
+// object pointer under ARC (`&pError` for `NSError **`): the callee is given
+// the address of a temporary that is copied back into the operand after the
+// call; given the operand's address itself, what the callee writes is
+// written there (the same writes, at the call).
+COperand CLowering::of(unsigned Ctx, const ObjCIndirectCopyRestoreExpr *S) {
+  return valueOf(Ctx, S->getSubExpr());
 }
 COperand CLowering::of(unsigned Ctx, const PseudoObjectExpr *S) {
   // The semantic expressions, in order; the result is the result expression.

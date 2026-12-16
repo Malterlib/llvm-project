@@ -1277,6 +1277,12 @@ An Objective-C message send is given its receiver and its arguments by their
 types: the collection or a holder given by a non-const reference or pointer is
 given away; given by a reference or pointer to const, or by value, it is read.
 What a message send returns can't be told: it is no view of what it was given.
+An out-parameter under ARC (``[Object f: &pError]`` for ``NSError **``) is
+given the variable's address. The Objective-C literals are message sends of
+code that isn't known too: an array literal (``@[A, B]``) is given its
+elements, a dictionary literal its keys and values, a boxed expression
+(``@(Value)``) its value, each by its type; a string, selector, protocol or
+boolean literal is given nothing.
 
 The Objective-C statements are the constructs they correspond to for this
 rule: ``@autoreleasepool`` is its body; ``@synchronized (Object)`` takes the
@@ -2577,9 +2583,7 @@ base of one; each in the container's own namespace, never a class of its
 template arguments (the user's elements), and never a class that declares a
 collection declared ``DMibActorEntries`` or a flag declared
 ``DMibActorPhaseFlag`` (also by a base or in a member it holds by value) or is
-an actor, whatever returns it. Which classes are related is a fact of the
-listed containers' declarations in the translation unit, the same whatever is
-asked first. An iterator's or a
+an actor, whatever returns it. An iterator's or a
 node's access to the entry, its key or its value gives the container's entry,
 no view of the collection and no handle; an iterator's removing function is
 the removal; what makes another iterator or view makes a handle; what gives
@@ -2933,7 +2937,11 @@ write the function without it. "a jump out of an @finally block" (a
 ``return``, ``co_return``, a ``break`` or ``continue`` of a statement around
 the block, a ``goto`` to a label outside it). Instead: restructure it, with
 no ``return``, ``break``, ``continue`` or ``goto`` out of the ``@finally``
-block (set a flag in it and act on the flag after the ``@try``).
+block (set a flag in it and act on the flag after the ``@try``). "an
+Objective-C property or subscript expression": such an expression as written,
+outside the form clang gives it of message sends (every property and
+subscript access in a function's code has that form, which is analysed: this
+refusal is of code clang doesn't give so). Instead: write the message send.
 
 The checks' other general refusals are documented with the checks. The other
 rules of the checks analyse such a function as they do without this rule.

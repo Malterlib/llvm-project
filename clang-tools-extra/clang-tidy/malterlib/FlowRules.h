@@ -982,7 +982,9 @@ enum class EGate : uint8_t {
   /// derived from it holds one, or is no class (a scalar, a pointer to one);
   /// a type-erased one (`void *`, a pointer to a character or byte type)
   /// only where the root names no holder of a phase flag (a pointer or
-  /// reference to one) and no call gives the erased pointer.
+  /// reference to one) and the erased pointer isn't given by a call of a
+  /// member function of a class that holds a phase flag (the only calls
+  /// whose result the solver summarizes to a place there).
   FlagsOnlyNoSink,
   /// The root is a function of a listed collection's or an owner's own code
   /// given nothing the rows judge: every place it reaches but what enters it
@@ -1040,6 +1042,12 @@ bool phaseRuleSpelled(const Decl *Declared);
 /// template's instantiation substituted, at any depth of pointers,
 /// references, arrays and template arguments (`T *`, `TCVector<T> &`).
 bool writtenWithTemplateParameter(QualType Type);
+
+/// Whether \p Type, past every reference and pointer, is a listed container
+/// or a class related to one (relatedContainerKnown): given to a listed
+/// container's function, the lists decide what that does to it at the
+/// user's call.
+bool listedArgumentType(QualType Type, const ASTContext &Context);
 
 /// One silent outcome: the root, the reason, and the instruction's source
 /// and position in its root's IR (the debug modes `dump` and `reasons` of
