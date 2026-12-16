@@ -102,7 +102,7 @@ struct CApp : CPhaseActor
 	void f_D3() { CMap *pItems = &mp_Items; CMap **ppItems = &pItems; fg_ByPointerToPointer(ppItems); } // W
 // CHECK-MESSAGES: :[[@LINE-1]]:31: warning: 'mp_Items' is put here in 'pItems', whose address is kept wh{{.*}}
 	void f_D4() { fg_ByRvaluePointer(&mp_Items); } // W
-// CHECK-MESSAGES: :[[@LINE-1]]:35: warning: 'mp_Items' is kept here in memory that outlives 'f_D4', thro{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:35: warning: 'mp_Items' is given here by non-const reference or pointer t{{.*}}
 	void f_D5() { CMap *pItems = &mp_Items; CMap *const &rItems = pItems; fg_ByConstRefToPointer(rItems); } // W
 // CHECK-MESSAGES: :[[@LINE-1]]:72: warning: 'mp_Items' is given here by non-const reference or pointer t{{.*}}
 	void f_D6() { CMap const *pItems = &mp_Items; fg_GenericConstRef(pItems); } // C: const where it is reached

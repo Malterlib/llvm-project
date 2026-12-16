@@ -208,7 +208,7 @@ struct CA : NMib::NConcurrency::CActor
 		NPh::fg_ClearBody(mp_M); // W
 // CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_M' is given here by non-const reference or pointer to 'f{{.*}}
 		NPh::fg_Keep(&mp_M); // W
-// CHECK-MESSAGES: :[[@LINE-1]]:16: warning: 'mp_M' is kept here in memory that outlives 'f_Normal', thro{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:16: warning: 'mp_M' is given here by non-const reference or pointer to 'f{{.*}}
 		mp_M.f_ForEach([](auto &) {}); // W
 // CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_M' is given away here, to 'f_ForEach<(the lambda at line{{.*}}
 		mp_M.f_Visit(); // W

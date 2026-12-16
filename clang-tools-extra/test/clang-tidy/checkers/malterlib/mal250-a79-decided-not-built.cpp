@@ -284,7 +284,7 @@ namespace NNY18
 			CLarge Large{};
 			// NY18: a view stored into an object too large for the solver's cells: "not analysed", said at the function (F5).
 			Large.m_pLast = &mp_Items; // NY18
-// CHECK-MESSAGES: :[[@LINE-1]]:4: warning: 'CApp' is not analysed by the malterlib checks because it uses an object made or set by code that keeps a view of a collection the phase rule follows in a form the solver doesn't name (a union, a virtual or repeated base, an anonymous member, an object too large for its cells){{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:4: warning: 'CApp' is not analysed by the malterlib checks because it us{{.*}}
 			(void)Large;
 		}
 	};
@@ -342,7 +342,7 @@ namespace NNY18b
 	{
 		DMibActorEntries(Destroy) CMap mp_Items;
 		void f_B1() { CBig Big(*this); const_cast<CMap *>(Big.m_p)->f_Clear(); } // NY18 b: reported, "not analysed"
-// CHECK-MESSAGES: :[[@LINE-1]]:22: warning: 'f_B1' is not analysed by the malterlib checks because it uses an object made or set by code that keeps a view{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:22: warning: 'f_B1' is not analysed by the malterlib checks because it us{{.*}}
 	};
 	CBig::CBig(CApp const &_App) : m_p(&_App.mp_Items) {}
 }

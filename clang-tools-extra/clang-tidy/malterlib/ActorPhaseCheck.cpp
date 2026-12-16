@@ -2676,7 +2676,8 @@ void ActorPhaseCheck::reportStatic(const CStaticFinding &Each,
         std::string What;
         if (Each.HandOut == flow::EHandOut::Captured) {
           const SourceManager &SM = Context.getSourceManager();
-          What = Each.HandOutClosure
+          What = Each.bHandOutBlock ? "a block"
+                 : Each.HandOutClosure
                      ? "the lambda at line " +
                            std::to_string(SM.getExpansionLineNumber(
                                Each.HandOutClosure->getLocation()))
@@ -2982,6 +2983,8 @@ void ActorPhaseCheck::reportStatic(const CStaticFinding &Each,
           : Reason.starts_with("a chain of pointers longer than the solver")
               ? "reach the holder through a local pointer, or through fewer "
                 "pointers"
+          : Reason.ends_with("too large for the solver's cells")
+              ? "keep the view in a smaller object"
           : Reason.starts_with("an object made or set by code that keeps a "
                                "view")
               ? "give the place a name, a named member of a named class"

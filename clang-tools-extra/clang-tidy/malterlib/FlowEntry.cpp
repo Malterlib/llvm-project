@@ -452,6 +452,7 @@ CEngineRun runFlowEngine(
         Found.back().HandOut = Finding.HandOut;
         Found.back().HandOutTo = Finding.HandOutTo;
         Found.back().HandOutClosure = Finding.HandOutClosure;
+        Found.back().bHandOutBlock = Finding.bHandOutBlock;
         Found.back().HandOutType =
             Finding.HandOut == flow::EHandOut::Converted ? ConvertedTo
                                                           : Finding.HandOutType;

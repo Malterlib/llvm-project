@@ -1517,7 +1517,8 @@ is judged in one of two ways:
   outlives", "is kept here by the 'CWalker' constructed from it", "is put here
   in 'p', which a lambda captures by reference", "is put here in 'p', whose
   address is given to 'fg_KeepPtr', which can keep it", "is captured here by
-  the lambda at line 12", "is given here by non-const reference or pointer to
+  the lambda at line 12" (by an Objective-C block: "by a block"), "is given
+  here by non-const reference or pointer to
   'fg_Dump'", "is returned here by non-const reference or pointer", "has its
   address converted here to 'void *'"). Where the removal that such a view
   leads to is reported in the same function, the view put in the local the
@@ -1623,16 +1624,23 @@ anywhere. A ``co_return`` or ``co_yield`` is a return by the promise's value
 type: the parameter of the promise's ``return_value`` or ``yield_value`` the
 call is made to, or, of one that is a function template's (its parameter is
 deduced from what it is given), of the promise's own functions of that name
-that aren't templates. Of a reference to non-const (a future or generator of
-a reference) the promise keeps a reference to what the operand names: it is
-returned by non-const reference, as by a ``return`` from a function with that
-result type, ``TCFuture<TCMap<...> &> f_Items() { co_return mp_Items; }`` a
-change at the ``co_return``. Otherwise the value is the promise's copy: what
-it refers or points to is returned, by the type the call takes it as (a
-pointer given to a generic ``return_value`` as a pointer to non-const is
-returned so, also into a future of a pointer to const). When the value type
-can't be told (a promise with only generic functions, or ones that
-disagree), the reference the call takes decides. In a coroutine lambda
+that aren't templates and that the call could select for the operand's type
+(their parameter takes that type, by reference or by copy, a base of its
+class, a pointer to it, a number for a number). Of a reference (a future or
+generator of a reference) the promise keeps a reference to what the operand
+names, and of a pointer it takes by value the pointer: it is returned as by a
+``return`` from a function with that result type, ``TCFuture<TCMap<...> &>
+f_Items() { co_return mp_Items; }`` and ``co_yield &mp_Items`` into a
+generator of ``TCMap<...> *`` a change at the ``co_return`` or ``co_yield``,
+into one of a reference or a pointer to const a read, also of a holder given
+to a generic ``return_value`` (R4 isn't asked of it there). Otherwise the
+value is the promise's copy: what it refers or points to is returned, by the
+type the call takes it as (a pointer given to a generic ``return_value`` as a
+pointer to non-const is returned so, also into a future of a pointer to
+const); a holder given to a generic ``return_value`` of a promise of a value
+is given to that generic code (R4). When the value type can't be told (a
+promise with only generic functions, or ones that disagree), the reference
+the call takes decides. In a coroutine lambda
 made in a constructor or destructor it is the closure's, which leaves: a
 change there.
 
@@ -1673,7 +1681,8 @@ H8. A pointer to the collection given by a reference to the pointer, or a
 pointer to it, by which the callee can keep or re-point it (``T *&``, ``T *&&``,
 ``T *const &``, ``T **``, a generic ``T const &`` given the pointer,
 ``fg_Keep(T &&)`` given ``&mp_Items``): in a constructor or destructor, given
-away; elsewhere, as H1.
+away; elsewhere, as H1, said so ("is given here by non-const reference or
+pointer to 'fg_Keep'").
 
 H9. Handles. A handle (T5) leaves as a view does: returned, kept, captured, or
 given to code that isn't known. Given to a known function by value or by
@@ -2874,14 +2883,16 @@ reach the holder through a local pointer, or through fewer pointers.
 
 **F5. A view kept in an unnamed place.** "an object made or set by code that
 keeps a view of a collection the phase rule follows in a form the solver
-doesn't name (a union, a virtual or repeated base, an anonymous member, an
-object too large for its cells)". This is an object into which a constructor
-or a member function with a body in the unit stores a view of the collection,
-of a class whose places don't each have one name; or a local object of a class
-too large to name (more members, at any depth, than the solver names, or
-nested deeper than it follows) into which such a constructor or assignment, or
-the function itself, stores one. Instead: give the place a name, a named
-member of a named class, or keep the view in a smaller object.
+doesn't name (a union, a virtual or repeated base, an anonymous member)": an
+object into which a constructor or a member function with a body in the unit
+stores a view of the collection, of a class whose places don't each have one
+name. Instead: give the place a name, a named member of a named class. "an
+object made or set by code that keeps a view of a collection the phase rule
+follows in an object too large for the solver's cells": a local object of a
+class too large to name (more members, at any depth, than the solver names,
+or nested deeper than it follows) into which such a constructor or
+assignment, or the function itself, stores one. Instead: keep the view in a
+smaller object.
 
 **F6. A construct no check analyses.** "the address of a label" (a computed
 ``goto``) and "a variably modified type" (a variable-length array). Instead:

@@ -211,6 +211,9 @@ struct CSolverStats {
   /// phase rule (PhaseUncelledAt: where).
   unsigned PhaseUncelled = 0;
   std::vector<SourceLocation> PhaseUncelledAt;
+  /// Of each of PhaseUncelledAt: the object is of a cell shape too large or
+  /// nested too deep for the cells (not outside the invariant by its form).
+  std::vector<bool> PhaseUncelledTooLarge;
   /// With the lists: the solve passed its budget
   /// (CSolveBudget) and stopped, of its work (Work), of the places it made
   /// (Places), or a callee's summary it applies passed its own (Callee); the

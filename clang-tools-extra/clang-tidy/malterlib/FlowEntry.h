@@ -77,6 +77,8 @@ struct CEngineFinding {
   flow::EHandOut HandOut = flow::EHandOut::None;
   const NamedDecl *HandOutTo = nullptr;
   const CXXRecordDecl *HandOutClosure = nullptr;
+  /// Of a capture: by an Objective-C block (CRowFinding::bHandOutBlock).
+  bool bHandOutBlock = false;
   QualType HandOutType;
   const NamedDecl *HandOutVia = nullptr;
   bool bLocalEscapes = false;

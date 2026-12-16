@@ -151,6 +151,9 @@ void CSolverStats::merge(const CSolverStats &Other) {
   PhaseUncelled += Other.PhaseUncelled;
   PhaseUncelledAt.insert(PhaseUncelledAt.end(), Other.PhaseUncelledAt.begin(),
                          Other.PhaseUncelledAt.end());
+  PhaseUncelledTooLarge.insert(PhaseUncelledTooLarge.end(),
+                               Other.PhaseUncelledTooLarge.begin(),
+                               Other.PhaseUncelledTooLarge.end());
   PhaseCutAt.insert(PhaseCutAt.end(), Other.PhaseCutAt.begin(),
                     Other.PhaseCutAt.end());
   if (PhaseBudget == EBudget::None) {
@@ -3296,8 +3299,12 @@ void CFlowSolver::CImpl::calleeStores(CState &S, const FunctionDecl *Callee,
               return Each.kind() == ETarget::Place && viewOfFollowed(Each.id());
             })) {
           ++Stats.PhaseUncelled;
-          if (Stats.PhaseUncelledAt.size() < 16)
+          if (Stats.PhaseUncelledAt.size() < 16) {
+            const QualType Object = Places[Places[Target.id()].Root].Type;
             Stats.PhaseUncelledAt.push_back(siteLocation(CurrentSite));
+            Stats.PhaseUncelledTooLarge.push_back(
+                isConstructedCellShape(Object) && tooLargeForCells(Object));
+          }
           break;
         }
       }
@@ -3522,8 +3529,10 @@ void CFlowSolver::CImpl::transfer(CState &S, unsigned Block, unsigned Index) {
               return Each.kind() == ETarget::Place && viewOfFollowed(Each.id());
             })) {
           ++Stats.PhaseUncelled;
-          if (Stats.PhaseUncelledAt.size() < 16)
+          if (Stats.PhaseUncelledAt.size() < 16) {
             Stats.PhaseUncelledAt.push_back(siteLocation(CurrentSite));
+            Stats.PhaseUncelledTooLarge.push_back(true);
+          }
           break;
         }
       }

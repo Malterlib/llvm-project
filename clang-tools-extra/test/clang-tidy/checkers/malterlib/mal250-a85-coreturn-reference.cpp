@@ -86,7 +86,7 @@ struct CApp : CPhaseActor
 	TCFuture<CMap> f_O1() { co_return mp_Items; } // C
 	// A holder given to the generic `return_value` by a parameter generic in it: judged at the call (T14), as before.
 	TCFuture<CHolder> f_O2() { co_return mp_Holder; } // W
-// CHECK-MESSAGES: :[[@LINE-1]]:29: warning: 'm_Items' is returned here by non-const reference or pointer{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:29: warning: 'm_Items' is given here by non-const reference or pointer to{{.*}}
 
 	// What the promise keeps can't be told: the reference its call takes.
 	TCGenericOnly<CMap &> f_U1() { co_return mp_Items; } // W

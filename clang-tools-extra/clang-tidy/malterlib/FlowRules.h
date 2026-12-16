@@ -612,6 +612,8 @@ struct CRowFinding {
   EHandOut HandOut = EHandOut::None;
   const NamedDecl *HandOutTo = nullptr;
   const CXXRecordDecl *HandOutClosure = nullptr;
+  /// Of a capture (EHandOut::Captured): by an Objective-C block.
+  bool bHandOutBlock = false;
   QualType HandOutType;
   /// Of PutInEscaped: the function the local's address is given to, and
   /// whether its address leaves at all (else: a member of a local).
@@ -786,6 +788,14 @@ enum class ESilent : uint8_t {
   /// flag of it (as the phase flags' rule had it: a holder is an object
   /// named, never a temporary).
   FlagOfTemporary,
+  /// A holder `co_return`ed or `co_yield`ed into a promise whose value type
+  /// (promiseValueType, by the promise's declarations: a non-template
+  /// function the call could select for the operand's type) is a reference
+  /// or a pointer to const: returned through that type, as by a `return`
+  /// from a function of that result type, a read (H4); not judged as given
+  /// to the generic `return_value` / `yield_value` (R4). The collection
+  /// itself given to it is still judged there.
+  ConstPromiseValue,
   /// The place is in the root's own local or temporary by value
   /// (entriesOwnLocal: made and ended in the root; through an owner only
   /// one that owns its own, ownerOwnsOwn, at the use): the copy's own.

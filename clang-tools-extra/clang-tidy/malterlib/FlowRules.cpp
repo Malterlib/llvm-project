@@ -1138,6 +1138,20 @@ private:
   llvm::DenseMap<unsigned, llvm::SmallVector<CReachingStore, 1>> CapturedBy;
   /// The collection operand of the removal freshKeyOrigin is asked for.
   const COperand *FreshRemovalOperand = nullptr;
+  /// While generic code's judgement of a holder at a call runs
+  /// (entriesViews): the generic function, which a hand-out at a `co_return`
+  /// or a `co_yield` is given to (entriesHandOut).
+  const FunctionDecl *GenericJudged = nullptr;
+  /// While the operand of a `co_return` or a `co_yield` is judged as given
+  /// to generic code, and the promise's value type is known to be a
+  /// reference or a pointer to const (H4: a return through that type, R4
+  /// isn't asked of a holder there).
+  bool bConstPromiseValue = false;
+  /// While the operand of a `co_return` or a `co_yield` is judged as given
+  /// to generic code, and the promise keeps a value (its value type is no
+  /// reference to non-const and no pointer): a hand-out found there is the
+  /// generic code's (R4), not a return by reference (entriesHandOut).
+  bool bValuePromise = false;
   /// The writes of each place for freshKeyOrigin, built once per root: what
   /// makes it (a call or a construction into it, a store), ends it, or may
   /// change it (the object of a function that isn't const, an argument for
@@ -10620,19 +10634,52 @@ static bool inRepresentation(const CPlace &Inside, const FieldDecl *Member) {
   return false;
 }
 
-/// The position of \p Operand among \p Made's operands (~0u: none, the
-/// target).
-/// The type a coroutine's promise keeps the value of a `co_return` or a
-/// `co_yield` as (its value type), from the promise call's callee \p Called
-/// (`return_value`, `yield_value`) by declarations alone: the callee's
-/// parameter; of a callee that is a function template's specialization,
-/// whose parameter is deduced from what it is given (how the operand is
-/// given, not what the promise keeps), the parameter of the promise class's
-/// own functions of that name that aren't templates and take one parameter,
-/// when they agree on what they keep (a reference to non-const, a pointer
-/// to non-const, or neither). Null: what the promise keeps can't be told (a
-/// promise with only generic ones, or ones that disagree).
-static QualType promiseValueType(const FunctionDecl *Called) {
+/// Whether a call could select \p Sibling, a function of one parameter, for
+/// an operand of \p Operand's type: the parameter takes that type itself
+/// (through a reference or a copy, a base of its class, a pointer to it or
+/// its base, a number or an enumeration for a number or an enumeration).
+static bool takesOperandType(const CXXMethodDecl *Sibling, QualType Operand) {
+  if (Operand.isNull())
+    return false;
+  const QualType Parameter = Sibling->getParamDecl(0)
+                                 ->getType()
+                                 .getNonReferenceType()
+                                 .getCanonicalType()
+                                 .getUnqualifiedType();
+  const QualType Given =
+      Operand.getNonReferenceType().getCanonicalType().getUnqualifiedType();
+  if (Parameter == Given)
+    return true;
+  auto ClassOrBase = [](QualType Of, QualType Base) {
+    const auto *OfClass = Of->getAsCXXRecordDecl();
+    const auto *BaseClass = Base->getAsCXXRecordDecl();
+    return OfClass && BaseClass && OfClass->hasDefinition() &&
+           BaseClass->hasDefinition() &&
+           (OfClass->getCanonicalDecl() == BaseClass->getCanonicalDecl() ||
+            OfClass->isDerivedFrom(BaseClass));
+  };
+  if (ClassOrBase(Given, Parameter))
+    return true;
+  if (Parameter->isPointerType() && Given->isPointerType())
+    return Parameter->getPointeeType().getUnqualifiedType() ==
+               Given->getPointeeType().getUnqualifiedType() ||
+           ClassOrBase(Given->getPointeeType(), Parameter->getPointeeType());
+  return (Parameter->isArithmeticType() || Parameter->isEnumeralType()) &&
+         (Given->isArithmeticType() || Given->isEnumeralType());
+}
+
+/// The type a coroutine's promise keeps the value of a `co_return` /
+/// `co_yield` as (H4), from the promise call's callee \p Called by its
+/// declarations alone: the callee's parameter; of a callee that is a function
+/// template's specialization (its parameter deduced from the operand: how the
+/// operand is given, not what the promise keeps), the parameter of the
+/// promise class's own functions of that name that aren't templates, take
+/// one parameter and could be selected for an operand of \p Operand's type
+/// (takesOperandType), when they agree on what they keep (a reference to
+/// non-const, a pointer to non-const, neither). Null: what the promise keeps
+/// can't be told (a promise with only generic ones, or ones that disagree).
+static QualType promiseValueType(const FunctionDecl *Called,
+                                 QualType Operand) {
   if (!Called || Called->getNumParams() < 1)
     return QualType();
   if (!Called->getPrimaryTemplate())
@@ -10655,7 +10702,7 @@ static QualType promiseValueType(const FunctionDecl *Called) {
        Method->getParent()->lookup(Called->getDeclName())) {
     const auto *Sibling = dyn_cast<CXXMethodDecl>(Each);
     if (!Sibling || Sibling->getPrimaryTemplate() ||
-        Sibling->getNumParams() != 1)
+        Sibling->getNumParams() != 1 || !takesOperandType(Sibling, Operand))
       continue;
     const QualType Type = Sibling->getParamDecl(0)->getType();
     if (Found.isNull())
@@ -10666,6 +10713,8 @@ static QualType promiseValueType(const FunctionDecl *Called) {
   return Found;
 }
 
+/// The position of \p Operand among \p Made's operands (~0u: none, the
+/// target).
 static unsigned operandPosition(const CInstruction &Made,
                                 const COperand &Operand) {
   for (unsigned k = 0; k < Made.Operands.size(); ++k)
@@ -10789,6 +10838,10 @@ void CVerification::entriesLost(const CInstruction &Made, CState &S) {
   // operand its parameters start at (its object first).
   const FunctionDecl *GenericTarget = nullptr;
   unsigned GenericShift = 0;
+  // The operand of a `co_return` or a `co_yield` whose promise keeps it as a
+  // reference or a pointer to const (bConstPromiseValue), or as a value
+  // (bValuePromise).
+  std::optional<COperand> ConstPromiseOperand, ValuePromiseOperand;
   // A by-copy capture made: what it is made with, for the fresh-key credit
   // of the closure's root.
   if ((Made.Op == EOp::Construct || Made.Op == EOp::Store) &&
@@ -10954,12 +11007,32 @@ void CVerification::entriesLost(const CInstruction &Made, CState &S) {
         *bEntriesHandOuts && Called && Made.Operands.size() > CalledShift &&
         Called->getNumParams() > 0) {
       const QualType Parameter = Called->getParamDecl(0)->getType();
-      QualType Kept = promiseValueType(Called);
-      if (Kept.isNull())
+      const auto *Given =
+          CalledShift < Made.OperandSources.size()
+              ? dyn_cast_or_null<Expr>(Made.OperandSources[CalledShift])
+              : nullptr;
+      QualType Kept = promiseValueType(Called, Given ? Given->getType()
+                                                     : QualType());
+      const bool bKnown = !Kept.isNull();
+      if (!bKnown)
         Kept = Parameter;
-      if (Kept->isLValueReferenceType() &&
-          !Kept->getPointeeType().isConstQualified())
+      if (const QualType Value = Kept.getNonReferenceType();
+          bKnown && ((Kept->isReferenceType() && Value.isConstQualified()) ||
+                     (Value->isPointerType() &&
+                      Value->getPointeeType().isConstQualified())))
+        ConstPromiseOperand = Made.Operands[CalledShift];
+      else if (const QualType Value = Kept.getNonReferenceType();
+               bKnown && !Kept->isLValueReferenceType() &&
+               !Value->isPointerType())
+        ValuePromiseOperand = Made.Operands[CalledShift];
+      // (A reference kept, or a pointer the promise takes by value: returned
+      // as by a `return` of it from a function of that result type.)
+      if ((Kept->isLValueReferenceType() &&
+           (!Kept->getPointeeType().isConstQualified() || bKnown)) ||
+          (!Kept->isReferenceType() && Kept->isPointerType()))
         View(Made.Operands[CalledShift], EHow::Kept, Kept, 0, true);
+      else if (!Parameter->isReferenceType() && Parameter->isPointerType())
+        View(Made.Operands[CalledShift], EHow::Kept, Parameter, 0, true);
       else
         View(Made.Operands[CalledShift], EHow::Kept,
              Context.getLValueReferenceType(
@@ -11762,6 +11835,12 @@ void CVerification::entriesLost(const CInstruction &Made, CState &S) {
   for (const auto &[Operand, How, Of, Position, Applies, Key, Through, From] :
        Judged) {
     FreshRemovalOperand = &Operand;
+    const llvm::SaveAndRestore<bool> ConstPromise(
+        bConstPromiseValue, (Applies & JudgeGeneric) && ConstPromiseOperand &&
+                                Operand == *ConstPromiseOperand);
+    const llvm::SaveAndRestore<bool> ValuePromise(
+        bValuePromise, (Applies & JudgeGeneric) && ValuePromiseOperand &&
+                           Operand == *ValuePromiseOperand);
     CValue Value = Solver.valueOf(S, Operand);
     if (Applies & (JudgeView | JudgeGeneric)) {
       const llvm::SaveAndRestore<unsigned> Shift(
@@ -13213,11 +13292,24 @@ void CVerification::entriesViews(const CInstruction &Made, CState &S,
             silent(ESilent::EntryNotView, Made);
             continue;
           }
+          // (A holder `co_return`ed or `co_yield`ed into a promise whose
+          // value type is a reference or a pointer to const: returned
+          // through that type, as a `return` from a function of that result
+          // type, a read (H4); the collection itself stays judged as given
+          // to the generic code.)
+          bool bOwnPlace = false, bByValuePlace = false;
+          if (bConstPromiseValue &&
+              !entriesPlace(Place, bOwnPlace, bByValuePlace)) {
+            silent(ESilent::ConstPromiseValue, Made);
+            continue;
+          }
           if (!genericCallee(Generic, GenericIndex, holderTypeOf(Place),
                              Classes)) {
             silent(ESilent::NotGenericCallee, Made);
             continue;
           }
+          const llvm::SaveAndRestore<const FunctionDecl *> GivenTo(
+              GenericJudged, Generic);
           entriesHolderOf(Classes, Made, How, Place, At);
           continue;
         }
@@ -13575,6 +13667,7 @@ llvm::StringRef silentName(ESilent Reason) {
     D(HoldsNoFlag)
     D(FlagReported)
     D(FlagOfTemporary)
+    D(ConstPromiseValue)
     D(OwnLocalCopy)
     D(OwnLocalEnd)
     D(HolderJudgedAbove)
@@ -13723,7 +13816,13 @@ void CVerification::entriesHandOut(const CInstruction &Made, EEntriesHow How,
     }
     return;
   }
-  // H4: returned.
+  // H4: returned; of a holder given to the generic `return_value` /
+  // `yield_value` (R4), given to it.
+  if ((Made.bCoreturn || Made.bYield) && GenericJudged && bValuePromise) {
+    Finding.HandOut = EHandOut::Given;
+    Finding.HandOutTo = GenericJudged;
+    return;
+  }
   if (Made.bCoreturn || Made.bYield || Made.Op == EOp::Ret) {
     Finding.HandOut = EHandOut::Returned;
     return;
@@ -13756,6 +13855,7 @@ void CVerification::entriesHandOut(const CInstruction &Made, EEntriesHow How,
     // H3: captured by a closure (its capture member).
     if (isCaptureMember(Into)) {
       Finding.HandOut = EHandOut::Captured;
+      Finding.bHandOutBlock = isa_and_nonnull<VarDecl>(declarationNamed(Into));
       if (const int Closure = Solver.parentOf(Made.Target.Id); Closure >= 0)
         Finding.HandOutClosure =
             classOf(Solver.placeType(static_cast<unsigned>(Closure)));
@@ -13797,6 +13897,38 @@ void CVerification::entriesHandOut(const CInstruction &Made, EEntriesHow How,
         Finding.HandOut = EHandOut::KeptInMember;
         Finding.HandOutTo = Field;
         return;
+      }
+    // H8 elsewhere than in a constructor or destructor, as H1: a pointer
+    // stored into the temporary a call's reference parameter is bound to
+    // (`T *&&`, `T *const &`) is given to that call's function.
+    if (Into.Root == ERoot::Temporary && Into.Path.empty() &&
+        !isa_and_nonnull<CXXConstructorDecl, CXXDestructorDecl>(IR.Owner))
+      if (const Stmt *Temporary = Into.anchorStmt()) {
+        DynTypedNode Node = DynTypedNode::create(*Temporary);
+        for (unsigned n = 0; n < 8; ++n) {
+          const auto Parents = Context.getParents(Node);
+          if (Parents.empty())
+            break;
+          Node = Parents[0];
+          const FunctionDecl *Callee = nullptr;
+          if (const auto *Call = Node.get<CallExpr>())
+            Callee = Call->getDirectCallee();
+          else if (const auto *Construct = Node.get<CXXConstructExpr>())
+            Callee = Construct->getConstructor();
+          else if (Node.get<Expr>())
+            continue;
+          // (Not of a promise's `return_value` / `yield_value`: a `co_return`
+          // or a `co_yield` returns what it is given, H4.)
+          if (Callee && !Made.bCoreturn && !Made.bYield &&
+              !(Callee->getIdentifier() &&
+                (Callee->getName() == "return_value" ||
+                 Callee->getName() == "yield_value"))) {
+            Finding.HandOut = EHandOut::Given;
+            Finding.HandOutTo = Callee;
+            return;
+          }
+          break;
+        }
       }
     Finding.HandOut = EHandOut::Kept;
     return;

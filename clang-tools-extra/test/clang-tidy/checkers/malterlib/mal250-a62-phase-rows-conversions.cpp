@@ -137,7 +137,7 @@ namespace NConv
 // CHECK-MESSAGES: :[[@LINE-1]]:74: warning: 'm_Items' has its address converted here to 'unsigned long',{{.*}}
 		// The member's address.
 		void f_M01() { g_Kept = std::bit_cast<unsigned long>(&mp_Map); } // W
-// CHECK-MESSAGES: :[[@LINE-1]]:56: warning: 'mp_Map' is kept here in memory that outlives 'f_M01', throu{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:56: warning: 'mp_Map' is given here by non-const reference or pointer to {{.*}}
 		void f_M02() { g_Kept = __builtin_bit_cast(unsigned long, &mp_Map); } // W
 // CHECK-MESSAGES: :[[@LINE-1]]:61: warning: 'mp_Map' has its address converted here to 'unsigned long', {{.*}}
 		void f_M03() { g_pcKept = static_cast<void const *>(&mp_Map); } // C

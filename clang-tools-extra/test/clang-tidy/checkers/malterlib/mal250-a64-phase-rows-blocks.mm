@@ -31,4 +31,12 @@ struct CApp : CPhaseActor
 	{
 		^{ (void)mp_Items.f_FindEqual(1); }(); // C
 	}
+	// A block that leaves capturing a pointer to it: captured by a block.
+	void (^mp_fKept)() = nullptr;
+	void f_Captured()
+	{
+		auto *p = &mp_Items;
+		mp_fKept = ^{ p->f_Clear(); }; // W
+		// CHECK-MESSAGES: :[[@LINE-1]]:14: warning: 'mp_Items' is captured here by a block, which can run after 'f_Captured' returns{{.*}}
+	}
 };
