@@ -3288,9 +3288,11 @@ void CFlowSolver::CImpl::calleeStores(CState &S, const FunctionDecl *Callee,
         if (Root.Root != ERoot::Local && Root.Root != ERoot::Temporary)
           continue;
         // (Outside the cell invariant by its shape: a union member, a virtual
-        // or repeated base, an anonymous member (the decided cases); an
-        // object of a cell shape too large for the cells is an open item.)
-        if (isConstructedCellShape(Places[Places[Target.id()].Root].Type))
+        // or repeated base, an anonymous member; or of a cell shape too large
+        // or nested too deep for the cells (NY18, the coordinator's decision,
+        // Assignment 86).)
+        if (const QualType Object = Places[Places[Target.id()].Root].Type;
+            isConstructedCellShape(Object) && !tooLargeForCells(Object))
           continue;
         if (llvm::any_of(Stored.Targets, [&](const CTarget Each) {
               return Each.kind() == ETarget::Place && viewOfFollowed(Each.id());
@@ -3505,6 +3507,28 @@ void CFlowSolver::CImpl::transfer(CState &S, unsigned Block, unsigned Index) {
       Value = load(S, Source);
     } else
       Value = valueOf(S, Given);
+    // (NY18, the coordinator's decision, Assignment 86: a view of a place
+    // the phase rows follow stored into a frame object of a cell shape too
+    // large or nested too deep for the cells: lost to the solver; the root is
+    // refused for the phase rule, as of a constructor's store, below.)
+    if (!bReplaying && IR.bListFacts)
+      for (const CTarget Target : Destination.Targets) {
+        if (Target.kind() != ETarget::Place || inCell(Target.id()))
+          continue;
+        const CSolverPlace &Root = Places[Places[Target.id()].Root];
+        if ((Root.Place.Root != ERoot::Local &&
+             Root.Place.Root != ERoot::Temporary) ||
+            !isConstructedCellShape(Root.Type) || !tooLargeForCells(Root.Type))
+          continue;
+        if (llvm::any_of(Value.Targets, [&](const CTarget Each) {
+              return Each.kind() == ETarget::Place && viewOfFollowed(Each.id());
+            })) {
+          ++Stats.PhaseUncelled;
+          if (Stats.PhaseUncelledAt.size() < 16)
+            Stats.PhaseUncelledAt.push_back(siteLocation(CurrentSite));
+          break;
+        }
+      }
     bInitializing = static_cast<EStore>(Instruction.Kind) == EStore::Init;
     // A member of an object being initialized has its value from here.
     if (bInitializing)

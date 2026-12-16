@@ -1065,7 +1065,7 @@ void ActorPhaseCheck::check(const MatchFinder::MatchResult &Result) {
   // or DMibActorEntryCleared, not a misuse.
   if (const auto *Field = Result.Nodes.getNodeAs<FieldDecl>("annotatedField");
       Field && (entriesOfDeclaration(Field) || creditedEntryCleared(Field)))
-    checkEntriesOfClass(dyn_cast<CXXRecordDecl>(Field->getParent()));
+    checkEntriesOfClass(dyn_cast_or_null<CXXRecordDecl>(namedClassOf(Field)));
   for (const char *Id : {"annotatedParameter", "annotatedVariable",
                          "annotatedField", "annotatedFunction"})
     if (const auto *Declared = Result.Nodes.getNodeAs<DeclaratorDecl>(Id);
@@ -3191,11 +3191,21 @@ void ActorPhaseCheck::checkEntriesOfClass(const CXXRecordDecl *Record) {
   Record = Record->getDefinition();
   if (!EntriesOfClassesChecked.insert(Record).second)
     return;
+  // (Also a pointer in an anonymous struct or union of it, whose own
+  // implicit operations are no code of their own: NY9.)
   const FieldDecl *Annotated = nullptr;
-  for (const FieldDecl *Field : Record->fields())
-    if (entriesOfDeclaration(Field) || creditedEntryCleared(Field)) {
-      Annotated = Field;
-      break;
+  llvm::SmallVector<const RecordDecl *, 2> Records{Record};
+  while (!Records.empty() && !Annotated)
+    for (const FieldDecl *Field : Records.pop_back_val()->fields()) {
+      if (Field->isAnonymousStructOrUnion()) {
+        if (const RecordDecl *Anonymous = Field->getType()->getAsRecordDecl())
+          Records.push_back(Anonymous);
+        continue;
+      }
+      if (entriesOfDeclaration(Field) || creditedEntryCleared(Field)) {
+        Annotated = Field;
+        break;
+      }
     }
   if (!Annotated)
     return;

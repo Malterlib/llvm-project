@@ -12,7 +12,9 @@
 // The Owner rule's gap (R5 (7), built in Assignment 81 and pinned here as NOwnerGap) was reversed by the coordinator on
 // 2026-12-14: its pin is removed; mal250-a81-owner-gap.cpp tests the stated limit L13 that replaces it.
 
-// FIXME(NY19): decided: TypelessPlace's silence has a proof, or the line reports.
+// FIXME(NY19): decided: TypelessPlace's silence has a proof, or the line reports. Not built (Assignment 86, budget):
+// a fact that types the place where the view relation meets it (the type through which the instruction takes it) is
+// the candidate; what has no such type then reports.
 // NY19: silent-reason {{.*}}mal250-round331-entries.cpp:32:3 TypelessPlace
 #include "malterlib-actor-phase.h"
 using namespace NMib::NConcurrency;
@@ -61,10 +63,13 @@ namespace NNY3
 		DMibActorEntries(Destroy) CMap mp_Items;
 		CApp()
 		{
-			// FIXME(NY3): decided: a pointer given by T *&&, T *const & or to fg_Keep(T &&) in a constructor: given away.
+			// NY3 (built, Assignment 86): a pointer given by T *&&, T *const & or to fg_Keep(T &&) in a constructor: given away (the pointer's temporary is kept by the callee).
 			fg_FillPtrRef(&mp_Items); // NY3 a
+// CHECK-MESSAGES-ON: :[[@LINE-1]]:18: warning: 'mp_Items' is given away here where the check can't follow i{{.*}}
 			fg_FillPtrConstRef(&mp_Items); // NY3 b
+// CHECK-MESSAGES-ON: :[[@LINE-1]]:23: warning: 'mp_Items' is given away here where the check can't follow i{{.*}}
 			fg_Keep(&mp_Items); // NY3 c
+// CHECK-MESSAGES-ON: :[[@LINE-1]]:12: warning: 'mp_Items' is given away here where the check can't follow i{{.*}}
 			// NY4: an iterator given by value in a constructor: given away (the rows; the walk is silent).
 			fg_KeepIterator(mp_Items.f_GetIterator()); // NY4
 // CHECK-MESSAGES-ON: :[[@LINE-1]]:4: warning: 'mp_Items' is given away here, to 'fg_KeepIterator', where t{{.*}}
@@ -85,7 +90,7 @@ namespace NNY5
 		}
 		void f_RemoveKept()
 		{
-			// FIXME(NY5): decided: a removal through a kept iterator whose collection can't be told, outside the member's phases: reported (C2, to be measured on the real tree first).
+			// FIXME(NY5): decided: a removal through a kept iterator whose collection can't be told, outside the member's phases: reported (C2, to be measured on the real tree first). Not built (Assignment 86, budget): the root isn't scoped (no followed member named), and the rows have no rule naming a collection for a handle whose collection can't be told: the measurement needs that rule first.
 			mp_iKept.f_Remove(); // NY5
 		}
 	};
@@ -163,13 +168,16 @@ namespace NNY8
 namespace NNY9
 {
 	struct CE { int m_V; };
+	// NY9 (built, Assignment 86): the pointer in an anonymous union names the member of the class around it and is
+	// credited; that class's implicit copy is the class rule's (R6.4: reported at the class); the anonymous union's own
+	// implicit operations are no code of their own.
 	struct CI
+// CHECK-MESSAGES-ON: :[[@LINE-1]]:9: warning: 'CI' declares 'm_pEntry', a member declared to hold entries of 'm_Ma{{.*}}
 	{
 		TCMap<int, CE> m_Map;
 		union
 		{
 			DMibActorEntryCleared(m_Map) CE *m_pEntry;
-// CHECK-MESSAGES-ON: :[[@LINE-1]]:37: warning: 'm_pEntry' is declared to be cleared with the entry of 'm_Ma{{.*}}
 			long m_Bits;
 		};
 	};
@@ -177,8 +185,9 @@ namespace NNY9
 	{
 		I.m_pEntry = nullptr;
 		I.m_Bits = 8;
-		// FIXME(NY9): decided: a store into another member of the pointer's union disturbs: reported (needs the anonymous union's pointer credited: a decision of its own).
+		// NY9: the clearing past the anonymous member is the pointer's; the store into another member of its union disturbs: reported.
 		I.m_Map.f_Remove(1); // NY9
+// CHECK-MESSAGES-ON: :[[@LINE-1]]:3: warning: 'm_Map' loses an entry here in 'fg_Union', but 'm_pEntry', decla{{.*}}
 	}
 }
 
@@ -215,9 +224,9 @@ namespace NNY11
 		{
 			auto fReset = [](auto &_V) { _V = {}; }; // NY11 body
 // CHECK-MESSAGES-ON: :[[@LINE-1]]:33: warning: 'm_M' is declared to lose entries only in Destroy, but is ch{{.*}}
-			// FIXME(NY11): decided: a local generic lambda on the own holder in a function of the phases is allowed; its body isn't judged.
+			// FIXME(NY11): decided: a local generic lambda on the own holder in a function of the phases is allowed; its body isn't judged. Not built (Assignment 86, budget): the closure's root judges `_V = {}` on its parameter's referent as code of fp_Destroy on another object; the generic-code test (genericRoot) isn't what decides it there.
 			fReset(mp_H); // NY11
-			// NY12: generic code's body isn't judged for a holder that entered it generically (the rows). FIXME(NY12): decided: the union shows the walk's report in the body (g_Reset above, fg_ResetT in NY10).
+			// NY12: generic code's body isn't judged for a holder that entered it generically (the rows; the decided verdict; the union, which showed the walk's report in the body, went with the walk, Assignment 86).
 			g_Reset(mp_H); // NY12
 			co_return 0;
 		}
@@ -235,7 +244,7 @@ namespace NNY15
 		{
 			CCleanupState State{fg_RandomID(mp_Transfers)};
 			mp_Transfers[State.m_ID];
-			// NY15: a fresh key copied into a followed local struct member is an unchanged copy (the rows). FIXME(NY15): decided: silent; the union shows the walk's report.
+			// NY15: a fresh key copied into a followed local struct member is an unchanged copy: silent (the rows; the decided verdict; the union, which showed the walk's report, went with the walk, Assignment 86).
 			mp_Transfers.f_Remove(State.m_ID); // NY15
 		}
 		void f_NeverAdded()
@@ -279,9 +288,9 @@ namespace NNY18
 		CApp()
 		{
 			CLarge Large{};
-			// FIXME(NY18): decided: an object too large for the solver's cells is "not analysed", said at the function (this shape is reported as given away by the keeping, H2).
+			// NY18 (built, Assignment 86): a view stored into an object too large for the solver's cells: "not analysed", said at the function (F5).
 			Large.m_pLast = &mp_Items; // NY18
-// CHECK-MESSAGES-ON: :[[@LINE-1]]:20: warning: 'mp_Items' is given away here where the check can't follow i{{.*}}
+// CHECK-MESSAGES-ON: :[[@LINE-1]]:4: warning: 'CApp' is not analysed by the malterlib checks because it uses an object made or set by code that keeps a view of a collection the phase rule follows in a form the solver doesn't name (a union, a virtual or repeated base, an anonymous member, an object too large for its cells){{.*}}
 			(void)Large;
 		}
 	};
@@ -320,6 +329,28 @@ namespace NNY21
 			co_return 0;
 		}
 	};
+}
+
+namespace NNY18b
+{
+#define DA79Q4(n) int m_i##n##0, m_i##n##1, m_i##n##2, m_i##n##3;
+#define DA79Q16(n) DA79Q4(n##0) DA79Q4(n##1) DA79Q4(n##2) DA79Q4(n##3)
+#define DA79Q64(n) DA79Q16(n##0) DA79Q16(n##1) DA79Q16(n##2) DA79Q16(n##3)
+	struct CApp;
+	// NY18, the sixth review's B1: an object too large for the cells into which its constructor stores a view.
+	struct CBig
+	{
+		CMap const *m_p;
+		DA79Q64(a) DA79Q64(b) DA79Q64(c) DA79Q64(d)
+		CBig(CApp const &_App);
+	};
+	struct CApp : CPhaseActor
+	{
+		DMibActorEntries(Destroy) CMap mp_Items;
+		void f_B1() { CBig Big(*this); const_cast<CMap *>(Big.m_p)->f_Clear(); } // NY18 b: reported, "not analysed"
+// CHECK-MESSAGES-ON: :[[@LINE-1]]:22: warning: 'f_B1' is not analysed by the malterlib checks because it uses an object made or set by code that keeps a view{{.*}}
+	};
+	CBig::CBig(CApp const &_App) : m_p(&_App.mp_Items) {}
 }
 
 // The decisions of the log after the rewrite.
@@ -440,7 +471,7 @@ namespace NR3
 		CBox mp_Box;
 		void f_Raw()
 		{
-			// FIXME(R3): decided: a holder in raw storage given to generic code is judged at the call: reported outside the phases.
+			// FIXME(R3): decided: a holder in raw storage given to generic code is judged at the call: reported outside the phases. Not built (Assignment 86, budget): the scoping before the rows (rootMayChangeFixed) doesn't use layoutHolds' raw-storage fact.
 			fg_TakeAny(mp_Box); // R3
 		}
 	};

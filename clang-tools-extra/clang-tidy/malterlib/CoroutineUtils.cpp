@@ -13693,11 +13693,22 @@ llvm::ArrayRef<const FieldDecl *> entryClearedPointers(const FieldDecl *Member) 
   auto [It, bNew] = astCache<CEntryClearedPointers>(Member->getASTContext())
                         .Pointers.try_emplace(Member);
   if (bNew)
-    // A pointer names a member of its own class (entryClearedDeclaration).
-    if (const auto *Class = dyn_cast<CXXRecordDecl>(Member->getParent()))
-      for (const FieldDecl *Field : Class->fields())
-        if (creditedEntryCleared(Field) == Member)
-          It->second.push_back(Field);
+    // A pointer names a member of its own class (entryClearedDeclaration),
+    // also one in an anonymous struct or union of it (NY9).
+    if (const auto *Class = dyn_cast<CXXRecordDecl>(Member->getParent())) {
+      llvm::SmallVector<const RecordDecl *, 2> Records{Class};
+      while (!Records.empty())
+        for (const FieldDecl *Field : Records.pop_back_val()->fields()) {
+          if (Field->isAnonymousStructOrUnion()) {
+            if (const RecordDecl *Anonymous =
+                    Field->getType()->getAsRecordDecl())
+              Records.push_back(Anonymous);
+            continue;
+          }
+          if (creditedEntryCleared(Field) == Member)
+            It->second.push_back(Field);
+        }
+    }
   return It->second;
 }
 

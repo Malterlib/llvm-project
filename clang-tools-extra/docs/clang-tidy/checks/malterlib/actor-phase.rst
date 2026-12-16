@@ -1661,9 +1661,6 @@ pointer to it, by which the callee can keep or re-point it (``T *&``, ``T *&&``,
 ``fg_Keep(T &&)`` given ``&mp_Items``): in a constructor or destructor, given
 away; elsewhere, as H1.
 
-.. decided 2026-12-12 (NY3), not yet in the binary: ``T *&&``, ``T *const &``
-   and ``fg_Keep(T &&)`` given ``&mp_Items`` in a constructor.
-
 H9. Handles. A handle (T5) leaves as a view does: returned, kept, captured, or
 given to code that isn't known. Given to a known function by value or by
 reference, other than the handle's own member functions, a listed function or
@@ -2149,8 +2146,7 @@ memory, or end an object whose destructor isn't trivial. These don't:
 - a store into a member of a number or enumeration type, also of an element
   that a lookup gives, ``I.m_Listen[Key].m_Value = 1``. Not a member of the
   same union as the pointer: that writes the pointer's storage, so it disturbs
-  and is reported (not yet in the binary, NY9: the pointer in an anonymous
-  union is refused, R6.5);
+  and is reported;
 - setting another pointer declared of the same ``Member``, on the same object,
   to null: two pointers cleared one after the other around one removal are
   each cleared.
@@ -2190,10 +2186,11 @@ itself declares no one non-static data member named so; when the pointer's
 type doesn't point to an element of it; together with ``DMibActorEntriesOf`` or
 ``DMibStaticStorage``; on a ``Member`` that isn't a listed container (T1).
 
-.. TODO(decision): a pointer declared in an anonymous union of the class is
-   refused today as naming no member ("its class declares no one non-static
-   data member named so"); whether it names the member of the class that holds
-   the union is proposed as its own decision (40ad60dcfbf8); OPEN-2.md item 3.
+A pointer declared in an anonymous struct or union of the class names a member
+of the class around it, as a member of that class: it is credited, the class
+rule (R6.4) is the class's (the anonymous union's own implicit operations are
+no code of their own), and its clearing through the anonymous member is its
+clearing.
 
 A member that only ``DMibActorEntryCleared`` names, with no
 ``DMibActorEntries``, may lose entries anywhere. Only the clearing of its
@@ -2863,14 +2860,14 @@ reach the holder through a local pointer, or through fewer pointers.
 
 **F5. A view kept in an unnamed place.** "an object made or set by code that
 keeps a view of a collection the phase rule follows in a form the solver
-doesn't name (a union, a virtual or repeated base, an anonymous member)". This
-is an object into which a constructor or a member function with a body in the
-unit stores a view of the collection, of a class whose places don't each have
-one name, or one too large to name. Instead: give the place a name, a named
-member of a named class.
-
-.. decided 2026-12-12 (NY18), not yet in the binary: the refusal for an
-   object too large for the solver's cells.
+doesn't name (a union, a virtual or repeated base, an anonymous member, an
+object too large for its cells)". This is an object into which a constructor
+or a member function with a body in the unit stores a view of the collection,
+of a class whose places don't each have one name; or a local object of a class
+too large to name (more members, at any depth, than the solver names, or
+nested deeper than it follows) into which such a constructor or assignment, or
+the function itself, stores one. Instead: give the place a name, a named
+member of a named class, or keep the view in a smaller object.
 
 **F6. A construct no check analyses.** "the address of a label" (a computed
 ``goto``) and "a variably modified type" (a variable-length array). Instead:

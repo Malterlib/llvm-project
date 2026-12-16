@@ -74,6 +74,9 @@ bool isSimpleAggregate(QualType Type);
 /// §1), no anonymous struct or union member, an array member of a constant
 /// size, and so for each base and member held by value.
 bool isConstructedCellShape(QualType Type);
+/// Whether an object of \p Type has more cells than CellCountLimit or is
+/// nested deeper than CellDepthLimit: too large for the cells (NY18).
+bool tooLargeForCells(QualType Type);
 /// The data members of an object of \p Class as the cells name them: those
 /// of each base (a non-virtual one, depth first, in declaration order; a
 /// member of a base is named on the object), then its own.

@@ -1969,7 +1969,7 @@ void CFlowEngine::run(std::function<void(const CRowFinding &)> Report,
                  "an object made or set by code that keeps a view of a "
                  "collection the phase rule follows in a form the solver "
                  "doesn't name (a union, a virtual or repeated base, an "
-                 "anonymous member)",
+                 "anonymous member, an object too large for its cells)",
                  Phase});
       llvm::erase_if(Found, [&](const CRowFinding &Finding) {
         return bPhase(Finding.Annotation);

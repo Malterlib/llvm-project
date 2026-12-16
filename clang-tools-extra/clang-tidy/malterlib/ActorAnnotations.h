@@ -533,9 +533,18 @@ std::optional<llvm::StringRef> entryClearedName(const Decl *D);
 /// `DMibActorEntryCleared(Member)` of: the non-static data member of that name
 /// member lookup finds alone in the class that declares \p D, declared in
 /// that class itself (code that removes from a base's member can't see a
-/// pointer a derived class declares). Null when it isn't declared so, isn't
+/// pointer a derived class declares). Of a pointer in an anonymous struct or
+/// union, the class around it (NY9). Null when it isn't declared so, isn't
 /// a data member, or the class declares no one such member.
 const FieldDecl *entryClearedDeclaration(const Decl *D);
+
+/// The class that declares \p Field as a member of its own: its record, or
+/// of a member of an anonymous struct or union, the named class around it
+/// (with \p Anonymous, when given, the anonymous members from that class
+/// down to \p Field's record, outermost first).
+const RecordDecl *
+namedClassOf(const FieldDecl *Field,
+             llvm::SmallVectorImpl<const FieldDecl *> *Anonymous = nullptr);
 
 /// The names of \p Phases, like "Destroy and StopApp".
 std::string phaseNames(unsigned Phases);

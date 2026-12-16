@@ -1246,12 +1246,40 @@ std::optional<StringRef> entryClearedName(const Decl *D) {
   return StringRef();
 }
 
+const RecordDecl *
+namedClassOf(const FieldDecl *Field,
+             llvm::SmallVectorImpl<const FieldDecl *> *Anonymous) {
+  if (!Field)
+    return nullptr;
+  const RecordDecl *Record = Field->getParent();
+  while (Record && Record->isAnonymousStructOrUnion()) {
+    const auto *Outer = dyn_cast<RecordDecl>(Record->getParent());
+    if (!Outer)
+      return nullptr;
+    // (The anonymous member of the class around it whose type it is.)
+    const FieldDecl *Member = nullptr;
+    for (const FieldDecl *Each : Outer->fields())
+      if (const RecordDecl *Of = Each->getType()->getAsRecordDecl();
+          Each->isAnonymousStructOrUnion() && Of &&
+          Of->getCanonicalDecl() == Record->getCanonicalDecl())
+        Member = Each;
+    if (!Member)
+      return nullptr;
+    if (Anonymous)
+      Anonymous->insert(Anonymous->begin(), Member);
+    Record = Outer;
+  }
+  return Record;
+}
+
 const FieldDecl *entryClearedDeclaration(const Decl *D) {
   const auto *Field = dyn_cast_or_null<FieldDecl>(D);
   const std::optional<StringRef> Name = entryClearedName(Field);
   if (!Name || Name->empty())
     return nullptr;
-  const auto *Class = dyn_cast<CXXRecordDecl>(Field->getParent());
+  // (Of a pointer in an anonymous struct or union, the class around it,
+  // whose member it is: NY9, the coordinator's decision, Assignment 86.)
+  const auto *Class = dyn_cast_or_null<CXXRecordDecl>(namedClassOf(Field));
   llvm::SmallVector<const NamedDecl *, 2> Found;
   if (!Class ||
       !lookupMember(Class,
@@ -1265,7 +1293,7 @@ const FieldDecl *entryClearedDeclaration(const Decl *D) {
   // pointer a derived class declares.
   const auto *Member = dyn_cast<FieldDecl>(Found.front());
   return Member && Member->getParent()->getCanonicalDecl() ==
-                       Field->getParent()->getCanonicalDecl()
+                       Class->getCanonicalDecl()
              ? Member
              : nullptr;
 }

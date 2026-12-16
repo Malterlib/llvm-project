@@ -193,7 +193,8 @@ struct CA : NMib::NConcurrency::CActor
 	CA()
 	{
 		NPh::fg_TakeRef(mp_M); // C
-		NPh::fg_Keep(&mp_M); // C
+		NPh::fg_Keep(&mp_M); // W (NY3, Assignment 86: a pointer given by a forwarding reference in a constructor is given away)
+// CHECK-MESSAGES: :[[@LINE-1]]:16: warning: 'mp_M' is given away here where the check can't follow it, s{{.*}}
 		(void)reinterpret_cast<unsigned long>(&mp_M); // W
 // CHECK-MESSAGES: :[[@LINE-1]]:41: warning: 'mp_M' is given away here where the check can't follow it, s{{.*}}
 		(void)reinterpret_cast<unsigned long>(&mp_pH->m_M); // W

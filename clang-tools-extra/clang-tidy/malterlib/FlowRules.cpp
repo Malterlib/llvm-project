@@ -11553,12 +11553,20 @@ void CVerification::entriesLost(const CInstruction &Made, CState &S) {
     }
     // By THE VIEW RELATION through the destination's type; a whole object of
     // class type stored, as itself.
+    // (A pointer in such a temporary, bound to a reference to a pointer,
+    // `T *&&`, `T *const &`, a forwarding `T &&`: the callee is given the
+    // pointer's slot, from which it can keep the pointer: a keeping, given
+    // away in a constructor (NY3, the coordinator's decision, Assignment 86);
+    // a holder's address there as before.)
     if (!Into.isNull() && Into->isRecordType())
       Judge(Made.Operands[0], bArgument ? EHow::Given : EHow::Kept,
             classOf(Into));
     else
-      View(Made.Operands[0], bArgument ? EHow::Given : EHow::Kept, Into, 0,
-           !bArgument);
+      View(Made.Operands[0],
+           bArgument && (Into.isNull() || !Into->isPointerType())
+               ? EHow::Given
+               : EHow::Kept,
+           Into, 0, !bArgument);
     break;
   }
   // Returned by a changeable reference or pointer.
@@ -17011,8 +17019,18 @@ bool CVerification::removalCleared(unsigned iBlock, unsigned iIndex,
                                    const FieldDecl *Pointer,
                                    const CInstruction *Binds) {
   const CInstruction &Removal = IR.Blocks[iBlock].Instructions[iIndex];
-  CAccess Slot = Object;
-  Slot.Steps.push_back({static_cast<int>(EStep::Field), Pointer, -1});
+  // (A pointer's slot on the object: past the anonymous struct or union
+  // members it is declared in, the same member, NY9.)
+  auto SlotOf = [&](const FieldDecl *Each) {
+    CAccess Named = Object;
+    llvm::SmallVector<const FieldDecl *, 2> Anonymous;
+    namedClassOf(Each, &Anonymous);
+    for (const FieldDecl *Step : Anonymous)
+      Named.Steps.push_back({static_cast<int>(EStep::Field), Step, -1});
+    Named.Steps.push_back({static_cast<int>(EStep::Field), Each, -1});
+    return Named;
+  };
+  const CAccess Slot = SlotOf(Pointer);
   auto IsSlot = [&](const COperand &Operand) {
     const std::optional<CAccess> Each = accessOf(Operand);
     return Each && *Each == Slot;
@@ -17168,10 +17186,7 @@ bool CVerification::removalCleared(unsigned iBlock, unsigned iIndex,
       return false;
     return llvm::any_of(entryClearedPointers(Member),
                         [&](const FieldDecl *Other) {
-                          CAccess OtherSlot = Object;
-                          OtherSlot.Steps.push_back(
-                              {static_cast<int>(EStep::Field), Other, -1});
-                          return Other != Pointer && *Into == OtherSlot;
+                          return Other != Pointer && *Into == SlotOf(Other);
                         });
   };
   auto Disturbs = [&](const CInstruction &Each) {

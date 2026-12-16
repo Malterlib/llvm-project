@@ -237,6 +237,12 @@ static unsigned cellCount(QualType Type) {
   return static_cast<unsigned>(Memo.set(Class, static_cast<int>(nCells)));
 }
 
+bool tooLargeForCells(QualType Type) {
+  return !Type.isNull() &&
+         (cellDepth(Type.getCanonicalType()) > CellDepthLimit ||
+          cellCount(Type) > CellCountLimit);
+}
+
 /// Whether an object of \p Type holds a trusted handle at any depth (then
 /// it is memory: a simple aggregate has no member of handle kind,
 /// CONTRACTS.md §1.C.1).
