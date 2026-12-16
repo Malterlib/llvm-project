@@ -995,26 +995,21 @@ bool CFlowEngine::CFlagScan::named(QualType Type) {
 bool CFlowEngine::erasedFromCall(const Expr *Operand) {
   if (!Operand)
     return false;
-  // (A call whose result the rows can take as a place: one the solver
-  // summarizes, a member function of a class that holds a phase flag
-  // (followedClass); any other call's result is what can't be told, of no
-  // class here, which no flag judgement takes, NotAPlace.)
-  auto Summarized = [&](const Expr *Made) {
-    const auto *Call = dyn_cast<CallExpr>(Made);
-    if (!Call)
-      return false;
-    const auto *Method = dyn_cast_or_null<CXXMethodDecl>(Call->getDirectCallee());
-    return Method && phaseHoldsFlag(Context.getCanonicalTagType(
-                         Method->getParent()));
-  };
+  // (A call, or a local initialized by one, whose result the rows can take
+  // as a place: one the solver summarizes, a member function of a class that
+  // holds a phase flag (followedClass); any other call's result is what
+  // can't be told, of no class here, which no flag judgement takes,
+  // NotAPlace.)
   Operand = Operand->IgnoreParenCasts();
-  if (isa<CallExpr>(Operand))
-    return Summarized(Operand);
   if (const auto *Ref = dyn_cast<DeclRefExpr>(Operand))
     if (const auto *Local = dyn_cast<VarDecl>(Ref->getDecl());
         Local && Local->isLocalVarDecl() && Local->getInit())
-      return Summarized(Local->getInit()->IgnoreParenCasts());
-  return false;
+      Operand = Local->getInit()->IgnoreParenCasts();
+  const auto *Call = dyn_cast<CallExpr>(Operand);
+  const auto *Method =
+      Call ? dyn_cast_or_null<CXXMethodDecl>(Call->getDirectCallee()) : nullptr;
+  return Method &&
+         phaseHoldsFlag(Context.getCanonicalTagType(Method->getParent()));
 }
 
 bool CFlowEngine::flagSinkMayBeIn(const CRoot &Root, bool bErased) {
