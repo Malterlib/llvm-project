@@ -1600,9 +1600,11 @@ pointer captured by reference holds is followed into the closure's body, but
 not into a coroutine lambda's, whose ``co_return`` of a capture isn't judged:
 there it is reported at the capture.
 
-A closure that captures a local by reference leaves with what the stores that
-reach the capture put into the local, also into an element of a local array: a
-view of the collection there is kept where the closure is made. A view stored
+A closure that captures a local by reference (also by an init-capture by
+reference bound to the local named whole, ``[&rp = p]``) leaves with what the
+stores that reach the capture put into the local, also into an element of a
+local array: a view of the collection there is kept where the closure is
+made. A view stored
 into a pointer local after the closure that captures it by reference captured
 it is followed into the closure's body too, as what the local holds: the
 closure's body is analysed with everything the maker stores into the local,

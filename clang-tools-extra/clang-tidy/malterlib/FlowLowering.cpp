@@ -4496,6 +4496,12 @@ COperand CLowering::capturePlace(unsigned Ctx, const LambdaExpr *Lambda,
     const auto *Self = dyn_cast<ParmVarDecl>(Captured);
     const bool bSelf = bRoot && Self && Self->isExplicitObjectParameter() &&
                        Self->getType()->isReferenceType() && Field;
+    // (Of the phase rows (H3): an init-capture by reference of a local named
+    // whole, `[&rp = p]`, is a by-reference capture of that local.)
+    if (bRoot && Stats.Lists)
+      if (const VarDecl *Local = initCapturedLocal(Init))
+        return rootPlace(ERoot::Captured,
+                         referredByCapture(Lambda->getLambdaClass(), Local));
     if (Capture.getCaptureKind() == LCK_ByRef &&
         !(Init && Init->isInitCapture()) && !bSelf) {
       // By reference: in the body of a lambda that leaves, what it refers
@@ -9570,6 +9576,18 @@ void CLowering::canonical() {
 }
 
 } // namespace
+
+const VarDecl *initCapturedLocal(const VarDecl *Variable) {
+  if (!Variable || !Variable->isInitCapture() ||
+      !Variable->getType()->isLValueReferenceType() || !Variable->getInit())
+    return nullptr;
+  const auto *Bound = dyn_cast<DeclRefExpr>(Variable->getInit()->IgnoreParens());
+  const auto *Local = Bound ? dyn_cast<VarDecl>(Bound->getDecl()) : nullptr;
+  return Local && Local->hasLocalStorage() && !Local->isInitCapture() &&
+                 !Local->getType()->isReferenceType()
+             ? Local
+             : nullptr;
+}
 
 const ValueDecl *referredByCapture(const CXXRecordDecl *Closure,
                                    const ValueDecl *Captured) {

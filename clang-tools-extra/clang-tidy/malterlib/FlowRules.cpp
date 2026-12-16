@@ -11506,8 +11506,8 @@ void CVerification::entriesLost(const CInstruction &Made, CState &S) {
     const QualType Into = Made.Target.Kind == EOperand::Place
                               ? Solver.placeType(Made.Target.Id)
                               : Made.Type;
-    const bool bFollowed = Made.Target.Kind == EOperand::Place &&
-                           entriesStoreFollowed(Made.Target.Id);
+    bool bFollowed = Made.Target.Kind == EOperand::Place &&
+                     entriesStoreFollowed(Made.Target.Id);
     // A temporary the solver doesn't keep exact (its address given to a
     // call, a reference parameter bound to it) lives for the full
     // expression: what it holds is given to what the call does with it.
@@ -11532,6 +11532,13 @@ void CVerification::entriesLost(const CInstruction &Made, CState &S) {
                       EStep::Element
                   ? Solver.parentOf(static_cast<unsigned>(Whole))
                   : -1;
+    // (An element of a local array that a closure that leaves captures by
+    // reference: the closure may see it, so the store isn't followed here;
+    // H3: a change where it is stored once a capture reaches it.)
+    if (bFollowed && Whole >= 0 &&
+        static_cast<unsigned>(Whole) != Made.Target.Id &&
+        !entriesCapturedBy(static_cast<unsigned>(Whole)).empty())
+      bFollowed = false;
     if (!bFollowed && Whole >= 0)
       if (const auto Captures = entriesCapturedBy(static_cast<unsigned>(Whole));
           !Captures.empty()) {
@@ -16010,6 +16017,17 @@ void CVerification::captureSeed(const CInstruction &Made, CState &S) {
     if (!Field->getType()->isPointerType())
       return;
     Kept = &Credits->Seeds[Closure].ByCopy[Field];
+  } else if (const VarDecl *Local = initCapturedLocal(Variable)) {
+    // (An init-capture by reference of a local named whole, `[&rp = p]`: a
+    // by-reference capture of that local (H3), as the closure's root names
+    // it.)
+    if (!Local->getType()->isPointerType() ||
+        static_cast<EStore>(Made.Kind) != EStore::Bind)
+      return;
+    Given = Solver.load(S, Given);
+    Variable = Local;
+    Kept = &Credits->Seeds[Closure].Holds[Variable];
+    bHolds = true;
   } else if (Variable && Variable->isInitCapture()) {
     // (An init-capture by reference, `[&Items = mp_Items]`: a member of its
     // own that designates what it is bound to, the address it holds as a

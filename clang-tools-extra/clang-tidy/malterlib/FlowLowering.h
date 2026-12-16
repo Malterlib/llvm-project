@@ -286,6 +286,12 @@ std::vector<CRoot> rootsOf(ASTContext &Context,
 /// type \p Holds is asked of (the scan of a type-erased sink,
 /// CFlowEngine::CFlagScan). Every sink of the rule is an instruction lowered
 /// from such a name, holder operation, cast or call in the root's own code.
+/// Of an init-capture \p Variable by reference bound to a local named whole,
+/// `[&rp = p]`: that local (not a reference, not itself an init-capture),
+/// which the phase rows take the init-capture as a by-reference capture of
+/// (H3); else null.
+const VarDecl *initCapturedLocal(const VarDecl *Variable);
+
 bool rootMayChangeFixed(const CRoot &Root, ASTContext &Context,
                         CCastAwayConstFacts &Facts,
                         llvm::function_ref<bool(const FieldDecl *)> Set,
