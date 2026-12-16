@@ -1,0 +1,6 @@
+# The entry lists' most specific entry (mal250-a87-entry-kinds.cpp): with an arity over without.
+EntryGivingMethods:
+  - 'NA87Kinds::TCMap::f_First=key'
+  - 'NA87Kinds::TCMap::f_First/1'
+NodeStableContainers:
+  - 'NA87Kinds::TCMap=map'

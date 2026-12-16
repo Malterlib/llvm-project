@@ -1,0 +1,6 @@
+# Two equally specific entries of one function with different kinds (mal250-a87-entry-kinds.cpp): a configuration error.
+EntryGivingMethods:
+  - 'NA87Kinds::TCMap::f_First=key'
+  - 'NA87Kinds::TCMap::f_First'
+NodeStableContainers:
+  - 'NA87Kinds::TCMap=map'

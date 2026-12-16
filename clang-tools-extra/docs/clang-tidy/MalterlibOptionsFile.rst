@@ -159,7 +159,13 @@ check:
   overloads declared with that many parameters before a parameter pack that
   ends them (``std::map::try_emplace/1=entry`` is ``try_emplace(Key,
   Args...)``, ``std::map::try_emplace/2=entry,1`` the hinted
-  ``try_emplace(Hint, Key, Args...)``, whose key is its second parameter). Of
+  ``try_emplace(Hint, Key, Args...)``, whose key is its second parameter).
+  When several entries of ``EntryGivingMethods`` or ``EntryAddingMethods``
+  name one function, the most specific decides (one with an arity over one
+  without, then the longer qualified name), never the order of the list;
+  two that name it alike with different kinds are a configuration error
+  naming both (the check then takes ``key``, and of the adding entries
+  ``none``). Of
   ``malterlib-actor-phase``'s phase rows a const member function never adds,
   whatever ``EntryAddingMethods`` says (a const ``operator[]`` is a lookup, an
   entry only by ``EntryGivingMethods``, where the framework's

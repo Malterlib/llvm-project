@@ -468,6 +468,29 @@ MalterlibCheck::MalterlibCheck(StringRef Name, ClangTidyContext *Context)
             List = editList(List, Edit);
         return List;
       });
+  // Two entries of an entry list naming a function equally specifically
+  // (the same name, the same arity or none) with different kinds: which one
+  // decides can't be told (entryListingOf takes the most specific entry,
+  // never the list's order).
+  for (const auto &[ListName, List] :
+       {std::pair<const char *, const CNameList *>{
+            "EntryGivingMethods", &Vocabulary->EntryGivingMethods},
+        {"EntryAddingMethods", &Vocabulary->EntryAddingMethods}}) {
+    llvm::StringMap<StringRef> Seen;
+    for (StringRef Entry : List->names()) {
+      const auto [Name, Kind] = Entry.split('=');
+      StringRef Key = Name.trim();
+      Key.consume_front("::");
+      const auto [It, bNew] = Seen.try_emplace(Key, Entry);
+      if (!bNew && It->second.split('=').second.trim() != Kind.trim())
+        ReportOnce((llvm::Twine(ListName) + ":" + Key).str(),
+                   (llvm::Twine("the entries '") + It->second.trim() +
+                    "' and '" + Entry.trim() + "' of the option '" + ListName +
+                    "' name the same function with different kinds; keep "
+                    "one of them")
+                       .str());
+    }
+  }
   setVocabulary(Vocabulary);
 }
 

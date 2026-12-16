@@ -2177,8 +2177,13 @@ bool CFlowSolver::CImpl::relatedAccess(const FunctionDecl *Callee,
                                        const CInstruction &Instruction,
                                        const ASTContext &Context) const {
   const auto *Method = dyn_cast_or_null<CXXMethodDecl>(Callee);
+  // (Not of a listed container itself, the entry class of another, a map of
+  // collections' inner collection: its own functions are what the lists
+  // say, an entry's key a view of its representation.)
   if (!Method || !Method->isImplicitObjectMemberFunction() ||
-      !relatedContainerKnown(Method->getParent(), Context))
+      !relatedContainerKnown(Method->getParent(), Context) ||
+      isListedContainer(Context.getCanonicalTagType(Method->getParent()),
+                        Context))
     return false;
   const QualType Result = Method->getReturnType();
   if (!Result->isReferenceType() && !Result->isPointerType())

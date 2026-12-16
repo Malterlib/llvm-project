@@ -1076,7 +1076,11 @@ gives (``f_FindSmallestKey``) is not an entry: through a non-const pointer or
 reference it is a view of the collection's representation (T4), since changing
 a key in place breaks the collection's order. ``*mp_Subs.f_FindSmallestKey() =
 "x"`` changes the collection (R1.5); keeping that pointer or giving it by
-non-const reference is a hand-out. Through a const one it is read.
+non-const reference is a hand-out. Through a const one it is read. So it is of
+a map whose values are collections, ``*mp_Nested.f_FindSmallestKey() = "x"``:
+a key is never inside an entry's value; the key of an inner collection,
+``*mp_Nested.f_FindEqual("a")->f_FindSmallestKey()``, is in an entry's value
+(L5).
 
 An entry designates its element wherever a type is read. In a container of
 owners the entry is the owner, and what that owns is reached through it:
@@ -2169,9 +2173,11 @@ memory, or end an object whose destructor isn't trivial. These don't:
   ``if (auto *p = I.m_Listen.f_FindEqual(Key)) I.m_Listen.f_Remove(p);``
   after the clearing;
 - a store into a member of a number or enumeration type, also of an element
-  that a lookup gives, ``I.m_Listen[Key].m_Value = 1``. Not a member of the
-  same union as the pointer: that writes the pointer's storage, so it disturbs
-  and is reported;
+  that a lookup gives, ``I.m_Listen[Key].m_Value = 1``. Not a member of a
+  union whose storage overlaps the pointer (a member of the union that holds
+  the pointer, also one beside the anonymous struct the pointer is in): that
+  writes the pointer's storage, so it disturbs and is reported; a member
+  beside the pointer in its own struct doesn't overlap it;
 - setting another pointer declared of the same ``Member``, on the same object,
   to null: two pointers cleared one after the other around one removal are
   each cleared.

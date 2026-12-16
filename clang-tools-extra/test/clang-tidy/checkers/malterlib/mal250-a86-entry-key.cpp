@@ -55,4 +55,11 @@ struct CServer : CPhaseActor
 	// In a function of the phases: as the collection itself.
 	DMibActorPhase(Destroy) void f_C9() { *mp_Subs.f_FindSmallestKey() = "x"; } // C
 	DMibActorPhase(Destroy) void f_C10() { fg_TakeStr(*mp_Subs.f_FindSmallestKey()); } // C
+
+	// A map of collections: its key is the outer map's, as of a plain map; an inner collection's key is an entry's
+	// value (L5).
+	DMibActorEntries(Destroy) TCMap<CStr, CSubs> mp_Nested;
+	void f_W9() { *mp_Nested.f_FindSmallestKey() = "x"; } // W
+// CHECK-MESSAGES: :[[@LINE-1]]:16: warning: 'mp_Nested' is declared to lose entries only in Destroy, but{{.*}}
+	void f_C11() { *mp_Nested.f_FindEqual("a")->f_FindSmallestKey() = "x"; } // C
 };

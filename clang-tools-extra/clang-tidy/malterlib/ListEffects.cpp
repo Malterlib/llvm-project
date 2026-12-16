@@ -410,30 +410,56 @@ static CEntryListing entryListingOfUncached(const FunctionDecl *Method,
         Entry = Written;
     return namesMemberFunction(Method, Entry);
   };
+  // (Of several entries naming it, the most specific decides: one with an
+  // arity over one without, then the longer qualified name; of equally
+  // specific ones that disagree, a configuration error (MalterlibCheck), the
+  // reporting side here: a key, and an adding function's `none`.)
+  auto Specificity = [](StringRef Name) {
+    const auto [Written, Arity] = Name.trim().rsplit('/');
+    const bool bArity = !Arity.empty() && llvm::all_of(Arity, llvm::isDigit);
+    return std::make_pair(bArity ? 1 : 0,
+                          static_cast<int>((bArity ? Written : Name)
+                                               .count("::")));
+  };
+  std::optional<std::pair<int, int>> Best;
   for (StringRef Entry : vocabulary().EntryGivingMethods.names()) {
     const auto [Name, Kind] = Entry.split('=');
-    if (Names(Name)) {
+    if (!Names(Name))
+      continue;
+    const auto Of = Specificity(Name);
+    if (!Best || Of > *Best) {
+      Best = Of;
       Listing.bGivesEntry = true;
       Listing.bGivesKey = Kind.trim() == "key";
-      break;
-    }
+    } else if (Of == *Best)
+      Listing.bGivesKey |= Kind.trim() == "key";
   }
   // (A const member function never adds, whatever list names it: a const
   // `operator[]` is a lookup, an entry only by EntryGivingMethods.)
   if (const auto *Member = dyn_cast<CXXMethodDecl>(Method);
       bExact && Member && Member->isConst())
     return Listing;
+  std::optional<std::pair<int, int>> BestAdding;
+  bool bAddsEntry = false;
   for (StringRef Entry : vocabulary().EntryAddingMethods.names()) {
     const auto [Name, Rest] = Entry.split('=');
     if (!Names(Name))
       continue;
     const auto [Kind, IndexText] = Rest.split(',');
+    const auto Of = Specificity(Name);
+    if (BestAdding && Of < *BestAdding)
+      continue;
+    if (!BestAdding || Of > *BestAdding) {
+      bAddsEntry = Kind.trim() == "entry";
+      Listing.KeyIndex = CEntryListing().KeyIndex;
+      if (!IndexText.trim().empty())
+        IndexText.trim().getAsInteger(10, Listing.KeyIndex);
+    } else
+      bAddsEntry &= Kind.trim() == "entry";
+    BestAdding = Of;
     Listing.bAdds = true;
-    Listing.bGivesEntry |= Kind.trim() == "entry";
-    if (!IndexText.trim().empty())
-      IndexText.trim().getAsInteger(10, Listing.KeyIndex);
-    break;
   }
+  Listing.bGivesEntry |= bAddsEntry;
   return Listing;
 }
 

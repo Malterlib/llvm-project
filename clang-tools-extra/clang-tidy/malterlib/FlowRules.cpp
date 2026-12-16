@@ -7777,9 +7777,56 @@ CVerification::CPath CVerification::pointerPath(const COperand &Value) {
   }
 }
 
+/// Whether storing \p Stored writes bytes of \p Pointer: \p Stored is a
+/// member of a union that holds the pointer (directly, or in an anonymous
+/// struct or union member of it, at any depth) other than the member the
+/// pointer is in (R6.1: the same union is overlapping storage).
+static bool overlapsInUnion(const FieldDecl *Stored, const FieldDecl *Pointer) {
+  const RecordDecl *Union = Stored->getParent();
+  if (!Union->isUnion())
+    return false;
+  // The member the pointer is in, up the anonymous members holding it.
+  const FieldDecl *In = Pointer;
+  for (unsigned n = 0; In && n < 16; ++n) {
+    const RecordDecl *Parent = In->getParent();
+    if (Parent->getCanonicalDecl() == Union->getCanonicalDecl())
+      return In->getCanonicalDecl() != Stored->getCanonicalDecl();
+    const auto *Outer = Parent->isAnonymousStructOrUnion()
+                            ? dyn_cast<RecordDecl>(Parent->getParent())
+                            : nullptr;
+    const FieldDecl *Next = nullptr;
+    if (Outer)
+      for (const FieldDecl *Each : Outer->fields())
+        if (const RecordDecl *Of = Each->isAnonymousStructOrUnion()
+                                       ? Each->getType()->getAsRecordDecl()
+                                       : nullptr;
+            Of && Of->getCanonicalDecl() == Parent->getCanonicalDecl())
+          Next = Each;
+    In = Next;
+  }
+  return false;
+}
+
+/// Whether \p Declared is an anonymous struct or union member: a member of
+/// its own named by none, whose members are the class's around it.
+static bool anonymousMember(const Decl *Declared) {
+  const auto *Field = dyn_cast_or_null<FieldDecl>(Declared);
+  return Field && Field->isAnonymousStructOrUnion();
+}
+
 CVerification::CPath CVerification::holderPath(const COperand &Operand) {
   if (Operand.Kind == EOperand::Place || Operand.Kind == EOperand::Object) {
-    const int Parent = Solver.parentOf(Operand.Id);
+    int Parent = Solver.parentOf(Operand.Id);
+    // (Past an anonymous struct or union member: the object of the class
+    // around it, whose member the stored one is (NY9).)
+    while (Parent >= 0 &&
+           !Solver.place(static_cast<unsigned>(Parent)).Path.empty() &&
+           Solver.place(static_cast<unsigned>(Parent)).Path.back().Kind ==
+               EStep::Field &&
+           anonymousMember(
+               Solver.place(static_cast<unsigned>(Parent)).Path.back()
+                   .Declaration))
+      Parent = Solver.parentOf(static_cast<unsigned>(Parent));
     if (Parent < 0)
       return {};
     // With the base steps the member is named through (samePath keeps those
@@ -7797,7 +7844,17 @@ CVerification::CPath CVerification::holderPath(const COperand &Operand) {
   const CInstruction *Made = definition(Operand);
   if (!Made || Made->Op != EOp::Field)
     return {};
-  return objectPath(Made->Target);
+  // (Past an anonymous struct or union member, as above.)
+  COperand Object = Made->Target;
+  for (unsigned n = 0; n < 8; ++n) {
+    const CInstruction *Outer =
+        Object.Kind == EOperand::Register ? definition(Object) : nullptr;
+    if (!Outer || Outer->Op != EOp::Field ||
+        !anonymousMember(Outer->Declaration))
+      break;
+    Object = Outer->Target;
+  }
+  return objectPath(Object);
 }
 
 CVerification::CPath
@@ -17508,14 +17565,12 @@ bool CVerification::removalCleared(unsigned iBlock, unsigned iIndex,
                                               : nullptr;
                Made && Made->Op == EOp::Field)
         Stored = dyn_cast_or_null<FieldDecl>(Made->Declaration);
-      // (Not a member of a union that holds the pointer: it writes the
-      // pointer's storage.)
+      // (Not a member of a union whose storage the pointer overlaps: it
+      // writes the pointer's storage.)
       if (Stored &&
           (Stored->getType()->isArithmeticType() ||
            Stored->getType()->isEnumeralType()) &&
-          !(Stored->getParent()->isUnion() &&
-            Stored->getParent()->getCanonicalDecl() ==
-                Pointer->getParent()->getCanonicalDecl()))
+          !overlapsInUnion(Stored, Pointer))
         return false;
       // A local or a temporary (an element made for an insertion,
       // `f_Insert(CState{})`), which can't be the pointer, unless reached
