@@ -1306,7 +1306,13 @@ the closure's captures among it, is reached generically.
 
 The code of the actor's own class and of the holder's own class, a class that
 itself declares an annotated collection, is never generic code. Neither is a
-closure written in it.
+closure written in it. So it is of a class template's instantiation for the
+members it or its bases declare, also of a type that depends on the template's
+parameters: a member function of each instantiation, explicit or implicit, a
+partial specialization's, a member function template's specialization, is
+judged as a non-template class's member function; generic code is about what
+enters through a template parameter or an argument, never about a class
+template's own functions on its own annotated members.
 
 **T15. Code that runs.** Only code that can run is judged:
 

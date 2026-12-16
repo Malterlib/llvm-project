@@ -406,8 +406,15 @@ bool declaredWith(const Decl *Declared, EAnnotation Annotation) {
            writtenWith(Declared, AnnotationRunsGivenFunctionInPlace);
   case EAnnotation::SetInConstructor:
   case EAnnotation::ConstMember:
-  case EAnnotation::ActorEntries:
     return carries(Declared, Annotation);
+  // Also a class template's member of a type that depends on its parameters,
+  // written so: what it follows is decided on each instantiation, whose
+  // member functions are the class's own code (R-F).
+  case EAnnotation::ActorEntries:
+    return carries(Declared, Annotation) ||
+           (isa_and_nonnull<FieldDecl>(Declared) &&
+            cast<FieldDecl>(Declared)->getType()->isDependentType() &&
+            writtenWith(Declared, AnnotationActorEntries));
   }
   return false;
 }
