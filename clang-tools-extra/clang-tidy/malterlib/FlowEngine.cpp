@@ -339,6 +339,8 @@ public:
     Engine.Lowering.Lists = Lists;
     if (!Entry.IR)
       return nullptr;
+    Entry.IR->bListedOwnCode =
+        listedOwnCode(ownerOf(Entry.Root), Engine.Context, Engine.Lists);
     auto Solver = std::make_unique<CFlowSolver>(*Entry.IR, Engine.Context,
                                                 Engine.Contracts, *this);
     if (Report &&
@@ -874,10 +876,27 @@ std::optional<EGate> CFlowEngine::phaseGate(const CRoot &Root) {
   // root with such a sink in its own code can have a finding.)
   if (bPhaseFlagsOnly)
     return PhaseScoped[Key] = flagsOnlyGate(Root);
-  // (A listed collection's or an owner's own code: its body isn't judged,
-  // the lists decide at the user's call.)
-  if (listedOwnCode(ownerOf(Root), Context, Lists))
-    return PhaseScoped[Key] = EGate::ListedOwnCode;
+  // (A listed collection's or an owner's own code is judged as any code but
+  // for what it does to its own object, which the lists decide at the user's
+  // call: CFunctionIR::bListedOwnCode, ESilent::ListedOwnObject; a function
+  // of it that nothing judged can enter by a parameter has nothing else.)
+  if (Root.Kind == ERootKind::Function && Root.Function &&
+      listedOwnCode(ownerOf(Root), Context, Lists) &&
+      llvm::none_of(Root.Function->parameters(), [](const ParmVarDecl *Each) {
+        const QualType Type = Each->getType();
+        if (writtenWithTemplateParameter(Type))
+          return false;
+        // (Any level of a reference or pointer that isn't to const, or a
+        // class by value, which can hold one.)
+        QualType Each_ = Type;
+        while (Each_->isReferenceType() || Each_->isPointerType()) {
+          Each_ = Each_->getPointeeType();
+          if (!Each_.isConstQualified())
+            return true;
+        }
+        return Each_->getAsCXXRecordDecl() != nullptr;
+      }))
+    return PhaseScoped[Key] = EGate::ListedOwnCodeNoArgument;
   CFlagScan Scan = flagScan(Root);
   if (!rootMayChangeFixed(
           Root, Context, *ConstFacts,
@@ -926,8 +945,6 @@ std::optional<EGate> CFlowEngine::flagsOnlyGate(const CRoot &Root) {
           [&Scan](const Expr *E) { return Scan.sink(E); },
           [&Scan](QualType Type) { return Scan.named(Type); }))
     return EGate::FlagsOnlyNoSink;
-  if (listedOwnCode(ownerOf(Root), Context, Lists))
-    return EGate::ListedOwnCode;
   return std::nullopt;
 }
 
@@ -1804,6 +1821,8 @@ void CFlowEngine::run(std::function<void(const CRowFinding &)> Report,
     std::unique_ptr<CFunctionIR> IR =
         lowerRoot(Root, Context, Lowering, &Need);
     Lowering.Lists = Lists;
+    if (IR)
+      IR->bListedOwnCode = listedOwnCode(ownerOf(Root), Context, this->Lists);
     if (IR)
       bCoroutine = llvm::any_of(IR->Contexts, [](const CContextInfo &Each) {
         return Each.Kind == EContext::CoroutinePart;

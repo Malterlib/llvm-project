@@ -446,6 +446,16 @@ struct CFlagSinkRecord {
 /// storage that can hold anything (a pointer to `void`, an array of bytes, a
 /// class declared only).
 bool layoutHolds(const CXXRecordDecl *Class, QualType Element);
+/// Which holder of the class \p Of an operand taken as one designates where
+/// its value is a place of type \p Place (null: a value that can't be told,
+/// a bodiless accessor's result): \p Of's own type when the place is of that
+/// class, a class derived from it or a base of it, of a class made with \p Of
+/// (a template argument) whose layout can hold one (T8), or can't be told
+/// while \p Of holds what \p Holds asks (a phase flag); a null type when it
+/// designates none (what the solver joins into the value, not what the
+/// instruction acts on).
+QualType designatedHolder(QualType Place, const CXXRecordDecl *Of,
+                          llvm::function_ref<bool(QualType)> Holds);
 /// The text of \p Annotation, as written in the source.
 llvm::StringRef annotationName(EAnnotation Annotation);
 /// The annotations of the rule \p Annotation is verified by (list D's two
@@ -810,8 +820,11 @@ enum class ESilent : uint8_t {
   InItsPhase,
   /// A static or free function of the member's phases (RemovesFrom) on its
   /// actor parameter, which is the own object by the calls verified to give
-  /// it (T9; the own-object predicate's case of such a parameter): the
-  /// definition allows it.
+  /// it (T9; the own-object predicate's case of such a parameter), or on a
+  /// parameter of a static phase function of an actor class that refers or
+  /// points to an object of a class that class holds by value, a part of the
+  /// own object, which the calls are verified to give: the definition allows
+  /// it.
   InItsPhaseOnParameter,
   /// A constructor, destructor or default member initializer of the
   /// member's class on its own object by value: allowed.
@@ -843,6 +856,12 @@ enum class ESilent : uint8_t {
   EntryNotView,
   /// An actor is no holder handed out (the stated limit).
   ActorNotHolder,
+  /// In a listed collection's or an owner's own code
+  /// (CFunctionIR::bListedOwnCode), a place on its own object (rooted at
+  /// `this`, or at a closure's `this` capture written in it): what that code
+  /// does to its own object the lists and the owner facts decide at the
+  /// user's call (the configuration's trust, the definition's section 4).
+  ListedOwnObject,
   /// A call on a handle of a function of a class related to the handle's
   /// listed container (relatedContainerOf, the coordinator's D3 decision of
   /// 2026-12-13: nested in it, made by a function the lists say makes an
@@ -965,12 +984,13 @@ enum class EGate : uint8_t {
   /// only where the root names no holder of a phase flag (a pointer or
   /// reference to one) and no call gives the erased pointer.
   FlagsOnlyNoSink,
-  /// The root is a listed collection's or an owner's own code (a member
-  /// function of a class of NodeStableContainers, a buffer owner or an owner
-  /// of OwnerTypes, or of a class related to a listed container, or a closure
-  /// written in one): the lists decide what its functions do, at the user's
-  /// call (the configuration's trust, the definition's stated limit).
-  ListedOwnCode,
+  /// The root is a function of a listed collection's or an owner's own code
+  /// given nothing the rows judge: every place it reaches but what enters it
+  /// as an argument is its own object (ESilent::ListedOwnObject), and no
+  /// parameter can bring anything in: each is of a type that depends on the
+  /// template's parameters (generic code, judged at the user's call, T14),
+  /// by value of no class, or a reference or pointer to const.
+  ListedOwnCodeNoArgument,
   /// The root's code can hold no sink of the rows (rootMayChangeFixed): it
   /// names no member the rows follow, makes no holder operation on a holder
   /// (or a container of holders) of one, casts nothing to a listed container
@@ -980,9 +1000,10 @@ enum class EGate : uint8_t {
   /// captured a closure into it. The rows' sinks are at places whose path
   /// names such a member, which only such code forms.
   NoPhaseSink,
-  /// A sink of the closed list EFlagSink whose operand is of no class with a
-  /// definition (a scalar, a pointer to one, an incomplete class): no flag
-  /// can be in it.
+  /// A sink of the closed list EFlagSink whose operand, given by value or
+  /// reference (a pointer to what is no class, or made from an integer, is
+  /// erased: flagSinkOperands), is of no class with a definition (a scalar,
+  /// an incomplete class): no flag can be in it.
   FlagSinkNoClass,
   /// A sink of the closed list EFlagSink whose operand's class holds no
   /// phase flag, and no class of the unit derived from it (at any depth)
@@ -1014,6 +1035,11 @@ struct CPhaseGates {
 /// DMibActorPhaseFlag), whatever it is declared on: the debug mode `ungated`
 /// runs the rule in a unit that has one.
 bool phaseRuleSpelled(const Decl *Declared);
+
+/// Whether \p Type is written with a template's parameter: a type that a
+/// template's instantiation substituted, at any depth of pointers,
+/// references, arrays and template arguments (`T *`, `TCVector<T> &`).
+bool writtenWithTemplateParameter(QualType Type);
 
 /// One silent outcome: the root, the reason, and the instruction's source
 /// and position in its root's IR (the debug modes `dump` and `reasons` of

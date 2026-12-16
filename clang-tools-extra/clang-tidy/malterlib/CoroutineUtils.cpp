@@ -1247,6 +1247,38 @@ struct CClosureRuns {
 };
 } // namespace
 
+/// Whether \p Lambda is written where no code makes its closure (a
+/// template argument, `fg_Call<[](...) { ... }>()`, `decltype` of it, an
+/// operand that isn't evaluated): its closure is made wherever its type or
+/// value is used, so it isn't "never made" where it is written.
+bool madeWhereItsTypeIsUsed(const LambdaExpr *Lambda,
+                                   ASTContext &Context) {
+  if (isInUnevaluatedOperand(DynTypedNode::create(*Lambda), Context))
+    return true;
+  llvm::SmallVector<DynTypedNode, 8> Work{DynTypedNode::create(*Lambda)};
+  for (int Budget = 256; !Work.empty() && Budget > 0; --Budget) {
+    const DynTypedNode Node = Work.pop_back_val();
+    for (const DynTypedNode &Parent : Context.getParents(Node)) {
+      if (Parent.get<TemplateArgumentLoc>() || Parent.get<TemplateArgument>() ||
+          Parent.get<TypeLoc>())
+        return true;
+      // (Code: the making is evaluated there.)
+      if (Parent.get<Decl>())
+        continue;
+      // (An expression's template argument, `fg_Call<[](...) {}>`: no child
+      // of the expression it is written in.)
+      if (const auto *Outer = Parent.get<Stmt>())
+        if (const auto *Inner = Node.get<Stmt>();
+            Inner && llvm::none_of(Outer->children(), [&](const Stmt *Each) {
+              return Each == Inner;
+            }))
+          return true;
+      Work.push_back(Parent);
+    }
+  }
+  return false;
+}
+
 bool runsWhereItIs(const Stmt *S, ASTContext &Context) {
   // As deep as the lambdas it is in nest, through the lambda that makes each
   // closure (below).
@@ -9492,6 +9524,14 @@ static bool callsOwnMethodUncached(const COwnCallsKey &Key) {
   TCRecursive<bool(const Stmt *)> Calls = [&](const Stmt *S) {
     if (!S || isa<LambdaExpr>(S))
       return false;
+    // (A lambda called where it is written, `[this] { f_Clear(); }()`: its
+    // body is part of this body, at any depth of such calls.)
+    if (const auto *Call = dyn_cast<CXXOperatorCallExpr>(S);
+        Call && Call->getOperator() == OO_Call && Call->getNumArgs() > 0)
+      if (const auto *Lambda =
+              dyn_cast<LambdaExpr>(Call->getArg(0)->IgnoreImplicit()))
+        if (Calls(Lambda->getBody()))
+          return true;
     if (const CMemberCall Inner = memberCallOf(S);
         Inner && Inner->getMethodDecl() && Inner->getImplicitObjectArgument() &&
         IsSelf(Inner->getImplicitObjectArgument()) &&

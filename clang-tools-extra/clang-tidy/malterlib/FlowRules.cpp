@@ -1690,9 +1690,24 @@ private:
   /// local. An end through a virtual destructor ends the whole object: of a
   /// base, the derived object the place is of, and of a place whose own class
   /// holds no flag, a class of the unit that derives from it and holds one
-  /// (CFlagSinkRecord::HolderBases).
+  /// (CFlagSinkRecord::HolderBases). \p Place ~0u: what can't be told, of
+  /// an instruction that takes it as \p Of (designatedHolder).
   void entriesFlag(const CInstruction &Made, unsigned Place,
                    const CXXRecordDecl *Of, bool bMovedOut);
+  /// Of genericRoot, in a closure's root: whether what \p Changed is rooted
+  /// at entered the closure with a declared type written with a template's
+  /// parameter (a capture of a variable so declared, a parameter): only that
+  /// is generic in a closure written in a template's instantiation.
+  bool closureEntryDependent(const CPlace &Changed) const;
+  /// Whether \p Place is the own object's, in a listed collection's or an
+  /// owner's own code (CFunctionIR::bListedOwnCode): anything but what enters
+  /// it as an argument (a parameter's referent or pointee, also captured by a
+  /// closure written there) (ESilent::ListedOwnObject).
+  bool listedOwnObject(unsigned Place) const;
+  /// Of entriesFlag: the holder of \p Type's class (as the instruction acts
+  /// on it) judged: its first flag reported, once per instruction and flag.
+  void entriesFlagOf(const CInstruction &Made, QualType Type,
+                     bool bVirtualEnd, bool bMovedOut);
   /// The instructions entriesFlag reported at.
   llvm::DenseSet<std::pair<const CInstruction *, const FieldDecl *>>
       FlagsReported;
@@ -10226,6 +10241,49 @@ const CXXRecordDecl *CVerification::madeClass() const {
   return nullptr;
 }
 
+/// Whether \p Parameter, of a static phase function of an actor class
+/// (DMibActorPhase on its first declaration), refers or points to an object
+/// of a class that actor class holds by value (a member, at any depth, also
+/// of a base): a part of the own object, which the calls are verified to give
+/// (T9, ESilent::InItsPhaseOnParameter).
+static bool actorPartParameter(const ParmVarDecl *Parameter) {
+  const auto *Method =
+      Parameter ? dyn_cast<CXXMethodDecl>(Parameter->getDeclContext()) : nullptr;
+  if (!Method || Method->isImplicitObjectMemberFunction() ||
+      !annotatedPhases(Method->getFirstDecl(), AnnotationActorPhase) ||
+      !derivesFromActorClass(Method->getParent()))
+    return false;
+  QualType Type = Parameter->getType();
+  if (Type->isReferenceType())
+    Type = Type.getNonReferenceType();
+  else if (Type->isPointerType())
+    Type = Type->getPointeeType();
+  else
+    return false;
+  const CXXRecordDecl *Part = Type->getAsCXXRecordDecl();
+  if (!Part)
+    return false;
+  llvm::SmallVector<const CXXRecordDecl *, 8> Work{Method->getParent()};
+  llvm::SmallPtrSet<const CXXRecordDecl *, 16> Visited;
+  while (!Work.empty()) {
+    const CXXRecordDecl *Each = Work.pop_back_val();
+    if (!Each || !Each->hasDefinition() ||
+        !Visited.insert(Each->getCanonicalDecl()).second)
+      continue;
+    Each = Each->getDefinition();
+    for (const FieldDecl *Field : Each->fields())
+      if (const CXXRecordDecl *Held =
+              Field->getType()->getBaseElementTypeUnsafe()->getAsCXXRecordDecl()) {
+        if (Held->getCanonicalDecl() == Part->getCanonicalDecl())
+          return true;
+        Work.push_back(Held);
+      }
+    for (const CXXBaseSpecifier &Base : Each->bases())
+      Work.push_back(Base.getType()->getAsCXXRecordDecl());
+  }
+  return false;
+}
+
 bool CVerification::entriesOwnRoot(const CPlace &Made, size_t &First,
                                    bool &bThisItself,
                                    const CXXRecordDecl *&Class) const {
@@ -10235,6 +10293,9 @@ bool CVerification::entriesOwnRoot(const CPlace &Made, size_t &First,
   // was given is its referent as the root starts.
   auto OwnParameter = [](const Decl *Declared) {
     const auto *Parameter = dyn_cast_or_null<ParmVarDecl>(declaredAs(Declared));
+    // (A part of the actor given to a static phase function: its own.)
+    if (actorPartParameter(Parameter))
+      return Parameter;
     switch (ownActorDeclaration(Parameter)) {
     case EOwnActorDeclaration::DeclaredParameter:
     case EOwnActorDeclaration::NamedParameter:
@@ -11937,6 +11998,21 @@ void CVerification::entriesLost(const CInstruction &Made, CState &S) {
       if (Solver.overBudget())
         return silent(ESilent::OverBudget, Made);
       if (Target.kind() != ETarget::Place) {
+        // (What can't be told that the instruction takes as a holder of a
+        // phase flag, a bodiless accessor's result: the holder it may be,
+        // designatedHolder; not where a place of the value is one of that
+        // class, which the contract's unknown stands beside.)
+        if ((Applies & (JudgeFlagMoved | JudgeFlagOverwritten)) &&
+            Target.kind() == ETarget::Unknown && Of &&
+            llvm::none_of(Value.Targets, [&](const CTarget &Each) {
+              return Each.kind() == ETarget::Place &&
+                     !designatedHolder(Solver.placeType(Each.id()), Of,
+                                       holdsPhaseFlag)
+                          .isNull();
+            })) {
+          entriesFlag(Made, ~0u, Of, Applies & JudgeFlagMoved);
+          continue;
+        }
         silent(ESilent::NotAPlace, Made);
         continue;
       }
@@ -11976,11 +12052,22 @@ void CVerification::entriesLost(const CInstruction &Made, CState &S) {
 
 void CVerification::entriesFlag(const CInstruction &Made, unsigned Place,
                                 const CXXRecordDecl *Of, bool bMovedOut) {
+  // (What can't be told: the holder the instruction takes it as.)
+  if (Place == ~0u) {
+    const QualType Type = designatedHolder(QualType(), Of, holdsPhaseFlag);
+    if (Type.isNull())
+      return silent(ESilent::NotAPlace, Made);
+    return entriesFlagOf(Made, Type, false, bMovedOut);
+  }
   // (Somewhere in an object, `&mp_State + 0`: that object.)
   while (!Solver.place(Place).Path.empty() &&
          Solver.place(Place).Path.back().Kind == EStep::Any &&
          Solver.parentOf(Place) >= 0)
     Place = static_cast<unsigned>(Solver.parentOf(Place));
+  // (A listed collection's or an owner's own code, on its own object: the
+  // lists and the owner facts decide at the user's call.)
+  if (listedOwnObject(Place))
+    return silent(ESilent::ListedOwnObject, Made);
   // (A temporary of the full expression; one whose lifetime a reference
   // extends lives as a local does.)
   if (const CPlace &Object = Solver.place(Place);
@@ -12013,16 +12100,20 @@ void CVerification::entriesFlag(const CInstruction &Made, unsigned Place,
                           ->getAsCXXRecordDecl();
   if (Of) {
     // (Of the class the instruction takes it as: a place of a class neither
-    // it, derived from it nor a base of it is what the solver joins into the
-    // operand's value, not what it acts on.)
-    if (Class && Class->hasDefinition() && Of->hasDefinition() &&
-        Class->getCanonicalDecl() != Of->getCanonicalDecl() &&
-        !Class->isDerivedFrom(Of) && !Of->isDerivedFrom(Class))
+    // it, derived from it nor a base of it, nor holding one by its layout
+    // (designatedHolder), is what the solver joins into the operand's value,
+    // not what it acts on.)
+    if (designatedHolder(Type, Of, holdsPhaseFlag).isNull())
       return silent(ESilent::NotOfTheClass, Made);
     // (What the instruction acts on: an object of that class, as written.)
     Type = Context.getCanonicalTagType(Of);
   } else if (Type.isNull())
     return silent(ESilent::TypelessPlace, Made);
+  return entriesFlagOf(Made, Type, bVirtualEnd, bMovedOut);
+}
+
+void CVerification::entriesFlagOf(const CInstruction &Made, QualType Type,
+                                  bool bVirtualEnd, bool bMovedOut) {
   // (The one answer per class first: the flag itself only of a holder.)
   llvm::SmallVector<const FieldDecl *, 1> Flags;
   if (holdsPhaseFlag(Type.getNonReferenceType()))
@@ -12213,14 +12304,20 @@ static bool erasedPointee(QualType Pointee) {
 void flagSinkOperands(const Expr *E,
                       llvm::SmallVectorImpl<CFlagSinkOperand> &Out) {
   // The object an operand gives: its own (\p bPointer false) or what it
-  // points to, past parentheses and casts (an array: its elements).
+  // points to, as the type the operand is written with (past parentheses
+  // and the implicit conversions to the sink's parameter; an array: its
+  // elements). A pointer to what is no class, `int *` as well as `void *`
+  // and bytes, and a pointer made from an integer, can point to anything:
+  // erased.
   auto Add = [&](EFlagSink Kind, const Expr *Operand, bool bPointer) {
     if (!Operand)
       return;
     CFlagSinkOperand Each;
     Each.Kind = Kind;
     Each.Operand = Operand->IgnoreParenCasts();
-    QualType Type = Each.Operand->getType().getNonReferenceType();
+    QualType Type = bPointer ? Operand->IgnoreParenImpCasts()->getType()
+                             : Each.Operand->getType();
+    Type = Type.getNonReferenceType();
     if (Type.isNull() || Type->isDependentType())
       return;
     if (bPointer) {
@@ -12228,9 +12325,12 @@ void flagSinkOperands(const Expr *E,
         Type = Array->getElementType();
       else if (Type->isPointerType())
         Type = Type->getPointeeType();
+      else if (Type->isIntegralOrEnumerationType())
+        Type = QualType();
       else
         return;
-      if (erasedPointee(Type)) {
+      if (Type.isNull() || erasedPointee(Type) ||
+          !Type->getBaseElementTypeUnsafe()->isRecordType()) {
         Each.bErased = true;
         Out.push_back(Each);
         return;
@@ -12358,6 +12458,45 @@ void phaseHeldEntries(QualType Type,
       if (!llvm::is_contained(Elements, Field))
         Elements.push_back(Field);
   }
+}
+
+QualType designatedHolder(QualType Place, const CXXRecordDecl *Of,
+                          llvm::function_ref<bool(QualType)> Holds) {
+  if (!Of || !Of->hasDefinition())
+    return QualType();
+  ASTContext &Context = Of->getASTContext();
+  const QualType Taken = Context.getCanonicalTagType(Of->getDefinition());
+  // (What can't be told: what the instruction takes it as.)
+  if (Place.isNull())
+    return Holds(Taken) ? Taken : QualType();
+  const CXXRecordDecl *Class =
+      Place.getNonReferenceType()->getBaseElementTypeUnsafe()
+          ->getAsCXXRecordDecl();
+  if (!Class || !Class->hasDefinition())
+    return Taken;
+  Class = Class->getDefinition();
+  // (That class, a class derived from it or a base of it.)
+  if (Class->getCanonicalDecl() == Of->getCanonicalDecl() ||
+      Class->isDerivedFrom(Of) || Of->isDerivedFrom(Class))
+    return Taken;
+  // (A class made with it whose layout can hold one, T8: what an accessor of
+  // it gives may be one it holds.)
+  if (const auto *Made = dyn_cast<ClassTemplateSpecializationDecl>(Class);
+      Made && Holds(Taken) && layoutHolds(Class, Taken)) {
+    llvm::SmallVector<TemplateArgument, 4> Work(
+        Made->getTemplateArgs().asArray());
+    while (!Work.empty()) {
+      const TemplateArgument Argument = Work.pop_back_val();
+      if (Argument.getKind() == TemplateArgument::Pack) {
+        Work.append(Argument.pack_begin(), Argument.pack_end());
+        continue;
+      }
+      if (Argument.getKind() == TemplateArgument::Type &&
+          Context.hasSameUnqualifiedType(Argument.getAsType(), Taken))
+        return Taken;
+    }
+  }
+  return QualType();
 }
 
 bool layoutHolds(const CXXRecordDecl *Class, QualType Element) {
@@ -12546,6 +12685,113 @@ QualType CVerification::holderTypeOf(unsigned Place) const {
   return Solver.placeType(Place);
 }
 
+bool writtenWithTemplateParameter(QualType Type) {
+  llvm::SmallVector<QualType, 8> Work{Type};
+  for (int Budget = 64; !Work.empty() && Budget > 0; --Budget) {
+    QualType Each = Work.pop_back_val();
+    while (!Each.isNull()) {
+      const clang::Type *Written = Each.getTypePtr();
+      if (isa<SubstTemplateTypeParmType, SubstTemplateTypeParmPackType>(
+              Written))
+        return true;
+      if (const auto *Specialization =
+              dyn_cast<TemplateSpecializationType>(Written))
+        for (const TemplateArgument &Argument :
+             Specialization->template_arguments())
+          if (Argument.getKind() == TemplateArgument::Type)
+            Work.push_back(Argument.getAsType());
+      if (const auto *Pointer = dyn_cast<PointerType>(Written)) {
+        Each = Pointer->getPointeeType();
+        continue;
+      }
+      if (const auto *Reference = dyn_cast<ReferenceType>(Written)) {
+        Each = Reference->getPointeeTypeAsWritten();
+        continue;
+      }
+      if (const auto *Array = dyn_cast<ArrayType>(Written)) {
+        Each = Array->getElementType();
+        continue;
+      }
+      const QualType Next = Written->getLocallyUnqualifiedSingleStepDesugaredType();
+      if (Next.getTypePtr() == Written)
+        break;
+      Each = Next;
+    }
+  }
+  return false;
+}
+
+/// Whether \p Closure is written in the framework's promise machinery (the
+/// closed list: the namespace NMib::NConcurrency::NPrivate and the class
+/// templates TCFuture, TCUnsafeFuture, TCFutureWithFlags and TCPromise of
+/// NMib::NConcurrency): its closures are generic code of the holder they were
+/// instantiated for, whatever they capture (T14).
+static bool promiseMachinery(const CXXRecordDecl *Closure) {
+  for (const DeclContext *In = Closure->getDeclContext(); In;
+       In = In->getParent()) {
+    if (const auto *Namespace = dyn_cast<NamespaceDecl>(In))
+      if (Namespace->getQualifiedNameAsString() ==
+          "NMib::NConcurrency::NPrivate")
+        return true;
+    if (const auto *Specialization =
+            dyn_cast<ClassTemplateSpecializationDecl>(In))
+      if (const std::string Name = Specialization->getSpecializedTemplate()
+                                       ->getQualifiedNameAsString();
+          Name == "NMib::NConcurrency::TCFuture" ||
+          Name == "NMib::NConcurrency::TCUnsafeFuture" ||
+          Name == "NMib::NConcurrency::TCFutureWithFlags" ||
+          Name == "NMib::NConcurrency::TCPromise")
+        return true;
+  }
+  return false;
+}
+
+bool CVerification::closureEntryDependent(const CPlace &Changed) const {
+  const auto *Operator = dyn_cast_or_null<CXXMethodDecl>(IR.Owner);
+  if (IR.Kind != ERootKind::Lambda || !Operator ||
+      !Operator->getParent()->isLambda())
+    return false;
+  if (promiseMachinery(Operator->getParent()))
+    return true;
+  const ValueDecl *Entered = nullptr;
+  switch (Changed.Root) {
+  case ERoot::This: {
+    // (A capture: the variable it captures; the `this` capture: the object of
+    // the member function the closure is written in, of a type that depends
+    // on the template's parameters when that is a class template's member.)
+    const auto *Field =
+        !Changed.Path.empty() && Changed.Path[0].Kind == EStep::Field
+            ? dyn_cast_or_null<FieldDecl>(Changed.Path[0].Declaration)
+            : nullptr;
+    if (!Field)
+      return false;
+    llvm::DenseMap<const ValueDecl *, FieldDecl *> Captures;
+    FieldDecl *ThisCapture = nullptr;
+    Operator->getParent()->getCaptureFields(Captures, ThisCapture);
+    if (Field == ThisCapture) {
+      for (const DeclContext *In = Operator->getParent()->getDeclContext(); In;
+           In = In->getParent())
+        if (const auto *Class = dyn_cast<CXXRecordDecl>(In);
+            Class && !Class->isLambda())
+          return Class->getTemplateInstantiationPattern() != nullptr;
+      return false;
+    }
+    for (const auto &[Captured, Member] : Captures)
+      if (Member == Field)
+        Entered = Captured;
+    break;
+  }
+  case ERoot::ParamReferent:
+  case ERoot::Captured:
+  case ERoot::Local:
+    Entered = dyn_cast_or_null<ValueDecl>(Changed.anchorDecl());
+    break;
+  default:
+    return false;
+  }
+  return Entered && writtenWithTemplateParameter(Entered->getType());
+}
+
 bool CVerification::genericRoot(unsigned Place, QualType Type) const {
   if (Type.isNull())
     return false;
@@ -12623,10 +12869,16 @@ bool CVerification::genericRoot(unsigned Place, QualType Type) const {
   // and promise templates' internal closures are generic code of the holder
   // they were instantiated for, whatever the closure captures; the user's
   // call of the template is judged.)
-  const bool bClosure = llvm::any_of(Classes, [&](const CXXRecordDecl *Class) {
-    return closureInGenericInstantiation(
-        dyn_cast_or_null<FunctionDecl>(IR.Owner), Class, Context);
-  });
+  // Only of what enters the closure with a declared type that depends on
+  // the template's parameters: a capture of a variable so declared, a
+  // parameter; a capture of any other type (`CApp *`), and the closure's
+  // `this`, are judged in its body in every instantiation.
+  const bool bClosure =
+      closureEntryDependent(Changed) &&
+      llvm::any_of(Classes, [&](const CXXRecordDecl *Class) {
+        return closureInGenericInstantiation(
+            dyn_cast_or_null<FunctionDecl>(IR.Owner), Class, Context);
+      });
   if (Changed.Root != ERoot::This && !bClosure) {
     if (!Parameter)
       return false;
@@ -12667,6 +12919,11 @@ void CVerification::entriesHolder(const CInstruction &Made, EEntriesHow How,
   using EHow = EEntriesHow;
   const QualType Referred = HolderReferredType;
   HolderReferredType = QualType();
+  // (A listed collection's or an owner's own code, on its own object and
+  // what that holds or owns: the lists and the owner facts decide at the
+  // user's call.)
+  if (listedOwnObject(Place))
+    return silent(ESilent::ListedOwnObject, Made);
   // A member itself, or a part of one: its own rows.
   bool bMemberOwn = false, bMemberByValue = false;
   if (entriesPlace(Place, bMemberOwn, bMemberByValue))
@@ -13062,12 +13319,41 @@ void CVerification::entriesInside(const CInstruction &Made, EEntriesHow How,
                  At, Key, S);
 }
 
+bool CVerification::listedOwnObject(unsigned Place) const {
+  if (!IR.bListedOwnCode)
+    return false;
+  // (What enters it as an argument, a parameter's referent or what a
+  // pointer parameter points to, also captured by a closure written there:
+  // judged as in any code. Everything else it reaches, its object, its
+  // representation and the nodes it keeps, is its own.)
+  const CPlace &Object = Solver.place(Place);
+  switch (Object.Root) {
+  case ERoot::ParamReferent:
+  case ERoot::Captured:
+    return !isa_and_nonnull<ParmVarDecl>(Object.anchorDecl());
+  case ERoot::Local:
+    return !(isa_and_nonnull<ParmVarDecl>(Object.anchorDecl()) &&
+             !Object.Path.empty() && Object.Path.front().Kind == EStep::Deref);
+  // (A variable of static or thread storage: no object of its own.)
+  case ERoot::Global:
+  case ERoot::ThreadLocal:
+    return false;
+  default:
+    return true;
+  }
+}
+
 void CVerification::entriesJudge(const CInstruction &Made, EEntriesHow How,
                                  const FieldDecl *Member, bool bOwn,
                                  bool bByValue, int Place,
                                  const CXXRecordDecl *Of, const Stmt *At,
                                  const COperand *Key, CState *S) {
   using EHow = EEntriesHow;
+  // (A listed collection's or an owner's own code, on its own object: the
+  // lists decide at the user's call.)
+  if (Place >= 0 ? listedOwnObject(static_cast<unsigned>(Place))
+                 : IR.bListedOwnCode && bOwn)
+    return silent(ESilent::ListedOwnObject, Made);
   const bool bMakes = madeClass() != nullptr;
   // (Somewhere in the member's representation, the `Any` 3 right after it:
   // what a function of it on neither entry list gives,
@@ -13737,7 +14023,7 @@ llvm::StringRef gateName(EGate Reason) {
     G(RuleNotDeclared)
     G(FlagsOnlyNoSinkOwner)
     G(FlagsOnlyNoSink)
-    G(ListedOwnCode)
+    G(ListedOwnCodeNoArgument)
     G(NoPhaseSink)
     G(FlagSinkNoClass)
     G(FlagSinkNoHolder)
@@ -13797,6 +14083,7 @@ llvm::StringRef silentName(ESilent Reason) {
     D(NoDeeperView)
     D(LoadedHolder)
     D(EntryNotView)
+    D(ListedOwnObject)
     D(ActorNotHolder)
     D(RelatedClassReads)
     D(ReturnOwnObject)

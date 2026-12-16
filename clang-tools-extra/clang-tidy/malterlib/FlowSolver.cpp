@@ -412,6 +412,15 @@ public:
   /// followed member named with no entry step after it, or a holder that
   /// isn't the actor (PhaseUncelled).
   bool viewOfFollowed(unsigned Id);
+  /// Of the refusal of a view stored beyond the cells (PhaseUncelled): a
+  /// view of a followed collection, viewOfFollowed, but of a place somewhere
+  /// in an object (its last step `Any`) only where its path names a followed
+  /// member: a moved object that holds no view the solver tracks (a
+  /// functor's members, what a holder's other members hold) is none.
+  bool viewStoredUncelled(unsigned Id);
+  /// Whether the place \p Id is in a member that is a listed collection
+  /// (isListedContainer): its own representation.
+  bool inListedCollection(unsigned Id) const;
   /// The frame owners made from a new object (CInstruction::bOwnerNew).
   llvm::DenseSet<unsigned> OwnerNew;
   llvm::DenseMap<const void *, bool> OwnerLocalsClosed;
@@ -2558,6 +2567,34 @@ bool CFlowSolver::CImpl::viewOfFollowed(unsigned Id) {
          Defaults.followedPlace(CPlace(), Type);
 }
 
+bool CFlowSolver::CImpl::inListedCollection(unsigned Id) const {
+  for (const CStep &Step : Places[Id].Place.Path)
+    if (const auto *Field = Step.Kind == EStep::Field
+                                ? dyn_cast_or_null<FieldDecl>(Step.Declaration)
+                                : nullptr;
+        Field && isListedContainer(Field->getType(), Context))
+      return true;
+  return false;
+}
+
+bool CFlowSolver::CImpl::viewStoredUncelled(unsigned Id) {
+  const CPlace &Place = Places[Id].Place;
+  if (Place.Path.empty() || Place.Path.back().Kind != EStep::Any)
+    return viewOfFollowed(Id);
+  bool bView = false;
+  for (const CStep &Step : Place.Path) {
+    if (Step.Kind == EStep::Element && Step.Index == EntryIndex) {
+      bView = false;
+      continue;
+    }
+    CPlace One;
+    One.Path.push_back(Step);
+    if (Step.Kind == EStep::Field && Defaults.followedPlace(One, QualType()))
+      bView = true;
+  }
+  return bView;
+}
+
 bool CFlowSolver::CImpl::frameOwner(unsigned Id) const {
   const CPlace &Object = Places[Id].Place;
   if (Object.Root != ERoot::Local && Object.Root != ERoot::Temporary &&
@@ -3300,8 +3337,13 @@ void CFlowSolver::CImpl::calleeStores(CState &S, const FunctionDecl *Callee,
         if (const QualType Object = Places[Places[Target.id()].Root].Type;
             isConstructedCellShape(Object) && !tooLargeForCells(Object))
           continue;
+        // (Into a listed collection's own representation, a collection moved
+        // or copied into the object: the collection itself, no view kept.)
+        if (inListedCollection(Target.id()))
+          continue;
         if (llvm::any_of(Stored.Targets, [&](const CTarget Each) {
-              return Each.kind() == ETarget::Place && viewOfFollowed(Each.id());
+              return Each.kind() == ETarget::Place &&
+                     viewStoredUncelled(Each.id());
             })) {
           ++Stats.PhaseUncelled;
           if (Stats.PhaseUncelledAt.size() < 16) {
@@ -3528,10 +3570,12 @@ void CFlowSolver::CImpl::transfer(CState &S, unsigned Block, unsigned Index) {
         const CSolverPlace &Root = Places[Places[Target.id()].Root];
         if ((Root.Place.Root != ERoot::Local &&
              Root.Place.Root != ERoot::Temporary) ||
-            !isConstructedCellShape(Root.Type) || !tooLargeForCells(Root.Type))
+            !isConstructedCellShape(Root.Type) ||
+            !tooLargeForCells(Root.Type) || inListedCollection(Target.id()))
           continue;
         if (llvm::any_of(Value.Targets, [&](const CTarget Each) {
-              return Each.kind() == ETarget::Place && viewOfFollowed(Each.id());
+              return Each.kind() == ETarget::Place &&
+                     viewStoredUncelled(Each.id());
             })) {
           ++Stats.PhaseUncelled;
           if (Stats.PhaseUncelledAt.size() < 16) {

@@ -7,6 +7,7 @@
 //===----------------------------------------------------------------------===//
 
 #include "MalterlibCheck.h"
+#include "ListEffects.h"
 #include "NamingUtils.h"
 #include "OncePerTypeVisitor.h"
 #include "WorkBudget.h"
@@ -488,12 +489,24 @@ MalterlibCheck::MalterlibCheck(StringRef Name, ClangTidyContext *Context)
             "EntryGivingMethods", &Vocabulary->EntryGivingMethods},
         {"EntryAddingMethods", &Vocabulary->EntryAddingMethods}}) {
     llvm::StringMap<StringRef> Seen;
+    // (What an entry's kind means, parsed: of an adding function its kind
+    // and its index, the default one when none is written.)
+    auto Meaning = [&](StringRef Entry) {
+      const auto [Kind, Index] = Entry.split('=').second.split(',');
+      unsigned Number = CEntryListing().KeyIndex;
+      if (!Index.trim().empty())
+        Index.trim().getAsInteger(10, Number);
+      return std::make_pair(Kind.trim().str(),
+                            ListName == llvm::StringRef("EntryAddingMethods")
+                                ? Number
+                                : 0u);
+    };
     for (StringRef Entry : List->names()) {
       const auto [Name, Kind] = Entry.split('=');
       StringRef Key = Name.trim();
       Key.consume_front("::");
       const auto [It, bNew] = Seen.try_emplace(Key, Entry);
-      if (!bNew && It->second.split('=').second.trim() != Kind.trim())
+      if (!bNew && Meaning(It->second) != Meaning(Entry))
         ReportOnce((llvm::Twine(ListName) + ":" + Key).str(),
                    (llvm::Twine("the entries '") + It->second.trim() +
                     "' and '" + Entry.trim() + "' of the option '" + ListName +

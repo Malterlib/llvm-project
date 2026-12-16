@@ -860,6 +860,13 @@ struct CFunctionIR {
   /// solutionOfCallee): what its parameters refer or point to is its callers'
   /// places, any of which may be followed (CFlowSolver's summarizedAt).
   bool bCalleeBody = false;
+  /// Of the phase rows: a listed collection's or an owner's own code (a
+  /// member function of a class of NodeStableContainers, a buffer owner, an
+  /// owner of OwnerTypes or a class related to a listed container, or a
+  /// closure written in one): what it does to its own object the lists and
+  /// the owner facts decide at the user's call (ESilent::ListedOwnObject);
+  /// what it does to anything else it is given is judged as in any code.
+  bool bListedOwnCode = false;
   /// With the lists: of each owner class an owner's access is of
   /// (CInstruction::bOwnerAccess; its canonical type without qualifiers),
   /// the type it owns: the type of its `Deref`.

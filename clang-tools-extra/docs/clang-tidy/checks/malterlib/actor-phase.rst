@@ -187,9 +187,13 @@ headers that each one sees, so together they verify the whole program:
   through a pointer to a base with a virtual destructor (which ends the
   derived object: of a pointer whose object can't be told, when a class of
   the translation unit derived from its class holds a flag), wherever the
-  check follows the object to: an accessor's result, a local alias, a
-  pointer, also one that can point to anything (``void *``, a pointer to a
-  character or byte type) (the same as for an object that holds a collection
+  check follows the object to: an accessor's result (one that can't be told,
+  of a bodiless accessor, is a holder of the type it is taken as; of a class
+  made with the holder's class whose layout can hold one, T8, it may be one),
+  a local alias, a pointer, also one that can point to anything (``void *``,
+  a pointer to a character or byte type, a pointer to any type that isn't
+  the holder's class, a base or a derived class of it, ``int *``, and one
+  made from an integer) (the same as for an object that holds a collection
   declared ``DMibActorEntries``); not a temporary of the full expression,
   ``mp_State = {}`` moving from ``{}`` (a temporary bound to a reference,
   ``CState &&rTemp = CState{}``, lives as a local and is judged as one), nor
@@ -1296,12 +1300,17 @@ enters it by a parameter, or as its object, whose declared type depends on the
 template's parameters and is made of the holder's class: ``T &``, ``T *``,
 ``TCVector<T> &``, the object of ``TCMyOptional<T>``, at any depth of template
 arguments, ``TCStorage<TCSharedPointer<T>>``, the storage of a future's
-result. A closure written in a template's instantiation is made of what it
-captures, not of its ``this``, and is generic code of what that instantiation is
-made of: the enclosing function's and classes' template arguments, at any
-depth; the future and promise templates' own closures are generic code of the
-holder they were instantiated for, whatever they capture, and the user's call
-of the template is judged. What it reaches along that type's own structure,
+result. A closure written in a template's instantiation is generic code of
+what that instantiation is made of (the enclosing function's and classes'
+template arguments, at any depth) for what enters it with a declared type
+that depends on the template's parameters: a capture of a variable so
+declared, a parameter; the user's call of the template is judged. A capture of
+any other type (``CApp *``, ``CApp &``) and the closure's ``this`` are judged
+in its body, in every instantiation. The future and promise templates' own
+closures (the framework's promise machinery: the namespace
+``NMib::NConcurrency::NPrivate`` and the class templates ``TCFuture``,
+``TCUnsafeFuture``, ``TCFutureWithFlags`` and ``TCPromise``) are generic code
+of the holder they were instantiated for, whatever they capture. What it reaches along such a type's own structure,
 the closure's captures among it, is reached generically.
 
 The code of the actor's own class and of the holder's own class, a class that
@@ -1352,7 +1361,8 @@ table 4.2):
   ``clear``, ...), or one given only the constant 0 that the list says empties
   the collection (``f_SetLen(0)``);
 - a function of the collection whose body calls a removing function on its
-  object;
+  object, also in a lambda that body calls where it is written, at any depth
+  of such calls and of the functions it calls;
 - its destructor, ``mp_Items.~TCMap()``;
 - an operator that isn't a lookup, an addition or a value operator:
   ``mp_Map = {}``, ``mp_Map -= Other``, also called by name, ``operator=``;
@@ -2551,16 +2561,25 @@ misuse.
 
 The rule never reads the body of a listed container's function to decide what
 it does to the container, with one exception: a body that calls a removing
-function on its own object removes. A listed container's own code, and an
-owner's of ``OwnerTypes`` (their member functions, also static ones, and the
-closures written in them), is never walked: the lists and the owner facts
-decide what its calls give, store and convert, and the rule doesn't judge its
-body. What the user's code gives it is judged at the user's call. So is the
-code of the classes related to a listed container: a class nested in it, one
-that a function of it the lists say makes an iterator or a view gives, the
-class an entry-giving function gives (its node), a class any function of such a
-class gives, and a base of one; each in the container's own namespace, never a
-class of its template arguments (the user's elements). An iterator's or a
+function on its own object removes. What a listed container's own code, and
+an owner's of ``OwnerTypes`` (their member functions, also static ones, and
+the closures written in them), does to its own object is never walked: the
+lists and the owner facts decide what its calls give, store and convert, and
+the rule doesn't judge it there. What the user's code gives it is judged at
+the user's call. Anything else such code is given, a holder or the actor by a
+non-const reference or pointer as an argument of a function that isn't
+generic, is given to code like any other: followed into its body (R3.2), and
+what the body does to it is judged there. So is the code of the classes
+related to a listed container: a class nested in it, one that a function of it
+the lists say makes an iterator or a view gives, the class an entry-giving
+function gives (its node), a class any function of such a class gives, and a
+base of one; each in the container's own namespace, never a class of its
+template arguments (the user's elements), and never a class that declares a
+collection declared ``DMibActorEntries`` or a flag declared
+``DMibActorPhaseFlag`` (also by a base or in a member it holds by value) or is
+an actor, whatever returns it. Which classes are related is a fact of the
+listed containers' declarations in the translation unit, the same whatever is
+asked first. An iterator's or a
 node's access to the entry, its key or its value gives the container's entry,
 no view of the collection and no handle; an iterator's removing function is
 the removal; what makes another iterator or view makes a handle; what gives

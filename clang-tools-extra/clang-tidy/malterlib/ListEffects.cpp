@@ -415,7 +415,10 @@ static CEntryListing entryListingOfUncached(const FunctionDecl *Method,
   // specific ones that disagree, a configuration error (MalterlibCheck), the
   // reporting side here: a key, and an adding function's `none`.)
   auto Specificity = [](StringRef Name) {
-    const auto [Written, Arity] = Name.trim().rsplit('/');
+    // (A leading `::` qualifies nothing more.)
+    Name = Name.trim();
+    Name.consume_front("::");
+    const auto [Written, Arity] = Name.rsplit('/');
     const bool bArity = !Arity.empty() && llvm::all_of(Arity, llvm::isDigit);
     return std::make_pair(bArity ? 1 : 0,
                           static_cast<int>((bArity ? Written : Name)
@@ -1065,8 +1068,40 @@ struct CRelatedClasses {
   /// containers registered, the answer is the same until Related names them
   /// (asked first).
   llvm::DenseSet<const CXXRecordDecl *> NotRelated;
+  /// Whether every listed container of the AST was expanded (the answers
+  /// are then facts of the containers' declarations, whatever is asked
+  /// first).
+  bool bAllExpanded = false;
 };
 } // namespace
+
+/// Whether \p Record is an actor, or declares (also by a base, or in a
+/// member it holds by value, at any depth) a member declared DMibActorEntries
+/// or DMibActorPhaseFlag: such a class is the user's, never a class related
+/// to a listed container.
+static bool usersHolder(const CXXRecordDecl *Record) {
+  llvm::SmallVector<const CXXRecordDecl *, 8> Work{Record};
+  llvm::SmallPtrSet<const CXXRecordDecl *, 16> Visited;
+  while (!Work.empty()) {
+    const CXXRecordDecl *Each = Work.pop_back_val();
+    if (!Each || !Each->hasDefinition() ||
+        !Visited.insert(Each->getCanonicalDecl()).second)
+      continue;
+    Each = Each->getDefinition();
+    if (derivesFromActorClass(Each))
+      return true;
+    for (const FieldDecl *Field : Each->fields()) {
+      if (annotatedPhases(Field, AnnotationActorEntries) ||
+          annotatedPhases(Field, AnnotationActorPhaseFlag))
+        return true;
+      Work.push_back(Field->getType()->getBaseElementTypeUnsafe()
+                         ->getAsCXXRecordDecl());
+    }
+    for (const CXXBaseSpecifier &Base : Each->bases())
+      Work.push_back(Base.getType()->getAsCXXRecordDecl());
+  }
+  return false;
+}
 
 /// The related classes of an AST, per vocabulary (the entry lists decide
 /// what a container's functions give): dropped with the AST's facts
@@ -1143,7 +1178,7 @@ static void expandRelated(const CXXRecordDecl *Container,
         Record->getDefinition() ? Record->getDefinition() : Record;
     if (!Namespace->Encloses(Defined->getEnclosingNamespaceContext()) ||
         isListedContainer(Context.getCanonicalTagType(Defined), Context) ||
-        derivesFromActorClass(Defined))
+        usersHolder(Defined))
       return;
     Cache.Related[Record] = Container;
     Work.push_back(Defined);
@@ -1202,7 +1237,7 @@ const CXXRecordDecl *relatedContainerKnown(const CXXRecordDecl *Class,
   // makes it, `TCMapIterator<TCMap<K, V>, ...>`.)
   if (const auto *Specialization =
           dyn_cast<ClassTemplateSpecializationDecl>(Class);
-      Specialization && !derivesFromActorClass(Class))
+      Specialization && !usersHolder(Class))
     for (const TemplateArgument &Argument :
          Specialization->getTemplateArgs().asArray())
       if (Argument.getKind() == TemplateArgument::Type)
@@ -1240,6 +1275,23 @@ const CXXRecordDecl *relatedContainerOf(const CXXRecordDecl *Class,
     return It->second;
   if (Cache.NotRelated.contains(Canonical))
     return nullptr;
+  // (Every listed container of the AST first, once: whether a class is
+  // related is a fact of the containers' declarations, not of which were
+  // met before it was asked.)
+  if (!Cache.bAllExpanded) {
+    Cache.bAllExpanded = true;
+    for (const clang::Type *Each : Context.getTypes()) {
+      const CXXRecordDecl *Record =
+          isa<RecordType>(Each) ? Each->getAsCXXRecordDecl() : nullptr;
+      if (Record && Record->hasDefinition() && !Record->isDependentType() &&
+          isListedContainer(
+              Context.getCanonicalTagType(Record->getDefinition()), Context))
+        expandRelated(Record, Lists, Context);
+    }
+    if (const auto It = Cache.Related.find(Canonical);
+        It != Cache.Related.end())
+      return It->second;
+  }
   // (Its containers: an enclosing class, a template argument's class.)
   for (const DeclContext *In = Class->getDeclContext(); In; In = In->getParent())
     if (const auto *Enclosing = dyn_cast<CXXRecordDecl>(In))

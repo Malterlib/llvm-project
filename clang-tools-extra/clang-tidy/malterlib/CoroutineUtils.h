@@ -226,6 +226,11 @@ llvm::BitVector reachableBlocks(const CFG &Graph);
 /// over each enumerator, and what follows one without a default, can run: an
 /// enum can hold a value no enumerator names (buildGraph).
 bool runsWhereItIs(const Stmt *S, ASTContext &Context);
+/// Whether \p Lambda is written where no code makes its closure (a template
+/// argument, `fg_Call<[](...) { ... }>()`, `decltype` of it, an operand that
+/// isn't evaluated): its closure is made wherever its type or value is used,
+/// so it isn't "never made" where it is written (runsWhereItIs is of code).
+bool madeWhereItsTypeIsUsed(const LambdaExpr *Lambda, ASTContext &Context);
 
 /// Whether a walk up from code reaches, at \p Node, where its place ends: a
 /// function, a lambda, an Objective-C block (round 350): the one answer of

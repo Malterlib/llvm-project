@@ -162,9 +162,10 @@ check:
   ``try_emplace(Hint, Key, Args...)``, whose key is its second parameter).
   When several entries of ``EntryGivingMethods`` or ``EntryAddingMethods``
   name one function, the most specific decides (one with an arity over one
-  without, then the longer qualified name), never the order of the list;
-  two that name it alike with different kinds are a configuration error
-  naming both (the check then takes ``key``, and of the adding entries
+  without, then the longer qualified name; a leading ``::`` qualifies
+  nothing more), never the order of the list; two that name it alike with
+  kinds that mean different things (compared as read: ``=entry`` is
+  ``=entry,0``) are a configuration error naming both (the check then takes ``key``, and of the adding entries
   ``none``). Of
   ``malterlib-actor-phase``'s phase rows a const member function never adds,
   whatever ``EntryAddingMethods`` says (a const ``operator[]`` is a lookup, an

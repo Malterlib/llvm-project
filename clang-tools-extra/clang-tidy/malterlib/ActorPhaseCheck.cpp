@@ -3537,6 +3537,10 @@ void ActorPhaseCheck::reportUnlisted(const NamedDecl *Written,
 
 void ActorPhaseCheck::checkEntryClearedDeclaration(const Decl *Declared,
                                                    ASTContext &Context) {
+  // (Decided on each instantiation only: a template's pattern says nothing,
+  // also when nothing instantiates it.)
+  if (Declared->isTemplated())
+    return;
   const EEntryClearedMisuse Misuse = entryClearedMisuse(Declared, Context);
   if (Misuse == EEntryClearedMisuse::None)
     return;

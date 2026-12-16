@@ -129,6 +129,21 @@ definitionsOf(ASTContext &Context) {
     }
   } Definitions;
   Definitions.context(Context.getTranslationUnitDecl());
+  // Every closure class with a body in the AST, wherever it is written (a
+  // declaration context doesn't hold a closure class): its call operators
+  // (of a generic lambda, each specialization).
+  for (const clang::Type *Each : Context.getTypes()) {
+    const auto *Class =
+        isa<RecordType>(Each) ? Each->getAsCXXRecordDecl() : nullptr;
+    if (!Class || !Class->isLambda() || Class->isDependentContext())
+      continue;
+    if (const FunctionTemplateDecl *Generic =
+            Class->getDependentLambdaCallOperator()) {
+      for (const FunctionDecl *Specialization : Generic->specializations())
+        Definitions.function(Specialization);
+    } else if (const CXXMethodDecl *Operator = Class->getLambdaCallOperator())
+      Definitions.function(Operator);
+  }
   return std::move(Definitions.Found);
 }
 

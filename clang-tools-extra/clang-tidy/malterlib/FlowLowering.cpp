@@ -8663,7 +8663,8 @@ void CLowering::markListEffects() {
       IR.OwnObjectCaptures.insert(Field);
     }
   if (Root.Kind == ERootKind::Lambda && Root.Lambda &&
-      !runsWhereItIs(Root.Lambda, Context))
+      !runsWhereItIs(Root.Lambda, Context) &&
+      !madeWhereItsTypeIsUsed(Root.Lambda, Context))
     IR.bNeverMade = true;
   IR.bListFacts = true;
   IR.bAnyBodilessHolder = Stats.Lists->bAnyBodilessHolder;
@@ -10632,6 +10633,33 @@ std::vector<CRoot> rootsOf(ASTContext &Context, CExclusions *Exclusions,
       }
     }
   }
+  // Every closure class of the AST with a call operator that is used: also
+  // one written where no traversal and no declaration context reaches it (a
+  // lambda as a non-type template argument, the type of `decltype(lambda)`
+  // as a type argument). Of the whole translation unit only.
+  if (Within.empty())
+    for (const Type *Each : Context.getTypes()) {
+      const auto *Class =
+          isa<RecordType>(Each) ? Each->getAsCXXRecordDecl() : nullptr;
+      if (!Class || !Class->isLambda() || Class->isDependentContext() ||
+          Finder.Met.contains(Class))
+        continue;
+      llvm::SmallVector<const CXXMethodDecl *, 2> Operators;
+      if (const FunctionTemplateDecl *Generic =
+              Class->getDependentLambdaCallOperator()) {
+        for (const FunctionDecl *Specialization : Generic->specializations())
+          if (const auto *Method = dyn_cast<CXXMethodDecl>(Specialization))
+            Operators.push_back(Method);
+      } else if (const CXXMethodDecl *Operator = Class->getLambdaCallOperator())
+        Operators.push_back(Operator);
+      for (const CXXMethodDecl *Operator : Operators)
+        if (Operator->isUsed() && !Finder.Seen.contains(Operator) &&
+            Operator->doesThisDeclarationHaveABody()) {
+          Finder.function(Operator);
+          if (Finder.Seen.contains(Operator))
+            Finder.TraverseStmt(const_cast<Stmt *>(Operator->getBody()));
+        }
+    }
   // Every root's definition is accounted for (CExclusions::Accounted).
   if (Exclusions)
     for (const CRoot &Root : Finder.Roots)
