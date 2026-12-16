@@ -357,14 +357,6 @@ AST_MATCHER(Expr, mayDesignateHolder) {
   return holdsWalkedType(Node.getType(), Context);
 }
 
-namespace {
-/// Of each type, whether an object of it holds a phase flag
-/// (flow::phaseHeldFlags), of the translation unit.
-struct CFlagHolderTypes {
-  llvm::DenseMap<const Type *, bool> Holds;
-};
-} // namespace
-
 /// Whether an object of \p Type (or what it points to, with \p bPointee)
 /// holds a phase flag, once per type of the translation unit.
 static bool holdsPhaseFlag(QualType Type, bool bPointee,
@@ -381,14 +373,8 @@ static bool holdsPhaseFlag(QualType Type, bool bPointee,
   if (Type->isDependentType() ||
       !Type->getBaseElementTypeUnsafe()->isRecordType())
     return false;
-  auto [It, bNew] = astCache<CFlagHolderTypes>(Context).Holds.try_emplace(
-      Type.getTypePtr(), false);
-  if (bNew) {
-    llvm::SmallVector<const FieldDecl *, 1> Flags;
-    flow::phaseHeldFlags(Type, Flags, /*bFirst=*/true);
-    It->second = !Flags.empty();
-  }
-  return It->second;
+  // (The one answer per class, shared with the phase rows' scoping.)
+  return flow::holdsPhaseFlag(Type);
 }
 
 /// (Assignment 84) A sink of a holder of a phase flag, where the phase rows
@@ -626,7 +612,7 @@ void ActorPhaseCheck::registerMatchers(MatchFinder *Finder) {
     Finder->addMatcher(cxxThisExpr(Origin).bind("holderOrigin"), this);
   }
   // (Assignment 84) A sink of a holder of a phase flag: the phase rows run in
-  // the translation unit (bPhaseFlagSinks).
+  // the translation unit, each recorded (PhaseFlagSinks).
   {
     const auto FlagSink =
         allOf(phaseFlagSink(), unless(isInUnevaluatedContext()));
@@ -2391,8 +2377,8 @@ void ActorPhaseCheck::check(const MatchFinder::MatchResult &Result) {
     }
     return;
   }
-  if (Result.Nodes.getNodeAs<Expr>("flagSink")) {
-    bPhaseFlagSinks = true;
+  if (const auto *Sink = Result.Nodes.getNodeAs<Expr>("flagSink")) {
+    PhaseFlagSinks.insert(Sink);
     return;
   }
   if (const auto *Origin = Result.Nodes.getNodeAs<Expr>("holderOrigin")) {
@@ -2671,7 +2657,7 @@ void ActorPhaseCheck::onEndOfTranslationUnit() {
           << OwnActorMacro;
   OwnActorUnknownConstructs.clear();
   bOwnActorConstructors = false;
-  bPhaseFlagSinks = false;
+  PhaseFlagSinks.clear();
   Unit = nullptr;
 }
 
@@ -2769,7 +2755,7 @@ void ActorPhaseCheck::runNewEngine(ASTContext &Context) {
           : std::function<void(const flow::CSilence &)>(),
       // (Assignment 84) With the phase rows: where the unit has a sink of a
       // holder of a phase flag, they run, annotated collections or not.
-      bPhaseRows && bPhaseFlagSinks);
+      bPhaseRows ? &PhaseFlagSinks : nullptr);
   // (The debug modes `dump` and `reasons`: each root's silent outcomes, by
   // reason, with the instruction's position: its block and index in the
   // root's IR, and its source.)
@@ -3960,6 +3946,9 @@ void ActorPhaseCheck::checkFlagHolderAssignment(const Expr *Assignment,
   // (The holder walk's placement or `delete`: with DebugPhaseRows `on` the
   // phase rows report the flags it holds, Assignment 84.)
   if (bWalk && DebugPhaseRows == "on")
+    return;
+  // (The one answer per class first, flow::holdsPhaseFlag.)
+  if (!flow::holdsPhaseFlag(Type))
     return;
   llvm::SmallVector<const FieldDecl *, 2> Flags;
   heldPhaseFlags(Type, Flags);

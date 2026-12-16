@@ -205,7 +205,7 @@ CEngineRun runFlowEngine(
     std::function<bool(const Decl *Owner, const FieldDecl *Member)>
         WalkRemovesFrom,
     std::function<void(const flow::CSilence &)> Silences,
-    bool bPhaseFlagSinks) {
+    const llvm::DenseSet<const Stmt *> *FlagSinks) {
   CEngineRun Run;
   const SourceManager &SM = Context.getSourceManager();
   // The engine runs for a rule only when the translation unit declares
@@ -237,14 +237,11 @@ CEngineRun runFlowEngine(
     return false;
   };
   llvm::SmallVector<bool, 4> DeclaredOf(Rules.size(), false);
-  // (Assignment 84) The phase rows judge the holders of phase flags too: they
-  // run where the translation unit has a sink of one (bPhaseFlagSinks).
-  if (bPhaseFlagSinks)
-    for (size_t i = 0; i < Rules.size(); ++i)
-      if (llvm::any_of(Rules[i], [](const flow::CRow &Row) {
-            return Row.Annotation == flow::EAnnotation::ActorEntries;
-          }))
-        DeclaredOf[i] = true;
+  auto bPhaseRule = [](llvm::ArrayRef<flow::CRow> Rule) {
+    return llvm::any_of(Rule, [](const flow::CRow &Row) {
+      return Row.Annotation == flow::EAnnotation::ActorEntries;
+    });
+  };
   // Of a body rule (below) the list of definitions decides.
   if (llvm::any_of(Rules, [](llvm::ArrayRef<flow::CRow> Rule) {
         return !flow::bodyRule(Rule);
@@ -275,6 +272,17 @@ CEngineRun runFlowEngine(
   // tells, not when it merely declares one (SOLVER.md §9f).
   // Those definitions are where the engine then finds the rule's roots
   // (CFlowEngine::BodyDefinitions).
+  // (Assignment 84) The phase rows judge the holders of phase flags too: they
+  // run where the translation unit has a sink of one (FlagSinks); where
+  // it declares nothing of the collection rule, for those sinks only
+  // (CFlowEngine::bPhaseFlagsOnly; Assignment 86).
+  bool bPhaseFlagsOnly = false;
+  if (FlagSinks && !FlagSinks->empty())
+    for (size_t i = 0; i < Rules.size(); ++i)
+      if (bPhaseRule(Rules[i]) && !DeclaredOf[i]) {
+        DeclaredOf[i] = true;
+        bPhaseFlagsOnly = true;
+      }
   std::optional<llvm::SmallVector<const FunctionDecl *, 0>> Definitions;
   std::vector<const Decl *> BodyDefinitions;
   for (size_t i = 0; i < Rules.size(); ++i) {
@@ -318,6 +326,8 @@ CEngineRun runFlowEngine(
   flow::CFlowEngine NewEngine(Context, Rows, {});
   NewEngine.Declared = Declared;
   NewEngine.BodyDefinitions = std::move(BodyDefinitions);
+  NewEngine.bPhaseFlagsOnly = bPhaseFlagsOnly;
+  NewEngine.FlagSinks = FlagSinks;
   NewEngine.RemovesFrom = std::move(RemovesFrom);
   NewEngine.WalkRemovesFrom = std::move(WalkRemovesFrom);
   NewEngine.Removals = Removals;

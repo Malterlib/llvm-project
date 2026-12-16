@@ -9681,7 +9681,7 @@ bool rootMayChangeFixed(const CRoot &Root, ASTContext &Context,
                         llvm::function_ref<bool(const FunctionDecl *)> Calls,
                         llvm::function_ref<bool(QualType)> Holds,
                         llvm::function_ref<bool(QualType)> CastTo,
-                        llvm::function_ref<bool(QualType)> FlagHolds) {
+                        llvm::function_ref<bool(const Expr *)> FlagSink) {
   // The code of the root: what lowerRoot lowers, and the default member
   // initializers a constructor runs (each a node of every constructor's).
   llvm::SmallVector<const Stmt *, 4> Code;
@@ -9718,7 +9718,8 @@ bool rootMayChangeFixed(const CRoot &Root, ASTContext &Context,
     CCastAwayConstFacts &Facts;
     llvm::function_ref<bool(const FieldDecl *)> Set, Const;
     llvm::function_ref<bool(const FunctionDecl *)> Calls;
-    llvm::function_ref<bool(QualType)> Holds, CastTo, FlagHolds;
+    llvm::function_ref<bool(QualType)> Holds, CastTo;
+    llvm::function_ref<bool(const Expr *)> FlagSink;
     bool bSet = false, bConst = false, bCast = false, bHolder = false;
     CScan(ASTContext &Context, CCastAwayConstFacts &Facts,
           llvm::function_ref<bool(const FieldDecl *)> Set,
@@ -9726,42 +9727,21 @@ bool rootMayChangeFixed(const CRoot &Root, ASTContext &Context,
           llvm::function_ref<bool(const FunctionDecl *)> Calls,
           llvm::function_ref<bool(QualType)> Holds,
           llvm::function_ref<bool(QualType)> CastTo,
-          llvm::function_ref<bool(QualType)> FlagHolds)
+          llvm::function_ref<bool(const Expr *)> FlagSink)
         : Context(Context), Facts(Facts), Set(Set), Const(Const),
-          Calls(Calls), Holds(Holds), CastTo(CastTo), FlagHolds(FlagHolds) {}
-    // (Assignment 84) A sink of a holder of a phase flag: the object of
-    // \p Type (or what it points to, with \p bPointee) FlagHolds accepts.
-    void flagSink(QualType Type, bool bPointee) {
-      if (!FlagHolds || bSet || Type.isNull())
-        return;
-      Type = Type.getNonReferenceType();
-      if (bPointee) {
-        if (!Type->isPointerType())
-          return;
-        Type = Type->getPointeeType();
-      }
-      bSet = !Type->isDependentType() && FlagHolds(Type);
-    }
-    // Its arguments bound to parameters of rvalue-reference type (\p Shift:
-    // the arguments before the first parameter, an operator's object).
-    void flagMoves(const FunctionDecl *Callee,
-                   llvm::ArrayRef<const Expr *> Arguments, unsigned Shift) {
-      if (!FlagHolds || bSet || !Callee)
-        return;
-      for (unsigned i = Shift; i < Arguments.size(); ++i)
-        if (i - Shift < Callee->getNumParams() &&
-            Callee->getParamDecl(i - Shift)->getType()->isRValueReferenceType())
-          flagSink(Arguments[i]->getType(), false);
+          Calls(Calls), Holds(Holds), CastTo(CastTo), FlagSink(FlagSink) {}
+    // (Assignment 84) A sink of a holder of a phase flag: one the check's
+    // matcher recorded (Assignment 86: its one test, a set lookup here).
+    void flagSink(const Expr *E) {
+      if (FlagSink && !bSet && FlagSink(E))
+        bSet = true;
     }
     bool VisitCXXDeleteExpr(CXXDeleteExpr *E) {
-      flagSink(E->getDestroyedType(), false);
+      flagSink(E);
       return true;
     }
     bool VisitCXXNewExpr(CXXNewExpr *E) {
-      if (E->getNumPlacementArgs() >= 1) {
-        flagSink(E->getPlacementArg(0)->IgnoreParenCasts()->getType(), true);
-        flagSink(E->getAllocatedType(), false);
-      }
+      flagSink(E);
       return true;
     }
     // A cast that can remove const to a type (or what it refers or points
@@ -9870,34 +9850,12 @@ bool rootMayChangeFixed(const CRoot &Root, ASTContext &Context,
           bSet = true;
       holds(E->getType());
       holder(E);
-      if (FlagHolds && !bSet)
-        if (const FunctionDecl *Callee = E->getDirectCallee()) {
-          // (The type first: placementOfCallee prints the callee's name.)
-          if (E->getNumArgs() >= 1) {
-            QualType Pointer = E->getArg(0)->IgnoreParenCasts()->getType();
-            if (Pointer->isPointerType() &&
-                !Pointer->getPointeeType()->isDependentType() &&
-                FlagHolds(Pointer->getPointeeType()) &&
-                placementOfCallee(Callee) != EPlacement::None)
-              bSet = true;
-          }
-          const unsigned Shift =
-              isa<CXXOperatorCallExpr>(E) && isa<CXXMethodDecl>(Callee) &&
-                      cast<CXXMethodDecl>(Callee)
-                          ->isImplicitObjectMemberFunction()
-                  ? 1
-                  : 0;
-          flagMoves(Callee,
-                    llvm::ArrayRef<const Expr *>(E->getArgs(), E->getNumArgs()),
-                    Shift);
-        }
+      flagSink(E);
       return true;
     }
     bool VisitCXXConstructExpr(CXXConstructExpr *E) {
       holder(E);
-      flagMoves(E->getConstructor(),
-                llvm::ArrayRef<const Expr *>(E->getArgs(), E->getNumArgs()),
-                0);
+      flagSink(E);
       return true;
     }
     // A generic lambda called in place is lowered as the specialization the
@@ -9909,7 +9867,7 @@ bool rootMayChangeFixed(const CRoot &Root, ASTContext &Context,
         TraverseStmt(Operator->getBody());
       return true;
     }
-  } Scan(Context, Facts, Set, Const, Calls, Holds, CastTo, FlagHolds);
+  } Scan(Context, Facts, Set, Const, Calls, Holds, CastTo, FlagSink);
   for (const Stmt *Each : Code)
     if (Each)
       Scan.TraverseStmt(const_cast<Stmt *>(Each));

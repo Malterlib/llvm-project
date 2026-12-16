@@ -11853,6 +11853,9 @@ void CVerification::entriesFlag(const CInstruction &Made, unsigned Place,
     Type = Context.getCanonicalTagType(Of);
   } else if (Type.isNull())
     return silent(ESilent::TypelessPlace, Made);
+  // (The one answer per class first: the flag itself only of a holder.)
+  if (!holdsPhaseFlag(Type.getNonReferenceType()))
+    return silent(ESilent::HoldsNoFlag, Made);
   llvm::SmallVector<const FieldDecl *, 1> Flags;
   phaseHeldFlags(Type.getNonReferenceType(), Flags, /*bFirst=*/true);
   if (Flags.empty())
@@ -11931,6 +11934,95 @@ void phaseHeldFlags(QualType Type,
     for (const CXXBaseSpecifier &Base : Record->bases())
       Work.push_back(Base.getType());
   }
+}
+
+namespace {
+/// Of each class (its definition), whether an object of it holds a phase
+/// flag (holdsPhaseFlag), while the lists (the vocabulary: OwnerTypes) are
+/// the same.
+struct CFlagHolders {
+  const CVocabulary *Of = nullptr;
+  /// 1: holds one; 0: holds none; -1: being answered (a class that holds
+  /// itself through an owning pointer).
+  llvm::DenseMap<const CXXRecordDecl *, int8_t> Holds;
+};
+} // namespace
+
+/// holdsPhaseFlag of \p Record's objects, phaseHeldFlags' closure answered
+/// per class: \p bCycle is set when the answer (false) depended on a class
+/// still being answered, which is then not remembered (its answer may still
+/// be true by that class).
+static bool recordHoldsPhaseFlag(const CXXRecordDecl *Record,
+                                 CFlagHolders &Memo, bool &bCycle) {
+  if (!Record || !Record->hasDefinition())
+    return false;
+  Record = Record->getDefinition();
+  if (const auto It = Memo.Holds.find(Record); It != Memo.Holds.end()) {
+    if (It->second < 0)
+      bCycle = true;
+    return It->second > 0;
+  }
+  Memo.Holds[Record] = -1;
+  bool bMine = false;
+  auto Of = [&](QualType Type) {
+    return recordHoldsPhaseFlag(
+        Type.isNull() ? nullptr
+                      : Type->getBaseElementTypeUnsafe()->getAsCXXRecordDecl(),
+        Memo, bMine);
+  };
+  bool bHolds = false;
+  // (As phaseHeldFlags: through an owning pointer, what it owns if that isn't
+  // an actor, and nothing of its own members.)
+  if (const QualType Owned = ownedType(Record); !Owned.isNull()) {
+    const CXXRecordDecl *OwnedRecord = Owned->getAsCXXRecordDecl();
+    bHolds = OwnedRecord && !isActorClass(OwnedRecord) && Of(Owned);
+  } else {
+    for (const FieldDecl *Field : Record->fields()) {
+      if (phaseFlagMember(Field)) {
+        bHolds = true;
+        break;
+      }
+      const QualType Held =
+          QualType(Field->getType()->getBaseElementTypeUnsafe(), 0);
+      if (!Held->isReferenceType() && !Held->isPointerType() && Of(Held)) {
+        bHolds = true;
+        break;
+      }
+    }
+    if (!bHolds)
+      for (const CXXBaseSpecifier &Base : Record->bases())
+        if (Of(Base.getType())) {
+          bHolds = true;
+          break;
+        }
+  }
+  if (bHolds || !bMine)
+    Memo.Holds[Record] = bHolds ? 1 : 0;
+  else {
+    Memo.Holds.erase(Record);
+    bCycle = true;
+  }
+  return bHolds;
+}
+
+bool holdsPhaseFlag(QualType Type) {
+  if (Type.isNull())
+    return false;
+  const CXXRecordDecl *Record =
+      Type->getBaseElementTypeUnsafe()->getAsCXXRecordDecl();
+  if (!Record || !Record->hasDefinition())
+    return false;
+  CFlagHolders &Memo = astCache<CFlagHolders>(Record->getASTContext());
+  if (Memo.Of != &vocabulary()) {
+    Memo.Of = &vocabulary();
+    Memo.Holds.clear();
+  }
+  bool bCycle = false;
+  const bool bHolds = recordHoldsPhaseFlag(Record, Memo, bCycle);
+  // (The class asked: a false answer is its own, whatever it went through.)
+  if (!bHolds)
+    Memo.Holds[Record->getDefinition()] = 0;
+  return bHolds;
 }
 
 void phaseHeldEntries(QualType Type,
@@ -13336,6 +13428,7 @@ llvm::StringRef silentName(ESilent Reason) {
   case ESilent::Name:                                                          \
     return #Name;
     D(NoPhaseRows)
+    D(FlagsOnlyNoSink)
     D(OverBudget)
     D(ClosureNeverMade)
     D(ImplicitCopyRoot)

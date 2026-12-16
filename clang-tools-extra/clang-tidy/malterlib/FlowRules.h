@@ -365,6 +365,12 @@ void phaseHeldEntries(QualType Type,
 void phaseHeldFlags(QualType Type,
                     llvm::SmallVectorImpl<const FieldDecl *> &Flags,
                     bool bFirst = false);
+/// Whether an object of \p Type holds a phase flag: phaseHeldFlags gives one
+/// (the same closure of members, bases and owned objects), answered once per
+/// class of the translation unit and shared by every asker (the matcher of
+/// the flag sinks, the phase rows' scoping, the flag rule's assignment;
+/// Assignment 86, the flag sinks' cost).
+bool holdsPhaseFlag(QualType Type);
 /// Whether \p Declared is a data member declared DMibActorPhaseFlag (what
 /// phaseHeldFlags gives).
 bool phaseFlagMember(const Decl *Declared);
@@ -590,6 +596,14 @@ enum class ESilent : uint8_t {
   /// The phase rule isn't verified in this run (its rows aren't among the
   /// run's rules), or its hand-out rows aren't.
   NoPhaseRows,
+  /// (Assignment 86) The phase rows run only for the sinks of a phase flag's
+  /// holders: the translation unit declares no member the collection rule
+  /// follows (no DMibActorEntries, no DMibActorEntryCleared), so no finding
+  /// of a collection can be made anywhere in it; and the root has no such
+  /// sink in its own code (CFlowEngine::phaseScoped: the matcher's record of
+  /// the sinks), where every flag finding is made. One outcome per root, at
+  /// its code (CFlowEngine::rowsOf).
+  FlagsOnlyNoSink,
   /// The solve passed the phase rule's budget (in the fixpoint, the replay
   /// or a rule's verification during it): the root is refused for the phase
   /// rule, reported "not analysed", its findings dropped.

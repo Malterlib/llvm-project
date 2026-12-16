@@ -116,11 +116,12 @@ struct CEngineRun {
 /// mode, the removals the phase rule's walk accepts by a call's own fresh key,
 /// which the entries rule's credits see too (CFlowEngine::WalkRemovesFrom;
 /// unset: none); \p Silences the phase rows' silent outcomes
-/// (CFlowEngine::Silences; unset: none recorded); \p bPhaseFlagSinks: the
-/// translation unit has a sink of a holder of a phase flag (malterlib-actor-
-/// phase's matchers: a move out, a placement or a `delete` of an object that
-/// holds one), so the phase rows run, whether it declares a collection
-/// DMibActorEntries or not (Assignment 84).
+/// (CFlowEngine::Silences; unset: none recorded); \p FlagSinks: the sinks of
+/// a holder of a phase flag in the translation unit (malterlib-actor-phase's
+/// matchers: a move out, a placement or a `delete` of an object that holds
+/// one); where there is one, the phase rows run, whether it declares a
+/// collection DMibActorEntries or not (Assignment 84), and their scoping of
+/// the flags asks them (CFlowEngine::FlagSinks, Assignment 86).
 CEngineRun runFlowEngine(
     ASTContext &Context, llvm::ArrayRef<llvm::ArrayRef<flow::CRow>> Rules,
     llvm::StringRef DebugExclusions,
@@ -133,7 +134,7 @@ CEngineRun runFlowEngine(
     std::function<bool(const Decl *Owner, const FieldDecl *Member)>
         WalkRemovesFrom = {},
     std::function<void(const flow::CSilence &)> Silences = {},
-    bool bPhaseFlagSinks = false);
+    const llvm::DenseSet<const Stmt *> *FlagSinks = nullptr);
 
 } // namespace clang::tidy::malterlib
 

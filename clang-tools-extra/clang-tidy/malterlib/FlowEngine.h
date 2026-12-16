@@ -85,6 +85,17 @@ public:
   /// rule, the run finds roots only in them (rootsOf's Within), not in the
   /// whole translation unit.
   std::vector<const Decl *> BodyDefinitions;
+  /// The sinks of a holder of a phase flag the check's matcher recorded in
+  /// the translation unit (malterlib-actor-phase's `phaseFlagSink`): the
+  /// phase rows' scoping of the flags asks whether code is one (isFlagSink,
+  /// Assignment 86); none: null.
+  const llvm::DenseSet<const Stmt *> *FlagSinks = nullptr;
+  /// The phase rows run only because the translation unit has a sink of a
+  /// holder of a phase flag (the caller's FlagSinks): it declares no
+  /// member the collection rule follows, so no root can have a finding of it,
+  /// and only a root with such a sink in its own code is scoped
+  /// (phaseScoped; Assignment 86, the flag sinks' cost).
+  bool bPhaseFlagsOnly = false;
   /// After a run that records exclusions (the debug mode): each root a body
   /// rule has that one way of finding them (the whole translation unit,
   /// rowsOf) finds and the other (in BodyDefinitions) doesn't, described.
@@ -160,11 +171,23 @@ private:
   bool phaseHoldsType(QualType Type);
   llvm::DenseMap<const clang::Type *, bool> HoldsActorEntries;
   /// (Assignment 84) Whether \p Type holds a data member declared
-  /// DMibActorPhaseFlag (phaseHeldFlags), once per type: a holder of a phase
+  /// DMibActorPhaseFlag (holdsPhaseFlag, once per class): a holder of a phase
   /// flag, whose move out, placement or `delete` the phase rows judge
   /// (entriesFlag), followed and scoped as a holder of members they follow.
   bool phaseHoldsFlag(QualType Type);
-  llvm::DenseMap<const clang::Type *, bool> HoldsPhaseFlag;
+  /// Whether \p E is a sink of a holder of a phase flag (FlagSinks).
+  bool isFlagSink(const Expr *E) const;
+  /// Of a run for the flags only (bPhaseFlagsOnly): whether \p Root can have
+  /// a sink in its code, by the declarations the sinks are written in (its
+  /// owner one of them), before its code is scanned; true where a sink is in
+  /// a default argument or a default member initializer (code of other roots
+  /// too) and of a default member initializer's root.
+  bool flagSinkMayBeIn(const CRoot &Root);
+  bool bFlagSinkOwnersKnown = false;
+  /// The roots whose FlagsOnlyNoSink outcome was given (rowsOf).
+  llvm::DenseSet<const Decl *> FlagsOnlyReported;
+  bool bFlagSinkAnywhere = false;
+  llvm::DenseSet<const Decl *> FlagSinkOwners;
   /// The classes known to hold no member the phase rows follow.
   llvm::DenseSet<const clang::CXXRecordDecl *> HoldsNoEntries;
   /// Of the phase rows: whether \p Type is a listed container or a holder

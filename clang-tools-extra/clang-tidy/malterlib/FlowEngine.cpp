@@ -11,6 +11,7 @@
 #include "CoroutineUtils.h"
 #include "FlowCells.h"
 #include "TypeSummary.h"
+#include "clang/AST/ParentMapContext.h"
 #include "clang/Basic/SourceManager.h"
 #include "llvm/ADT/ScopeExit.h"
 #include <functional>
@@ -698,8 +699,22 @@ CFlowEngine::rowsOf(const CRoot &Root,
       continue;
     }
     // The phase rows: only a root whose code can hold one of their sinks.
-    if (Keys[i] == EAnnotation::ActorEntries && !phaseScoped(Root))
+    if (Keys[i] == EAnnotation::ActorEntries && !phaseScoped(Root)) {
+      // (Of a run for the flags only, the proof of the exit, once per root:
+      // FlagsOnlyNoSink.)
+      if (bPhaseFlagsOnly && Silences && Owner &&
+          FlagsOnlyReported.insert(Owner).second) {
+        CSilence Silence;
+        Silence.Root = Owner;
+        Silence.Reason = ESilent::FlagsOnlyNoSink;
+        Silence.At = Owner->getBody();
+        if (!Silence.At)
+          if (const auto *Variable = dyn_cast<VarDecl>(Owner))
+            Silence.At = Variable->getInit();
+        Silences(Silence);
+      }
       continue;
+    }
     Set |= 1u << i;
     if (Bodies && bBody)
       Bodies->push_back(Keys[i]);
@@ -851,6 +866,22 @@ bool CFlowEngine::phaseScoped(const CRoot &Root) {
       static_cast<unsigned>(Root.Kind));
   if (const auto It = PhaseScoped.find(Key); It != PhaseScoped.end())
     return It->second;
+  // (The rows run only for the sinks of a phase flag's holders, the
+  // translation unit declaring no member the collection rule follows: only a
+  // root with such a sink in its own code can have a finding; the sink first,
+  // the cheaper question; Assignment 86.)
+  if (bPhaseFlagsOnly) {
+    const bool bScoped =
+        flagSinkMayBeIn(Root) &&
+        rootMayChangeFixed(
+            Root, Context, *ConstFacts,
+            [](const FieldDecl *) { return false; },
+            [](const FieldDecl *) { return false; }, nullptr, nullptr, nullptr,
+            [this](const Expr *E) { return isFlagSink(E); }) &&
+        !listedOwnCode(ownerOf(Root), Context, Lists);
+    PhaseScoped[Key] = bScoped;
+    return bScoped;
+  }
   // (A listed collection's or an owner's own code: its body isn't judged,
   // the lists decide at the user's call; Assignment 76, D3.)
   if (listedOwnCode(ownerOf(Root), Context, Lists)) {
@@ -883,10 +914,63 @@ bool CFlowEngine::phaseScoped(const CRoot &Root) {
       // no member): the rows judge the members it may be.
       [this](QualType Type) { return phaseFollowsType(Type); },
       // A holder of a phase flag moved out, made again or ended by `delete`
-      // (entriesFlag, Assignment 84): its flag taken or overwritten.
-      [this](QualType Type) { return phaseHoldsFlag(Type); });
+      // (entriesFlag, Assignment 84): its flag taken or overwritten; one the
+      // check's matcher recorded (Assignment 86).
+      [this](const Expr *E) { return isFlagSink(E); });
   PhaseScoped[Key] = bScoped;
   return bScoped;
+}
+
+bool CFlowEngine::isFlagSink(const Expr *E) const {
+  return FlagSinks && FlagSinks->contains(E);
+}
+
+bool CFlowEngine::flagSinkMayBeIn(const CRoot &Root) {
+  // (Once: the declarations each sink is written in, from the innermost one
+  // its parents reach out through the declaration contexts around it. A sink
+  // in a default argument or a default member initializer is code of the
+  // roots that use it too: then every root is scanned.)
+  if (!bFlagSinkOwnersKnown) {
+    bFlagSinkOwnersKnown = true;
+    if (FlagSinks)
+      for (const Stmt *Sink : *FlagSinks) {
+        llvm::SmallVector<DynTypedNode, 4> Work{DynTypedNode::create(*Sink)};
+        llvm::DenseSet<const void *> Seen;
+        while (!Work.empty() && !bFlagSinkAnywhere) {
+          const DynTypedNode Node = Work.pop_back_val();
+          if (!Seen.insert(Node.getMemoizationData()).second)
+            continue;
+          // (A lambda's or a block's body: its call operator or its block,
+          // the root its code is, besides the code around it.)
+          if (const auto *Lambda = Node.get<LambdaExpr>())
+            if (const CXXMethodDecl *Operator = Lambda->getCallOperator()) {
+              FlagSinkOwners.insert(Operator);
+              FlagSinkOwners.insert(Operator->getCanonicalDecl());
+            }
+          if (const auto *Block = Node.get<BlockExpr>())
+            FlagSinkOwners.insert(Block->getBlockDecl());
+          if (const auto *Declared = Node.get<Decl>()) {
+            for (const Decl *Each = Declared; Each;
+                 Each = Each->getDeclContext()
+                            ? dyn_cast<Decl>(Each->getDeclContext())
+                            : nullptr) {
+              if (isa<ParmVarDecl, FieldDecl>(Each))
+                bFlagSinkAnywhere = true;
+              FlagSinkOwners.insert(Each->getCanonicalDecl());
+              FlagSinkOwners.insert(Each);
+            }
+            continue;
+          }
+          for (const DynTypedNode &Parent : Context.getParents(Node))
+            Work.push_back(Parent);
+        }
+      }
+  }
+  if (bFlagSinkAnywhere || Root.Default)
+    return true;
+  const Decl *Owner = ownerOf(Root);
+  return Owner && (FlagSinkOwners.contains(Owner) ||
+                   FlagSinkOwners.contains(Owner->getCanonicalDecl()));
 }
 
 bool CFlowEngine::phaseHoldsType(QualType Type) {
@@ -923,18 +1007,8 @@ bool CFlowEngine::phaseHoldsType(QualType Type) {
 }
 
 bool CFlowEngine::phaseHoldsFlag(QualType Type) {
-  const auto [It, bNew] = HoldsPhaseFlag.try_emplace(
-      Type.getNonReferenceType()
-          .getCanonicalType()
-          .getUnqualifiedType()
-          .getTypePtr(),
-      false);
-  if (bNew) {
-    llvm::SmallVector<const FieldDecl *, 1> Flags;
-    phaseHeldFlags(Type.getNonReferenceType(), Flags, /*bFirst=*/true);
-    It->second = !Flags.empty();
-  }
-  return It->second;
+  // (The one answer per class, shared with the check's matchers.)
+  return holdsPhaseFlag(Type.getNonReferenceType());
 }
 
 bool CFlowEngine::phaseFollowsType(QualType Type) {

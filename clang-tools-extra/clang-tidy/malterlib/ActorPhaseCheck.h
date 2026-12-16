@@ -351,10 +351,12 @@ private:
   /// obtained from the receiving list itself.
   void checkEntryUnlinking(const CallExpr *Call, ASTContext &Context);
   bool bOwnActorConstructors = false;
-  /// (Assignment 84) The translation unit has a sink of a holder of a phase
-  /// flag (the matcher `phaseFlagSink`): the phase rows run, which judge it
-  /// (flow::CVerification::entriesFlag), annotated collections or not.
-  bool bPhaseFlagSinks = false;
+  /// (Assignment 84) The sinks of a holder of a phase flag of the translation
+  /// unit (the matcher `phaseFlagSink`): where there is one the phase rows
+  /// run, which judge it (flow::CVerification::entriesFlag), annotated
+  /// collections or not; their scoping of the flags asks this record
+  /// (CFlowEngine::FlagSinks, Assignment 86).
+  llvm::DenseSet<const Stmt *> PhaseFlagSinks;
   /// The new engine of the translation unit: the static-storage rows
   /// verified on every root, the refused roots the rule needs reported.
   void runNewEngine(ASTContext &Context);
