@@ -699,22 +699,22 @@ CFlowEngine::rowsOf(const CRoot &Root,
       continue;
     }
     // The phase rows: only a root whose code can hold one of their sinks.
-    if (Keys[i] == EAnnotation::ActorEntries && !phaseScoped(Root)) {
-      // (Of a run for the flags only, the proof of the exit, once per root:
-      // FlagsOnlyNoSink.)
-      if (bPhaseFlagsOnly && Silences && Owner &&
-          FlagsOnlyReported.insert(Owner).second) {
-        CSilence Silence;
-        Silence.Root = Owner;
-        Silence.Reason = ESilent::FlagsOnlyNoSink;
-        Silence.At = Owner->getBody();
-        if (!Silence.At)
-          if (const auto *Variable = dyn_cast<VarDecl>(Owner))
-            Silence.At = Variable->getInit();
-        Silences(Silence);
+    if (Keys[i] == EAnnotation::ActorEntries)
+      if (const std::optional<EGate> Gate = phaseGate(Root)) {
+        // (The gate's exit, with its reason, once per root.)
+        if (Gates && Gates->Record && Owner &&
+            GateReported.insert(Owner).second) {
+          CGateExit Exit;
+          Exit.Reason = *Gate;
+          Exit.Root = Owner;
+          Exit.At = Owner->getBody();
+          if (!Exit.At)
+            if (const auto *Variable = dyn_cast<VarDecl>(Owner))
+              Exit.At = Variable->getInit();
+          Gates->Record(Exit);
+        }
+        continue;
       }
-      continue;
-    }
     Set |= 1u << i;
     if (Bodies && bBody)
       Bodies->push_back(Keys[i]);
@@ -846,7 +846,10 @@ static bool seedsPlace(const CClosureSeeds &Seeds) {
          !Seeds.Handles.empty() || !Seeds.FollowsUnnamed.empty();
 }
 
-bool CFlowEngine::phaseScoped(const CRoot &Root) {
+std::optional<EGate> CFlowEngine::phaseGate(const CRoot &Root) {
+  // (Every gate open: every root scoped, the debug mode `ungated`.)
+  if (Gates && Gates->bUngated)
+    return std::nullopt;
   // (A closure's root its makers seeded with a place (D1a): what its
   // captures hold reaches it by the seed, not by what its code names; the
   // body follows what a keeping into a capture gave it (F1b), so it is
@@ -859,7 +862,7 @@ bool CFlowEngine::phaseScoped(const CRoot &Root) {
       if (const auto It = Credits.Seeds.find(Method->getParent());
           (It != Credits.Seeds.end() && seedsPlace(It->second)) ||
           Credits.HoldClosures.contains(Method->getParent()))
-        return true;
+        return std::nullopt;
   const auto Key = std::make_pair(
       Root.Default ? static_cast<const void *>(Root.Default)
                    : static_cast<const void *>(ownerOf(Root)),
@@ -868,62 +871,64 @@ bool CFlowEngine::phaseScoped(const CRoot &Root) {
     return It->second;
   // (The rows run only for the sinks of a phase flag's holders, the
   // translation unit declaring no member the collection rule follows: only a
-  // root with such a sink in its own code can have a finding; the sink first,
-  // the cheaper question.)
-  if (bPhaseFlagsOnly) {
-    bool bScoped = flagSinkMayBeIn(Root);
-    if (bScoped) {
-      CFlagScan Scan = flagScan(Root);
-      bScoped = rootMayChangeFixed(
-                    Root, Context, *ConstFacts,
-                    [](const FieldDecl *) { return false; },
-                    [](const FieldDecl *) { return false; }, nullptr, nullptr,
-                    nullptr, [&Scan](const Expr *E) { return Scan.sink(E); },
-                    [&Scan](QualType Type) { return Scan.named(Type); }) &&
-                !listedOwnCode(ownerOf(Root), Context, Lists);
-    }
-    PhaseScoped[Key] = bScoped;
-    return bScoped;
-  }
+  // root with such a sink in its own code can have a finding.)
+  if (bPhaseFlagsOnly)
+    return PhaseScoped[Key] = flagsOnlyGate(Root);
   // (A listed collection's or an owner's own code: its body isn't judged,
   // the lists decide at the user's call.)
-  if (listedOwnCode(ownerOf(Root), Context, Lists)) {
-    PhaseScoped[Key] = false;
-    return false;
-  }
+  if (listedOwnCode(ownerOf(Root), Context, Lists))
+    return PhaseScoped[Key] = EGate::ListedOwnCode;
   CFlagScan Scan = flagScan(Root);
-  const bool bScoped = rootMayChangeFixed(
-      Root, Context, *ConstFacts,
-      [](const FieldDecl *Field) { return entriesFollowed(Field); },
-      [](const FieldDecl *) { return false; },
-      // An entry unlinked by another list (sink 7), of a list that can't be
-      // told: judged by type, wherever it is called. A member function of a
-      // class whose objects hold a followed member whose result its body
-      // gives (the summary, CFlowSolver::calleeSummary): what it returns of
-      // its object, called on `this` too.
-      [this](const FunctionDecl *Callee) {
-        if (unlinkedParameterOf(dyn_cast<CXXMethodDecl>(Callee)))
-          return true;
-        const auto *Method = dyn_cast<CXXMethodDecl>(Callee);
-        return Method && summarizedDefinition(Callee) &&
-               (Callee->getReturnType()->isReferenceType() ||
-                Callee->getReturnType()->isPointerType()) &&
-               phaseHoldsType(Context.getCanonicalTagType(Method->getParent()));
-      },
-      // A holder of such members, or a container of holders (sinks 3 to 6):
-      // its replacement, end or move removes from them wherever it is.
-      [this](QualType Type) { return phaseHoldsType(Type); },
-      // What a cast that takes const away gives of a listed container or a
-      // holder (a getter's `const_cast<TCMap<...> &>(f_Items())`, which names
-      // no member): the rows judge the members it may be.
-      [this](QualType Type) { return phaseFollowsType(Type); },
-      // A holder of a phase flag moved out, made again or ended by `delete`
-      // (entriesFlag): its flag taken or overwritten; a sink of the check's
-      // record (flagScan).
-      [&Scan](const Expr *E) { return Scan.sink(E); },
-      [&Scan](QualType Type) { return Scan.named(Type); });
-  PhaseScoped[Key] = bScoped;
-  return bScoped;
+  if (!rootMayChangeFixed(
+          Root, Context, *ConstFacts,
+          [](const FieldDecl *Field) { return entriesFollowed(Field); },
+          [](const FieldDecl *) { return false; },
+          // An entry unlinked by another list (sink 7), of a list that can't
+          // be told: judged by type, wherever it is called. A member function
+          // of a class whose objects hold a followed member whose result its
+          // body gives (the summary, CFlowSolver::calleeSummary): what it
+          // returns of its object, called on `this` too.
+          [this](const FunctionDecl *Callee) {
+            if (unlinkedParameterOf(dyn_cast<CXXMethodDecl>(Callee)))
+              return true;
+            const auto *Method = dyn_cast<CXXMethodDecl>(Callee);
+            return Method && summarizedDefinition(Callee) &&
+                   (Callee->getReturnType()->isReferenceType() ||
+                    Callee->getReturnType()->isPointerType()) &&
+                   phaseHoldsType(
+                       Context.getCanonicalTagType(Method->getParent()));
+          },
+          // A holder of such members, or a container of holders (sinks 3 to
+          // 6): its replacement, end or move removes from them wherever it
+          // is.
+          [this](QualType Type) { return phaseHoldsType(Type); },
+          // What a cast that takes const away gives of a listed container or
+          // a holder (a getter's `const_cast<TCMap<...> &>(f_Items())`, which
+          // names no member): the rows judge the members it may be.
+          [this](QualType Type) { return phaseFollowsType(Type); },
+          // A holder of a phase flag moved out, made again or ended by
+          // `delete` (entriesFlag): its flag taken or overwritten; a sink of
+          // the check's record (flagScan).
+          [&Scan](const Expr *E) { return Scan.sink(E); },
+          [&Scan](QualType Type) { return Scan.named(Type); }))
+    return PhaseScoped[Key] = EGate::NoPhaseSink;
+  return PhaseScoped[Key] = std::nullopt;
+}
+
+std::optional<EGate> CFlowEngine::flagsOnlyGate(const CRoot &Root) {
+  // (The sink's declarations first, the cheaper question.)
+  if (!flagSinkMayBeIn(Root))
+    return EGate::FlagsOnlyNoSinkOwner;
+  CFlagScan Scan = flagScan(Root);
+  if (!rootMayChangeFixed(
+          Root, Context, *ConstFacts, [](const FieldDecl *) { return false; },
+          [](const FieldDecl *) { return false; }, nullptr, nullptr, nullptr,
+          [&Scan](const Expr *E) { return Scan.sink(E); },
+          [&Scan](QualType Type) { return Scan.named(Type); }))
+    return EGate::FlagsOnlyNoSink;
+  if (listedOwnCode(ownerOf(Root), Context, Lists))
+    return EGate::ListedOwnCode;
+  return std::nullopt;
 }
 
 CFlowEngine::CFlagScan CFlowEngine::flagScan(const CRoot &Root) {

@@ -2960,10 +2960,14 @@ rules of the checks analyse such a function as they do without this rule.
    - `on`, the default: the rows report.
    - `dump`, for the checks' tests: as `on`, the lowering printed.
    - `reasons`, for the checks' tests: as `on`.
+   - `ungated`, for the checks' tests: every gate in front of the rows open
+     (slow): the rule runs wherever one of its annotations is spelled on a
+     declaration the translation unit sees, and the rows look at every
+     function with a body. Its reports must be those of `on`.
 
    Its values are a closed set: the values `off`, `union` and `both` are
    reported as removed, any other value (also `on` in another case, `Off`)
-   as none of `on`, `dump` and `reasons`, each as a configuration error
+   as none of `on`, `dump`, `reasons` and `ungated`, each as a configuration error
    naming the value and the option, and the check runs as with `on`. It is
    read from the check options only: set in the Malterlib options file it is
    an option no check reads there, reported as such. A misspelled option name
@@ -2974,7 +2978,12 @@ rules of the checks analyse such a function as they do without this rule.
    without a report ends so, one line each:
    ``silent-reason FILE:LINE:COL REASON bBLOCK.INDEX FUNCTION``. The reason is
    a name of the rows' closed list of silent outcomes, each with the proof its
-   silence needs.
+   silence needs. They also list each exit of a gate in front of the rows
+   (the rule not run in the translation unit, a function the rows don't look
+   at, an operation that is no sink of a phase flag's holder), one line each:
+   ``gate-reason FILE:LINE:COL END-LINE REASON FUNCTION`` (of the translation
+   unit ``-`` for the place and the function), the reason a name of the
+   gates' closed list.
 
 The options `Engine` and `NewEngineRules`, which chose between the
 annotation rules' old and new engines, were removed with the old engine: every

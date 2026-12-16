@@ -118,7 +118,10 @@ struct CEngineRun {
 /// not to be one (malterlib-actor-phase's record, the closed list
 /// flow::EFlagSink); where there is one, the phase rows run, whether it
 /// declares a collection DMibActorEntries or not, and their scoping of the
-/// flags asks them (CFlowEngine::FlagRecord).
+/// flags asks them (CFlowEngine::FlagRecord); \p Gates: the phase rows'
+/// gates as the check sets them (open in its debug mode `ungated`; each exit
+/// recorded in its modes `dump` and `reasons`; unset: the default, nothing
+/// recorded).
 CEngineRun runFlowEngine(
     ASTContext &Context, llvm::ArrayRef<llvm::ArrayRef<flow::CRow>> Rules,
     llvm::StringRef DebugExclusions,
@@ -128,7 +131,8 @@ CEngineRun runFlowEngine(
     const CCastAwayConstOptions *CastAwayConst = nullptr,
     const CKeepsOptions *Keeps = nullptr, const CListLists *Lists = nullptr,
     std::function<void(const flow::CSilence &)> Silences = {},
-    const flow::CFlagSinkRecord *FlagRecord = nullptr);
+    const flow::CFlagSinkRecord *FlagRecord = nullptr,
+    const flow::CPhaseGates *Gates = nullptr);
 
 } // namespace clang::tidy::malterlib
 

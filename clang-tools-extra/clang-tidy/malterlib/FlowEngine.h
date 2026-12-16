@@ -97,6 +97,11 @@ public:
   /// and only a root with such a sink in its own code is scoped
   /// (phaseScoped).
   bool bPhaseFlagsOnly = false;
+  /// The phase rows' gates as the check sets them (CPhaseGates): whether
+  /// every gate is open (the debug mode `ungated`: every root scoped) and
+  /// where each exit of a root's scoping is recorded (rowsOf, once per root
+  /// and reason); none: the default, nothing recorded.
+  const CPhaseGates *Gates = nullptr;
   /// After a run that records exclusions (the debug mode): each root a body
   /// rule has that one way of finding them (the whole translation unit,
   /// rowsOf) finds and the other (in BodyDefinitions) doesn't, described.
@@ -145,8 +150,15 @@ private:
   /// one of their sinks: it names a member declared DMibActorEntries, or
   /// makes a holder operation that changes one (rootMayChangeFixed's walk
   /// with that member predicate). Their sinks are at places whose path
-  /// names such a member, which only such a root's code forms.
-  bool phaseScoped(const CRoot &Root);
+  /// names such a member, which only such a root's code forms. The scoping
+  /// is phaseGate's: no exit, scoped.
+  bool phaseScoped(const CRoot &Root) { return !phaseGate(Root); }
+  /// The gate of the phase rows in front of \p Root: the reason (the closed
+  /// list EGate) its code isn't scoped, or none: scoped. Every root is
+  /// scoped when the gates are open (CPhaseGates::bUngated).
+  std::optional<EGate> phaseGate(const CRoot &Root);
+  /// The reason of phaseGate in a run for the flags only (bPhaseFlagsOnly).
+  std::optional<EGate> flagsOnlyGate(const CRoot &Root);
   /// The lists a root with the rows \p Had is lowered with: the phase rows'
   /// (Lists) when it has them (phaseScoped), else none: a root without them
   /// is lowered and solved as without the phase rows (no list facts, no
@@ -165,8 +177,8 @@ private:
   /// The scan of \p Root's code for the sinks of FlagRecord (one of its
   /// Sinks; one of its Erased whose root also names a holder of a phase
   /// flag, a pointer or a reference to one, or whose operand's value a call
-  /// gives): FlagsOnlyNoSink's proof is that it finds none. Its two parts,
-  /// the sink expression and each type the code names, for
+  /// gives): the proof of EGate::FlagsOnlyNoSink is that it finds none.
+  /// Its two parts, the sink expression and each type the code names, for
   /// rootMayChangeFixed.
   struct CFlagScan {
     CFlowEngine &Engine;
@@ -187,8 +199,8 @@ private:
   /// of a default member initializer's root.
   bool flagSinkMayBeIn(const CRoot &Root, bool bErased = false);
   bool bFlagSinkOwnersKnown = false;
-  /// The roots whose FlagsOnlyNoSink outcome was given (rowsOf).
-  llvm::DenseSet<const Decl *> FlagsOnlyReported;
+  /// The roots whose gate exit was recorded (rowsOf).
+  llvm::DenseSet<const Decl *> GateReported;
   bool bFlagSinkAnywhere = false;
   llvm::DenseSet<const Decl *> FlagSinkOwners, ErasedSinkOwners;
   /// The classes known to hold no member the phase rows follow.
@@ -224,7 +236,8 @@ private:
   llvm::DenseMap<std::pair<const Decl *, unsigned>, bool> CalleeCarrying;
   llvm::DenseMap<std::pair<const Decl *, unsigned>, bool> HoldsCarrying;
   std::map<std::pair<const void *, unsigned>, bool> FixedScoped;
-  std::map<std::pair<const void *, unsigned>, bool> PhaseScoped;
+  std::map<std::pair<const void *, unsigned>, std::optional<EGate>>
+      PhaseScoped;
   /// What \p Report gets of \p Root's findings: in the debug mode, of a root
   /// fixedScoped doesn't take, a finding of the members that never change is
   /// a failure, not a report.

@@ -417,7 +417,8 @@ MalterlibCheck::MalterlibCheck(StringRef Name, ClangTidyContext *Context)
                            "option from the configuration")
                               .str());
   // The values of malterlib-actor-phase's DebugPhaseRows, a closed set: `on`,
-  // `dump`, `reasons`; `off`, `union` and `both` are told so as removed, any
+  // `dump`, `reasons`, `ungated`; `off`, `union` and `both` are told so as
+  // removed, any
   // other value as none of them, once; the check runs as with `on`.
   if (auto It = CheckOptions.find("malterlib-actor-phase.DebugPhaseRows");
       It != CheckOptions.end()) {
@@ -433,12 +434,13 @@ MalterlibCheck::MalterlibCheck(StringRef Name, ClangTidyContext *Context)
                   "implementation; remove the value from the configuration")
                      .str());
     else if (!llvm::is_contained({StringRef("on"), StringRef("dump"),
-                                  StringRef("reasons")},
+                                  StringRef("reasons"), StringRef("ungated")},
                                  Value))
       ReportOnce("malterlib-actor-phase.DebugPhaseRows",
                  (llvm::Twine("the value '") + Value +
                   "' of the option 'malterlib-actor-phase.DebugPhaseRows' is "
-                  "none of on, dump, reasons; the check runs as with on")
+                  "none of on, dump, reasons, ungated; the check runs as "
+                  "with on")
                      .str());
   }
   if (auto It = CheckOptions.find(OptionsFileOption);

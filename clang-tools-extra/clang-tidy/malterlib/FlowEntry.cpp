@@ -195,6 +195,34 @@ static void printExclusions(const flow::CExclusions &Exclusions,
       << " unaccounted " << nUnaccounted << "\n";
 }
 
+/// The gate of the phase rule in front of the translation unit (the closed
+/// list EGate): RuleNotDeclared when the unit declares nothing the rule
+/// follows (\p bDeclared: the declarations' scan found none) and has no sink
+/// of a phase flag's holder (\p FlagRecord), else none (the rule runs;
+/// \p bFlagsOnly: for those sinks only). With the gates open (\p Gates
+/// bUngated) the rule runs wherever one of its annotations is spelled, not
+/// only for the sinks.
+static std::optional<flow::EGate>
+phaseRuleGate(ASTContext &Context, bool bDeclared,
+              const flow::CFlagSinkRecord *FlagRecord,
+              const flow::CPhaseGates *Gates, bool &bFlagsOnly) {
+  bFlagsOnly = false;
+  const bool bSinks = FlagRecord && !FlagRecord->empty();
+  if (Gates && Gates->bUngated) {
+    if (bDeclared || bSinks ||
+        flow::declaresAnnotated(Context, flow::phaseRuleSpelled,
+                                /*bConstMembers=*/false))
+      return std::nullopt;
+    return flow::EGate::RuleNotDeclared;
+  }
+  if (bDeclared)
+    return std::nullopt;
+  if (!bSinks)
+    return flow::EGate::RuleNotDeclared;
+  bFlagsOnly = true;
+  return std::nullopt;
+}
+
 CEngineRun runFlowEngine(
     ASTContext &Context, llvm::ArrayRef<llvm::ArrayRef<flow::CRow>> Rules,
     llvm::StringRef DebugExclusions,
@@ -203,7 +231,7 @@ CEngineRun runFlowEngine(
     const CCastAwayConstOptions *CastAwayConst, const CKeepsOptions *Keeps,
     const CListLists *Lists,
     std::function<void(const flow::CSilence &)> Silences,
-    const flow::CFlagSinkRecord *FlagRecord) {
+    const flow::CFlagSinkRecord *FlagRecord, const flow::CPhaseGates *Gates) {
   CEngineRun Run;
   const SourceManager &SM = Context.getSourceManager();
   // The engine runs for a rule only when the translation unit declares
@@ -273,14 +301,21 @@ CEngineRun runFlowEngine(
   // The phase rows judge the holders of phase flags too: they
   // run where the translation unit has a sink of one (FlagRecord); where
   // it declares nothing of the collection rule, for those sinks only
-  // (CFlowEngine::bPhaseFlagsOnly).
+  // (CFlowEngine::bPhaseFlagsOnly). The gate's exit is recorded.
   bool bPhaseFlagsOnly = false;
-  if (FlagRecord && !FlagRecord->empty())
-    for (size_t i = 0; i < Rules.size(); ++i)
-      if (bPhaseRule(Rules[i]) && !DeclaredOf[i]) {
-        DeclaredOf[i] = true;
-        bPhaseFlagsOnly = true;
+  for (size_t i = 0; i < Rules.size(); ++i)
+    if (bPhaseRule(Rules[i])) {
+      bool bFlagsOnly = false;
+      const std::optional<flow::EGate> Gate =
+          phaseRuleGate(Context, DeclaredOf[i], FlagRecord, Gates, bFlagsOnly);
+      DeclaredOf[i] = !Gate;
+      bPhaseFlagsOnly = bFlagsOnly;
+      if (Gate && Gates && Gates->Record) {
+        flow::CGateExit Exit;
+        Exit.Reason = *Gate;
+        Gates->Record(Exit);
       }
+    }
   std::optional<llvm::SmallVector<const FunctionDecl *, 0>> Definitions;
   std::vector<const Decl *> BodyDefinitions;
   for (size_t i = 0; i < Rules.size(); ++i) {
@@ -326,6 +361,7 @@ CEngineRun runFlowEngine(
   NewEngine.BodyDefinitions = std::move(BodyDefinitions);
   NewEngine.bPhaseFlagsOnly = bPhaseFlagsOnly;
   NewEngine.FlagRecord = FlagRecord;
+  NewEngine.Gates = Gates;
   NewEngine.RemovesFrom = std::move(RemovesFrom);
   NewEngine.Silences = std::move(Silences);
   NewEngine.Lists = Lists;

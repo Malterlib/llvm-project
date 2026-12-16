@@ -58,6 +58,11 @@ ActorPhaseCheck::ActorPhaseCheck(StringRef Name, ClangTidyContext *Context)
   splitOptionList(FreshKeyFunctions, FreshKeyFunctionList);
   PhaseLists = lists();
   PhaseLists.bAnyBodilessHolder = DebugBodilessHolders == "any";
+  PhaseGates.bUngated = DebugPhaseRowsOption == "ungated";
+  if (DebugPhaseRowsOption == "dump" || DebugPhaseRowsOption == "reasons")
+    PhaseGates.Record = [this](const flow::CGateExit &Exit) {
+      GateExits.push_back(Exit);
+    };
   PhaseLists.WorkBudget = PhaseWorkBudget;
   PhaseLists.PlaceBudget = PhasePlaceBudget;
 }
@@ -2283,15 +2288,88 @@ void ActorPhaseCheck::reportVerificationAt(const CVerifyFinding &Finding,
         << Declared << Points << entriesOfDeclaration(Declared);
 }
 
+/// The gate in front of every rule of a translation unit (the closed list
+/// flow::EGate): UnitNotCompiled when it has an error that stops it from
+/// compiling (CONTRACTS.md §5.6), else none.
+static std::optional<flow::EGate> unitGate(ASTContext &Context) {
+  if (hasUncompilableErrors(Context))
+    return flow::EGate::UnitNotCompiled;
+  return std::nullopt;
+}
+
+/// The gate of a sink's operand that isn't type-erased (the closed list
+/// flow::EGate): FlagSinkNoClass when it is of no class with a definition,
+/// else none (a sink when its class holds a phase flag, else told at the
+/// unit's end).
+static std::optional<flow::EGate>
+flagSinkOperandGate(const flow::CFlagSinkOperand &Each) {
+  const CXXRecordDecl *Class =
+      Each.Object.isNull()
+          ? nullptr
+          : Each.Object->getBaseElementTypeUnsafe()->getAsCXXRecordDecl();
+  if (!Class || !Class->hasDefinition())
+    return flow::EGate::FlagSinkNoClass;
+  return std::nullopt;
+}
+
+std::optional<flow::EGate>
+ActorPhaseCheck::pendingSinkGate(const CXXRecordDecl *Class) const {
+  if (!FlagRecord.HolderBases.contains(Class))
+    return flow::EGate::FlagSinkNoHolder;
+  return std::nullopt;
+}
+
+void ActorPhaseCheck::recordGate(flow::EGate Reason, const Stmt *At) {
+  if (!PhaseGates.Record)
+    return;
+  flow::CGateExit Exit;
+  Exit.Reason = Reason;
+  Exit.At = At;
+  PhaseGates.Record(Exit);
+}
+
+void ActorPhaseCheck::printGateExits(ASTContext &Context) {
+  if (GateExits.empty())
+    return;
+  const SourceManager &SM = Context.getSourceManager();
+  std::set<std::string> Lines;
+  for (const flow::CGateExit &Each : GateExits) {
+    std::string Root = "-";
+    if (const auto *Named = dyn_cast_or_null<NamedDecl>(Each.Root))
+      Root = Named->getQualifiedNameAsString();
+    // (Where: the root's code or the sink, from its start to its end line;
+    // of the translation unit `-`.)
+    SourceRange Range;
+    if (Each.At)
+      Range = Each.At->getSourceRange();
+    else if (Each.Root)
+      Range = Each.Root->getSourceRange();
+    std::string Where = "- -";
+    if (Range.isValid())
+      Where = SM.getExpansionLoc(Range.getBegin()).printToString(SM) + " " +
+              std::to_string(SM.getExpansionLineNumber(Range.getEnd()));
+    Lines.insert("gate-reason " + Where + " " +
+                 flow::gateName(Each.Reason).str() + " " + Root);
+  }
+  for (const std::string &Line : Lines)
+    llvm::outs() << Line << "\n";
+  GateExits.clear();
+}
+
 void ActorPhaseCheck::onEndOfTranslationUnit() {
   // Nothing in a translation unit with an error that stops it from compiling
   // (CONTRACTS.md §5.6).
-  if (Unit && hasUncompilableErrors(*Unit)) {
-    if (!DebugExclusions.empty())
-      llvm::outs() << "exclusion-engine not run: the translation unit has "
-                      "errors\n";
-  } else if (Unit)
-    runNewEngine(*Unit);
+  if (Unit) {
+    if (const std::optional<flow::EGate> Gate = unitGate(*Unit)) {
+      recordGate(*Gate, nullptr);
+      if (!DebugExclusions.empty())
+        llvm::outs() << "exclusion-engine not run: the translation unit has "
+                        "errors\n";
+    } else
+      runNewEngine(*Unit);
+    printGateExits(*Unit);
+  }
+  GateExits.clear();
   // The lowering of each root of the main file, with what each call does to
   // a listed container (DebugPhaseRows: dump).
   if (Unit && DebugPhaseRowsOption == "dump") {
@@ -2336,12 +2414,12 @@ void ActorPhaseCheck::recordFlagSink(const Expr *Sink) {
       FlagRecord.Erased.try_emplace(Sink, Each.Operand);
       continue;
     }
-    const CXXRecordDecl *Class =
-        Each.Object.isNull()
-            ? nullptr
-            : Each.Object->getBaseElementTypeUnsafe()->getAsCXXRecordDecl();
-    if (!Class || !Class->hasDefinition())
+    if (const std::optional<flow::EGate> Gate = flagSinkOperandGate(Each)) {
+      recordGate(*Gate, Sink);
       continue;
+    }
+    const CXXRecordDecl *Class =
+        Each.Object->getBaseElementTypeUnsafe()->getAsCXXRecordDecl();
     // (The one answer per class first; a class that holds none is proven
     // only when no class of the unit derived from it holds one, which the
     // unit's end tells: resolveFlagSinks.)
@@ -2354,7 +2432,11 @@ void ActorPhaseCheck::recordFlagSink(const Expr *Sink) {
 }
 
 void ActorPhaseCheck::resolveFlagSinks(ASTContext &Context) {
-  if (PendingFlagSinks.empty())
+  // (With the gates open, every class of the unit that is a base of one
+  // holding a phase flag: what the rows' judgement of an end through a
+  // virtual destructor asks.)
+  const bool bEvery = PhaseGates.bUngated;
+  if (PendingFlagSinks.empty() && !bEvery)
     return;
   llvm::DenseSet<const CXXRecordDecl *> Candidates;
   for (const auto &[Sink, Class] : PendingFlagSinks)
@@ -2385,7 +2467,7 @@ void ActorPhaseCheck::resolveFlagSinks(ASTContext &Context) {
     if (!Class || !Class->hasDefinition() || Class->isDependentType())
       continue;
     Class = Class->getDefinition();
-    if (Class->getNumBases() == 0 || !DerivesFromCandidate(Class))
+    if (Class->getNumBases() == 0 || (!bEvery && !DerivesFromCandidate(Class)))
       continue;
     const QualType Type = Context.getCanonicalTagType(Class);
     if (!flow::holdsPhaseFlag(Type))
@@ -2399,7 +2481,7 @@ void ActorPhaseCheck::resolveFlagSinks(ASTContext &Context) {
       for (const CXXBaseSpecifier &Base : Of->bases())
         if (const CXXRecordDecl *BaseClass = Base.getType()->getAsCXXRecordDecl();
             BaseClass && BaseClass->hasDefinition()) {
-          if (Candidates.contains(BaseClass->getCanonicalDecl()))
+          if (bEvery || Candidates.contains(BaseClass->getCanonicalDecl()))
             FlagRecord.HolderBases.try_emplace(BaseClass->getCanonicalDecl(),
                                                Flags.front());
           AddBases(BaseClass->getDefinition());
@@ -2408,7 +2490,9 @@ void ActorPhaseCheck::resolveFlagSinks(ASTContext &Context) {
     AddBases(Class);
   }
   for (const auto &[Sink, Class] : PendingFlagSinks)
-    if (FlagRecord.HolderBases.contains(Class))
+    if (const std::optional<flow::EGate> Gate = pendingSinkGate(Class))
+      recordGate(*Gate, Sink);
+    else
       FlagRecord.Sinks.insert(Sink);
   PendingFlagSinks.clear();
 }
@@ -2473,7 +2557,10 @@ void ActorPhaseCheck::runNewEngine(ASTContext &Context) {
           : std::function<void(const flow::CSilence &)>(),
       // Where the unit has a sink of a holder of a phase
       // flag, the phase rows run, annotated collections or not.
-      &FlagRecord);
+      &FlagRecord,
+      // The gates: open in the debug mode `ungated`, their exits recorded in
+      // `dump` and `reasons`.
+      &PhaseGates);
   // (The debug modes `dump` and `reasons`: each root's silent outcomes, by
   // reason, with the instruction's position: its block and index in the
   // root's IR, and its source.)

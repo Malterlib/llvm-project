@@ -417,9 +417,10 @@ void flagSinkOperands(const Expr *E,
                       llvm::SmallVectorImpl<CFlagSinkOperand> &Out);
 
 /// What a translation unit has of the sinks of EFlagSink whose operand isn't
-/// proven not to be a holder of a phase flag (FlagsOnlyNoSink's proof): the
-/// check records it while it matches, the phase rows' scoping reads it, and
-/// their judgement of an end through a virtual destructor reads HolderBases.
+/// proven not to be a holder of a phase flag (EGate::FlagsOnlyNoSink's
+/// proof): the check records it while it matches, the phase rows' scoping
+/// reads it, and their judgement of an end through a virtual destructor reads
+/// HolderBases.
 /// The unit's own, dropped with it.
 struct CFlagSinkRecord {
   /// The sinks whose operand's class holds a phase flag, or is a base of a
@@ -649,20 +650,6 @@ enum class ESilent : uint8_t {
   /// The phase rule isn't verified in this run (its rows aren't among the
   /// run's rules), or its hand-out rows aren't.
   NoPhaseRows,
-  /// The phase rows run only for the sinks of a phase flag's
-  /// holders: the translation unit declares no member the collection rule
-  /// follows (no DMibActorEntries, no DMibActorEntryCleared), so no finding
-  /// of a collection can be made anywhere in it; and the root's own code,
-  /// where every flag finding is made, has no sink of the closed list
-  /// EFlagSink whose operand isn't proven no holder (CFlowEngine::CFlagScan
-  /// over the check's CFlagSinkRecord): each sink's operand is of a class
-  /// that holds no flag and no class of the unit derived from it holds one,
-  /// or is no class (a scalar, a pointer to one); a type-erased one (`void
-  /// *`, a pointer to a character or byte type) only where the root names
-  /// no holder of a phase flag (a pointer or reference to one) and no call
-  /// gives the erased pointer. One outcome per root, at its code
-  /// (CFlowEngine::rowsOf).
-  FlagsOnlyNoSink,
   /// The solve passed the phase rule's budget (in the fixpoint, the replay
   /// or a rule's verification during it): the root is refused for the phase
   /// rule, reported "not analysed", its findings dropped.
@@ -938,6 +925,95 @@ enum class ESilent : uint8_t {
 
 /// The name of \p Reason (the debug modes' list).
 llvm::StringRef silentName(ESilent Reason);
+
+/// Why a gate in front of the phase rows doesn't let them look at something:
+/// the closed list of the gates' exits, each with its PROOF OBLIGATION, what
+/// must be true for no finding of the collection rule to be lost there. A
+/// gate decides, before the rows judge, whether the rule runs in a
+/// translation unit, whether a root's code is scoped, and whether an
+/// operation is a sink of a phase flag's holder. Every exit of a gate
+/// function passes one (the lint silent-exit-lint.py); the debug modes `dump`
+/// and `reasons` print each (gateName). SOLVER.md §9l's table says where each
+/// obligation is established. The debug mode `ungated` opens every gate (the
+/// rule runs wherever one of its annotations is spelled, every root is
+/// scoped): its reports must be the default's.
+enum class EGate : uint8_t {
+  /// The translation unit has an error that stops it from compiling: no
+  /// malterlib check analyses it (CONTRACTS.md §5.6).
+  UnitNotCompiled,
+  /// The translation unit declares no member the collection rule follows
+  /// (DMibActorEntries of a listed collection, also a class template's
+  /// member of a type that depends on its parameters; a pointer
+  /// DMibActorEntryCleared) and has no sink of a phase flag's holder: every
+  /// finding of the rule is about such a member or at such a sink.
+  RuleNotDeclared,
+  /// The rows run only for the sinks of a phase flag's holders (the unit
+  /// declares no member the collection rule follows, so no finding of a
+  /// collection can be made anywhere in it), and the root isn't code of a
+  /// declaration any recorded sink is written in (its parents out through
+  /// the declaration contexts; a lambda's call operator, a block), and no
+  /// sink is in a default argument or a default member initializer: no sink,
+  /// so no flag finding, is in its code.
+  FlagsOnlyNoSinkOwner,
+  /// The rows run only for the sinks of a phase flag's holders, and the
+  /// root's own code, where every flag finding is made, has no sink of the
+  /// closed list EFlagSink whose operand isn't proven no holder
+  /// (CFlowEngine::CFlagScan over the check's CFlagSinkRecord): each sink's
+  /// operand is of a class that holds no flag and no class of the unit
+  /// derived from it holds one, or is no class (a scalar, a pointer to one);
+  /// a type-erased one (`void *`, a pointer to a character or byte type)
+  /// only where the root names no holder of a phase flag (a pointer or
+  /// reference to one) and no call gives the erased pointer.
+  FlagsOnlyNoSink,
+  /// The root is a listed collection's or an owner's own code (a member
+  /// function of a class of NodeStableContainers, a buffer owner or an owner
+  /// of OwnerTypes, or of a class related to a listed container, or a closure
+  /// written in one): the lists decide what its functions do, at the user's
+  /// call (the configuration's trust, the definition's stated limit).
+  ListedOwnCode,
+  /// The root's code can hold no sink of the rows (rootMayChangeFixed): it
+  /// names no member the rows follow, makes no holder operation on a holder
+  /// (or a container of holders) of one, casts nothing to a listed container
+  /// or holder, calls no function that unlinks an entry by type or whose
+  /// summarized result is a view of a holder's object, and has no sink of a
+  /// phase flag's holder; and no maker seeded a capture of it with a place or
+  /// captured a closure into it. The rows' sinks are at places whose path
+  /// names such a member, which only such code forms.
+  NoPhaseSink,
+  /// A sink of the closed list EFlagSink whose operand is of no class with a
+  /// definition (a scalar, a pointer to one, an incomplete class): no flag
+  /// can be in it.
+  FlagSinkNoClass,
+  /// A sink of the closed list EFlagSink whose operand's class holds no
+  /// phase flag, and no class of the unit derived from it (at any depth)
+  /// holds one: no flag can be in what it acts on.
+  FlagSinkNoHolder,
+};
+
+/// The name of \p Reason (the debug modes' list).
+llvm::StringRef gateName(EGate Reason);
+
+/// One exit of a gate: the reason, the root (null for the translation unit or
+/// a sink) and where (a root's code, a sink; null for the translation unit).
+struct CGateExit {
+  EGate Reason = EGate::RuleNotDeclared;
+  const Decl *Root = nullptr;
+  const Stmt *At = nullptr;
+};
+
+/// The phase rows' gates as the check sets them: \p bUngated opens every
+/// gate (the debug mode `ungated`); \p Record, when set, is given each exit
+/// (the debug modes `dump` and `reasons`).
+struct CPhaseGates {
+  bool bUngated = false;
+  std::function<void(const CGateExit &)> Record;
+};
+
+/// Whether \p Declared is written with an annotation of the collection rule
+/// (DMibActorEntries, DMibActorEntriesOf, DMibActorEntryCleared,
+/// DMibActorPhaseFlag), whatever it is declared on: the debug mode `ungated`
+/// runs the rule in a unit that has one.
+bool phaseRuleSpelled(const Decl *Declared);
 
 /// One silent outcome: the root, the reason, and the instruction's source
 /// and position in its root's IR (the debug modes `dump` and `reasons` of

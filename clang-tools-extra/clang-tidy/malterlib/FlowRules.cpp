@@ -368,6 +368,13 @@ static bool writtenWith(const Decl *Declared, llvm::StringRef Kind) {
                       });
 }
 
+bool phaseRuleSpelled(const Decl *Declared) {
+  return writtenWith(Declared, AnnotationActorEntries) ||
+         writtenWith(Declared, AnnotationActorEntriesOf) ||
+         writtenWith(Declared, AnnotationActorEntryCleared) ||
+         writtenWith(Declared, AnnotationActorPhaseFlag);
+}
+
 bool declaredWith(const Decl *Declared, EAnnotation Annotation) {
   switch (Annotation) {
   case EAnnotation::StaticStorage:
@@ -13721,13 +13728,30 @@ bool CVerification::entriesOwnLocal(unsigned Place) {
   return true;
 }
 
+llvm::StringRef gateName(EGate Reason) {
+  switch (Reason) {
+#define G(Name)                                                                \
+  case EGate::Name:                                                            \
+    return #Name;
+    G(UnitNotCompiled)
+    G(RuleNotDeclared)
+    G(FlagsOnlyNoSinkOwner)
+    G(FlagsOnlyNoSink)
+    G(ListedOwnCode)
+    G(NoPhaseSink)
+    G(FlagSinkNoClass)
+    G(FlagSinkNoHolder)
+#undef G
+  }
+  return "?";
+}
+
 llvm::StringRef silentName(ESilent Reason) {
   switch (Reason) {
 #define D(Name)                                                                \
   case ESilent::Name:                                                          \
     return #Name;
     D(NoPhaseRows)
-    D(FlagsOnlyNoSink)
     D(OverBudget)
     D(ClosureNeverMade)
     D(ImplicitCopyRoot)
