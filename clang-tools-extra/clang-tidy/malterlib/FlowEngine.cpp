@@ -1229,14 +1229,9 @@ bool CFlowEngine::solveNeeded(const CRoot &Root, const CFunctionIR &IR,
       if (phaseScoped(Root))
         return true;
       continue;
-    // A removal the phase rule's walk found (CCaptureCredits::Removals): a
-    // root with an instruction lowered from one.
+    // A removal of a member a pointer is declared to be cleared with: the
+    // phase rows find it (entriesCleared), in the roots they scope.
     case ESite::Removal:
-      if (Removals)
-        for (const CBlock &Block : IR.Blocks)
-          for (const CInstruction &Made : Block.Instructions)
-            if (Made.Source && Removals->Sites.count(Made.Source))
-              return true;
       continue;
     // Judged on the function's own body, which a rule of these has only
     // where the root is in it (rowsOf): every such root.
@@ -1536,7 +1531,6 @@ void CFlowEngine::run(std::function<void(const CRowFinding &)> Report,
       Scratch.Proven = Credits.Proven;
       Scratch.Asked = &Into.Asked;
       Scratch.RemovesFrom = Credits.RemovesFrom;
-      Scratch.WalkRemovesFrom = Credits.WalkRemovesFrom;
       Scratch.bInPlaceAssumed = true;
       // (Its findings are dropped; the removals it meets aren't verified.)
       CFlowSolver Solver(*IR, Context, Contracts, *Defaults);
@@ -1578,8 +1572,6 @@ void CFlowEngine::run(std::function<void(const CRowFinding &)> Report,
   // the translation unit, when first asked.
   Credits.bListViews = Exclusions && Exclusions->bList;
   Credits.RemovesFrom = RemovesFrom;
-  Credits.WalkRemovesFrom = WalkRemovesFrom;
-  Credits.Removals = Removals;
   Credits.Silences = Silences;
   Credits.Keeps = Keeps;
   Credits.bConstCheckEnabled = CastAwayConst && CastAwayConst->bEnabled;
@@ -2148,8 +2140,6 @@ void CFlowEngine::run(std::function<void(const CRowFinding &)> Report,
   Credits.RootAsks = nullptr;
   Credits.EachAnnotated = nullptr;
   Credits.RemovesFrom = nullptr;
-  Credits.WalkRemovesFrom = nullptr;
-  Credits.Removals = nullptr;
   Credits.Silences = nullptr;
 }
 

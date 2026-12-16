@@ -189,10 +189,9 @@ enum class ESite : uint8_t {
   /// destructor of its class acting on `This` (FixedHolder).
   HolderChanged,
   /// A removal from a member some pointer of its class is declared
-  /// `DMibActorEntryCleared` of: an instruction lowered from what the phase
-  /// rule's one walk of the removals of a collection (ActorPhaseCheck
-  /// checkChange) found (CCaptureCredits::Removals), outside a constructor
-  /// or the destructor of the member's class acting on its object.
+  /// `DMibActorEntryCleared` of: what the phase rows find a removal of it
+  /// (CVerification::entriesCleared), outside a constructor or the
+  /// destructor of the member's class acting on its object.
   Removal,
   /// What a collection declared `DMibActorEntries` loses entries by (the
   /// phase rows' sinks 1 to 3): a call whose list effect on an operand
@@ -569,20 +568,6 @@ struct CRowFinding {
   /// expression: placed at what a cast converts, as written (the ninth
   /// review's message 10), and the type it converts to (FlowEntry).
   bool bConversion = false;
-};
-
-/// The phase rule's removal events of the members a pointer of their class is
-/// declared `DMibActorEntryCleared` of (ActorPhaseCheck: its one walk of what
-/// removes from a collection, checkChange, outside a constructor or the
-/// destructor of the member's class acting on its object): by the expression
-/// each is written as, the members it removes from. The rows of that
-/// annotation find each by the call or construction lowered from that
-/// expression (CInstruction::Source), never looked into.
-struct CRemovals {
-  llvm::DenseMap<const Stmt *, llvm::SmallVector<const FieldDecl *, 1>> Sites;
-  /// Those a call or construction of a verified root was lowered from; the
-  /// others are reported where they are written (nothing verified them).
-  llvm::DenseSet<const Stmt *> Met;
 };
 
 /// Why a judgement of the phase rows ends without a report (Assignment 75):
@@ -992,16 +977,6 @@ struct CCaptureCredits {
   /// destructor). There the entries rule's refinements credit nothing
   /// (CONTRACTS.md §2.3, after the re-audit of the refinements); unset: never.
   std::function<bool(const Decl *Owner, const FieldDecl *Member)> RemovesFrom;
-  /// Of malterlib-actor-phase's `union` mode: whether its walk accepts a
-  /// removal from \p Member in the root of \p Owner by the call's own fresh
-  /// key (its record, OwnerRemovals). The entries rule's credits take it as
-  /// a removal (removesFromMember), the phase rows don't (they credit a
-  /// removal by its fresh key per removal themselves); unset: never.
-  std::function<bool(const Decl *Owner, const FieldDecl *Member)>
-      WalkRemovesFrom;
-  /// The phase rule's removal events of the members a pointer of their class
-  /// is declared `DMibActorEntryCleared` of (CRemovals); unset: none.
-  CRemovals *Removals = nullptr;
   /// Of the phase rows: each silent outcome of a judgement (CSilence), in
   /// the roots whose findings are reported; unset: none recorded.
   std::function<void(const CSilence &)> Silences;

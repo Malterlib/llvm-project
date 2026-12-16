@@ -201,9 +201,7 @@ CEngineRun runFlowEngine(
     llvm::function_ref<bool(const flow::CRowFinding &)> Credited,
     std::function<bool(const Decl *Owner, const FieldDecl *Member)> RemovesFrom,
     const CCastAwayConstOptions *CastAwayConst, const CKeepsOptions *Keeps,
-    flow::CRemovals *Removals, const CListLists *Lists,
-    std::function<bool(const Decl *Owner, const FieldDecl *Member)>
-        WalkRemovesFrom,
+    const CListLists *Lists,
     std::function<void(const flow::CSilence &)> Silences,
     const llvm::DenseSet<const Stmt *> *FlagSinks) {
   CEngineRun Run;
@@ -329,8 +327,6 @@ CEngineRun runFlowEngine(
   NewEngine.bPhaseFlagsOnly = bPhaseFlagsOnly;
   NewEngine.FlagSinks = FlagSinks;
   NewEngine.RemovesFrom = std::move(RemovesFrom);
-  NewEngine.WalkRemovesFrom = std::move(WalkRemovesFrom);
-  NewEngine.Removals = Removals;
   NewEngine.Silences = std::move(Silences);
   NewEngine.Lists = Lists;
   NewEngine.CastAwayConst = CastAwayConst;

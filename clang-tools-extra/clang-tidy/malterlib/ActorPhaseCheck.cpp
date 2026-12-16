@@ -35,9 +35,6 @@ ActorPhaseCheck::ActorPhaseCheck(StringRef Name, ClangTidyContext *Context)
       DebugExclusions(Options.get("DebugExclusions", "")),
       DebugNoNamedOwnObject(Options.get("DebugNoNamedOwnObject", "")),
       DebugPhaseRowsOption(Options.get("DebugPhaseRows", "on")),
-      DebugPhaseRows(DebugPhaseRowsOption == "dump"      ? "union"
-                     : DebugPhaseRowsOption == "reasons" ? "on"
-                                                         : DebugPhaseRowsOption),
       DebugBodilessHolders(Options.get("DebugBodilessHolders", "")),
       PhaseWorkBudget(Options.get<uint64_t>("PhaseWorkBudget", 250000000)),
       PhasePlaceBudget(Options.get<uint64_t>("PhasePlaceBudget", 300000)),
@@ -172,7 +169,6 @@ static bool hasOwnActorParameter(const FunctionDecl *Function) {
                                   });
 }
 
-static bool holdsWalkedType(QualType Type, const ASTContext &Context);
 
 namespace {
 /// Whether \p Function has a parameter with an annotation of any kind.
@@ -206,155 +202,6 @@ AST_MATCHER(CXXConstructExpr, constructsOwnActorParameter) {
 /// of their own.
 AST_MATCHER(CallExpr, callsConstruct) {
   return isConstructionFunction(Node.getDirectCallee());
-}
-
-/// What a cast of a kind makes of what it is given, for the representation
-/// rule (checkRepresentationCast).
-enum class ERepresentation {
-  /// Not of an address or an object, or nothing through which an object can
-  /// be written: a number, a null, a member pointer, a test, discarded, a
-  /// conversion by a function, code not instantiated.
-  None,
-  /// The same address or value, as the same object or one of a related
-  /// class, which the phase rule's walk follows.
-  Same,
-  /// The address's bits as another object pointer, an integer or another
-  /// type: a view of the representation of what it points to.
-  View,
-  /// An object itself, a glvalue, as another type (`reinterpret_cast<T &>`):
-  /// a view of its representation.
-  ObjectView
-};
-
-/// The closed list of clang's cast kinds (OperationKinds.def), whatever the
-/// class of the cast expression: implicit, C-style, functional, named
-/// (static, dynamic, reinterpret, const, address space), Objective-C bridged,
-/// or `__builtin_bit_cast` (BuiltinBitCastExpr). A `dynamic_cast` is decided
-/// by what it casts to, \p To: to `void *` it gives the untyped address of the
-/// most derived object, a view; to a class, the same object.
-ERepresentation representationOf(CastKind Kind, QualType To) {
-  switch (Kind) {
-  case CK_Dynamic:
-    return !To.isNull() && To->isPointerType() &&
-                   To->getPointeeType()->isVoidType()
-               ? ERepresentation::View
-               : ERepresentation::Same;
-  case CK_BitCast:
-  case CK_LValueToRValueBitCast:
-  case CK_PointerToIntegral:
-  case CK_AddressSpaceConversion:
-  case CK_ToUnion:
-  case CK_CPointerToObjCPointerCast:
-  case CK_BlockPointerToObjCPointerCast:
-  case CK_AnyPointerToBlockPointerCast:
-    return ERepresentation::View;
-  case CK_LValueBitCast:
-  case CK_ObjCObjectLValueCast:
-    return ERepresentation::ObjectView;
-  case CK_NoOp:
-  case CK_LValueToRValue:
-  case CK_DerivedToBase:
-  case CK_UncheckedDerivedToBase:
-  case CK_BaseToDerived:
-  case CK_ArrayToPointerDecay:
-  case CK_AtomicToNonAtomic:
-  case CK_NonAtomicToAtomic:
-  case CK_ARCProduceObject:
-  case CK_ARCConsumeObject:
-  case CK_ARCReclaimReturnedObject:
-  case CK_ARCExtendBlockObject:
-  case CK_CopyAndAutoreleaseBlockObject:
-    return ERepresentation::Same;
-  case CK_Dependent:
-  case CK_FunctionToPointerDecay:
-  case CK_NullToPointer:
-  case CK_NullToMemberPointer:
-  case CK_BaseToDerivedMemberPointer:
-  case CK_DerivedToBaseMemberPointer:
-  case CK_MemberPointerToBoolean:
-  case CK_ReinterpretMemberPointer:
-  case CK_UserDefinedConversion:
-  case CK_ConstructorConversion:
-  case CK_IntegralToPointer:
-  case CK_PointerToBoolean:
-  case CK_ToVoid:
-  case CK_MatrixCast:
-  case CK_VectorSplat:
-  case CK_IntegralCast:
-  case CK_IntegralToBoolean:
-  case CK_IntegralToFloating:
-  case CK_FloatingToFixedPoint:
-  case CK_FixedPointToFloating:
-  case CK_FixedPointCast:
-  case CK_FixedPointToIntegral:
-  case CK_IntegralToFixedPoint:
-  case CK_FixedPointToBoolean:
-  case CK_FloatingToIntegral:
-  case CK_FloatingToBoolean:
-  case CK_BooleanToSignedIntegral:
-  case CK_FloatingCast:
-  case CK_FloatingRealToComplex:
-  case CK_FloatingComplexToReal:
-  case CK_FloatingComplexToBoolean:
-  case CK_FloatingComplexCast:
-  case CK_FloatingComplexToIntegralComplex:
-  case CK_IntegralRealToComplex:
-  case CK_IntegralComplexToReal:
-  case CK_IntegralComplexToBoolean:
-  case CK_IntegralComplexCast:
-  case CK_IntegralComplexToFloatingComplex:
-  case CK_BuiltinFnToFnPtr:
-  case CK_ZeroToOCLOpaqueType:
-  case CK_IntToOCLSampler:
-  case CK_HLSLVectorTruncation:
-  case CK_HLSLMatrixTruncation:
-  case CK_HLSLArrayRValue:
-  case CK_HLSLElementwiseCast:
-  case CK_HLSLAggregateSplatCast:
-    return ERepresentation::None;
-  }
-  return ERepresentation::None;
-}
-
-/// Whether \p Call is the standard library's bit cast, `std::bit_cast`,
-/// the builtin's form at its call.
-bool isStandardBitCast(const CallExpr *Call) {
-  const FunctionDecl *Callee = Call ? Call->getDirectCallee() : nullptr;
-  return Callee && Call->getNumArgs() == 1 && Callee->isInStdNamespace() &&
-         Callee->getIdentifier() && Callee->getName() == "bit_cast";
-}
-
-/// Matches what may designate an object that holds annotated collections or
-/// phase flags (holdsWalkedType): a glvalue of class type, `mp_State`,
-/// `mp_States[1]`, `*pState`, `this->*pm`, a call giving one by reference;
-/// not one that only passes another on (parentheses, a cast, a temporary),
-/// nor a local reference, an alias whose initializer's walk follows it; or
-/// `this`, but not as the object of a member it names. One test, of every
-/// such expression of a translation unit.
-AST_MATCHER(Expr, mayDesignateHolder) {
-  if (Node.getType().isNull())
-    return false;
-  const ASTContext &Context = Finder->getASTContext();
-  if (const auto *This = dyn_cast<CXXThisExpr>(&Node))
-    return !This->isImplicit() &&
-           holdsWalkedType(This->getType()->getPointeeType(), Context);
-  if (!Node.isGLValue() ||
-      !Node.getType()->getBaseElementTypeUnsafe()->isRecordType() ||
-      isa<ParenExpr, CastExpr, MaterializeTemporaryExpr, CXXBindTemporaryExpr,
-          ExprWithCleanups, OpaqueValueExpr>(Node))
-    return false;
-  if (const auto *Ref = dyn_cast<DeclRefExpr>(&Node))
-    if (const auto *Local = dyn_cast<VarDecl>(Ref->getDecl());
-        Local && Local->hasLocalStorage() && !isa<ParmVarDecl>(Local) &&
-        Local->getType()->isReferenceType())
-      return false;
-  // A move or forward function passes on what it is given, which the walk of
-  // that follows through it, `fg_Move(mp_State)`.
-  if (const auto *Call = dyn_cast<CallExpr>(&Node);
-      Call && Call->getNumArgs() == 1 &&
-      isMoveOrForwardFunction(calleeName(Call)))
-    return false;
-  return holdsWalkedType(Node.getType(), Context);
 }
 
 /// Whether an object of \p Type (or what it points to, with \p bPointee)
@@ -550,25 +397,6 @@ void ActorPhaseCheck::registerMatchers(MatchFinder *Finder) {
                unless(isInUnevaluatedContext()))
           .bind("exchange"),
       this);
-  // A call of a function that unlinks an entry it is given from whatever list
-  // holds it (EntryUnlinkingMethods), by the function's name; its entry and
-  // class are told at the end of the unit (checkEntryUnlinking).
-  {
-    std::vector<std::string> Unlinking;
-    for (StringRef Entry : vocabulary().EntryUnlinkingMethods.names())
-      Unlinking.push_back(
-          Entry.split('=').first.trim().rsplit("::").second.empty()
-              ? Entry.split('=').first.trim().str()
-              : Entry.split('=').first.trim().rsplit("::").second.str());
-    // (Not with the phase rows, DebugPhaseRows `on`: their sink 7.)
-    if (!Unlinking.empty() && DebugPhaseRows != "on")
-      Finder->addMatcher(
-          callExpr(isMemberCallExpr(),
-                   callee(cxxMethodDecl(hasIdentifierName(Unlinking))),
-                   unless(isInUnevaluatedContext()))
-              .bind("unlinking"),
-          this);
-  }
   // Clearing a pointer that owns an object holding annotated collections,
   // like `mp_pState.f_Clear()` of a `TCUniquePointer<CState>`, destroys them,
   // and detaching it, `mp_pState.f_Detach()`, gives them to what can. So does
@@ -589,28 +417,6 @@ void ActorPhaseCheck::registerMatchers(MatchFinder *Finder) {
                                        unless(isInUnevaluatedContext()))
                          .bind("destroy"),
                      this);
-  // An object that holds annotated collections or phase flags (a holder, the
-  // actor through `this`), where it is named: its address is walked as the
-  // collection's own aliases are, to what writes its bytes, makes an object
-  // there or ends it, and to a view of its representation (holderSink).
-  // By the kinds of expression that can (not every expression, whose count
-  // the matcher would cost on).
-  // (Not with the phase rows, DebugPhaseRows `on`: their holders' sinks 3 to
-  // 6, and the phase flags a holder holds, entriesFlag.)
-  if (DebugPhaseRows != "on") {
-    const auto Origin = allOf(mayDesignateHolder(),
-                              unless(isInUnevaluatedContext()));
-    Finder->addMatcher(declRefExpr(Origin).bind("holderOrigin"), this);
-    Finder->addMatcher(memberExpr(Origin).bind("holderOrigin"), this);
-    Finder->addMatcher(arraySubscriptExpr(Origin).bind("holderOrigin"), this);
-    Finder->addMatcher(unaryOperator(Origin).bind("holderOrigin"), this);
-    Finder->addMatcher(binaryOperator(Origin).bind("holderOrigin"), this);
-    Finder->addMatcher(conditionalOperator(Origin).bind("holderOrigin"), this);
-    Finder->addMatcher(binaryConditionalOperator(Origin).bind("holderOrigin"),
-                       this);
-    Finder->addMatcher(callExpr(Origin).bind("holderOrigin"), this);
-    Finder->addMatcher(cxxThisExpr(Origin).bind("holderOrigin"), this);
-  }
   // (Assignment 84) A sink of a holder of a phase flag: the phase rows run in
   // the translation unit, each recorded (PhaseFlagSinks).
   {
@@ -807,40 +613,9 @@ static QualType returnedType(const DynTypedNode &Parent, const Expr *Use,
                   : Enclosing->getReturnType();
 }
 
-/// The collections declared with DMibActorEntries that an object of \p Type
-/// holds, also in its members and bases.
-static void heldCollections(QualType Type,
-                            llvm::SmallVectorImpl<const FieldDecl *> &Held);
-
-/// The phase flag that an object of \p Type holds, also in the objects it
-/// holds by value or owns through an owning pointer.
-static const FieldDecl *heldPhaseFlag(QualType Type);
-
-
-
 /// Whether \p Field is declared `DMibSetInConstructor`, which is verified as
 /// const would be: not `mutable`, nor a reference, whose referent isn't part
 /// of the object. A member that is const itself the compiler verifies.
-/// Of a member the phase rule's walk of what removes from a collection follows
-/// only to record its removals for the pointers declared
-/// `DMibActorEntryCleared` of it (it isn't declared `DMibActorEntries`): no
-/// phase is judged (checkChange).
-static constexpr unsigned ActorPhase_ClearedOnly = 1u << 30;
-
-/// The phases the walk of what removes from \p Declared judges: its
-/// `DMibActorEntries(...)`; of a member a pointer of its class is declared
-/// `DMibActorEntryCleared` of and that isn't declared so,
-/// ActorPhase_ClearedOnly; none otherwise.
-static std::optional<unsigned> walkedPhases(const Decl *Declared) {
-  if (std::optional<unsigned> Phases =
-          annotatedPhases(Declared, AnnotationActorEntries))
-    return Phases;
-  if (const auto *Field = dyn_cast_or_null<FieldDecl>(Declared);
-      Field && !entryClearedPointers(Field).empty())
-    return ActorPhase_ClearedOnly;
-  return std::nullopt;
-}
-
 static bool isFixedField(const FieldDecl *Field) {
   return !Field->isMutable() && !Field->getType()->isReferenceType() &&
          setInConstructorOfDeclaration(Field);
@@ -1285,15 +1060,6 @@ void ActorPhaseCheck::check(const MatchFinder::MatchResult &Result) {
         WrittenMisuses.insert({Written->getCanonicalDecl(), 41}).second)
       reportUnlisted(cast<NamedDecl>(Written), "DMibActorEntries", nullptr,
                      Field->getType());
-  // The members whose removals are judged or recorded (walkedPhases): an
-  // annotated one, or the member a pointer is declared to be cleared with.
-  // (Not with the phase rows, DebugPhaseRows `on`: only the walk reads them.)
-  if (const auto *Field = Result.Nodes.getNodeAs<FieldDecl>("annotatedField");
-      Field && !Field->getType()->isDependentType() && DebugPhaseRows != "on")
-    for (const FieldDecl *Walked : {Field, creditedEntryCleared(Field)})
-      if (Walked && !Walked->getType()->isDependentType() &&
-          walkedPhases(Walked) && !llvm::is_contained(WalkedMembers, Walked))
-        WalkedMembers.push_back(Walked);
   // The class rule (checkEntriesOfClass) of a class that declares a pointer
   // member of either kind that holds entries of a member: DMibActorEntriesOf
   // or DMibActorEntryCleared, not a misuse.
@@ -2167,10 +1933,6 @@ void ActorPhaseCheck::check(const MatchFinder::MatchResult &Result) {
         Through = Deref;
     if (annotatedPhases(Field, AnnotationActorPhaseFlag))
       checkFlagUse(Through, Field, Context);
-    else if (std::optional<unsigned> Phases =
-                 walkedPhases(Field))
-      checkEntriesUse(Through, Field, *Phases, Context, 0,
-                      Getter->getImplicitObjectArgument());
     return;
   }
   if (const auto *Ref = Result.Nodes.getNodeAs<DeclRefExpr>("fieldRef")) {
@@ -2205,15 +1967,6 @@ void ActorPhaseCheck::check(const MatchFinder::MatchResult &Result) {
     const auto *Pointer = Converted->getType()->getAs<MemberPointerType>();
     if (!Pointer)
       return;
-    if (Cleared && !Pointer->getPointeeType().isConstQualified()) {
-      const FunctionDecl *Enclosing = enclosingPhaseFunction(Ref, Context);
-      if (!(Enclosing && Enclosing->isDependentContext())) {
-        llvm::SmallVector<const FieldDecl *, 1> &Members =
-            ClearedRemovals.Sites[Ref];
-        if (!llvm::is_contained(Members, Field))
-          Members.push_back(Field);
-      }
-    }
     if (!Flag && !Entries && !Fixed && !EntriesOfField)
       return;
     // Also to const: a pointer to an annotated member formed (B), which the
@@ -2334,16 +2087,10 @@ void ActorPhaseCheck::check(const MatchFinder::MatchResult &Result) {
             : nullptr;
     const auto *Field =
         Member ? dyn_cast<FieldDecl>(Member->getMemberDecl()) : nullptr;
-    if (!Field ||
-        (!annotatedPhases(Field, AnnotationActorPhaseFlag) &&
-         !walkedPhases(Field)) ||
+    if (!Field || !annotatedPhases(Field, AnnotationActorPhaseFlag) ||
         Unevaluated(Ref))
       return;
-    if (annotatedPhases(Field, AnnotationActorPhaseFlag))
-      checkFlagUse(Ref, Field, Context);
-    else if (std::optional<unsigned> Phases =
-                 walkedPhases(Field))
-      checkEntriesUse(Ref, Field, *Phases, Context, 0, Member->getBase());
+    checkFlagUse(Ref, Field, Context);
     return;
   }
   if (const auto *Ref = Result.Nodes.getNodeAs<DeclRefExpr>("variableRef")) {
@@ -2372,25 +2119,12 @@ void ActorPhaseCheck::check(const MatchFinder::MatchResult &Result) {
     // `mp_pInternal->~CInternal()`.
     if (const Expr *Object = Destroy->getImplicitObjectArgument()) {
       checkFlagHolderAssignment(Destroy, Object, Context,
-                                /*Pointee=*/Destroy->isArrow(),
-                                /*Destroys=*/true);
+                                /*Pointee=*/Destroy->isArrow());
     }
     return;
   }
   if (const auto *Sink = Result.Nodes.getNodeAs<Expr>("flagSink")) {
     PhaseFlagSinks.insert(Sink);
-    return;
-  }
-  if (const auto *Origin = Result.Nodes.getNodeAs<Expr>("holderOrigin")) {
-    QualType Type = Origin->getType();
-    if (isa<CXXThisExpr>(Origin))
-      Type = Type->getPointeeType();
-    checkEntriesUse(Origin, CWalked::holder(Origin, Type), 0, Context, 0,
-                    nullptr);
-    return;
-  }
-  if (const auto *Unlinking = Result.Nodes.getNodeAs<CallExpr>("unlinking")) {
-    UnlinkingCalls.push_back(Unlinking);
     return;
   }
   if (const auto *Swap = Result.Nodes.getNodeAs<CallExpr>("swap")) {
@@ -2451,8 +2185,7 @@ void ActorPhaseCheck::check(const MatchFinder::MatchResult &Result) {
   // Only a member that is annotated, which most aren't.
   if (!(isa<CXXMethodDecl>(Decl) &&
         annotatedPhases(Decl, AnnotationActorPhase)) &&
-      !annotatedPhases(Decl, AnnotationActorPhaseFlag) &&
-      !(isa<FieldDecl>(Decl) && walkedPhases(Decl)))
+      !annotatedPhases(Decl, AnnotationActorPhaseFlag))
     return;
   if (Unevaluated(Member))
     return;
@@ -2480,15 +2213,8 @@ void ActorPhaseCheck::check(const MatchFinder::MatchResult &Result) {
     }
     return;
   }
-  if (annotatedPhases(Decl, AnnotationActorPhaseFlag)) {
+  if (annotatedPhases(Decl, AnnotationActorPhaseFlag))
     checkFlagUse(Member, Decl, Context);
-    return;
-  }
-  if (const auto *Field = dyn_cast<FieldDecl>(Decl)) {
-    if (std::optional<unsigned> Phases =
-            walkedPhases(Field))
-      checkEntriesUse(Member, Field, *Phases, Context, 0, nullptr);
-  }
 }
 
 void ActorPhaseCheck::reportVerificationAt(const CVerifyFinding &Finding,
@@ -2612,14 +2338,6 @@ void ActorPhaseCheck::reportVerificationAt(const CVerifyFinding &Finding,
 void ActorPhaseCheck::onEndOfTranslationUnit() {
   // Nothing in a translation unit with an error that stops it from compiling
   // (CONTRACTS.md §5.6).
-  // Before the new engine, which verifies the cleared pointers of the
-  // removals they record.
-  // (Not with the phase rows reporting, DebugPhaseRows: on: their sink 7.)
-  if (Unit && DebugPhaseRows != "on")
-    for (const CallExpr *Call : UnlinkingCalls)
-      checkEntryUnlinking(Call, *Unit);
-  UnlinkingCalls.clear();
-  WalkedMembers.clear();
   if (Unit && hasUncompilableErrors(*Unit)) {
     if (!DebugExclusions.empty())
       llvm::outs() << "exclusion-engine not run: the translation unit has "
@@ -2644,10 +2362,6 @@ void ActorPhaseCheck::onEndOfTranslationUnit() {
         flow::dumpIR(*IR, llvm::outs(), SM);
     }
   }
-  ClearedRemovals.Sites.clear();
-  ClearedRemovals.Met.clear();
-  OwnerRemovals.clear();
-  WalkReports.clear();
   if (bOwnActorConstructors)
     for (const Expr *Given : OwnActorUnknownConstructs)
       diag(Given->getExprLoc(),
@@ -2666,13 +2380,6 @@ static bool rootRemovesFrom(const Decl *Owner, const FieldDecl *Member,
 static std::string diagnosticName(const NamedDecl *Named, ASTContext &Context);
 
 void ActorPhaseCheck::runNewEngine(ASTContext &Context) {
-  const bool bPhaseRows = DebugPhaseRows == "on" ||
-                          DebugPhaseRows == "both" ||
-                          DebugPhaseRows == "union";
-  // The walk's removal events: without the phase rows, and in the `union`
-  // mode with the rows' own (the cleared pointers are verified at the
-  // removals either finds).
-  const bool bWalkEvents = !bPhaseRows || DebugPhaseRows == "union";
   const llvm::ArrayRef<flow::CRow> Rules[] = {
       flow::staticStorageRows(), flow::actorEntriesOfRows(),
       flow::returnsPartRows(),   flow::notGivenBackRows(),
@@ -2680,8 +2387,7 @@ void ActorPhaseCheck::runNewEngine(ASTContext &Context) {
       flow::actorEntriesRows()};
   CEngineRun Run = runFlowEngine(
       Context,
-      llvm::ArrayRef<llvm::ArrayRef<flow::CRow>>(Rules).drop_back(
-          bPhaseRows ? 0 : 1),
+      llvm::ArrayRef<llvm::ArrayRef<flow::CRow>>(Rules),
       DebugExclusions,
       [](const flow::CRowFinding &Finding) {
         switch (Finding.Annotation) {
@@ -2708,43 +2414,21 @@ void ActorPhaseCheck::runNewEngine(ASTContext &Context) {
         }
       },
       // The phase rule's own test, asked by the entries rule (CONTRACTS.md
-      // §2.3 (a)): once per root and member. Also, without the phase rows, a
-      // function that removes from the member by its own fresh key
-      // (OwnerRemovals, the walk's record); the rows credit such a removal
-      // per removal themselves (CVerification::entriesFreshKey).
-      [&Context, this, bPhaseRows,
+      // §2.3 (a)): once per root and member (the rows credit a removal by
+      // the root's own fresh key per removal themselves,
+      // CVerification::entriesFreshKey).
+      [&Context,
        Cache = std::make_shared<
            llvm::DenseMap<std::pair<const Decl *, const FieldDecl *>, bool>>()](
           const Decl *Owner, const FieldDecl *Member) {
         const auto [It, bNew] = Cache->try_emplace({Owner, Member}, false);
-        if (bNew) {
-          const Stmt *Body = Owner ? Owner->getBody() : nullptr;
-          It->second =
-              rootRemovesFrom(Owner, Member, Context) ||
-              (!bPhaseRows && Body &&
-               OwnerRemovals.contains(
-                   {enclosingPhaseFunction(Body, Context), Member}));
-        }
+        if (bNew)
+          It->second = rootRemovesFrom(Owner, Member, Context);
         return It->second;
       },
-      // With the phase rows, their removals are the events the cleared
-      // pointers are verified against (Assignment 61 item 3): the walk's
-      // record isn't used, but in the `union` mode, where both are.
-      &CastAwayConst, nullptr, bWalkEvents ? &ClearedRemovals : nullptr,
-      bPhaseRows ? &PhaseLists : nullptr,
-      // The `union` mode: the entries rule's credits also see the removals
-      // the walk accepts by the call's own fresh key (OwnerRemovals), the
-      // rows' fresh keys aside: a credit holds only where neither engine
-      // finds a removal.
-      DebugPhaseRows == "union"
-          ? std::function<bool(const Decl *, const FieldDecl *)>(
-                [this](const Decl *Owner, const FieldDecl *Member) {
-                  const Stmt *Body = Owner ? Owner->getBody() : nullptr;
-                  return Body && Unit &&
-                         OwnerRemovals.contains(
-                             {enclosingPhaseFunction(Body, *Unit), Member});
-                })
-          : std::function<bool(const Decl *, const FieldDecl *)>(),
+      // The phase rows' removals are the events the cleared pointers are
+      // verified against (Assignment 61 item 3).
+      &CastAwayConst, nullptr, &PhaseLists,
       // The debug modes `dump` and `reasons`: each silent outcome of the
       // phase rows' judgements (Assignment 75), listed below.
       DebugPhaseRowsOption == "dump" || DebugPhaseRowsOption == "reasons"
@@ -2753,9 +2437,9 @@ void ActorPhaseCheck::runNewEngine(ASTContext &Context) {
                   Silences.push_back(Silence);
                 })
           : std::function<void(const flow::CSilence &)>(),
-      // (Assignment 84) With the phase rows: where the unit has a sink of a
-      // holder of a phase flag, they run, annotated collections or not.
-      bPhaseRows ? &PhaseFlagSinks : nullptr);
+      // (Assignment 84) Where the unit has a sink of a holder of a phase
+      // flag, the phase rows run, annotated collections or not.
+      &PhaseFlagSinks);
   // (The debug modes `dump` and `reasons`: each root's silent outcomes, by
   // reason, with the instruction's position: its block and index in the
   // root's IR, and its source.)
@@ -2778,40 +2462,13 @@ void ActorPhaseCheck::runNewEngine(ASTContext &Context) {
       llvm::outs() << Line << "\n";
     Silences.clear();
   }
-  // A removal no verified root has an instruction of (code the engine
-  // refused, or a removal it doesn't lower as a call or a construction, like
-  // a pointer to the member formed): nothing verified that the pointers are
-  // cleared there.
-  if (Run.bRan && bWalkEvents) {
-    std::vector<std::tuple<SourceLocation, const FieldDecl *, const Stmt *>>
-        Unmet;
-    for (const auto &[Site, Members] : ClearedRemovals.Sites)
-      if (!ClearedRemovals.Met.contains(Site))
-        for (const FieldDecl *Member : Members)
-          Unmet.push_back({Site->getBeginLoc(), Member, Site});
-    llvm::sort(Unmet, [&](const auto &A, const auto &B) {
-      return Context.getSourceManager().isBeforeInTranslationUnit(
-          std::get<0>(A), std::get<0>(B));
-    });
-    for (const auto &[At, Member, Site] : Unmet) {
-      recordWalkReport(Member, At, EWalkKind::Cleared, Site);
-      for (const FieldDecl *Pointer : entryClearedPointers(Member))
-        diag(At, "%0 can lose an entry here in a way that isn't followed, so "
-                 "nothing verifies that %1, declared to be cleared with the "
-                 "entry it points to (%2), is cleared in the same synchronous "
-                 "step; remove the entry by a call on %0 itself")
-            << Member << Pointer
-            << flow::annotationName(flow::EAnnotation::ActorEntryCleared);
-    }
-  }
   // One defect, one report (the ninth review's message 7; the rows alone): a
   // hand-out that a removal of the same member is reached through, its view
   // put in the local whose pointer the removal loads, or its conversion the
   // value the removal is given, is a note of the removal's report.
   llvm::DenseMap<size_t, llvm::SmallVector<size_t, 1>> NotesOf;
   llvm::DenseSet<size_t> Noted;
-  if (DebugPhaseRows == "on")
-    for (size_t i = 0; i < Run.Findings.size(); ++i) {
+  for (size_t i = 0; i < Run.Findings.size(); ++i) {
       const CStaticFinding &HandOut = Run.Findings[i];
       if (HandOut.Annotation != flow::EAnnotation::ActorEntries ||
           HandOut.Kind != EStaticKind::Changed ||
@@ -2880,11 +2537,8 @@ void ActorPhaseCheck::reportStatic(const CStaticFinding &Each,
   // (Assignment 84) The phase flags' rule for a holder of a phase flag moved
   // out, made again where it is, or ended by `delete`, wherever the phase
   // rows reach it: the texts the holder walk had (checkMovedOut,
-  // checkFlagHolderAssignment). Only with DebugPhaseRows `on`; in the other
-  // modes the walk reports them.
+  // checkFlagHolderAssignment).
   case EStaticKind::PhaseFlag:
-    if (DebugPhaseRows != "on")
-      return;
     if (Each.bFlagMovedOut)
       diag(Each.At,
            "moving the object out takes %0, the flag of a phase, which is "
@@ -2900,15 +2554,9 @@ void ActorPhaseCheck::reportStatic(const CStaticFinding &Each,
     return;
   case EStaticKind::Changed:
   case EStaticKind::HolderChanged: {
-    // The phase rows (DebugPhaseRows): the walk's texts of a change
-    // (checkChange), prefixed in the mode that reports both.
+    // The phase rows: the texts of a change.
     if (Each.Annotation == flow::EAnnotation::ActorEntries) {
       const auto *Field = dyn_cast_or_null<FieldDecl>(Each.Declared);
-      // (The `union` mode: the walk's report of the member on that line
-      // stands alone.)
-      if (DebugPhaseRows == "union" &&
-          walkReported(Field, Each.At, EWalkKind::Changed, Each.Site))
-        return;
       const std::optional<unsigned> Phases =
           Field ? annotatedPhases(Field, AnnotationActorEntries)
                 : std::nullopt;
@@ -2920,51 +2568,49 @@ void ActorPhaseCheck::reportStatic(const CStaticFinding &Each,
       const NamedDecl *Where = Each.Where ? Each.Where : Field->getParent();
       const std::string WhereName = diagnosticName(Where, Context);
       const unsigned EntryPhases = *Phases & ~ActorPhase_Owner;
-      const StringRef Prefix =
-          DebugPhaseRows == "both" ? "phase rows: " : "";
       // A hand-out judged as a change where it is made (R2's list): what
       // happened, then the rule (the ninth review's messages 3 to 5, 8;
       // MESSAGES.md's hand-out rows). Owner is no phase: it is named by its
       // own clause.
       if (Each.HandOut != flow::EHandOut::None) {
-        std::string Format = "%0%1 ";
+        std::string Format = "%0 ";
         switch (Each.HandOut) {
         case flow::EHandOut::None:
         case flow::EHandOut::Kept:
-          Format += "is kept here in memory that outlives %3, through which "
+          Format += "is kept here in memory that outlives %2, through which "
                     "it can lose entries later";
           break;
         case flow::EHandOut::KeptInMember:
-          Format += "is kept here in the member %2, through which it can "
-                    "lose entries after %3 returns";
+          Format += "is kept here in the member %1, through which it can "
+                    "lose entries after %2 returns";
           break;
         case flow::EHandOut::KeptByObject:
           Format += Each.HandOutTo
-                        ? "is kept here by the %2 constructed from it, which "
-                          "can remove from it after %3 returns"
+                        ? "is kept here by the %1 constructed from it, which "
+                          "can remove from it after %2 returns"
                         : "is kept here by the object constructed from it, "
-                          "which can remove from it after %3 returns";
+                          "which can remove from it after %2 returns";
           break;
         case flow::EHandOut::PutInCaptured:
           Format += Each.HandOutTo
-                        ? "is put here in %2, which a lambda captures by "
+                        ? "is put here in %1, which a lambda captures by "
                           "reference and can use after this"
                         : "is put here in a local that a lambda captures by "
                           "reference and can use after this";
           break;
         case flow::EHandOut::Captured:
-          Format += "is captured here by %2, which can run after %3 returns";
+          Format += "is captured here by %1, which can run after %2 returns";
           break;
         case flow::EHandOut::Given:
           Format += Each.HandOutTo
                         ? "is given here by non-const reference or pointer "
-                          "to %2, which may remove from it"
+                          "to %1, which may remove from it"
                         : "is given here by non-const reference or pointer to "
                           "a function that may remove from it";
           break;
         case flow::EHandOut::Returned:
           Format += "is returned here by non-const reference or pointer, so "
-                    "the callers of %3 can remove from it anywhere";
+                    "the callers of %2 can remove from it anywhere";
           break;
         // (Assignment 83, T1 and T7) A local whose address leaves.
         case flow::EHandOut::PutInEscaped:
@@ -2973,16 +2619,16 @@ void ActorPhaseCheck::reportStatic(const CStaticFinding &Each,
             std::string Escaped;
             for (const char C : Via)
               Escaped += C == '%' ? std::string("%%") : std::string(1, C);
-            Format += "is put here in %2, whose address is given to " +
+            Format += "is put here in %1, whose address is given to " +
                       Escaped +
                       ", which can keep it, through which it can lose "
                       "entries later";
           } else if (Each.bLocalEscapes)
-            Format += "is put here in %2, whose address is kept where the "
+            Format += "is put here in %1, whose address is kept where the "
                       "check doesn't follow it, through which it can lose "
                       "entries later";
           else
-            Format += "is put here in a member of the local %2, which the "
+            Format += "is put here in a member of the local %1, which the "
                       "check doesn't follow, through which it can lose "
                       "entries later";
           break;
@@ -2990,7 +2636,7 @@ void ActorPhaseCheck::reportStatic(const CStaticFinding &Each,
           Format += Each.HandOutType.isNull()
                         ? "has its address converted here, through which it "
                           "can be changed anywhere"
-                        : "has its address converted here to %2, through "
+                        : "has its address converted here to %1, through "
                           "which it can be changed anywhere";
           break;
         }
@@ -3011,18 +2657,18 @@ void ActorPhaseCheck::reportStatic(const CStaticFinding &Each,
           What = diagnosticName(Each.HandOutTo, Context);
         if (!*Phases)
           Format += "; it is declared to never lose entries, but is changed "
-                    "here in %3 by this; use a pointer or reference to const";
+                    "here in %2 by this; use a pointer or reference to const";
         else if (!EntryPhases)
           Format += "; it is declared to lose entries only by the calls that "
-                    "added them, but is changed here in %3 by this; use a "
+                    "added them, but is changed here in %2 by this; use a "
                     "pointer or reference to const";
         else
-          Format += "; it is declared to lose entries only in %4, but is "
-                    "changed here in %3 by this; do this only in a function "
-                    "of %select{that phase|those phases}5 (DMibActorPhase), "
+          Format += "; it is declared to lose entries only in %3, but is "
+                    "changed here in %2 by this; do this only in a function "
+                    "of %select{that phase|those phases}4 (DMibActorPhase), "
                     "or use a pointer or reference to const";
         diag(Each.At, Format)
-            << Prefix << Field << What << WhereName << phaseNames(EntryPhases)
+            << Field << What << WhereName << phaseNames(EntryPhases)
             << (llvm::popcount(EntryPhases) > 1);
         return;
       }
@@ -3046,47 +2692,47 @@ void ActorPhaseCheck::reportStatic(const CStaticFinding &Each,
       if (Each.Detail == flow::EChangeDetail::OtherObject && *Phases &&
           (*Phases & ~ActorPhase_Owner))
         diag(Each.At,
-             "%0%1 is declared to lose entries only in %2, but is changed "
-             "here in %3" + Also +
-                 "; a function of %select{that phase|those phases}4 "
+             "%0 is declared to lose entries only in %1, but is changed "
+             "here in %2" + Also +
+                 "; a function of %select{that phase|those phases}3 "
                  "(DMibActorPhase) may change it only on its own object")
-            << Prefix << Field << phaseNames(EntryPhases) << WhereName
+            << Field << phaseNames(EntryPhases) << WhereName
             << (llvm::popcount(EntryPhases) > 1);
       else if (Each.Detail == flow::EChangeDetail::FreshNotAdded &&
                !EntryPhases)
-        diag(Each.At, "%0%1 is declared to lose entries only by the calls "
-                      "that added them, but is changed here in %2; the key "
+        diag(Each.At, "%0 is declared to lose entries only by the calls "
+                      "that added them, but is changed here in %1; the key "
                       "was made here for it, but no entry was added with "
-                      "that key in %2")
-            << Prefix << Field << WhereName;
+                      "that key in %1")
+            << Field << WhereName;
       else if (Each.Detail == flow::EChangeDetail::FreshNotAdded)
         diag(Each.At,
-             "%0%1 is declared to lose entries only in %2, but is changed "
-             "here in %3; change it in a function of %select{that "
-             "phase|those phases}4 (DMibActorPhase); the key was made here "
-             "for it, but no entry was added with that key in %3")
-            << Prefix << Field << phaseNames(EntryPhases) << WhereName
+             "%0 is declared to lose entries only in %1, but is changed "
+             "here in %2; change it in a function of %select{that "
+             "phase|those phases}3 (DMibActorPhase); the key was made here "
+             "for it, but no entry was added with that key in %2")
+            << Field << phaseNames(EntryPhases) << WhereName
             << (llvm::popcount(EntryPhases) > 1);
       else if (!*Phases)
-        diag(Each.At, "%0%1 is declared to never lose entries, but is "
-                      "changed here in %2" + Also +
+        diag(Each.At, "%0 is declared to never lose entries, but is "
+                      "changed here in %1" + Also +
                           "; remove its entries only in its constructor or "
                           "destructor")
-            << Prefix << Field << WhereName;
+            << Field << WhereName;
       else if (!EntryPhases)
-        diag(Each.At, "%0%1 is declared to lose entries only by the calls "
-                      "that added them, but is changed here in %2" + Also +
+        diag(Each.At, "%0 is declared to lose entries only by the calls "
+                      "that added them, but is changed here in %1" + Also +
                           "; remove only the entry this call added, by its "
                           "fresh key")
-            << Prefix << Field << WhereName;
+            << Field << WhereName;
       else
         diag(Each.At,
-             "%0%1 is declared to lose entries only in %2, but is changed "
-             "here in %3" + Also +
+             "%0 is declared to lose entries only in %1, but is changed "
+             "here in %2" + Also +
                  "; change it in a function of %select{that phase|those "
-                 "phases}4 (DMibActorPhase)%select{|, or remove only the "
-                 "entry this call added, by its fresh key}5")
-            << Prefix << Field << phaseNames(EntryPhases) << WhereName
+                 "phases}3 (DMibActorPhase)%select{|, or remove only the "
+                 "entry this call added, by its fresh key}4")
+            << Field << phaseNames(EntryPhases) << WhereName
             << (llvm::popcount(EntryPhases) > 1)
             << ((*Phases & ActorPhase_Owner) != 0);
       return;
@@ -3106,13 +2752,8 @@ void ActorPhaseCheck::reportStatic(const CStaticFinding &Each,
   }
   case EStaticKind::Unproven:
   case EStaticKind::Unfollowed: {
-    // The phase rows' hand-out to what isn't followed (DebugPhaseRows): the
-    // walk's text (reportGivenAway).
+    // The phase rows' hand-out to what isn't followed.
     if (Each.Annotation == flow::EAnnotation::ActorEntries) {
-      if (DebugPhaseRows == "union" &&
-          walkReported(dyn_cast_or_null<FieldDecl>(Each.Declared), Each.At,
-                       EWalkKind::GivenAway, Each.Site))
-        return;
       // (Given to a call: the callee it is given to, as the walk's text names
       // it (the ninth review's message 1): a function or constructor the
       // call's written callee names; none through a pointer.)
@@ -3130,20 +2771,18 @@ void ActorPhaseCheck::reportStatic(const CStaticFinding &Each,
         To = Message->getMethodDecl();
       // (Assignment 83, T2) A handle of it kept in a member (H9 with H2).
       if (Each.HandOut == flow::EHandOut::KeptInMember && Each.HandOutTo) {
-        diag(Each.At, "%0%1 is kept here in the member %2 by an iterator or "
+        diag(Each.At, "%0 is kept here in the member %1 by an iterator or "
                       "a view of it, and so is given away here where the "
                       "check can't follow it, so removals from it can't be "
                       "checked (DMibActorEntries); use it only through what "
                       "the check follows")
-            << StringRef(DebugPhaseRows == "both" ? "phase rows: " : "")
             << Each.Declared << diagnosticName(Each.HandOutTo, Context);
         return;
       }
-      diag(Each.At, "%0%1 is given away here%select{|, to %3,}2 where the "
+      diag(Each.At, "%0 is given away here%select{|, to %2,}1 where the "
                     "check can't follow it, so removals from it can't be "
                     "checked (DMibActorEntries); use it only through what the "
                     "check follows")
-          << StringRef(DebugPhaseRows == "both" ? "phase rows: " : "")
           << Each.Declared << (To != nullptr)
           << (To ? diagnosticName(To, Context) : std::string());
       return;
@@ -3153,12 +2792,8 @@ void ActorPhaseCheck::reportStatic(const CStaticFinding &Each,
     if (Each.Annotation == flow::EAnnotation::ActorEntryCleared &&
         Each.Kind == CEngineFinding::EKind::Unproven) {
       // (The phase rows: a pointer to the member formed, through which a
-      // removal isn't followed. In the `union` mode the walk's report of a
-      // removal it found there that nothing verified stands alone.)
+      // removal isn't followed.)
       const FieldDecl *Member = entryClearedDeclaration(Each.Declared);
-      if (DebugPhaseRows == "union" &&
-          walkReported(Member, Each.At, EWalkKind::Cleared, Each.Site))
-        return;
       diag(Each.At, "%0 can lose an entry here in a way that isn't followed, "
                     "so nothing verifies that %1, declared to be cleared with "
                     "the entry it points to (%2), is cleared in the same "
@@ -3287,15 +2922,7 @@ void ActorPhaseCheck::reportStatic(const CStaticFinding &Each,
     return;
   }
   case EStaticKind::Refused: {
-    // (The `union` mode: a root the walk's rules refuse too is reported as
-    // without the phase rows, the walk's refusal alone; one only the rows
-    // refuse names them.)
-    llvm::SmallVector<flow::EAnnotation, 4> Rules = Each.Rules;
-    if (DebugPhaseRows == "union" &&
-        llvm::any_of(Rules, [](flow::EAnnotation Rule) {
-          return Rule != flow::EAnnotation::ActorEntries;
-        }))
-      llvm::erase(Rules, flow::EAnnotation::ActorEntries);
+    const llvm::SmallVector<flow::EAnnotation, 4> Rules = Each.Rules;
     if (Each.Declared)
       diag(Each.At, "%0 is not analysed by the malterlib checks because it "
                     "uses %1; nothing in it is verified or credited (%2)")
@@ -3551,67 +3178,7 @@ static void heldPhaseFlags(QualType Type,
   flow::phaseHeldFlags(Type, Flags, First);
 }
 
-static const FieldDecl *heldPhaseFlag(QualType Type) {
-  llvm::SmallVector<const FieldDecl *, 1> Flags;
-  heldPhaseFlags(Type, Flags, /*First=*/true);
-  return Flags.empty() ? nullptr : Flags.front();
-}
 
-
-/// The annotated collections that an object of \p Type holds, also in the
-/// objects it holds by value or owns through an owning pointer, and its
-/// bases.
-static void heldCollections(QualType Type,
-                            llvm::SmallVectorImpl<const FieldDecl *> &Held) {
-  heldFields(
-      Type,
-      [](const FieldDecl *Field) {
-        return walkedPhases(Field).has_value();
-      },
-      Held);
-}
-
-
-namespace {
-/// Of each type, whether an object of it holds annotated collections or
-/// phase flags (holdsWalkedType), of the translation unit.
-struct CHolderTypes {
-  llvm::DenseMap<const Type *, bool> Holds;
-};
-} // namespace
-
-/// Whether an object of \p Type holds annotated collections or phase flags
-/// (heldCollections, heldPhaseFlag), once per type of the translation unit.
-static bool holdsWalkedType(QualType Type, const ASTContext &Context) {
-  Type = Type.getCanonicalType().getUnqualifiedType();
-  if (Type->isDependentType() ||
-      !Type->getBaseElementTypeUnsafe()->isRecordType())
-    return false;
-  auto [It, bNew] =
-      astCache<CHolderTypes>(Context).Holds.try_emplace(Type.getTypePtr(),
-                                                        false);
-  if (bNew) {
-    llvm::SmallVector<const FieldDecl *, 4> Collections;
-    heldCollections(Type, Collections);
-    It->second = !Collections.empty() || heldPhaseFlag(Type);
-  }
-  return It->second;
-}
-
-/// Whether \p Method, a const member function of an owning pointer of
-/// OwnerTypes (ownedType), gives what it owns by pointer or reference:
-/// `f_Get`, `operator->`, `operator*`.
-static bool givesOwned(const CXXMethodDecl *Method) {
-  const QualType Owned = ownedType(Method->getParent());
-  // One that gives it up, `f_Detach()`, is itself what ends or hands it over.
-  if (Owned.isNull() || !Method->isConst())
-    return false;
-  const QualType Result = Method->getReturnType();
-  if (!Result->isPointerType() && !Result->isReferenceType())
-    return false;
-  return Result->getPointeeType().getCanonicalType().getUnqualifiedType() ==
-         Owned.getCanonicalType().getUnqualifiedType();
-}
 
 static bool isConstantTrue(const Expr *Value, const ASTContext &Context);
 static bool setsFlag(const Expr *Made, const FieldDecl *Flag,
@@ -3902,8 +3469,7 @@ void ActorPhaseCheck::checkEntryClearedDeclaration(const Decl *Declared,
 void ActorPhaseCheck::checkFlagHolderAssignment(const Expr *Assignment,
                                                 const Expr *Target,
                                                 ASTContext &Context,
-                                                bool Pointee, bool Destroys,
-                                                bool bWalk) {
+                                                bool Pointee) {
   if (unanswerable(Target))
     return;
   // Not what never runs, like in a branch of an `if constexpr` that is
@@ -3921,32 +3487,8 @@ void ActorPhaseCheck::checkFlagHolderAssignment(const Expr *Assignment,
   const QualType Type = Pointee && Target->getType()->isPointerType()
                             ? Target->getType()->getPointeeType()
                             : Target->getType().getNonReferenceType();
-  // Assigning an object that holds an annotated collection replaces it, and
-  // with it its entries: the walk's (with DebugPhaseRows `on`, the phase rows'
-  // sinks 3 to 6).
-  if (const auto *Member = dyn_cast<MemberExpr>(Target->IgnoreParenImpCasts());
-      DebugPhaseRows != "on" &&
-      (!Member || !walkedPhases(Member->getMemberDecl())))
-  {
-    llvm::SmallVector<const FieldDecl *, 4> Collections;
-    heldCollections(Type, Collections);
-    // What ends as a whole with everything it holds: the object destroyed;
-    // what an owning pointer owns, which whatever is done with the pointer
-    // (cleared, reset, assigned, swapped, given up) ends, keeps or hands over
-    // whole.
-    const auto *Record = Type->getAsCXXRecordDecl();
-    const bool Owner = Record && Record->hasDefinition() &&
-                       !ownedType(Record->getDefinition()).isNull();
-    const QualType Whole = Destroys || Owner ? Type : QualType();
-    for (const FieldDecl *Collection : Collections)
-      checkChange(Assignment, Target, nullptr, Collection,
-                  *walkedPhases(Collection), Context, /*Kept=*/false,
-                  /*Receiver=*/nullptr, Whole);
-  }
-  // (The holder walk's placement or `delete`: with DebugPhaseRows `on` the
-  // phase rows report the flags it holds, Assignment 84.)
-  if (bWalk && DebugPhaseRows == "on")
-    return;
+  // (Replacing what it holds of annotated collections: the phase rows'
+  // sinks 3 to 6.)
   // (The one answer per class first, flow::holdsPhaseFlag.)
   if (!flow::holdsPhaseFlag(Type))
     return;
@@ -4706,1764 +4248,12 @@ void ActorPhaseCheck::checkFlagUse(const Expr *Use, const ValueDecl *Flag,
     Report(Use->getBeginLoc());
 }
 
-/// Whether \p E, a value a pointer \p Alias to the collection \p Field is
-/// pointed at, may still point to it: it refers to the pointer itself or to
-/// the collection, like `bChoose ? pItems : &Local`.
-static bool mayStillPointTo(const Stmt *E, const VarDecl *Alias,
-                            const FieldDecl *Field,
-                            llvm::SmallPtrSetImpl<const VarDecl *> &Seen) {
-  if (stackNearlyExhausted())
-    return withStack([&] { return mayStillPointTo(E, Alias, Field, Seen); });
-  if (!E || isa<LambdaExpr>(E))
-    return false;
-  if (const auto *Ref = dyn_cast<DeclRefExpr>(E)) {
-    if (Ref->getDecl() == Alias)
-      return true;
-    // Also a copy of it kept before, `auto *pSaved = pItems`, each looked at
-    // once (round 361: an any-search, bounded by what it has seen, not by a
-    // depth whose cut-off said "no").
-    if (const auto *Saved = dyn_cast<VarDecl>(Ref->getDecl());
-        Saved && Saved->hasLocalStorage() && Saved->getInit() &&
-        (Saved->getType()->isPointerType() ||
-         Saved->getType()->isReferenceType()) &&
-        Seen.insert(Saved).second)
-      return mayStillPointTo(Saved->getInit(), Alias, Field, Seen);
-    return false;
-  }
-  if (const auto *Member = dyn_cast<MemberExpr>(E);
-      Member && Member->getMemberDecl() == Field)
-    return true;
-  return llvm::any_of(keptChildren(E), [&](const Stmt *Child) {
-    return mayStillPointTo(Child, Alias, Field, Seen);
-  });
-}
-
-static bool mayStillPointTo(const Stmt *E, const VarDecl *Alias,
-                            const FieldDecl *Field) {
-  llvm::SmallPtrSet<const VarDecl *, 8> Seen;
-  return mayStillPointTo(E, Alias, Field, Seen);
-}
-
-/// Whether \p Ref, of a pointer, is what an assignment points elsewhere,
-/// `pItems = &Local`.
-static bool isRepointing(const DeclRefExpr *Ref, ASTContext &Context) {
-  // Also through a reference to the pointer, `pAlias = nullptr` with `auto
-  // *&pAlias = pItems`, or through a pointer to it, `*ppItems = nullptr`: what
-  // is written is a pointer, not the collection.
-  const Expr *Target = Ref;
-  for (int Depth = 0; Depth < 8; ++Depth) {
-    const Expr *Child = nullptr;
-    const DynTypedNode Parent = parentOf(Target, Context, Child);
-    if (const auto *Assignment = Parent.get<BinaryOperator>())
-      return Assignment->isAssignmentOp() && Assignment->getLHS() == Child &&
-             Target->getType()->isPointerType();
-    const auto *Deref = Parent.get<UnaryOperator>();
-    if (!Deref || Deref->getOpcode() != UO_Deref)
-      return false;
-    Target = Deref;
-  }
-  return false;
-}
-
-/// The function whose body declares \p Variable, where its uses are: of a
-/// local of a lambda, the lambda's call operator, of a generic lambda the
-/// instantiation's, whose body holds the variable, not the outer function's,
-/// which holds the generic lambda's pattern. \p Fallback where it is none, a
-/// block's.
-static const FunctionDecl *declaringFunction(const ValueDecl *Variable,
-                                             const FunctionDecl *Fallback) {
-  if (const auto *Function = dyn_cast_or_null<FunctionDecl>(
-          Variable ? Variable->getParentFunctionOrMethod() : nullptr);
-      Function && Function->getBody())
-    return Function;
-  return Fallback;
-}
-
 static bool derivesFrom(const CXXRecordDecl *Class, const CXXRecordDecl *Base);
 
-/// The member initializer of a constructor whose initializer is \p Child,
-/// where \p Parent, the parent the AST gives it, is that constructor.
-static const CXXCtorInitializer *memberInitializerOf(const DynTypedNode &Parent,
-                                                     const Expr *Child) {
-  const auto *Constructor = Parent.get<CXXConstructorDecl>();
-  if (!Constructor || !Child)
-    return nullptr;
-  for (const CXXCtorInitializer *Init : Constructor->inits())
-    if (Init->getInit() &&
-        Init->getInit()->IgnoreImplicit()->IgnoreParens() ==
-            Child->IgnoreImplicit()->IgnoreParens())
-      return Init;
-  return nullptr;
-}
-
-/// Whether \p Member, a data member of a collection named from outside it,
-/// is only read: through the members it holds by value and parentheses, its
-/// value loaded or discarded, bound to a reference to const, a const member
-/// function called on it, or of a const type. Anything else (assigned, incremented,
-/// its address taken, given by a non-const reference) can change it.
-static bool readOnlyUse(const MemberExpr *Member, ASTContext &Context) {
-  const Expr *Child = Member;
-  for (int Level = 0; Level < 64; ++Level) {
-    if (Child->getType().isConstQualified())
-      return true;
-    const auto Parents = instantiatedParents(DynTypedNode::create(*Child), Context);
-    if (Parents.empty())
-      return false;
-    const DynTypedNode &Parent = Parents[0];
-    if (const auto *Paren = Parent.get<ParenExpr>()) {
-      Child = Paren;
-      continue;
-    }
-    if (const auto *Inner = Parent.get<MemberExpr>()) {
-      if (!Inner->isArrow() && isa<FieldDecl>(Inner->getMemberDecl())) {
-        Child = Inner;
-        continue;
-      }
-      // A const member function called on it.
-      const auto *Method = dyn_cast<CXXMethodDecl>(Inner->getMemberDecl());
-      return Method && !Inner->isArrow() && hasConstObject(Method);
-    }
-    if (const auto *Cast = Parent.get<ImplicitCastExpr>())
-      return Cast->getCastKind() == CK_LValueToRValue ||
-             (Cast->getCastKind() == CK_NoOp &&
-              Cast->getType().isConstQualified());
-    // Discarded, `(void)mp_List.m_nCount`.
-    if (const auto *Cast = Parent.get<ExplicitCastExpr>())
-      return Cast->getCastKind() == CK_ToVoid;
-    if (const auto *Variable = Parent.get<VarDecl>())
-      return Variable->getType()->isReferenceType() &&
-             Variable->getType().getNonReferenceType().isConstQualified();
-    return false;
-  }
-  return false;
-}
-
-void ActorPhaseCheck::checkDataMember(const MemberExpr *Member,
-                                      const FieldDecl *Data,
-                                      const CWalked &Walked, unsigned Phases,
-                                      ASTContext &Context, int Depth,
-                                      const Expr *Object) {
-  // Named from outside its member functions, `mp_List.mp_pFirst = nullptr`:
-  // its implementation, changed where it isn't only read (readOnlyUse).
-  if (!readOnlyUse(Member, Context)) {
-    checkChange(Member, Object, nullptr, Walked, Phases, Context);
-    return;
-  }
-  // A pointer or reference member to what isn't const (not a function), only
-  // read: to the collection itself, the collection again; to anything else, a
-  // node it links or another object, what is changed through it can't be
-  // followed. Loaded, compared or pointed elsewhere, it changes nothing.
-  const QualType Type = Data->getType();
-  if ((Type->isReferenceType() || Type->isPointerType()) &&
-      !Type->getPointeeType()->isFunctionType() && !pointsToConst(Type))
-    checkEntriesUse(Member,
-                    changeableCollection(Type, Walked.record())
-                        ? Walked
-                        : Walked.of(Type->getPointeeType(),
-                                    /*Unfollowable=*/true),
-                    Phases, Context, Depth + 1, Object);
-}
-
-void ActorPhaseCheck::checkEntriesUse(const Expr *Use, const CWalked &Walked,
-                                      unsigned Phases, ASTContext &Context,
-                                      int Depth, const Expr *Object) {
-  if (stackNearlyExhausted())
-    return withStack([&] { checkEntriesUse(Use, Walked, Phases, Context, Depth, Object); });
-  // The phase rows follow the collections and the holders instead
-  // (DebugPhaseRows: on): the walk doesn't run (the rows credit a removal by
-  // the root's own fresh key per removal themselves, and judge the phase
-  // flags a holder holds, Assignment 84).
-  if (Depth == 0 && DebugPhaseRows == "on")
-    return;
-  // Also an alias of it that isn't run, `if constexpr (false)
-  // Items.f_Clear()`.
-  if (!runsWhereItIs(Use, Context))
-    return;
-  // Past a chain of aliases longer than is followed, what is done with it
-  // can't be told, so it may change it.
-  if (Depth > 64) {
-    checkChange(Use, Object, nullptr, Walked, Phases, Context);
-    return;
-  }
-  // Of a holder (CWalked::Holder): what it reaches that writes its bytes,
-  // makes an object there or ends it, or views its representation.
-  if (Walked.Holder && holderSink(Use, Walked, Context))
-    return;
-  const Expr *Child = nullptr;
-  DynTypedNode Parent = parentOf(Use, Context, Child);
-  // The object whose collection it is; an alias of the collection keeps the
-  // object of what it was made from.
-  if (const auto *Member = dyn_cast<MemberExpr>(Use);
-      Member && Member->getMemberDecl() == Walked.Field)
-    Object = Member->getBase();
-  // Reading a pointer to the collection, like `p` in `p->f_Clear()`, isn't
-  // a use of it; what is done with what it points to is.
-  if (const auto *Cast = Parent.get<ImplicitCastExpr>();
-      Cast && Cast->getCastKind() == CK_LValueToRValue &&
-      Cast->getType()->isPointerType())
-    Parent = parentOf(Cast, Context, Child);
-  // A pointer to it is still one through a cast, `static_cast<decltype(p)>(p)`,
-  // or as either value of a conditional, `bMember ? pItems : &Local`.
-  for (int Level = 0; Level < 8; ++Level) {
-    if (const auto *Conditional = Parent.get<ConditionalOperator>();
-        Conditional && Conditional->getType()->isPointerType() &&
-        Child != Conditional->getCond()) {
-      if (Walked.Holder && holderSink(Conditional, Walked, Context))
-        return;
-      Parent = parentOf(Conditional, Context, Child);
-      continue;
-    }
-    if (const auto *Cast = Parent.get<ExplicitCastExpr>();
-        Cast && Cast->getType()->isPointerType() &&
-        Child->getType()->isPointerType()) {
-      Parent = parentOf(Cast, Context, Child);
-      continue;
-    }
-    // Also moved by an offset, `p + 0`, which can only stay at it.
-    if (const auto *Offset = Parent.get<BinaryOperator>();
-        Offset && Offset->isAdditiveOp() &&
-        Offset->getType()->isPointerType() && Child->getType()->isPointerType()) {
-      if (Walked.Holder && holderSink(Offset, Walked, Context))
-        return;
-      Parent = parentOf(Offset, Context, Child);
-      continue;
-    }
-    // Also the collection itself through a cast to a reference to it,
-    // `const_cast<TCMap<int, int> &>(fg_Const(mp_Items))`.
-    if (const auto *Cast = Parent.get<ExplicitCastExpr>();
-        Cast && Cast->isGLValue() && Child->isGLValue() &&
-        Context.hasSameUnqualifiedType(Cast->getType(), Child->getType())) {
-      Parent = parentOf(Cast, Context, Child);
-      continue;
-    }
-    break;
-  }
-  // A pointer to it given to `delete`, which ends it, or cast to an integer,
-  // `reinterpret_cast<umint>(pItems)`, through which it can be changed
-  // where it isn't followed.
-  if (Parent.get<CXXDeleteExpr>()) {
-    checkChange(Parent.get<Expr>(), Object, nullptr, Walked, Phases, Context);
-    return;
-  }
-  if (const auto *Cast = Parent.get<ExplicitCastExpr>();
-      Cast && Child->getType()->isPointerType() &&
-      Cast->getType()->isIntegralOrEnumerationType() &&
-      !Cast->getType()->isBooleanType()) {
-    checkChange(Cast, Object, nullptr, Walked, Phases, Context,
-                /*Kept=*/true);
-    return;
-  }
-  if (const auto *Unary = Parent.get<UnaryOperator>();
-      Unary && Unary->getOpcode() == UO_Deref) {
-    checkEntriesUse(Unary, Walked, Phases, Context, Depth + 1, Object);
-    return;
-  }
-  // So is indexing the pointer, `p[0]`.
-  if (const auto *Subscript = Parent.get<ArraySubscriptExpr>();
-      Subscript && Child->getType()->isPointerType()) {
-    checkEntriesUse(Subscript, Walked, Phases, Context, Depth + 1, Object);
-    return;
-  }
-
-  // A member function called on it, implicit or explicit object alike
-  // (CMemberCall), or only named: what the lists say it does
-  // (listEffectOf), done (followEffect).
-  auto CheckMethod = [&](const CXXMethodDecl *Method, CMemberCall Call,
-                         const Expr *Named) {
-    followEffect(listEffectOf(listUse(Method, Call, EListReceiver::Collection,
-                                      Walked),
-                              lists(), Context),
-                 Call, Named, Method, Walked, Phases, Context, Object, Depth);
-  };
-  // Of a holder, only an owning pointer's accessor of what it owns,
-  // `mp_pState.f_Get()`, `*mp_pState` or `mp_pState->`, gives it on (what
-  // its members do is their own walk's).
-  if (Walked.Holder) {
-    const CMemberCall Called = receiverCallOf(Parent, Child, Context);
-    const auto *Operator = Parent.get<CXXOperatorCallExpr>();
-    const CallExpr *Accessor =
-        Called ? Called.call()
-               : (Operator && Operator->getNumArgs() >= 1 &&
-                          Operator->getArg(0) == Child
-                      ? Operator
-                      : nullptr);
-    const auto *Method =
-        Accessor ? dyn_cast_or_null<CXXMethodDecl>(Accessor->getDirectCallee())
-                 : nullptr;
-    if (Method && givesOwned(Method)) {
-      checkEntriesUse(Accessor, Walked, Phases, Context, Depth + 1, Object);
-      return;
-    }
-    if (Accessor || Parent.get<MemberExpr>())
-      return;
-  }
-  if (const CMemberCall Called = receiverCallOf(Parent, Child, Context)) {
-    if (const CXXMethodDecl *Method = Called->getMethodDecl())
-      CheckMethod(Method, Called, Called.call());
-    return;
-  }
-  if (const auto *Member = Parent.get<MemberExpr>()) {
-    // A member function named, not called, `&mp_Items.f_Clear` of a bound
-    // pointer, also of one that removes.
-    if (const auto *Method = dyn_cast<CXXMethodDecl>(Member->getMemberDecl()))
-      CheckMethod(Method, CMemberCall(), Member);
-    else if (const auto *Data = dyn_cast<FieldDecl>(Member->getMemberDecl()))
-      checkDataMember(Member, Data, Walked, Phases, Context, Depth, Object);
-    return;
-  }
-  // Returning a non-const reference or pointer to it lets the caller change
-  // it anywhere.
-  if (Parent.get<ReturnStmt>() || Parent.get<CoreturnStmt>()) {
-    const QualType Type = returnedType(Parent, Use, Context);
-    if (!Type.isNull() && (Type->isReferenceType() || Type->isPointerType()) &&
-        !pointsToConst(Type))
-      checkChange(Use, Object, nullptr, Walked, Phases, Context);
-    return;
-  }
-  if (const auto *Call = Parent.get<CXXOperatorCallExpr>();
-      Call && Call->getNumArgs() >= 1 && Call->getArg(0) == Child &&
-      isa_and_nonnull<CXXMethodDecl>(Call->getDirectCallee())) {
-    // A member operator of the collection: what the lists say it does
-    // (listEffectOf: assigning, consuming, moving the elements of a buffer
-    // owner and the operators that aren't lookups, additions or value
-    // operators change it).
-    CheckMethod(cast<CXXMethodDecl>(Call->getDirectCallee()),
-                CMemberCall::of(Call, /*Operators=*/true), nullptr);
-    return;
-  }
-  // The address of it, `std::addressof(mp_Items)`, is like `&mp_Items`.
-  // Passed on to be changed: by a non-const reference, like to fg_Move or
-  // fg_Swap, but not to what only makes a fresh key of it, like fg_RandomID.
-  if (const auto *Call = Parent.get<CallExpr>(); Call && !isAddressOfCall(Call)) {
-    const FunctionDecl *Callee = Call->getDirectCallee();
-    // Of a holder, a function given its address that gives back a pointer to
-    // its class may give back the address, `std::to_address(pState)`,
-    // `std::launder(pState)`: followed; what else a function does with it is
-    // its own body's.
-    if (Walked.Holder) {
-      // A move or forward function gives it back, `fg_Move(mp_State)`, as
-      // what is moved out where it is bound (holderSink).
-      if (Call->getNumArgs() == 1 && isMoveOrForwardFunction(calleeName(Call))) {
-        checkEntriesUse(Call, Walked, Phases, Context, Depth + 1, Object);
-        return;
-      }
-      if (Child->getType()->isPointerType() && Call->getType()->isPointerType() &&
-          Context.hasSameUnqualifiedType(Call->getType()->getPointeeType(),
-                                         Child->getType()->getPointeeType()))
-        checkEntriesUse(Call, Walked, Phases, Context, Depth + 1, Object);
-      return;
-    }
-    // The object of a member operator, like a lambda's call operator, is its
-    // first argument.
-    const unsigned Offset = argumentShift(Call, Callee);
-    for (unsigned iArgument = Offset; iArgument < Call->getNumArgs();
-         ++iArgument) {
-      if (Call->getArg(iArgument) != Child)
-        continue;
-      const QualType Type =
-          Callee && iArgument - Offset < Callee->getNumParams()
-              ? Callee->getParamDecl(iArgument - Offset)->getType()
-              : QualType();
-      // What the lists say of a function given it (listEffectOf): a fresh
-      // key made of it, which only reads it; a free `begin(Container)`, like
-      // a loop over the collection uses, which gives an iterator; a listed
-      // container's copy, `Out = mp_Items`; else what the parameter's
-      // declaration says, below.
-      CListUse Use = listUse(Callee, CMemberCall(), EListReceiver::Collection,
-                             Walked);
-      Use.Operand = EListOperand::Argument;
-      Use.iParameter = iArgument - Offset;
-      Use.Given = Child;
-      switch (listEffectOf(Use, lists(), Context).Effect) {
-      case EListEffect::Lookup:
-        return;
-      case EListEffect::MakesIterator:
-        checkIterator(Call, Walked, Phases, Context, Object, 0);
-        return;
-      case EListEffect::Copies:
-        continue;
-      case EListEffect::UnlinksEntry:
-      case EListEffect::NotListed:
-      case EListEffect::Consumes:
-      case EListEffect::ConstObject:
-      case EListEffect::MovesElements:
-      case EListEffect::Removes:
-      case EListEffect::Adds:
-      case EListEffect::MakesValue:
-      case EListEffect::IsCollection:
-      case EListEffect::MakesView:
-      case EListEffect::GivesUnfollowed:
-      case EListEffect::Virtual:
-      case EListEffect::GivenCallable:
-      case EListEffect::ElementAccess:
-      case EListEffect::Harmless:
-        break;
-      }
-      // By a non-const reference, or a pointer to it, like an alias
-      // `auto *pItems = &mp_Items` given on.
-      if (Type.isNull() ||
-          (Type->isReferenceType() &&
-           !Type.getNonReferenceType().isConstQualified()) ||
-          (Type->isPointerType() && !pointsToConst(Type) &&
-           Child->getType()->isPointerType())) {
-        checkChange(Call, Object, nullptr, Walked, Phases, Context);
-        continue;
-      }
-      // By a const reference to what the call gives back, `fg_Const(mp_Items)`
-      // of `t_CType const &fg_Const(t_CType const &_Value)`, which can be
-      // it: what is done with that is done with it, also where the const is
-      // cast away, `const_cast<TCMap<int, int> &>(fg_Const(mp_Items))`.
-      if (Type->isReferenceType() && Call->isGLValue() &&
-          Context.hasSameUnqualifiedType(Call->getType(),
-                                         Type.getNonReferenceType()))
-        checkEntriesUse(Call, Walked, Phases, Context, Depth + 1, Object);
-      // Also a pointer to it that it gives back, which can change it,
-      // `const_cast<TCMap<int, int> *>(fg_Pointer(mp_Items))->f_Clear()`.
-      else if (const Expr *Mutable = mutableAddressOf(Call, Child, Context))
-        checkChange(Mutable, Object, nullptr, Walked, Phases, Context);
-    }
-    return;
-  }
-  // Bound to a non-const reference member, like `CAlias{mp_Items}` or
-  // `CAlias(mp_Items)`.
-  if (Parent.get<InitListExpr>() || Parent.get<CXXParenListInitExpr>()) {
-    if (bindsMutableReferenceMember(Parent.get<Expr>(), Child)) {
-      checkChange(Parent.get<Expr>(), Object, nullptr, Walked, Phases, Context,
-                  /*Kept=*/true);
-      return;
-    }
-    // A pointer to it that isn't to const put in an element or a member,
-    // `{pItems}`, holds its value there. Of an element of a local array,
-    // `decltype(pItems) Aliases[] = {pItems};`, each element of it read,
-    // `Aliases[0]`, is an alias of it, as is the pointer; elsewhere, where
-    // what holds it uses what it points to, by the shared forward walk
-    // (storageUsesOf), it can change it, as the address put there,
-    // `{&mp_Items}`, does.
-    if (!Child->getType()->isPointerType() ||
-        pointsToConst(Child->getType()))
-      return;
-    const auto *List = Parent.get<InitListExpr>();
-    const auto *Array =
-        List ? dyn_cast_or_null<VarDecl>(
-                   instantiatedParents(*List, Context).empty()
-                       ? nullptr
-                       : instantiatedParents(*List, Context)[0].get<VarDecl>())
-             : nullptr;
-    const FunctionDecl *Enclosing = declaringFunction(Array, enclosingPhaseFunction(Use, Context));
-    if (Array && Array->hasLocalStorage() && Array->getType()->isArrayType() &&
-        Array->getInit() == List && Enclosing && Enclosing->getBody()) {
-      unsigned Index = 0;
-      while (Index < List->getNumInits() &&
-             List->getInit(Index)->getSourceRange() != Child->getSourceRange())
-        ++Index;
-      for (const DeclRefExpr *Name : referencesTo(Enclosing, Array)) {
-        const Expr *Decayed = nullptr;
-        const auto *Element = dyn_cast_or_null<ArraySubscriptExpr>(
-            parentOf(Name, Context, Decayed).get<ArraySubscriptExpr>());
-        if (!Element || Element->getBase() != Decayed) {
-          // The array used whole, given or kept, can change what each
-          // element points to anywhere.
-          const CStorageUses Uses = storageUsesOf(Name, 1, Context);
-          if (Uses.bWritten || Uses.bGiven || Uses.bKept)
-            checkChange(Child, Object, nullptr, Walked, Phases, Context,
-                        /*Kept=*/true);
-          continue;
-        }
-        // Not another element, by a constant index.
-        if (const std::optional<llvm::APSInt> Constant =
-                constantIntegerOf(Element->getIdx(), Context);
-            Constant && *Constant != Index)
-          continue;
-        checkEntriesUse(Element, Walked, Phases, Context, Depth + 1, Object);
-      }
-      return;
-    }
-    // The value put there, past the read of the pointer.
-    llvm::ArrayRef<Expr *> Inits;
-    if (List)
-      Inits = llvm::ArrayRef(List->getInits(), List->getNumInits());
-    else if (const auto *Parens = Parent.get<CXXParenListInitExpr>())
-      Inits = Parens->getInitExprs();
-    for (const Expr *Value : Inits)
-      if (Value->getSourceRange() == Child->getSourceRange()) {
-        const CStorageUses Uses = storageUsesOf(Value, 0, Context);
-        if (Uses.bWritten || Uses.bGiven || Uses.bKept)
-          checkChange(Child, Object, nullptr, Walked, Phases, Context,
-                      /*Kept=*/true);
-        break;
-      }
-    return;
-  }
-  if (const auto *Construct = Parent.get<CXXConstructExpr>()) {
-    const CXXConstructorDecl *Constructor = Construct->getConstructor();
-    for (unsigned iArgument = 0; iArgument < Construct->getNumArgs();
-         ++iArgument) {
-      if (Construct->getArg(iArgument) != Child ||
-          iArgument >= Constructor->getNumParams())
-        continue;
-      const QualType Type = Constructor->getParamDecl(iArgument)->getType();
-      // Copied by a listed container's constructor, `auto Copy = mp_Items`
-      // (listEffectOf).
-      CListUse Use = listUse(Constructor, CMemberCall(),
-                             EListReceiver::Collection, Walked);
-      Use.Operand = EListOperand::Argument;
-      Use.iParameter = iArgument;
-      Use.Given = Child;
-      if (listEffectOf(Use, lists(), Context).Effect == EListEffect::Copies)
-        continue;
-      // By a non-const reference, or a pointer to it, like an alias `auto
-      // *pItems = &mp_Items` given on, like to a function.
-      // Kept by the object it makes, which can outlive where it is made.
-      if ((Type->isReferenceType() &&
-           !Type.getNonReferenceType().isConstQualified()) ||
-          (Type->isPointerType() && !pointsToConst(Type) &&
-           Child->getType()->isPointerType()))
-        checkChange(Construct, Object, nullptr, Walked, Phases, Context,
-                    /*Kept=*/true);
-    }
-    return;
-  }
-  // Bound to a non-const reference member, by a constructor's member
-  // initializer, `mr_Items(mp_Items)`, or a default member initializer,
-  // `TCMap<int, int> &mr_Items = mp_Items;`: kept where it outlives the
-  // constructor.
-  {
-    const ValueDecl *Member = nullptr;
-    if (const auto *Init = memberInitializerOf(Parent, Child))
-      Member = Init->getMember();
-    else
-      Member = Parent.get<FieldDecl>();
-    if (Member) {
-      if (Member->getType()->isReferenceType() &&
-          !Member->getType().getNonReferenceType().isConstQualified())
-        checkChange(Use, Object, nullptr, Walked, Phases, Context,
-                    /*Kept=*/true, Member);
-      return;
-    }
-  }
-  // A non-const pointer or reference to the collection is an alias of it,
-  // like the range of a loop over it, whose uses are checked the same way,
-  // also a pointer it is assigned to, `pItems = pAlias`.
-  const VarDecl *Alias = Parent.get<VarDecl>();
-  // The assignment that made the alias, which isn't pointing it elsewhere.
-  const Expr *Origin = nullptr;
-  if (const auto *Binary = Parent.get<BinaryOperator>()) {
-    // Also a member function called through a pointer to it, `(mp_Items.*
-    // fClear)()`, which can be one that removes.
-    // Not a pointer to it pointed elsewhere, `*ppItems = nullptr`, which
-    // doesn't change the collection.
-    const auto *Named = dyn_cast<MemberExpr>(Use);
-    if (Binary->getLHS() == Child && Binary->isAssignmentOp() &&
-        Child->getType()->isPointerType() &&
-        !(Named && Named->getMemberDecl() == Walked.Field))
-      return;
-    if (Binary->getLHS() == Child &&
-        (Binary->isAssignmentOp() || Binary->isPtrMemOp())) {
-      checkChange(Binary, Object, nullptr, Walked, Phases, Context);
-      return;
-    }
-    if (Binary->getOpcode() != BO_Assign || Binary->getRHS() != Child ||
-        !Child->getType()->isPointerType())
-      return;
-    const auto *Target =
-        dyn_cast<DeclRefExpr>(Binary->getLHS()->IgnoreParenImpCasts());
-    Alias = Target ? dyn_cast<VarDecl>(Target->getDecl()) : nullptr;
-    Origin = Binary->getRHS();
-    // A pointer to const kept in a local is followed, where its const can be
-    // cast away, `q = p; const_cast<TCMap<int, int> *>(q)->f_Clear()`, but
-    // not one kept elsewhere.
-    if (pointsToConst(Child->getType()) &&
-        (!Alias || !Alias->hasLocalStorage()))
-      return;
-    // Kept where it isn't followed, like in a member, it can be used
-    // anywhere.
-    if (!Alias || !Alias->hasLocalStorage()) {
-      const auto *Receiver =
-          dyn_cast<MemberExpr>(Binary->getLHS()->IgnoreParenImpCasts());
-      checkChange(Binary, Object, nullptr, Walked, Phases, Context,
-                  /*Kept=*/true,
-                  Receiver ? Receiver->getMemberDecl() : nullptr);
-      return;
-    }
-  }
-  const Expr *Unary = nullptr;
-  if (const auto *AddressOf = Parent.get<UnaryOperator>();
-      AddressOf && AddressOf->getOpcode() == UO_AddrOf)
-    Unary = AddressOf;
-  else if (const auto *Call = Parent.get<CallExpr>(); isAddressOfCall(Call))
-    Unary = Call;
-  // Of a holder, its address is followed as a value of its own, like an alias
-  // of it.
-  if (Unary && Walked.Holder) {
-    checkEntriesUse(Unary, Walked, Phases, Context, Depth + 1, Object);
-    return;
-  }
-  if (Unary) {
-    const Expr *AddressChild = nullptr;
-    const DynTypedNode AddressParent = parentOf(Unary, Context, AddressChild);
-    Alias = AddressParent.get<VarDecl>();
-    // Also assigned to a local pointer, `pItems = &mp_Items`.
-    if (const auto *Assign = AddressParent.get<BinaryOperator>();
-        !Alias && Assign && Assign->getOpcode() == BO_Assign &&
-        Assign->getRHS()->IgnoreParenImpCasts() == Unary)
-      if (const auto *Target =
-              dyn_cast<DeclRefExpr>(Assign->getLHS()->IgnoreParenImpCasts());
-          Target && isa<VarDecl>(Target->getDecl()) &&
-          cast<VarDecl>(Target->getDecl())->hasLocalStorage()) {
-        Alias = cast<VarDecl>(Target->getDecl());
-        Origin = Unary;
-      }
-    // Converted to a pointer to const, like given to `fg_Read(TCMap<int, int>
-    // const *_pItems)`, it can't change it; kept in a local, it can where the
-    // const is cast away, `const_cast<TCMap<int, int> *>(pItems)->f_Clear()`.
-    if (!Alias && castToChangeable(Unary, Context)) {
-      checkChange(Unary, Object, nullptr, Walked, Phases, Context);
-      return;
-    }
-    if (!Alias &&
-        (pointsToConst(Unary->getType()) ||
-         (AddressChild->getType()->isPointerType() &&
-          pointsToConst(AddressChild->getType()))))
-      return;
-    if (!Alias) {
-      // Given to a function, a change where it is given; anywhere else, a
-      // member, a member's initializer, an object it makes, kept.
-      const ValueDecl *Receiver = nullptr;
-      if (const auto *Init = memberInitializerOf(AddressParent, AddressChild))
-        Receiver = Init->getMember();
-      else if (const auto *Initialized = AddressParent.get<FieldDecl>())
-        Receiver = Initialized;
-      else if (const auto *Assign = AddressParent.get<BinaryOperator>())
-        if (const auto *Target =
-                dyn_cast<MemberExpr>(Assign->getLHS()->IgnoreParenImpCasts()))
-          Receiver = Target->getMemberDecl();
-      const auto *Given = AddressParent.get<CallExpr>();
-      checkChange(Unary, Object, nullptr, Walked, Phases, Context,
-                  /*Kept=*/!Given || isa<CXXOperatorCallExpr>(Given),
-                  Receiver);
-      return;
-    }
-  }
-  if (!Alias)
-    return;
-  const QualType Type = Alias->getType();
-  if (!Type->isReferenceType() && !Type->isPointerType())
-    return;
-  // A const one changes it only where the const is cast away,
-  // `const_cast<TCMap<int, int> &>(Alias).f_Clear()`.
-  const bool Const = pointsToConst(Type);
-  auto CastAwayConst = [&](const Expr *Ref) -> const Expr * {
-    DynTypedNode Node = DynTypedNode::create(*Ref);
-    // Of a pointer, also through what it points to, once,
-    // `const_cast<TCMap<int, int> &>(*pAlias)` or `pAlias[0]`.
-    bool Dereferenced = !Type->isPointerType();
-    for (int Depth = 0; Depth < 256; ++Depth) {
-      const auto Parents = instantiatedParents(Node, Context);
-      if (Parents.empty())
-        return nullptr;
-      if (const auto *Cast = Parents[0].get<ExplicitCastExpr>();
-          Cast && (isa<CXXConstCastExpr>(Cast) || isa<CStyleCastExpr>(Cast)))
-        return (Cast->isGLValue() && !Cast->getType().isConstQualified()) ||
-                       (Cast->getType()->isPointerType() &&
-                        !pointsToConst(Cast->getType()))
-                   ? Cast
-                   : nullptr;
-      // Also as either value of a conditional that designates it, `bChoose
-      // ? Alias : Alias`, or the last of a comma.
-      const Expr *Child = Node.get<Expr>();
-      if (const auto *Deref = Parents[0].get<UnaryOperator>();
-          !Dereferenced && Deref && Deref->getOpcode() == UO_Deref) {
-        Dereferenced = true;
-        Node = Parents[0];
-        continue;
-      }
-      if (const auto *Subscript = Parents[0].get<ArraySubscriptExpr>();
-          !Dereferenced && Subscript && Child &&
-          Subscript->getBase()->IgnoreParenImpCasts() ==
-              Child->IgnoreParenImpCasts()) {
-        Dereferenced = true;
-        Node = Parents[0];
-        continue;
-      }
-      const auto *Conditional =
-          Parents[0].get<AbstractConditionalOperator>();
-      const auto *Comma = Parents[0].get<BinaryOperator>();
-      if (!Parents[0].get<ParenExpr>() && !Parents[0].get<ImplicitCastExpr>() &&
-          !(Conditional && Conditional->isGLValue() &&
-            Conditional->getCond() != Child) &&
-          !(Comma && Comma->getOpcode() == BO_Comma &&
-            Comma->getRHS() == Child))
-        return nullptr;
-      Node = Parents[0];
-    }
-    return nullptr;
-  };
-  // Whether \p Ref, of a const alias, makes another alias of it: a local
-  // reference or pointer, its address, or, of a pointer, an assignment.
-  auto MakesAlias = [&](const DeclRefExpr *Ref) {
-    const Expr *Child = nullptr;
-    DynTypedNode Parent = parentOf(Ref, Context, Child);
-    // A pointer is copied by its value, `auto const *p1 = p0`, also through
-    // a cast that keeps it a pointer, `static_cast<bool const *>(p0)`.
-    for (int Level = 0; Type->isPointerType() && Level < 8; ++Level) {
-      const auto *Cast = Parent.get<CastExpr>();
-      if (!Cast || !Cast->getType()->isPointerType())
-        break;
-      Parent = parentOf(Cast, Context, Child);
-    }
-    const auto *Local = Parent.get<VarDecl>();
-    const auto *Address = Parent.get<UnaryOperator>();
-    return (Local && Local->hasLocalStorage() &&
-            (Local->getType()->isReferenceType() ||
-             Local->getType()->isPointerType())) ||
-           (Address && Address->getOpcode() == UO_AddrOf) ||
-           (Type->isPointerType() && Parent.get<BinaryOperator>());
-  };
-  const FunctionDecl *Enclosing = declaringFunction(Alias, enclosingPhaseFunction(Use, Context));
-  if (!Enclosing || !Enclosing->getBody())
-    return;
-  // The uses of each alias are looked at once while a use of the collection
-  // is, also of aliases assigned each other, `p0 = p1; p1 = p0;`, which would
-  // otherwise be looked at once per path through them.
-  using CExpanded = llvm::DenseSet<std::pair<const VarDecl *, const Expr *>>;
-  static thread_local CExpanded *s_pExpanded = nullptr;
-  std::optional<CExpanded> Owned;
-  if (!s_pExpanded)
-    s_pExpanded = &Owned.emplace();
-  const llvm::scope_exit Release([&] {
-    if (Owned)
-      s_pExpanded = nullptr;
-  });
-  if (!s_pExpanded->insert({Alias, Origin}).second)
-    return;
-  for (const DeclRefExpr *Ref : referencesTo(Enclosing, Alias)) {
-    // A copy of the collection that a lambda captured is its own, but a copy
-    // of a pointer to it points to it too.
-    if (!Type->isPointerType() && isCapturedByCopyAt(Ref))
-      continue;
-    // Pointing the pointer elsewhere doesn't change the collection, and its
-    // uses after that, on every path, are of something else, also of a
-    // pointer to const.
-    if (isRepointing(Ref, Context))
-      continue;
-    if (Type->isPointerType()) {
-      // Unless what it is pointed at may still be the collection, like
-      // `p = bChoose ? p : &Local`.
-      if (const Expr *Assigned = assignedOnEveryPathBefore(Ref, Alias, Context);
-          Assigned && Assigned != Origin && !mayStillPointTo(Assigned, Alias, Walked.Field))
-        continue;
-    }
-    if (Const) {
-      if (const Expr *Cast = CastAwayConst(Ref))
-        checkEntriesUse(Cast, Walked, Phases, Context, Depth + 1, Object);
-      // Also another const alias made of it, `auto const &Second = First`
-      // or `auto const *pItems = &First`, where the const can be cast away.
-      else if (MakesAlias(Ref))
-        checkEntriesUse(Ref, Walked, Phases, Context, Depth + 1, Object);
-      continue;
-    }
-    checkEntriesUse(Ref, Walked, Phases, Context, Depth + 1, Object);
-  }
-}
-
-/// Whether \p Child is an argument of the call operator \p Call of a
-/// function object, like a lambda, not its object.
-static bool isGivenToFunctionObject(const CXXOperatorCallExpr *Call,
-                                    const Expr *Child) {
-  return Call->getOperator() == OO_Call && Call->getNumArgs() >= 1 &&
-         Call->getArg(0)->IgnoreParenImpCasts() !=
-             Child->IgnoreParenImpCasts();
-}
-
-/// Whether \p Call calls a function of the standard library, like
-/// `std::distance`, which can't remove from a collection through an iterator.
-/// Whether \p Call moves or forwards its argument, like `std::move(iEntry)`,
-/// and gives it.
-static bool isMove(const CallExpr *Call) {
-  const StringRef Name = calleeName(Call);
-  return Call->getNumArgs() == 1 && isMoveOrForwardFunction(Name);
-}
-
-
-/// Whether \p E, past implicit nodes and copies, is returned, to a caller
-/// that can use it anywhere.
-static bool isReturned(const Expr *E, ASTContext &Context) {
-  DynTypedNode Node = DynTypedNode::create(*E);
-  for (int Depth = 0; Depth < 16; ++Depth) {
-    const auto Parents = instantiatedParents(Node, Context);
-    if (Parents.empty())
-      return false;
-    const DynTypedNode &Parent = Parents[0];
-    if (Parent.get<ReturnStmt>() || Parent.get<CoreturnStmt>())
-      return true;
-    const auto *Construct = Parent.get<CXXConstructExpr>();
-    if (!(Construct && Construct->getNumArgs() == 1 &&
-          Construct->getConstructor()->isCopyOrMoveConstructor()) &&
-        !Parent.get<ImplicitCastExpr>() && !Parent.get<ParenExpr>() &&
-        !Parent.get<CXXBindTemporaryExpr>() &&
-        !Parent.get<MaterializeTemporaryExpr>() &&
-        !Parent.get<ExprWithCleanups>())
-      return false;
-    Node = Parent;
-  }
-  return false;
-}
-
-void ActorPhaseCheck::checkIterator(const Expr *Iterator,
-                                    const CWalked &Walked, unsigned Phases,
-                                    ASTContext &Context, const Expr *Object,
-                                    int Depth) {
-  if (stackNearlyExhausted())
-    return withStack([&] { checkIterator(Iterator, Walked, Phases, Context, Object, Depth); });
-  // Past as many copies as the code can have, what is done with it can't be
-  // told, so it may remove.
-  if (Depth > 256) {
-    checkChange(Iterator, Object, nullptr, Walked, Phases, Context);
-    return;
-  }
-  // Returned, the caller can remove the entry it is at anywhere.
-  if (isReturned(Iterator, Context)) {
-    checkChange(Iterator, Object, nullptr, Walked, Phases, Context);
-    return;
-  }
-  const Expr *Child = nullptr;
-  const DynTypedNode Parent = parentOf(Iterator, Context, Child);
-  // A removal through a temporary iterator, like
-  // `mp_Items.f_GetIterator().f_Remove()`.
-  // Called on it, implicit or explicit object alike (receiverCallOf), or
-  // named on it.
-  const CMemberCall Call = receiverCallOf(Parent, Child, Context);
-  if (const auto *Member = Parent.get<MemberExpr>(); Call || Member) {
-    const CXXMethodDecl *Method =
-        Call ? Call->getMethodDecl()
-             : dyn_cast<CXXMethodDecl>(Member->getMemberDecl());
-    if (Method)
-      followIteratorEffect(Method, Call,
-                           Member ? static_cast<const Expr *>(Member)
-                                  : Call.call(),
-                           Iterator->getType()
-                               .getNonReferenceType()
-                               ->getAsCXXRecordDecl(),
-                           Walked, Phases, Context, Object, Depth);
-    return;
-  }
-  if (const auto *Variable = Parent.get<VarDecl>()) {
-    checkIteratorUses(Variable, Walked, Phases, Context, Object, Depth);
-    return;
-  }
-  // Either value of a conditional, `bA ? mp_Items.f_GetIterator(A) : ...`.
-  if (const auto *Conditional = Parent.get<AbstractConditionalOperator>();
-      Conditional && Conditional->getCond()->IgnoreParenImpCasts() !=
-                         Child->IgnoreParenImpCasts()) {
-    checkIterator(Conditional, Walked, Phases, Context, Object, Depth + 1);
-    return;
-  }
-  // A member function called through a pointer to it, `(iEntry.*fRemove)()`,
-  // can be one that removes.
-  if (const auto *Binary = Parent.get<BinaryOperator>();
-      Binary && Binary->isPtrMemOp()) {
-    checkChange(Binary, Object, nullptr, Walked, Phases, Context);
-    return;
-  }
-  // Assigned to a local, `iEntry = mp_Items.f_GetIterator()`.
-  if (const auto *Assign = Parent.get<CXXOperatorCallExpr>();
-      Assign && Assign->getOperator() == OO_Equal && Assign->getNumArgs() == 2 &&
-      Assign->getArg(1)->IgnoreParenImpCasts() == Child->IgnoreParenImpCasts()) {
-    if (const auto *Ref =
-            dyn_cast<DeclRefExpr>(Assign->getArg(0)->IgnoreParenImpCasts()))
-      if (const auto *Variable = dyn_cast<VarDecl>(Ref->getDecl()))
-        checkIteratorUses(Variable, Walked, Phases, Context, Object, Depth + 1,
-                          Assign->getArg(1));
-    return;
-  }
-  // Given to a function, which can remove the entry it is at; the operators
-  // of the iterator only move it, and the standard algorithms, like
-  // `std::distance`, have no collection to remove from.
-  // Also given to a function object, `fRemove(mp_Items.f_GetIterator())`.
-  if (const auto *Call = Parent.get<CallExpr>();
-      Call && (!isa<CXXOperatorCallExpr>(Call) ||
-               isGivenToFunctionObject(cast<CXXOperatorCallExpr>(Call),
-                                       Child))) {
-    // Moving it gives the iterator, `std::move(iEntry)`.
-    if (isMove(Call))
-      checkIterator(Call, Walked, Phases, Context, Object, Depth + 1);
-    else if (!standardCallsNothing(Call))
-      checkChange(Call, Object, nullptr, Walked, Phases, Context);
-  }
-  // A copy of it, which can remove too.
-  else if (const auto *Construct = Parent.get<CXXConstructExpr>();
-           Construct && Construct->getNumArgs() == 1 &&
-           Construct->getConstructor()->isCopyOrMoveConstructor())
-    checkIterator(Construct, Walked, Phases, Context, Object, Depth + 1);
-  // Kept in an object, like `CHolder{mp_Items.f_GetIterator()}`, which can
-  // remove the entry it is at through it.
-  else if (Parent.get<InitListExpr>() || Parent.get<CXXParenListInitExpr>() ||
-           Parent.get<CXXConstructExpr>())
-    checkChange(Iterator, Object, nullptr, Walked, Phases, Context);
-}
-
-llvm::ArrayRef<const DeclRefExpr *>
-ActorPhaseCheck::referencesTo(const FunctionDecl *Function,
-                              const ValueDecl *Variable) {
-  auto Emplaced = References.try_emplace(Function);
-  auto It = Emplaced.first;
-  if (Emplaced.second && Function->getBody()) {
-    // Also in the lambdas it makes, which reach its variables. Each once,
-    // also the initializer of an init capture, which is reached both as
-    // what initializes the capture and as the initializer of its variable.
-    llvm::SmallPtrSet<const Stmt *, 32> Seen;
-    TCRecursive<void(const Stmt *)> Visit = [&](const Stmt *S) {
-      if (!S || !Seen.insert(S).second)
-        return;
-      if (const auto *Ref = dyn_cast<DeclRefExpr>(S))
-        if (isa<VarDecl, BindingDecl>(Ref->getDecl()))
-          It->second[Ref->getDecl()].push_back(Ref);
-      if (const auto *Lambda = dyn_cast<LambdaExpr>(S)) {
-        for (const Expr *Init : Lambda->capture_inits())
-          Visit(Init);
-        for (const LambdaCapture &Capture : Lambda->captures())
-          if (Capture.capturesVariable())
-            if (const auto *Initialized =
-                    dyn_cast<VarDecl>(Capture.getCapturedVar());
-                Initialized && Initialized->isInitCapture())
-              Visit(Initialized->getInit());
-        Visit(Lambda->getBody());
-        return;
-      }
-      for (const Stmt *Child : keptChildren(S))
-        Visit(Child);
-    };
-    Visit(Function->getBody());
-  }
-  auto Found = It->second.find(Variable);
-  return Found == It->second.end() ? llvm::ArrayRef<const DeclRefExpr *>()
-                                   : llvm::ArrayRef<const DeclRefExpr *>(
-                                         Found->second);
-}
-
-void ActorPhaseCheck::checkIteratorUses(const VarDecl *Iterator,
-                                        const CWalked &Walked,
-                                        unsigned Phases, ASTContext &Context,
-                                        const Expr *Object, int Depth,
-                                        const Expr *Origin) {
-  if (stackNearlyExhausted())
-    return withStack([&] { checkIteratorUses(Iterator, Walked, Phases, Context, Object, Depth, Origin); });
-  // Copies assigned to each other, like `iA = iB; iB = iA;`, have their uses
-  // looked at once while a use of the collection is, however many there are.
-  // Past as many copies as the code can have, what is done with it can't be
-  // told, so it may remove.
-  if (Depth > 256) {
-    if (Origin)
-      checkChange(Origin, Object, nullptr, Walked, Phases, Context);
-    return;
-  }
-  using CExpanded = llvm::DenseSet<std::pair<const VarDecl *, const Expr *>>;
-  static thread_local CExpanded *s_pExpanded = nullptr;
-  std::optional<CExpanded> Owned;
-  if (!s_pExpanded)
-    s_pExpanded = &Owned.emplace();
-  const llvm::scope_exit Release([&] {
-    if (Owned)
-      s_pExpanded = nullptr;
-  });
-  if (!s_pExpanded->insert({Iterator, Origin}).second)
-    return;
-  // Found from its declaration, which a copy assigned to later, like
-  // `decltype(iEntry) iCopy;`, has no initializer to find it from.
-  const auto Declarations = instantiatedParents(*Iterator, Context);
-  const auto *Declaration =
-      Declarations.empty() ? nullptr : Declarations[0].get<DeclStmt>();
-  const Stmt *Start = Declaration ? static_cast<const Stmt *>(Declaration)
-                                  : Iterator->getInit();
-  const FunctionDecl *Enclosing =
-      declaringFunction(Iterator, Start ? enclosingPhaseFunction(Start, Context) : nullptr);
-  if (!Enclosing || !Enclosing->getBody())
-    return;
-  // Not after it is made another iterator on every path, `iEntry =
-  // m_Other.f_GetIterator()`, unless that is what made this one, or it is
-  // given itself or a copy of itself, `iEntry = iEntry` or `iEntry = iCopy`
-  // with `auto iCopy = iEntry`, which keep its entry, also as either value of
-  // a conditional, `iEntry = bKeep ? iEntry : iOther`.
-  TCRecursive<bool(const Expr *, int)> IsItself = [&](const Expr *Assigned,
-                                                        int Level) {
-    if (!Assigned || Level > 4)
-      return false;
-    const Expr *E = skipWrappers(Assigned)->IgnoreParenImpCasts();
-    if (const auto *Conditional = dyn_cast<AbstractConditionalOperator>(E))
-      return llvm::any_of(keptArms(Conditional), [&](const Expr *Arm) {
-        return IsItself(Arm, Level + 1);
-      });
-    const auto *Ref = dyn_cast<DeclRefExpr>(E);
-    const auto *Variable = Ref ? dyn_cast<VarDecl>(Ref->getDecl()) : nullptr;
-    if (!Variable)
-      return false;
-    if (Variable == Iterator)
-      return true;
-    if (!Variable->hasLocalStorage() || isa<ParmVarDecl>(Variable) ||
-        isChangedVariable(Variable))
-      return false;
-    return IsItself(Variable->getInit(), Level + 1);
-  };
-  auto IsElsewhere = [&](const Stmt *Use) {
-    const Expr *Assigned = assignedOnEveryPathBefore(Use, Iterator, Context);
-    return Assigned && Assigned != Origin && !IsItself(Assigned, 0);
-  };
-  // Also through a pointer to it, like `(*piEntry).f_Remove()`, and as
-  // either value of a conditional, `(bChoose ? iEntry : iOther).f_Remove()`,
-  // or the last of a comma.
-  const auto IteratorRef = declRefExpr(to(varDecl(equalsNode(Iterator))));
-  const auto IteratorObject = anyOf(
-      IteratorRef,
-      unaryOperator(hasOperatorName("*"),
-                    hasUnaryOperand(ignoringParenImpCasts(IteratorRef))));
-  for (const auto &Nodes : matchEach<CallExpr>(
-           callExpr(
-               isMemberCallExpr(),
-               onMemberObject(ignoringParenImpCasts(anyOf(
-                   IteratorObject,
-                   conditionalOperator(anyOf(
-                       hasTrueExpression(ignoringParenImpCasts(IteratorObject)),
-                       hasFalseExpression(
-                           ignoringParenImpCasts(IteratorObject)))),
-                   binaryOperator(
-                       hasOperatorName(","),
-                       hasRHS(ignoringParenImpCasts(IteratorObject)))))))
-               .bind("call"),
-           *Enclosing->getBody(), Context)) {
-    const CMemberCall Call = memberCallOf(Nodes.getNodeAs<CallExpr>("call"));
-    const CXXMethodDecl *Method = Call->getMethodDecl();
-    if (!runsWhereItIs(Call, Context) || IsElsewhere(Call))
-      continue;
-    if (Method)
-      followIteratorEffect(
-          Method, Call, Call.call(),
-          Iterator->getType().getNonReferenceType()->getAsCXXRecordDecl(),
-          Walked, Phases, Context, Object, Depth);
-  }
-  // A copy of the iterator, like `auto iCopy = iEntry`, can remove too.
-  for (const DeclRefExpr *Ref : referencesTo(Enclosing, Iterator)) {
-    if (!runsWhereItIs(Ref, Context) || IsElsewhere(Ref))
-      continue;
-    const Expr *Child = nullptr;
-    DynTypedNode Parent = parentOf(Ref, Context, Child);
-    if (const auto *Cast = Parent.get<ImplicitCastExpr>())
-      Parent = parentOf(Cast, Context, Child);
-    if (isReturned(Ref, Context))
-      checkChange(Ref, Object, nullptr, Walked, Phases, Context);
-    // A member function called through a pointer to it, `(iEntry.*fRemove)()`,
-    // can be one that removes.
-    else if (const auto *Binary = Parent.get<BinaryOperator>();
-             Binary && Binary->isPtrMemOp())
-      checkChange(Binary, Object, nullptr, Walked, Phases, Context);
-    else if (const auto *Construct = Parent.get<CXXConstructExpr>();
-             Construct && Construct->getNumArgs() == 1 &&
-             Construct->getConstructor()->isCopyOrMoveConstructor())
-      checkIterator(Construct, Walked, Phases, Context, Object, Depth + 1);
-    // Kept in another object, `CHolder Holder(iEntry)`, which can remove the
-    // entry it is at through it.
-    else if (Parent.get<CXXConstructExpr>() || Parent.get<InitListExpr>() ||
-             Parent.get<CXXParenListInitExpr>())
-      checkChange(Ref, Object, nullptr, Walked, Phases, Context);
-    else if (const auto *Copy = Parent.get<VarDecl>(); Copy && Copy != Iterator)
-      checkIteratorUses(Copy, Walked, Phases, Context, Object, Depth + 1);
-    // Assigned to another one, like `iCopy = iEntry`.
-    else if (const auto *Assign = Parent.get<CXXOperatorCallExpr>();
-             Assign && Assign->getOperator() == OO_Equal &&
-             Assign->getNumArgs() == 2 && Assign->getArg(1) == Child) {
-      const auto *Target =
-          dyn_cast<DeclRefExpr>(Assign->getArg(0)->IgnoreParenImpCasts());
-      const auto *Copy =
-          Target ? dyn_cast<VarDecl>(Target->getDecl()) : nullptr;
-      if (Copy && Copy != Iterator)
-        checkIteratorUses(Copy, Walked, Phases, Context, Object, Depth + 1,
-                          Assign->getArg(1));
-      else if (!Copy)
-        checkChange(Assign, Object, nullptr, Walked, Phases, Context);
-    }
-    // A pointer to it, `auto *piEntry = &iEntry`, removes through it.
-    else if (const auto *Address = Parent.get<UnaryOperator>();
-             Address && Address->getOpcode() == UO_AddrOf) {
-      const Expr *AddressChild = nullptr;
-      if (const auto *Alias =
-              parentOf(Address, Context, AddressChild).get<VarDecl>())
-        checkIteratorUses(Alias, Walked, Phases, Context, Object, Depth + 1);
-      else
-        checkChange(Address, Object, nullptr, Walked, Phases, Context);
-    }
-    else if (const auto *Call = Parent.get<CallExpr>();
-             Call && (!isa<CXXOperatorCallExpr>(Call) ||
-                      isGivenToFunctionObject(cast<CXXOperatorCallExpr>(Call),
-                                              Child))) {
-      // `std::addressof(iEntry)` gives a pointer to it, like `&iEntry`.
-      const StringRef Name = calleeName(Call);
-      if (isAddressOfCall(Call)) {
-        const Expr *AddressChild = nullptr;
-        if (const auto *Alias =
-                parentOf(Call, Context, AddressChild).get<VarDecl>())
-          checkIteratorUses(Alias, Walked, Phases, Context, Object, Depth + 1);
-        else
-          checkChange(Call, Object, nullptr, Walked, Phases, Context);
-      } else if (isMove(Call))
-        checkIterator(Call, Walked, Phases, Context, Object, Depth + 1);
-      // Exchanged, `std::exchange(iEntry, iOther)`, which returns it, or
-      // gives it to what it replaces.
-      else if (Call->getNumArgs() == 2 && (isExchangeFunction(Name))) {
-        if (Call->getArg(0)->IgnoreParenImpCasts() ==
-            Child->IgnoreParenImpCasts())
-          checkIterator(Call, Walked, Phases, Context, Object, Depth + 1);
-        else if (const auto *TargetRef = dyn_cast<DeclRefExpr>(
-                     Call->getArg(0)->IgnoreParenImpCasts());
-                 TargetRef && isa<VarDecl>(TargetRef->getDecl()) &&
-                 TargetRef->getDecl() != Iterator &&
-                 cast<VarDecl>(TargetRef->getDecl())->hasLocalStorage())
-          checkIteratorUses(cast<VarDecl>(TargetRef->getDecl()), Walked,
-                            Phases, Context, Object, Depth + 1);
-        else
-          checkChange(Call, Object, nullptr, Walked, Phases, Context);
-      }
-      // Swapped with another, `std::swap(iEntry, iOther)`, which then is at
-      // the entry.
-      else if (const auto [Left, Right] = swappedArguments(Call); Left) {
-        const Expr *Other =
-            Left->IgnoreParenImpCasts() == Child->IgnoreParenImpCasts()
-                ? Right
-                : Left;
-        const auto *OtherRef =
-            dyn_cast<DeclRefExpr>(Other->IgnoreParenImpCasts());
-        if (const auto *Swapped =
-                OtherRef ? dyn_cast<VarDecl>(OtherRef->getDecl()) : nullptr;
-            Swapped && Swapped != Iterator)
-          checkIteratorUses(Swapped, Walked, Phases, Context, Object,
-                            Depth + 1);
-        else
-          checkChange(Call, Object, nullptr, Walked, Phases, Context);
-      } else if (!standardCallsNothing(Call))
-        checkChange(Call, Object, nullptr, Walked, Phases, Context);
-    }
-    // Kept in an object, like `CHolder{iEntry}` or `CHolder(iEntry)`.
-    else if (Parent.get<InitListExpr>() || Parent.get<CXXParenListInitExpr>())
-      checkChange(Ref, Object, nullptr, Walked, Phases, Context);
-  }
-}
-
-/// The list an entry given as \p Entry is obtained from, in the same
-/// expression or through unchanged locals made from it: the object of the
-/// member call that gives it, `mp_List.f_GetFirst()`, `&mp_List.f_GetLast()`,
-/// also through an iterator of it, `*It` of `auto It =
-/// mp_List.f_GetIterator()`; past `&`, `*`, parentheses and casts. Null where
-/// that can't be told, a parameter, a member.
-static const Expr *entrySourceOf(const Expr *Entry, ASTContext &Context) {
-  const Expr *E = Entry;
-  for (int Depth = 0; E && Depth < 32; ++Depth) {
-    E = E->IgnoreParenImpCasts();
-    if (const auto *Cleanups = dyn_cast<ExprWithCleanups>(E)) {
-      E = Cleanups->getSubExpr();
-      continue;
-    }
-    if (const auto *Temporary = dyn_cast<MaterializeTemporaryExpr>(E)) {
-      E = Temporary->getSubExpr();
-      continue;
-    }
-    if (const auto *Unary = dyn_cast<UnaryOperator>(E);
-        Unary && (Unary->getOpcode() == UO_AddrOf ||
-                  Unary->getOpcode() == UO_Deref)) {
-      E = Unary->getSubExpr();
-      continue;
-    }
-    if (const auto *Ref = dyn_cast<DeclRefExpr>(E)) {
-      const auto *Local = dyn_cast<VarDecl>(Ref->getDecl());
-      if (!Local || !Local->hasLocalStorage() || isa<ParmVarDecl>(Local))
-        return nullptr;
-      E = Local->getType()->isReferenceType() ? Local->getInit()
-                                              : assignedValueAt(Local, Ref);
-      continue;
-    }
-    // A member call or an operator of an iterator, `It.f_GetCurrent()`,
-    // `*It`: of what its object is from; of the list, the list.
-    const auto *Call = dyn_cast<CallExpr>(E);
-    const CMemberCall Member = memberCallOf(Call, /*Operators=*/true);
-    if (!Member || !Member->getImplicitObjectArgument())
-      return nullptr;
-    const Expr *Object = Member->getImplicitObjectArgument();
-    QualType Type = Object->getType().getNonReferenceType();
-    if (Member->isArrow() && Type->isPointerType())
-      Type = Type->getPointeeType();
-    if (isListedContainer(Type, Context))
-      return Object;
-    E = Object;
-  }
-  return nullptr;
-}
-
-void ActorPhaseCheck::checkEntryUnlinking(const CallExpr *Call,
-                                          ASTContext &Context) {
-  const CMemberCall Member = memberCallOf(Call);
-  const CXXMethodDecl *Method = Member ? Member->getMethodDecl() : nullptr;
-  if (!Method)
-    return;
-  // The parameter the lists say is given the entry it unlinks from whatever
-  // list holds it (listEffectOf: EntryUnlinkingMethods).
-  const ParmVarDecl *Parameter = nullptr;
-  for (unsigned iParameter = 0; !Parameter && iParameter < Method->getNumParams();
-       ++iParameter) {
-    CListUse Use;
-    Use.Callee = Method;
-    Use.Call = Member;
-    Use.Operand = EListOperand::Argument;
-    Use.iParameter = iParameter;
-    const CListEffect Effect = listEffectOf(Use, lists(), Context);
-    switch (Effect.Effect) {
-    case EListEffect::UnlinksEntry:
-      Parameter = Effect.Parameter;
-      break;
-    case EListEffect::Consumes:
-    case EListEffect::ConstObject:
-    case EListEffect::MovesElements:
-    case EListEffect::Removes:
-    case EListEffect::Lookup:
-    case EListEffect::Adds:
-    case EListEffect::MakesValue:
-    case EListEffect::MakesIterator:
-    case EListEffect::IsCollection:
-    case EListEffect::MakesView:
-    case EListEffect::GivesUnfollowed:
-    case EListEffect::Virtual:
-    case EListEffect::GivenCallable:
-    case EListEffect::NotListed:
-    case EListEffect::ElementAccess:
-    case EListEffect::Harmless:
-    case EListEffect::Copies:
-      break;
-    }
-  }
-  if (!Parameter || !runsWhereItIs(Call, Context))
-    return;
-  if (const FunctionDecl *Enclosing = bodyFunctionOf(Call, Context);
-      Enclosing && Enclosing->isDependentContext())
-    return;
-  const Expr *Entry = Member.parameterArgument(Parameter);
-  const Expr *Receiver = Member->getImplicitObjectArgument();
-  if (!Entry || !Receiver)
-    return;
-  // Obtained from the receiving list itself: moved within it, which removes
-  // nothing, `mp_List.f_InsertAfter(&mp_List.f_GetFirst(), ...)`.
-  const Expr *Source = entrySourceOf(Entry, Context);
-  if (Source && utils::areStatementsIdentical(Source->IgnoreParenImpCasts(),
-                                               Receiver->IgnoreParenImpCasts(),
-                                               Context))
-    return;
-  // Of a known list: a removal from it if it is a walked member; else from a
-  // list whose entries aren't judged.
-  if (Source) {
-    const auto *Named = dyn_cast<MemberExpr>(Source->IgnoreParenImpCasts());
-    const auto *Field =
-        Named ? dyn_cast<FieldDecl>(Named->getMemberDecl()) : nullptr;
-    if (Field && llvm::is_contained(WalkedMembers, Field))
-      checkChange(Call, Named->getBase(), nullptr, Field,
-                  *walkedPhases(Field), Context);
-    return;
-  }
-  // Else by type, as the entry can come from anywhere (a parameter, a
-  // member): every walked member of the receiving list's class, which can
-  // hold an entry of its element type, on an object that can't be told (the
-  // own one in a function of its phases).
-  // (Not the receiving list itself, a member of the own object: an entry
-  // that was in it is moved within it, which removes nothing; Assignment 76,
-  // U5: an entry unlinked into the same list is a move.)
-  const FieldDecl *Itself = nullptr;
-  if (const auto *Named = dyn_cast<MemberExpr>(Receiver->IgnoreParenImpCasts());
-      Named && isa<CXXThisExpr>(Named->getBase()->IgnoreParenImpCasts()))
-    Itself = dyn_cast<FieldDecl>(Named->getMemberDecl());
-  const CXXRecordDecl *Class = Method->getParent()->getCanonicalDecl();
-  for (const FieldDecl *Field : WalkedMembers) {
-    const auto *Of = Field->getType()->getBaseElementTypeUnsafe()
-                         ->getAsCXXRecordDecl();
-    if (Of && Of->getCanonicalDecl() == Class &&
-        (!Itself || Itself->getCanonicalDecl() != Field->getCanonicalDecl()))
-      checkChange(Call, nullptr, nullptr, Field, *walkedPhases(Field),
-                  Context);
-  }
-}
-
-void ActorPhaseCheck::followEffect(const CListEffect &Effect, CMemberCall Call,
-                                   const Expr *Named, const NamedDecl *Method,
-                                   const CWalked &Walked, unsigned Phases,
-                                   ASTContext &Context, const Expr *Object,
-                                   int Depth) {
-  const Expr *Site = Call ? static_cast<const Expr *>(Call.call()) : Named;
-  switch (Effect.Effect) {
-  // A change of it where it is called.
-  case EListEffect::Consumes:
-  case EListEffect::MovesElements:
-  case EListEffect::Removes:
-    checkChange(Site, Object, Effect.Key, Walked, Phases, Context);
-    return;
-  // What it gives followed; only named, what it would give is given away.
-  case EListEffect::MakesIterator:
-    if (Call)
-      checkIterator(Call, Walked, Phases, Context, Object, 0);
-    else
-      reportGivenAway(Site, Walked, Method, Context);
-    return;
-  case EListEffect::IsCollection:
-    if (Call)
-      checkEntriesUse(Call, Walked, Phases, Context, Depth + 1, Object);
-    else
-      reportGivenAway(Site, Walked, Method, Context);
-    return;
-  case EListEffect::MakesView:
-    if (Call)
-      checkView(Call, Walked, Phases, Context, Object, Depth + 1);
-    else
-      reportGivenAway(Site, Walked, Method, Context);
-    return;
-  // What isn't followed: given away where it is called.
-  case EListEffect::GivesUnfollowed:
-  case EListEffect::Virtual:
-  case EListEffect::GivenCallable:
-  case EListEffect::NotListed:
-    reportGivenAway(Site, Walked, Method, Context);
-    return;
-  // Nothing: it reads, looks up, adds or makes a value; the lists' trust.
-  case EListEffect::ConstObject:
-  case EListEffect::Lookup:
-  case EListEffect::Adds:
-  case EListEffect::MakesValue:
-  case EListEffect::ElementAccess:
-  case EListEffect::Harmless:
-  // Of an argument only (the walk's argument paths ask for them).
-  case EListEffect::UnlinksEntry:
-  case EListEffect::Copies:
-    return;
-  }
-}
-
-void ActorPhaseCheck::followIteratorEffect(
-    const CXXMethodDecl *Method, CMemberCall Call, const Expr *Site,
-    const CXXRecordDecl *IteratorClass, const CWalked &Walked,
-    unsigned Phases, ASTContext &Context, const Expr *Object, int Depth) {
-  CListUse Use = listUse(Method, Call, EListReceiver::Iterator, Walked);
-  Use.IteratorClass = IteratorClass;
-  switch (listEffectOf(Use, lists(), Context).Effect) {
-  // A removal through it, `iEntry.f_Remove()`.
-  case EListEffect::Removes:
-    checkChange(Site, Object, nullptr, Walked, Phases, Context);
-    return;
-  // Another iterator of the same collection that it makes, like
-  // `iEntry.f_GetIterator()`, which can remove entries too.
-  case EListEffect::MakesIterator:
-    checkIterator(Call, Walked, Phases, Context, Object, Depth + 1);
-    return;
-  case EListEffect::Consumes:
-  case EListEffect::ConstObject:
-  case EListEffect::MovesElements:
-  case EListEffect::Lookup:
-  case EListEffect::Adds:
-  case EListEffect::MakesValue:
-  case EListEffect::IsCollection:
-  case EListEffect::MakesView:
-  case EListEffect::GivesUnfollowed:
-  case EListEffect::Virtual:
-  case EListEffect::GivenCallable:
-  case EListEffect::NotListed:
-  case EListEffect::ElementAccess:
-  case EListEffect::Harmless:
-  case EListEffect::UnlinksEntry:
-  case EListEffect::Copies:
-    return;
-  }
-}
-
-CListUse ActorPhaseCheck::listUse(const FunctionDecl *Callee, CMemberCall Call,
-                                  EListReceiver Receiver,
-                                  const CWalked &Walked) const {
-  CListUse Use;
-  Use.Callee = Callee;
-  Use.Call = Call;
-  Use.Receiver = Receiver;
-  Use.Collection = Walked.Collection;
-  Use.bUnfollowable = Walked.bUnfollowable;
-  return Use;
-}
 
 CListLists ActorPhaseCheck::lists() const {
   return {RemovingMethodList, IteratorMethodList, ElementAccessMethodList,
           NodeStableContainerList, FreshKeyFunctionList};
-}
-
-/// What \p Parent does with \p Child, given as its first argument or its
-/// placement address (EPlacement).
-static EPlacement placementOf(const DynTypedNode &Parent, const Expr *Child) {
-  if (const auto *New = Parent.get<CXXNewExpr>())
-    return New->getNumPlacementArgs() >= 1 && New->getPlacementArg(0) == Child
-               ? EPlacement::Ends
-               : EPlacement::None;
-  const auto *Call = Parent.get<CallExpr>();
-  const FunctionDecl *Callee = Call ? Call->getDirectCallee() : nullptr;
-  if (!Callee || Call->getNumArgs() == 0 || Call->getArg(0) != Child)
-    return EPlacement::None;
-  return placementOfCallee(Callee);
-}
-
-/// The type, as declared for the call, of the parameter \p Parent (a call or a
-/// construction) binds \p Child to, its argument; none of another node, and of
-/// a move or forward function, which gives it back (followed).
-static QualType boundParameterType(const DynTypedNode &Parent,
-                                   const Expr *Child) {
-  if (const auto *Construct = Parent.get<CXXConstructExpr>()) {
-    const CXXConstructorDecl *Constructor = Construct->getConstructor();
-    for (unsigned iArgument = 0; iArgument < Construct->getNumArgs() &&
-                                 iArgument < Constructor->getNumParams();
-         ++iArgument)
-      if (Construct->getArg(iArgument) == Child)
-        return Constructor->getParamDecl(iArgument)->getType();
-    return {};
-  }
-  const auto *Call = Parent.get<CallExpr>();
-  const FunctionDecl *Callee = Call ? Call->getDirectCallee() : nullptr;
-  if (!Callee || (Call->getNumArgs() == 1 &&
-                  isMoveOrForwardFunction(calleeName(Call))))
-    return {};
-  const unsigned Offset = argumentShift(Call, Callee);
-  for (unsigned iArgument = Offset; iArgument < Call->getNumArgs();
-       ++iArgument)
-    if (Call->getArg(iArgument) == Child &&
-        iArgument - Offset < Callee->getNumParams())
-      return Callee->getParamDecl(iArgument - Offset)->getType();
-  return {};
-}
-
-void ActorPhaseCheck::checkMovedOut(const Expr *Site, const Expr *Moved,
-                                    const CWalked &Walked,
-                                    ASTContext &Context) {
-  if (!runsWhereItIs(Site, Context))
-    return;
-  // What a defaulted move does is the move that calls it.
-  if (const FunctionDecl *Enclosing = enclosingPhaseFunction(Site, Context);
-      Enclosing && Enclosing->isDefaulted())
-    return;
-  // Not what an rvalue-reference parameter refers to, or a part of it held by
-  // value: given to be moved from, `void return_value(CState &&_Value)`,
-  // where the caller's binding of it is the move, judged there.
-  for (const Expr *Root = Walked.Holder; Root;) {
-    Root = Root->IgnoreParenImpCasts();
-    if (const auto *Member = dyn_cast<MemberExpr>(Root);
-        Member && !Member->isArrow()) {
-      Root = Member->getBase();
-      continue;
-    }
-    if (const auto *Ref = dyn_cast<DeclRefExpr>(Root);
-        Ref && isa<ParmVarDecl>(Ref->getDecl()) &&
-        Ref->getDecl()->getType()->isRValueReferenceType())
-      return;
-    break;
-  }
-  // Of the object moved, as it is bound: its collections, also those it owns.
-  const QualType Type = Moved->getType().getNonReferenceType();
-  llvm::SmallVector<const FieldDecl *, 4> Collections;
-  heldCollections(Type, Collections);
-  for (const FieldDecl *Collection : Collections)
-    if (const std::optional<unsigned> Phases = walkedPhases(Collection))
-      checkChange(Site, Walked.Holder, nullptr, Collection, *Phases, Context);
-  // (With DebugPhaseRows `on` the phase rows report a held flag moved out,
-  // Assignment 84.)
-  if (DebugPhaseRows == "on")
-    return;
-  if (const FieldDecl *Flag = heldPhaseFlag(Type))
-    diag(Site->getBeginLoc(),
-         "moving the object out takes %0, the flag of a phase, which is only "
-         "ever set to true, so that what runs in the phase can rely on it "
-         "staying set")
-        << Flag;
-}
-
-bool ActorPhaseCheck::holderSink(const Expr *Given, const CWalked &Walked,
-                                 ASTContext &Context) {
-  const Expr *Child = Given;
-  for (int Level = 0; Level < 64; ++Level) {
-    const auto Parents =
-        instantiatedParents(DynTypedNode::create(*Child), Context);
-    if (Parents.empty())
-      return false;
-    const DynTypedNode &Parent = Parents[0];
-    // Also a temporary holding the address, bound to a reference parameter,
-    // `std::bit_cast<uintptr>(&mp_State)`.
-    if (Parent.get<ParenExpr>() || Parent.get<MaterializeTemporaryExpr>()) {
-      Child = Parent.get<Expr>();
-      continue;
-    }
-    if (const auto *Cast = Parent.get<CastExpr>()) {
-      const ERepresentation Kind =
-          representationOf(Cast->getCastKind(), Cast->getType());
-      switch (Kind) {
-      case ERepresentation::None:
-        return false;
-      case ERepresentation::Same:
-        Child = Cast;
-        continue;
-      case ERepresentation::View:
-      case ERepresentation::ObjectView:
-        // Given on to what writes its bytes or makes an object there, which
-        // is reported where it is called, not the cast.
-        if (const auto Above =
-                instantiatedParents(DynTypedNode::create(*Cast), Context);
-            !Above.empty() && placementOf(Above[0], Cast) != EPlacement::None) {
-          Child = Cast;
-          continue;
-        }
-        if (checkRepresentationCast(Cast, Cast->getType(), Child,
-                                    Kind == ERepresentation::ObjectView,
-                                    Walked, Context))
-          return true;
-        Child = Cast;
-        continue;
-      }
-    }
-    // `std::bit_cast`, the builtin's form at its call.
-    if (const auto *Call = Parent.get<CallExpr>();
-        Call && isStandardBitCast(Call) && Call->getArg(0) == Child)
-      return checkRepresentationCast(Call, Call->getType(), Child,
-                                     /*ObjectView=*/false, Walked, Context);
-    const bool Pointer = Walked.Holder->getType()->isPointerType() &&
-                         !Walked.Holder->isGLValue();
-    if (const EPlacement Placement = placementOf(Parent, Child);
-        Placement != EPlacement::None) {
-      checkFlagHolderAssignment(Parent.get<Expr>(), Walked.Holder, Context,
-                                /*Pointee=*/Pointer,
-                                /*Destroys=*/Placement == EPlacement::Ends,
-                                /*bWalk=*/true);
-      return true;
-    }
-    // Ended by `delete`.
-    if (const auto *Delete = Parent.get<CXXDeleteExpr>()) {
-      checkFlagHolderAssignment(Delete, Walked.Holder, Context,
-                                /*Pointee=*/Pointer, /*Destroys=*/true,
-                                /*bWalk=*/true);
-      return true;
-    }
-    // Moved out: an rvalue of it bound to a parameter of rvalue-reference
-    // type, by the callee's declaration (consumesGiven), of a move
-    // constructor, a move assignment or any function, `CState Moved =
-    // fg_Move(mp_State)`, `fg_Take(static_cast<CState &&>(*pState))`.
-    if (!Child->getType()->isPointerType() &&
-        consumesGiven(boundParameterType(Parent, Child), Child)) {
-      checkMovedOut(Parent.get<Expr>(), Child, Walked, Context);
-      return true;
-    }
-    return false;
-  }
-  return false;
-}
-
-bool ActorPhaseCheck::checkRepresentationCast(const Expr *Site, QualType To,
-                                              const Expr *Operand,
-                                              bool ObjectView,
-                                              const CWalked &Walked,
-                                              ASTContext &Context) {
-  // Through a pointer or reference to const it can't write.
-  if ((To->isPointerType() && To->getPointeeType().isConstQualified()) ||
-      (ObjectView && To.isConstQualified()))
-    return false;
-  // The object the cast sees: of an address what it points to, or the object
-  // itself reinterpreted; also as the holder the walk began at.
-  const QualType Seen = ObjectView || !Operand->getType()->isPointerType()
-                            ? Operand->getType()
-                            : Operand->getType()->getPointeeType();
-  // The same object seen as a class it derives from or that derives from it,
-  // which the walk follows.
-  const QualType Into = To->isPointerType() ? To->getPointeeType()
-                        : ObjectView        ? To
-                                            : QualType();
-  const CXXRecordDecl *IntoClass = Into.isNull() ? nullptr
-                                                 : Into->getAsCXXRecordDecl();
-  for (const QualType Type : {Seen, Walked.Collection})
-    if (const CXXRecordDecl *From = Type->getAsCXXRecordDecl();
-        From && IntoClass &&
-        (IntoClass->getCanonicalDecl() == From->getCanonicalDecl() ||
-         derivesFrom(IntoClass, From) || derivesFrom(From, IntoClass)))
-      return false;
-  llvm::SmallVector<const FieldDecl *, 4> Collections;
-  heldCollections(Walked.Collection, Collections);
-  if (!runsWhereItIs(Site, Context))
-    return true;
-  for (const FieldDecl *Collection : Collections)
-    if (const std::optional<unsigned> Phases = walkedPhases(Collection))
-      checkChange(Site, Walked.Holder, nullptr, Collection, *Phases, Context);
-  return true;
-}
-
-void ActorPhaseCheck::reportGivenAway(const Expr *Site, const CWalked &Walked,
-                                      const NamedDecl *To,
-                                      ASTContext &Context) {
-  // Not in a template's pattern, which isn't compiled itself: each of its
-  // instantiations is checked.
-  if (const FunctionDecl *Enclosing = bodyFunctionOf(Site, Context);
-      Enclosing && Enclosing->isDependentContext())
-    return;
-  if (!runsWhereItIs(Site, Context) || Walked.Holder)
-    return;
-  // The phase rows report instead (DebugPhaseRows: on).
-  if (DebugPhaseRows == "on")
-    return;
-  recordWalkReport(Walked.Field, Site->getBeginLoc(), EWalkKind::GivenAway,
-                   Site);
-  diag(Site->getBeginLoc(),
-       "%0 is given away here%select{|, to %2,}1 where the check can't follow "
-       "it, so removals from it can't be checked (DMibActorEntries); use it "
-       "only through what the check follows")
-      << Walked.Field << (To != nullptr) << To;
-}
-
-void ActorPhaseCheck::checkView(const Expr *View, const CWalked &Walked,
-                                unsigned Phases, ASTContext &Context,
-                                const Expr *Object, int Depth) {
-  if (stackNearlyExhausted())
-    return withStack(
-        [&] { checkView(View, Walked, Phases, Context, Object, Depth); });
-  if (!runsWhereItIs(View, Context))
-    return;
-  if (Depth > 256) {
-    reportGivenAway(View, Walked, nullptr, Context);
-    return;
-  }
-  // Returned, the caller can remove through it anywhere.
-  if (isReturned(View, Context)) {
-    checkChange(View, Object, nullptr, Walked, Phases, Context);
-    return;
-  }
-  const CXXRecordDecl *Collection = Walked.record();
-  const Expr *Child = nullptr;
-  const DynTypedNode Parent = parentOf(View, Context, Child);
-  // A member function called on it, or named on it; a member of it read.
-  const CMemberCall Call = receiverCallOf(Parent, Child, Context);
-  if (const auto *Member = Parent.get<MemberExpr>(); Call || Member) {
-    const ValueDecl *Named =
-        Call ? Call->getMethodDecl() : Member->getMemberDecl();
-    // What the lists say it does on a view (listEffectOf).
-    if (const auto *Method = dyn_cast_or_null<CXXMethodDecl>(Named)) {
-      followEffect(listEffectOf(listUse(Method, Call, EListReceiver::View,
-                                        Walked),
-                                lists(), Context),
-                   Call, Call ? nullptr : Member, Method, Walked, Phases,
-                   Context, Object, Depth);
-      return;
-    }
-    // Its reference or pointer to the collection is the collection.
-    if (const auto *Held = dyn_cast_or_null<FieldDecl>(Named); Held && Member) {
-      if (changeableCollection(Held->getType(), Collection))
-        checkEntriesUse(Member, Walked, Phases, Context, Depth + 1, Object);
-      else if (viewOf(Held->getType(), Collection))
-        checkView(Member, Walked, Phases, Context, Object, Depth + 1);
-    }
-    return;
-  }
-  // Kept in a local, whose uses are its uses.
-  if (const auto *Variable = Parent.get<VarDecl>()) {
-    const auto Declarations = instantiatedParents(*Variable, Context);
-    const auto *Declaration =
-        Declarations.empty() ? nullptr : Declarations[0].get<DeclStmt>();
-    const FunctionDecl *Enclosing =
-        declaringFunction(Variable, Declaration ? enclosingPhaseFunction(Declaration, Context) : nullptr);
-    if (!Variable->hasLocalStorage() || !Enclosing || !Enclosing->getBody()) {
-      reportGivenAway(View, Walked, nullptr, Context);
-      return;
-    }
-    using CExpanded = llvm::DenseSet<const VarDecl *>;
-    static thread_local CExpanded *s_pExpanded = nullptr;
-    std::optional<CExpanded> Owned;
-    if (!s_pExpanded)
-      s_pExpanded = &Owned.emplace();
-    const llvm::scope_exit Release([&] {
-      if (Owned)
-        s_pExpanded = nullptr;
-    });
-    if (!s_pExpanded->insert(Variable).second)
-      return;
-    // The range of a range-based `for`: the loop only makes its begin
-    // iterator, whose uses are the loop's and what its variable is bound to
-    // (checkIteratorUses), and its end, which it compares with.
-    if (Declaration)
-      for (const DynTypedNode &Up : instantiatedParents(*Declaration, Context))
-        if (const auto *Loop = Up.get<CXXForRangeStmt>();
-            Loop && Loop->getRangeStmt() == Declaration) {
-          if (const auto *Begin =
-                  Loop->getBeginStmt() && Loop->getBeginStmt()->isSingleDecl()
-                      ? dyn_cast<VarDecl>(Loop->getBeginStmt()->getSingleDecl())
-                      : nullptr) {
-            checkIteratorUses(Begin, Walked, Phases, Context, Object, Depth + 1,
-                              View);
-            // A loop variable that is the iterator itself (what `*` of it
-            // gives is of its class): its uses too.
-            const auto *IteratorClass =
-                Begin->getType().getNonReferenceType()->getAsCXXRecordDecl();
-            const VarDecl *Element = Loop->getLoopVariable();
-            const auto *ElementClass =
-                Element ? Element->getType().getNonReferenceType()
-                              ->getAsCXXRecordDecl()
-                        : nullptr;
-            if (IteratorClass && ElementClass &&
-                IteratorClass->getCanonicalDecl() ==
-                    ElementClass->getCanonicalDecl())
-              checkIteratorUses(Element, Walked, Phases, Context, Object,
-                                Depth + 1, View);
-          } else
-            reportGivenAway(View, Walked, nullptr, Context);
-          return;
-        }
-    for (const DeclRefExpr *Ref : referencesTo(Enclosing, Variable))
-      checkView(Ref, Walked, Phases, Context, Object, Depth + 1);
-    return;
-  }
-  // Either value of a conditional.
-  if (const auto *Conditional = Parent.get<AbstractConditionalOperator>()) {
-    if (Conditional->getCond()->IgnoreParenImpCasts() ==
-        Child->IgnoreParenImpCasts())
-      return;
-    checkView(Conditional, Walked, Phases, Context, Object, Depth + 1);
-    return;
-  }
-  // Assigned to a local, `Entries = mp_Items.f_Entries()`.
-  if (const auto *Assign = Parent.get<CXXOperatorCallExpr>();
-      Assign && Assign->getOperator() == OO_Equal && Assign->getNumArgs() == 2 &&
-      Assign->getArg(1)->IgnoreParenImpCasts() == Child->IgnoreParenImpCasts()) {
-    const auto *Target =
-        dyn_cast<DeclRefExpr>(Assign->getArg(0)->IgnoreParenImpCasts());
-    const auto *Copy = Target ? dyn_cast<VarDecl>(Target->getDecl()) : nullptr;
-    if (Copy && Copy->hasLocalStorage())
-      if (const FunctionDecl *Enclosing =
-              enclosingPhaseFunction(Assign, Context);
-          Enclosing && Enclosing->getBody()) {
-        for (const DeclRefExpr *Ref : referencesTo(Enclosing, Copy))
-          if (Ref != Target)
-            checkView(Ref, Walked, Phases, Context, Object, Depth + 1);
-        return;
-      }
-    reportGivenAway(Assign, Walked, nullptr, Context);
-    return;
-  }
-  // Given to a function: moved, it is given back; else the function can
-  // remove through it, as through an iterator.
-  if (const auto *Given = Parent.get<CallExpr>()) {
-    if (isMove(Given))
-      checkView(Given, Walked, Phases, Context, Object, Depth + 1);
-    else
-      checkChange(Given, Object, nullptr, Walked, Phases, Context);
-    return;
-  }
-  // A copy of it, which is a view too.
-  if (const auto *Construct = Parent.get<CXXConstructExpr>()) {
-    if (Construct->getNumArgs() == 1 &&
-        Construct->getConstructor()->isCopyOrMoveConstructor())
-      checkView(Construct, Walked, Phases, Context, Object, Depth + 1);
-    else
-      checkChange(Construct, Object, nullptr, Walked, Phases, Context);
-    return;
-  }
-  // Only evaluated, as a statement.
-  if (Parent.get<Stmt>() && !Parent.get<Expr>())
-    return;
-  // Kept in an object, `CHolder{mp_Items.f_Entries()}`, or anything else.
-  reportGivenAway(View, Walked, nullptr, Context);
 }
 
 
@@ -6489,37 +4279,6 @@ static bool derivesFrom(const CXXRecordDecl *Class, const CXXRecordDecl *Base) {
       if (Visited.insert(Next->getCanonicalDecl()).second)
         Worklist.push_back(Next);
     }
-  }
-  return false;
-}
-
-/// Whether \p Object is a part of `this` held by value, a member of it, of
-/// such a member, or an element of an array of them, `m_State` or
-/// `m_States[0].m_Inner`, which is made and destroyed with it.
-static bool isHeldByThis(const Expr *Object) {
-  bool Member = false;
-  for (int Depth = 0; Object && Depth < 64; ++Depth) {
-    const Expr *E = Object->IgnoreParenImpCasts();
-    if (isa<CXXThisExpr>(E))
-      return Member;
-    if (const auto *Access = dyn_cast<MemberExpr>(E)) {
-      const auto *Field = dyn_cast<FieldDecl>(Access->getMemberDecl());
-      if (!Field || Field->getType()->isReferenceType())
-        return false;
-      if (Access->isArrow() &&
-          !isa<CXXThisExpr>(Access->getBase()->IgnoreParenImpCasts()))
-        return false;
-      Member = true;
-      Object = Access->getBase();
-      continue;
-    }
-    if (const auto *Subscript = dyn_cast<ArraySubscriptExpr>(E);
-        Subscript &&
-        Subscript->getBase()->IgnoreParenImpCasts()->getType()->isArrayType()) {
-      Object = Subscript->getBase()->IgnoreParenImpCasts();
-      continue;
-    }
-    return false;
   }
   return false;
 }
@@ -6574,222 +4333,6 @@ static bool rootRemovesFrom(const Decl *Owner, const FieldDecl *Member,
     return false;
   return removalsAllowedIn(enclosingPhaseFunction(Body, Context),
                            inDeferredLambda(Body, Context), Member, *Phases);
-}
-
-void ActorPhaseCheck::checkChange(const Expr *Site, const Expr *Object,
-                                  const Expr *Key, const CWalked &Walked,
-                                  unsigned Phases, ASTContext &Context,
-                                  bool Kept, const ValueDecl *Receiver,
-                                  QualType Whole) {
-  // Of a holder, only what holderSink finds is a change.
-  if (Walked.Holder)
-    return;
-  // Through a pointer or reference member that isn't to the collection
-  // itself: what is changed through it can't be followed.
-  if (Walked.bUnfollowable) {
-    reportGivenAway(Site, Walked, nullptr, Context);
-    return;
-  }
-  const FieldDecl *Field = Walked.Field;
-  // Kept in a member declared to lose entries in the same phases, whose uses
-  // are checked as its own in every unit.
-  if (Kept && Receiver &&
-      annotatedPhases(Receiver, AnnotationActorEntries) == Phases)
-    return;
-  // Of a local object of its own, a copy like `auto Copy = mp_State`, whose
-  // collections are its own, also captured by a lambda, `[&Copy] {
-  // Copy.m_Items.f_Clear(); }`, or copied into one, `[Copy]`.
-  for (const Expr *Root = Object; Root;) {
-    Root = Root->IgnoreParenImpCasts();
-    if (const auto *Member = dyn_cast<MemberExpr>(Root);
-        Member && !Member->isArrow()) {
-      Root = Member->getBase();
-      continue;
-    }
-    if (const auto *Ref = dyn_cast<DeclRefExpr>(Root))
-      if (const auto *Local = dyn_cast<VarDecl>(Ref->getDecl());
-          Local && Local->hasLocalStorage() &&
-          !Local->getType()->isReferenceType() &&
-          !Local->getType()->isPointerType())
-        return;
-    break;
-  }
-  const FunctionDecl *Enclosing = enclosingPhaseFunction(Site, Context);
-  // What a callback that can run later does, `TCFunction<void ()> fClear =
-  // [this] { ... }`, isn't done while the object is made or destroyed.
-  const bool Deferred = inDeferredLambda(Site, Context);
-  // Outside of a function, in the initializer of a member or a variable, which
-  // runs where the object or variable is made, outside of any phase, unless
-  // it is a member of the actor's own class, made by its constructor.
-  const NamedDecl *Where = diagnosticDecl(Enclosing);
-  if (!Enclosing) {
-    DynTypedNode Node = DynTypedNode::create(*Site);
-    for (int Depth = 0; Depth < 256 && !Where; ++Depth) {
-      const auto Parents = instantiatedParents(Node, Context);
-      if (Parents.empty())
-        return;
-      Node = Parents[0];
-      if (const auto *Member = Node.get<FieldDecl>()) {
-        const auto *FieldClass = dyn_cast<CXXRecordDecl>(Field->getParent());
-        if (!FieldClass)
-          return;
-        const auto *Class = dyn_cast<CXXRecordDecl>(Member->getParent());
-        if (Class && isOwnActorObject(Object, &Context) && !Deferred &&
-            (Class->getCanonicalDecl() == FieldClass->getCanonicalDecl() ||
-             derivesFrom(Class, FieldClass) || isHeldByThis(Object))) {
-          // A view kept by a default member initializer outlives it.
-          if (Kept)
-            reportGivenAway(Site, Field, nullptr, Context);
-          return;
-        }
-        Where = Member;
-      } else if (const auto *Variable = Node.get<VarDecl>()) {
-        Where = Variable;
-      } else if (const auto *D = Node.get<Decl>()) {
-        // Past a lambda, `m_fClear = [this] { ... }`, to what it is in.
-        const auto *Record = dyn_cast<CXXRecordDecl>(D);
-        if (const auto *Method = dyn_cast<CXXMethodDecl>(D))
-          Record = Method->getParent();
-        if (!Record || !Record->isLambda())
-          return;
-      }
-    }
-    if (!Where)
-      return;
-  }
-  // Before any call of the actor can look the entries up, and after none can,
-  // on the object being constructed or destroyed, also of a base of its
-  // class, or of what it holds by value, `m_State.m_Items`, which are parts of
-  // it.
-  // None outside a function, a default member initializer.
-  if (const auto *Method = dyn_cast_or_null<CXXMethodDecl>(Enclosing);
-      Method &&
-      (isa<CXXConstructorDecl>(Method) || isa<CXXDestructorDecl>(Method)) &&
-      isOwnActorObject(Object, &Context) && !Deferred) {
-    const auto *FieldClass = dyn_cast<CXXRecordDecl>(Field->getParent());
-    if (!FieldClass || isHeldByThis(Object)) {
-      // A view kept where it outlives the constructor or destructor.
-      if (Kept)
-        reportGivenAway(Site, Field, nullptr, Context);
-      return;
-    }
-  }
-  // A removal the pointers declared DMibActorEntryCleared of the member must
-  // be cleared in (the new engine's rows of that annotation verify each,
-  // CRemovals): wherever it is but in the constructor or destructor of its
-  // class acting on its own object, also in a function of the member's
-  // phases or by a fresh key; once, of the code that runs (not a template's
-  // pattern, which isn't lowered). Not where the object that holds both the
-  // member and its pointers ends as a whole (Whole), which ends the pointers
-  // with the entries; where it holds the member but not a pointer, which
-  // outlives the entries, it is one.
-  const llvm::ArrayRef<const FieldDecl *> Pointers = entryClearedPointers(Field);
-  const bool EndsWithPointers =
-      !Whole.isNull() && llvm::all_of(Pointers, [&](const FieldDecl *Pointer) {
-        llvm::SmallVector<const FieldDecl *, 1> Held;
-        heldFields(
-            Whole, [&](const FieldDecl *Each) { return Each == Pointer; },
-            Held);
-        return !Held.empty();
-      });
-  if (!Pointers.empty() && !EndsWithPointers &&
-      !(removalsAllowedIn(Enclosing, Deferred, Field, ActorPhase_ClearedOnly) &&
-        isOwnActorObject(Object, &Context)) &&
-      !(Enclosing && Enclosing->isDependentContext())) {
-    llvm::SmallVector<const FieldDecl *, 1> &Members =
-        ClearedRemovals.Sites[Site];
-    if (!llvm::is_contained(Members, Field))
-      Members.push_back(Field);
-  }
-  if (Phases & ActorPhase_ClearedOnly)
-    return;
-  // The phase rows report the changes instead (DebugPhaseRows: on); the
-  // walk keeps its records above (the cleared pointers, the fresh keys).
-  const bool bRowsReport = DebugPhaseRows == "on";
-  // The constructor or destructor of its class, or a function of its phases
-  // (removalsAllowedIn).
-  const unsigned EntryPhases = Phases & ~ActorPhase_Owner;
-  if (removalsAllowedIn(Enclosing, Deferred, Field, Phases) &&
-      isOwnActorObject(Object, &Context)) {
-    // Of a constructor or destructor, a view kept outlives it; in a function
-    // of the phases, the phases only begin, so later uses are in them too.
-    if (Kept && isa_and_nonnull<CXXConstructorDecl, CXXDestructorDecl>(
-                    Enclosing) &&
-        !Deferred)
-      reportGivenAway(Site, Field, nullptr, Context);
-    return;
-  }
-  // The call that added the entry with a fresh key removes it by that key.
-  if ((Phases & ActorPhase_Owner) &&
-      isOwnEntryKey(Key, Field, Enclosing, FreshKeyFunctionList, Context,
-                    Object)) {
-    OwnerRemovals.insert({Enclosing, Field});
-    return;
-  }
-  if (bRowsReport)
-    return;
-  recordWalkReport(Field, Site->getBeginLoc(), EWalkKind::Changed, Site);
-  if (!Phases) {
-    diag(Site->getBeginLoc(),
-         "%0 is declared to never lose entries, but is changed here in %1; "
-         "remove its entries only in its constructor or destructor")
-        << Field << Where;
-    return;
-  }
-  if (!EntryPhases) {
-    diag(Site->getBeginLoc(),
-         "%0 is declared to lose entries only by the calls that added them, "
-         "but is changed here in %1; remove only the entry this call added, "
-         "by its fresh key")
-        << Field << Where;
-    return;
-  }
-  diag(Site->getBeginLoc(),
-       "%0 is declared to lose entries only in %1, but is changed here in %2; "
-       "change it in a function of %select{that phase|those phases}3 "
-       "(DMibActorPhase)%select{|, or remove only the entry this call added, "
-       "by its fresh key}4")
-      << Field << phaseNames(EntryPhases) << Where
-      << (llvm::popcount(EntryPhases) > 1)
-      << ((Phases & ActorPhase_Owner) != 0);
-}
-
-/// The innermost function declaration whose body \p Site is in (a lambda's
-/// call operator in its body), as written (an instantiation's pattern);
-/// null: none (\p Site null, or in no function's body).
-static const Decl *innermostFunction(const Stmt *Site, ASTContext &Context) {
-  const FunctionDecl *Function = Site ? bodyFunctionOf(Site, Context) : nullptr;
-  if (!Function)
-    return nullptr;
-  if (const FunctionDecl *Pattern = Function->getTemplateInstantiationPattern())
-    Function = Pattern;
-  return Function->getCanonicalDecl();
-}
-
-void ActorPhaseCheck::recordWalkReport(const FieldDecl *Field,
-                                       SourceLocation At, EWalkKind Kind,
-                                       const Stmt *Site) {
-  if (DebugPhaseRows != "union" || !Field || !Unit || At.isInvalid())
-    return;
-  const SourceManager &SM = Unit->getSourceManager();
-  const SourceLocation Loc = SM.getExpansionLoc(At);
-  WalkReports.insert({static_cast<unsigned>(Kind), Field->getCanonicalDecl(),
-                      SM.getFileID(Loc).getHashValue(),
-                      SM.getExpansionLineNumber(Loc),
-                      innermostFunction(Site, *Unit)});
-}
-
-bool ActorPhaseCheck::walkReported(const FieldDecl *Field,
-                                   SourceLocation At, EWalkKind Kind,
-                                   const Stmt *Site) const {
-  if (!Field || !Unit || At.isInvalid())
-    return false;
-  const SourceManager &SM = Unit->getSourceManager();
-  const SourceLocation Loc = SM.getExpansionLoc(At);
-  return WalkReports.count({static_cast<unsigned>(Kind), Field->getCanonicalDecl(),
-                            SM.getFileID(Loc).getHashValue(),
-                            SM.getExpansionLineNumber(Loc),
-                            innermostFunction(Site, *Unit)}) != 0;
 }
 
 } // namespace clang::tidy::malterlib

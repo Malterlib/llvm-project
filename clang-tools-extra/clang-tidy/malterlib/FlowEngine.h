@@ -103,14 +103,6 @@ public:
   /// The phase rule's test, set by the check: whether the root of \p Owner
   /// may remove from \p Member (CCaptureCredits::RemovesFrom); unset: never.
   std::function<bool(const Decl *Owner, const FieldDecl *Member)> RemovesFrom;
-  /// Of malterlib-actor-phase's `union` mode: whether the phase rule's walk
-  /// accepts a removal from \p Member in the root of \p Owner by the call's
-  /// own fresh key (CCaptureCredits::WalkRemovesFrom); unset: never.
-  std::function<bool(const Decl *Owner, const FieldDecl *Member)>
-      WalkRemovesFrom;
-  /// The phase rule's removal events, set by the check
-  /// (CCaptureCredits::Removals); unset: none.
-  CRemovals *Removals = nullptr;
   /// The phase rows' silent outcomes, set by the check in its debug modes
   /// (CCaptureCredits::Silences); unset: none recorded.
   std::function<void(const CSilence &)> Silences;

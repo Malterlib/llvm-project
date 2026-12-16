@@ -109,13 +109,8 @@ struct CEngineRun {
 /// tells whether a finding's declaration carries its row's annotation (every
 /// finding is about one; any other is recorded as an exclusion). \p RemovesFrom
 /// is the phase rule's test the entries rule asks (CFlowEngine::RemovesFrom;
-/// unset: never); \p Removals its removal events the rows of
-/// `DMibActorEntryCleared` verify (CFlowEngine::Removals; unset: none);
-/// \p Lists the phase rule's lists for the phase rows (CFlowEngine::Lists;
-/// unset: none); \p WalkRemovesFrom, in malterlib-actor-phase's `union`
-/// mode, the removals the phase rule's walk accepts by a call's own fresh key,
-/// which the entries rule's credits see too (CFlowEngine::WalkRemovesFrom;
-/// unset: none); \p Silences the phase rows' silent outcomes
+/// unset: never); \p Lists the phase rule's lists for the phase rows
+/// (CFlowEngine::Lists; unset: none); \p Silences the phase rows' silent outcomes
 /// (CFlowEngine::Silences; unset: none recorded); \p FlagSinks: the sinks of
 /// a holder of a phase flag in the translation unit (malterlib-actor-phase's
 /// matchers: a move out, a placement or a `delete` of an object that holds
@@ -129,10 +124,7 @@ CEngineRun runFlowEngine(
     std::function<bool(const Decl *Owner, const FieldDecl *Member)>
         RemovesFrom = {},
     const CCastAwayConstOptions *CastAwayConst = nullptr,
-    const CKeepsOptions *Keeps = nullptr, flow::CRemovals *Removals = nullptr,
-    const CListLists *Lists = nullptr,
-    std::function<bool(const Decl *Owner, const FieldDecl *Member)>
-        WalkRemovesFrom = {},
+    const CKeepsOptions *Keeps = nullptr, const CListLists *Lists = nullptr,
     std::function<void(const flow::CSilence &)> Silences = {},
     const llvm::DenseSet<const Stmt *> *FlagSinks = nullptr);
 

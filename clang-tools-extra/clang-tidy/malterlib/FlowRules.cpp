@@ -1633,12 +1633,6 @@ private:
   /// instruction passes a suspension (without passing it again). Null and
   /// numbers are made by nothing; what can't be told isn't in the step.
   bool lookedUpInStep(const COperand &Value, unsigned iBlock, unsigned iIndex);
-  /// The rows of DMibActorEntryCleared (ESite::Removal): at each instruction
-  /// the phase rule's walk found a removal at (CCaptureCredits::Removals),
-  /// each pointer declared so of each member it removes from must be
-  /// cleared in its synchronous step (removalCleared); reported at the
-  /// removal otherwise.
-  void verifyRemovals();
   /// The removal from \p Member at the instruction \p iIndex of block
   /// \p iBlock: each pointer declared DMibActorEntryCleared of it must be
   /// cleared in its synchronous step (removalCleared); reported otherwise.
@@ -8167,14 +8161,10 @@ bool CVerification::ownedMember(const CEntryOf &Expected) const {
 bool CVerification::removesFromMember(const CEntryOf &Expected) const {
   // (With the phase rows, a removal by the root's own fresh key is their
   // credit per removal, not the phase rule's test: the root removes from it
-  // when it makes a key fresh for it and removes from it by a key. In the
-  // `union` mode also where the walk accepts one: a credit holds only where
-  // neither engine finds a removal.)
+  // when it makes a key fresh for it and removes from it by a key.)
   return Expected.Of &&
          ((Credits && Credits->RemovesFrom && IR.Owner &&
            Credits->RemovesFrom(IR.Owner, Expected.Of)) ||
-          (Credits && Credits->WalkRemovesFrom && IR.Owner &&
-           Credits->WalkRemovesFrom(IR.Owner, Expected.Of)) ||
           givenToForeignCode(Expected) ||
           (hasRow(Rows, EAnnotation::ActorEntries, ECell::Sink,
                   ESite::EntriesLost) &&
@@ -9829,7 +9819,6 @@ void CVerification::collectionCall(const CInstruction &Instruction,
 }
 
 void CVerification::outside() {
-  verifyRemovals();
   // The bindings of folded local references: a view formed where each is
   // written, a leaving unless the old engine's condition makes it const
   // (CONTRACTS.md §2.5.0, 2026-12-03); the discards, consumed on the spot.
@@ -16904,34 +16893,6 @@ void CVerification::entriesHandleUse(const CInstruction &Made,
   case EOp::Point:
     return silent(ESilent::FollowedValue, Made);
   }
-}
-
-void CVerification::verifyRemovals() {
-  // (With the phase rows, their removals are the events: entriesCleared;
-  // the walk's events are given only without them, and in
-  // malterlib-actor-phase's `union` mode, where both are verified: a pointer
-  // is cleared at each removal either engine finds.)
-  if (!Credits || !Credits->Removals ||
-      !hasRow(Rows, EAnnotation::ActorEntryCleared, ECell::Sink,
-              ESite::Removal))
-    return;
-  for (unsigned iBlock = 0; iBlock < IR.Blocks.size(); ++iBlock)
-    for (unsigned iIndex = 0; iIndex < IR.Blocks[iBlock].Instructions.size();
-         ++iIndex) {
-      const CInstruction &Made = IR.Blocks[iBlock].Instructions[iIndex];
-      if (!Made.Source)
-        continue;
-      const auto Found = Credits->Removals->Sites.find(Made.Source);
-      if (Found == Credits->Removals->Sites.end())
-        continue;
-      // The removal is the call or construction lowered from what the walk
-      // found; its other instructions (an argument's, a result's) aren't.
-      if (Made.Op != EOp::Call && Made.Op != EOp::Construct)
-        continue;
-      Credits->Removals->Met.insert(Made.Source);
-      for (const FieldDecl *Member : Found->second)
-        verifyRemoval(iBlock, iIndex, Member);
-    }
 }
 
 void CVerification::verifyRemoval(unsigned iBlock, unsigned iIndex,

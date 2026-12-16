@@ -2880,9 +2880,8 @@ the block, a ``goto`` to a label outside it). Instead: restructure it, with
 no ``return``, ``break``, ``continue`` or ``goto`` out of the ``@finally``
 block (set a flag in it and act on the flag after the ``@try``).
 
-The checks' other general refusals are documented with the checks. With ``DebugPhaseRows`` `union`, the walk's
-reports in a function that only the rows refuse stay, and the other rules of
-the checks analyse it as they do without this rule.
+The checks' other general refusals are documented with the checks. The other
+rules of the checks analyse such a function as they do without this rule.
 
 7. Options
 ~~~~~~~~~~
@@ -2919,28 +2918,19 @@ the checks analyse it as they do without this rule.
 
 .. option:: DebugPhaseRows
 
-   Which of the rule's two analyses report: the walk over the code that names
-   the collection, or the phase rows, which follow every place it is reached
-   through.
+   A debug option of the rule's analysis, the phase rows, which follow every
+   place the collection is reached through.
 
-   - `on`, the default: the rows alone.
-   - `off`: the walk alone, the older implementation. It remains for
-     comparison and will be removed.
-   - `union`: both run, for comparison; it will be removed with `off`. A report of the rows is shown unless the walk makes a
-     report of the same kind (a change, given away, a removal at which nothing
-     verifies the cleared pointers) about the same member on the same source
-     line in the same innermost function declaration. A closure written on its
-     maker's line is a function of its own. Then the walk's report stands
-     alone. Two reports of one kind about one member name on one line, also of
-     two objects, show as one: the second shows when the first is fixed. A
-     function that only the rows refuse to analyse is reported. The pointers
-     declared ``DMibActorEntryCleared`` are verified at the removals that
-     either analysis finds. An entry credit holds only where neither finds a
-     removal.
-   - `both`, for the checks' tests: both, each report of the rows prefixed
-     "phase rows: ".
-   - `dump`, for the checks' tests: as `union`, the lowering printed.
+   - `on`, the default: the rows report.
+   - `dump`, for the checks' tests: as `on`, the lowering printed.
    - `reasons`, for the checks' tests: as `on`.
+
+   The values `off`, `union` and `both`, which ran the older analysis (a walk
+   over the code that names the collection) alone, beside the rows or with
+   both reporting, were removed with it: a configuration that still sets one
+   is reported as a configuration error naming the value and the option, and
+   the check runs as it does without it; remove the value from the
+   configuration.
 
    `dump` and `reasons` also list why each judgement of the rows that ends
    without a report ends so, one line each:
