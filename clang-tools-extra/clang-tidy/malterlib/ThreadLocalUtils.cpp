@@ -7,20 +7,21 @@
 //===----------------------------------------------------------------------===//
 
 #include "ThreadLocalUtils.h"
+#include "ASTSnapshot.h"
 #include "ActorAnnotations.h"
 #include "CheckedAccess.h"
-#include "HeldData.h"
-#include "ValueFlow.h"
 #include "CoroutineUtils.h"
+#include "HeldData.h"
 #include "MalterlibOptions.h"
 #include "NamingUtils.h"
+#include "ValueFlow.h"
 #include "clang/AST/Attr.h"
-#include "llvm/ADT/Hashing.h"
-#include "llvm/ADT/ScopeExit.h"
 #include "clang/AST/DeclTemplate.h"
 #include "clang/AST/ExprCXX.h"
 #include "clang/AST/ParentMapContext.h"
 #include "llvm/ADT/DenseSet.h"
+#include "llvm/ADT/Hashing.h"
+#include "llvm/ADT/ScopeExit.h"
 #include "llvm/ADT/SmallPtrSet.h"
 #include "llvm/ADT/SmallVector.h"
 #include <string>
@@ -345,7 +346,7 @@ bool dependentInPattern(const FieldDecl *Field) {
       Record ? Record->getTemplateInstantiationPattern() : nullptr;
   if (!Pattern || !Field->getIdentifier())
     return false;
-  for (const FieldDecl *Patterned : Pattern->fields())
+  for (const FieldDecl *Patterned : snapshotOf(Pattern->fields()))
     if (Patterned->getIdentifier() == Field->getIdentifier())
       return Patterned->getType()->isDependentType();
   return false;

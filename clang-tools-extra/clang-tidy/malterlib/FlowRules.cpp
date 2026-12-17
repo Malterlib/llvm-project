@@ -7,21 +7,22 @@
 //===----------------------------------------------------------------------===//
 
 #include "FlowRules.h"
-#include "ListEffects.h"
+#include "ASTSnapshot.h"
 #include "ActorAnnotations.h"
 #include "AnnotationVerifier.h"
 #include "CheckedAccess.h"
 #include "CoroutineUtils.h"
 #include "FlowLowering.h"
+#include "ListEffects.h"
 #include "MalterlibOptions.h"
 #include "StackSegments.h"
 #include "StorageModel.h"
 #include "TypeSummary.h"
 #include "clang/AST/ASTLambda.h"
 #include "clang/AST/DeclCXX.h"
+#include "llvm/ADT/DenseSet.h"
 #include "llvm/ADT/ScopeExit.h"
 #include "llvm/Support/SaveAndRestore.h"
-#include "llvm/ADT/DenseSet.h"
 #include <algorithm>
 #include <map>
 
@@ -362,7 +363,7 @@ bool carries(const Decl *Declared, EAnnotation Annotation) {
 /// this declaration.
 static bool writtenWith(const Decl *Declared, llvm::StringRef Kind) {
   return Declared &&
-         llvm::any_of(Declared->specific_attrs<AnnotateAttr>(),
+         llvm::any_of(snapshotOf(Declared->specific_attrs<AnnotateAttr>()),
                       [&](const AnnotateAttr *Annotation) {
                         return Annotation->getAnnotation() == Kind;
                       });
@@ -2700,7 +2701,8 @@ static bool onObject(const CXXMethodDecl *Method) {
 static bool constTwin(const CXXMethodDecl *Method, const ASTContext &Context) {
   if (Method->isImplicitObjectMemberFunction())
     return hasConstTwin(Method, Context);
-  for (const NamedDecl *Found : Method->getParent()->lookup(Method->getDeclName())) {
+  for (const NamedDecl *Found :
+       snapshotOf(Method->getParent()->lookup(Method->getDeclName()))) {
     const auto *Twin = dyn_cast<CXXMethodDecl>(Found->getUnderlyingDecl());
     if (!Twin || Twin == Method || Twin->isImplicitObjectMemberFunction() ||
         Twin->getNumParams() != Method->getNumParams() ||
@@ -3265,7 +3267,7 @@ void CVerification::annotatedMembers(
   Class = Class->getDefinition();
   for (const CXXBaseSpecifier &Base : Class->bases())
     annotatedMembers(Base.getType(), Out, Seen);
-  for (const FieldDecl *Field : Class->fields()) {
+  for (const FieldDecl *Field : snapshotOf(Class->fields())) {
     EAnnotation Annotation;
     if (sinkOf(Field, ESite::Store, Annotation))
       Out.push_back(Field);
@@ -3306,7 +3308,7 @@ void CVerification::partsWithoutValue(QualType Type, unsigned Object,
   for (const CXXBaseSpecifier &Base : Class->bases())
     partsWithoutValue(Base.getType(), Object, Path, Instruction, S, iOperand,
                       Read);
-  for (const FieldDecl *Field : Class->fields()) {
+  for (const FieldDecl *Field : snapshotOf(Class->fields())) {
     if (Field->getType()->isReferenceType())
       continue;
     Path.push_back({EStep::Field, Field, -1});
@@ -7836,7 +7838,7 @@ static bool overlapsInUnion(const FieldDecl *Stored, const FieldDecl *Pointer) {
                             : nullptr;
     const FieldDecl *Next = nullptr;
     if (Outer)
-      for (const FieldDecl *Each : Outer->fields())
+      for (const FieldDecl *Each : snapshotOf(Outer->fields()))
         if (const RecordDecl *Of = Each->isAnonymousStructOrUnion()
                                        ? Each->getType()->getAsRecordDecl()
                                        : nullptr;
@@ -10282,7 +10284,7 @@ static bool actorPartParameter(const ParmVarDecl *Parameter) {
         !Visited.insert(Each->getCanonicalDecl()).second)
       continue;
     Each = Each->getDefinition();
-    for (const FieldDecl *Field : Each->fields())
+    for (const FieldDecl *Field : snapshotOf(Each->fields()))
       if (const CXXRecordDecl *Held =
               Field->getType()->getBaseElementTypeUnsafe()->getAsCXXRecordDecl()) {
         if (Held->getCanonicalDecl() == Part->getCanonicalDecl())
@@ -10847,7 +10849,7 @@ static QualType promiseValueType(const FunctionDecl *Called,
   };
   QualType Found;
   for (const NamedDecl *Each :
-       Method->getParent()->lookup(Called->getDeclName())) {
+       snapshotOf(Method->getParent()->lookup(Called->getDeclName()))) {
     const auto *Sibling = dyn_cast<CXXMethodDecl>(Each);
     if (!Sibling || Sibling->getPrimaryTemplate() ||
         Sibling->getNumParams() != 1 || !takesOperandType(Sibling, Operand))
@@ -11529,11 +11531,12 @@ void CVerification::entriesLost(const CInstruction &Made, CState &S) {
             Constructor->getMinRequiredArguments() <= Count)
           Target = Constructor;
       };
-      for (const CXXConstructorDecl *Constructor : Class->ctors())
+      for (const CXXConstructorDecl *Constructor : snapshotOf(Class->ctors()))
         Consider(Constructor);
-      for (const Decl *Each : Class->decls())
+      for (const Decl *Each : snapshotOf(Class->decls()))
         if (const auto *Template = dyn_cast<FunctionTemplateDecl>(Each))
-          for (const FunctionDecl *Specialization : Template->specializations())
+          for (const FunctionDecl *Specialization :
+               snapshotOf(Template->specializations()))
             Consider(dyn_cast<CXXConstructorDecl>(Specialization));
       // (A constructor template of it that no specialization here made, the
       // construction made by a callee without a body here: generic code
@@ -11544,7 +11547,7 @@ void CVerification::entriesLost(const CInstruction &Made, CState &S) {
       bool bUnmadeTemplate = false;
       llvm::SmallVector<bool, 4> bConst(Count, true);
       if (!Target)
-        for (const Decl *Each : Class->decls())
+        for (const Decl *Each : snapshotOf(Class->decls()))
           if (const auto *Template = dyn_cast<FunctionTemplateDecl>(Each);
               Template &&
               isa<CXXConstructorDecl>(Template->getTemplatedDecl()) &&
@@ -12202,7 +12205,7 @@ void phaseHeldFlags(QualType Type,
         Work.push_back(Owned);
       continue;
     }
-    for (const FieldDecl *Field : Record->fields()) {
+    for (const FieldDecl *Field : snapshotOf(Record->fields())) {
       if (phaseFlagMember(Field)) {
         Flags.push_back(Field);
         if (bFirst)
@@ -12264,7 +12267,7 @@ static bool recordHoldsPhaseFlag(const CXXRecordDecl *Record,
     const CXXRecordDecl *OwnedRecord = Owned->getAsCXXRecordDecl();
     bHolds = OwnedRecord && !isActorClass(OwnedRecord) && Of(Owned);
   } else {
-    for (const FieldDecl *Field : Record->fields()) {
+    for (const FieldDecl *Field : snapshotOf(Record->fields())) {
       if (phaseFlagMember(Field)) {
         bHolds = true;
         break;
@@ -12533,7 +12536,7 @@ bool layoutHolds(const CXXRecordDecl *Class, QualType Element) {
       return;
     }
     Each = Each->getDefinition();
-    for (const FieldDecl *Field : Each->fields())
+    for (const FieldDecl *Field : snapshotOf(Each->fields()))
       Work.push_back(Field->getType());
     for (const CXXBaseSpecifier &Base : Each->bases())
       Work.push_back(Base.getType());
@@ -15724,7 +15727,8 @@ bool CVerification::sameWrites(unsigned Place,
       llvm::SmallVector<const FunctionDecl *, 2> Bodies;
       if (const FunctionTemplateDecl *Template =
               Operator->getDescribedFunctionTemplate())
-        for (const FunctionDecl *Specialization : Template->specializations())
+        for (const FunctionDecl *Specialization :
+             snapshotOf(Template->specializations()))
           Bodies.push_back(Specialization);
       else
         Bodies.push_back(Operator);
@@ -17264,7 +17268,7 @@ static bool handleClassRelated(const CXXRecordDecl *Written,
     return true;
   // (By value at any depth: its members, an anonymous union's included, and
   // its bases' members: an optional's storage.)
-  for (const FieldDecl *Field : Of->fields())
+  for (const FieldDecl *Field : snapshotOf(Of->fields()))
     if (!Field->getType()->isReferenceType() &&
         !Field->getType()->isPointerType())
       if (const CXXRecordDecl *Held = classOf(Field->getType());
@@ -17875,7 +17879,7 @@ bool CVerification::removalCleared(unsigned iBlock, unsigned iIndex,
       if (Type->isFunctionPointerType() || Type->isTemplateTypeParmType() ||
           (Record && Record->hasDefinition() &&
            (Record->isLambda() ||
-            llvm::any_of(Record->getDefinition()->methods(),
+            llvm::any_of(snapshotOf(Record->getDefinition()->methods()),
                          [](const CXXMethodDecl *Each) {
                            return Each->getOverloadedOperator() == OO_Call;
                          }))))
@@ -18392,7 +18396,7 @@ static bool handleInternal(const CXXRecordDecl *Own, const CXXRecordDecl *Part) 
       return true;
     for (const CXXBaseSpecifier &Base : Class->bases())
       Work.push_back(Base.getType()->getAsCXXRecordDecl());
-    for (const FieldDecl *Field : Class->fields())
+    for (const FieldDecl *Field : snapshotOf(Class->fields()))
       Work.push_back(Field->getType()
                          .getCanonicalType()
                          ->getBaseElementTypeUnsafe()

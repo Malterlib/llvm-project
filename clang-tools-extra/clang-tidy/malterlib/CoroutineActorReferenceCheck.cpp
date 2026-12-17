@@ -7,6 +7,7 @@
 //===----------------------------------------------------------------------===//
 
 #include "CoroutineActorReferenceCheck.h"
+#include "ASTSnapshot.h"
 #include "ActorAnnotations.h"
 #include "AnnotationVerifier.h"
 #include "CheckedAccess.h"
@@ -129,7 +130,7 @@ static bool isReferenceHandle(QualType Type) {
           return true;
       return false;
     };
-    if (llvm::any_of(Record->fields(), [&](const FieldDecl *Field) {
+    if (llvm::any_of(snapshotOf(Record->fields()), [&](const FieldDecl *Field) {
           return Field->getType()->isReferenceType() && !OfEnclosing(Field);
         }))
       return true;
@@ -1444,7 +1445,7 @@ static bool holdsUnion(QualType Type) {
       continue;
     if (Record->isUnion())
       return true;
-    for (const FieldDecl *Field : Record->fields()) {
+    for (const FieldDecl *Field : snapshotOf(Record->fields())) {
       QualType FieldType = Field->getType();
       while (const ArrayType *Array = FieldType->getAsArrayTypeUnsafe())
         FieldType = Array->getElementType();
@@ -1515,7 +1516,7 @@ static CHeldContents heldContents(QualType Type) {
     }
     if (Held.bCollection && Held.bOwned && Held.bUnion)
       return Held;
-    for (const FieldDecl *Field : Record->fields())
+    for (const FieldDecl *Field : snapshotOf(Record->fields()))
       Work.push_back({Field->getType(), Owned});
     for (const CXXBaseSpecifier &Base : Record->bases())
       Work.push_back({Base.getType(), Owned});
@@ -2088,7 +2089,7 @@ static bool destructionReachesBorrowedPart(
                ? llvm::function_ref<bool(const FieldDecl *)>(UnrelatedField)
                : nullptr)))
     return true;
-  for (const FieldDecl *Field : Record->fields()) {
+  for (const FieldDecl *Field : snapshotOf(Record->fields())) {
     QualType Type = Field->getType();
     const bool Array = Type->isArrayType();
     while (const ArrayType *Elements = Type->getAsArrayTypeUnsafe())
@@ -3050,12 +3051,14 @@ bool CoroutineActorReferenceCheck::keepsLookups(const VarDecl *Variable,
       Variable->getType().getNonReferenceType()->getAsCXXRecordDecl();
   const bool MovableIterator =
       Referred && Referred->hasDefinition() &&
-      llvm::any_of(Referred->methods(), [](const CXXMethodDecl *Method) {
-        return Method->getOverloadedOperator() == OO_PlusPlus ||
-               Method->getOverloadedOperator() == OO_MinusMinus ||
-               (Method->getIdentifier() && (identifierTextOf(Method) == "f_Next" ||
-                                            identifierTextOf(Method) == "f_Prev"));
-      });
+      llvm::any_of(snapshotOf(Referred->methods()),
+                   [](const CXXMethodDecl *Method) {
+                     return Method->getOverloadedOperator() == OO_PlusPlus ||
+                            Method->getOverloadedOperator() == OO_MinusMinus ||
+                            (Method->getIdentifier() &&
+                             (identifierTextOf(Method) == "f_Next" ||
+                              identifierTextOf(Method) == "f_Prev"));
+                   });
   return RangeIterator ||
          (Variable->getType()->isReferenceType() && !MovableIterator) ||
          !isChangedVariable(Variable) ||
@@ -5820,7 +5823,8 @@ private:
               Find(Capture);
             if (const FunctionTemplateDecl *Template =
                     Lambda->getCallOperator()->getDescribedFunctionTemplate())
-              for (const FunctionDecl *Instance : Template->specializations())
+              for (const FunctionDecl *Instance :
+                   snapshotOf(Template->specializations()))
                 Find(Instance->getBody());
             else
               Find(Lambda->getBody());
@@ -11145,7 +11149,7 @@ static bool mayFree(const FunctionDecl *Method) {
         Statements.push_back(Initializer->getInit());
     if (const auto *Destructor = dyn_cast<CXXDestructorDecl>(Function)) {
       const CXXRecordDecl *Record = Destructor->getParent();
-      for (const FieldDecl *Field : Record->fields())
+      for (const FieldDecl *Field : snapshotOf(Record->fields()))
         ReachDestructor(Field->getType());
       for (const CXXBaseSpecifier &Base : Record->bases())
         ReachDestructor(Base.getType());
@@ -13492,7 +13496,7 @@ void CoroutineActorReferenceCheck::checkFunction(const FunctionDecl *Function,
           Inits = Parens->getInitExprs();
         const unsigned nBases = Record->getNumBases();
         unsigned iInit = 0;
-        for (const FieldDecl *Field : Record->fields()) {
+        for (const FieldDecl *Field : snapshotOf(Record->fields())) {
           if (Gives || nBases + iInit >= Inits.size())
             break;
           Gives = GivesToChange(Inits[nBases + iInit++], Field->getType(),

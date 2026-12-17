@@ -7,6 +7,7 @@
 //===----------------------------------------------------------------------===//
 
 #include "UseClassifier.h"
+#include "ASTSnapshot.h"
 #include "ActorAnnotations.h"
 #include "CheckedAccess.h"
 #include "CoroutineUtils.h"
@@ -178,7 +179,7 @@ static bool isHandleType(QualType Type) {
     const CXXRecordDecl *Class = Work.pop_back_val();
     if (!Seen.insert(Class).second)
       continue;
-    for (const CXXMethodDecl *Method : Class->methods())
+    for (const CXXMethodDecl *Method : snapshotOf(Class->methods()))
       if (Method->getOverloadedOperator() == OO_Star &&
               Method->getNumParams() == 0 ||
           Method->getOverloadedOperator() == OO_Arrow)
@@ -218,7 +219,7 @@ bool leadsToConstData(QualType Type, const ASTContext &Context) {
     if (!Seen.insert(Class).second)
       continue;
     for (const DeclarationName Name : {Star, Arrow, Subscript})
-      for (const NamedDecl *Found : Class->lookup(Name)) {
+      for (const NamedDecl *Found : snapshotOf(Class->lookup(Name))) {
         const auto *Method =
             dyn_cast<CXXMethodDecl>(Found->getUnderlyingDecl());
         if (!Method)
@@ -229,7 +230,7 @@ bool leadsToConstData(QualType Type, const ASTContext &Context) {
                     (Result->isPointerType() &&
                      isConstData(Result->getPointeeType(), Context));
       }
-    for (const CXXMethodDecl *Method : Class->methods()) {
+    for (const CXXMethodDecl *Method : snapshotOf(Class->methods())) {
       if (Method->isConst() || Method->isStatic() ||
           isa<CXXConstructorDecl, CXXDestructorDecl, CXXConversionDecl>(
               Method) ||

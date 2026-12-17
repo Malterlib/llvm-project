@@ -7,9 +7,10 @@
 //===----------------------------------------------------------------------===//
 
 #include "FlowEngine.h"
-#include "ListEffects.h"
+#include "ASTSnapshot.h"
 #include "CoroutineUtils.h"
 #include "FlowCells.h"
+#include "ListEffects.h"
 #include "TypeSummary.h"
 #include "clang/AST/ParentMapContext.h"
 #include "clang/Basic/SourceManager.h"
@@ -1250,7 +1251,7 @@ bool CFlowEngine::holdsCarrying(QualType Type, EAnnotation Annotation) {
   bool bHolds = false;
   for (const CXXBaseSpecifier &Base : Class->bases())
     bHolds = bHolds || holdsCarrying(Base.getType(), Annotation);
-  for (const FieldDecl *Field : Class->fields())
+  for (const FieldDecl *Field : snapshotOf(Class->fields()))
     bHolds = bHolds || carries(Field, Annotation) ||
              (!Field->getType()->isReferenceType() &&
               holdsCarrying(Field->getType(), Annotation));

@@ -7,8 +7,9 @@
 //===----------------------------------------------------------------------===//
 
 #include "ParameterOwnershipCheck.h"
-#include "CheckedAccess.h"
 #include "../utils/OptionsUtils.h"
+#include "ASTSnapshot.h"
+#include "CheckedAccess.h"
 #include "LibraryFunctions.h"
 #include "NamingUtils.h"
 #include "ValueFlow.h"
@@ -82,7 +83,8 @@ void ParameterOwnershipCheck::check(const MatchFinder::MatchResult &Result) {
     // `[](auto _Value) {}` called with an owner.
     if (const FunctionTemplateDecl *Template =
             Lambda->getDependentCallOperator()) {
-      for (const FunctionDecl *Instance : Template->specializations()) {
+      for (const FunctionDecl *Instance :
+           snapshotOf(Template->specializations())) {
         const InstantiationScope Scope(*this, Instance);
         checkFunction(Instance, *Result.Context);
       }
@@ -109,7 +111,7 @@ lookupInherited(const CXXRecordDecl *Record, DeclarationName Name) {
     Current = Current->getDefinition();
     if (!Visited.insert(Current).second)
       continue;
-    for (const NamedDecl *Member : Current->lookup(Name))
+    for (const NamedDecl *Member : snapshotOf(Current->lookup(Name)))
       Found.push_back(Member);
     if (!Found.empty())
       return Found;
@@ -1149,7 +1151,7 @@ memberValuesOfLocal(const MemberExpr *Member) {
   } else {
     // After the bases, in the order of the fields.
     unsigned iInit = Record->getNumBases();
-    for (const FieldDecl *Other : Record->fields()) {
+    for (const FieldDecl *Other : snapshotOf(Record->fields())) {
       if (Other->isUnnamedBitField())
         continue;
       if (Other == Field) {
@@ -2444,7 +2446,7 @@ static bool keptOnlyUnused(const Expr *Init,
     if (Record->getNumBases())
       return false;
     unsigned iInit = 0;
-    for (const FieldDecl *Field : Record->fields()) {
+    for (const FieldDecl *Field : snapshotOf(Record->fields())) {
       if (Field->isUnnamedBitField())
         continue;
       if (iInit >= List->getNumInits())
@@ -3929,7 +3931,7 @@ static bool releasesOnDestructionUncached(const CXXRecordDecl *Record) {
     // something defines or deletes its copy constructor too, since copying it
     // as is would release it twice, so one copied as is, like a view, doesn't.
     const bool CopiedAsIs =
-        llvm::any_of(Record->ctors(),
+        llvm::any_of(snapshotOf(Record->ctors()),
                      [](const CXXConstructorDecl *Constructor) {
                        return Constructor->isCopyConstructor() &&
                               !Constructor->isUserProvided() &&
@@ -4348,7 +4350,7 @@ static bool releasesOnDestructionUncached(const CXXRecordDecl *Record) {
   // Not the members of a union, which its destructor destroys only
   // explicitly.
   if (!Record->isUnion())
-    for (const FieldDecl *Field : Record->fields())
+    for (const FieldDecl *Field : snapshotOf(Record->fields()))
       if (releasesOnDestruction(Field->getType()
                                     ->getBaseElementTypeUnsafe()
                                     ->getAsCXXRecordDecl()))
@@ -4545,14 +4547,14 @@ static bool canBeCoroutineResult(const FunctionDecl *Function,
       Record && hasPromiseType(Record, Context))
     return true;
   const DeclContext *Std = nullptr;
-  for (const Decl *D :
-       Context.getTranslationUnitDecl()->lookup(&Context.Idents.get("std")))
+  for (const Decl *D : snapshotOf(Context.getTranslationUnitDecl()->lookup(
+           &Context.Idents.get("std"))))
     if (const auto *Namespace = dyn_cast<NamespaceDecl>(D))
       Std = Namespace;
   if (!Std)
     return false;
   for (StringRef Name : {"coroutine_traits", "extended_coroutine_traits"}) {
-    for (const Decl *D : Std->lookup(&Context.Idents.get(Name))) {
+    for (const Decl *D : snapshotOf(Std->lookup(&Context.Idents.get(Name)))) {
       const auto *Traits = dyn_cast<ClassTemplateDecl>(D);
       if (!Traits)
         continue;
@@ -4588,7 +4590,7 @@ static bool canBeCoroutineResult(const FunctionDecl *Function,
       // specializations are.
       bool Selected = false;
       for (const ClassTemplateSpecializationDecl *Specialization :
-           Traits->specializations()) {
+           snapshotOf(Traits->specializations())) {
         const llvm::ArrayRef<TemplateArgument> Arguments =
             Specialization->getTemplateArgs().asArray();
         if (Arguments.size() != Given.size() ||

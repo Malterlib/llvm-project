@@ -7,6 +7,7 @@
 //===----------------------------------------------------------------------===//
 
 #include "ExprEffects.h"
+#include "ASTSnapshot.h"
 #include "CheckedAccess.h"
 #include "CoroutineUtils.h"
 #include "HeldData.h"
@@ -868,7 +869,7 @@ void CEffectsBuilder::initializers(const Expr *Made,
     if (UnionField)
       Targets.push_back({EDestination::Field, UnionField, nullptr, Made});
   } else
-    for (const FieldDecl *Field : Record->fields())
+    for (const FieldDecl *Field : snapshotOf(Record->fields()))
       if (!Field->isUnnamedBitField())
         Targets.push_back({EDestination::Field, Field, nullptr, Made});
   unsigned iInit = 0;

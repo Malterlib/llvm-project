@@ -7,6 +7,7 @@
 //===----------------------------------------------------------------------===//
 
 #include "FlowCells.h"
+#include "ASTSnapshot.h"
 #include "CheckedAccess.h"
 #include "FlowLowering.h"
 #include "FlowSolver.h"
@@ -75,7 +76,7 @@ void cellFields(const CXXRecordDecl *Class,
   for (const CXXBaseSpecifier &Base : Class->bases())
     if (!Base.isVirtual())
       cellFields(Base.getType()->getAsCXXRecordDecl(), Fields);
-  for (const FieldDecl *Field : Class->fields())
+  for (const FieldDecl *Field : snapshotOf(Class->fields()))
     Fields.push_back(Field);
 }
 
@@ -116,7 +117,7 @@ bool isConstructedCellShape(QualType Type) {
           !isConstructedCellShape(Class->getASTContext().getCanonicalTagType(
               Base->getDefinition())))
         return false;
-    for (const FieldDecl *Field : Class->fields()) {
+    for (const FieldDecl *Field : snapshotOf(Class->fields())) {
       if (Field->isAnonymousStructOrUnion())
         return false;
       QualType Member = Field->getType().getCanonicalType();
@@ -148,18 +149,18 @@ bool isSimpleAggregate(QualType Type) {
     if (Class->isUnion() || Class->getNumBases() || Class->getNumVBases() ||
         !Class->isTriviallyCopyable() || Class->hasMutableFields())
       return false;
-    for (const CXXConstructorDecl *Constructor : Class->ctors())
+    for (const CXXConstructorDecl *Constructor : snapshotOf(Class->ctors()))
       if (Constructor->isUserProvided())
         return false;
     // A constructor or assignment template is user-provided too.
-    for (const Decl *Each : Class->decls())
+    for (const Decl *Each : snapshotOf(Class->decls()))
       if (const auto *Template = dyn_cast<FunctionTemplateDecl>(Each))
         if (const auto *Method =
                 dyn_cast<CXXMethodDecl>(Template->getTemplatedDecl());
             Method && (isa<CXXConstructorDecl>(Method) ||
                        Method->getOverloadedOperator() == OO_Equal))
           return false;
-    for (const CXXMethodDecl *Method : Class->methods())
+    for (const CXXMethodDecl *Method : snapshotOf(Class->methods()))
       if ((Method->isCopyAssignmentOperator() ||
            Method->isMoveAssignmentOperator()) &&
           Method->isUserProvided())
@@ -167,7 +168,7 @@ bool isSimpleAggregate(QualType Type) {
     if (const CXXDestructorDecl *Destructor = Class->getDestructor();
         Destructor && Destructor->isUserProvided())
       return false;
-    for (const FieldDecl *Field : Class->fields()) {
+    for (const FieldDecl *Field : snapshotOf(Class->fields())) {
       if (Field->isAnonymousStructOrUnion())
         return false;
       QualType Member = Field->getType().getCanonicalType();
@@ -472,7 +473,7 @@ bool isDestructiveIterator(const CXXRecordDecl *Class) {
     const auto *Enum = Argument.getIntegralType()->getAsEnumDecl();
     if (!Enum || !hasQualifiedName(Enum, DestructiveFlags))
       continue;
-    for (const EnumConstantDecl *Constant : Enum->enumerators())
+    for (const EnumConstantDecl *Constant : snapshotOf(Enum->enumerators()))
       if (Constant->getIdentifier() &&
           Constant->getName() == "EMapIteratorFlags_Destructive" &&
           haveBitInCommon(Argument.getAsIntegral(), Constant->getInitVal()))
@@ -942,10 +943,10 @@ static bool runsCodeOfItsOwn(QualType Type) {
   if (const int *Known = Memo.find(Class))
     return *Known;
   return Memo.set(Class, [&] {
-    for (const CXXConstructorDecl *Constructor : Class->ctors())
+    for (const CXXConstructorDecl *Constructor : snapshotOf(Class->ctors()))
       if (Constructor->isUserProvided())
         return true;
-    for (const Decl *Each : Class->decls())
+    for (const Decl *Each : snapshotOf(Class->decls()))
       if (const auto *Template = dyn_cast<FunctionTemplateDecl>(Each);
           Template && isa<CXXConstructorDecl>(Template->getTemplatedDecl()))
         return true;
@@ -954,7 +955,7 @@ static bool runsCodeOfItsOwn(QualType Type) {
         return true;
     // A reference member's class runs its code on what it refers to, not
     // on this object.
-    for (const FieldDecl *Field : Class->fields())
+    for (const FieldDecl *Field : snapshotOf(Class->fields()))
       if (Field->hasInClassInitializer() ||
           (!Field->getType()->isReferenceType() &&
            runsCodeOfItsOwn(Field->getType())))

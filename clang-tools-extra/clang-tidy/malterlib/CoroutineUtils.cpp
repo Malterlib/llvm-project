@@ -7,6 +7,7 @@
 //===----------------------------------------------------------------------===//
 
 #include "CoroutineUtils.h"
+#include "ASTSnapshot.h"
 #include "ActorAnnotations.h"
 #include "AnnotationVerifier.h"
 #include "CheckedAccess.h"
@@ -158,7 +159,7 @@ static bool isNeverSuspendingAwaiter(QualType Awaiter) {
     if (!Current->hasDefinition())
       continue;
     // One derived from it that has its own `await_ready`, which can suspend.
-    if (llvm::any_of(Current->getDefinition()->methods(),
+    if (llvm::any_of(snapshotOf(Current->getDefinition()->methods()),
                      [](const CXXMethodDecl *Method) {
                        return Method->getIdentifier() &&
                               (identifierTextOf(Method) == "await_ready" ||
@@ -243,7 +244,7 @@ static bool coroutineTraitsFor(QualType Result, ASTContext &Context) {
                                                          int Depth) {
     if (Depth > 4)
       return;
-    for (const Decl *Each : In->decls())
+    for (const Decl *Each : snapshotOf(In->decls()))
       if (const auto *Template = dyn_cast<ClassTemplateDecl>(Each);
           Template && Template->getIdentifier() &&
           Template->getName() == "coroutine_traits")
@@ -252,7 +253,7 @@ static bool coroutineTraitsFor(QualType Result, ASTContext &Context) {
                Inline && Inline->isInline())
         Find(Inline, Depth + 1);
   };
-  for (const Decl *Each : Context.getTranslationUnitDecl()->decls())
+  for (const Decl *Each : snapshotOf(Context.getTranslationUnitDecl()->decls()))
     if (const auto *Std = dyn_cast<NamespaceDecl>(Each);
         Std && Std->getIdentifier() && Std->getName() == "std")
       Find(Std, 0);
@@ -271,7 +272,7 @@ static bool coroutineTraitsFor(QualType Result, ASTContext &Context) {
   };
   for (const ClassTemplateDecl *Template : Traits) {
     for (const ClassTemplateSpecializationDecl *Specialization :
-         Template->specializations())
+         snapshotOf(Template->specializations()))
       if (Specialization->getTemplateArgs().size() >= 1 &&
           Specialization->getSpecializationKind() ==
               TSK_ExplicitSpecialization &&
@@ -362,7 +363,8 @@ bool writtenCoroutineResult(const FunctionDecl *Function) {
   // the members of its specializations instantiated from it.
   if (const FunctionTemplateDecl *Template =
           Function->getDescribedFunctionTemplate())
-    for (const FunctionDecl *Specialization : Template->specializations())
+    for (const FunctionDecl *Specialization :
+         snapshotOf(Template->specializations()))
       if (coroutineResult(Specialization))
         return true;
   const auto *Method = dyn_cast<CXXMethodDecl>(Function);
@@ -371,13 +373,13 @@ bool writtenCoroutineResult(const FunctionDecl *Function) {
   if (!Class)
     return false;
   for (const ClassTemplateSpecializationDecl *Specialization :
-       Class->specializations())
-    for (const Decl *Member : Specialization->decls()) {
+       snapshotOf(Class->specializations()))
+    for (const Decl *Member : snapshotOf(Specialization->decls())) {
       const FunctionDecl *Instance = nullptr;
       if (const auto *Each = dyn_cast<CXXMethodDecl>(Member))
         Instance = Each;
       else if (const auto *Each = dyn_cast<FunctionTemplateDecl>(Member)) {
-        for (const FunctionDecl *Of : Each->specializations())
+        for (const FunctionDecl *Of : snapshotOf(Each->specializations()))
           if (Of->getTemplateInstantiationPattern() &&
               Of->getTemplateInstantiationPattern()->getCanonicalDecl() ==
                   Function->getCanonicalDecl() &&
@@ -418,7 +420,7 @@ bool coroutineStartsWhereCalled(const FunctionDecl *Coroutine) {
   const CXXRecordDecl *Definition = Awaiter->getDefinition();
   if (!Definition)
     return true;
-  for (const CXXMethodDecl *Method : Definition->methods()) {
+  for (const CXXMethodDecl *Method : snapshotOf(Definition->methods())) {
     if (!Method->getIdentifier() || identifierTextOf(Method) != "await_ready" ||
         Method->getNumParams() != 0)
       continue;
@@ -485,7 +487,8 @@ static bool isNonSuspendingLambdaCall(const Expr *Operand, int Depth) {
     if (const FunctionTemplateDecl *Template =
             Operator ? Operator->getDescribedFunctionTemplate() : nullptr) {
       bool Any = false;
-      for (const FunctionDecl *Specialization : Template->specializations()) {
+      for (const FunctionDecl *Specialization :
+           snapshotOf(Template->specializations())) {
         if (!isEagerFutureCoroutine(Specialization) ||
             !lambdaNeverSuspends(Specialization))
           return false;
@@ -998,7 +1001,7 @@ bool isPhaseGuardCall(const Expr *E) {
       E ? dyn_cast<CallExpr>(skipWrappers(E)->IgnoreParenImpCasts()) : nullptr;
   const FunctionDecl *Callee = Call ? Call->getDirectCallee() : nullptr;
   return Callee &&
-         llvm::any_of(Callee->specific_attrs<AnnotateAttr>(),
+         llvm::any_of(snapshotOf(Callee->specific_attrs<AnnotateAttr>()),
                       [](const AnnotateAttr *Annotation) {
                         return Annotation->getAnnotation() ==
                                AnnotationActorPhaseGuard;
@@ -2122,7 +2125,7 @@ static bool hasRoomInside(const CXXRecordDecl *Record,
       Work.push_back(Base.getType()->getAsCXXRecordDecl());
     for (const CXXBaseSpecifier &Base : Definition->vbases())
       Work.push_back(Base.getType()->getAsCXXRecordDecl());
-    for (const FieldDecl *Field : Definition->fields()) {
+    for (const FieldDecl *Field : snapshotOf(Definition->fields())) {
       const QualType Type = Field->getType();
       if (Type->isArrayType()) {
         Room = true;
@@ -2714,7 +2717,7 @@ memberValues(const Expr *Record, unsigned Level, ASTContext &Context) {
     if (!Step.Of || !Step.Of->hasDefinition() || Step.Of->getNumBases() != 0 ||
         ++nSteps > 64)
       return std::nullopt;
-    for (const FieldDecl *Field : Step.Of->fields()) {
+    for (const FieldDecl *Field : snapshotOf(Step.Of->fields())) {
       const QualType Of = Field->getType();
       if (holdsNoAddress(Of, Context) ||
           ownerKindOf(Of.getNonReferenceType(), Context) != EOwnerKind::None)
@@ -4143,7 +4146,7 @@ parameterKeptUncached(const std::pair<const FunctionDecl *, unsigned> &Key) {
             bTold = false;
             break;
           }
-          for (const FieldDecl *Member : Record->fields()) {
+          for (const FieldDecl *Member : snapshotOf(Record->fields())) {
             const Expr *Element = aggregateMemberInit(Made, Member);
             if (!Element)
               continue;
@@ -5117,7 +5120,7 @@ const Expr *temporaryInResult(const FunctionDecl *Function) {
   // told.
   auto KeptByConversion = [&](QualType Type) {
     bool Any = false;
-    for (const CXXConstructorDecl *Constructor : View->ctors()) {
+    for (const CXXConstructorDecl *Constructor : snapshotOf(View->ctors())) {
       if (Constructor->isCopyOrMoveConstructor() ||
           Constructor->getNumParams() == 0 ||
           Constructor->getMinRequiredArguments() > 1)
@@ -5670,10 +5673,9 @@ static bool allowsReferences(const TemplateArgument &Flags) {
       templateArgumentValueOf(Flags, Enum->getASTContext());
   if (!Value)
     return true;
-  for (const EnumConstantDecl *Enumerator : Enum->enumerators()) {
+  for (const EnumConstantDecl *Enumerator : snapshotOf(Enum->enumerators()))
     if (identifierTextOf(Enumerator) == "ECoroutineFlag_AllowReferences")
       return haveBitInCommon(*Value, Enumerator->getInitVal());
-  }
   return true;
 }
 
@@ -5751,7 +5753,8 @@ public:
     add(Operator);
     if (const FunctionTemplateDecl *Template =
             Operator->getDescribedFunctionTemplate()) {
-      for (FunctionDecl *Specialization : Template->specializations()) {
+      for (FunctionDecl *Specialization :
+           snapshotOf(Template->specializations())) {
         Lambdas.try_emplace(Specialization->getCanonicalDecl(), Lambda);
         if (add(Specialization) && Specialization->getBody())
           TraverseStmt(Specialization->getBody());
@@ -5902,7 +5905,7 @@ bool implicitAssignmentDeleted(const CXXRecordDecl *Record, bool Move,
       return false;
     Class = Class->getDefinition();
     bool Declared = false;
-    for (const CXXMethodDecl *Method : Class->methods())
+    for (const CXXMethodDecl *Method : snapshotOf(Class->methods()))
       if (Move ? Method->isMoveAssignmentOperator()
                : Method->isCopyAssignmentOperator()) {
         Declared = true;
@@ -5914,7 +5917,7 @@ bool implicitAssignmentDeleted(const CXXRecordDecl *Record, bool Move,
   for (const CXXBaseSpecifier &Base : Record->bases())
     if (Deleted(Base.getType()->getAsCXXRecordDecl()))
       return true;
-  for (const FieldDecl *Field : Record->fields()) {
+  for (const FieldDecl *Field : snapshotOf(Record->fields())) {
     const QualType Type = Field->getType();
     if (Type->isReferenceType())
       return true;
@@ -5951,7 +5954,7 @@ bool notReplaceable(const CXXRecordDecl *Record) {
   // Each declared one, by clang or by the user, with or without a body,
   // deleted (round 336): from a declaration an out-of-line `= default` can't
   // be told from a written body, so no exemption for one.
-  for (const Decl *Member : Record->decls()) {
+  for (const Decl *Member : snapshotOf(Record->decls())) {
     const auto *Method = dyn_cast<CXXMethodDecl>(Member);
     if (!Method)
       continue;
@@ -6094,7 +6097,7 @@ llvm::SmallVector<CAggregatePart, 4> aggregateParts(const Expr *Init) {
         break;
       Parts.push_back({Inits[iInit++], Base.getType(), nullptr, true});
     }
-    for (const FieldDecl *Field : Record->fields()) {
+    for (const FieldDecl *Field : snapshotOf(Record->fields())) {
       if (Field->isUnnamedBitField())
         continue;
       if (iInit >= Inits.size())
@@ -6743,7 +6746,7 @@ static bool canReferBack(QualType Type, const ASTContext &Context,
   // `TCBitStorePointer`.
   if (hasOverloadedOperator(Record, {OO_Arrow, OO_Star}) != false)
     return true;
-  for (const FieldDecl *Field : Record->fields())
+  for (const FieldDecl *Field : snapshotOf(Record->fields()))
     if (canReferBack(Field->getType(), Context, Seen))
       return true;
   for (const CXXBaseSpecifier &Base : Record->bases())
@@ -6788,7 +6791,7 @@ static bool isCollectionTypeOf(QualType Type) {
         !Visited.insert(Current->getDefinition()).second)
       continue;
     Current = Current->getDefinition();
-    for (const Decl *Member : Current->decls()) {
+    for (const Decl *Member : snapshotOf(Current->decls())) {
       const auto *Method = dyn_cast<CXXMethodDecl>(Member);
       if (const auto *Template = dyn_cast<FunctionTemplateDecl>(Member))
         Method = dyn_cast<CXXMethodDecl>(Template->getTemplatedDecl());
@@ -6835,9 +6838,10 @@ static QualType ownedPointeeOf(QualType Type) {
     // Also the instantiations of a member template, `template <typename
     // t_CSelf> auto operator->(this t_CSelf &&)`, as instantiated.
     llvm::SmallVector<const CXXMethodDecl *, 8> Methods(Current->methods());
-    for (const Decl *Member : Current->decls())
+    for (const Decl *Member : snapshotOf(Current->decls()))
       if (const auto *Template = dyn_cast<FunctionTemplateDecl>(Member))
-        for (const FunctionDecl *Instance : Template->specializations())
+        for (const FunctionDecl *Instance :
+             snapshotOf(Template->specializations()))
           if (const auto *Method = dyn_cast<CXXMethodDecl>(Instance))
             Methods.push_back(Method);
     for (const CXXMethodDecl *Method : Methods) {
@@ -6888,12 +6892,13 @@ static bool copySharesPointeesOf(QualType Type, const ASTContext &Context,
   if (!Seen.insert(Record).second)
     return false;
   // One whose copy is its own owns what it copies.
-  if (llvm::any_of(Record->ctors(), [](const CXXConstructorDecl *Constructor) {
-        return Constructor->isCopyOrMoveConstructor() &&
-               Constructor->isUserProvided();
-      }))
+  if (llvm::any_of(snapshotOf(Record->ctors()),
+                   [](const CXXConstructorDecl *Constructor) {
+                     return Constructor->isCopyOrMoveConstructor() &&
+                            Constructor->isUserProvided();
+                   }))
     return false;
-  for (const FieldDecl *Field : Record->fields())
+  for (const FieldDecl *Field : snapshotOf(Record->fields()))
     if (copySharesPointeesOf(Field->getType(), Context, Seen))
       return true;
   for (const CXXBaseSpecifier &Base : Record->bases())
@@ -6957,7 +6962,7 @@ static bool holdsValueInlineOf(QualType Type) {
       return true;
     if (!Seen.insert(Record).second)
       continue;
-    for (const FieldDecl *Field : Record->fields())
+    for (const FieldDecl *Field : snapshotOf(Record->fields()))
       if (!Field->getType()->isReferenceType() &&
           !Field->getType()->isPointerType())
         Work.push_back(Field->getType());
@@ -6980,7 +6985,7 @@ bool isOwnedStoragePointer(const FieldDecl *Field) {
   // `using CData = ...`, which a copy of it shares or copies as its own value.
   if (const auto *Owner = dyn_cast<CXXRecordDecl>(Field->getParent());
       Owner && Owner->hasDefinition() &&
-      llvm::any_of(Owner->getDefinition()->ctors(),
+      llvm::any_of(snapshotOf(Owner->getDefinition()->ctors()),
                    [](const CXXConstructorDecl *Constructor) {
                      return Constructor->isCopyConstructor() &&
                             Constructor->isUserProvided();
@@ -7065,7 +7070,7 @@ static bool isUniqueOwner(QualType Type) {
   if (!Record || !Record->hasDefinition() || ownedPointee(Type).isNull() ||
       holdsValueInline(Type))
     return false;
-  return llvm::any_of(Record->getDefinition()->ctors(),
+  return llvm::any_of(snapshotOf(Record->getDefinition()->ctors()),
                       [](const CXXConstructorDecl *Constructor) {
                         return Constructor->isCopyConstructor() &&
                                Constructor->isDeleted();
@@ -7103,7 +7108,7 @@ static bool storesBytes(const CXXRecordDecl *Record) {
         !Seen.insert(Current->getDefinition()).second)
       continue;
     Current = Current->getDefinition();
-    for (const FieldDecl *Field : Current->fields()) {
+    for (const FieldDecl *Field : snapshotOf(Current->fields())) {
       QualType Type = Field->getType();
       if (Type->isReferenceType() || Type->isPointerType())
         continue;
@@ -7200,7 +7205,7 @@ hasBorrowedParts(QualType Type, const ASTContext &Context,
       Held = Held->getDefinition();
       if (!Storage.insert(Held).second)
         return false;
-      return llvm::any_of(Held->fields(),
+      return llvm::any_of(snapshotOf(Held->fields()),
                           [&](const FieldDecl *Field) {
                             return StorageBorrows(Field->getType());
                           }) ||
@@ -7224,7 +7229,7 @@ hasBorrowedParts(QualType Type, const ASTContext &Context,
                }) ||
            StorageBorrows(Type);
   }
-  return llvm::any_of(Record->fields(),
+  return llvm::any_of(snapshotOf(Record->fields()),
                       [&](const FieldDecl *Field) {
                         if (isOwnedStoragePointer(Field))
                           return false;
@@ -7268,7 +7273,7 @@ static bool onlyRefersOf(QualType Type, const ASTContext &Context) {
   if (isSharedPointerType(Type, Context) || holdsValueInline(Type))
     return false;
   bool Any = false;
-  for (const FieldDecl *Field : Record->fields()) {
+  for (const FieldDecl *Field : snapshotOf(Record->fields())) {
     Any = true;
     if (isBorrowedField(Field))
       continue;
@@ -7481,7 +7486,7 @@ static bool pointsIntoUnion(const Expr *Pointer, const Expr *Object) {
       continue;
     if (Record->isUnion())
       return true;
-    for (const FieldDecl *Field : Record->fields())
+    for (const FieldDecl *Field : snapshotOf(Record->fields()))
       if (const CXXRecordDecl *Inner = Field->getType()->getAsCXXRecordDecl();
           Inner && Inner->isUnion())
         return true;
@@ -9844,7 +9849,7 @@ std::optional<EOwnActorMisuse> ownActorMisuse(const ValueDecl *Declared) {
   // Of a parameter: written on any declaration of its function.
   bool bWritten = false;
   if (Function) {
-    for (const FunctionDecl *Each : Function->redecls())
+    for (const FunctionDecl *Each : snapshotOf(Function->redecls()))
       bWritten = bWritten || (Index < Each->getNumParams() &&
                               hasAnnotation(Each->getParamDecl(Index),
                                             AnnotationOwnActor));
@@ -10541,7 +10546,7 @@ std::optional<CConstruction> constructionOf(const CallExpr *Call,
             ? Member->getMethodDecl()->getParent()
             : nullptr;
     if (Object && Object->hasDefinition())
-      for (const Decl *Each : Object->getDefinition()->decls())
+      for (const Decl *Each : snapshotOf(Object->getDefinition()->decls()))
         if (const auto *Alias = dyn_cast<TypedefNameDecl>(Each);
             Alias && Alias->getIdentifier() && Alias->getName() == Kind)
           Result.Class = Alias->getUnderlyingType()->getAsCXXRecordDecl();
@@ -10844,7 +10849,7 @@ public:
     if (!Record)
       return !Found;
     unsigned Index = 0;
-    for (const FieldDecl *Field : Record->fields()) {
+    for (const FieldDecl *Field : snapshotOf(Record->fields())) {
       if (Index >= List->getNumInits())
         break;
       const Expr *Init = List->getInit(Index++);
@@ -12023,7 +12028,7 @@ static bool accessibleWhere(const CXXMethodDecl *Twin, const Expr *Receiver,
   const auto *Member = dyn_cast<CXXMethodDecl>(Where);
   if (Member && Member->getParent()->getCanonicalDecl() == Class)
     return true;
-  for (const FriendDecl *Friend : Twin->getParent()->friends()) {
+  for (const FriendDecl *Friend : snapshotOf(Twin->getParent()->friends())) {
     if (const NamedDecl *Named = Friend->getFriendDecl())
       if (const auto *Function = dyn_cast<FunctionDecl>(Named);
           Function && Function->getCanonicalDecl() == Where->getCanonicalDecl())
@@ -12114,7 +12119,8 @@ const CXXMethodDecl *constTwinOf(const CXXMethodDecl *Method,
   const CXXMethodDecl *Found = nullptr;
   // The const ones callable with the arguments given, and of them the twin.
   unsigned nViable = 0;
-  for (const NamedDecl *Each : Scope->lookup(Method->getDeclName())) {
+  for (const NamedDecl *Each :
+       snapshotOf(Scope->lookup(Method->getDeclName()))) {
     const NamedDecl *Underlying = Each->getUnderlyingDecl();
     const FunctionDecl *Candidate = nullptr;
     if (const auto *OtherTemplate =
@@ -12202,7 +12208,7 @@ bool lookupMember(const CXXRecordDecl *Record, DeclarationName Name,
   auto Add = [](DeclContext::lookup_iterator Begin,
                 llvm::SmallVectorImpl<const NamedDecl *> &Into) {
     for (const NamedDecl *Each :
-         llvm::make_range(Begin, DeclContext::lookup_iterator()))
+         snapshotOf(llvm::make_range(Begin, DeclContext::lookup_iterator())))
       if (!isa<UsingDecl>(Each) &&
           !llvm::is_contained(Into, Each->getUnderlyingDecl()))
         Into.push_back(Each->getUnderlyingDecl());
@@ -12630,7 +12636,7 @@ std::optional<CNotStatic> deeplyStatic(QualType Type, ASTContext &Context) {
     }
     // Each virtual function it declares gives nothing that can refer to
     // what isn't static (inherited ones by its bases, walked below).
-    for (const CXXMethodDecl *Method : Record->methods()) {
+    for (const CXXMethodDecl *Method : snapshotOf(Record->methods())) {
       if (!Method->isVirtual() || isa<CXXDestructorDecl>(Method))
         continue;
       const QualType Result = Method->getReturnType().getCanonicalType();
@@ -12663,7 +12669,7 @@ std::optional<CNotStatic> deeplyStatic(QualType Type, ASTContext &Context) {
     auto HoldsCallable = [&](QualType Type) {
       return holdsCallableAnywhere(Type, Context);
     };
-    for (const CXXMethodDecl *Method : Record->methods()) {
+    for (const CXXMethodDecl *Method : snapshotOf(Record->methods())) {
       if (!Method->isVirtual())
         continue;
       // A C-variadic one can be given anything to hand it out through
@@ -12696,7 +12702,7 @@ std::optional<CNotStatic> deeplyStatic(QualType Type, ASTContext &Context) {
       if (std::optional<CNotStatic> Found =
               Walk(Base.getType(), Member ? Member : Record, Record, true))
         return Found;
-    for (const FieldDecl *Field : Record->fields()) {
+    for (const FieldDecl *Field : snapshotOf(Record->fields())) {
       if (Link)
         break;
       const QualType FieldType = Field->getType();
@@ -13047,7 +13053,7 @@ bool cantRefer(QualType Type, const ASTContext &Context) {
     for (const CXXBaseSpecifier &Base : Record->bases())
       if (!CantRefer(Base.getType(), true))
         return false;
-    for (const FieldDecl *Field : Record->fields()) {
+    for (const FieldDecl *Field : snapshotOf(Record->fields())) {
       const QualType FieldType = Field->getType();
       // A pointer declared DMibStaticStorage is judged the same wherever it
       // is (round 361): it points to const and what it points to is
@@ -13135,8 +13141,8 @@ EEntriesOfShape entriesOfShape(QualType Declared, const FieldDecl *Of,
         if (Pattern)
           for (const StringRef Name :
                {"value_type", "mapped_type", "element_type"})
-            for (const NamedDecl *Found : Pattern->lookup(
-                     &const_cast<ASTContext &>(Context).Idents.get(Name)))
+            for (const NamedDecl *Found : snapshotOf(Pattern->lookup(
+                     &const_cast<ASTContext &>(Context).Idents.get(Name))))
               if (const auto *Alias = dyn_cast<TypedefNameDecl>(Found))
                 if (const auto *Pointer =
                         Alias->getUnderlyingType()->getAs<PointerType>())
@@ -13177,7 +13183,7 @@ EEntriesOfShape entriesOfShape(QualType Declared, const FieldDecl *Of,
           for (const CXXBaseSpecifier &Base : Definition->bases())
             if (holdsByValue(Base.getType(), Entry, Context))
               return EEntriesOfShape::Invalid;
-          for (const FieldDecl *Field : Definition->fields())
+          for (const FieldDecl *Field : snapshotOf(Definition->fields()))
             if (holdsByValue(Field->getType(), Entry, Context))
               return EEntriesOfShape::Invalid;
         }
@@ -13394,7 +13400,7 @@ walkContained(QualType Of, const ASTContext &Context,
     for (const CXXBaseSpecifier &Base : Class->bases())
       if (Walk(Base.getType(), Depth + 1))
         return true;
-    for (const FieldDecl *Field : Class->fields())
+    for (const FieldDecl *Field : snapshotOf(Class->fields()))
       if (Walk(Field->getType(), Depth + 1))
         return true;
     return false;
@@ -13593,7 +13599,7 @@ const CXXMethodDecl *constSlotMember(const CXXRecordDecl *Class, QualType Of,
   auto Search = [&](const CXXRecordDecl *Record) {
     if (!Record || !Record->hasDefinition())
       return true;
-    for (const Decl *Member : Record->getDefinition()->decls()) {
+    for (const Decl *Member : snapshotOf(Record->getDefinition()->decls())) {
       const auto *Method = dyn_cast<CXXMethodDecl>(Member);
       if (const auto *Template = dyn_cast<FunctionTemplateDecl>(Member))
         Method = dyn_cast<CXXMethodDecl>(Template->getTemplatedDecl());
@@ -13759,7 +13765,8 @@ llvm::ArrayRef<const FieldDecl *> entryClearedPointers(const FieldDecl *Member) 
     if (const auto *Class = dyn_cast<CXXRecordDecl>(Member->getParent())) {
       llvm::SmallVector<const RecordDecl *, 2> Records{Class};
       while (!Records.empty())
-        for (const FieldDecl *Field : Records.pop_back_val()->fields()) {
+        for (const FieldDecl *Field :
+             snapshotOf(Records.pop_back_val()->fields())) {
           if (Field->isAnonymousStructOrUnion()) {
             if (const RecordDecl *Anonymous =
                     Field->getType()->getAsRecordDecl())
@@ -13929,8 +13936,8 @@ bool isEntryOfOwnerType(QualType Result, QualType OwnerType,
                 .contains("key"))
           Elements.push_back(Arguments[iArgument].getAsType());
     }
-    for (const NamedDecl *Found :
-         Owner->lookup(&const_cast<ASTContext &>(Context).Idents.get("key_type")))
+    for (const NamedDecl *Found : snapshotOf(Owner->lookup(
+             &const_cast<ASTContext &>(Context).Idents.get("key_type"))))
       if (const auto *Alias = dyn_cast<TypedefNameDecl>(Found))
         Elements.push_back(Alias->getUnderlyingType());
     // The parts of what it holds as a pair, `pair<t_CKey const, t_CValue>`.
@@ -14005,7 +14012,7 @@ bool isEntryOfOwnerType(QualType Result, QualType OwnerType,
   };
   bool Found = false;
   auto Returns = [&](const CXXRecordDecl *Class) {
-    for (const Decl *Member : Class->decls()) {
+    for (const Decl *Member : snapshotOf(Class->decls())) {
       const auto *Method = dyn_cast<CXXMethodDecl>(Member);
       if (const auto *Template = dyn_cast<FunctionTemplateDecl>(Member))
         Method = dyn_cast<CXXMethodDecl>(Template->getTemplatedDecl());
@@ -15879,7 +15886,7 @@ static QualType memberResultOf(const CXXRecordDecl *Record,
   if (!Record || Depth > 8 || !Record->hasDefinition())
     return {};
   Record = Record->getDefinition();
-  for (const NamedDecl *Found : Record->lookup(Name)) {
+  for (const NamedDecl *Found : snapshotOf(Record->lookup(Name))) {
     const NamedDecl *Each = Found->getUnderlyingDecl();
     if (const auto *Template = dyn_cast<FunctionTemplateDecl>(Each))
       Each = Template->getTemplatedDecl();
@@ -16010,7 +16017,7 @@ declaredAsyncDestroyOf(const FunctionDecl *Function) {
   auto HasAnnotations = [](const FunctionDecl *Each) {
     if (!Each)
       return false;
-    for (const FunctionDecl *Redeclaration : Each->redecls())
+    for (const FunctionDecl *Redeclaration : snapshotOf(Each->redecls()))
       if (Redeclaration->hasAttr<AnnotateAttr>())
         return true;
     return false;
@@ -17824,7 +17831,7 @@ void walkOverrides(llvm::ArrayRef<const Decl *> Roots, bool bInMemory,
           Add(Specialization->getMostRecentDecl());
       } else
         for (const ClassTemplateSpecializationDecl *Specialization :
-             Template->specializations())
+             snapshotOf(Template->specializations()))
           Add(Specialization);
     } else if (const auto *Function = dyn_cast<FunctionTemplateDecl>(D)) {
       Entered(Function);
@@ -17840,7 +17847,8 @@ void walkOverrides(llvm::ArrayRef<const Decl *> Roots, bool bInMemory,
         for (const FunctionDecl *Specialization : InMemory)
           Add(Specialization->getMostRecentDecl());
       } else
-        for (const FunctionDecl *Specialization : Function->specializations())
+        for (const FunctionDecl *Specialization :
+             snapshotOf(Function->specializations()))
           Add(Specialization);
     }
     // Also of the classes of functions, `struct CDerived : CBase {}` in a
@@ -17856,8 +17864,8 @@ void walkOverrides(llvm::ArrayRef<const Decl *> Roots, bool bInMemory,
       Visit(Root);
   while (!Work.empty()) {
     const DeclContext *Current = Work.pop_back_val();
-    for (const Decl *D :
-         bInMemory ? Current->noload_decls() : Current->decls())
+    for (const Decl *D : bInMemory ? snapshotOf(Current->noload_decls())
+                                   : snapshotOf(Current->decls()))
       Visit(D);
   }
 }
@@ -17879,7 +17887,7 @@ enum EOverridesRecord : unsigned {
 
 /// Whether \p D carries an annotation of this work.
 bool annotated(const Decl *D) {
-  for (const auto *Annotation : D->specific_attrs<AnnotateAttr>())
+  for (const auto *Annotation : snapshotOf(D->specific_attrs<AnnotateAttr>()))
     if (Annotation->getAnnotation().starts_with("malterlib-"))
       return true;
   return false;
@@ -17925,7 +17933,7 @@ void eachAnnotatedOrConst(const ASTContext &Context,
   Visitor.Each = Each;
   // Each declaration of the translation unit, not the traversal scope a
   // traversal of the translation unit takes when one is set.
-  for (Decl *D : Context.getTranslationUnitDecl()->decls())
+  for (Decl *D : snapshotOf(Context.getTranslationUnitDecl()->decls()))
     if (!Visitor.TraverseDecl(D))
       return;
 }

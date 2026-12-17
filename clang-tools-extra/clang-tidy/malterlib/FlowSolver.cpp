@@ -7,18 +7,19 @@
 //===----------------------------------------------------------------------===//
 
 #include "FlowSolver.h"
+#include "ASTSnapshot.h"
+#include "CoroutineUtils.h"
 #include "FlowCells.h"
 #include "FlowLowering.h"
-#include "TypeSummary.h"
 #include "ListEffects.h"
-#include "CoroutineUtils.h"
+#include "TypeSummary.h"
 #include "clang/AST/DeclCXX.h"
 #include "clang/Basic/SourceManager.h"
 #include "llvm/ADT/BitVector.h"
 #include "llvm/ADT/STLExtras.h"
+#include "llvm/ADT/ScopeExit.h"
 #include <algorithm>
 #include <deque>
-#include "llvm/ADT/ScopeExit.h"
 #include <functional>
 #include <set>
 
@@ -1280,7 +1281,7 @@ bool CFlowSolver::CImpl::hasItsValue(const CState &S, unsigned Id) const {
     }
     // The object itself: once every member has its value too.
     if (Places[Id].Place.Path.empty()) {
-      for (const FieldDecl *Field : Class->fields())
+      for (const FieldDecl *Field : snapshotOf(Class->fields()))
         if (!llvm::any_of(S.Given, [&](unsigned Each) {
               const CPlace &Place = Places[Each].Place;
               return Place.Root == ERoot::This && Place.Path.size() == 1 &&

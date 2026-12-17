@@ -7,8 +7,9 @@
 //===----------------------------------------------------------------------===//
 
 #include "StorageModel.h"
-#include "CheckedAccess.h"
+#include "ASTSnapshot.h"
 #include "ActorAnnotations.h"
+#include "CheckedAccess.h"
 #include "CoroutineUtils.h"
 #include "ExprEffects.h"
 #include "HeldData.h"
@@ -201,7 +202,7 @@ EHolding CHoldings::holdingUncached(const Type *const &Of) {
       for (const CXXBaseSpecifier &Base : Class->bases())
         if (holdingOf(Base.getType(), *Context) != EHolding::None)
           return EHolding::Record;
-    for (const FieldDecl *Field : Definition->fields())
+    for (const FieldDecl *Field : snapshotOf(Definition->fields()))
       if (holdingOf(Field->getType(), *Context) != EHolding::None)
         return EHolding::Record;
   }
@@ -355,10 +356,11 @@ static CStorageRoots memberValueRootsUncached(const FieldDecl *const &Field) {
   const auto *Class = dyn_cast<CXXRecordDecl>(Field->getParent());
   const CXXRecordDecl *Definition = Class ? Class->getDefinition() : nullptr;
   if (!Definition || Definition->hasFriends() ||
-      !llvm::all_of(Definition->methods(), [](const CXXMethodDecl *Method) {
-        return Method->isImplicit() || Method->isDefaulted() ||
-               isa<CXXDestructorDecl>(Method) || Method->getDefinition();
-      }))
+      !llvm::all_of(
+          snapshotOf(Definition->methods()), [](const CXXMethodDecl *Method) {
+            return Method->isImplicit() || Method->isDefaulted() ||
+                   isa<CXXDestructorDecl>(Method) || Method->getDefinition();
+          }))
     Told = false;
   if (Told && Field->hasInClassInitializer())
     Given(Field->getInClassInitializer());
@@ -368,7 +370,7 @@ static CStorageRoots memberValueRootsUncached(const FieldDecl *const &Field) {
     return Member && Member->getMemberDecl() == Field;
   };
   if (Told)
-    for (const CXXMethodDecl *Method : Definition->methods()) {
+    for (const CXXMethodDecl *Method : snapshotOf(Definition->methods())) {
       const FunctionDecl *Body = Method->getDefinition();
       if (!Body || !Body->getBody())
         continue;
@@ -427,7 +429,7 @@ CStorageRoots borrowedPartRoots(const Expr *Record,
           First ? dyn_cast<CXXRecordDecl>(First->getParent()) : nullptr) {
     if (First->hasInClassInitializer())
       Initializers.push_back(First->getInClassInitializer());
-    for (const CXXMethodDecl *Method : Outer->methods()) {
+    for (const CXXMethodDecl *Method : snapshotOf(Outer->methods())) {
       const FunctionDecl *Body = Method->getDefinition();
       if (!Body || !Body->getBody())
         continue;
@@ -472,7 +474,7 @@ CStorageRoots borrowedPartRoots(const Expr *Record,
     const RecordDecl *Definition = Step.Of->getDefinition();
     if (!Definition || !Seen.insert(Definition).second)
       continue;
-    for (const FieldDecl *Field : Definition->fields()) {
+    for (const FieldDecl *Field : snapshotOf(Definition->fields())) {
       llvm::SmallVector<const FieldDecl *, 4> Path = Step.Path;
       Path.push_back(Field);
       const QualType Of = Context.getBaseElementType(Field->getType());
@@ -1717,7 +1719,8 @@ runningOperators(const LambdaExpr *Closure) {
   const CXXMethodDecl *Operator = Closure->getCallOperator();
   if (const FunctionTemplateDecl *Template =
           Operator->getDescribedFunctionTemplate()) {
-    for (const FunctionDecl *Specialization : Template->specializations())
+    for (const FunctionDecl *Specialization :
+         snapshotOf(Template->specializations()))
       if (const auto *Method = dyn_cast<CXXMethodDecl>(Specialization))
         Operators.push_back(Method);
   } else
@@ -1869,7 +1872,7 @@ keepersOf(QualType Type, const ASTContext &Context) {
     if (Kind == EOwnerKind::None && Definition) {
       for (const CXXBaseSpecifier &Base : Definition->bases())
         Work.push_back(Base.getType());
-      for (const FieldDecl *Field : Definition->fields())
+      for (const FieldDecl *Field : snapshotOf(Definition->fields()))
         Work.push_back(Field->getType());
     }
     if (const auto *Specialization =
@@ -2127,7 +2130,7 @@ keeperPathsOf(QualType Type, EOwnerKind Kind, const CAnchor &Anchor,
     if (EachKind == EOwnerKind::None && Definition) {
       for (const CXXBaseSpecifier &Base : Definition->bases())
         Work.push_back({Base.getType(), Path});
-      for (const FieldDecl *Field : Definition->fields()) {
+      for (const FieldDecl *Field : snapshotOf(Definition->fields())) {
         CKeeperPath Next = Path;
         Next.Deep = Next.Deep || Next.Element;
         Next.Fields.push_back(Field);
@@ -2148,7 +2151,7 @@ keeperPathsOf(QualType Type, EOwnerKind Kind, const CAnchor &Anchor,
           if (const CXXRecordDecl *Of = Base.getType()->getAsCXXRecordDecl();
               Of && Of->getDefinition())
             Records.push_back(Of->getDefinition());
-        for (const FieldDecl *Field : Record->fields()) {
+        for (const FieldDecl *Field : snapshotOf(Record->fields())) {
           QualType Held = Field->getType().getCanonicalType();
           while (const ArrayType *Array = Held->getAsArrayTypeUnsafe())
             Held = Array->getElementType().getCanonicalType();
@@ -4263,7 +4266,8 @@ static void closureHeld(const LambdaExpr *Closure,
   auto [It, Inserted] = astCache<CClosureHeld>(Context).Of.try_emplace(Closure);
   if (Inserted) {
     size_t iCapture = 0;
-    for (const FieldDecl *Field : Closure->getLambdaClass()->fields()) {
+    for (const FieldDecl *Field :
+         snapshotOf(Closure->getLambdaClass()->fields())) {
       if (iCapture >= Closure->capture_size())
         break;
       const size_t iThis = iCapture++;
@@ -6349,7 +6353,7 @@ static CStorageUses usesOf(const Expr *Use, unsigned Level,
       for (const CXXBaseSpecifier &Base : Class->bases())
         Parts.push_back({Base.getType(), Part.Path});
       const bool bTold = Part.Path && Part.Path->Field;
-      for (const FieldDecl *Field : Class->fields())
+      for (const FieldDecl *Field : snapshotOf(Class->fields()))
         if (!bTold || Part.Path->Field == Field)
           Parts.push_back(
               {Field->getType(), bTold ? Part.Path->Next : Part.Path});
@@ -6513,7 +6517,7 @@ static CStorageUses usesOf(const Expr *Use, unsigned Level,
         continue;
       for (const CXXBaseSpecifier &Base : Class->bases())
         Parts.push_back(Base.getType());
-      for (const FieldDecl *Field : Class->fields())
+      for (const FieldDecl *Field : snapshotOf(Class->fields()))
         if (!Field->getType()->isReferenceType())
           Parts.push_back(Field->getType());
     }
@@ -7958,7 +7962,7 @@ bool COwnActorParameters::givenOwnActorUncached(const ParmVarDecl *Parameter) {
     if (Scope.size() == 1 && isa<TranslationUnitDecl>(Scope.front()))
       Facts.Index.TraverseAST(Context);
     else
-      for (Decl *Each : Context.getTranslationUnitDecl()->decls())
+      for (Decl *Each : snapshotOf(Context.getTranslationUnitDecl()->decls()))
         Facts.Index.TraverseDecl(Each);
     Facts.Index.Traversed.clear();
   }

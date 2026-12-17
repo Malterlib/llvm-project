@@ -8,6 +8,7 @@
 
 #include "MemberOrderCheck.h"
 #include "../GlobList.h"
+#include "ASTSnapshot.h"
 #include "CheckedAccess.h"
 #include "NamingUtils.h"
 #include "clang/AST/DeclCXX.h"
@@ -76,7 +77,7 @@ static std::optional<EMemberKind> kindOf(const Decl *Member) {
   // it, `template <typename t_CType> constexpr int CClass::ms_Value<t_CType> =
   // 1;`, which a using declaration or an instantiation can lead to.
   auto InClass = [](const VarDecl *Variable) {
-    for (const VarDecl *Declaration : Variable->redecls())
+    for (const VarDecl *Declaration : snapshotOf(Variable->redecls()))
       if (Declaration->getLexicalDeclContext()->isRecord())
         return Declaration;
     return Variable;
@@ -120,9 +121,10 @@ static std::optional<EMemberKind> kindOf(const Decl *Member) {
     }
   }
   if (const auto *Variable = dyn_cast<VarDecl>(Templated)) {
-    if (llvm::any_of(Variable->redecls(), [](const VarDecl *Declaration) {
-          return Declaration->isConstexpr();
-        }))
+    if (llvm::any_of(snapshotOf(Variable->redecls()),
+                     [](const VarDecl *Declaration) {
+                       return Declaration->isConstexpr();
+                     }))
       return EMemberKind::Constant;
     if (Variable->getType()->isDependentType())
       return std::nullopt;
@@ -487,7 +489,7 @@ void MemberOrderCheck::check(const MatchFinder::MatchResult &Result) {
     if (!Template || Of->getDeclContext()->isDependentContext())
       return Found;
     for (const ClassTemplateSpecializationDecl *Instance :
-         Template->specializations()) {
+         snapshotOf(Template->specializations())) {
       if (Instance->isExplicitSpecialization())
         continue;
       const auto From = Instance->getSpecializedTemplateOrPartial();
@@ -508,7 +510,8 @@ void MemberOrderCheck::check(const MatchFinder::MatchResult &Result) {
     for (const CXXRecordDecl *Instance : Instances(Record)) {
       if (!Instance->hasDefinition())
         continue;
-      for (const Decl *Instantiated : Instance->getDefinition()->decls()) {
+      for (const Decl *Instantiated :
+           snapshotOf(Instance->getDefinition()->decls())) {
         const auto *Using = dyn_cast<UsingDecl>(Instantiated);
         if (!Using || Result.Context->getInstantiatedFromUsingDecl(
                           const_cast<UsingDecl *>(Using)) != Unresolved)
@@ -554,7 +557,7 @@ void MemberOrderCheck::check(const MatchFinder::MatchResult &Result) {
                Member);
   };
   bool HasOwn[3] = {false, false, false};
-  for (const Decl *Member : Record->decls())
+  for (const Decl *Member : snapshotOf(Record->decls()))
     if (OwnMember(Member))
       HasOwn[rankOf(Member->getAccess())] = true;
   const std::optional<AccessSpecifier> FriendSection =
@@ -564,7 +567,7 @@ void MemberOrderCheck::check(const MatchFinder::MatchResult &Result) {
                  ? std::optional<AccessSpecifier>(AS_protected)
                  : std::nullopt);
   bool SeenOwn[3] = {false, false, false};
-  for (const Decl *Member : Record->decls()) {
+  for (const Decl *Member : snapshotOf(Record->decls())) {
     if (declaringFriend(Member)) {
       // At its `friend`.
       const SourceLocation FriendLoc = cast<FriendDecl>(Member)->getFriendLoc();

@@ -7,6 +7,7 @@
 //===----------------------------------------------------------------------===//
 
 #include "NamingUtils.h"
+#include "ASTSnapshot.h"
 #include "CheckedAccess.h"
 #include "LibraryFunctions.h"
 #include "OncePerTypeVisitor.h"
@@ -25,11 +26,11 @@
 #include "llvm/ADT/SmallSet.h"
 #include "llvm/ADT/StringExtras.h"
 #include "llvm/ADT/StringSet.h"
-#include <limits>
 #include <algorithm>
 #include <atomic>
 #include <deque>
 #include <functional>
+#include <limits>
 #include <mutex>
 
 namespace clang::tidy::malterlib {
@@ -58,11 +59,12 @@ bool isDefinedElsewhere(const VarDecl *Variable) {
   return (Variable->isFileVarDecl() || Variable->isLocalExternDecl()) &&
          (Variable->getType().isConstQualified() ||
           Variable->getType()->isReferenceType()) &&
-         !(Variable->isStaticDataMember() ? llvm::any_of(Variable->redecls(),
-                                                [](const VarDecl *Declaration) {
-                                                  return Declaration->isConstexpr();
-                                                })
-                                          : Variable->isConstexpr()) &&
+         !(Variable->isStaticDataMember()
+               ? llvm::any_of(snapshotOf(Variable->redecls()),
+                              [](const VarDecl *Declaration) {
+                                return Declaration->isConstexpr();
+                              })
+               : Variable->isConstexpr()) &&
          !Variable->isThisDeclarationADefinition();
 }
 
@@ -276,7 +278,7 @@ bool isExternalDeclaration(const Decl *D, const SourceManager &SM) {
     Definition = Variable->getDefinition();
   if (Definition)
     return SM.isInSystemHeader(Definition->getLocation());
-  return llvm::any_of(D->redecls(), [&](const Decl *Redeclaration) {
+  return llvm::any_of(snapshotOf(D->redecls()), [&](const Decl *Redeclaration) {
     return SM.isInSystemHeader(Redeclaration->getLocation());
   });
 }
@@ -663,7 +665,7 @@ instancesOfUncached(const CXXRecordDecl *Pattern) {
   if (const auto *Partial =
           dyn_cast<ClassTemplatePartialSpecializationDecl>(Pattern)) {
     for (const ClassTemplateSpecializationDecl *Instance :
-         Partial->getSpecializedTemplate()->specializations())
+         snapshotOf(Partial->getSpecializedTemplate()->specializations()))
       if (const auto *From = Instance->getSpecializedTemplateOrPartial()
                                  .dyn_cast<ClassTemplatePartialSpecializationDecl *>();
           From == Partial && !Instance->isExplicitSpecialization())
@@ -676,8 +678,8 @@ instancesOfUncached(const CXXRecordDecl *Pattern) {
       for (const CXXRecordDecl *OuterInstance : instancesOf(Outer))
         // By its name, which the member template an instantiation makes of
         // it has, without loading each member of the instantiation.
-        for (const NamedDecl *Member : OuterInstance->lookup(
-                 Partial->getSpecializedTemplate()->getDeclName()))
+        for (const NamedDecl *Member : snapshotOf(OuterInstance->lookup(
+                 Partial->getSpecializedTemplate()->getDeclName())))
           if (const auto *MemberTemplate = dyn_cast<ClassTemplateDecl>(Member);
               MemberTemplate &&
               MemberTemplate->getInstantiatedFromMemberTemplate() &&
@@ -685,7 +687,7 @@ instancesOfUncached(const CXXRecordDecl *Pattern) {
                       ->getCanonicalDecl() ==
                   Partial->getSpecializedTemplate()->getCanonicalDecl())
             for (const ClassTemplateSpecializationDecl *Instance :
-                 MemberTemplate->specializations())
+                 snapshotOf(MemberTemplate->specializations()))
               if (const auto *From =
                       Instance->getSpecializedTemplateOrPartial()
                           .dyn_cast<ClassTemplatePartialSpecializationDecl *>();
@@ -706,7 +708,7 @@ instancesOfUncached(const CXXRecordDecl *Pattern) {
   if (const ClassTemplateDecl *ClassTemplate =
           Pattern->getDescribedClassTemplate()) {
     for (const ClassTemplateSpecializationDecl *Instance :
-         ClassTemplate->specializations())
+         snapshotOf(ClassTemplate->specializations()))
       if (OfTemplate(Instance))
         Instances.push_back(Instance);
     // A member template of a class template is instantiated with each
@@ -715,7 +717,7 @@ instancesOfUncached(const CXXRecordDecl *Pattern) {
     if (const auto *Outer = dyn_cast<CXXRecordDecl>(Pattern->getParent()))
       for (const CXXRecordDecl *OuterInstance : instancesOf(Outer))
         for (const NamedDecl *Found :
-             OuterInstance->lookup(Pattern->getDeclName()))
+             snapshotOf(OuterInstance->lookup(Pattern->getDeclName())))
           // Of any of its declarations, also one ahead of the definition,
           // `template <typename t_CValue> struct TCInner;`.
           if (const auto *Member = dyn_cast<ClassTemplateDecl>(Found);
@@ -723,7 +725,7 @@ instancesOfUncached(const CXXRecordDecl *Pattern) {
               Member->getInstantiatedFromMemberTemplate()->getCanonicalDecl() ==
                   ClassTemplate->getCanonicalDecl())
             for (const ClassTemplateSpecializationDecl *Instance :
-                 Member->specializations())
+                 snapshotOf(Member->specializations()))
               if (OfTemplate(Instance))
                 Instances.push_back(Instance);
     return Instances;
@@ -741,10 +743,10 @@ instancesOfUncached(const CXXRecordDecl *Pattern) {
       };
       if (Pattern->getDeclName())
         for (const NamedDecl *Found :
-             OuterInstance->lookup(Pattern->getDeclName()))
+             snapshotOf(OuterInstance->lookup(Pattern->getDeclName())))
           Add(Found);
       else
-        for (const Decl *Found : OuterInstance->decls())
+        for (const Decl *Found : snapshotOf(OuterInstance->decls()))
           Add(Found);
     }
   return Instances;
@@ -838,7 +840,8 @@ functionInstancesUncached(const FunctionDecl *Function) {
             Functions.push_back(Lambda->getCallOperator());
           else if (const FunctionTemplateDecl *Template =
                        Lambda->getDependentCallOperator())
-            for (const FunctionDecl *Instance : Template->specializations())
+            for (const FunctionDecl *Instance :
+                 snapshotOf(Template->specializations()))
               Functions.push_back(Instance);
           return;
         }
@@ -854,7 +857,7 @@ functionInstancesUncached(const FunctionDecl *Function) {
   }
   if (const FunctionTemplateDecl *Template =
           Function->getDescribedFunctionTemplate()) {
-    for (const FunctionDecl *Instance : Template->specializations())
+    for (const FunctionDecl *Instance : snapshotOf(Template->specializations()))
       Functions.push_back(Instance);
     // A member template of a class template, `TCOuter<t_COuter>::f_Use`, is
     // instantiated with each instantiation of the class, whose member
@@ -868,17 +871,17 @@ functionInstancesUncached(const FunctionDecl *Function) {
               MemberTemplate->getInstantiatedFromMemberTemplate()
                       ->getCanonicalDecl() == Template->getCanonicalDecl())
             for (const FunctionDecl *Instance :
-                 MemberTemplate->specializations())
+                 snapshotOf(MemberTemplate->specializations()))
               Functions.push_back(Instance);
         };
         // By its name in the instantiation (memberNameIn), without loading
         // each member of it; among the members when it has none.
         if (const std::optional<DeclarationName> Name =
                 memberNameIn(Template->getDeclName(), Class))
-          for (const NamedDecl *Member : Class->lookup(*Name))
+          for (const NamedDecl *Member : snapshotOf(Class->lookup(*Name)))
             Add(Member);
         else
-          for (const Decl *Member : Class->decls())
+          for (const Decl *Member : snapshotOf(Class->decls()))
             Add(Member);
       }
     // So is a friend template defined in a class template, `template
@@ -891,10 +894,11 @@ functionInstancesUncached(const FunctionDecl *Function) {
         // Of those defined, not one only declared, `TCBox<int> *`, which has
         // no friends.
         for (const FriendDecl *Friend :
-             Instance->hasDefinition() ? Instance->getDefinition()->friends()
-                                       : CXXRecordDecl::friend_range(
-                                             CXXRecordDecl::friend_iterator(),
-                                             CXXRecordDecl::friend_iterator()))
+             snapshotOf(Instance->hasDefinition()
+                            ? Instance->getDefinition()->friends()
+                            : CXXRecordDecl::friend_range(
+                                  CXXRecordDecl::friend_iterator(),
+                                  CXXRecordDecl::friend_iterator())))
           if (const auto *FriendTemplate =
                   dyn_cast_or_null<FunctionTemplateDecl>(
                       Friend->getFriendDecl());
@@ -903,7 +907,7 @@ functionInstancesUncached(const FunctionDecl *Function) {
               FriendTemplate->getInstantiatedFromMemberTemplate()
                       ->getCanonicalDecl() == Template->getCanonicalDecl())
             for (const FunctionDecl *Instance :
-                 FriendTemplate->specializations()) {
+                 snapshotOf(FriendTemplate->specializations())) {
               const FunctionDecl *Definition = Instance->getDefinition();
               Functions.push_back(Definition ? Definition : Instance);
             }
@@ -928,15 +932,16 @@ functionInstancesUncached(const FunctionDecl *Function) {
               ? memberNameIn(Method->getDeclName(), Instance)
               : std::nullopt;
       if (Name) {
-        for (const NamedDecl *Found : Instance->lookup(*Name))
+        for (const NamedDecl *Found : snapshotOf(Instance->lookup(*Name)))
           if (const auto *Member = dyn_cast<CXXMethodDecl>(Found))
-            for (const FunctionDecl *Declaration : Member->redecls())
+            for (const FunctionDecl *Declaration :
+                 snapshotOf(Member->redecls()))
               if (Declaration->getLexicalDeclContext() == Instance) {
                 Add(cast<CXXMethodDecl>(Declaration));
                 break;
               }
       } else
-        for (const CXXMethodDecl *Member : Instance->methods())
+        for (const CXXMethodDecl *Member : snapshotOf(Instance->methods()))
           Add(Member);
     }
   }
@@ -947,10 +952,11 @@ functionInstancesUncached(const FunctionDecl *Function) {
            Class && Function->getFriendObjectKind() != Decl::FOK_None)
     for (const CXXRecordDecl *Instance : instancesOf(Class))
       for (const FriendDecl *Friend :
-           Instance->hasDefinition()
-               ? Instance->getDefinition()->friends()
-               : CXXRecordDecl::friend_range(CXXRecordDecl::friend_iterator(),
-                                             CXXRecordDecl::friend_iterator()))
+           snapshotOf(Instance->hasDefinition()
+                          ? Instance->getDefinition()->friends()
+                          : CXXRecordDecl::friend_range(
+                                CXXRecordDecl::friend_iterator(),
+                                CXXRecordDecl::friend_iterator())))
         if (const auto *Member =
                 dyn_cast_or_null<FunctionDecl>(Friend->getFriendDecl()))
           if (const FunctionDecl *From =
@@ -1392,14 +1398,15 @@ functionTypeParameterInstances(const ParmVarDecl *Parameter,
   // template or of the partial specialization it is.
   auto AddSpecializations = [&](const VarTemplateDecl *Template) {
     for (const VarTemplateSpecializationDecl *Specialization :
-         Template->specializations())
+         snapshotOf(Template->specializations()))
       if (isInstanceOf(Specialization, Owner))
         Owners.push_back(Specialization);
   };
   // And a function template, of its return type, `TCFunction<void (typename
   // tf_CTraits::CBool _bReady)> fg_Make()`, of its instantiations.
   auto AddFunctionSpecializations = [&](const FunctionTemplateDecl *Template) {
-    for (const FunctionDecl *Specialization : Template->specializations())
+    for (const FunctionDecl *Specialization :
+         snapshotOf(Template->specializations()))
       if (isInstanceOf(Specialization, Owner))
         Owners.push_back(Specialization);
   };
@@ -1428,8 +1435,8 @@ functionTypeParameterInstances(const ParmVarDecl *Parameter,
                      : nullptr) {
     for (const CXXRecordDecl *Instance : instancesOf(Class))
       if (Instance->hasDefinition())
-        for (const NamedDecl *Found :
-             Instance->lookup(cast<NamedDecl>(Owner)->getDeclName())) {
+        for (const NamedDecl *Found : snapshotOf(
+                 Instance->lookup(cast<NamedDecl>(Owner)->getDeclName()))) {
           // The one instantiated from it, not another overload, `f_Make()`
           // beside `f_Make(int _Tag)`.
           auto Same = [](const Decl *Instantiated, const Decl *From) {
@@ -1617,7 +1624,7 @@ static CTemplateUses &templateUses(ASTContext &Context) {
   if (!Uses.Collected) {
     Uses.Collected = true;
     CTemplateUseCollector Collector(Uses);
-    for (Decl *Declared : Context.getTranslationUnitDecl()->decls())
+    for (Decl *Declared : snapshotOf(Context.getTranslationUnitDecl()->decls()))
       Collector.TraverseDecl(Declared);
   }
   return Uses;
@@ -2089,7 +2096,7 @@ functionTypeParameterTypes(const ParmVarDecl *Parameter, ASTContext &Context,
         if (!Template)
           return QualType();
         for (const ClassTemplateSpecializationDecl *Specialization :
-             Template->specializations()) {
+             snapshotOf(Template->specializations())) {
           const QualType Made = Context.getCanonicalTagType(Specialization);
           if (MatchesList(Made, List, Depth + 1))
             return Context.getQualifiedType(Made, Written.getLocalQualifiers());
@@ -2120,7 +2127,8 @@ functionTypeParameterTypes(const ParmVarDecl *Parameter, ASTContext &Context,
           continue;
         Class = Class->getDefinition();
         QualType Here;
-        for (const NamedDecl *Found : Class->lookup(Member->getIdentifier()))
+        for (const NamedDecl *Found :
+             snapshotOf(Class->lookup(Member->getIdentifier())))
           if (const auto *Alias = dyn_cast<TypedefNameDecl>(Found))
             Here = Alias->getUnderlyingType().getCanonicalType();
           else if (const auto *Nested = dyn_cast<CXXRecordDecl>(Found))
@@ -2223,8 +2231,8 @@ functionTypeParameterTypes(const ParmVarDecl *Parameter, ASTContext &Context,
             const CXXRecordDecl *Record =
                 Holder.isNull() ? nullptr : Holder->getAsCXXRecordDecl();
             if (Record && Record->hasDefinition())
-              for (const NamedDecl *Found :
-                   Record->getDefinition()->lookup(Member->getDeclName()))
+              for (const NamedDecl *Found : snapshotOf(
+                       Record->getDefinition()->lookup(Member->getDeclName())))
                 if (const auto *Constant = dyn_cast<VarDecl>(Found))
                   Made = constantValueOf(Constant, Context);
           } else if (const auto *Ref = dyn_cast<DeclRefExpr>(Value)) {
@@ -2282,8 +2290,8 @@ functionTypeParameterTypes(const ParmVarDecl *Parameter, ASTContext &Context,
         const CXXRecordDecl *Record =
             Holder.isNull() ? nullptr : Holder->getAsCXXRecordDecl();
         if (Record && Record->hasDefinition())
-          for (const NamedDecl *Found :
-               Record->getDefinition()->lookup(Member->getIdentifier()))
+          for (const NamedDecl *Found : snapshotOf(
+                   Record->getDefinition()->lookup(Member->getIdentifier())))
             if (const auto *Alias = dyn_cast<TypedefNameDecl>(Found))
               return Qualify(Context.getTypedefType(ElaboratedTypeKeyword::None,
                                                     /*Qualifier=*/std::nullopt,
@@ -2386,9 +2394,9 @@ functionTypeParameterTypes(const ParmVarDecl *Parameter, ASTContext &Context,
       if (const ClassTemplateDecl *Enclosing =
               In ? In->getDescribedClassTemplate() : nullptr)
         for (const ClassTemplateSpecializationDecl *Specialization :
-             Enclosing->specializations())
+             snapshotOf(Enclosing->specializations()))
           for (const NamedDecl *Found :
-               Specialization->lookup(Owner->getDeclName())) {
+               snapshotOf(Specialization->lookup(Owner->getDeclName()))) {
             const TemplateDecl *From = nullptr;
             if (const auto *Function = dyn_cast<FunctionTemplateDecl>(Found))
               From = Function->getInstantiatedFromMemberTemplate();
@@ -2403,13 +2411,14 @@ functionTypeParameterTypes(const ParmVarDecl *Parameter, ASTContext &Context,
     // instance of a partial specialization.
     for (const TemplateDecl *Each : Owners) {
       if (const auto *Function = dyn_cast<FunctionTemplateDecl>(Each)) {
-        for (const FunctionDecl *Specialization : Function->specializations())
+        for (const FunctionDecl *Specialization :
+             snapshotOf(Function->specializations()))
           if (isInstanceOf(Specialization, Owner->getTemplatedDecl()))
             AddArgument(Specialization,
                         Specialization->getTemplateSpecializationArgs());
       } else if (const auto *Class = dyn_cast<ClassTemplateDecl>(Each)) {
         for (const ClassTemplateSpecializationDecl *Specialization :
-             Class->specializations())
+             snapshotOf(Class->specializations()))
           if (isInstanceOf(Specialization, Owner->getTemplatedDecl()))
             AddArgument(Specialization, &Specialization->getTemplateArgs());
       }
@@ -2726,7 +2735,8 @@ static bool isTypeOfGivenParameterUncached(const clang::Type *Member,
       const auto BaseGiven = OfBaseTemplate.find(Class);
       if (BaseGiven != OfBaseTemplate.end()) {
         Primary = false;
-        for (const NamedDecl *Found : Class->lookup(Dependent->getIdentifier()))
+        for (const NamedDecl *Found :
+             snapshotOf(Class->lookup(Dependent->getIdentifier())))
           if (const auto *Type = dyn_cast<TypedefNameDecl>(Found)) {
             const auto *Parameter =
                 builtFromParameter(Type->getUnderlyingType());
@@ -2760,10 +2770,12 @@ static bool isTypeOfGivenParameterUncached(const clang::Type *Member,
       }
       // A class of its own, `struct CIterator { ... };`, is what it is,
       // whatever the template is given.
-      for (const NamedDecl *Found : Class->lookup(Dependent->getIdentifier()))
+      for (const NamedDecl *Found :
+           snapshotOf(Class->lookup(Dependent->getIdentifier())))
         if (isa<TagDecl, ClassTemplateDecl>(Found))
           return false;
-      for (const NamedDecl *Found : Class->lookup(Dependent->getIdentifier()))
+      for (const NamedDecl *Found :
+           snapshotOf(Class->lookup(Dependent->getIdentifier())))
         if (const auto *Type = dyn_cast<TypedefNameDecl>(Found)) {
           const auto *Parameter = builtFromParameter(Type->getUnderlyingType());
           if (Primary && Parameter && !Parameter->isParameterPack() &&
@@ -2806,8 +2818,8 @@ static bool isTypeOfGivenParameterUncached(const clang::Type *Member,
             llvm::SmallVector<const CXXRecordDecl *, 4> Defined(
                 BasePartials.begin(), BasePartials.end());
             for (const ClassTemplateSpecializationDecl *Explicit :
-                 const_cast<ClassTemplateDecl *>(BaseTemplate)
-                     ->specializations())
+                 snapshotOf(const_cast<ClassTemplateDecl *>(BaseTemplate)
+                                ->specializations()))
               if (Explicit->getSpecializationKind() ==
                   TSK_ExplicitSpecialization)
                 Defined.push_back(Explicit);
@@ -2819,7 +2831,7 @@ static bool isTypeOfGivenParameterUncached(const clang::Type *Member,
                 return true;
               bool Found = false;
               for (const NamedDecl *Member :
-                   Definition->lookup(Dependent->getIdentifier()))
+                   snapshotOf(Definition->lookup(Dependent->getIdentifier())))
                 if (const auto *Type = dyn_cast<TypedefNameDecl>(Member)) {
                   Found = true;
                   if (Type->getUnderlyingType()->isDependentType())
@@ -2842,7 +2854,7 @@ static bool isTypeOfGivenParameterUncached(const clang::Type *Member,
                 ->getPartialSpecializations(BasePartials);
             if (!BasePartials.empty() ||
                 llvm::any_of(
-                    BaseTemplate->specializations(),
+                    snapshotOf(BaseTemplate->specializations()),
                     [](const ClassTemplateSpecializationDecl *Specialized) {
                       return Specialized->isExplicitSpecialization();
                     }))
@@ -3201,7 +3213,7 @@ static bool isTypeOfGivenParameterUncached(const clang::Type *Member,
   llvm::SmallVector<const ClassTemplateSpecializationDecl *, 4> Specializations(
       Partials.begin(), Partials.end());
   for (const ClassTemplateSpecializationDecl *Explicit :
-       const_cast<ClassTemplateDecl *>(Template)->specializations())
+       snapshotOf(const_cast<ClassTemplateDecl *>(Template)->specializations()))
     if (Explicit->getSpecializationKind() == TSK_ExplicitSpecialization)
       Specializations.push_back(Explicit);
   return llvm::all_of(
@@ -3326,7 +3338,7 @@ declarationsByLocation(const FunctionDecl *Instance) {
         [&](const CXXRecordDecl *Local) {
           if (!spendWork())
             return;
-          for (const Decl *Member : Local->decls())
+          for (const Decl *Member : snapshotOf(Local->decls()))
             if (const auto *Field = dyn_cast<FieldDecl>(Member))
               Find(Field->getInClassInitializer());
             else if (const auto *Method = dyn_cast<CXXMethodDecl>(Member))
@@ -3490,7 +3502,7 @@ llvm::SmallVector<const Decl *, 4> localInstances(const Decl *Pattern) {
       for (const CXXRecordDecl *Instance : instancesOf(Class))
         if (Instance->hasDefinition())
           for (const NamedDecl *Found :
-               Instance->lookup(Template->getDeclName()))
+               snapshotOf(Instance->lookup(Template->getDeclName())))
             if (const auto *Member = dyn_cast<VarTemplateDecl>(Found);
                 Member && Member->getInstantiatedFromMemberTemplate() &&
                 Member->getInstantiatedFromMemberTemplate()
@@ -3498,7 +3510,7 @@ llvm::SmallVector<const Decl *, 4> localInstances(const Decl *Pattern) {
               Templates.push_back(Member);
     for (const VarTemplateDecl *Each : Templates)
       for (const VarTemplateSpecializationDecl *Specialization :
-           Each->specializations())
+           snapshotOf(Each->specializations()))
         if (isInstanceOf(Specialization, Owner))
           FindLambdas(Specialization->getInit());
   } else if (const std::optional<unsigned> iDefaulted =
@@ -3549,7 +3561,7 @@ llvm::SmallVector<const Decl *, 4> localInstances(const Decl *Pattern) {
       };
       // Also in a static assertion of it, `static_assert([] { ... }());`, and
       // in the bound of a member array, `int m_Data[[] { ... }()];`.
-      for (const Decl *Member : Instance->decls()) {
+      for (const Decl *Member : snapshotOf(Instance->decls())) {
         if (const auto *Variable = dyn_cast<VarDecl>(Member))
           Find(Variable->getInit());
         else if (const auto *Field = dyn_cast<FieldDecl>(Member)) {
@@ -3565,7 +3577,7 @@ llvm::SmallVector<const Decl *, 4> localInstances(const Decl *Pattern) {
       // Elsewhere, like in a base, `struct TCBox : decltype([](...) {}) {}`,
       // by the closure class, which the instantiation has as a member.
       if (Functions.size() == nBefore)
-        for (const Decl *Member : Instance->decls())
+        for (const Decl *Member : snapshotOf(Instance->decls()))
           if (const auto *Closure = dyn_cast<CXXRecordDecl>(Member);
               Closure && Closure->isLambda() &&
               Closure->getLocation() == LambdaClass->getLocation())
@@ -3591,7 +3603,8 @@ llvm::SmallVector<const Decl *, 4> localInstances(const Decl *Pattern) {
         Expanded.push_back(Found);
         continue;
       }
-      for (const FunctionDecl *Specialization : Generic->specializations()) {
+      for (const FunctionDecl *Specialization :
+           snapshotOf(Generic->specializations())) {
         if (!isInstanceOf(Specialization, Found))
           continue;
         const FunctionDecl *Definition = Specialization->getDefinition();
@@ -3777,7 +3790,7 @@ struct CCandidate {
       return false;
     if (Reading == EReading::Declared)
       return Shape;
-    if (llvm::any_of(Template->specializations(),
+    if (llvm::any_of(snapshotOf(Template->specializations()),
                      [&](const FunctionDecl *Specialization) {
                        return knownTrue(hasShape(Specialization)) &&
                               !Specialization->isDeleted();
@@ -3961,7 +3974,7 @@ std::optional<bool> declaresCallable(const CXXRecordDecl *Record) {
     }
     // A call operator, or a conversion to a function or a pointer to one,
     // also deleted, constrained or brought in with `using`.
-    for (const Decl *Member : Definition->decls()) {
+    for (const Decl *Member : snapshotOf(Definition->decls())) {
       const auto *Named = dyn_cast<NamedDecl>(Member);
       if (!Named)
         continue;
@@ -4010,7 +4023,7 @@ convertsToBool(const CXXRecordDecl *Record,
   llvm::SmallPtrSet<const clang::Type *, 4> HiddenInBases(Hidden.begin(),
                                                           Hidden.end());
   std::optional<bool> Converts = false;
-  for (const Decl *Member : Definition->decls()) {
+  for (const Decl *Member : snapshotOf(Definition->decls())) {
     const auto *Named = dyn_cast<NamedDecl>(Member);
     if (!Named || Named->getDeclName().getNameKind() !=
                       DeclarationName::CXXConversionFunctionName)
@@ -4224,7 +4237,7 @@ hasOverloadedOperator(const CXXRecordDecl *Record,
     Unknown |= !Can;
     return knownTrue(Can);
   };
-  for (const Decl *Member : Definition->decls()) {
+  for (const Decl *Member : snapshotOf(Definition->decls())) {
     const auto *Named = dyn_cast<NamedDecl>(Member);
     if (!Named || !IsOperator(Named))
       continue;
@@ -4262,7 +4275,7 @@ hasOverloadedOperator(const CXXRecordDecl *Record,
     // `TCIterator<tf_CType> const &`, can't be told: clang deduces it only
     // where it is used.
     if (const auto *Template = dyn_cast<FunctionTemplateDecl>(Named)) {
-      if (llvm::any_of(Template->specializations(),
+      if (llvm::any_of(snapshotOf(Template->specializations()),
                        [&](const FunctionDecl *Specialization) {
                          return ConsiderFree(Specialization);
                        }))
@@ -4326,7 +4339,7 @@ hasOverloadedOperator(const CXXRecordDecl *Record,
     Unknown |= !Can;
     return knownTrue(Can);
   };
-  for (const Decl *Member : Definition->decls())
+  for (const Decl *Member : snapshotOf(Definition->decls()))
     if (const auto *Friend = dyn_cast<FriendDecl>(Member);
         Friend && ConsiderFree(Friend->getFriendDecl()))
       return true;
@@ -4451,7 +4464,7 @@ hasOverloadedOperator(const CXXRecordDecl *Record,
             Operator == OO_Subscript || Operator == OO_Equal)
           continue;
         for (const NamedDecl *Named :
-             Namespace->lookup(Names.getCXXOperatorName(Operator)))
+             snapshotOf(Namespace->lookup(Names.getCXXOperatorName(Operator))))
           if (ConsiderFree(Named))
             return true;
       }
@@ -4463,7 +4476,7 @@ hasOverloadedOperator(const CXXRecordDecl *Record,
   // object.
   llvm::SmallVector<OverloadedOperatorKind, 4> Remaining;
   for (const OverloadedOperatorKind Operator : Operators)
-    if (llvm::none_of(Definition->decls(), [&](const Decl *Member) {
+    if (llvm::none_of(snapshotOf(Definition->decls()), [&](const Decl *Member) {
           const auto *Named = dyn_cast<NamedDecl>(Member);
           return Named &&
                  Named->getDeclName().getNameKind() ==
@@ -6461,9 +6474,10 @@ bool holdsOnlyValues(QualType Type, const ASTContext &Context, int Depth) {
                             return holdsOnlyValues(Base.getType(), Context,
                                                    Depth + 1);
                           }) &&
-             llvm::all_of(Record->fields(), [&](const FieldDecl *Field) {
-               return holdsOnlyValues(Field->getType(), Context, Depth + 1);
-             });
+             llvm::all_of(
+                 snapshotOf(Record->fields()), [&](const FieldDecl *Field) {
+                   return holdsOnlyValues(Field->getType(), Context, Depth + 1);
+                 });
   Decided[Type.getTypePtr()] = Values;
   return Values;
 }

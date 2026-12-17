@@ -8,6 +8,7 @@
 
 #include "CastAwayConstCheck.h"
 #include "../utils/OptionsUtils.h"
+#include "ASTSnapshot.h"
 #include "ActorAnnotations.h"
 #include "AnnotationVerifier.h"
 #include "CheckedAccess.h"
@@ -260,7 +261,7 @@ bool holdsPointerToConst(QualType T, const ASTContext &Context,
       for (const CXXBaseSpecifier &Base : Class->bases())
         if (holdsPointerToConst(Base.getType(), Context, Depth + 1))
           return true;
-    for (const FieldDecl *Field : Record->fields())
+    for (const FieldDecl *Field : snapshotOf(Record->fields()))
       if (holdsPointerToConst(Field->getType(), Context, Depth + 1))
         return true;
     return false;
@@ -297,7 +298,7 @@ bool holdsPointer(QualType T, const ASTContext &Context, unsigned Depth = 0) {
       for (const CXXBaseSpecifier &Base : Class->bases())
         if (holdsPointer(Base.getType(), Context, Depth + 1))
           return true;
-    for (const FieldDecl *Field : Record->fields())
+    for (const FieldDecl *Field : snapshotOf(Record->fields()))
       if (holdsPointer(Field->getType(), Context, Depth + 1))
         return true;
     return false;
@@ -369,7 +370,7 @@ QualType stripAllQualifiers(QualType T, const ASTContext &Context) {
 const AnnotateAttr *ownAnnotation(const Decl *D) {
   if (!D)
     return nullptr;
-  for (const auto *Attribute : D->specific_attrs<AnnotateAttr>())
+  for (const auto *Attribute : snapshotOf(D->specific_attrs<AnnotateAttr>()))
     if (Attribute->getAnnotation() == AnnotationCastsAwayConst)
       return Attribute;
   return nullptr;
@@ -486,7 +487,7 @@ bool positionsOf(QualType T, uint64_t Base, const ASTContext &Context,
           return false;
       }
     }
-    for (const FieldDecl *Field : Definition->fields()) {
+    for (const FieldDecl *Field : snapshotOf(Definition->fields())) {
       // A bit-field holds an integer narrower than its unit.
       const uint64_t Offset =
           Base + Context.toCharUnitsFromBits(
@@ -664,7 +665,7 @@ public:
       const FunctionDecl *Current = Work.pop_back_val();
       if (!Current || !Seen.insert(Current).second)
         continue;
-      for (const FunctionDecl *Redeclaration : Current->redecls()) {
+      for (const FunctionDecl *Redeclaration : snapshotOf(Current->redecls())) {
         if (Redeclaration->hasAttr<AnnotateAttr>())
           Result = true;
         for (const ParmVarDecl *Parameter : Redeclaration->parameters())
@@ -2481,7 +2482,7 @@ static void aggregateMembers(
   if (Record->isUnion())
     Targets.push_back(UnionField);
   else
-    for (const FieldDecl *Field : Record->fields())
+    for (const FieldDecl *Field : snapshotOf(Record->fields()))
       if (!Field->isUnnamedBitField())
         Targets.push_back(Field);
   for (unsigned Index = 0; Index < Inits.size() && Index < Targets.size();
@@ -4058,7 +4059,7 @@ CCastAwayConstAnalysis::entryRecord(StringRef Qualifier) const {
       break;
     const NamedDecl *Named = nullptr;
     for (const NamedDecl *Candidate :
-         Scope->lookup(&Context.Idents.get(Part)))
+         snapshotOf(Scope->lookup(&Context.Idents.get(Part))))
       if (isa<NamespaceDecl, RecordDecl, TypedefNameDecl>(Candidate)) {
         Named = Candidate;
         break;
@@ -4924,7 +4925,7 @@ bool CCastAwayConstAnalysis::holdsDeclaredMember(QualType T,
     for (const CXXBaseSpecifier &Base : Class->bases())
       if (holdsDeclaredMember(Base.getType(), Depth + 1))
         return true;
-  for (const FieldDecl *Field : Record->fields())
+  for (const FieldDecl *Field : snapshotOf(Record->fields()))
     if (declaredSlot(Field) || holdsDeclaredMember(Field->getType(), Depth + 1))
       return true;
   return false;
@@ -5345,9 +5346,11 @@ void CCastAwayConstAnalysis::judgeInitialization(const Stmt *S,
       return;
     const RecordDecl *Record = Type->getAsRecordDecl();
     if (!Record ||
-        !llvm::any_of(Record->fields(), [](const FieldDecl *Field) {
-          return Field->hasAttrs() && Field->hasAttr<AnnotateAttr>();
-        }) ||
+        !llvm::any_of(snapshotOf(Record->fields()),
+                      [](const FieldDecl *Field) {
+                        return Field->hasAttrs() &&
+                               Field->hasAttr<AnnotateAttr>();
+                      }) ||
         cast<Expr>(S)->isInstantiationDependent())
       return;
     llvm::SmallVector<std::pair<const Expr *, const FieldDecl *>, 8> Members;
@@ -5615,11 +5618,11 @@ void CCastAwayConstAnalysis::judgeDeclaredView(const Expr *Ref,
 void CCastAwayConstAnalysis::judgeUnion(const RecordDecl *Union) {
   if (Union->isDependentContext() || inSystemHeader(Union->getLocation()))
     return;
-  for (const FieldDecl *Member : Union->fields()) {
+  for (const FieldDecl *Member : snapshotOf(Union->fields())) {
     const QualType Type = Member->getType();
     if (!holdsPointerToConst(Type, Context))
       continue;
-    for (const FieldDecl *Other : Union->fields()) {
+    for (const FieldDecl *Other : snapshotOf(Union->fields())) {
       if (Other == Member)
         continue;
       // The same type with more const at every level is fine (the one type

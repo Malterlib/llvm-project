@@ -6,8 +6,9 @@
 //
 //===----------------------------------------------------------------------===//
 
-#include "FlowLowering.h"
+#include "ASTSnapshot.h"
 #include "CoroutineUtils.h"
+#include "FlowLowering.h"
 #include "clang/AST/ASTContext.h"
 #include "clang/AST/Attr.h"
 #include "clang/AST/DeclCXX.h"
@@ -16,9 +17,9 @@
 #include "clang/AST/ExprCXX.h"
 #include "clang/AST/ExprConcepts.h"
 #include "clang/AST/ExprObjC.h"
-#include "clang/AST/StmtObjC.h"
 #include "clang/AST/RecursiveASTVisitor.h"
 #include "clang/AST/StmtCXX.h"
+#include "clang/AST/StmtObjC.h"
 #include "clang/Basic/SourceManager.h"
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/DenseSet.h"
@@ -1247,7 +1248,7 @@ public:
       return true;
     if (const auto *Record = E->getType()->getAsRecordDecl()) {
       unsigned i = 0;
-      for (const FieldDecl *Field : Record->fields()) {
+      for (const FieldDecl *Field : snapshotOf(Record->fields())) {
         if (i >= E->getNumInits())
           break;
         boundView(Field->getType(), E->getInit(i++));
@@ -1386,7 +1387,8 @@ public:
       bFound = true;
       return false;
     }
-    for (const auto *Annotation : D->specific_attrs<AnnotateAttr>()) {
+    for (const auto *Annotation :
+         snapshotOf(D->specific_attrs<AnnotateAttr>())) {
       if (!Annotation->getAnnotation().starts_with("malterlib-"))
         continue;
       if (Wanted(D)) {

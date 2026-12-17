@@ -8,10 +8,11 @@
 
 #include "CoroutineLambdaCallCheck.h"
 #include "../utils/OptionsUtils.h"
+#include "ASTSnapshot.h"
 #include "ActorAnnotations.h"
+#include "AnnotationVerifier.h"
 #include "CoroutineUtils.h"
 #include "ExprEffects.h"
-#include "AnnotationVerifier.h"
 #include "NamingUtils.h"
 #include "RunsToCompletion.h"
 #include "StorageModel.h"
@@ -236,7 +237,7 @@ void CoroutineLambdaCallCheck::check(const MatchFinder::MatchResult &Result) {
     // written declaration.
     if (!isLambdaFunction(Function) && !Function->isTemplateInstantiation())
       for (const ParmVarDecl *Parameter : Function->parameters()) {
-        if (!llvm::any_of(Parameter->specific_attrs<AnnotateAttr>(),
+        if (!llvm::any_of(snapshotOf(Parameter->specific_attrs<AnnotateAttr>()),
                           [](const AnnotateAttr *Attribute) {
                             return Attribute->getAnnotation() ==
                                    AnnotationRunsGivenFunctionInPlace;
@@ -253,15 +254,15 @@ void CoroutineLambdaCallCheck::check(const MatchFinder::MatchResult &Result) {
                                   AnnotationKeepsGivenFunction) ||
                  statedAnnotation(Function, std::nullopt,
                                   AnnotationRunsGivenFunction) ||
-                 llvm::any_of(Function->parameters(),
-                              [](const ParmVarDecl *Other) {
-                                return llvm::any_of(
-                                    Other->specific_attrs<AnnotateAttr>(),
-                                    [](const AnnotateAttr *Attribute) {
-                                      return Attribute->getAnnotation() ==
-                                             AnnotationKeepsGivenFunction;
-                                    });
-                              }))
+                 llvm::any_of(
+                     Function->parameters(), [](const ParmVarDecl *Other) {
+                       return llvm::any_of(
+                           snapshotOf(Other->specific_attrs<AnnotateAttr>()),
+                           [](const AnnotateAttr *Attribute) {
+                             return Attribute->getAnnotation() ==
+                                    AnnotationKeepsGivenFunction;
+                           });
+                     }))
           diag(Parameter->getLocation(),
                "%0 is declared to be called by %1 only before it returns "
                "(DMibRunsGivenFunctionInPlace), but %1 is also declared to "

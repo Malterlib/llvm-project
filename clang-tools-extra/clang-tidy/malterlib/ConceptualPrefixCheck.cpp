@@ -7,8 +7,9 @@
 //===----------------------------------------------------------------------===//
 
 #include "ConceptualPrefixCheck.h"
-#include "CheckedAccess.h"
 #include "../utils/OptionsUtils.h"
+#include "ASTSnapshot.h"
+#include "CheckedAccess.h"
 #include "NamingUtils.h"
 #include "clang/AST/ASTLambda.h"
 #include "clang/AST/DeclCXX.h"
@@ -571,7 +572,7 @@ std::optional<bool> ConceptualPrefixCheck::isRecordInList(
   // uses, which clang hasn't checked.
   if (const CXXRecordDecl *Definition = Record->getDefinition();
       Definition && !Operators.empty() && !Callable &&
-      llvm::any_of(Definition->decls(), [&](const Decl *Member) {
+      llvm::any_of(snapshotOf(Definition->decls()), [&](const Decl *Member) {
         const auto *Named = dyn_cast<NamedDecl>(Member);
         if (!Named)
           return false;
@@ -1046,7 +1047,7 @@ ConceptualPrefixCheck::conceptOf(QualType Type, const ASTContext &Context,
           if (MayBe(Partial->getTemplateArgs().asArray()))
             Records.push_back(Partial);
         for (const ClassTemplateSpecializationDecl *Declared :
-             Template->specializations())
+             snapshotOf(Template->specializations()))
           if (Declared->isExplicitSpecialization() &&
               MayBe(Declared->getTemplateArgs().asArray()))
             Records.push_back(Declared);
@@ -1685,7 +1686,7 @@ QualType ConceptualPrefixCheck::handleAliasOf(QualType Type,
       Name = Pattern.drop_front(Colons + 2);
     const DeclarationName Looked = &Context.Idents.get(Name);
     for (const DeclContext *Within : Contexts)
-      for (const NamedDecl *Found : Within->lookup(Looked))
+      for (const NamedDecl *Found : snapshotOf(Within->lookup(Looked)))
         if (const auto *Typedef = dyn_cast<TypedefNameDecl>(Found);
             Typedef && matchesName(Typedef, Pattern) &&
             Context.hasSameType(Typedef->getUnderlyingType(), Canonical)) {
@@ -1908,7 +1909,7 @@ void ConceptualPrefixCheck::check(const MatchFinder::MatchResult &Result) {
             dyn_cast<CXXRecordDecl>(VariableTemplate->getDeclContext());
         Class && Class->isDependentContext())
       for (const CXXRecordDecl *Instance : instancesOf(Class))
-        for (const Decl *Member : Instance->decls())
+        for (const Decl *Member : snapshotOf(Instance->decls()))
           if (const auto *Instantiated = dyn_cast<VarTemplateDecl>(Member);
               Instantiated &&
               Instantiated->getInstantiatedFromMemberTemplate() &&
@@ -1918,7 +1919,7 @@ void ConceptualPrefixCheck::check(const MatchFinder::MatchResult &Result) {
             Templates.push_back(Instantiated);
     for (const VarTemplateDecl *Of : Templates)
       for (const VarTemplateSpecializationDecl *Instance :
-           Of->specializations()) {
+           snapshotOf(Of->specializations())) {
         if (!isInstanceOf(Instance, TemplateVariable) ||
             Instance->getType()->isUndeducedAutoType() ||
             Instance->getType()->isDependentType())
@@ -2225,7 +2226,8 @@ void ConceptualPrefixCheck::check(const MatchFinder::MatchResult &Result) {
                 dyn_cast<ClassTemplateSpecializationDecl>(Field->getParent()))
           if (const CXXRecordDecl *Pattern =
                   Class->getTemplateInstantiationPattern())
-            for (const NamedDecl *Found : Pattern->lookup(Field->getDeclName()))
+            for (const NamedDecl *Found :
+                 snapshotOf(Pattern->lookup(Field->getDeclName())))
               if (const auto *Declared = dyn_cast<FieldDecl>(Found))
                 return OfMember(Member->getBase(), Member->isArrow(), Class,
                                 Declared->getType(), Member->getType(),
@@ -2469,7 +2471,8 @@ void ConceptualPrefixCheck::check(const MatchFinder::MatchResult &Result) {
       for (const CXXRecordDecl *Instance : instancesOf(Class)) {
         if (!Instance->hasDefinition())
           continue;
-        for (const NamedDecl *Found : Instance->lookup(Declaration->getDeclName())) {
+        for (const NamedDecl *Found :
+             snapshotOf(Instance->lookup(Declaration->getDeclName()))) {
           const auto *Member = dyn_cast<ValueDecl>(Found);
           if (!Member || !isa<FieldDecl, VarDecl>(Member) ||
               Member->getType()->isDependentType() ||
@@ -2550,18 +2553,18 @@ void ConceptualPrefixCheck::check(const MatchFinder::MatchResult &Result) {
       auto AddOf = [&](const VarTemplateDecl *Variable,
                        const VarTemplateDecl *Pattern) {
         for (const VarTemplateSpecializationDecl *Instance :
-             Variable->specializations())
+             snapshotOf(Variable->specializations()))
           if (isInstanceOf(Instance, Pattern->getTemplatedDecl()))
             Add(Instance->getTemplateArgs().asArray(), Instance);
       };
-      for (const Decl *Member : In->decls()) {
+      for (const Decl *Member : snapshotOf(In->decls())) {
         if (const auto *Variable = dyn_cast<VarTemplateDecl>(Member);
             Variable &&
             llvm::is_contained(Variable->getTemplateParameters()->asArray(),
                                Parameter)) {
           AddOf(Variable, Variable);
           for (const CXXRecordDecl *Instance : Instances)
-            for (const Decl *InstanceMember : Instance->decls())
+            for (const Decl *InstanceMember : snapshotOf(Instance->decls()))
               if (const auto *Instantiated =
                       dyn_cast<VarTemplateDecl>(InstanceMember);
                   Instantiated &&
@@ -2577,7 +2580,7 @@ void ConceptualPrefixCheck::check(const MatchFinder::MatchResult &Result) {
             llvm::is_contained(Partial->getTemplateParameters()->asArray(),
                                Parameter)) {
           for (const VarTemplateSpecializationDecl *Instance :
-               Partial->getSpecializedTemplate()->specializations())
+               snapshotOf(Partial->getSpecializedTemplate()->specializations()))
             if (isInstanceOf(Instance, Partial))
               Add(Instance->getTemplateInstantiationArgs().asArray(), Instance);
           return;
@@ -2641,7 +2644,7 @@ void ConceptualPrefixCheck::check(const MatchFinder::MatchResult &Result) {
         // Of those clang instantiated from it (isInstanceOf), not an
         // explicit specialization, which is given its arguments as written.
         auto AddOf = [&](const FunctionTemplateDecl *Of) {
-          for (const FunctionDecl *Instance : Of->specializations())
+          for (const FunctionDecl *Instance : snapshotOf(Of->specializations()))
             if (const TemplateArgumentList *Arguments =
                     Instance->getTemplateSpecializationArgs();
                 Arguments && isInstanceOf(Instance, Function))
@@ -2673,7 +2676,7 @@ void ConceptualPrefixCheck::check(const MatchFinder::MatchResult &Result) {
           Class = dyn_cast<CXXRecordDecl>(Function->getLexicalParent());
         if (Class && Class->isDependentContext())
           for (const CXXRecordDecl *Instance : instancesOf(Class))
-            for (const Decl *Member : Instance->decls())
+            for (const Decl *Member : snapshotOf(Instance->decls()))
               if (const auto *Instantiated =
                       dyn_cast_or_null<FunctionTemplateDecl>(
                           isa<FriendDecl>(Member)

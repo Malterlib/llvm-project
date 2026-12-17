@@ -7,6 +7,7 @@
 //===----------------------------------------------------------------------===//
 
 #include "FlowEntry.h"
+#include "ASTSnapshot.h"
 #include "CoroutineUtils.h"
 #include "NamingUtils.h"
 #include "clang/AST/ASTContext.h"
@@ -95,16 +96,16 @@ definitionsOf(ASTContext &Context) {
         context(Class);
     }
     void context(const DeclContext *Context) {
-      for (const Decl *Each : Context->decls()) {
+      for (const Decl *Each : snapshotOf(Context->decls())) {
         if (const auto *Template = dyn_cast<FunctionTemplateDecl>(Each)) {
           function(Template->getTemplatedDecl());
           for (const FunctionDecl *Specialization :
-               Template->specializations())
+               snapshotOf(Template->specializations()))
             function(Specialization);
         } else if (const auto *Template = dyn_cast<ClassTemplateDecl>(Each)) {
           record(Template->getTemplatedDecl());
           for (const ClassTemplateSpecializationDecl *Specialization :
-               Template->specializations())
+               snapshotOf(Template->specializations()))
             record(Specialization);
         } else if (const auto *Friend = dyn_cast<FriendDecl>(Each)) {
           if (const NamedDecl *Named = Friend->getFriendDecl()) {
@@ -113,7 +114,7 @@ definitionsOf(ASTContext &Context) {
               // it like a member template's.
               function(Template->getTemplatedDecl());
               for (const FunctionDecl *Specialization :
-                   Template->specializations())
+                   snapshotOf(Template->specializations()))
                 function(Specialization);
             } else if (const auto *Function = dyn_cast<FunctionDecl>(Named))
               function(Function);
@@ -132,14 +133,15 @@ definitionsOf(ASTContext &Context) {
   // Every closure class with a body in the AST, wherever it is written (a
   // declaration context doesn't hold a closure class): its call operators
   // (of a generic lambda, each specialization).
-  for (const clang::Type *Each : Context.getTypes()) {
+  for (const clang::Type *Each : snapshotOf(Context.getTypes())) {
     const auto *Class =
         isa<RecordType>(Each) ? Each->getAsCXXRecordDecl() : nullptr;
     if (!Class || !Class->isLambda() || Class->isDependentContext())
       continue;
     if (const FunctionTemplateDecl *Generic =
             Class->getDependentLambdaCallOperator()) {
-      for (const FunctionDecl *Specialization : Generic->specializations())
+      for (const FunctionDecl *Specialization :
+           snapshotOf(Generic->specializations()))
         Definitions.function(Specialization);
     } else if (const CXXMethodDecl *Operator = Class->getLambdaCallOperator())
       Definitions.function(Operator);

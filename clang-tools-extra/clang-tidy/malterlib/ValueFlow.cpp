@@ -7,28 +7,29 @@
 //===----------------------------------------------------------------------===//
 
 #include "ValueFlow.h"
+#include "ASTSnapshot.h"
+#include "ActorAnnotations.h"
 #include "CheckedAccess.h"
 #include "CoroutineUtils.h"
-#include "ActorAnnotations.h"
 #include "HeldData.h"
 #include "LibraryFunctions.h"
-#include "NamingUtils.h"
 #include "MalterlibOptions.h"
+#include "NamingUtils.h"
 #include "RunsToCompletion.h"
 #include "StorageModel.h"
 #include "clang/AST/Attr.h"
 #include "clang/AST/ExprCXX.h"
 #include "clang/AST/ParentMapContext.h"
 #include "clang/Analysis/Analyses/Dominators.h"
-#include <deque>
-#include <functional>
-#include <map>
-#include <set>
 #include "llvm/ADT/Hashing.h"
 #include "llvm/ADT/MapVector.h"
 #include "llvm/ADT/ScopeExit.h"
 #include "llvm/ADT/SmallPtrSet.h"
 #include "llvm/Support/MathExtras.h"
+#include <deque>
+#include <functional>
+#include <map>
+#include <set>
 
 // Every switch over a kind of clang's lists all of them, no default, so that
 // one added there is an error here until it is classified.
@@ -680,7 +681,7 @@ static llvm::SmallVector<CFitting, 4> fittingPaths(QualType Holder,
     });
     for (const CXXBaseSpecifier &Base : Record->bases())
       Walk(Base.getType(), Depth + 1);
-    for (const FieldDecl *Field : Record->fields()) {
+    for (const FieldDecl *Field : snapshotOf(Record->fields())) {
       if (Field->getType()->isReferenceType())
         continue;
       Path.push_back(Field);
@@ -1159,7 +1160,8 @@ callOperatorsOf(const LambdaExpr *Lambda) {
   llvm::SmallVector<const FunctionDecl *, 2> Operators;
   if (const FunctionTemplateDecl *Template =
           Lambda->getDependentCallOperator()) {
-    for (const FunctionDecl *Specialization : Template->specializations())
+    for (const FunctionDecl *Specialization :
+         snapshotOf(Template->specializations()))
       if (Specialization->getBody())
         Operators.push_back(Specialization);
   } else if (const CXXMethodDecl *Operator = Lambda->getCallOperator();
@@ -5692,7 +5694,7 @@ static bool holdsObjectOf(QualType Outer, QualType Inner, ASTContext &Context) {
     for (const CXXBaseSpecifier &Base : Record->bases())
       if (const auto *Part = Base.getType()->getAsCXXRecordDecl())
         Parts.push_back(Part);
-    for (const FieldDecl *Field : Record->fields())
+    for (const FieldDecl *Field : snapshotOf(Record->fields()))
       if (!Field->getType()->isReferenceType())
         if (const auto *Part = Context.getBaseElementType(Field->getType())
                                    ->getAsCXXRecordDecl())
@@ -5770,7 +5772,7 @@ bool canBeInObject(QualType Written, QualType Holder, ASTContext &Context) {
     for (const CXXBaseSpecifier &Base : Record->bases())
       if (const auto *Part = Base.getType()->getAsCXXRecordDecl())
         Work.push_back(Part);
-    for (const FieldDecl *Field : Record->fields()) {
+    for (const FieldDecl *Field : snapshotOf(Record->fields())) {
       if (Field->getType()->isReferenceType())
         continue;
       const QualType Each =
@@ -8091,7 +8093,7 @@ static bool forEachMember(const RecordDecl *Record,
         return false;
     }
   }
-  for (const FieldDecl *Field : Record->fields())
+  for (const FieldDecl *Field : snapshotOf(Record->fields()))
     Each(Field);
   return true;
 }
@@ -9452,7 +9454,7 @@ void CProvenance::step(
       Member(Taken->Path.front(), true);
     else
       for (const FieldDecl *Field :
-           Construct->getConstructor()->getParent()->fields())
+           snapshotOf(Construct->getConstructor()->getParent()->fields()))
         Member(Field, false);
   }
   const auto *Call =

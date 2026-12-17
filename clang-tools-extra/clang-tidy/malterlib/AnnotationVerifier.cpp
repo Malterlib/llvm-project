@@ -15,6 +15,7 @@
 //===----------------------------------------------------------------------===//
 
 #include "AnnotationVerifier.h"
+#include "ASTSnapshot.h"
 #include "ActorAnnotations.h"
 #include "CheckedAccess.h"
 #include "CoroutineUtils.h"
@@ -1663,8 +1664,8 @@ static bool freeConstTwin(const CallExpr *Call, const FunctionDecl *Callee,
       Named ? dyn_cast<UsingShadowDecl>(Named->getFoundDecl()) : nullptr;
   const SourceManager &SM = Context.getSourceManager();
   for (const NamedDecl *Found :
-       Pattern->getDeclContext()->getRedeclContext()->lookup(
-           Pattern->getDeclName())) {
+       snapshotOf(Pattern->getDeclContext()->getRedeclContext()->lookup(
+           Pattern->getDeclName()))) {
     const FunctionDecl *Candidate = nullptr;
     if (const auto *Other = dyn_cast<FunctionTemplateDecl>(Found)) {
       if (Template)
@@ -1800,7 +1801,7 @@ static const CXXMethodDecl *fixedTwinOf(const CallExpr *Call,
     const CXXMethodDecl *Only = nullptr;
     unsigned Viable = 0;
     for (const NamedDecl *Each :
-         Method->getParent()->lookup(Method->getDeclName())) {
+         snapshotOf(Method->getParent()->lookup(Method->getDeclName()))) {
       const auto *Other = dyn_cast<CXXMethodDecl>(Each->getUnderlyingDecl());
       if (!Other || Other == Method || !Other->isConst() ||
           Other->isVolatile() || Other->isStatic() ||
@@ -1826,7 +1827,8 @@ static const CXXMethodDecl *fixedTwinOf(const CallExpr *Call,
   // Not callable where a deleted const overload that isn't volatile would be
   // chosen instead.
   if (Twin->isVolatile())
-    for (const NamedDecl *Each : Method->getParent()->lookup(Method->getDeclName()))
+    for (const NamedDecl *Each :
+         snapshotOf(Method->getParent()->lookup(Method->getDeclName())))
       if (const auto *Other = dyn_cast<CXXMethodDecl>(Each->getUnderlyingDecl());
           Other && Other->isDeleted() && Other->isConst() &&
           !Other->isVolatile() &&
@@ -1939,14 +1941,14 @@ static CSelected selectedOperation(const CXXRecordDecl *Class,
       return false;
     };
     if (Construct) {
-      for (const CXXConstructorDecl *Constructor : Class->ctors())
+      for (const CXXConstructorDecl *Constructor : snapshotOf(Class->ctors()))
         if ((Move ? Constructor->isMoveConstructor()
                   : Constructor->isCopyConstructor()) &&
             Consider(Constructor))
           return Constructor;
       return Other;
     }
-    for (const CXXMethodDecl *Method : Class->methods())
+    for (const CXXMethodDecl *Method : snapshotOf(Class->methods()))
       if ((Move ? Method->isMoveAssignmentOperator()
                 : Method->isCopyAssignmentOperator()) &&
           Consider(Method))
@@ -2048,7 +2050,7 @@ static void memberwiseChanged(const CXXRecordDecl *Class, EMemberwise Kind,
   };
   for (const CXXBaseSpecifier &Base : Class->bases())
     Into(Base.getType());
-  for (const FieldDecl *Field : Class->fields()) {
+  for (const FieldDecl *Field : snapshotOf(Class->fields())) {
     if (Field->getType()->isReferenceType())
       continue;
     if (isFixedField(Field) &&
@@ -2098,7 +2100,7 @@ static bool sourceChangedOf(QualType Type, EMemberwise Kind,
   for (const CXXBaseSpecifier &Base : Class->bases())
     if (sourceChanged(Base.getType(), Kind, Context))
       return true;
-  for (const FieldDecl *Field : Class->fields())
+  for (const FieldDecl *Field : snapshotOf(Class->fields()))
     if (!Field->getType()->isReferenceType() &&
         sourceChanged(Field->getType(), Kind, Context))
       return true;
@@ -2149,7 +2151,7 @@ static bool ownSwap(const CXXRecordDecl *Class) {
       Function = Template->getTemplatedDecl();
     return Takes(Function) && !Function->isDeleted();
   };
-  for (const FriendDecl *Friend : Class->friends())
+  for (const FriendDecl *Friend : snapshotOf(Class->friends()))
     if (const NamedDecl *Named = Friend->getFriendDecl();
         Named && Usable(Named))
       return true;
@@ -2157,7 +2159,7 @@ static bool ownSwap(const CXXRecordDecl *Class) {
   if (!Namespace->isNamespace() && !Namespace->isTranslationUnit())
     return false;
   const IdentifierInfo &Swap = Class->getASTContext().Idents.get("swap");
-  for (const NamedDecl *Each : Namespace->lookup(&Swap))
+  for (const NamedDecl *Each : snapshotOf(Namespace->lookup(&Swap)))
     if (Usable(Each))
       return true;
   return false;
@@ -2347,7 +2349,7 @@ bool holdsCallableAnywhere(QualType Of, const ASTContext &Context) {
     for (const CXXBaseSpecifier &Base : Class->bases())
       if (HoldsCallable(Base.getType(), Depth + 1))
         return true;
-    for (const FieldDecl *Field : Class->fields())
+    for (const FieldDecl *Field : snapshotOf(Class->fields()))
       if (HoldsCallable(Field->getType(), Depth + 1))
         return true;
     return false;
@@ -2841,7 +2843,7 @@ misplacedKeepsGivenFunction(const FunctionDecl *Function) {
   // whose copy of it is inherited (round 331).
   const FunctionDecl *Annotated =
       Written == Function ? Written : Written->getFirstDecl();
-  if (!llvm::any_of(Annotated->specific_attrs<AnnotateAttr>(),
+  if (!llvm::any_of(snapshotOf(Annotated->specific_attrs<AnnotateAttr>()),
                     [](const AnnotateAttr *Attribute) {
                       return Attribute->getAnnotation() ==
                                  AnnotationKeepsGivenFunction &&

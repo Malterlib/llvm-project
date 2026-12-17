@@ -7,6 +7,7 @@
 //===----------------------------------------------------------------------===//
 
 #include "StructNotClassCheck.h"
+#include "ASTSnapshot.h"
 #include "CheckedAccess.h"
 #include "FixIts.h"
 #include "NamingUtils.h"
@@ -241,10 +242,9 @@ static bool isExternalType(const CXXRecordDecl *Record,
 
 /// The first declaration written in the body of \p Record.
 static const Decl *firstWrittenMember(const CXXRecordDecl *Record) {
-  for (const Decl *Member : Record->decls()) {
+  for (const Decl *Member : snapshotOf(Record->decls()))
     if (!Member->isImplicit())
       return Member;
-  }
   return nullptr;
 }
 
@@ -373,11 +373,12 @@ static bool canFixDefinition(const CXXRecordDecl *Definition,
                     SM))
     return false;
   const FileID File = SM.getFileID(Definition->getInnerLocStart());
-  return llvm::all_of(Definition->redecls(), [&](const TagDecl *Redecl) {
-    const SourceLocation Keyword = Redecl->getInnerLocStart();
-    return !Redecl->isClass() ||
-           (Keyword.isFileID() && SM.getFileID(Keyword) == File);
-  });
+  return llvm::all_of(
+      snapshotOf(Definition->redecls()), [&](const TagDecl *Redecl) {
+        const SourceLocation Keyword = Redecl->getInnerLocStart();
+        return !Redecl->isClass() ||
+               (Keyword.isFileID() && SM.getFileID(Keyword) == File);
+      });
 }
 
 /// The range that removing the access label \p Access removes, its tokens
@@ -448,7 +449,7 @@ nestedIn(NestedNameSpecifier Qualifier, const IdentifierInfo *Name,
         !Seen.insert(Current->getDefinition()).second)
       continue;
     Current = Current->getDefinition();
-    for (const NamedDecl *Found : Current->lookup(Name))
+    for (const NamedDecl *Found : snapshotOf(Current->lookup(Name)))
       if (isa<CXXRecordDecl, ClassTemplateDecl>(Found))
         return Found;
     // Also a base that depends on parameters of the template, of its
@@ -540,7 +541,7 @@ static bool namedThroughSpecializedTemplate(QualType Type) {
   llvm::SmallVector<ClassTemplatePartialSpecializationDecl *, 2> Partials;
   const_cast<ClassTemplateDecl *>(Template)->getPartialSpecializations(Partials);
   return !Partials.empty() ||
-         llvm::any_of(Template->specializations(),
+         llvm::any_of(snapshotOf(Template->specializations()),
                       [](const ClassTemplateSpecializationDecl *Explicit) {
                         return Explicit->isExplicitSpecialization();
                       });
@@ -731,8 +732,8 @@ void StructNotClassCheck::check(const MatchFinder::MatchResult &Result) {
       // until it is instantiated: of the one its name finds where it is.
       if (Templated && !Definition)
         for (const NamedDecl *Found :
-             Templated->getDeclContext()->getRedeclContext()->lookup(
-                 Templated->getDeclName()))
+             snapshotOf(Templated->getDeclContext()->getRedeclContext()->lookup(
+                 Templated->getDeclName())))
           if (const auto *Named = dyn_cast<ClassTemplateDecl>(Found))
             if ((Definition = taggedDefinition(Named->getTemplatedDecl())))
               break;
@@ -921,7 +922,7 @@ void StructNotClassCheck::reportRepeatedAccess(const CXXRecordDecl *Definition,
   const AccessSpecDecl *Previous = nullptr;
   bool FromLabel = false;
   AccessSpecifier InEffect = Definition->isClass() ? AS_private : AS_public;
-  for (const Decl *Member : Definition->decls()) {
+  for (const Decl *Member : snapshotOf(Definition->decls())) {
     const auto *Access = dyn_cast<AccessSpecDecl>(Member);
     if (!Access)
       continue;
@@ -1023,7 +1024,7 @@ void StructNotClassCheck::onEndOfTranslationUnit() {
       continue;
     // The keywords of the declarations and friends are fixed by themselves.
     llvm::SmallPtrSet<const void *, 8> Own;
-    for (const TagDecl *Redecl : Definition->redecls())
+    for (const TagDecl *Redecl : snapshotOf(Definition->redecls()))
       Own.insert(Redecl->getInnerLocStart().getPtrEncoding());
     for (const SourceLocation Keyword : Friends)
       Own.insert(Keyword.getPtrEncoding());
@@ -1034,7 +1035,7 @@ void StructNotClassCheck::onEndOfTranslationUnit() {
     if (const auto *Partial =
             dyn_cast<ClassTemplatePartialSpecializationDecl>(Definition))
       for (const ClassTemplateSpecializationDecl *Instance :
-           Partial->getSpecializedTemplate()->specializations())
+           snapshotOf(Partial->getSpecializedTemplate()->specializations()))
         if ((Instance->getSpecializationKind() ==
                  TSK_ExplicitInstantiationDeclaration ||
              Instance->getSpecializationKind() ==
@@ -1050,7 +1051,7 @@ void StructNotClassCheck::onEndOfTranslationUnit() {
     if (const ClassTemplateDecl *Template =
             Definition->getDescribedClassTemplate())
       for (const ClassTemplateSpecializationDecl *Instance :
-           Template->specializations())
+           snapshotOf(Template->specializations()))
         if ((Instance->getSpecializationKind() ==
                  TSK_ExplicitInstantiationDeclaration ||
              Instance->getSpecializationKind() ==
@@ -1086,7 +1087,7 @@ void StructNotClassCheck::onEndOfTranslationUnit() {
       else
         Fixable = false;
     };
-    for (const TagDecl *Redecl : Definition->redecls())
+    for (const TagDecl *Redecl : snapshotOf(Definition->redecls()))
       if (Redecl->isClass())
         Replace(Redecl->getInnerLocStart());
     for (const SourceLocation Keyword : Friends)
@@ -1141,9 +1142,8 @@ static bool keepsClass(const CXXRecordDecl *Record,
   const CXXRecordDecl *Definition = Record->getDefinition();
   if (Definition && Fixing.contains(Definition))
     return false;
-  return llvm::any_of(Record->redecls(), [](const TagDecl *Redecl) {
-    return Redecl->isClass();
-  });
+  return llvm::any_of(snapshotOf(Record->redecls()),
+                      [](const TagDecl *Redecl) { return Redecl->isClass(); });
 }
 
 void StructNotClassCheck::unfixMismatches(
@@ -1173,7 +1173,7 @@ void StructNotClassCheck::unfixMismatches(
               Definition->getDescribedClassTemplate()) {
         Keeps = Keeps || KeptClassKeywords.contains(Definition);
         for (const ClassTemplateSpecializationDecl *Specialization :
-             Template->specializations())
+             snapshotOf(Template->specializations()))
           if (Specialization->isExplicitSpecialization())
             Keeps = Keeps || keepsClass(Specialization, Fixing);
         llvm::SmallVector<ClassTemplatePartialSpecializationDecl *, 4> Partials;

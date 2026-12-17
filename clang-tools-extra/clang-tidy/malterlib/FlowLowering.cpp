@@ -7,6 +7,7 @@
 //===----------------------------------------------------------------------===//
 
 #include "FlowLowering.h"
+#include "ASTSnapshot.h"
 #include "ActorAnnotations.h"
 #include "AnnotationVerifier.h"
 #include "CoroutineUtils.h"
@@ -249,7 +250,7 @@ bool implicitNoexcept(const CXXRecordDecl *Class) {
   for (const CXXBaseSpecifier &Base : Class->vbases())
     if (Throws(Base.getType()))
       return false;
-  for (const FieldDecl *Field : Class->fields())
+  for (const FieldDecl *Field : snapshotOf(Class->fields()))
     if (Throws(Field->getType()))
       return false;
   return true;
@@ -1860,7 +1861,8 @@ private:
 bool annotatedDeclaration(const Decl *Declared) {
   if (!Declared)
     return false;
-  for (const auto *Annotation : Declared->specific_attrs<AnnotateAttr>())
+  for (const auto *Annotation :
+       snapshotOf(Declared->specific_attrs<AnnotateAttr>()))
     if (Annotation->getAnnotation().starts_with("malterlib-"))
       return true;
   return false;
@@ -6741,7 +6743,7 @@ COperand CLowering::constantValue(unsigned Ctx, const Stmt *Source,
                       Written, bForms);
       ++iBase;
     }
-    for (const FieldDecl *Field : Class->fields())
+    for (const FieldDecl *Field : snapshotOf(Class->fields()))
       if (Field->getFieldIndex() < Value.getStructNumFields() &&
           !Field->isUnnamedBitField())
         constantValue(Ctx, Source, Value.getStructField(Field->getFieldIndex()),
@@ -7855,7 +7857,7 @@ COperand CLowering::of(unsigned Ctx, const CXXCatchStmt *S) {
       Copy = Chosen->getConstructor();
     else if (const auto *Class = Parameter->getType()->getAsCXXRecordDecl();
              Class && Class->hasDefinition())
-      for (const CXXConstructorDecl *Constructor : Class->ctors())
+      for (const CXXConstructorDecl *Constructor : snapshotOf(Class->ctors()))
         if (Constructor->isCopyConstructor() && !Constructor->isDeleted()) {
           Copy = Constructor;
           break;
@@ -9422,7 +9424,7 @@ void CLowering::foldReferences() {
       return Variable && !isa<ParmVarDecl>(Variable) &&
              Variable->getType()->isReferenceType() &&
              Variable->hasLocalStorage() && !Variable->isInitCapture() &&
-             llvm::none_of(Variable->specific_attrs<AnnotateAttr>(),
+             llvm::none_of(snapshotOf(Variable->specific_attrs<AnnotateAttr>()),
                            [](const AnnotateAttr *Annotation) {
                              return Annotation->getAnnotation().starts_with(
                                  "malterlib-");
@@ -10091,7 +10093,8 @@ std::vector<CRoot> rootsOf(ASTContext &Context, CExclusions *Exclusions,
     bool VisitDecl(Decl *D) {
       Reached.insert(D);
       if (Annotated && D->hasAttrs())
-        for (const auto *Annotation : D->specific_attrs<AnnotateAttr>())
+        for (const auto *Annotation :
+             snapshotOf(D->specific_attrs<AnnotateAttr>()))
           if (Annotation->getAnnotation().starts_with("malterlib-")) {
             if (SeenAnnotated.insert(D).second)
               Annotated->push_back(D);
@@ -10344,7 +10347,8 @@ std::vector<CRoot> rootsOf(ASTContext &Context, CExclusions *Exclusions,
         return;
       if (const FunctionTemplateDecl *Template =
               Class->getDependentLambdaCallOperator()) {
-        for (const FunctionDecl *Specialization : Template->specializations())
+        for (const FunctionDecl *Specialization :
+             snapshotOf(Template->specializations()))
           if (const auto *Method = dyn_cast<CXXMethodDecl>(Specialization))
             Closures.push_back(Method);
       } else if (const CXXMethodDecl *Operator =
@@ -10423,7 +10427,8 @@ std::vector<CRoot> rootsOf(ASTContext &Context, CExclusions *Exclusions,
       llvm::SmallVector<const FunctionDecl *, 2> Operators;
       if (const FunctionTemplateDecl *Template =
               Lambda->getDependentCallOperator()) {
-        for (const FunctionDecl *Specialization : Template->specializations())
+        for (const FunctionDecl *Specialization :
+             snapshotOf(Template->specializations()))
           Operators.push_back(Specialization);
         exclude(Template->getTemplatedDecl(),
                 Operators.empty() ? EExclusion::NeverInstantiated
@@ -10632,14 +10637,15 @@ std::vector<CRoot> rootsOf(ASTContext &Context, CExclusions *Exclusions,
     llvm::DenseSet<const Decl *> Walked;
     while (!Work.empty()) {
       const auto [In, bInUnused] = Work.pop_back_val();
-      for (const Decl *Each : In->decls()) {
+      for (const Decl *Each : snapshotOf(In->decls())) {
         if (const auto *Template = dyn_cast<FunctionTemplateDecl>(Each)) {
-          for (const FunctionDecl *Function : Template->specializations())
+          for (const FunctionDecl *Function :
+               snapshotOf(Template->specializations()))
             if (Walked.insert(Function).second)
               Work.push_back({Function, bInUnused});
           Each = Template->getTemplatedDecl();
         } else if (const auto *Template = dyn_cast<ClassTemplateDecl>(Each)) {
-          for (const auto *Class : Template->specializations())
+          for (const auto *Class : snapshotOf(Template->specializations()))
             if (Walked.insert(Class).second)
               Work.push_back({Class, bInUnused});
           Each = Template->getTemplatedDecl();
@@ -10659,7 +10665,8 @@ std::vector<CRoot> rootsOf(ASTContext &Context, CExclusions *Exclusions,
         llvm::SmallVector<const CXXMethodDecl *, 2> Operators;
         if (const FunctionTemplateDecl *Generic =
                 Class->getDependentLambdaCallOperator()) {
-          for (const FunctionDecl *Specialization : Generic->specializations())
+          for (const FunctionDecl *Specialization :
+               snapshotOf(Generic->specializations()))
             if (const auto *Method = dyn_cast<CXXMethodDecl>(Specialization))
               Operators.push_back(Method);
         } else if (const CXXMethodDecl *Operator =
@@ -10687,7 +10694,7 @@ std::vector<CRoot> rootsOf(ASTContext &Context, CExclusions *Exclusions,
   // lambda as a non-type template argument, the type of `decltype(lambda)`
   // as a type argument). Of the whole translation unit only.
   if (Within.empty())
-    for (const Type *Each : Context.getTypes()) {
+    for (const Type *Each : snapshotOf(Context.getTypes())) {
       const auto *Class =
           isa<RecordType>(Each) ? Each->getAsCXXRecordDecl() : nullptr;
       if (!Class || !Class->isLambda() || Class->isDependentContext() ||
@@ -10696,7 +10703,8 @@ std::vector<CRoot> rootsOf(ASTContext &Context, CExclusions *Exclusions,
       llvm::SmallVector<const CXXMethodDecl *, 2> Operators;
       if (const FunctionTemplateDecl *Generic =
               Class->getDependentLambdaCallOperator()) {
-        for (const FunctionDecl *Specialization : Generic->specializations())
+        for (const FunctionDecl *Specialization :
+             snapshotOf(Generic->specializations()))
           if (const auto *Method = dyn_cast<CXXMethodDecl>(Specialization))
             Operators.push_back(Method);
       } else if (const CXXMethodDecl *Operator = Class->getLambdaCallOperator())
@@ -10819,7 +10827,7 @@ bool hasThreadStorage(const VarDecl *Variable) {
   // OpenMP `threadprivate` variable, which getTLSKind knows only where
   // OpenMP uses TLS for it. On any declaration of the variable: a pragma
   // marks the declaration it follows.
-  for (const VarDecl *Each : Variable->redecls())
+  for (const VarDecl *Each : snapshotOf(Variable->redecls()))
     if (Each->getTLSKind() != VarDecl::TLS_None ||
         Each->hasAttr<OMPThreadPrivateDeclAttr>())
       return true;
@@ -10924,7 +10932,7 @@ std::vector<CForeignView> foreignViews(const Decl *Outer, ASTContext &Context) {
         if (const FunctionTemplateDecl *Template =
                 Closure->getDependentLambdaCallOperator())
           for (const FunctionDecl *Specialization :
-               Template->specializations())
+               snapshotOf(Template->specializations()))
             TraverseStmt(const_cast<Stmt *>(Specialization->getBody()));
       return true;
     }
@@ -11075,7 +11083,7 @@ bool changedByOtherSpecialization(const FunctionDecl *Operator,
       return true;
     }
   };
-  for (const FunctionDecl *Each : Template->specializations()) {
+  for (const FunctionDecl *Each : snapshotOf(Template->specializations())) {
     if (Each->getCanonicalDecl() == Operator->getCanonicalDecl() ||
         !Each->getBody())
       continue;
@@ -11188,7 +11196,7 @@ const CXXMethodDecl *inlinedOperator(const LambdaExpr *Lambda,
   // its declaration (SOLVER.md §9): its body is verified as
   // a function's.
   auto Annotated = [](const Decl *Declared) {
-    return llvm::any_of(Declared->specific_attrs<AnnotateAttr>(),
+    return llvm::any_of(snapshotOf(Declared->specific_attrs<AnnotateAttr>()),
                         [](const AnnotateAttr *Annotation) {
                           return Annotation->getAnnotation().starts_with(
                               "malterlib-");

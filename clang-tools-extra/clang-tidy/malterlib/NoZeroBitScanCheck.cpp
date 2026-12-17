@@ -7,9 +7,10 @@
 //===----------------------------------------------------------------------===//
 
 #include "NoZeroBitScanCheck.h"
+#include "../utils/OptionsUtils.h"
+#include "ASTSnapshot.h"
 #include "CheckedAccess.h"
 #include "LibraryFunctions.h"
-#include "../utils/OptionsUtils.h"
 #include "NamingUtils.h"
 #include "OncePerTypeVisitor.h"
 #include "Summaries.h"
@@ -477,7 +478,8 @@ public:
         if (const std::string Storage =
                 indexedStorage(Getter->getMethodDecl(), /*Index=*/false);
             !Storage.empty() &&
-            llvm::any_of(Getter->getMethodDecl()->getParent()->methods(),
+            llvm::any_of(snapshotOf(
+                             Getter->getMethodDecl()->getParent()->methods()),
                          [&](const CXXMethodDecl *Method) {
                            return Method->getOverloadedOperator() ==
                                       OO_Subscript &&
@@ -2198,10 +2200,11 @@ static const FieldDecl *lowMember(const CXXRecordDecl *Class) {
   // t_CType> TCInt(t_CType const &_Convert)`.
   llvm::SmallVector<const CXXConstructorDecl *, 8> Constructors(
       Class->ctors().begin(), Class->ctors().end());
-  for (const Decl *Member : Class->decls())
+  for (const Decl *Member : snapshotOf(Class->decls()))
     if (const auto *Template = dyn_cast<FunctionTemplateDecl>(Member);
         Template && isa<CXXConstructorDecl>(Template->getTemplatedDecl()))
-      for (const FunctionDecl *Specialization : Template->specializations())
+      for (const FunctionDecl *Specialization :
+           snapshotOf(Template->specializations()))
         if (const auto *Constructor =
                 dyn_cast<CXXConstructorDecl>(Specialization))
           Constructors.push_back(Constructor);
@@ -2313,7 +2316,7 @@ static bool integerWords(const CXXRecordDecl *Class, const ASTContext &Context,
   Class = Class->getDefinition();
   const FieldDecl *High = nullptr;
   unsigned nFields = 0;
-  for (const FieldDecl *Field : Class->fields()) {
+  for (const FieldDecl *Field : snapshotOf(Class->fields())) {
     ++nFields;
     if (Field != Low)
       High = Field;
@@ -2608,7 +2611,7 @@ static bool isOwnCopy(const Expr *Made) {
                                     ? Construct->getType()->getAsCXXRecordDecl()
                                     : nullptr;
   if (!Record || !Record->hasDefinition() ||
-      llvm::none_of(Record->getDefinition()->ctors(),
+      llvm::none_of(snapshotOf(Record->getDefinition()->ctors()),
                     [](const CXXConstructorDecl *Constructor) {
                       return Constructor->isCopyConstructor() &&
                              Constructor->isDeleted();
@@ -2972,7 +2975,7 @@ static bool isUnsignedInteger(QualType Type, int Depth = 0) {
       Record->getNumBases() != 0)
     return false;
   bool Any = false;
-  for (const FieldDecl *Field : Record->fields()) {
+  for (const FieldDecl *Field : snapshotOf(Record->fields())) {
     if (!isUnsignedInteger(Field->getType(), Depth + 1))
       return false;
     Any = true;
@@ -2994,7 +2997,7 @@ static bool isIntegerClass(QualType Type, int Depth) {
       Record->getNumBases() != 0)
     return false;
   bool Any = false;
-  for (const FieldDecl *Field : Record->fields()) {
+  for (const FieldDecl *Field : snapshotOf(Record->fields())) {
     const QualType Word = Field->getType().getCanonicalType();
     if (!Word->isIntegerType() && !isIntegerClass(Word, Depth + 1))
       return false;
@@ -3639,7 +3642,7 @@ destructorWritesAnyImpl(const CXXRecordDecl *Record,
     return Type->getBaseElementTypeUnsafe()->getAsCXXRecordDecl();
   };
   if (!Record->isUnion())
-    for (const FieldDecl *Field : Record->fields())
+    for (const FieldDecl *Field : snapshotOf(Record->fields()))
       if (destructorWritesAnyImpl(Of(Field->getType()), References, Looked))
         return true;
   for (const CXXBaseSpecifier &Base : Record->bases())
@@ -3766,7 +3769,7 @@ static std::optional<llvm::APSInt> integerOfClass(const APValue &Value,
   const ASTRecordLayout &Layout = Context.getASTRecordLayout(Record);
   llvm::APInt Bits(Width, 0);
   unsigned iField = 0;
-  for (const FieldDecl *Field : Record->fields()) {
+  for (const FieldDecl *Field : snapshotOf(Record->fields())) {
     if (Field->isBitField() || iField >= Value.getStructNumFields())
       return std::nullopt;
     const std::optional<llvm::APSInt> Word = integerOfClass(
@@ -4565,7 +4568,7 @@ static bool methodChangesObjectUncached(const CXXMethodDecl *Method,
     Record = Record->getDefinition();
     // Also of members that are objects, `m_Inner.m_pBits`, and through
     // a reference member, which a const member function can write.
-    for (const FieldDecl *Field : Record->fields()) {
+    for (const FieldDecl *Field : snapshotOf(Record->fields())) {
       // Also an array of pointers, `unsigned *m_pBits[2]`.
       Mutable |= Field->isMutable();
       Pointers |= Field->getType()->getBaseElementTypeUnsafe()->isPointerType() ||
@@ -5094,9 +5097,9 @@ static bool sharesPointee(const CXXRecordDecl *Record) {
   // does.
   llvm::SmallVector<const FunctionDecl *, 4> Instantiated, Patterns;
   for (const OverloadedOperatorKind Kind : {OO_Arrow, OO_Star})
-    for (const NamedDecl *Found : Record->lookup(
+    for (const NamedDecl *Found : snapshotOf(Record->lookup(
              Record->getASTContext().DeclarationNames.getCXXOperatorName(
-                 Kind))) {
+                 Kind)))) {
       const auto *Method = dyn_cast<CXXMethodDecl>(Found);
       if (!Method || Method->isStatic() || Method->getNumParams() != 0)
         continue;
@@ -5379,7 +5382,7 @@ static bool holdsIndirection(const CXXRecordDecl *Record) {
         !Seen.insert(Next->getDefinition()).second || Seen.size() > 32)
       continue;
     Next = Next->getDefinition();
-    for (const FieldDecl *Field : Next->fields()) {
+    for (const FieldDecl *Field : snapshotOf(Next->fields())) {
       const QualType Type = Field->getType();
       if (Type->isReferenceType() ||
           Type->getBaseElementTypeUnsafe()->isPointerType())
@@ -5548,7 +5551,7 @@ static bool
 destructorWritesThroughMemberOnce(const CXXRecordDecl *const &Record) {
   // Also the destructors of its members and bases, which run after its body,
   // `struct CWrapper { CReset m_Reset; };`.
-  for (const FieldDecl *Field : Record->fields())
+  for (const FieldDecl *Field : snapshotOf(Record->fields()))
     if (!Field->getType()->isReferenceType() &&
         destructorWritesThroughMember(
             Field->getType()->getBaseElementTypeUnsafe()->getAsCXXRecordDecl()))
@@ -6873,7 +6876,7 @@ static bool writesAny(const Stmt *S, const llvm::StringSet<> &References) {
           // Not of a union, which destroys a member only when its body does.
           if (const auto *Destructor = dyn_cast<CXXDestructorDecl>(Callee)) {
             const CXXRecordDecl *Record = Destructor->getParent();
-            for (const FieldDecl *Field : Record->fields())
+            for (const FieldDecl *Field : snapshotOf(Record->fields()))
               Writes = Writes || (!Record->isUnion() &&
                                   CalleeWrites(DestructorOf(Field->getType())));
             for (const CXXBaseSpecifier &Base : Record->bases())
@@ -7250,7 +7253,7 @@ static bool writesAny(const Stmt *S, const llvm::StringSet<> &References) {
                 !Seen.insert(Record->getDefinition()).second)
               continue;
             Record = Record->getDefinition();
-            for (const FieldDecl *Field : Record->fields()) {
+            for (const FieldDecl *Field : snapshotOf(Record->fields())) {
               HasReferences |= Field->getType()->isReferenceType();
               HasPointers |=
                   Field->getType()->getBaseElementTypeUnsafe()->isPointerType();
@@ -8157,7 +8160,7 @@ static bool writesAny(const Stmt *S, const llvm::StringSet<> &References) {
     unsigned iInit = 0;
     if (const auto *Class = dyn_cast<CXXRecordDecl>(Record))
       iInit = Class->getNumBases();
-    for (const FieldDecl *Field : Record->fields()) {
+    for (const FieldDecl *Field : snapshotOf(Record->fields())) {
       // An unnamed bit-field isn't initialized, `int : 0`.
       if (Field->isUnnamedBitField())
         continue;
@@ -8722,7 +8725,7 @@ static const Expr *constCopySource(const Expr *E, const ASTContext &Context) {
       if (const auto *Class = dyn_cast<CXXRecordDecl>(Record);
           Class && Class->hasDefinition())
         iInit = Class->getNumBases();
-      for (const FieldDecl *Field : Record->fields()) {
+      for (const FieldDecl *Field : snapshotOf(Record->fields())) {
         if (Field->isUnnamedBitField())
           continue;
         if (iInit >= Inits.size())
@@ -9497,8 +9500,8 @@ bool NoZeroBitScanCheck::isCheckedThrough(
         const CXXRecordDecl *Record = Call->getRecordDecl();
         const QualType Element = Call->getType()->getPointeeType();
         const bool Indexes = llvm::any_of(
-            Record->lookup(
-                Context.DeclarationNames.getCXXOperatorName(OO_Subscript)),
+            snapshotOf(Record->lookup(
+                Context.DeclarationNames.getCXXOperatorName(OO_Subscript))),
             [&](const NamedDecl *Found) {
               const auto *Subscript = dyn_cast<CXXMethodDecl>(Found);
               return Subscript &&
@@ -9533,8 +9536,8 @@ bool NoZeroBitScanCheck::isCheckedThrough(
           Call->getType()->isPointerType()) {
         const CXXRecordDecl *Record = Call->getRecordDecl();
         const bool LikeArrow = llvm::any_of(
-            Record->lookup(
-                Context.DeclarationNames.getCXXOperatorName(OO_Arrow)),
+            snapshotOf(Record->lookup(
+                Context.DeclarationNames.getCXXOperatorName(OO_Arrow))),
             [&](const NamedDecl *Found) {
               const auto *Arrow = dyn_cast<CXXMethodDecl>(Found);
               return Arrow && Context.hasSameUnqualifiedType(
@@ -9600,9 +9603,9 @@ bool NoZeroBitScanCheck::isCheckedThrough(
               const bool LikeArrow =
                   Record &&
                   llvm::any_of(
-                      Record->lookup(
+                      snapshotOf(Record->lookup(
                           Context.DeclarationNames.getCXXOperatorName(
-                              OO_Arrow)),
+                              OO_Arrow))),
                       [&](const NamedDecl *Found) {
                         const auto *Arrow = dyn_cast<CXXMethodDecl>(Found);
                         return Arrow &&
@@ -10082,9 +10085,10 @@ bool NoZeroBitScanCheck::isCheckedThrough(
                                               .getNonReferenceType()
                                               ->getAsCXXRecordDecl();
                 Of && Of->hasDefinition())
-              for (const NamedDecl *Found : Of->getDefinition()->lookup(
+              for (const NamedDecl *Found :
+                   snapshotOf(Of->getDefinition()->lookup(
                        Context.DeclarationNames.getCXXOperatorName(
-                           OO_Subscript)))
+                           OO_Subscript))))
                 if (const auto *Index = dyn_cast<CXXMethodDecl>(Found))
                   if (const FunctionDecl *Definition = Index->getDefinition();
                       Definition && Definition->getNumParams() == 1)
@@ -10192,9 +10196,9 @@ bool NoZeroBitScanCheck::isCheckedThrough(
           bool ElementsShare = true;
           if (const CXXRecordDecl *Definition =
                   Record ? Record->getDefinition() : nullptr)
-            for (const NamedDecl *Found : Definition->lookup(
+            for (const NamedDecl *Found : snapshotOf(Definition->lookup(
                      Definition->getASTContext()
-                         .DeclarationNames.getCXXOperatorName(OO_Subscript)))
+                         .DeclarationNames.getCXXOperatorName(OO_Subscript))))
               // Also a template, `operator[](tf_CKey &&)` of a map.
               if (const auto *Index = dyn_cast<CXXMethodDecl>(
                       isa<FunctionTemplateDecl>(Found->getUnderlyingDecl())
@@ -10414,7 +10418,7 @@ bool NoZeroBitScanCheck::isCheckedThrough(
                         if (!(Held && Held->hasDefinition() &&
                               (Held->isLambda() ||
                                llvm::any_of(
-                                   Held->getDefinition()->methods(),
+                                   snapshotOf(Held->getDefinition()->methods()),
                                    [](const CXXMethodDecl *Method) {
                                      return Method->getOverloadedOperator() ==
                                             OO_Call;
@@ -10472,19 +10476,21 @@ bool NoZeroBitScanCheck::isCheckedThrough(
                           if (!Searched.insert(Record).second)
                             return false;
                           if (llvm::any_of(
-                                  Record->methods(),
+                                  snapshotOf(Record->methods()),
                                   [](const CXXMethodDecl *Method) {
                                     return Method->getOverloadedOperator() ==
                                            OO_Call;
                                   }) ||
-                              llvm::any_of(Record->decls(), [](const Decl *D) {
-                                const auto *Template =
-                                    dyn_cast<FunctionTemplateDecl>(D);
-                                return Template &&
-                                       Template->getTemplatedDecl()
-                                               ->getOverloadedOperator() ==
-                                           OO_Call;
-                              }))
+                              llvm::any_of(
+                                  snapshotOf(Record->decls()),
+                                  [](const Decl *D) {
+                                    const auto *Template =
+                                        dyn_cast<FunctionTemplateDecl>(D);
+                                    return Template &&
+                                           Template->getTemplatedDecl()
+                                                   ->getOverloadedOperator() ==
+                                               OO_Call;
+                                  }))
                             return true;
                           return llvm::any_of(
                               Record->bases(),
@@ -10500,7 +10506,7 @@ bool NoZeroBitScanCheck::isCheckedThrough(
                     for (const CXXRecordDecl *Class = Holder;
                          Class && Class->hasDefinition() && !Accessed;) {
                       for (const CXXMethodDecl *Method :
-                           Class->getDefinition()->methods())
+                           snapshotOf(Class->getDefinition()->methods()))
                         Accessed |=
                             Method->getOverloadedOperator() == OO_Arrow ||
                             (Method->getOverloadedOperator() == OO_Star &&
@@ -10820,7 +10826,8 @@ bool NoZeroBitScanCheck::isCheckedThrough(
                                       const std::string &Of, int Level) {
                         if (!spendWork())
                           return;
-                        for (const FieldDecl *Field : Record->fields()) {
+                        for (const FieldDecl *Field :
+                             snapshotOf(Record->fields())) {
                           const std::string Key =
                               Of + "." + ReferenceCollector::declKey(Field);
                           Fields.push_back({Field, Key});
@@ -10936,7 +10943,7 @@ bool NoZeroBitScanCheck::isCheckedThrough(
                   return;
                 Aggregate(Prefix, Inits[iInit++], Depth + 1);
               }
-              for (const FieldDecl *Field : Record->fields()) {
+              for (const FieldDecl *Field : snapshotOf(Record->fields())) {
                 // An unnamed bit-field isn't initialized, `int : 0`.
                 if (Field->isUnnamedBitField())
                   continue;

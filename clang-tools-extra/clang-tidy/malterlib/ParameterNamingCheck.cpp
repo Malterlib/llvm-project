@@ -7,6 +7,7 @@
 //===----------------------------------------------------------------------===//
 
 #include "ParameterNamingCheck.h"
+#include "ASTSnapshot.h"
 #include "CheckedAccess.h"
 #include "NamingUtils.h"
 #include "OncePerTypeVisitor.h"
@@ -300,7 +301,7 @@ refersToWritableUncached(const CXXRecordDecl *const &Of) {
   if (!Record)
     return std::nullopt;
   bool Unknown = false;
-  for (const Decl *Member : Record->decls()) {
+  for (const Decl *Member : snapshotOf(Record->decls())) {
     // A member that refers to what can be written, a reference or a pointer
     // to what isn't const, also through const pointers, `int &m_Value`, an
     // Objective-C object pointer, or an object of a class that does, also an

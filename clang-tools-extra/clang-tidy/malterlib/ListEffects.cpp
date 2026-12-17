@@ -7,6 +7,7 @@
 //===----------------------------------------------------------------------===//
 
 #include "ListEffects.h"
+#include "ASTSnapshot.h"
 #include "ActorAnnotations.h"
 #include "CheckedAccess.h"
 #include "CoroutineUtils.h"
@@ -77,7 +78,7 @@ bool viewOf(QualType Type, const CXXRecordDecl *Collection) {
     // The collection itself by value isn't a view of it, but a copy.
     if (collectionClass(Record, Collection))
       continue;
-    for (const FieldDecl *Member : Record->fields()) {
+    for (const FieldDecl *Member : snapshotOf(Record->fields())) {
       const QualType Held = Member->getType();
       if (changeableCollection(Held, Collection))
         return true;
@@ -119,7 +120,7 @@ const CXXRecordDecl *viewedCollection(QualType Type,
     // A listed container by value isn't a view, but a copy.
     if (isListedContainer(Context.getCanonicalTagType(Record), Context))
       continue;
-    for (const FieldDecl *Member : Record->fields()) {
+    for (const FieldDecl *Member : snapshotOf(Record->fields())) {
       const QualType Held = Member->getType();
       if (Held->isReferenceType() || Held->isPointerType()) {
         const QualType Pointee = Held->getPointeeType();
@@ -150,7 +151,7 @@ static bool heldPart(QualType Type, const CXXRecordDecl *Collection) {
         !Visited.insert(Record->getDefinition()).second)
       continue;
     Record = Record->getDefinition();
-    for (const FieldDecl *Member : Record->fields()) {
+    for (const FieldDecl *Member : snapshotOf(Record->fields())) {
       const QualType Held = Member->getType();
       if (Held->isReferenceType() || Held->isPointerType())
         continue;
@@ -278,7 +279,7 @@ static bool givenCallable(const CMemberCall &Call) {
            const CXXRecordDecl *Record = Type->getAsCXXRecordDecl();
            return Record && Record->hasDefinition() &&
                   (Record->isLambda() ||
-                   llvm::any_of(Record->getDefinition()->methods(),
+                   llvm::any_of(snapshotOf(Record->getDefinition()->methods()),
                                 [](const CXXMethodDecl *Each) {
                                   return Each->getOverloadedOperator() ==
                                          OO_Call;
@@ -823,7 +824,7 @@ static const FieldDecl *fieldPattern(const FieldDecl *Field) {
   const CXXRecordDecl *Pattern =
       Class ? Class->getTemplateInstantiationPattern() : nullptr;
   if (Pattern && Pattern != Class)
-    for (const FieldDecl *Each : Pattern->fields())
+    for (const FieldDecl *Each : snapshotOf(Pattern->fields()))
       if (Each->getFieldIndex() == Field->getFieldIndex())
         return Each->getCanonicalDecl();
   return Field->getCanonicalDecl();
@@ -1054,7 +1055,7 @@ bool mayHoldAddressOf(QualType Type, QualType Pointee) {
     if (!Record || !Record->hasDefinition())
       continue;
     Record = Record->getDefinition();
-    for (const FieldDecl *Member : Record->fields())
+    for (const FieldDecl *Member : snapshotOf(Record->fields()))
       Work.push_back(Member->getType());
     for (const CXXBaseSpecifier &Base : Record->bases())
       Work.push_back(Base.getType());
@@ -1096,7 +1097,7 @@ static bool usersHolder(const CXXRecordDecl *Record) {
     Each = Each->getDefinition();
     if (derivesFromActorClass(Each))
       return true;
-    for (const FieldDecl *Field : Each->fields()) {
+    for (const FieldDecl *Field : snapshotOf(Each->fields())) {
       if (annotatedPhases(Field, AnnotationActorEntries) ||
           annotatedPhases(Field, AnnotationActorPhaseFlag))
         return true;
@@ -1220,16 +1221,17 @@ static void expandRelated(const CXXRecordDecl *Container,
       continue;
     Class = Class->getDefinition();
     const bool bContainer = Class->getCanonicalDecl() == Container;
-    for (const Decl *Member : Class->decls())
+    for (const Decl *Member : snapshotOf(Class->decls()))
       if (const auto *Nested = dyn_cast<CXXRecordDecl>(Member);
           Nested && !Nested->isImplicit())
         Consider(Nested);
     // (Its member functions, and the specializations of its member function
     // templates the unit has.)
     llvm::SmallVector<const CXXMethodDecl *, 32> Methods(Class->methods());
-    for (const Decl *Member : Class->decls())
+    for (const Decl *Member : snapshotOf(Class->decls()))
       if (const auto *Template = dyn_cast<FunctionTemplateDecl>(Member))
-        for (const FunctionDecl *Specialization : Template->specializations())
+        for (const FunctionDecl *Specialization :
+             snapshotOf(Template->specializations()))
           if (const auto *Method = dyn_cast<CXXMethodDecl>(Specialization))
             Methods.push_back(Method);
     for (const CXXMethodDecl *Method : Methods) {
@@ -1277,7 +1279,7 @@ static void expandAllRelated(const CListLists &Lists,
       if (Template != Template->getCanonicalDecl())
         return true;
       for (const ClassTemplateSpecializationDecl *Each :
-           Template->specializations())
+           snapshotOf(Template->specializations()))
         if (Each->hasDefinition() &&
             isListedContainer(Context.getCanonicalTagType(Each->getDefinition()),
                               Context)) {
@@ -1438,13 +1440,12 @@ void heldFields(QualType Type,
         Work.push_back(Owned);
       continue;
     }
-    for (const FieldDecl *Field : Record->fields()) {
+    for (const FieldDecl *Field : snapshotOf(Record->fields()))
       if (Holds(Field))
         Held.push_back(Field);
       else if (const QualType Element = HeldType(Field->getType());
                !Element->isReferenceType() && !Element->isPointerType())
         Work.push_back(Element);
-    }
     for (const CXXBaseSpecifier &Base : Record->bases())
       Work.push_back(Base.getType());
   }
@@ -1476,7 +1477,7 @@ bool standardCallsNothing(const CallExpr *Call) {
       return false;
     if (Record->isLambda())
       return true;
-    return llvm::any_of(Record->getDefinition()->methods(),
+    return llvm::any_of(snapshotOf(Record->getDefinition()->methods()),
                         [](const CXXMethodDecl *Method) {
                           return Method->getOverloadedOperator() == OO_Call;
                         });
@@ -1634,7 +1635,7 @@ bool genericParameter(const FunctionDecl *Function, unsigned Index,
       llvm::DenseMap<const ValueDecl *, FieldDecl *> Captures;
       FieldDecl *ThisCapture = nullptr;
       Closure->getCaptureFields(Captures, ThisCapture);
-      for (const FieldDecl *Capture : Closure->fields())
+      for (const FieldDecl *Capture : snapshotOf(Closure->fields()))
         if (Capture != ThisCapture)
           Work.push_back(Capture->getType());
     }
@@ -1680,7 +1681,7 @@ bool dependentMember(const FieldDecl *Field) {
       Class ? Class->getTemplateInstantiationPattern() : nullptr;
   if (!Pattern || !Field->getIdentifier())
     return false;
-  for (const FieldDecl *Written : Pattern->fields())
+  for (const FieldDecl *Written : snapshotOf(Pattern->fields()))
     if (Written->getIdentifier() == Field->getIdentifier())
       return Written->getType()->isInstantiationDependentType();
   return false;

@@ -70,6 +70,7 @@
 #include "../../ClangTidy.h"
 #include "../../ClangTidyDiagnosticConsumer.h"
 #include "../../ClangTidyModule.h"
+#include "../ASTSnapshot.h"
 #include "../MalterlibCheck.h"
 #include "../NamingUtils.h"
 #include "clang/AST/ASTMutationListener.h"
@@ -633,7 +634,8 @@ class MalterlibPluginAction : public PluginASTAction {
         // the checks what the definition is used with.
         if (const auto *Function = dyn_cast<FunctionTemplateDecl>(D);
             Function && !Function->isCanonicalDecl()) {
-          for (const FunctionDecl *Instance : Function->specializations())
+          for (const FunctionDecl *Instance :
+               snapshotOf(Function->specializations()))
             Scope.push_back(const_cast<FunctionDecl *>(Instance));
           // Also of a member template of a class template defined outside
           // of it, `template <typename tf_CType> void
@@ -643,7 +645,7 @@ class MalterlibPluginAction : public PluginASTAction {
                   Function->getTemplatedDecl()->getDeclContext());
               Pattern && Pattern->isDependentContext())
             for (const CXXRecordDecl *Instance : instancesOf(Pattern))
-              for (const Decl *Member : Instance->decls())
+              for (const Decl *Member : snapshotOf(Instance->decls()))
                 if (const auto *Instantiated =
                         dyn_cast<FunctionTemplateDecl>(Member);
                     Instantiated &&
@@ -652,13 +654,13 @@ class MalterlibPluginAction : public PluginASTAction {
                             ->getCanonicalDecl() ==
                         Function->getCanonicalDecl())
                   for (const FunctionDecl *Specialization :
-                       Instantiated->specializations())
+                       snapshotOf(Instantiated->specializations()))
                     Scope.push_back(
                         const_cast<FunctionDecl *>(Specialization));
         } else if (const auto *Class = dyn_cast<ClassTemplateDecl>(D);
                    Class && !Class->isCanonicalDecl()) {
           for (const ClassTemplateSpecializationDecl *Instance :
-               Class->specializations())
+               snapshotOf(Class->specializations()))
             if (!Instance->isExplicitSpecialization())
               Scope.push_back(
                   const_cast<ClassTemplateSpecializationDecl *>(Instance));
@@ -676,7 +678,7 @@ class MalterlibPluginAction : public PluginASTAction {
           // the template it specializes, when that is declared in a
           // header that isn't reported or in a precompiled header.
           for (const ClassTemplateSpecializationDecl *Instance :
-               Partial->getSpecializedTemplate()->specializations())
+               snapshotOf(Partial->getSpecializedTemplate()->specializations()))
             if (!Instance->isExplicitSpecialization() &&
                 Instance->getSpecializedTemplateOrPartial()
                         .dyn_cast<
@@ -697,14 +699,14 @@ class MalterlibPluginAction : public PluginASTAction {
           if (const auto *Partial =
                   dyn_cast<ClassTemplatePartialSpecializationDecl>(
                       Method->getDeclContext())) {
-            for (const ClassTemplateSpecializationDecl *Instance :
-                 Partial->getSpecializedTemplate()->specializations())
+            for (const ClassTemplateSpecializationDecl *Instance : snapshotOf(
+                     Partial->getSpecializedTemplate()->specializations()))
               Instances.push_back(Instance);
           } else if (const auto *Pattern =
                          dyn_cast<CXXRecordDecl>(Method->getDeclContext()))
             Instances = instancesOf(Pattern);
           for (const CXXRecordDecl *Instance : Instances)
-            for (CXXMethodDecl *Member : Instance->methods())
+            for (CXXMethodDecl *Member : snapshotOf(Instance->methods()))
               if (const CXXMethodDecl *From =
                       dyn_cast_or_null<CXXMethodDecl>(
                           Member->getInstantiatedFromMemberFunction());
@@ -715,7 +717,7 @@ class MalterlibPluginAction : public PluginASTAction {
       };
       TCRecursive<void(const DeclContext *)> Collect;
       Collect = [&](const DeclContext *Context) {
-        for (Decl *D : Context->noload_decls()) {
+        for (Decl *D : snapshotOf(Context->noload_decls())) {
           if (D->isFromASTFile())
             continue;
           const SourceLocation Loc = SM.getExpansionLoc(D->getLocation());
@@ -776,7 +778,7 @@ class MalterlibPluginAction : public PluginASTAction {
             for (const Decl *Attributed :
                  {static_cast<const Decl *>(D), Templated})
               if (Attributed && Attributed->hasAttrs())
-                for (const Attr *Attribute : Attributed->attrs())
+                for (const Attr *Attribute : snapshotOf(Attributed->attrs()))
                   if (!Attribute->isImplicit() &&
                       RangeIncludes(Attribute->getRange()))
                     return true;
@@ -881,7 +883,7 @@ class MalterlibPluginAction : public PluginASTAction {
       };
       TCRecursive<void(const DeclContext *)> Nested;
       Nested = [&](const DeclContext *Context) {
-        for (Decl *D : Context->noload_decls()) {
+        for (Decl *D : snapshotOf(Context->noload_decls())) {
           if (D->isFromASTFile())
             continue;
           if (isa<NamespaceDecl, LinkageSpecDecl, ExportDecl>(D))
@@ -961,7 +963,7 @@ class MalterlibPluginAction : public PluginASTAction {
         if (const auto *Record = dyn_cast<CXXRecordDecl>(Definition)) {
           TCRecursive<void(const RecordDecl *)> AddFields;
           AddFields = [&](const RecordDecl *From) {
-            for (const FieldDecl *Field : From->fields()) {
+            for (const FieldDecl *Field : snapshotOf(From->fields())) {
               if (Field->isAnonymousStructOrUnion()) {
                 if (const RecordDecl *Inner =
                         Field->getType()->getAsRecordDecl())
@@ -996,7 +998,7 @@ class MalterlibPluginAction : public PluginASTAction {
                              [](const CXXBaseSpecifier &Base) {
                                return Base.getType()->isDependentType();
                              });
-            for (Decl *Member : From->decls()) {
+            for (Decl *Member : snapshotOf(From->decls())) {
               // Also a member function template, `template <typename
               // tf_CValue> static void f_Run()`, of such a class.
               if (const auto *Template = dyn_cast<FunctionTemplateDecl>(Member);
@@ -1032,7 +1034,7 @@ class MalterlibPluginAction : public PluginASTAction {
             }
             // And of a named class in it, `struct CInner`, whose
             // instantiation with this one is used, each once.
-            for (const Decl *Member : From->decls())
+            for (const Decl *Member : snapshotOf(From->decls()))
               if (const auto *Nested = dyn_cast<CXXRecordDecl>(Member);
                   Nested && Nested->getIdentifier() && !Nested->isLambda() &&
                   Nested->isThisDeclarationADefinition() &&
@@ -1047,7 +1049,7 @@ class MalterlibPluginAction : public PluginASTAction {
           // And the declarations of its member functions as this one
           // instantiates them, `void f_Run(int const &o_Value)`, of those
           // with parameters of what it is instantiated with.
-          for (CXXMethodDecl *Method : Record->methods())
+          for (CXXMethodDecl *Method : snapshotOf(Record->methods()))
             if (const auto *From = dyn_cast_or_null<CXXMethodDecl>(
                     Method->getInstantiatedFromMemberFunction());
                 From && !Method->isImplicit() &&

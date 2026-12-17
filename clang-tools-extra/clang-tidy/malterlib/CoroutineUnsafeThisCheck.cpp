@@ -7,6 +7,7 @@
 //===----------------------------------------------------------------------===//
 
 #include "CoroutineUnsafeThisCheck.h"
+#include "ASTSnapshot.h"
 #include "ActorAnnotations.h"
 #include "CheckedAccess.h"
 #include "CoroutineUtils.h"
@@ -38,8 +39,9 @@ static bool endsBeforeObject(const FunctionDecl *Function) {
     return false;
   if (const FunctionDecl *Pattern = Function->getTemplateInstantiationPattern())
     Function = Pattern;
-  for (const Decl *Redeclaration : Function->redecls())
-    for (const auto *Attribute : Redeclaration->specific_attrs<AnnotateAttr>())
+  for (const Decl *Redeclaration : snapshotOf(Function->redecls()))
+    for (const auto *Attribute :
+         snapshotOf(Redeclaration->specific_attrs<AnnotateAttr>()))
       if (Attribute->getAnnotation() == ResultEndsBeforeObject)
         return true;
   return false;

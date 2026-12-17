@@ -7,6 +7,7 @@
 //===----------------------------------------------------------------------===//
 
 #include "AsyncDestroyCheck.h"
+#include "ASTSnapshot.h"
 #include "ActorAnnotations.h"
 #include "CheckedAccess.h"
 #include "CoroutineUtils.h"
@@ -338,7 +339,7 @@ static constexpr std::pair<StringRef, StringRef> AsyncDestroyAnnotations[] = {
 /// from another declaration of it; null of none.
 static const AnnotateAttr *writtenAsyncDestroyAnnotation(const Decl *D,
                                                          StringRef Kind) {
-  for (const auto *Attribute : D->specific_attrs<AnnotateAttr>())
+  for (const auto *Attribute : snapshotOf(D->specific_attrs<AnnotateAttr>()))
     if (Attribute->getAnnotation() == Kind && !Attribute->isInherited())
       return Attribute;
   return nullptr;
@@ -1384,7 +1385,7 @@ void AsyncDestroyCheck::checkAsyncDestroy(const CallExpr *Call,
           return It->second;
         Record = Record->getDefinition();
         const bool Held =
-            llvm::any_of(Record->fields(),
+            llvm::any_of(snapshotOf(Record->fields()),
                          [&](const FieldDecl *Field) {
                            return !Field->getType()->isReferenceType() &&
                                   HoldsGuard(Field->getType());

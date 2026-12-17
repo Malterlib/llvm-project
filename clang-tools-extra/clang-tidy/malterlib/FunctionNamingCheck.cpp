@@ -8,6 +8,7 @@
 
 #include "FunctionNamingCheck.h"
 #include "../utils/OptionsUtils.h"
+#include "ASTSnapshot.h"
 #include "CheckedAccess.h"
 #include "NamingUtils.h"
 #include "clang/AST/Attr.h"
@@ -79,20 +80,20 @@ static bool overridesInInstantiation(const CXXMethodDecl *Method) {
           return false;
         // Of those clang instantiated from it (isInstanceOf), not an
         // explicit specialization of the member, which is written out.
-        for (const CXXMethodDecl *Instance : Class->methods())
+        for (const CXXMethodDecl *Instance : snapshotOf(Class->methods()))
           if (isInstanceOf(Instance, Method)) {
             Instantiated = true;
             if (Instance->size_overridden_methods() > 0)
               return true;
           }
-        for (const Decl *Member : Class->decls()) {
+        for (const Decl *Member : snapshotOf(Class->decls())) {
           if (const auto *Nested = dyn_cast<CXXRecordDecl>(Member);
               Nested && !Nested->isImplicit() &&
               Overrides(Nested, Depth + 1))
             return true;
           if (const auto *NestedTemplate = dyn_cast<ClassTemplateDecl>(Member))
             for (const ClassTemplateSpecializationDecl *Specialization :
-                 NestedTemplate->specializations())
+                 snapshotOf(NestedTemplate->specializations()))
               if (Overrides(Specialization, Depth + 1))
                 return true;
         }
@@ -100,7 +101,7 @@ static bool overridesInInstantiation(const CXXMethodDecl *Method) {
       };
   for (const ClassTemplateDecl *Template : Templates)
     for (const ClassTemplateSpecializationDecl *Specialization :
-         Template->specializations())
+         snapshotOf(Template->specializations()))
       if (Overrides(Specialization, 0))
         return true;
   // And of a local class of a function template, `struct CLocal :
@@ -125,9 +126,9 @@ static std::optional<bool>
 namedAsMemberFunction(const CXXMethodDecl *Method,
                       const CXXRecordDecl *&DecidedBy) {
   auto Annotated = [](const Decl *D) {
-    for (const Decl *Redeclaration : D->redecls())
+    for (const Decl *Redeclaration : snapshotOf(D->redecls()))
       for (const auto *Attribute :
-           Redeclaration->specific_attrs<AnnotateAttr>())
+           snapshotOf(Redeclaration->specific_attrs<AnnotateAttr>()))
         if (Attribute->getAnnotation() == "malterlib-named-as-member-function")
           return true;
     return false;
@@ -173,8 +174,8 @@ namedAsMemberFunction(const CXXMethodDecl *Method,
       if (!BaseRecord || !BaseRecord->getDefinition())
         continue;
       // Also a member template, whose function has the annotation.
-      for (const NamedDecl *Found :
-           BaseRecord->getDefinition()->lookup(Method->getDeclName())) {
+      for (const NamedDecl *Found : snapshotOf(
+               BaseRecord->getDefinition()->lookup(Method->getDeclName()))) {
         // Of a member template instantiated with the base, also the one it
         // is instantiated from, whose definition can add it later.
         if (const auto *Template = dyn_cast<FunctionTemplateDecl>(Found)) {
