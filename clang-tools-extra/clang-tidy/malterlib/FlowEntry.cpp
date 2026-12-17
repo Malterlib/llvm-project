@@ -80,7 +80,7 @@ static void uniqueFindings(
 /// specializations, independently of the engine (the accounting's list, and
 /// the body rules' shortcut).
 static llvm::SmallVector<const FunctionDecl *, 0>
-definitionsOf(ASTContext &Context) {
+walkDefinitions(ASTContext &Context) {
   struct CDefinitions {
     llvm::SmallVector<const FunctionDecl *, 0> Found;
     llvm::DenseSet<const Decl *> Seen;
@@ -149,6 +149,21 @@ definitionsOf(ASTContext &Context) {
   return std::move(Definitions.Found);
 }
 
+namespace {
+/// The unit's definitions (walkDefinitions), once the walk has run.
+struct CUnitDefinitions {
+  std::optional<llvm::SmallVector<const FunctionDecl *, 0>> Found;
+};
+} // namespace
+
+const llvm::SmallVector<const FunctionDecl *, 0> &
+definitionsOf(ASTContext &Context) {
+  CUnitDefinitions &Unit = astCache<CUnitDefinitions>(Context);
+  if (!Unit.Found)
+    Unit.Found = walkDefinitions(Context);
+  return *Unit.Found;
+}
+
 /// `exclusion <layer> <count> <reason>: justified | NOT JUSTIFIED`, then,
 /// listed, `exclusion-at <layer> <location> <reason>` (LOWERING.md §14); the
 /// refused roots (each warned when the translation unit declares anything
@@ -175,7 +190,8 @@ static void printExclusions(const flow::CExclusions &Exclusions,
   // contexts and template specializations (not from the engine's lists), is a
   // root, a refused root, or an exclusion recorded with its reason (of a
   // lambda, its class may stand for its call operators).
-  const llvm::SmallVector<const FunctionDecl *, 0> Found = definitionsOf(Context);
+  const llvm::SmallVector<const FunctionDecl *, 0> &Found =
+      definitionsOf(Context);
   unsigned nUnaccounted = 0;
   for (const FunctionDecl *Function : Found) {
     const auto *Method = dyn_cast<CXXMethodDecl>(Function);
@@ -327,13 +343,13 @@ CEngineRun runFlowEngine(
         Gates->Record(Exit);
       }
     }
-  std::optional<llvm::SmallVector<const FunctionDecl *, 0>> Definitions;
+  const llvm::SmallVector<const FunctionDecl *, 0> *Definitions = nullptr;
   std::vector<const Decl *> BodyDefinitions;
   for (size_t i = 0; i < Rules.size(); ++i) {
     if (!flow::bodyRule(Rules[i]))
       continue;
     if (!Definitions)
-      Definitions = definitionsOf(Context);
+      Definitions = &definitionsOf(Context);
     DeclaredOf[i] = false;
     for (const FunctionDecl *Each : *Definitions)
       if (!Each->isInvalidDecl() && !Each->isTemplated() &&

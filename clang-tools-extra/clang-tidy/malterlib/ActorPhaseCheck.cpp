@@ -2442,6 +2442,10 @@ void ActorPhaseCheck::resolveFlagSinks(ASTContext &Context) {
   const bool bEvery = PhaseGates.bUngated;
   if (PendingFlagSinks.empty() && !bEvery)
     return;
+  // (The unit's classes as with every header read as text: the walk of the
+  // unit's definitions loads all a precompiled header declares, which the
+  // classes of the unit below are then among.)
+  definitionsOf(Context);
   llvm::DenseSet<const CXXRecordDecl *> Candidates;
   for (const auto &[Sink, Class] : PendingFlagSinks)
     Candidates.insert(Class);

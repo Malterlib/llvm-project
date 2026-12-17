@@ -122,6 +122,15 @@ struct CEngineRun {
 /// gates as the check sets them (open in its debug mode `ungated`; each exit
 /// recorded in its modes `dump` and `reasons`; unset: the default, nothing
 /// recorded).
+/// Every function definition with a body that clang has in the translation
+/// unit of \p Context, from its own declaration contexts and template
+/// specializations (the walk runs once per unit): the walk loads every
+/// declaration a precompiled header or a module holds, so that what is asked
+/// of the unit's classes after it is the same as with the header read as
+/// text.
+const llvm::SmallVector<const FunctionDecl *, 0> &
+definitionsOf(ASTContext &Context);
+
 CEngineRun runFlowEngine(
     ASTContext &Context, llvm::ArrayRef<llvm::ArrayRef<flow::CRow>> Rules,
     llvm::StringRef DebugExclusions,
