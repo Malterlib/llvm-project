@@ -1374,8 +1374,10 @@ table 4.2):
   ``clear``, ...), or one given only the constant 0 that the list says empties
   the collection (``f_SetLen(0)``);
 - a function of the collection whose body calls a removing function on its
-  object, also in a lambda that body calls where it is written, at any depth
-  of such calls and of the functions it calls;
+  object, also in a lambda that body calls where it is made (also through
+  parentheses or as ``.operator()()``), at any depth of such calls and of the
+  functions it calls; in a lambda that captures ``*this`` its ``this`` is a
+  copy, another object;
 - its destructor, ``mp_Items.~TCMap()``;
 - an operator that isn't a lookup, an addition or a value operator:
   ``mp_Map = {}``, ``mp_Map -= Other``, also called by name, ``operator=``;
@@ -2218,6 +2220,9 @@ or by what an owning pointer of it does, there is no removal.
 A removal of one entry, given its pointer or a reference to it held in a local
 that isn't changed between, may instead come after a test that the pointer
 isn't that entry: ``==`` on the way where it is false, ``!=`` where it is true.
+After the removal, a test of the pointer for null that ends where it is read
+(``if (m_pPrimary)``, ``!= nullptr``) clears it on the way where it is null:
+``if (m_pPrimary) m_pPrimary = nullptr;`` clears it on every way.
 
 Anything else is reported at the removal: "'m_Listen' loses an entry here in
 'f_AddListen', but 'm_pPrimaryListen', declared to be cleared with the entry
@@ -2578,8 +2583,8 @@ function on its own object removes. What a listed container's own code, and
 an owner's of ``OwnerTypes`` (their member functions, also static ones, and
 the closures written in them), does to its own object is never walked: the
 lists and the owner facts decide what its calls give, store and convert, and
-the rule doesn't judge it there. What the user's code gives it is judged at
-the user's call. Anything else such code is given, a holder or the actor by a
+the rule doesn't judge it there. What the user's code gives it is
+judged at the user's call. Anything else such code is given, a holder or the actor by a
 non-const reference or pointer as an argument of a function that isn't
 generic, is given to code like any other: followed into its body (R3.2), and
 what the body does to it is judged there. So is the code of the classes
@@ -2590,7 +2595,8 @@ base of one; each in the container's own namespace, never a class of its
 template arguments (the user's elements), and never a class that declares a
 collection declared ``DMibActorEntries`` or a flag declared
 ``DMibActorPhaseFlag`` (also by a base or in a member it holds by value) or is
-an actor, whatever returns it. An iterator's or a
+an actor, whatever returns it. Whether a class is related is decided from the
+containers' templates, whatever the order of the code. An iterator's or a
 node's access to the entry, its key or its value gives the container's entry,
 no view of the collection and no handle; an iterator's removing function is
 the removal; what makes another iterator or view makes a handle; what gives

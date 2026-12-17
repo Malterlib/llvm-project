@@ -846,6 +846,11 @@ public:
   bool shouldVisitTemplateInstantiations() const { return true; }
   bool shouldVisitImplicitCode() const { return true; }
   bool shouldVisitLambdaBody() const { return true; }
+  /// Each statement once: one a parent shares with another (a `co_await`'s
+  /// operand is also its awaiter's) is visited where first met; its own
+  /// parents are each visited, which decide.
+  bool dataTraverseStmtPre(Stmt *S) { return Seen.insert(S).second; }
+  llvm::DenseSet<const Stmt *> Seen;
 
   /// \p E through what keeps it the same glvalue: parentheses and the
   /// implicit conversions to the same object (no-op, to a base or a derived
@@ -1064,10 +1069,15 @@ struct CRelatedClasses {
   llvm::DenseMap<const CXXRecordDecl *, const CXXRecordDecl *> Related;
   /// The containers whose related classes are known.
   llvm::DenseSet<const CXXRecordDecl *> Expanded;
-  /// The classes relatedContainerOf found related to none: their own
-  /// containers registered, the answer is the same until Related names them
-  /// (asked first).
+  /// The classes relatedContainerOf found related to none.
   llvm::DenseSet<const CXXRecordDecl *> NotRelated;
+  /// Of each related class, by its pattern (patternOf: what the class is an
+  /// instantiation of, or the class itself), its container: what the
+  /// expansion of every listed container template of the unit found, once
+  /// before the first answer (expandAllRelated), so that whether a class is
+  /// related doesn't depend on the order of the questions.
+  llvm::DenseMap<const CXXRecordDecl *, const CXXRecordDecl *> ByPattern;
+  bool bAllExpanded = false;
 };
 } // namespace
 
@@ -1143,6 +1153,25 @@ static const CXXRecordDecl *namedRecord(QualType Type) {
   return Type->getAsCXXRecordDecl();
 }
 
+/// What \p Record is an instantiation of (a class template's pattern, the
+/// member class of a class template it was instantiated from), or itself;
+/// canonical.
+static const CXXRecordDecl *patternOf(const CXXRecordDecl *Record) {
+  for (int Depth = 0; Record && Depth < 16; ++Depth) {
+    const CXXRecordDecl *From = nullptr;
+    if (const auto *Specialization =
+            dyn_cast<ClassTemplateSpecializationDecl>(Record))
+      From = Specialization->getSpecializedTemplate()->getTemplatedDecl();
+    else if (const CXXRecordDecl *Member =
+                 Record->getInstantiatedFromMemberClass())
+      From = Member;
+    if (!From)
+      break;
+    Record = From;
+  }
+  return Record ? Record->getCanonicalDecl() : nullptr;
+}
+
 static void expandRelated(const CXXRecordDecl *Container,
                           const CListLists &Lists, const ASTContext &Context) {
   CRelatedClasses &Cache = relatedClasses(Context);
@@ -1181,6 +1210,12 @@ static void expandRelated(const CXXRecordDecl *Container,
   };
   while (!Work.empty()) {
     const CXXRecordDecl *Class = Work.pop_back_val();
+    // (A member class of the container's specialization the unit doesn't
+    // define: the class template's own definition of it, its declarations
+    // the same.)
+    if (!Class->hasDefinition())
+      if (const CXXRecordDecl *Pattern = Class->getTemplateInstantiationPattern())
+        Class = Pattern;
     if (!Class->hasDefinition())
       continue;
     Class = Class->getDefinition();
@@ -1220,6 +1255,54 @@ static void expandRelated(const CXXRecordDecl *Container,
   }
 }
 
+/// Every listed container of the unit expanded (expandRelated), once: of a
+/// class template, one listed specialization of it (its related classes are
+/// those of the template's own declarations, recorded by their patterns);
+/// a listed class that isn't one, itself.
+static void expandAllRelated(const CListLists &Lists,
+                             const ASTContext &Context) {
+  CRelatedClasses &Cache = relatedClasses(Context);
+  if (Cache.bAllExpanded)
+    return;
+  Cache.bAllExpanded = true;
+  struct CFind : RecursiveASTVisitor<CFind> {
+    const ASTContext &Context;
+    llvm::SmallVector<const CXXRecordDecl *, 16> Containers;
+    explicit CFind(const ASTContext &Context) : Context(Context) {}
+    bool shouldVisitTemplateInstantiations() const { return false; }
+    // (Declarations only: no class declared in a function's body is a
+    // listed container.)
+    bool TraverseStmt(Stmt *) { return true; }
+    bool VisitClassTemplateDecl(ClassTemplateDecl *Template) {
+      if (Template != Template->getCanonicalDecl())
+        return true;
+      for (const ClassTemplateSpecializationDecl *Each :
+           Template->specializations())
+        if (Each->hasDefinition() &&
+            isListedContainer(Context.getCanonicalTagType(Each->getDefinition()),
+                              Context)) {
+          Containers.push_back(Each->getDefinition());
+          break;
+        }
+      return true;
+    }
+    bool VisitCXXRecordDecl(CXXRecordDecl *Record) {
+      if (Record->isThisDeclarationADefinition() &&
+          !Record->getDescribedClassTemplate() &&
+          !isa<ClassTemplateSpecializationDecl>(Record) &&
+          !Record->isDependentContext() &&
+          isListedContainer(Context.getCanonicalTagType(Record), Context))
+        Containers.push_back(Record);
+      return true;
+    }
+  } Find(Context);
+  Find.TraverseDecl(Context.getTranslationUnitDecl());
+  for (const CXXRecordDecl *Container : Find.Containers)
+    expandRelated(Container, Lists, Context);
+  for (const auto &[Record, Container] : Cache.Related)
+    Cache.ByPattern.try_emplace(patternOf(Record), Container);
+}
+
 const CXXRecordDecl *relatedContainerKnown(const CXXRecordDecl *Class,
                                            const ASTContext &Context) {
   if (!Class)
@@ -1227,6 +1310,10 @@ const CXXRecordDecl *relatedContainerKnown(const CXXRecordDecl *Class,
   CRelatedClasses &Cache = relatedClasses(Context);
   const CXXRecordDecl *Canonical = Class->getCanonicalDecl();
   if (const auto It = Cache.Related.find(Canonical); It != Cache.Related.end())
+    return It->second;
+  // (Of a class the template's own declarations relate: its pattern's.)
+  if (const auto It = Cache.ByPattern.find(patternOf(Class));
+      It != Cache.ByPattern.end() && !usersHolder(Class))
     return It->second;
   // (A class of the container's own namespace made with the container
   // itself as a template argument, its iterator or view however a function
@@ -1251,6 +1338,11 @@ const CXXRecordDecl *relatedContainerKnown(const CXXRecordDecl *Class,
   return nullptr;
 }
 
+void registerAllListedContainers(const CListLists &Lists,
+                                 const ASTContext &Context) {
+  expandAllRelated(Lists, Context);
+}
+
 void registerListedContainer(QualType Type, const CListLists &Lists,
                              const ASTContext &Context) {
   const CXXRecordDecl *Record = namedRecord(Type);
@@ -1265,6 +1357,7 @@ const CXXRecordDecl *relatedContainerOf(const CXXRecordDecl *Class,
                                         const ASTContext &Context) {
   if (!Class || Class->isLambda())
     return nullptr;
+  expandAllRelated(Lists, Context);
   CRelatedClasses &Cache = relatedClasses(Context);
   const CXXRecordDecl *Canonical = Class->getCanonicalDecl();
   if (const auto It = Cache.Related.find(Canonical); It != Cache.Related.end())

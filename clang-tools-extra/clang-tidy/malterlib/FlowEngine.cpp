@@ -770,19 +770,14 @@ CFlowEngine::rowsOf(const CRoot &Root,
     }
     // The phase rows: only a root whose code can hold one of their sinks.
     if (Keys[i] == EAnnotation::ActorEntries)
-      if (const std::optional<EGate> Gate = phaseGate(Root)) {
-        // (The gate's exit, with its reason, once per root.)
-        if (Gates && Gates->Record && Owner &&
-            GateReported.insert(Owner).second) {
-          CGateExit Exit;
-          Exit.Reason = *Gate;
-          Exit.Root = Owner;
-          Exit.At = Owner->getBody();
-          if (!Exit.At)
-            if (const auto *Variable = dyn_cast<VarDecl>(Owner))
-              Exit.At = Variable->getInit();
-          Gates->Record(Exit);
-        }
+      if (phaseGate(Root)) {
+        // (The root, whose gate's exit is recorded with the answer that holds
+        // at the end of the run, recordGates.)
+        if (Gates && Gates->Record && Owner)
+          GateRoots.try_emplace(
+              std::make_pair(static_cast<const Decl *>(Owner),
+                             static_cast<unsigned>(Root.Kind)),
+              Root);
         continue;
       }
     Set |= 1u << i;
@@ -1618,8 +1613,12 @@ void CFlowEngine::run(std::function<void(const CRowFinding &)> Report,
     Whole = rootsOf(Context, Exclusions, true, &AnnotatedDecls);
   if (!BodyDefinitions.empty() && (bWithin || Exclusions))
     InBodies = rootsOf(Context, nullptr, false, nullptr, BodyDefinitions);
-  // (D3) The classes related to the listed containers of the members the
-  // phase rows follow: their code is the containers' own (listedOwnCode).
+  // (D3) The classes related to the listed containers of the unit (every
+  // listed container template's, before the first question: the answers
+  // don't depend on their order) and of the members the phase rows follow:
+  // their code is the containers' own (listedOwnCode).
+  if (Lists)
+    registerAllListedContainers(*Lists, Context);
   if (Lists)
     for (const Decl *Declared : AnnotatedDecls)
       if (const auto *Field = dyn_cast<FieldDecl>(Declared);
@@ -2291,6 +2290,7 @@ void CFlowEngine::run(std::function<void(const CRowFinding &)> Report,
       })) {
     Credits.RootAsks = nullptr;
     Credits.EachAnnotated = nullptr;
+    recordGates();
     return;
   }
   namedReferences(
@@ -2358,6 +2358,27 @@ void CFlowEngine::run(std::function<void(const CRowFinding &)> Report,
   Credits.EachAnnotated = nullptr;
   Credits.RemovesFrom = nullptr;
   Credits.Silences = nullptr;
+  recordGates();
+}
+
+void CFlowEngine::recordGates() {
+  // (Each root the gate was asked of, once per owner and kind, with the
+  // answer that holds at the end: a closure's root its makers' seeds admit
+  // later has no exit.)
+  for (const auto &[Key, Root] : GateRoots) {
+    const std::optional<EGate> Gate = phaseGate(Root);
+    if (!Gate)
+      continue;
+    CGateExit Exit;
+    Exit.Reason = *Gate;
+    Exit.Root = Key.first;
+    Exit.At = Key.first->getBody();
+    if (!Exit.At)
+      if (const auto *Variable = dyn_cast<VarDecl>(Key.first))
+        Exit.At = Variable->getInit();
+    Gates->Record(Exit);
+  }
+  GateRoots.clear();
 }
 
 } // namespace clang::tidy::malterlib::flow

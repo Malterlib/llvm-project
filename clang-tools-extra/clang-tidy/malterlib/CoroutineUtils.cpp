@@ -9515,23 +9515,38 @@ static bool callsOwnMethodUncached(const COwnCallsKey &Key) {
   // Its object, `this`, or the explicit object parameter, `this TCVector
   // &_Self` (bodyObjectOf).
   const CBodyObject Self = bodyObjectOf(Definition);
+  ASTContext &Context = Definition->getASTContext();
+  // (In the body of a lambda that captures `*this`: its `this` is the copy,
+  // another object.)
+  bool bThisCopy = false;
   auto IsSelf = [&](const Expr *Object) {
     return objectRelation(
-               Object, [&](const Expr *E) { return Self.isNamedBy(E); },
-               &Definition->getASTContext())
+               Object,
+               [&](const Expr *E) {
+                 return !(bThisCopy && isa<CXXThisExpr>(E)) &&
+                        Self.isNamedBy(E);
+               },
+               &Context)
                .Kind == EObjectRelation::SameObject;
   };
   TCRecursive<bool(const Stmt *)> Calls = [&](const Stmt *S) {
-    if (!S || isa<LambdaExpr>(S))
+    if (!S)
       return false;
-    // (A lambda called where it is written, `[this] { f_Clear(); }()`: its
-    // body is part of this body, at any depth of such calls.)
-    if (const auto *Call = dyn_cast<CXXOperatorCallExpr>(S);
-        Call && Call->getOperator() == OO_Call && Call->getNumArgs() > 0)
-      if (const auto *Lambda =
-              dyn_cast<LambdaExpr>(Call->getArg(0)->IgnoreImplicit()))
-        if (Calls(Lambda->getBody()))
-          return true;
+    // (A lambda called where it is made (calledInPlace: `[this] { ... }()`,
+    // through parentheses, `.operator()()`): its body is part of this body, at
+    // any depth of such calls; one that leaves isn't.)
+    if (const auto *Lambda = dyn_cast<LambdaExpr>(S)) {
+      if (!calledInPlace(Lambda, Context))
+        return false;
+      const llvm::SaveAndRestore<bool> Copy(
+          bThisCopy,
+          bThisCopy || llvm::any_of(Lambda->captures(),
+                                    [](const LambdaCapture &Capture) {
+                                      return Capture.getCaptureKind() ==
+                                             LCK_StarThis;
+                                    }));
+      return Calls(Lambda->getBody());
+    }
     if (const CMemberCall Inner = memberCallOf(S);
         Inner && Inner->getMethodDecl() && Inner->getImplicitObjectArgument() &&
         IsSelf(Inner->getImplicitObjectArgument()) &&
@@ -9539,8 +9554,7 @@ static bool callsOwnMethodUncached(const COwnCallsKey &Key) {
         callsOwnMethod(Inner->getMethodDecl(), Patterns))
       return true;
     // Not in what never runs, `if constexpr (false) f_Clear();`.
-    return llvm::any_of(evaluatedChildren(S, Definition->getASTContext()),
-                        Calls);
+    return llvm::any_of(evaluatedChildren(S, Context), Calls);
   };
   return Calls(Definition->getBody());
 }

@@ -13167,15 +13167,16 @@ void CVerification::entriesHolder(const CInstruction &Made, EEntriesHow How,
     const bool bOfReferred = llvm::is_contained(ReferredHeld, Member) &&
                              !llvm::is_contained(HeldOwn, Member);
     const bool bMemberOwn = bOwn && !bOfReferred;
-    // What else the text says: the holder replaced or ended
-    // (T6), or a function of the member's phases on another object (T5).
+    // What else the text says: the holder replaced or ended (T6: only of a
+    // removal; a holder given, kept or given away is no replacement), or a
+    // function of the member's phases on another object (T5).
     const llvm::SaveAndRestore<EChangeDetail> Detail(
         ReportDetail,
         !bMemberOwn && !bMakes && Credits && Credits->RemovesFrom &&
                 Credits->RemovesFrom(IR.Owner, Member)
             ? EChangeDetail::OtherObject
-        : HolderMember ? EChangeDetail::Holder
-                       : EChangeDetail::None);
+        : HolderMember && How == EHow::Removed ? EChangeDetail::Holder
+                                               : EChangeDetail::None);
     const llvm::SaveAndRestore<const NamedDecl *> NamedHolder(ReportHolder,
                                                               HolderMember);
     const llvm::SaveAndRestore<bool> NamedOwner(bReportHolderOwner,
@@ -18171,6 +18172,53 @@ bool CVerification::removalCleared(unsigned iBlock, unsigned iIndex,
     }
     return true;
   };
+  // A test of the pointer for null that ends the block of its load (`if
+  // (P)`, `if (P != nullptr)`, through `!`), with nothing after the load that
+  // disturbs or writes: the index of the way where it isn't null (on the
+  // other it is null: cleared already), or none.
+  auto NullTest = [&](unsigned iAt, unsigned jAt) -> std::optional<unsigned> {
+    const CBlock &In = IR.Blocks[iAt];
+    if (In.Terminator != ETerminator::Branch || In.Successors.size() != 2 ||
+        In.Successors[0].Kind != EEdge::Normal ||
+        In.Successors[1].Kind != EEdge::Normal)
+      return std::nullopt;
+    const CInstruction *Load = &In.Instructions[jAt];
+    COperand Condition = In.Condition;
+    // (Whether the condition holding says the pointer isn't null.)
+    bool bNotNull = true;
+    for (int Depth = 0; Depth < 8; ++Depth) {
+      const CInstruction *Made = definition(Condition);
+      if (!Made || Made->Op != EOp::Compute || Made->Operands.empty())
+        return std::nullopt;
+      const ECompute Kind = static_cast<ECompute>(Made->Kind);
+      if (Kind == ECompute::Not) {
+        bNotNull = !bNotNull;
+        Condition = Made->Operands[0];
+        continue;
+      }
+      bool bTested = false;
+      if (Kind == ECompute::Truth && Made->Operands.size() == 1)
+        bTested = definition(Made->Operands[0]) == Load;
+      else if ((Kind == ECompute::Equal || Kind == ECompute::NotEqual) &&
+               Made->Operands.size() == 2)
+        for (const unsigned Side : {0u, 1u})
+          if (definition(Made->Operands[Side]) == Load &&
+              Made->Operands[1 - Side].Kind == EOperand::Null)
+            bTested = true;
+      if (!bTested)
+        return std::nullopt;
+      if (Kind == ECompute::Equal)
+        bNotNull = !bNotNull;
+      for (unsigned i = jAt + 1; i < In.Instructions.size(); ++i) {
+        const CInstruction &After = In.Instructions[i];
+        if (Disturbs(After) || Writes(After, ~0u) ||
+            (After.Op == EOp::Store && IsSlot(After.Target)))
+          return std::nullopt;
+      }
+      return bNotNull ? 0u : 1u;
+    }
+    return std::nullopt;
+  };
   if (!Next(iBlock, iIndex + 1, true))
     return false;
   while (!Work.empty()) {
@@ -18186,6 +18234,11 @@ bool CVerification::removalCleared(unsigned iBlock, unsigned iIndex,
     const CInstruction &Each = At.Instructions[jAt];
     if (Clears(Each))
       continue;
+    if (Each.Op == EOp::Load && IsSlot(Each.Target))
+      if (const std::optional<unsigned> NotNull = NullTest(iAt, jAt)) {
+        Work.push_back({At.Successors[*NotNull].Block, 0});
+        continue;
+      }
     if (Disturbs(Each) || Writes(Each, ~0u) ||
         (Each.Op == EOp::Store && IsSlot(Each.Target)) ||
         (Each.Op == EOp::Load && IsSlot(Each.Target)))

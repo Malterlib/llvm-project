@@ -225,8 +225,11 @@ private:
   /// of a default member initializer's root.
   bool flagSinkMayBeIn(const CRoot &Root, bool bErased = false);
   bool bFlagSinkOwnersKnown = false;
-  /// The roots whose gate exit was recorded (rowsOf).
-  llvm::DenseSet<const Decl *> GateReported;
+  /// The roots the phase rows' gate was asked of and exited, by owner and
+  /// kind (rowsOf): their exits are recorded at the end of the run with the
+  /// answer that holds then (recordGates).
+  std::map<std::pair<const Decl *, unsigned>, CRoot> GateRoots;
+  void recordGates();
   bool bFlagSinkAnywhere = false;
   llvm::DenseSet<const Decl *> FlagSinkOwners, ErasedSinkOwners;
   /// The classes known to hold no member the phase rows follow.

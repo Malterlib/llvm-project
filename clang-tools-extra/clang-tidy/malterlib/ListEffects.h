@@ -349,6 +349,12 @@ const CXXRecordDecl *relatedContainerOf(const CXXRecordDecl *Class,
 const CXXRecordDecl *relatedContainerKnown(const CXXRecordDecl *Class,
                                            const ASTContext &Context);
 
+/// Makes the classes related to every listed container of the unit known
+/// (each class template once, by its own declarations), once per unit: what
+/// is related doesn't depend on the order of the questions.
+void registerAllListedContainers(const CListLists &Lists,
+                                 const ASTContext &Context);
+
 /// Makes the classes related to the listed container \p Type (stripped of
 /// references, pointers and arrays) known to relatedContainerOf.
 void registerListedContainer(QualType Type, const CListLists &Lists,
