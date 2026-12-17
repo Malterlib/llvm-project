@@ -136,8 +136,10 @@ namespace NInPlaceCredit
 		void f_L1(int _Key)
 		{
 			auto *pEntry = mp_List.f_Find(_Key);
-			fg_Visit(_Key, [&](int) { if (pEntry) mp_pCurrent = pEntry; }); // C (an entry, T2)
-			fg_Visit(_Key, [&](int) { if (pEntry) mp_pCurrent = pEntry; }); // C (the same)
+			fg_Visit(_Key, [&](int) { if (pEntry) mp_pCurrent = pEntry; }); // W (a value rule: a local captured by reference by a lambda not called where it is made is untracked, X1)
+// CHECK-MESSAGES-NEW: :[[@LINE-1]]:56: warning: 'mp_pCurrent' is declared to point to an entry of 'mp_List' (DMi{{.*}}
+			fg_Visit(_Key, [&](int) { if (pEntry) mp_pCurrent = pEntry; }); // W (the same)
+// CHECK-MESSAGES-NEW: :[[@LINE-1]]:56: warning: 'mp_pCurrent' is declared to point to an entry of 'mp_List' (DMi{{.*}}
 		}
 		void f_L2(int _Key)
 		{

@@ -25,7 +25,8 @@ namespace clang::tidy::malterlib {
 class MalterlibCheck;
 
 /// The configuration of malterlib-cast-away-const, as the check reads it:
-/// whether it runs, and its option lists (the built-in names edited by the
+/// whether it runs (its option `Enabled` set and the check named among the
+/// run's checks), and its option lists (the built-in names edited by the
 /// options file and the configuration).
 struct CCastAwayConstOptions {
   bool bEnabled = false;

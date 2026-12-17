@@ -112,9 +112,9 @@ private:
   /// REASON bBLOCK.INDEX ROOT`, and the exits of the gates in front of the
   /// rows (flow::EGate): `gate-reason FILE:LINE:COL END-LINE REASON ROOT`
   /// (of the translation unit `-` for the place and the root); `ungated`,
-  /// every gate open, slow, for the tests: the rule runs wherever one of its
-  /// annotations is spelled and every root is scoped, whose reports must be
-  /// the default's. The values `off`, `union` and `both` are a configuration
+  /// every gate open, slow, for the tests: the rule runs in every
+  /// translation unit and every root is scoped, whose reports (and every
+  /// other rule's) must be the default's. The values `off`, `union` and `both` are a configuration
   /// error (MalterlibCheck).
   const std::string DebugPhaseRowsOption;
   /// The phase rows' gates of the debug modes (flow::CPhaseGates).

@@ -181,7 +181,8 @@ by its initializer, a reference local, a conditional's arms, a comma, casts
 that keep the object), judged as any view those checks judge: consumed where
 it is formed, or reported there. A cast whose operand traces to no declaration
 (a call's result, a value held in a struct member, a capture) is reported by
-this check when it is enabled; when it isn't, those checks report it for each
+this check when it runs (its option `Enabled` is `true` and it is named among
+the checks of the run); when it doesn't, those checks report it for each
 annotated slot or collection of the type the cast gives, as before. A cast
 this check allows as a place it can't name (a non-const reference a call
 gives) is reported by them either way.

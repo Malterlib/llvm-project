@@ -215,21 +215,15 @@ static void printExclusions(const flow::CExclusions &Exclusions,
 /// follows (\p bDeclared: the declarations' scan found none) and has no sink
 /// of a phase flag's holder (\p FlagRecord), else none (the rule runs;
 /// \p bFlagsOnly: for those sinks only). With the gates open (\p Gates
-/// bUngated) the rule runs wherever one of its annotations is spelled, not
-/// only for the sinks.
+/// bUngated) the rule runs in every translation unit.
 static std::optional<flow::EGate>
 phaseRuleGate(ASTContext &Context, bool bDeclared,
               const flow::CFlagSinkRecord *FlagRecord,
               const flow::CPhaseGates *Gates, bool &bFlagsOnly) {
   bFlagsOnly = false;
   const bool bSinks = FlagRecord && !FlagRecord->empty();
-  if (Gates && Gates->bUngated) {
-    if (bDeclared || bSinks ||
-        flow::declaresAnnotated(Context, flow::phaseRuleSpelled,
-                                /*bConstMembers=*/false))
-      return std::nullopt;
-    return flow::EGate::RuleNotDeclared;
-  }
+  if (Gates && Gates->bUngated)
+    return std::nullopt;
   if (bDeclared)
     return std::nullopt;
   if (!bSinks)

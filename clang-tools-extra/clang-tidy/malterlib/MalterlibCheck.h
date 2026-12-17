@@ -104,6 +104,8 @@ public:
   /// asks of another's configuration whether or not that check runs.
   StringRef listOptionOf(StringRef Of, StringRef Name, StringRef BuiltIn);
   bool boolOptionOf(StringRef Of, StringRef Name, bool BuiltIn) const;
+  /// Whether the check \p Name runs in this run (named among the checks).
+  bool checkRuns(StringRef Name) const { return Context->isCheckEnabled(Name); }
 
   /// The options of the check, storeCheckOptions, with each list as it is
   /// (`-*;Name...`), which takes the place of the one built in and of the

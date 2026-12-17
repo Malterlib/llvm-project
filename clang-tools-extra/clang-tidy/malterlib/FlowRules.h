@@ -22,6 +22,7 @@
 #include "FlowSolver.h"
 #include "llvm/ADT/ArrayRef.h"
 #include "llvm/ADT/DenseSet.h"
+#include "llvm/ADT/SmallSet.h"
 #include "llvm/ADT/STLFunctionalExtras.h"
 #include <optional>
 
@@ -1032,12 +1033,6 @@ struct CPhaseGates {
   std::function<void(const CGateExit &)> Record;
 };
 
-/// Whether \p Declared is written with an annotation of the collection rule
-/// (DMibActorEntries, DMibActorEntriesOf, DMibActorEntryCleared,
-/// DMibActorPhaseFlag), whatever it is declared on: the debug mode `ungated`
-/// runs the rule in a unit that has one.
-bool phaseRuleSpelled(const Decl *Declared);
-
 /// Whether \p Type is written with a template's parameter: a type that a
 /// template's instantiation substituted, at any depth of pointers,
 /// references, arrays and template arguments (`T *`, `TCVector<T> &`).
@@ -1204,6 +1199,8 @@ struct CCaptureCredits {
   std::optional<llvm::DenseMap<std::pair<unsigned, const Type *>,
                                const NamedDecl *>>
       Slots;
+  /// The rules Slots holds.
+  llvm::SmallSet<unsigned, 4> SlotsOf;
 };
 
 /// Sets on \p Solver, before it solves, the verification query of the sink

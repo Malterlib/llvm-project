@@ -932,6 +932,13 @@ within a body. That last limit isn't one of the ``Owner`` credit of
 ``DMibActorEntries``, which follows a pointer member's changes (R5 of
 "Collections declared DMibActorEntries" below).
 
+Each rule is verified on its own: what a rule reports never depends on
+whether another rule is declared in the translation unit or looks at the
+function. The value rules (``DMibStaticStorage``, ``DMibActorEntriesOf``,
+``DMibReturnsPart``) judge every function by their own closed list above, also
+one that the rule of ``DMibActorEntries`` looks at: what that rule's R2 says of
+a local a closure only reads is its own.
+
 Collections declared DMibActorEntries
 -------------------------------------
 
@@ -2988,9 +2995,9 @@ rules of the checks analyse such a function as they do without this rule.
    - `dump`, for the checks' tests: as `on`, the lowering printed.
    - `reasons`, for the checks' tests: as `on`.
    - `ungated`, for the checks' tests: every gate in front of the rows open
-     (slow): the rule runs wherever one of its annotations is spelled on a
-     declaration the translation unit sees, and the rows look at every
-     function with a body. Its reports must be those of `on`.
+     (slow): the rule runs in every translation unit, and the rows look at
+     every function with a body. Its reports, and every other rule's, must be
+     those of `on`.
 
    Its values are a closed set: the values `off`, `union` and `both` are
    reported as removed, any other value (also `on` in another case, `Off`)

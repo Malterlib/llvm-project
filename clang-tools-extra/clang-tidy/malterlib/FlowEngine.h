@@ -140,6 +140,23 @@ private:
   rowsOf(const CRoot &Root,
          llvm::SmallVectorImpl<EAnnotation> *Warns = nullptr,
          llvm::SmallVectorImpl<EAnnotation> *Bodies = nullptr);
+  /// Whether the rule \p Key (a rule's first annotation) is judged on a solve
+  /// with the lists: the phase rows (DMibActorEntries) and
+  /// DMibActorEntryCleared, whose removals they find (entriesCleared); every
+  /// other rule, the value rules among them, on a solve without the lists,
+  /// by its own closed list in every root.
+  bool listedRule(EAnnotation Key) const;
+  /// Of the rows \p Had (a set rowsOf gave): the rows of the rules judged with
+  /// the lists (\p bListed, listedRule), or the others. THE RULES ARE
+  /// INDEPENDENT: a root with rows of both is lowered, solved and verified
+  /// once with the lists for the first and once without them for the others
+  /// (as a root without the first is), and so is a default (CDefaults): what
+  /// a rule finds never depends on whether the phase rule is declared in the
+  /// unit or has the root.
+  llvm::ArrayRef<CRow> rulesOf(llvm::ArrayRef<CRow> Had, bool bListed);
+  /// The rows of the rules of \p Set (a bit per rule, in the order of Keys),
+  /// kept by the engine.
+  llvm::ArrayRef<CRow> rowSet(unsigned Set);
   /// Whether the members that never change have \p Root (SOLVER.md §9j):
   /// its code can hold one of their sinks (rootMayChangeFixed), once per
   /// root. In the debug mode (Exclusions) the rule has every root, and a
@@ -166,9 +183,10 @@ private:
   /// pointer to const at every level (EGate::ListedOwnCodeNoArgument).
   bool listedCodeTakesNothing(const CRoot &Root);
   /// The lists a root with the rows \p Had is lowered with: the phase rows'
-  /// (Lists) when it has them (phaseScoped), else none: a root without them
-  /// is lowered and solved as without the phase rows (no list facts, no
-  /// callee summaries), which none of its rows reads.
+  /// (Lists) when it has the phase rows (phaseScoped), else none: a root
+  /// without them is lowered and solved as without the phase rows (no list
+  /// facts, no callee summaries), which none of its rows reads. Only the
+  /// rules listedRule names are verified on a solve with the lists (rulesOf).
   const CListLists *listsFor(llvm::ArrayRef<CRow> Had) const;
   /// Whether \p Type holds a member the phase rows follow as a holder or a
   /// container of holders (phaseHeldEntries), once per type (its canonical

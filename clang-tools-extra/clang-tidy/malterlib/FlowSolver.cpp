@@ -4027,8 +4027,11 @@ void CFlowSolver::CImpl::prepare() {
     for (const CInstruction &Made : Block.Instructions)
       bCoroutine |= Made.Op == EOp::RampRet;
   // The pass, before solving (CONTRACTS.md §1.C.2).
-  // (Of the phase rows: a variable bound into a closure's
-  // by-reference capture whose roots only read it stays a cell.)
+  // (A solve with the lists, which only the phase rows and
+  // DMibActorEntryCleared are verified on (CFlowEngine::rulesOf): a variable
+  // bound into a closure's by-reference capture whose roots only read it
+  // stays a cell. Every other rule's solve is without the lists: such a
+  // variable isn't tracked, by the value rules' closed list.)
   Plan = planCells(
       IR, Context, Contracts, Types,
       IR.bListFacts ? std::function<bool(const CXXRecordDecl *,

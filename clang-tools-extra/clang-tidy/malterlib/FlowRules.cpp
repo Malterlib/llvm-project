@@ -368,13 +368,6 @@ static bool writtenWith(const Decl *Declared, llvm::StringRef Kind) {
                       });
 }
 
-bool phaseRuleSpelled(const Decl *Declared) {
-  return writtenWith(Declared, AnnotationActorEntries) ||
-         writtenWith(Declared, AnnotationActorEntriesOf) ||
-         writtenWith(Declared, AnnotationActorEntryCleared) ||
-         writtenWith(Declared, AnnotationActorPhaseFlag);
-}
-
 bool declaredWith(const Decl *Declared, EAnnotation Annotation) {
   switch (Annotation) {
   case EAnnotation::StaticStorage:
@@ -3118,17 +3111,22 @@ void CVerification::store(const CInstruction &Instruction, CState &S) {
     const CPlace &Stored = Solver.place(Target.id());
     const bool bCapture = isCaptureMember(Stored);
     if (Credits && bCapture) {
-      const bool bStatic =
-          isStaticOrNull(Solver, Solver.valueOf(S, Instruction.Operands[0]));
-      const auto [It, bNew] = Credits->Static.try_emplace(Declared, bStatic);
-      if (!bNew)
-        It->second = It->second && bStatic;
-      // The rule's own proof of what the capture is made with (a by-copy
-      // capture of a closure that is its own root is proven by it).
-      const bool bProven = proven(Instruction.Operands[0], S);
-      const auto [Was, bFirst] = Credits->Proven.try_emplace(Declared, bProven);
-      if (!bFirst)
-        Was->second = Was->second && bProven;
+      // (Of the rules judged without the lists: recorded by the solves
+      // without them, which are those rules' (CFlowEngine::rulesOf).)
+      if (!IR.bListFacts) {
+        const bool bStatic =
+            isStaticOrNull(Solver, Solver.valueOf(S, Instruction.Operands[0]));
+        const auto [It, bNew] = Credits->Static.try_emplace(Declared, bStatic);
+        if (!bNew)
+          It->second = It->second && bStatic;
+        // The rule's own proof of what the capture is made with (a by-copy
+        // capture of a closure that is its own root is proven by it).
+        const bool bProven = proven(Instruction.Operands[0], S);
+        const auto [Was, bFirst] =
+            Credits->Proven.try_emplace(Declared, bProven);
+        if (!bFirst)
+          Was->second = Was->second && bProven;
+      }
       // Of the entries rows: the entry it is made with, by the source form
       // of the value (an annotated declaration loaded, an annotated call),
       // when proven so (localEntryProven's rule, entryProven).
@@ -3979,8 +3977,11 @@ const NamedDecl *CVerification::slotOfType(EAnnotation Annotation,
   const QualType Wanted = Pointee.getCanonicalType().getUnqualifiedType();
   if (!Wanted->isPointerType() && !Wanted->isRecordType())
     return nullptr;
-  if (!Credits->Slots) {
+  // (Built once per rule asked, of that rule's annotation alone: the same
+  // whichever verification asks first.)
+  if (!Credits->Slots)
     Credits->Slots.emplace();
+  if (Credits->SlotsOf.insert(static_cast<unsigned>(Annotation)).second) {
     auto Add = [&](unsigned Rule, QualType Type, const NamedDecl *Declared) {
       if (!Type.isNull() && !Type->isDependentType())
         Credits->Slots->try_emplace(
@@ -3996,26 +3997,24 @@ const NamedDecl *CVerification::slotOfType(EAnnotation Annotation,
       if (!Value || isa<FunctionDecl>(Value))
         return;
       const QualType Type = Value->getType();
-      for (const CRow &Row : Rows) {
-        if (!carries(Declared, Row.Annotation))
-          continue;
-        const unsigned Rule = static_cast<unsigned>(Row.Annotation);
-        // A slot (a pointer) or a collection by value; a reference is no
-        // slot of its own.
-        if (!Type->isReferenceType())
-          Add(Rule, Type, Value);
-        // The slots of a collection of entries: pointers to Member's
-        // elements (a stored pointer, an intrusive link).
-        if (Row.Annotation == EAnnotation::ActorEntriesOf &&
-            Type.getNonReferenceType()->isRecordType())
-          if (const FieldDecl *Member = verifiedEntriesOf(Declared)) {
-            llvm::SmallVector<QualType, 2> Elements;
-            elementTypesOf(Member->getType(), Context, Elements);
-            for (const QualType Element : Elements)
-              CollectionSlots.push_back(
-                  {Rule, Context.getPointerType(Element), Value});
-          }
-      }
+      if (!carries(Declared, Annotation))
+        return;
+      const unsigned Rule = static_cast<unsigned>(Annotation);
+      // A slot (a pointer) or a collection by value; a reference is no
+      // slot of its own.
+      if (!Type->isReferenceType())
+        Add(Rule, Type, Value);
+      // The slots of a collection of entries: pointers to Member's
+      // elements (a stored pointer, an intrusive link).
+      if (Annotation == EAnnotation::ActorEntriesOf &&
+          Type.getNonReferenceType()->isRecordType())
+        if (const FieldDecl *Member = verifiedEntriesOf(Declared)) {
+          llvm::SmallVector<QualType, 2> Elements;
+          elementTypesOf(Member->getType(), Context, Elements);
+          for (const QualType Element : Elements)
+            CollectionSlots.push_back(
+                {Rule, Context.getPointerType(Element), Value});
+        }
     });
     for (const auto &[Rule, Type, Declared] : CollectionSlots)
       Add(Rule, Type, Declared);

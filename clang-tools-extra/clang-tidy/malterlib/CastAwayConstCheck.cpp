@@ -1335,7 +1335,9 @@ static constexpr llvm::StringLiteral CheckName = "malterlib-cast-away-const";
 
 CCastAwayConstOptions castAwayConstOptions(MalterlibCheck &Check) {
   CCastAwayConstOptions Read;
-  Read.bEnabled = Check.boolOptionOf(CheckName, "Enabled", false);
+  // (Enabled: its option set and the check named among this run's checks.)
+  Read.bEnabled = Check.boolOptionOf(CheckName, "Enabled", false) &&
+                  Check.checkRuns(CheckName);
   Read.CastsAwayConstFunctions = Check.listOptionOf(
       CheckName, "CastsAwayConstFunctions", BuiltInCastsAwayConstFunctions);
   Read.ReadOnlyDeclarations = Check.listOptionOf(

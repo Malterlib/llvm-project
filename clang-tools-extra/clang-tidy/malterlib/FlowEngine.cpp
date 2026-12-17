@@ -304,37 +304,50 @@ static bool writesCaptured(const CFunctionIR &IR, const VarDecl *Variable,
 
 class CFlowEngine::CDefaults : public CDefaultSolutions {
 public:
-  CDefaults(CFlowEngine &Engine) : Engine(Engine) {}
+  CDefaults(CFlowEngine &Engine) : Engine(Engine), Plain(*this) {}
 
   void add(const CRoot &Root) {
-    if (std::unique_ptr<CEntry> &Slot = Roots[Root.Default]; !Slot)
-      Slot = std::make_unique<CEntry>(Root);
+    for (auto &Each : Roots)
+      if (std::unique_ptr<CEntry> &Slot = Each[Root.Default]; !Slot)
+        Slot = std::make_unique<CEntry>(Root);
   }
 
   const CFlowSolver *solutionOfDefault(const Decl *Declared,
                                        const void *Key) override {
-    const std::optional<CRoot> Root = defaultRootOf(Declared, Key);
-    if (!Root)
-      return nullptr;
-    add(*Root);
-    return solutionOf(Key);
+    return solutionOfDefault(Declared, Key, true);
   }
 
   const CFlowSolver *solutionOf(const void *Key) override {
+    return solutionOf(Key, true);
+  }
+
+  /// The solve of the default \p Key that a solve with the lists applies
+  /// (\p bLists: lowered with them where the phase rows have the default's
+  /// root, verified for the phase rows only), or one without them (every
+  /// other rule's, as of a root the phase rows don't have): THE RULES ARE
+  /// INDEPENDENT (rulesOf).
+  const CFlowSolver *solutionOf(const void *Key, bool bLists) {
     ++nAsked;
-    const auto It = Roots.find(Key);
-    if (It == Roots.end())
+    const auto It = Roots[bLists].find(Key);
+    if (It == Roots[bLists].end())
       return nullptr;
     // By its pointer: the solve below adds the roots of the defaults it
     // applies (solutionOfDefault), which can move the map's slots.
     CEntry &Entry = *It->second;
     if (Entry.bStarted)
-      return Entry.Solver.get();
+      return Entry.Solved;
     Entry.bStarted = true;
-    // (With the lists only when it has the phase rows, listsFor; the
-    // lowering's counts are the run's.)
+    const llvm::ArrayRef<CRow> Had = Engine.rowsOf(Entry.Root);
+    const CListLists *const With = bLists ? Engine.listsFor(Had) : nullptr;
+    // (A default the phase rows don't have: the solve without the lists is
+    // the one of both.)
+    if (bLists && !With) {
+      Entry.Solved = solutionOf(Key, false);
+      return Entry.Solved;
+    }
+    // (The lowering's counts are the run's.)
     const CListLists *const Lists = Engine.Lowering.Lists;
-    Engine.Lowering.Lists = Engine.listsFor(Engine.rowsOf(Entry.Root));
+    Engine.Lowering.Lists = With;
     Entry.IR = lowerRoot(Entry.Root, Engine.Context, Engine.Lowering);
     Engine.Lowering.Lists = Lists;
     if (!Entry.IR)
@@ -343,13 +356,14 @@ public:
     if (Entry.IR->bListFacts)
       Entry.IR->bListedOwnCode =
           listedOwnCode(ownerOf(Entry.Root), Engine.Context, Engine.Lists);
+    CDefaultSolutions &Applied = of(*Entry.IR);
     auto Solver = std::make_unique<CFlowSolver>(*Entry.IR, Engine.Context,
-                                                Engine.Contracts, *this);
+                                                Engine.Contracts, Applied);
     if (Report &&
         !notVerified(Entry.Root, Engine.Context.getSourceManager()))
-      verifyRows(Engine.rowsOf(Entry.Root), *Solver, Engine.Context,
+      verifyRows(Engine.rulesOf(Had, bLists), *Solver, Engine.Context,
                  Engine.Types, Engine.scopedReport(Entry.Root, Report),
-                 &Engine.Credits, this);
+                 &Engine.Credits, &Applied);
     Solver->solve();
     Solver->release();
     // (Past its budget: a default that isn't analysed; every
@@ -359,7 +373,23 @@ public:
       return nullptr;
     }
     Entry.Solver = std::move(Solver);
-    return Entry.Solver.get();
+    Entry.Solved = Entry.Solver.get();
+    return Entry.Solved;
+  }
+
+  const CFlowSolver *solutionOfDefault(const Decl *Declared, const void *Key,
+                                       bool bLists) {
+    const std::optional<CRoot> Root = defaultRootOf(Declared, Key);
+    if (!Root)
+      return nullptr;
+    add(*Root);
+    return solutionOf(Key, bLists);
+  }
+
+  /// The defaults a solve of \p IR applies and asks (with the lists or
+  /// without them).
+  CDefaultSolutions &of(const CFunctionIR &IR) {
+    return IR.bListFacts ? static_cast<CDefaultSolutions &>(*this) : Plain;
   }
 
   /// Which budget the default \p Key's solve passed (None: it didn't).
@@ -587,9 +617,45 @@ private:
     bool bStarted = false;
     std::unique_ptr<CFunctionIR> IR;
     std::unique_ptr<CFlowSolver> Solver;
+    /// Its solve (its own, or the one without the lists it shares).
+    const CFlowSolver *Solved = nullptr;
+  };
+  /// The defaults as a solve without the lists applies them: each default's
+  /// solve without the lists; the other questions as the run's.
+  class CPlain final : public CDefaultSolutions {
+  public:
+    CPlain(CDefaults &All) : All(All) {}
+    const CFlowSolver *solutionOf(const void *Key) override {
+      return All.solutionOf(Key, false);
+    }
+    const CFlowSolver *solutionOfDefault(const Decl *Declared,
+                                         const void *Key) override {
+      return All.solutionOfDefault(Declared, Key, false);
+    }
+    const CFlowSolver *solutionOfCallee(const FunctionDecl *Callee,
+                                        bool &bOpen,
+                                        bool &bOverBudget) override {
+      return All.solutionOfCallee(Callee, bOpen, bOverBudget);
+    }
+    bool followedPlace(const CPlace &Place, QualType Type) override {
+      return All.followedPlace(Place, Type);
+    }
+    bool followedClass(const CXXRecordDecl *Class) override {
+      return All.followedClass(Class);
+    }
+    bool closureWrites(const CXXRecordDecl *Closure,
+                       const VarDecl *Variable) override {
+      return All.closureWrites(Closure, Variable);
+    }
+
+  private:
+    CDefaults &All;
   };
   CFlowEngine &Engine;
-  llvm::DenseMap<const void *, std::unique_ptr<CEntry>> Roots;
+  CPlain Plain;
+  /// Of each default, by its key: its solve with the lists ([1]) and
+  /// without them ([0]).
+  llvm::DenseMap<const void *, std::unique_ptr<CEntry>> Roots[2];
   /// The defaults whose solve passed its budget (overBudgetDefault).
   llvm::DenseMap<const void *, CSolverStats::EBudget> OverBudgetDefaults;
   /// Of followedDeclaration: entriesFollowed by declaration.
@@ -726,6 +792,41 @@ CFlowEngine::rowsOf(const CRoot &Root,
         (bBody || (Declared && llvm::is_contained(*Declared, Keys[i]))))
       Warns->push_back(Keys[i]);
   }
+  return rowSet(Set);
+}
+
+bool CFlowEngine::listedRule(EAnnotation Key) const {
+  switch (Key) {
+  case EAnnotation::ActorEntries:
+  case EAnnotation::ActorEntryCleared:
+    return true;
+  case EAnnotation::ActorEntriesOf:
+  case EAnnotation::StaticStorage:
+  case EAnnotation::ReturnsThreadLocal:
+  case EAnnotation::ReturnsGivenThreadLocal:
+  case EAnnotation::ReturnsPart:
+  case EAnnotation::NotGivenBack:
+  case EAnnotation::KeepsGivenFunction:
+  case EAnnotation::RunsGivenFunctionInPlace:
+  case EAnnotation::SetInConstructor:
+  case EAnnotation::ConstMember:
+    return false;
+  }
+  return false;
+}
+
+llvm::ArrayRef<CRow> CFlowEngine::rulesOf(llvm::ArrayRef<CRow> Had,
+                                          bool bListed) {
+  unsigned Set = 0;
+  for (const CRow &Row : Had) {
+    const EAnnotation Key = ruleAnnotations(Row.Annotation).front();
+    if (listedRule(Key) == bListed)
+      Set |= 1u << (llvm::find(Keys, Key) - Keys.begin());
+  }
+  return rowSet(Set);
+}
+
+llvm::ArrayRef<CRow> CFlowEngine::rowSet(unsigned Set) {
   auto [It, bNew] = RowSets.try_emplace(Set);
   if (bNew)
     for (const CRow &Row : Rows)
@@ -1604,41 +1705,49 @@ void CFlowEngine::run(std::function<void(const CRowFinding &)> Report,
     Slot = std::make_unique<COwn>();
     COwn &Into = *Slot;
     for (const CRoot *Root : ByClosure.lookup(Closure)) {
-      // No rule evaluates anything in a root it doesn't have.
-      const llvm::ArrayRef<CRow> Had = rowsOf(*Root);
-      if (Had.empty())
-        continue;
-      CLoweringStats Unused;
-      Unused.ConstFacts = Lowering.ConstFacts;
-      Unused.bFixedFacts = Lowering.bFixedFacts;
-      Unused.Lists = listsFor(Had);
-      std::unique_ptr<CFunctionIR> IR = lowerRoot(*Root, Context, Unused);
-      // A root that isn't analysed asks everything (CVerification::askedOf):
-      // what it reads can't be told.
-      if (!IR) {
-        Into.Asked.insert(nullptr);
-        continue;
+      // No rule evaluates anything in a root it doesn't have. (Each rule on
+      // the solve of its own run, with the lists or without them, rulesOf.)
+      const llvm::ArrayRef<CRow> RootRows = rowsOf(*Root);
+      for (const bool bListed : {true, false}) {
+        const llvm::ArrayRef<CRow> Had =
+            listsFor(RootRows) ? rulesOf(RootRows, bListed)
+            : bListed          ? llvm::ArrayRef<CRow>()
+                               : RootRows;
+        if (Had.empty())
+          continue;
+        CLoweringStats Unused;
+        Unused.ConstFacts = Lowering.ConstFacts;
+        Unused.bFixedFacts = Lowering.bFixedFacts;
+        Unused.Lists = listsFor(Had);
+        std::unique_ptr<CFunctionIR> IR = lowerRoot(*Root, Context, Unused);
+        // A root that isn't analysed asks everything (CVerification::askedOf):
+        // what it reads can't be told.
+        if (!IR) {
+          Into.Asked.insert(nullptr);
+          continue;
+        }
+        if (!bListed || !listsFor(RootRows) || rulesOf(RootRows, false).empty())
+          for (const CBlock &Block : IR->Blocks)
+            for (const CInstruction &Each : Block.Instructions)
+              if (Each.Op == EOp::MkClosure &&
+                  static_cast<EClosure>(Each.Kind) == EClosure::Leaves &&
+                  Each.Declaration)
+                Into.Made.push_back(Each.Declaration);
+        CCaptureCredits Scratch;
+        Scratch.Static = Credits.Static;
+        Scratch.Proven = Credits.Proven;
+        Scratch.Asked = &Into.Asked;
+        Scratch.RemovesFrom = Credits.RemovesFrom;
+        Scratch.bInPlaceAssumed = true;
+        // (Its findings are dropped; the removals it meets aren't verified.)
+        CFlowSolver Solver(*IR, Context, Contracts, Defaults->of(*IR));
+        verifyRows(Had, Solver, Context, Types, [](const CRowFinding &) {},
+                   &Scratch, &Defaults->of(*IR));
+        Solver.solve();
+        // (Past its budget: not analysed, so it asks everything.)
+        if (Solver.overBudget())
+          Into.Asked.insert(nullptr);
       }
-      for (const CBlock &Block : IR->Blocks)
-        for (const CInstruction &Each : Block.Instructions)
-          if (Each.Op == EOp::MkClosure &&
-              static_cast<EClosure>(Each.Kind) == EClosure::Leaves &&
-              Each.Declaration)
-            Into.Made.push_back(Each.Declaration);
-      CCaptureCredits Scratch;
-      Scratch.Static = Credits.Static;
-      Scratch.Proven = Credits.Proven;
-      Scratch.Asked = &Into.Asked;
-      Scratch.RemovesFrom = Credits.RemovesFrom;
-      Scratch.bInPlaceAssumed = true;
-      // (Its findings are dropped; the removals it meets aren't verified.)
-      CFlowSolver Solver(*IR, Context, Contracts, *Defaults);
-      verifyRows(Had, Solver, Context, Types, [](const CRowFinding &) {},
-                 &Scratch, Defaults.get());
-      Solver.solve();
-      // (Past its budget: not analysed, so it asks everything.)
-      if (Solver.overBudget())
-        Into.Asked.insert(nullptr);
     }
     return Into;
   };
@@ -1761,8 +1870,8 @@ void CFlowEngine::run(std::function<void(const CRowFinding &)> Report,
       continue;
     }
     const Decl *Owner = ownerOf(Root);
-    llvm::SmallVector<EAnnotation, 4> Warns, Bodies;
-    const llvm::ArrayRef<CRow> Had = rowsOf(Root, &Warns, &Bodies);
+    llvm::SmallVector<EAnnotation, 4> RootWarns, Bodies;
+    const llvm::ArrayRef<CRow> RootRows = rowsOf(Root, &RootWarns, &Bodies);
     // (Of a closure's root that holds no sink of the phase rows: analysed as
     // one that gives nothing, by the scoping's proof, phaseScoped; F1b.)
     if (ClosureMethod &&
@@ -1773,7 +1882,7 @@ void CFlowEngine::run(std::function<void(const CRowFinding &)> Report,
                      }) &&
         !phaseScoped(Root))
       bInert = true;
-    if (Had.empty()) {
+    if (RootRows.empty()) {
       if (Exclusions)
         Exclusions->add("selection", EExclusion::NoRuleHas,
                         Owner ? Owner->getLocation() : SourceLocation());
@@ -1782,313 +1891,314 @@ void CFlowEngine::run(std::function<void(const CRowFinding &)> Report,
     for (const EAnnotation Key : Bodies)
       if (!llvm::is_contained(BodyRulesWithRoots, Key))
         BodyRulesWithRoots.push_back(Key);
-    const size_t nRefused = Lowering.RefusedAt.size();
-    if (Root.Default) {
-      // A default's root: solved (and verified) once, by the first use
-      // that asks, or here.
-      if (!Defaults->solutionOf(Root.Default) && Owner) {
+    // THE RULES ARE INDEPENDENT (rulesOf): a root with rows of a rule judged
+    // with the lists is lowered, solved and verified once with them for those
+    // rules, then once without them for every other rule, as a root without
+    // the first is; each pass is refused and reported on its own.
+    llvm::ArrayRef<CRow> Passes[2] = {{}, RootRows};
+    llvm::SmallVector<EAnnotation, 4> PassWarns[2];
+    if (listsFor(RootRows)) {
+      Passes[0] = rulesOf(RootRows, true);
+      Passes[1] = rulesOf(RootRows, false);
+      for (const EAnnotation Each : RootWarns)
+        PassWarns[listedRule(Each) ? 0 : 1].push_back(Each);
+    } else
+      PassWarns[1] = RootWarns;
+    for (unsigned Pass = 0; Pass < 2; ++Pass) {
+      const llvm::ArrayRef<CRow> Had = Passes[Pass];
+      if (Had.empty())
+        continue;
+      const llvm::SmallVector<EAnnotation, 4> &Warns = PassWarns[Pass];
+      const size_t nRefused = Lowering.RefusedAt.size();
+      // (The pass with the lists: the phase rows'.)
+      const bool bLists = listsFor(Had) != nullptr;
+      if (Root.Default) {
+        // A default's root: solved (and verified) once, by the first use
+        // that asks, or here.
+        if (!Defaults->solutionOf(Root.Default, bLists) && Owner) {
+          if (Lowering.RefusedAt.size() > nRefused) {
+            Refusals.insert(Owner);
+            if (!Warns.empty())
+              Refused({Owner, Lowering.RefusedAt.back().At,
+                       Lowering.RefusedAt.back().Use,
+                       Lowering.RefusedAt.back().Reason, Warns});
+          } else if (const CSolverStats::EBudget Which =
+                         bLists ? Defaults->overBudgetDefault(Root.Default)
+                                : CSolverStats::EBudget::None;
+                     Which != CSolverStats::EBudget::None) {
+            // (Past the phase rows' budget: not analysed for them, as any
+            // default not analysed is to the roots applying it; the refusal
+            // names the phase rule only.)
+            Refusals.insert(Owner);
+            llvm::SmallVector<EAnnotation, 4> Phase;
+            for (const EAnnotation Each : Warns)
+              if (Each == EAnnotation::ActorEntries)
+                Phase.push_back(Each);
+            if (!Phase.empty())
+              Refused({Owner, Owner->getLocation(), SourceLocation(),
+                       phaseBudgetReason(Which), Phase});
+          }
+        }
+        continue;
+      }
+      // THE ONE PLACE where a root's solve is skipped: one that can give
+      // nothing (solveNeeded, SOLVER.md §9k), neither solved nor verified (its
+      // rows judge nothing outside the solve either: a folded reference's
+      // binding names its place), asked during its lowering once what the
+      // question reads is final (CNeedQuestion): the rest of its lowering
+      // isn't made either. The debug mode lowers, verifies and solves every
+      // root and checks that one whose solve would be skipped gives nothing:
+      // no finding, no capture credit, no default asked; and that the question
+      // asked of the whole IR answers the same. It runs every rule; the check
+      // is of the roots the run without it skips: by the rules the translation
+      // unit declares something of, and of their findings.
+      auto Declares = [&](EAnnotation Annotation) {
+        return Declared &&
+               llvm::is_contained(*Declared,
+                                  ruleAnnotations(Annotation).front());
+      };
+      llvm::SmallVector<CRow, 16> Declaring;
+      if (Exclusions)
+        for (const CRow &Row : Had)
+          if (Declares(Row.Annotation))
+            Declaring.push_back(Row);
+      const llvm::ArrayRef<CRow> Asked =
+          Exclusions ? llvm::ArrayRef<CRow>(Declaring) : Had;
+      auto Needed = [&](const CFunctionIR &Early, const llvm::BitVector &Kept) {
+        return solveNeeded(Root, Early, Asked, &Kept);
+      };
+      CNeedQuestion Need;
+      Need.Needed = Needed;
+      Need.bSkipUnneeded = !Exclusions;
+      Lowering.Lists = listsFor(Had);
+      std::unique_ptr<CFunctionIR> IR =
+          lowerRoot(Root, Context, Lowering, &Need);
+      Lowering.Lists = Lists;
+      if (IR && IR->bListFacts)
+        IR->bListedOwnCode = listedOwnCode(ownerOf(Root), Context, this->Lists);
+      if (IR)
+        bCoroutine = llvm::any_of(IR->Contexts, [](const CContextInfo &Each) {
+          return Each.Kind == EContext::CoroutinePart;
+        });
+      if (!IR) {
         if (Lowering.RefusedAt.size() > nRefused) {
-          Refusals.insert(Owner);
+          if (Owner)
+            Refusals.insert(Owner);
           if (!Warns.empty())
             Refused({Owner, Lowering.RefusedAt.back().At,
                      Lowering.RefusedAt.back().Use,
                      Lowering.RefusedAt.back().Reason, Warns});
-        } else if (const CSolverStats::EBudget Which =
-                       Defaults->overBudgetDefault(Root.Default);
-                   Which != CSolverStats::EBudget::None) {
-          // (Past the phase rows' budget: not analysed, for every rule, as
-          // any default not analysed is to the roots applying it.)
-          Refusals.insert(Owner);
-          if (!Warns.empty())
-            Refused({Owner, Owner->getLocation(), SourceLocation(),
-                     phaseBudgetReason(Which), Warns});
         }
-      }
-      continue;
-    }
-    // THE ONE PLACE where a root's solve is skipped: one that can give
-    // nothing (solveNeeded, SOLVER.md §9k), neither solved nor verified (its
-    // rows judge nothing outside the solve either: a folded reference's
-    // binding names its place), asked during its lowering once what the
-    // question reads is final (CNeedQuestion): the rest of its lowering
-    // isn't made either. The debug mode lowers, verifies and solves every
-    // root and checks that one whose solve would be skipped gives nothing:
-    // no finding, no capture credit, no default asked; and that the question
-    // asked of the whole IR answers the same. It runs every rule; the check
-    // is of the roots the run without it skips: by the rules the translation
-    // unit declares something of, and of their findings.
-    auto Declares = [&](EAnnotation Annotation) {
-      return Declared &&
-             llvm::is_contained(*Declared,
-                                ruleAnnotations(Annotation).front());
-    };
-    llvm::SmallVector<CRow, 16> Declaring;
-    if (Exclusions)
-      for (const CRow &Row : Had)
-        if (Declares(Row.Annotation))
-          Declaring.push_back(Row);
-    const llvm::ArrayRef<CRow> Asked =
-        Exclusions ? llvm::ArrayRef<CRow>(Declaring) : Had;
-    auto Needed = [&](const CFunctionIR &Early, const llvm::BitVector &Kept) {
-      return solveNeeded(Root, Early, Asked, &Kept);
-    };
-    CNeedQuestion Need;
-    Need.Needed = Needed;
-    Need.bSkipUnneeded = !Exclusions;
-    Lowering.Lists = listsFor(Had);
-    std::unique_ptr<CFunctionIR> IR =
-        lowerRoot(Root, Context, Lowering, &Need);
-    Lowering.Lists = Lists;
-    if (IR && IR->bListFacts)
-      IR->bListedOwnCode = listedOwnCode(ownerOf(Root), Context, this->Lists);
-    if (IR)
-      bCoroutine = llvm::any_of(IR->Contexts, [](const CContextInfo &Each) {
-        return Each.Kind == EContext::CoroutinePart;
-      });
-    if (!IR) {
-      if (Lowering.RefusedAt.size() > nRefused) {
-        if (Owner)
-          Refusals.insert(Owner);
-        if (!Warns.empty())
-          Refused({Owner, Lowering.RefusedAt.back().At,
-                   Lowering.RefusedAt.back().Use,
-                   Lowering.RefusedAt.back().Reason, Warns});
-      }
-      continue;
-    }
-    const bool bNeeded =
-        Exclusions || !Need.Answer ? solveNeeded(Root, *IR, Asked)
-                                   : *Need.Answer;
-    if (Exclusions && Need.Answer && *Need.Answer != bNeeded) {
-      const auto *Named = dyn_cast_or_null<NamedDecl>(Owner);
-      BodyRootsDiffer.push_back(
-          (Owner ? SM.getExpansionLoc(Owner->getLocation()).printToString(SM)
-                 : std::string("?")) +
-          " " + (Named ? Named->getQualifiedNameAsString() : "?") +
-          " (a root whose solve's need, asked during its lowering, differs "
-          "from the need of its whole IR)");
-    }
-    if (!bNeeded && !Exclusions) {
-      // (A root that can give nothing: analysed, by solveNeeded.)
-      bAnalysed = IR->bListFacts;
-      continue;
-    }
-    // Its findings are kept until it is known to be analysed: a default it
-    // applies that isn't analysed (refused or failed; the solver counts each
-    // use it couldn't apply) makes the root one that isn't, refused where it
-    // applies that default (CONTRACTS.md §2.5.0 after the seventh audit).
-    std::vector<CRowFinding> Found;
-    // (D1a) A closure's root, verified after its makers (the root finder's
-    // pre-order): what they gave its captures, joined to its defaults. (A
-    // copy: the replay records the seeds of the closures this root makes.)
-    CSolverOptions Options;
-    CClosureSeeds Seeds;
-    if (Root.Kind == ERootKind::Lambda && IR->bListFacts)
-      if (const auto *Method = dyn_cast_or_null<CXXMethodDecl>(Root.Function))
-        if (const auto It = Credits.Seeds.find(Method->getParent());
-            It != Credits.Seeds.end()) {
-          Seeds = It->second;
-          Options.Seeds = &Seeds;
-        }
-    CFlowSolver Solver(*IR, Context, Contracts, *Defaults, Options);
-    verifyRows(Had, Solver, Context, Types,
-               scopedReport(Root,
-                            [&](const CRowFinding &Finding) {
-                              Found.push_back(Finding);
-                            }),
-               &Credits, Defaults.get());
-    {
-      const unsigned nAsked = Defaults->nAsked;
-      std::optional<CCaptureCredits> Before;
-      if (!bNeeded) {
-        Before.emplace();
-        Before->Static = Credits.Static;
-        Before->Proven = Credits.Proven;
-        Before->EntryOf = Credits.EntryOf;
-        Before->InPlaceEntryOf = Credits.InPlaceEntryOf;
-      }
-      Solver.solve();
-      if (Before) {
-        auto SameEntries = [&] {
-          if (Before->EntryOf.size() != Credits.EntryOf.size())
-            return false;
-          for (const auto &[Key, Each] : Credits.EntryOf) {
-            const auto It = Before->EntryOf.find(Key);
-            if (It == Before->EntryOf.end() || !(It->second == Each))
-              return false;
-          }
-          return true;
-        };
-        auto SameInPlace = [&] {
-          if (Before->InPlaceEntryOf.size() != Credits.InPlaceEntryOf.size())
-            return false;
-          for (const auto &[Key, Each] : Credits.InPlaceEntryOf) {
-            const auto It = Before->InPlaceEntryOf.find(Key);
-            if (It == Before->InPlaceEntryOf.end() ||
-                It->second.bAny != Each.bAny ||
-                It->second.Entries != Each.Entries)
-              return false;
-          }
-          return true;
-        };
-        const char *Gave =
-            llvm::any_of(Found,
-                         [&](const CRowFinding &Finding) {
-                           return Declares(Finding.Annotation);
-                         })
-                ? "a finding"
-            : Defaults->nAsked != nAsked ? "a default"
-            : Solver.stats().DefaultsUnsolved ? "a default not analysed"
-            : Before->Static != Credits.Static ||
-                    Before->Proven != Credits.Proven || !SameEntries() ||
-                    !SameInPlace()
-                ? "a capture credit"
-                : nullptr;
-        if (Gave) {
-          const auto *Named = dyn_cast_or_null<NamedDecl>(Owner);
-          BodyRootsDiffer.push_back(
-              (Owner ? SM.getExpansionLoc(Owner->getLocation())
-                           .printToString(SM)
-                     : std::string("?")) +
-              " " + (Named ? Named->getQualifiedNameAsString() : "?") +
-              " (a root whose solve is skipped gave " + Gave + ")");
-        }
-      }
-    }
-    // THE BUDGET: a solve with the phase rows that passed its
-    // budget (CSolveBudget, CSolverStats::PhaseBudget) stopped and judged
-    // nothing: the root is refused for the phase rule, reported where the
-    // root warns it; its other rules are solved as without the phase rows
-    // (lowered without the lists, as every root the phase rows don't have).
-    std::unique_ptr<CFunctionIR> WithoutIR;
-    std::optional<CFlowSolver> Without;
-    // (Refused for the phase rule past the solve: a cut or an object that
-    // isn't a cell judged, below.)
-    bool bPhaseRefused = false;
-    if (Solver.overBudget()) {
-      auto bPhase = [](EAnnotation Annotation) {
-        return ruleAnnotations(Annotation).front() == EAnnotation::ActorEntries;
-      };
-      llvm::SmallVector<EAnnotation, 4> Phase;
-      for (const EAnnotation Each : Warns)
-        if (bPhase(Each))
-          Phase.push_back(Each);
-      if (!Phase.empty())
-        Refused({Owner,
-                 Solver.stats().PhaseBudgetAt.isValid()
-                     ? Solver.stats().PhaseBudgetAt
-                 : Owner ? Owner->getLocation()
-                         : SourceLocation(),
-                 SourceLocation(), phaseBudgetReason(Solver.stats().PhaseBudget),
-                 Phase});
-      Found.clear();
-      llvm::SmallVector<CRow, 16> Others;
-      for (const CRow &Row : Had)
-        if (!bPhase(Row.Annotation))
-          Others.push_back(Row);
-      if (Others.empty())
         continue;
-      CLoweringStats Facts;
-      Facts.ConstFacts = Lowering.ConstFacts;
-      Facts.bFixedFacts = Lowering.bFixedFacts;
-      Facts.bAnnotated = Lowering.bAnnotated;
-      WithoutIR = lowerRoot(Root, Context, Facts);
-      if (!WithoutIR)
+      }
+      const bool bNeeded =
+          Exclusions || !Need.Answer ? solveNeeded(Root, *IR, Asked)
+                                     : *Need.Answer;
+      if (Exclusions && Need.Answer && *Need.Answer != bNeeded) {
+        const auto *Named = dyn_cast_or_null<NamedDecl>(Owner);
+        BodyRootsDiffer.push_back(
+            (Owner ? SM.getExpansionLoc(Owner->getLocation()).printToString(SM)
+                   : std::string("?")) +
+            " " + (Named ? Named->getQualifiedNameAsString() : "?") +
+            " (a root whose solve's need, asked during its lowering, differs "
+            "from the need of its whole IR)");
+      }
+      if (!bNeeded && !Exclusions) {
+        // (A root that can give nothing: analysed, by solveNeeded.)
+        if (IR->bListFacts)
+          bAnalysed = true;
         continue;
-      Without.emplace(*WithoutIR, Context, Contracts, *Defaults);
-      verifyRows(llvm::ArrayRef<CRow>(Others), *Without, Context, Types,
+      }
+      // Its findings are kept until it is known to be analysed: a default it
+      // applies that isn't analysed (refused or failed; the solver counts each
+      // use it couldn't apply) makes the root one that isn't, refused where it
+      // applies that default (CONTRACTS.md §2.5.0 after the seventh audit).
+      std::vector<CRowFinding> Found;
+      // (D1a) A closure's root, verified after its makers (the root finder's
+      // pre-order): what they gave its captures, joined to its defaults. (A
+      // copy: the replay records the seeds of the closures this root makes.)
+      CSolverOptions Options;
+      CClosureSeeds Seeds;
+      if (Root.Kind == ERootKind::Lambda && IR->bListFacts)
+        if (const auto *Method = dyn_cast_or_null<CXXMethodDecl>(Root.Function))
+          if (const auto It = Credits.Seeds.find(Method->getParent());
+              It != Credits.Seeds.end()) {
+            Seeds = It->second;
+            Options.Seeds = &Seeds;
+          }
+      CFlowSolver Solver(*IR, Context, Contracts, Defaults->of(*IR), Options);
+      verifyRows(Had, Solver, Context, Types,
                  scopedReport(Root,
                               [&](const CRowFinding &Finding) {
                                 Found.push_back(Finding);
                               }),
-                 &Credits, Defaults.get());
-      Without->solve();
+                 &Credits, &Defaults->of(*IR));
+      {
+        const unsigned nAsked = Defaults->nAsked;
+        std::optional<CCaptureCredits> Before;
+        if (!bNeeded) {
+          Before.emplace();
+          Before->Static = Credits.Static;
+          Before->Proven = Credits.Proven;
+          Before->EntryOf = Credits.EntryOf;
+          Before->InPlaceEntryOf = Credits.InPlaceEntryOf;
+        }
+        Solver.solve();
+        if (Before) {
+          auto SameEntries = [&] {
+            if (Before->EntryOf.size() != Credits.EntryOf.size())
+              return false;
+            for (const auto &[Key, Each] : Credits.EntryOf) {
+              const auto It = Before->EntryOf.find(Key);
+              if (It == Before->EntryOf.end() || !(It->second == Each))
+                return false;
+            }
+            return true;
+          };
+          auto SameInPlace = [&] {
+            if (Before->InPlaceEntryOf.size() != Credits.InPlaceEntryOf.size())
+              return false;
+            for (const auto &[Key, Each] : Credits.InPlaceEntryOf) {
+              const auto It = Before->InPlaceEntryOf.find(Key);
+              if (It == Before->InPlaceEntryOf.end() ||
+                  It->second.bAny != Each.bAny ||
+                  It->second.Entries != Each.Entries)
+                return false;
+            }
+            return true;
+          };
+          const char *Gave =
+              llvm::any_of(Found,
+                           [&](const CRowFinding &Finding) {
+                             return Declares(Finding.Annotation);
+                           })
+                  ? "a finding"
+              : Defaults->nAsked != nAsked ? "a default"
+              : Solver.stats().DefaultsUnsolved ? "a default not analysed"
+              : Before->Static != Credits.Static ||
+                      Before->Proven != Credits.Proven || !SameEntries() ||
+                      !SameInPlace()
+                  ? "a capture credit"
+                  : nullptr;
+          if (Gave) {
+            const auto *Named = dyn_cast_or_null<NamedDecl>(Owner);
+            BodyRootsDiffer.push_back(
+                (Owner ? SM.getExpansionLoc(Owner->getLocation())
+                             .printToString(SM)
+                       : std::string("?")) +
+                " " + (Named ? Named->getQualifiedNameAsString() : "?") +
+                " (a root whose solve is skipped gave " + Gave + ")");
+          }
+        }
+      }
+      // THE BUDGET: a solve with the phase rows that passed its
+      // budget (CSolveBudget, CSolverStats::PhaseBudget) stopped and judged
+      // nothing: the root is refused for the phase rule, reported where the
+      // root warns it (only the pass with the lists has a budget; its other
+      // rules are the other pass's).
+      // (Refused for the phase rule past the solve: a cut or an object that
+      // isn't a cell judged, below.)
+      bool bPhaseRefused = false;
+      if (Solver.overBudget()) {
+        llvm::SmallVector<EAnnotation, 4> Phase;
+        for (const EAnnotation Each : Warns)
+          if (Each == EAnnotation::ActorEntries)
+            Phase.push_back(Each);
+        if (!Phase.empty())
+          Refused({Owner,
+                   Solver.stats().PhaseBudgetAt.isValid()
+                       ? Solver.stats().PhaseBudgetAt
+                   : Owner ? Owner->getLocation()
+                           : SourceLocation(),
+                   SourceLocation(), phaseBudgetReason(Solver.stats().PhaseBudget),
+                   Phase});
+        continue;
+      }
+      if (const CSolverStats &Stats = Solver.stats(); Stats.DefaultsUnsolved) {
+        if (Owner)
+          Refusals.insert(Owner);
+        if (!Warns.empty())
+          Refused({Owner,
+                   !Stats.DefaultsUnsolvedAt.empty()
+                       ? Stats.DefaultsUnsolvedAt.front()
+                   : Owner ? Owner->getLocation()
+                           : SourceLocation(),
+                   SourceLocation(),
+                   "a default argument or member initializer that isn't "
+                   "analysed",
+                   Warns});
+        continue;
+      }
+      // A dereference past the solver's path limit into an object holding a
+      // member the phase rows follow (CSolverStats::PhaseCuts): no one place
+      // names what is reached there, so the root is refused for the phase
+      // rule, reported where the root warns it.
+      // (Only where the rows judged what was cut: a root that only reads there
+      // is analysed)
+      if (const CSolverStats &Solved = Solver.stats();
+          Solved.PhaseCuts && Solved.PhaseCutsJudged) {
+        auto bPhase = [](EAnnotation Annotation) {
+          return ruleAnnotations(Annotation).front() == EAnnotation::ActorEntries;
+        };
+        llvm::SmallVector<EAnnotation, 4> Phase;
+        for (const EAnnotation Each : Warns)
+          if (bPhase(Each))
+            Phase.push_back(Each);
+        if (!Phase.empty())
+          Refused({Owner,
+                   !Solved.PhaseCutAt.empty() ? Solved.PhaseCutAt.front()
+                   : Owner                    ? Owner->getLocation()
+                                              : SourceLocation(),
+                   SourceLocation(),
+                   "a chain of pointers longer than the solver follows into "
+                   "an object holding a collection the phase rule follows",
+                   Phase});
+        llvm::erase_if(Found, [&](const CRowFinding &Finding) {
+          return bPhase(Finding.Annotation);
+        });
+        bPhaseRefused = true;
+      }
+      // A view of a followed place
+      // stored by a summarized constructor or member function into a frame
+      // object that is no cell (CSolverStats::PhaseUncelled): what it holds is
+      // lost to the solver, so the root is refused for the phase rule.
+      if (const CSolverStats &Solved = Solver.stats(); Solved.PhaseUncelled) {
+        auto bPhase = [](EAnnotation Annotation) {
+          return ruleAnnotations(Annotation).front() == EAnnotation::ActorEntries;
+        };
+        llvm::SmallVector<EAnnotation, 4> Phase;
+        for (const EAnnotation Each : Warns)
+          if (bPhase(Each))
+            Phase.push_back(Each);
+        if (!Phase.empty())
+          Refused({Owner,
+                   !Solved.PhaseUncelledAt.empty() ? Solved.PhaseUncelledAt.front()
+                   : Owner ? Owner->getLocation()
+                           : SourceLocation(),
+                   SourceLocation(),
+                   !Solved.PhaseUncelledTooLarge.empty() &&
+                           Solved.PhaseUncelledTooLarge.front()
+                       ? "an object made or set by code that keeps a view of a "
+                         "collection the phase rule follows in an object too "
+                         "large for the solver's cells"
+                       : "an object made or set by code that keeps a view of a "
+                         "collection the phase rule follows in a form the "
+                         "solver doesn't name (a union, a virtual or repeated "
+                         "base, an anonymous member)",
+                   Phase});
+        llvm::erase_if(Found, [&](const CRowFinding &Finding) {
+          return bPhase(Finding.Annotation);
+        });
+        bPhaseRefused = true;
+      }
+      if (IR->bListFacts)
+        bAnalysed = !bPhaseRefused;
+      for (const CRowFinding &Finding : Found)
+        if (Finding.FollowedInto || Finding.OutParameterOf)
+          FollowedFindings.emplace_back(Finding, ThisOrder);
+        else
+          Report(Finding);
     }
-    const CFlowSolver &Final = Without ? *Without : Solver;
-    if (const CSolverStats &Stats = Final.stats(); Stats.DefaultsUnsolved) {
-      if (Owner)
-        Refusals.insert(Owner);
-      if (!Warns.empty())
-        Refused({Owner,
-                 !Stats.DefaultsUnsolvedAt.empty()
-                     ? Stats.DefaultsUnsolvedAt.front()
-                 : Owner ? Owner->getLocation()
-                         : SourceLocation(),
-                 SourceLocation(),
-                 "a default argument or member initializer that isn't "
-                 "analysed",
-                 Warns});
-      continue;
-    }
-    // A dereference past the solver's path limit into an object holding a
-    // member the phase rows follow (CSolverStats::PhaseCuts): no one place
-    // names what is reached there, so the root is refused for the phase
-    // rule, reported where the root warns it.
-    // (Only where the rows judged what was cut: a root that only reads there
-    // is analysed)
-    if (const CSolverStats &Solved = Solver.stats();
-        !Without && Solved.PhaseCuts && Solved.PhaseCutsJudged) {
-      auto bPhase = [](EAnnotation Annotation) {
-        return ruleAnnotations(Annotation).front() == EAnnotation::ActorEntries;
-      };
-      llvm::SmallVector<EAnnotation, 4> Phase;
-      for (const EAnnotation Each : Warns)
-        if (bPhase(Each))
-          Phase.push_back(Each);
-      if (!Phase.empty())
-        Refused({Owner,
-                 !Solved.PhaseCutAt.empty() ? Solved.PhaseCutAt.front()
-                 : Owner                    ? Owner->getLocation()
-                                            : SourceLocation(),
-                 SourceLocation(),
-                 "a chain of pointers longer than the solver follows into "
-                 "an object holding a collection the phase rule follows",
-                 Phase});
-      llvm::erase_if(Found, [&](const CRowFinding &Finding) {
-        return bPhase(Finding.Annotation);
-      });
-      bPhaseRefused = true;
-    }
-    // A view of a followed place
-    // stored by a summarized constructor or member function into a frame
-    // object that is no cell (CSolverStats::PhaseUncelled): what it holds is
-    // lost to the solver, so the root is refused for the phase rule.
-    if (const CSolverStats &Solved = Solver.stats();
-        !Without && Solved.PhaseUncelled) {
-      auto bPhase = [](EAnnotation Annotation) {
-        return ruleAnnotations(Annotation).front() == EAnnotation::ActorEntries;
-      };
-      llvm::SmallVector<EAnnotation, 4> Phase;
-      for (const EAnnotation Each : Warns)
-        if (bPhase(Each))
-          Phase.push_back(Each);
-      if (!Phase.empty())
-        Refused({Owner,
-                 !Solved.PhaseUncelledAt.empty() ? Solved.PhaseUncelledAt.front()
-                 : Owner ? Owner->getLocation()
-                         : SourceLocation(),
-                 SourceLocation(),
-                 !Solved.PhaseUncelledTooLarge.empty() &&
-                         Solved.PhaseUncelledTooLarge.front()
-                     ? "an object made or set by code that keeps a view of a "
-                       "collection the phase rule follows in an object too "
-                       "large for the solver's cells"
-                     : "an object made or set by code that keeps a view of a "
-                       "collection the phase rule follows in a form the "
-                       "solver doesn't name (a union, a virtual or repeated "
-                       "base, an anonymous member)",
-                 Phase});
-      llvm::erase_if(Found, [&](const CRowFinding &Finding) {
-        return bPhase(Finding.Annotation);
-      });
-      bPhaseRefused = true;
-    }
-    bAnalysed = !Without && !bPhaseRefused && IR->bListFacts;
-    for (const CRowFinding &Finding : Found)
-      if (Finding.FollowedInto || Finding.OutParameterOf)
-        FollowedFindings.emplace_back(Finding, ThisOrder);
-      else
-        Report(Finding);
   }
   // (F1b) A keeping into a closure's capture is followed into the closure's
   // body: its findings are made only when a root of that closure isn't
