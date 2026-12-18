@@ -1941,14 +1941,14 @@ static CSelected selectedOperation(const CXXRecordDecl *Class,
       return false;
     };
     if (Construct) {
-      for (const CXXConstructorDecl *Constructor : snapshotOf(Class->ctors()))
+      for (const CXXConstructorDecl *Constructor : Class->ctors())
         if ((Move ? Constructor->isMoveConstructor()
                   : Constructor->isCopyConstructor()) &&
             Consider(Constructor))
           return Constructor;
       return Other;
     }
-    for (const CXXMethodDecl *Method : snapshotOf(Class->methods()))
+    for (const CXXMethodDecl *Method : Class->methods())
       if ((Move ? Method->isMoveAssignmentOperator()
                 : Method->isCopyAssignmentOperator()) &&
           Consider(Method))
@@ -2050,7 +2050,7 @@ static void memberwiseChanged(const CXXRecordDecl *Class, EMemberwise Kind,
   };
   for (const CXXBaseSpecifier &Base : Class->bases())
     Into(Base.getType());
-  for (const FieldDecl *Field : snapshotOf(Class->fields())) {
+  for (const FieldDecl *Field : Class->fields()) {
     if (Field->getType()->isReferenceType())
       continue;
     if (isFixedField(Field) &&
@@ -2100,7 +2100,7 @@ static bool sourceChangedOf(QualType Type, EMemberwise Kind,
   for (const CXXBaseSpecifier &Base : Class->bases())
     if (sourceChanged(Base.getType(), Kind, Context))
       return true;
-  for (const FieldDecl *Field : snapshotOf(Class->fields()))
+  for (const FieldDecl *Field : Class->fields())
     if (!Field->getType()->isReferenceType() &&
         sourceChanged(Field->getType(), Kind, Context))
       return true;
@@ -2151,7 +2151,7 @@ static bool ownSwap(const CXXRecordDecl *Class) {
       Function = Template->getTemplatedDecl();
     return Takes(Function) && !Function->isDeleted();
   };
-  for (const FriendDecl *Friend : snapshotOf(Class->friends()))
+  for (const FriendDecl *Friend : Class->friends())
     if (const NamedDecl *Named = Friend->getFriendDecl();
         Named && Usable(Named))
       return true;
@@ -2349,7 +2349,7 @@ bool holdsCallableAnywhere(QualType Of, const ASTContext &Context) {
     for (const CXXBaseSpecifier &Base : Class->bases())
       if (HoldsCallable(Base.getType(), Depth + 1))
         return true;
-    for (const FieldDecl *Field : snapshotOf(Class->fields()))
+    for (const FieldDecl *Field : Class->fields())
       if (HoldsCallable(Field->getType(), Depth + 1))
         return true;
     return false;
@@ -2843,7 +2843,7 @@ misplacedKeepsGivenFunction(const FunctionDecl *Function) {
   // whose copy of it is inherited (round 331).
   const FunctionDecl *Annotated =
       Written == Function ? Written : Written->getFirstDecl();
-  if (!llvm::any_of(snapshotOf(Annotated->specific_attrs<AnnotateAttr>()),
+  if (!llvm::any_of(Annotated->specific_attrs<AnnotateAttr>(),
                     [](const AnnotateAttr *Attribute) {
                       return Attribute->getAnnotation() ==
                                  AnnotationKeepsGivenFunction &&

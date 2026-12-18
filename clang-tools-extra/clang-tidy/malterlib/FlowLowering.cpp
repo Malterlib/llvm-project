@@ -250,7 +250,7 @@ bool implicitNoexcept(const CXXRecordDecl *Class) {
   for (const CXXBaseSpecifier &Base : Class->vbases())
     if (Throws(Base.getType()))
       return false;
-  for (const FieldDecl *Field : snapshotOf(Class->fields()))
+  for (const FieldDecl *Field : Class->fields())
     if (Throws(Field->getType()))
       return false;
   return true;
@@ -1861,8 +1861,7 @@ private:
 bool annotatedDeclaration(const Decl *Declared) {
   if (!Declared)
     return false;
-  for (const auto *Annotation :
-       snapshotOf(Declared->specific_attrs<AnnotateAttr>()))
+  for (const auto *Annotation : Declared->specific_attrs<AnnotateAttr>())
     if (Annotation->getAnnotation().starts_with("malterlib-"))
       return true;
   return false;
@@ -6743,7 +6742,7 @@ COperand CLowering::constantValue(unsigned Ctx, const Stmt *Source,
                       Written, bForms);
       ++iBase;
     }
-    for (const FieldDecl *Field : snapshotOf(Class->fields()))
+    for (const FieldDecl *Field : Class->fields())
       if (Field->getFieldIndex() < Value.getStructNumFields() &&
           !Field->isUnnamedBitField())
         constantValue(Ctx, Source, Value.getStructField(Field->getFieldIndex()),
@@ -7857,7 +7856,7 @@ COperand CLowering::of(unsigned Ctx, const CXXCatchStmt *S) {
       Copy = Chosen->getConstructor();
     else if (const auto *Class = Parameter->getType()->getAsCXXRecordDecl();
              Class && Class->hasDefinition())
-      for (const CXXConstructorDecl *Constructor : snapshotOf(Class->ctors()))
+      for (const CXXConstructorDecl *Constructor : Class->ctors())
         if (Constructor->isCopyConstructor() && !Constructor->isDeleted()) {
           Copy = Constructor;
           break;
@@ -9424,7 +9423,7 @@ void CLowering::foldReferences() {
       return Variable && !isa<ParmVarDecl>(Variable) &&
              Variable->getType()->isReferenceType() &&
              Variable->hasLocalStorage() && !Variable->isInitCapture() &&
-             llvm::none_of(snapshotOf(Variable->specific_attrs<AnnotateAttr>()),
+             llvm::none_of(Variable->specific_attrs<AnnotateAttr>(),
                            [](const AnnotateAttr *Annotation) {
                              return Annotation->getAnnotation().starts_with(
                                  "malterlib-");
@@ -10093,8 +10092,7 @@ std::vector<CRoot> rootsOf(ASTContext &Context, CExclusions *Exclusions,
     bool VisitDecl(Decl *D) {
       Reached.insert(D);
       if (Annotated && D->hasAttrs())
-        for (const auto *Annotation :
-             snapshotOf(D->specific_attrs<AnnotateAttr>()))
+        for (const auto *Annotation : D->specific_attrs<AnnotateAttr>())
           if (Annotation->getAnnotation().starts_with("malterlib-")) {
             if (SeenAnnotated.insert(D).second)
               Annotated->push_back(D);
@@ -10637,7 +10635,7 @@ std::vector<CRoot> rootsOf(ASTContext &Context, CExclusions *Exclusions,
     llvm::DenseSet<const Decl *> Walked;
     while (!Work.empty()) {
       const auto [In, bInUnused] = Work.pop_back_val();
-      for (const Decl *Each : snapshotOf(In->decls())) {
+      for (const Decl *Each : In->decls()) {
         if (const auto *Template = dyn_cast<FunctionTemplateDecl>(Each)) {
           for (const FunctionDecl *Function :
                snapshotOf(Template->specializations()))
@@ -10694,7 +10692,10 @@ std::vector<CRoot> rootsOf(ASTContext &Context, CExclusions *Exclusions,
   // lambda as a non-type template argument, the type of `decltype(lambda)`
   // as a type argument). Of the whole translation unit only.
   if (Within.empty())
-    for (const Type *Each : snapshotOf(Context.getTypes())) {
+    // (By index, the size read each turn: what is asked below can load types
+    // from a precompiled header, which grows the list and can move it.)
+    for (size_t iType = 0; iType < Context.getTypes().size(); ++iType) {
+      const Type *Each = Context.getTypes()[iType];
       const auto *Class =
           isa<RecordType>(Each) ? Each->getAsCXXRecordDecl() : nullptr;
       if (!Class || !Class->isLambda() || Class->isDependentContext() ||
@@ -10827,7 +10828,7 @@ bool hasThreadStorage(const VarDecl *Variable) {
   // OpenMP `threadprivate` variable, which getTLSKind knows only where
   // OpenMP uses TLS for it. On any declaration of the variable: a pragma
   // marks the declaration it follows.
-  for (const VarDecl *Each : snapshotOf(Variable->redecls()))
+  for (const VarDecl *Each : Variable->redecls())
     if (Each->getTLSKind() != VarDecl::TLS_None ||
         Each->hasAttr<OMPThreadPrivateDeclAttr>())
       return true;
@@ -11196,7 +11197,7 @@ const CXXMethodDecl *inlinedOperator(const LambdaExpr *Lambda,
   // its declaration (SOLVER.md §9): its body is verified as
   // a function's.
   auto Annotated = [](const Decl *Declared) {
-    return llvm::any_of(snapshotOf(Declared->specific_attrs<AnnotateAttr>()),
+    return llvm::any_of(Declared->specific_attrs<AnnotateAttr>(),
                         [](const AnnotateAttr *Annotation) {
                           return Annotation->getAnnotation().starts_with(
                               "malterlib-");

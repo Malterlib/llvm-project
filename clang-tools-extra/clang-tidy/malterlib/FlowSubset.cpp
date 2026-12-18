@@ -6,7 +6,6 @@
 //
 //===----------------------------------------------------------------------===//
 
-#include "ASTSnapshot.h"
 #include "CoroutineUtils.h"
 #include "FlowLowering.h"
 #include "clang/AST/ASTContext.h"
@@ -1248,7 +1247,7 @@ public:
       return true;
     if (const auto *Record = E->getType()->getAsRecordDecl()) {
       unsigned i = 0;
-      for (const FieldDecl *Field : snapshotOf(Record->fields())) {
+      for (const FieldDecl *Field : Record->fields()) {
         if (i >= E->getNumInits())
           break;
         boundView(Field->getType(), E->getInit(i++));
@@ -1387,8 +1386,7 @@ public:
       bFound = true;
       return false;
     }
-    for (const auto *Annotation :
-         snapshotOf(D->specific_attrs<AnnotateAttr>())) {
+    for (const auto *Annotation : D->specific_attrs<AnnotateAttr>()) {
       if (!Annotation->getAnnotation().starts_with("malterlib-"))
         continue;
       if (Wanted(D)) {

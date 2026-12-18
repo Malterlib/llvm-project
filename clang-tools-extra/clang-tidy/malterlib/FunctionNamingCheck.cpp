@@ -80,13 +80,13 @@ static bool overridesInInstantiation(const CXXMethodDecl *Method) {
           return false;
         // Of those clang instantiated from it (isInstanceOf), not an
         // explicit specialization of the member, which is written out.
-        for (const CXXMethodDecl *Instance : snapshotOf(Class->methods()))
+        for (const CXXMethodDecl *Instance : Class->methods())
           if (isInstanceOf(Instance, Method)) {
             Instantiated = true;
             if (Instance->size_overridden_methods() > 0)
               return true;
           }
-        for (const Decl *Member : snapshotOf(Class->decls())) {
+        for (const Decl *Member : Class->decls()) {
           if (const auto *Nested = dyn_cast<CXXRecordDecl>(Member);
               Nested && !Nested->isImplicit() &&
               Overrides(Nested, Depth + 1))
@@ -126,9 +126,9 @@ static std::optional<bool>
 namedAsMemberFunction(const CXXMethodDecl *Method,
                       const CXXRecordDecl *&DecidedBy) {
   auto Annotated = [](const Decl *D) {
-    for (const Decl *Redeclaration : snapshotOf(D->redecls()))
+    for (const Decl *Redeclaration : D->redecls())
       for (const auto *Attribute :
-           snapshotOf(Redeclaration->specific_attrs<AnnotateAttr>()))
+           Redeclaration->specific_attrs<AnnotateAttr>())
         if (Attribute->getAnnotation() == "malterlib-named-as-member-function")
           return true;
     return false;

@@ -102,17 +102,15 @@ static bool firstDeclarationKind(StringRef Kind) {
 static const AnnotateAttr *ownAnnotation(const Decl *D, StringRef Kind) {
   if (firstDeclarationKind(Kind) && isa<FunctionDecl>(D)) {
     for (const auto *Attribute :
-         snapshotOf(D->getCanonicalDecl()->specific_attrs<AnnotateAttr>()))
+         D->getCanonicalDecl()->specific_attrs<AnnotateAttr>())
       if (Attribute->getAnnotation() == Kind)
         return Attribute;
     return nullptr;
   }
-  for (const Decl *Redeclaration : snapshotOf(D->redecls())) {
-    for (const auto *Attribute :
-         snapshotOf(Redeclaration->specific_attrs<AnnotateAttr>())) {
+  for (const Decl *Redeclaration : D->redecls()) {
+    for (const auto *Attribute : Redeclaration->specific_attrs<AnnotateAttr>())
       if (Attribute->getAnnotation() == Kind)
         return Attribute;
-    }
   }
   return nullptr;
 }
@@ -257,13 +255,12 @@ static const AnnotateAttr *ownWrittenAnnotation(const Decl *D, StringRef Kind) {
   if (!Original)
     return ownAnnotation(D, Kind);
   llvm::SmallVector<SourceLocation, 2> Places;
-  for (const Decl *Each : snapshotOf(Original->redecls()))
+  for (const Decl *Each : Original->redecls())
     Places.push_back(Each->getLocation());
-  for (const Decl *Redeclaration : snapshotOf(D->redecls())) {
+  for (const Decl *Redeclaration : D->redecls()) {
     if (llvm::is_contained(Places, Redeclaration->getLocation()))
       continue;
-    for (const auto *Attribute :
-         snapshotOf(Redeclaration->specific_attrs<AnnotateAttr>()))
+    for (const auto *Attribute : Redeclaration->specific_attrs<AnnotateAttr>())
       if (Attribute->getAnnotation() == Kind && !Attribute->isInherited())
         return Attribute;
   }
@@ -316,7 +313,7 @@ overrideClosure(const CXXMethodDecl *Method) {
   llvm::SmallPtrSet<const CXXMethodDecl *, 8> Visited{Method};
   for (size_t iMethod = 0; iMethod < Closure.size(); ++iMethod)
     for (const CXXMethodDecl *Overridden :
-         Closure[iMethod]->overridden_methods())
+         snapshotOf(Closure[iMethod]->overridden_methods()))
       if (Visited.insert(Overridden).second)
         Closure.push_back(Overridden);
   return Closure;
@@ -388,7 +385,7 @@ static bool parameterFact(const FunctionDecl *Function, unsigned iParameter,
   unsigned iOf = iParameter;
   for (const FunctionDecl *Of = Canonical; Of && !Found && Depth < 8;
        ++Depth) {
-    for (const FunctionDecl *Redeclaration : snapshotOf(Of->redecls()))
+    for (const FunctionDecl *Redeclaration : Of->redecls())
       if (const ParmVarDecl *Parameter = parameterAt(Redeclaration, iOf);
           Parameter && ownAnnotation(Parameter, Kind))
         Found = true;
@@ -548,10 +545,9 @@ bool bodilessFunction(const FunctionDecl *Function) {
     return false;
   if (const FunctionDecl *Pattern = Function->getTemplateInstantiationPattern())
     Function = Pattern;
-  return llvm::any_of(snapshotOf(Function->redecls()),
-                      [](const FunctionDecl *Each) {
-                        return Each->isDeleted() || Each->isDefaulted();
-                      });
+  return llvm::any_of(Function->redecls(), [](const FunctionDecl *Each) {
+    return Each->isDeleted() || Each->isDefaulted();
+  });
 }
 
 bool verifiedOnBody(StringRef Kind, bool OnParameter) {
@@ -573,7 +569,7 @@ const AnnotateAttr *bodilessMisuse(const FunctionDecl *Function,
   auto Written = [&](const Decl *D, bool OnParameter) -> const AnnotateAttr * {
     if (!verifiedOnBody(Kind, OnParameter))
       return nullptr;
-    for (const auto *Attribute : snapshotOf(D->specific_attrs<AnnotateAttr>()))
+    for (const auto *Attribute : D->specific_attrs<AnnotateAttr>())
       if (Attribute->getAnnotation() == Kind && !Attribute->isInherited())
         return Attribute;
     return nullptr;
@@ -628,21 +624,19 @@ const AnnotateAttr *statedAnnotation(const FunctionDecl *Function,
           dyn_cast_or_null<FunctionDecl>(specializedOriginal(Function));
       llvm::SmallVector<SourceLocation, 2> TemplatePlaces;
       if (Template)
-        for (const FunctionDecl *Redeclaration :
-             snapshotOf(Template->redecls())) {
+        for (const FunctionDecl *Redeclaration : Template->redecls()) {
           TemplatePlaces.push_back(Redeclaration->getLocation());
           const Decl *Of = iParameter ? static_cast<const Decl *>(parameterAt(
                                             Redeclaration, *iParameter))
                                       : Redeclaration;
           if (Of)
-            for (const auto *Attribute :
-                 snapshotOf(Of->specific_attrs<AnnotateAttr>()))
+            for (const auto *Attribute : Of->specific_attrs<AnnotateAttr>())
               if (Attribute->getAnnotation() == Kind)
                 Inherited.push_back(Attribute->getLocation());
         }
       const SourceManager &SM = Function->getASTContext().getSourceManager();
       const FunctionDecl *Written = nullptr;
-      for (const FunctionDecl *Each : snapshotOf(Function->redecls()))
+      for (const FunctionDecl *Each : Function->redecls())
         if (!llvm::is_contained(TemplatePlaces, Each->getLocation()) &&
             (!Written || SM.isBeforeInTranslationUnit(Each->getLocation(),
                                                       Written->getLocation())))
@@ -655,7 +649,7 @@ const AnnotateAttr *statedAnnotation(const FunctionDecl *Function,
                    : First;
     if (!Of)
       return nullptr;
-    for (const auto *Attribute : snapshotOf(Of->specific_attrs<AnnotateAttr>()))
+    for (const auto *Attribute : Of->specific_attrs<AnnotateAttr>())
       if (Attribute->getAnnotation() == Kind && !Attribute->isInherited() &&
           !llvm::is_contained(Inherited, Attribute->getLocation()))
         return Attribute;
@@ -683,16 +677,15 @@ bool statedOnlyLater(const FunctionDecl *Function,
   if (writtenSpecialization(Function))
     if (const auto *Template =
             dyn_cast_or_null<FunctionDecl>(specializedOriginal(Function)))
-      for (const FunctionDecl *Redeclaration : snapshotOf(Template->redecls()))
+      for (const FunctionDecl *Redeclaration : Template->redecls())
         if (const Decl *Each =
                 iParameter ? static_cast<const Decl *>(
                                  parameterAt(Redeclaration, *iParameter))
                            : Redeclaration)
-          for (const auto *Attribute :
-               snapshotOf(Each->specific_attrs<AnnotateAttr>()))
+          for (const auto *Attribute : Each->specific_attrs<AnnotateAttr>())
             Inherited.push_back(Attribute->getLocation());
   return Of &&
-         llvm::any_of(snapshotOf(Of->specific_attrs<AnnotateAttr>()),
+         llvm::any_of(Of->specific_attrs<AnnotateAttr>(),
                       [&](const AnnotateAttr *Attribute) {
                         return Attribute->getAnnotation() == Kind &&
                                !Attribute->isInherited() &&
@@ -1047,7 +1040,7 @@ bool annotatedLambda(const LambdaExpr *Lambda, StringRef Kind) {
   if (!Operator)
     return false;
   auto Has = [&](const Decl *D) {
-    return llvm::any_of(snapshotOf(D->specific_attrs<AnnotateAttr>()),
+    return llvm::any_of(D->specific_attrs<AnnotateAttr>(),
                         [&](const AnnotateAttr *Attribute) {
                           return Attribute->getAnnotation() == Kind;
                         });
@@ -1186,7 +1179,7 @@ bool staticStorageStated(const Decl *D) {
     return statedAnnotation(Function, std::nullopt, AnnotationStaticStorage);
   // Of a variable, on its first declaration itself.
   auto OwnStated = [](const Decl *First) {
-    return llvm::any_of(snapshotOf(First->specific_attrs<AnnotateAttr>()),
+    return llvm::any_of(First->specific_attrs<AnnotateAttr>(),
                         [](const AnnotateAttr *Attribute) {
                           return Attribute->getAnnotation() ==
                                  AnnotationStaticStorage;
@@ -1199,17 +1192,15 @@ bool staticStorageStated(const Decl *D) {
     // the class's instantiation from the template's.
     if (Variable->isStaticDataMember() &&
         Variable->getTemplateSpecializationKind() == TSK_ExplicitSpecialization)
-      return llvm::any_of(
-          snapshotOf(Variable->redecls()), [&](const VarDecl *Each) {
-            return Each->isOutOfLine() &&
-                   llvm::any_of(
-                       snapshotOf(Each->specific_attrs<AnnotateAttr>()),
-                       [](const AnnotateAttr *Attribute) {
-                         return !Attribute->isInherited() &&
-                                Attribute->getAnnotation() ==
-                                    AnnotationStaticStorage;
-                       });
-          });
+      return llvm::any_of(Variable->redecls(), [&](const VarDecl *Each) {
+        return Each->isOutOfLine() &&
+               llvm::any_of(Each->specific_attrs<AnnotateAttr>(),
+                            [](const AnnotateAttr *Attribute) {
+                              return !Attribute->isInherited() &&
+                                     Attribute->getAnnotation() ==
+                                         AnnotationStaticStorage;
+                            });
+      });
     const VarDecl *First = Variable->getFirstDecl();
     if (const VarDecl *Pattern = First->getTemplateInstantiationPattern())
       First = Pattern->getFirstDecl();
@@ -1267,7 +1258,7 @@ namedClassOf(const FieldDecl *Field,
       return nullptr;
     // (The anonymous member of the class around it whose type it is.)
     const FieldDecl *Member = nullptr;
-    for (const FieldDecl *Each : snapshotOf(Outer->fields()))
+    for (const FieldDecl *Each : Outer->fields())
       if (const RecordDecl *Of = Each->getType()->getAsRecordDecl();
           Each->isAnonymousStructOrUnion() && Of &&
           Of->getCanonicalDecl() == Record->getCanonicalDecl())
@@ -1363,7 +1354,7 @@ const FieldDecl *entriesOfDeclaration(const Decl *D) {
 std::optional<std::pair<unsigned, unsigned>>
 twicePhaseMisuse(const Decl *D, StringRef Kind) {
   const AnnotateAttr *First = nullptr;
-  for (const auto *Attribute : snapshotOf(D->specific_attrs<AnnotateAttr>())) {
+  for (const auto *Attribute : D->specific_attrs<AnnotateAttr>()) {
     if (Attribute->getAnnotation() != Kind || Attribute->isInherited())
       continue;
     if (!First)
@@ -1395,7 +1386,7 @@ bool phaseEntryMisuse(const FunctionDecl *Function) {
         !Visited.insert(Record->getDefinition()).second)
       continue;
     Record = Record->getDefinition();
-    for (const Decl *Member : snapshotOf(Record->decls())) {
+    for (const Decl *Member : Record->decls()) {
       const Decl *Declared = Member;
       if (const auto *Template = dyn_cast<FunctionTemplateDecl>(Member))
         Declared = Template->getTemplatedDecl();
@@ -1457,8 +1448,7 @@ laterPhaseMisuse(const FunctionDecl *Function, StringRef Kind) {
   if (First == Function)
     return std::nullopt;
   const AnnotateAttr *Written = nullptr;
-  for (const auto *Attribute :
-       snapshotOf(Function->specific_attrs<AnnotateAttr>()))
+  for (const auto *Attribute : Function->specific_attrs<AnnotateAttr>())
     if (Attribute->getAnnotation() == Kind && !Attribute->isInherited())
       Written = Attribute;
   if (!Written)
@@ -2293,7 +2283,7 @@ unsigned startedPhases(const Stmt *S, const ASTContext &Context,
           Definition && Definition->getBody() &&
           Helpers.insert({Definition, 0}).second)
         Started(Definition->getBody());
-    for (const FieldDecl *Field : snapshotOf(Record->fields()))
+    for (const FieldDecl *Field : Record->fields())
       if (!Field->getType()->isReferenceType())
         Destroyed(
             Field->getType()->getBaseElementTypeUnsafe()->getAsCXXRecordDecl());
@@ -2631,7 +2621,7 @@ unsigned destructionStartedPhases(const CXXRecordDecl *Record,
           Definition && Definition->getBody())
         Phases |= startedPhases(Definition->getBody(), Context,
                                 /*ThisForeign=*/true);
-    for (const FieldDecl *Field : snapshotOf(Class->fields()))
+    for (const FieldDecl *Field : Class->fields())
       if (!Field->getType()->isReferenceType())
         Visit(
             Field->getType()->getBaseElementTypeUnsafe()->getAsCXXRecordDecl());

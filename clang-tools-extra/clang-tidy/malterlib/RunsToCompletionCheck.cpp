@@ -7,6 +7,7 @@
 //===----------------------------------------------------------------------===//
 
 #include "RunsToCompletionCheck.h"
+#include "ASTSnapshot.h"
 #include "CheckedAccess.h"
 #include "CoroutineUtils.h"
 #include "RunsToCompletion.h"
@@ -231,7 +232,8 @@ void RunsToCompletionCheck::checkOverride(const FunctionDecl *Function) {
   const auto *Method = dyn_cast<CXXMethodDecl>(Function);
   if (!Method || !isJoinedByCallers(Method) || !returnsFuture(Method))
     return;
-  for (const CXXMethodDecl *Overridden : Method->overridden_methods()) {
+  for (const CXXMethodDecl *Overridden :
+       snapshotOf(Method->overridden_methods())) {
     if (isRunsToCompletion(Overridden))
       continue;
     diag(Method->getLocation(),

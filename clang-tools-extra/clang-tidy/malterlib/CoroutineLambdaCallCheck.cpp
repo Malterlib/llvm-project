@@ -237,7 +237,7 @@ void CoroutineLambdaCallCheck::check(const MatchFinder::MatchResult &Result) {
     // written declaration.
     if (!isLambdaFunction(Function) && !Function->isTemplateInstantiation())
       for (const ParmVarDecl *Parameter : Function->parameters()) {
-        if (!llvm::any_of(snapshotOf(Parameter->specific_attrs<AnnotateAttr>()),
+        if (!llvm::any_of(Parameter->specific_attrs<AnnotateAttr>(),
                           [](const AnnotateAttr *Attribute) {
                             return Attribute->getAnnotation() ==
                                    AnnotationRunsGivenFunctionInPlace;
@@ -257,7 +257,7 @@ void CoroutineLambdaCallCheck::check(const MatchFinder::MatchResult &Result) {
                  llvm::any_of(
                      Function->parameters(), [](const ParmVarDecl *Other) {
                        return llvm::any_of(
-                           snapshotOf(Other->specific_attrs<AnnotateAttr>()),
+                           Other->specific_attrs<AnnotateAttr>(),
                            [](const AnnotateAttr *Attribute) {
                              return Attribute->getAnnotation() ==
                                     AnnotationKeepsGivenFunction;
@@ -350,7 +350,8 @@ void CoroutineLambdaCallCheck::check(const MatchFinder::MatchResult &Result) {
         Indices.push_back(Parameter->getFunctionScopeIndex());
       return Indices;
     };
-    for (const CXXMethodDecl *Overridden : Override->overridden_methods())
+    for (const CXXMethodDecl *Overridden :
+         snapshotOf(Override->overridden_methods()))
       for (unsigned i = 0; i < Override->getNumParams() &&
                            i < Overridden->getNumParams();
            ++i)
@@ -361,7 +362,8 @@ void CoroutineLambdaCallCheck::check(const MatchFinder::MatchResult &Result) {
                "(DMibRunsGivenFunctionInPlace) as the same parameter of %2, "
                "which it overrides, is; declare them the same")
               << Override->getParamDecl(i) << Override << Overridden;
-    for (const CXXMethodDecl *Overridden : Override->overridden_methods())
+    for (const CXXMethodDecl *Overridden :
+         snapshotOf(Override->overridden_methods()))
       if (keepsGivenFunction(Overridden) != keepsGivenFunction(Override) ||
           Kept(Overridden) != Kept(Override))
         diag(Override->getLocation(),

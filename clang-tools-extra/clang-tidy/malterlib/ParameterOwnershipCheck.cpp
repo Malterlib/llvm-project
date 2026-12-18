@@ -1151,7 +1151,7 @@ memberValuesOfLocal(const MemberExpr *Member) {
   } else {
     // After the bases, in the order of the fields.
     unsigned iInit = Record->getNumBases();
-    for (const FieldDecl *Other : snapshotOf(Record->fields())) {
+    for (const FieldDecl *Other : Record->fields()) {
       if (Other->isUnnamedBitField())
         continue;
       if (Other == Field) {
@@ -2446,7 +2446,7 @@ static bool keptOnlyUnused(const Expr *Init,
     if (Record->getNumBases())
       return false;
     unsigned iInit = 0;
-    for (const FieldDecl *Field : snapshotOf(Record->fields())) {
+    for (const FieldDecl *Field : Record->fields()) {
       if (Field->isUnnamedBitField())
         continue;
       if (iInit >= List->getNumInits())
@@ -3931,7 +3931,7 @@ static bool releasesOnDestructionUncached(const CXXRecordDecl *Record) {
     // something defines or deletes its copy constructor too, since copying it
     // as is would release it twice, so one copied as is, like a view, doesn't.
     const bool CopiedAsIs =
-        llvm::any_of(snapshotOf(Record->ctors()),
+        llvm::any_of(Record->ctors(),
                      [](const CXXConstructorDecl *Constructor) {
                        return Constructor->isCopyConstructor() &&
                               !Constructor->isUserProvided() &&
@@ -4350,7 +4350,7 @@ static bool releasesOnDestructionUncached(const CXXRecordDecl *Record) {
   // Not the members of a union, which its destructor destroys only
   // explicitly.
   if (!Record->isUnion())
-    for (const FieldDecl *Field : snapshotOf(Record->fields()))
+    for (const FieldDecl *Field : Record->fields())
       if (releasesOnDestruction(Field->getType()
                                     ->getBaseElementTypeUnsafe()
                                     ->getAsCXXRecordDecl()))

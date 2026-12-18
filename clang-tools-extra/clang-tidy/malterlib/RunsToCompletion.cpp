@@ -7,7 +7,6 @@
 //===----------------------------------------------------------------------===//
 
 #include "RunsToCompletion.h"
-#include "ASTSnapshot.h"
 #include "ActorAnnotations.h"
 #include "CheckedAccess.h"
 #include "CoroutineUtils.h"
@@ -2245,7 +2244,7 @@ static bool decideCapturesExceptions(const FunctionDecl *Function) {
                                   : integerConstantExprOf(Flags, Context);
     if (!Value)
       return true;
-    for (const EnumConstantDecl *Enumerator : snapshotOf(Enum->enumerators()))
+    for (const EnumConstantDecl *Enumerator : Enum->enumerators())
       if (identifierTextOf(Enumerator).contains("CaptureExceptions") ||
           identifierTextOf(Enumerator).contains("CaptureMalterlibExceptions"))
         if (haveBitInCommon(*Value, Enumerator->getInitVal()))
@@ -2270,8 +2269,7 @@ static bool decideCapturesExceptions(const FunctionDecl *Function) {
     const EnumDecl *Enum = Argument.getIntegralType()->getAsEnumDecl();
     return Enum &&
            llvm::any_of(
-               snapshotOf(Enum->enumerators()),
-               [&](const EnumConstantDecl *Enumerator) {
+               Enum->enumerators(), [&](const EnumConstantDecl *Enumerator) {
                  return (identifierTextOf(Enumerator).contains("CaptureExceptions") ||
                          identifierTextOf(Enumerator).contains(
                              "CaptureMalterlibExceptions")) &&

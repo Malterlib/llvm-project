@@ -346,7 +346,7 @@ void CTypeSummary::CImpl::collectTrusted() {
     // The accessors first: whether the class is an owner (a match of its
     // name) is asked only of one that has such an accessor.
     llvm::SmallVector<const clang::Type *, 4> Results;
-    for (const CXXMethodDecl *Method : snapshotOf(Class->methods())) {
+    for (const CXXMethodDecl *Method : Class->methods()) {
       if (!isIteratorAccessorName(Method))
         continue;
       const QualType Result =
@@ -375,7 +375,7 @@ void CTypeSummary::CImpl::collectTrusted() {
   };
   while (!Work.empty()) {
     const DeclContext *At = Work.pop_back_val();
-    for (const Decl *Each : snapshotOf(At->decls())) {
+    for (const Decl *Each : At->decls()) {
       if (isa<NamespaceDecl, LinkageSpecDecl, ExportDecl>(Each))
         Work.push_back(cast<DeclContext>(Each));
       else if (const auto *Template = dyn_cast<ClassTemplateDecl>(Each)) {
@@ -414,8 +414,7 @@ bool CTypeSummary::CImpl::isCoroutineClass(const CXXRecordDecl *Class,
   }
   if (!bStdFound) {
     bStdFound = true;
-    for (const Decl *Each :
-         snapshotOf(Context.getTranslationUnitDecl()->decls()))
+    for (const Decl *Each : Context.getTranslationUnitDecl()->decls())
       if (const auto *Namespace = dyn_cast<NamespaceDecl>(Each);
           Namespace && Namespace->isStdNamespace())
         StdNamespace = Namespace;
@@ -626,7 +625,7 @@ void CTypeSummary::CImpl::kinds(CTypeRecord &Record) {
   }
   for (const CXXBaseSpecifier &Base : Class->bases())
     Record.Contained.push_back(CFixpoint::keyOf(Base.getType()));
-  for (const FieldDecl *Field : snapshotOf(Class->fields()))
+  for (const FieldDecl *Field : Class->fields())
     Record.Contained.push_back(CFixpoint::keyOf(Field->getType()));
   for (const QualType Argument : Arguments)
     Record.Contained.push_back(CFixpoint::keyOf(Argument));
@@ -757,7 +756,7 @@ CStep CTypeSummary::CImpl::referStep(QualType Type) {
       continue;
     Step.Next.push_back(Base.getType());
   }
-  for (const FieldDecl *Field : snapshotOf(Class->fields())) {
+  for (const FieldDecl *Field : Class->fields()) {
     const QualType FieldType = Field->getType();
     if ((FieldType->isPointerType() || FieldType->isReferenceType()) &&
         !FieldType->isFunctionPointerType() &&
@@ -811,7 +810,7 @@ CStep CTypeSummary::CImpl::staticStep(QualType Type) {
       continue;
     Step.Next.push_back(Base.getType());
   }
-  for (const FieldDecl *Field : snapshotOf(Class->fields())) {
+  for (const FieldDecl *Field : Class->fields()) {
     const QualType FieldType = Field->getType();
     const std::string Member = ClassName + "::" + Field->getNameAsString();
     if (Field->isMutable() && !FieldType->isArithmeticType() &&
@@ -844,7 +843,7 @@ CStep CTypeSummary::CImpl::staticStep(QualType Type) {
   // data is exempt: what each gives can't carry what isn't static, none is
   // C variadic, and none of its parameters can refer or hold a callable.
   llvm::SmallVector<const CXXMethodDecl *, 8> Virtuals;
-  for (const CXXMethodDecl *Method : snapshotOf(Class->methods()))
+  for (const CXXMethodDecl *Method : Class->methods())
     if (Method->isVirtual())
       Virtuals.push_back(Method);
   llvm::SmallVector<const CXXRecordDecl *, 4> Links;
@@ -852,12 +851,12 @@ CStep CTypeSummary::CImpl::staticStep(QualType Type) {
     if (const CXXRecordDecl *BaseClass = classOf(Base.getType());
         BaseClass && malterlib::intrusiveLink(BaseClass))
       Links.push_back(BaseClass);
-  for (const FieldDecl *Field : snapshotOf(Class->fields()))
+  for (const FieldDecl *Field : Class->fields())
     if (const CXXRecordDecl *FieldClass = classOf(Field->getType());
         FieldClass && malterlib::intrusiveLink(FieldClass))
       Links.push_back(FieldClass);
   for (unsigned iLink = 0; iLink < Links.size(); ++iLink) {
-    for (const CXXMethodDecl *Method : snapshotOf(Links[iLink]->methods()))
+    for (const CXXMethodDecl *Method : Links[iLink]->methods())
       if (Method->isVirtual())
         Virtuals.push_back(Method);
     for (const CXXBaseSpecifier &Base : Links[iLink]->bases())
@@ -964,7 +963,7 @@ bool CTypeSummary::CImpl::canHold(QualType Holder, QualType Held,
 COperation CTypeSummary::CImpl::operation(const CXXRecordDecl *Class,
                                           bool bMove, bool bAssignment) {
   COperation Result;
-  for (const CXXMethodDecl *Method : snapshotOf(Class->methods())) {
+  for (const CXXMethodDecl *Method : Class->methods()) {
     const auto *Constructor = dyn_cast<CXXConstructorDecl>(Method);
     const bool bIs =
         bAssignment ? (bMove ? Method->isMoveAssignmentOperator()
@@ -1055,7 +1054,7 @@ COperation CTypeSummary::CImpl::operation(const CXXRecordDecl *Class,
     case EOperationEffect::Deleted:
       Result.Effect = EOperationEffect::Stops;
     }
-  for (const FieldDecl *Field : snapshotOf(Class->fields()))
+  for (const FieldDecl *Field : Class->fields())
     switch (Subobject(Field->getType())) {
     case EOperationEffect::Trivial:
     case EOperationEffect::Memberwise:
@@ -1296,7 +1295,7 @@ bool CTypeSummary::notReplaceable(const CXXRecordDecl *Class) {
   if (Class->needsImplicitCopyConstructor() &&
       !Class->implicitCopyConstructorHasConstParam())
     return false;
-  for (const CXXMethodDecl *Method : snapshotOf(Class->methods())) {
+  for (const CXXMethodDecl *Method : Class->methods()) {
     const auto *Constructor = dyn_cast<CXXConstructorDecl>(Method);
     unsigned Qualifiers = 0;
     const bool bReplaces =
@@ -1313,7 +1312,7 @@ bool CTypeSummary::notReplaceable(const CXXRecordDecl *Class) {
         !Method->isDeleted() && !Method->isDefined())
       return false;
   }
-  for (const Decl *Member : snapshotOf(Class->decls())) {
+  for (const Decl *Member : Class->decls()) {
     // A constructor template that can take the class's own object, an
     // assignment template: judged in a visible body; without one, it
     // replaces.
@@ -1427,7 +1426,7 @@ CCopiesOfEntries CTypeSummary::copiesOfEntries(const CXXRecordDecl *Collection,
   };
   for (const CXXBaseSpecifier &Base : Collection->bases())
     Result.bHoldsByValue |= HoldsElement(Base.getType());
-  for (const FieldDecl *Field : snapshotOf(Collection->fields()))
+  for (const FieldDecl *Field : Collection->fields())
     Result.bHoldsByValue |= HoldsElement(Field->getType());
   // (1) The keys: template type arguments by value at the top level that
   // are the element or related, unless the template as written declares
@@ -1445,7 +1444,7 @@ CCopiesOfEntries CTypeSummary::copiesOfEntries(const CXXRecordDecl *Collection,
     Pattern = Partial;
   llvm::SmallVector<unsigned, 2> Exempt;
   llvm::SmallVector<const clang::Type *, 2> Aliases;
-  for (const Decl *Member : snapshotOf(Pattern->decls())) {
+  for (const Decl *Member : Pattern->decls()) {
     const auto *Alias = dyn_cast<TypedefNameDecl>(Member);
     if (!Alias || !Alias->getIdentifier())
       continue;
@@ -1463,7 +1462,7 @@ CCopiesOfEntries CTypeSummary::copiesOfEntries(const CXXRecordDecl *Collection,
   // Aliases that disagree across bases make no valid pointer form.
   for (const CXXBaseSpecifier &Base : Collection->bases())
     if (const CXXRecordDecl *BaseClass = Impl->classOf(Base.getType()))
-      for (const Decl *Member : snapshotOf(BaseClass->decls()))
+      for (const Decl *Member : BaseClass->decls())
         if (const auto *Alias = dyn_cast<TypedefNameDecl>(Member);
             Alias && Alias->getIdentifier() &&
             Alias->getName() == "value_type" && !Aliases.empty() &&
@@ -1498,7 +1497,7 @@ bool CTypeSummary::hasConstSlotMember(const CXXRecordDecl *Collection,
     const CXXRecordDecl *Class = Work.pop_back_val();
     if (!Class || !Seen.insert(Class).second)
       continue;
-    for (const CXXMethodDecl *Method : snapshotOf(Class->methods())) {
+    for (const CXXMethodDecl *Method : Class->methods()) {
       if (!Method->isConst())
         continue;
       const QualType Result = Method->getReturnType();

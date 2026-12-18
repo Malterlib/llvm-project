@@ -60,7 +60,7 @@ bool isDefinedElsewhere(const VarDecl *Variable) {
          (Variable->getType().isConstQualified() ||
           Variable->getType()->isReferenceType()) &&
          !(Variable->isStaticDataMember()
-               ? llvm::any_of(snapshotOf(Variable->redecls()),
+               ? llvm::any_of(Variable->redecls(),
                               [](const VarDecl *Declaration) {
                                 return Declaration->isConstexpr();
                               })
@@ -278,7 +278,7 @@ bool isExternalDeclaration(const Decl *D, const SourceManager &SM) {
     Definition = Variable->getDefinition();
   if (Definition)
     return SM.isInSystemHeader(Definition->getLocation());
-  return llvm::any_of(snapshotOf(D->redecls()), [&](const Decl *Redeclaration) {
+  return llvm::any_of(D->redecls(), [&](const Decl *Redeclaration) {
     return SM.isInSystemHeader(Redeclaration->getLocation());
   });
 }
@@ -746,7 +746,7 @@ instancesOfUncached(const CXXRecordDecl *Pattern) {
              snapshotOf(OuterInstance->lookup(Pattern->getDeclName())))
           Add(Found);
       else
-        for (const Decl *Found : snapshotOf(OuterInstance->decls()))
+        for (const Decl *Found : OuterInstance->decls())
           Add(Found);
     }
   return Instances;
@@ -881,7 +881,7 @@ functionInstancesUncached(const FunctionDecl *Function) {
           for (const NamedDecl *Member : snapshotOf(Class->lookup(*Name)))
             Add(Member);
         else
-          for (const Decl *Member : snapshotOf(Class->decls()))
+          for (const Decl *Member : Class->decls())
             Add(Member);
       }
     // So is a friend template defined in a class template, `template
@@ -894,11 +894,10 @@ functionInstancesUncached(const FunctionDecl *Function) {
         // Of those defined, not one only declared, `TCBox<int> *`, which has
         // no friends.
         for (const FriendDecl *Friend :
-             snapshotOf(Instance->hasDefinition()
-                            ? Instance->getDefinition()->friends()
-                            : CXXRecordDecl::friend_range(
-                                  CXXRecordDecl::friend_iterator(),
-                                  CXXRecordDecl::friend_iterator())))
+             Instance->hasDefinition() ? Instance->getDefinition()->friends()
+                                       : CXXRecordDecl::friend_range(
+                                             CXXRecordDecl::friend_iterator(),
+                                             CXXRecordDecl::friend_iterator()))
           if (const auto *FriendTemplate =
                   dyn_cast_or_null<FunctionTemplateDecl>(
                       Friend->getFriendDecl());
@@ -934,14 +933,13 @@ functionInstancesUncached(const FunctionDecl *Function) {
       if (Name) {
         for (const NamedDecl *Found : snapshotOf(Instance->lookup(*Name)))
           if (const auto *Member = dyn_cast<CXXMethodDecl>(Found))
-            for (const FunctionDecl *Declaration :
-                 snapshotOf(Member->redecls()))
+            for (const FunctionDecl *Declaration : Member->redecls())
               if (Declaration->getLexicalDeclContext() == Instance) {
                 Add(cast<CXXMethodDecl>(Declaration));
                 break;
               }
       } else
-        for (const CXXMethodDecl *Member : snapshotOf(Instance->methods()))
+        for (const CXXMethodDecl *Member : Instance->methods())
           Add(Member);
     }
   }
@@ -952,11 +950,10 @@ functionInstancesUncached(const FunctionDecl *Function) {
            Class && Function->getFriendObjectKind() != Decl::FOK_None)
     for (const CXXRecordDecl *Instance : instancesOf(Class))
       for (const FriendDecl *Friend :
-           snapshotOf(Instance->hasDefinition()
-                          ? Instance->getDefinition()->friends()
-                          : CXXRecordDecl::friend_range(
-                                CXXRecordDecl::friend_iterator(),
-                                CXXRecordDecl::friend_iterator())))
+           Instance->hasDefinition()
+               ? Instance->getDefinition()->friends()
+               : CXXRecordDecl::friend_range(CXXRecordDecl::friend_iterator(),
+                                             CXXRecordDecl::friend_iterator()))
         if (const auto *Member =
                 dyn_cast_or_null<FunctionDecl>(Friend->getFriendDecl()))
           if (const FunctionDecl *From =
@@ -1624,7 +1621,7 @@ static CTemplateUses &templateUses(ASTContext &Context) {
   if (!Uses.Collected) {
     Uses.Collected = true;
     CTemplateUseCollector Collector(Uses);
-    for (Decl *Declared : snapshotOf(Context.getTranslationUnitDecl()->decls()))
+    for (Decl *Declared : Context.getTranslationUnitDecl()->decls())
       Collector.TraverseDecl(Declared);
   }
   return Uses;
@@ -3338,7 +3335,7 @@ declarationsByLocation(const FunctionDecl *Instance) {
         [&](const CXXRecordDecl *Local) {
           if (!spendWork())
             return;
-          for (const Decl *Member : snapshotOf(Local->decls()))
+          for (const Decl *Member : Local->decls())
             if (const auto *Field = dyn_cast<FieldDecl>(Member))
               Find(Field->getInClassInitializer());
             else if (const auto *Method = dyn_cast<CXXMethodDecl>(Member))
@@ -3561,7 +3558,7 @@ llvm::SmallVector<const Decl *, 4> localInstances(const Decl *Pattern) {
       };
       // Also in a static assertion of it, `static_assert([] { ... }());`, and
       // in the bound of a member array, `int m_Data[[] { ... }()];`.
-      for (const Decl *Member : snapshotOf(Instance->decls())) {
+      for (const Decl *Member : Instance->decls()) {
         if (const auto *Variable = dyn_cast<VarDecl>(Member))
           Find(Variable->getInit());
         else if (const auto *Field = dyn_cast<FieldDecl>(Member)) {
@@ -3577,7 +3574,7 @@ llvm::SmallVector<const Decl *, 4> localInstances(const Decl *Pattern) {
       // Elsewhere, like in a base, `struct TCBox : decltype([](...) {}) {}`,
       // by the closure class, which the instantiation has as a member.
       if (Functions.size() == nBefore)
-        for (const Decl *Member : snapshotOf(Instance->decls()))
+        for (const Decl *Member : Instance->decls())
           if (const auto *Closure = dyn_cast<CXXRecordDecl>(Member);
               Closure && Closure->isLambda() &&
               Closure->getLocation() == LambdaClass->getLocation())
@@ -3974,7 +3971,7 @@ std::optional<bool> declaresCallable(const CXXRecordDecl *Record) {
     }
     // A call operator, or a conversion to a function or a pointer to one,
     // also deleted, constrained or brought in with `using`.
-    for (const Decl *Member : snapshotOf(Definition->decls())) {
+    for (const Decl *Member : Definition->decls()) {
       const auto *Named = dyn_cast<NamedDecl>(Member);
       if (!Named)
         continue;
@@ -4023,7 +4020,7 @@ convertsToBool(const CXXRecordDecl *Record,
   llvm::SmallPtrSet<const clang::Type *, 4> HiddenInBases(Hidden.begin(),
                                                           Hidden.end());
   std::optional<bool> Converts = false;
-  for (const Decl *Member : snapshotOf(Definition->decls())) {
+  for (const Decl *Member : Definition->decls()) {
     const auto *Named = dyn_cast<NamedDecl>(Member);
     if (!Named || Named->getDeclName().getNameKind() !=
                       DeclarationName::CXXConversionFunctionName)
@@ -4237,7 +4234,7 @@ hasOverloadedOperator(const CXXRecordDecl *Record,
     Unknown |= !Can;
     return knownTrue(Can);
   };
-  for (const Decl *Member : snapshotOf(Definition->decls())) {
+  for (const Decl *Member : Definition->decls()) {
     const auto *Named = dyn_cast<NamedDecl>(Member);
     if (!Named || !IsOperator(Named))
       continue;
@@ -4339,7 +4336,7 @@ hasOverloadedOperator(const CXXRecordDecl *Record,
     Unknown |= !Can;
     return knownTrue(Can);
   };
-  for (const Decl *Member : snapshotOf(Definition->decls()))
+  for (const Decl *Member : Definition->decls())
     if (const auto *Friend = dyn_cast<FriendDecl>(Member);
         Friend && ConsiderFree(Friend->getFriendDecl()))
       return true;
@@ -4476,7 +4473,7 @@ hasOverloadedOperator(const CXXRecordDecl *Record,
   // object.
   llvm::SmallVector<OverloadedOperatorKind, 4> Remaining;
   for (const OverloadedOperatorKind Operator : Operators)
-    if (llvm::none_of(snapshotOf(Definition->decls()), [&](const Decl *Member) {
+    if (llvm::none_of(Definition->decls(), [&](const Decl *Member) {
           const auto *Named = dyn_cast<NamedDecl>(Member);
           return Named &&
                  Named->getDeclName().getNameKind() ==
@@ -6474,10 +6471,9 @@ bool holdsOnlyValues(QualType Type, const ASTContext &Context, int Depth) {
                             return holdsOnlyValues(Base.getType(), Context,
                                                    Depth + 1);
                           }) &&
-             llvm::all_of(
-                 snapshotOf(Record->fields()), [&](const FieldDecl *Field) {
-                   return holdsOnlyValues(Field->getType(), Context, Depth + 1);
-                 });
+             llvm::all_of(Record->fields(), [&](const FieldDecl *Field) {
+               return holdsOnlyValues(Field->getType(), Context, Depth + 1);
+             });
   Decided[Type.getTypePtr()] = Values;
   return Values;
 }

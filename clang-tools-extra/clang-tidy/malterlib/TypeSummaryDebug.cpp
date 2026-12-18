@@ -7,7 +7,6 @@
 //===----------------------------------------------------------------------===//
 
 #include "TypeSummaryDebug.h"
-#include "ASTSnapshot.h"
 #include "AnnotationVerifier.h"
 #include "CoroutineUtils.h"
 #include "FlowLowering.h"
@@ -44,7 +43,7 @@ static void dumpTestAliases(ASTContext &Context, CTypeSummary &Summary,
   while (!Work.empty()) {
     const DeclContext *At = Work.back();
     Work.pop_back();
-    for (const Decl *Each : snapshotOf(At->decls())) {
+    for (const Decl *Each : At->decls()) {
       if (const auto *Namespace = dyn_cast<NamespaceDecl>(Each))
         Work.push_back(Namespace);
       const auto *Alias = dyn_cast<TypedefNameDecl>(Each);
@@ -90,7 +89,7 @@ static void dumpTestAliases(ASTContext &Context, CTypeSummary &Summary,
       Out << "accessors " << Label("TestAccessors_") << "\n";
       if (const CXXRecordDecl *Owner = Arguments[0]->getAsCXXRecordDecl();
           Owner && Owner->hasDefinition()) {
-        for (const Decl *Member : snapshotOf(Owner->getDefinition()->decls())) {
+        for (const Decl *Member : Owner->getDefinition()->decls()) {
           if (const auto *Method = dyn_cast<CXXMethodDecl>(Member);
               Method && !Method->isImplicit() && Method->getIdentifier())
             Out << "  " << Method->getName() << ": "

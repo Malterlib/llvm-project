@@ -232,7 +232,7 @@ bool hasOwnActorMember(QualType Type) {
   const auto *Record = Type.isNull() ? nullptr : Type->getAsCXXRecordDecl();
   return Record && Record->hasDefinition() &&
          llvm::any_of(
-             snapshotOf(Record->getDefinition()->fields()),
+             Record->getDefinition()->fields(),
              [](const FieldDecl *Field) { return declaredOwnActor(Field); });
 }
 
@@ -596,7 +596,7 @@ static const Decl *writtenDeclaration(const Decl *Declared,
     if (const CXXRecordDecl *Pattern =
             cast<CXXRecordDecl>(Field->getParent())
                 ->getTemplateInstantiationPattern())
-      for (const FieldDecl *Each : snapshotOf(Pattern->fields()))
+      for (const FieldDecl *Each : Pattern->fields())
         if (Each->getDeclName() == Field->getDeclName())
           Written = Each;
   return Written;
@@ -605,7 +605,7 @@ static const Decl *writtenDeclaration(const Decl *Declared,
 /// Whether \p D is declared \p Kind on one of its own declarations, written
 /// there, not inherited.
 static bool writtenAnnotation(const Decl *D, StringRef Kind) {
-  return llvm::any_of(snapshotOf(D->specific_attrs<AnnotateAttr>()),
+  return llvm::any_of(D->specific_attrs<AnnotateAttr>(),
                       [&](const AnnotateAttr *Attribute) {
                         return Attribute->getAnnotation() == Kind &&
                                !Attribute->isInherited();
@@ -720,7 +720,7 @@ void ActorPhaseCheck::checkOwnActorAggregate(
     return;
   }
   unsigned Index = Record->getNumBases();
-  for (const FieldDecl *Field : snapshotOf(Record->fields())) {
+  for (const FieldDecl *Field : Record->fields()) {
     if (Field->isUnnamedBitField())
       continue;
     if (Index >= Inits.size())
@@ -811,7 +811,7 @@ bool ActorPhaseCheck::checkOwnActor(const MatchFinder::MatchResult &Result) {
     };
     // Only a class with a constructor the arguments fit that has a parameter
     // declared so.
-    if (llvm::none_of(snapshotOf(Class->getDefinition()->ctors()),
+    if (llvm::none_of(Class->getDefinition()->ctors(),
                       [&](const CXXConstructorDecl *Constructor) {
                         return Fits(Constructor) &&
                                hasOwnActorParameter(Constructor);
@@ -819,7 +819,7 @@ bool ActorPhaseCheck::checkOwnActor(const MatchFinder::MatchResult &Result) {
         InMachinery())
       return true;
     for (const CXXConstructorDecl *Constructor :
-         snapshotOf(Class->getDefinition()->ctors()))
+         Class->getDefinition()->ctors())
       if (Fits(Constructor))
         checkOwnActorArguments(Constructor, Given.drop_front(Offset), 0,
                                Context);
@@ -1023,8 +1023,7 @@ void ActorPhaseCheck::check(const MatchFinder::MatchResult &Result) {
                          "annotatedField", "annotatedFunction"})
     if (const auto *Declared = Result.Nodes.getNodeAs<DeclaratorDecl>(Id);
         Declared && !instantiatedDeclaration(Declared))
-      for (const auto *Attribute :
-           snapshotOf(Declared->specific_attrs<AnnotateAttr>()))
+      for (const auto *Attribute : Declared->specific_attrs<AnnotateAttr>())
         if (!Attribute->isInherited() &&
             misplacedKind(Declared, Attribute->getAnnotation())) {
           diag(Declared->getLocation(),
@@ -1058,8 +1057,7 @@ void ActorPhaseCheck::check(const MatchFinder::MatchResult &Result) {
                          "annotatedField", "annotatedFunction"})
     if (const auto *Declared = Result.Nodes.getNodeAs<DeclaratorDecl>(Id);
         Declared && !instantiatedDeclaration(Declared))
-      for (const auto *Attribute :
-           snapshotOf(Declared->specific_attrs<AnnotateAttr>()))
+      for (const auto *Attribute : Declared->specific_attrs<AnnotateAttr>())
         if (const std::optional<StringRef> Macro =
                 phaseAnnotationMacro(Attribute->getAnnotation());
             Macro && !Attribute->isInherited())
@@ -1128,7 +1126,8 @@ void ActorPhaseCheck::check(const MatchFinder::MatchResult &Result) {
   if (const auto *Override =
           Result.Nodes.getNodeAs<CXXMethodDecl>("overrideMethod")) {
     // DMibReturnsPart alike, on itself and its parameters.
-    for (const CXXMethodDecl *Overridden : Override->overridden_methods()) {
+    for (const CXXMethodDecl *Overridden :
+         snapshotOf(Override->overridden_methods())) {
       bool Same = returnsPartOfObject(Override) ==
                       returnsPartOfObject(Overridden) &&
                   returnsPartMember(Override) == returnsPartMember(Overridden);
@@ -1147,7 +1146,8 @@ void ActorPhaseCheck::check(const MatchFinder::MatchResult &Result) {
     }
     // DMibNotGivenBack alike, on its parameters: a virtual call is judged by
     // the function it names.
-    for (const CXXMethodDecl *Overridden : Override->overridden_methods())
+    for (const CXXMethodDecl *Overridden :
+         snapshotOf(Override->overridden_methods()))
       for (unsigned iParameter = 0;
            iParameter < Override->getNumParams() &&
            iParameter < Overridden->getNumParams();
@@ -1161,7 +1161,8 @@ void ActorPhaseCheck::check(const MatchFinder::MatchResult &Result) {
               << Override->getParamDecl(iParameter) << Override << Overridden;
     // And declared DMibStaticStorage, of its result and its parameters, as
     // what it overrides is, which a virtual call is credited by.
-    for (const CXXMethodDecl *Overridden : Override->overridden_methods()) {
+    for (const CXXMethodDecl *Overridden :
+         snapshotOf(Override->overridden_methods())) {
       // Of its result, an entry of the same member as what it overrides
       // gives, which a virtual call is credited by.
       if (entriesOfName(Override).has_value() !=
@@ -1191,7 +1192,8 @@ void ActorPhaseCheck::check(const MatchFinder::MatchResult &Result) {
                "which it overrides, is; declare them the same")
               << Override->getParamDecl(iParameter) << Override << Overridden;
     }
-    for (const CXXMethodDecl *Overridden : Override->overridden_methods())
+    for (const CXXMethodDecl *Overridden :
+         snapshotOf(Override->overridden_methods()))
       for (unsigned iParameter = 0;
            iParameter < Override->getNumParams() &&
            iParameter < Overridden->getNumParams();
@@ -1234,7 +1236,7 @@ void ActorPhaseCheck::check(const MatchFinder::MatchResult &Result) {
         Function && Function->isImplicit())
       return false;
     return First != Declared &&
-           llvm::any_of(snapshotOf(Declared->specific_attrs<AnnotateAttr>()),
+           llvm::any_of(Declared->specific_attrs<AnnotateAttr>(),
                         [](const AnnotateAttr *Attribute) {
                           return Attribute->getAnnotation() ==
                                      AnnotationStaticStorage &&
@@ -1268,7 +1270,7 @@ void ActorPhaseCheck::check(const MatchFinder::MatchResult &Result) {
   auto ReportStaticMisuse = [&](const DeclaratorDecl *Declared,
                                 const DeclaratorDecl *Written) {
     if (!staticStorageStated(Declared) || !staticStorageMisuse(Declared) ||
-        llvm::none_of(snapshotOf(Declared->specific_attrs<AnnotateAttr>()),
+        llvm::none_of(Declared->specific_attrs<AnnotateAttr>(),
                       [](const AnnotateAttr *Attribute) {
                         return Attribute->getAnnotation() ==
                                    AnnotationStaticStorage &&
@@ -1350,8 +1352,7 @@ void ActorPhaseCheck::check(const MatchFinder::MatchResult &Result) {
         Record->getTemplateSpecializationKind() != TSK_ExplicitSpecialization)
       return;
     const bool Class = isa<CXXRecordDecl>(Declared);
-    for (const auto *Attribute :
-         snapshotOf(Declared->specific_attrs<AnnotateAttr>())) {
+    for (const auto *Attribute : Declared->specific_attrs<AnnotateAttr>()) {
       if (Attribute->isInherited())
         continue;
       const StringRef Name = Attribute->getAnnotation();
@@ -1381,8 +1382,7 @@ void ActorPhaseCheck::check(const MatchFinder::MatchResult &Result) {
   }
   if (const auto *Binding =
           Result.Nodes.getNodeAs<BindingDecl>("annotatedBinding")) {
-    for (const auto *Attribute :
-         snapshotOf(Binding->specific_attrs<AnnotateAttr>()))
+    for (const auto *Attribute : Binding->specific_attrs<AnnotateAttr>())
       if (Attribute->getAnnotation().starts_with("malterlib-")) {
         diag(Binding->getLocation(),
              "%0 is a structured binding declared with an annotation "
@@ -1645,8 +1645,7 @@ void ActorPhaseCheck::check(const MatchFinder::MatchResult &Result) {
             << Function;
       const QualType Type = Parameter->getType();
       // A member is named only on a member function, of its object.
-      for (const auto *Attribute :
-           snapshotOf(Parameter->specific_attrs<AnnotateAttr>()))
+      for (const auto *Attribute : Parameter->specific_attrs<AnnotateAttr>())
         if (Attribute->getAnnotation() == AnnotationReturnsPart)
           for (const Expr *Argument : Attribute->args())
             if (const std::optional<StringRef> Text = literalTextOf(Argument);
@@ -1746,7 +1745,7 @@ void ActorPhaseCheck::check(const MatchFinder::MatchResult &Result) {
       // DMibStaticStorage stated on a later declaration alone credits
       // nothing: calls that see only the first aren't verified.
       // Written there, not inherited, as ReportStaticMisuse (round 333).
-      if (llvm::any_of(snapshotOf(Declared->specific_attrs<AnnotateAttr>()),
+      if (llvm::any_of(Declared->specific_attrs<AnnotateAttr>(),
                        [](const AnnotateAttr *Attribute) {
                          return Attribute->getAnnotation() ==
                                     AnnotationStaticStorage &&
@@ -2117,13 +2116,14 @@ void ActorPhaseCheck::check(const MatchFinder::MatchResult &Result) {
     // or inherited from one of the functions it overrides: its body runs in
     // them, but callers of one that isn't annotated may call it in any phase.
     std::optional<unsigned> Phases;
-    for (const FunctionDecl *Redeclaration : snapshotOf(Method->redecls()))
+    for (const FunctionDecl *Redeclaration : Method->redecls())
       if (std::optional<unsigned> Own =
               annotatedPhases(Redeclaration, AnnotationActorPhase))
         Phases = Phases.value_or(0) | *Own;
     if (!Phases)
       return;
-    for (const CXXMethodDecl *Overridden : Method->overridden_methods()) {
+    for (const CXXMethodDecl *Overridden :
+         snapshotOf(Method->overridden_methods())) {
       if (annotatedPhases(Overridden, AnnotationActorPhase))
         continue;
       diag(Method->getLocation(),
@@ -2469,7 +2469,11 @@ void ActorPhaseCheck::resolveFlagSinks(ASTContext &Context) {
     Derives[Record] = bAny;
     return bAny;
   };
-  for (const clang::Type *Each : snapshotOf(Context.getTypes())) {
+  // (By index, the size read each turn: a query below can load a type from a
+  // precompiled header, which grows the list and can move it; a class loaded
+  // so is a class of the unit too.)
+  for (size_t iType = 0; iType < Context.getTypes().size(); ++iType) {
+    const clang::Type *Each = Context.getTypes()[iType];
     const CXXRecordDecl *Class =
         isa<RecordType>(Each) ? Each->getAsCXXRecordDecl() : nullptr;
     if (!Class || !Class->hasDefinition() || Class->isDependentType())
@@ -3289,7 +3293,7 @@ static bool bindsMutableReferenceMember(const Expr *List, const Expr *Child) {
     return false;
   // The initializers of the bases come first.
   unsigned iInit = Record->getNumBases();
-  for (const FieldDecl *Member : snapshotOf(Record->fields())) {
+  for (const FieldDecl *Member : Record->fields()) {
     // An unnamed bit-field isn't initialized, `int : 0`.
     if (Member->isUnnamedBitField())
       continue;
@@ -3329,8 +3333,7 @@ void ActorPhaseCheck::checkEntriesOfClass(const CXXRecordDecl *Record) {
   const FieldDecl *Annotated = nullptr;
   llvm::SmallVector<const RecordDecl *, 2> Records{Record};
   while (!Records.empty() && !Annotated)
-    for (const FieldDecl *Field :
-         snapshotOf(Records.pop_back_val()->fields())) {
+    for (const FieldDecl *Field : Records.pop_back_val()->fields()) {
       if (Field->isAnonymousStructOrUnion()) {
         if (const RecordDecl *Anonymous = Field->getType()->getAsRecordDecl())
           Records.push_back(Anonymous);
@@ -3371,7 +3374,7 @@ void ActorPhaseCheck::checkEntriesOfClass(const CXXRecordDecl *Record) {
   };
   for (unsigned Kind = 0; Kind < 4; ++Kind) {
     bool AnyDeclared = false;
-    for (const CXXMethodDecl *Method : snapshotOf(Record->methods())) {
+    for (const CXXMethodDecl *Method : Record->methods()) {
       const auto *Constructor = dyn_cast<CXXConstructorDecl>(Method);
       if (!((Kind == 0 && Constructor && Constructor->isCopyConstructor()) ||
             (Kind == 1 && Constructor && Constructor->isMoveConstructor()) ||
@@ -3387,7 +3390,7 @@ void ActorPhaseCheck::checkEntriesOfClass(const CXXRecordDecl *Record) {
       if (!Definition || !Definition->isDefaulted())
         if (const FunctionDecl *Pattern =
                 Method->getInstantiatedFromMemberFunction())
-          for (const FunctionDecl *Each : snapshotOf(Pattern->redecls()))
+          for (const FunctionDecl *Each : Pattern->redecls())
             if (Each->isDefaulted())
               Definition = Each;
       const bool Defaulted = Method->isImplicit() ||
@@ -3734,7 +3737,7 @@ static bool setsFlag(const Expr *Made, const FieldDecl *Flag,
         !setsFlag(Inits[iInit], Flag, Context, Depth + 1))
       return false;
   // The list has no element for an unnamed bit-field.
-  for (const FieldDecl *Field : snapshotOf(Record->fields())) {
+  for (const FieldDecl *Field : Record->fields()) {
     if (Field->isUnnamedBitField())
       continue;
     if (iInit >= Inits.size())

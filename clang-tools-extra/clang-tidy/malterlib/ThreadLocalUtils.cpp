@@ -7,7 +7,6 @@
 //===----------------------------------------------------------------------===//
 
 #include "ThreadLocalUtils.h"
-#include "ASTSnapshot.h"
 #include "ActorAnnotations.h"
 #include "CheckedAccess.h"
 #include "CoroutineUtils.h"
@@ -346,7 +345,7 @@ bool dependentInPattern(const FieldDecl *Field) {
       Record ? Record->getTemplateInstantiationPattern() : nullptr;
   if (!Pattern || !Field->getIdentifier())
     return false;
-  for (const FieldDecl *Patterned : snapshotOf(Pattern->fields()))
+  for (const FieldDecl *Patterned : Pattern->fields())
     if (Patterned->getIdentifier() == Field->getIdentifier())
       return Patterned->getType()->isDependentType();
   return false;

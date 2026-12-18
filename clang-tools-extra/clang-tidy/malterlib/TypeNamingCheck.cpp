@@ -289,7 +289,7 @@ void TypeNamingCheck::check(const MatchFinder::MatchResult &Result) {
       return false;
     const TagDecl *Definition = Tag->getDefinition();
     return (!Definition || SM.isInSystemHeader(Definition->getLocation())) &&
-           llvm::any_of(snapshotOf(Tag->redecls()), [](const TagDecl *Redecl) {
+           llvm::any_of(Tag->redecls(), [](const TagDecl *Redecl) {
              return Redecl->getLexicalDeclContext()->isExternCContext();
            });
   };
@@ -410,10 +410,9 @@ void TypeNamingCheck::check(const MatchFinder::MatchResult &Result) {
       return;
     // One a system header declares too is named by the library, also where
     // it is declared first, `namespace tinyxml2 { class XMLNode; }`.
-    if (llvm::any_of(snapshotOf(Namespace->redecls()),
-                     [&](const NamespaceDecl *Redecl) {
-                       return SM.isInSystemHeader(Redecl->getLocation());
-                     }))
+    if (llvm::any_of(Namespace->redecls(), [&](const NamespaceDecl *Redecl) {
+          return SM.isInSystemHeader(Redecl->getLocation());
+        }))
       return;
     checkName(Namespace, SM, "namespace", {"N"});
     return;
@@ -438,7 +437,7 @@ void TypeNamingCheck::check(const MatchFinder::MatchResult &Result) {
         return;
       if (Tag && Tag->getIdentifier() &&
           identifierTextOf(Tag) == identifierTextOf(Typedef) &&
-          llvm::any_of(snapshotOf(Tag->redecls()), [](const TagDecl *Redecl) {
+          llvm::any_of(Tag->redecls(), [](const TagDecl *Redecl) {
             return Redecl->getLexicalDeclContext()->isExternCContext();
           }))
         return;

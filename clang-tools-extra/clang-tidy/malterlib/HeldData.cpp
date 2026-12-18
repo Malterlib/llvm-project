@@ -7,7 +7,6 @@
 //===----------------------------------------------------------------------===//
 
 #include "HeldData.h"
-#include "ASTSnapshot.h"
 #include "CoroutineUtils.h"
 #include "clang/AST/DeclCXX.h"
 #include "clang/AST/DeclTemplate.h"
@@ -459,7 +458,7 @@ void CHeldWalk::of(const RecordType *T) {
     for (const CXXBaseSpecifier &Base : Class->bases())
       into(Base.getType());
   bool Bytes = false;
-  for (const FieldDecl *Field : snapshotOf(Definition->fields())) {
+  for (const FieldDecl *Field : Definition->fields()) {
     into(Field->getType());
     // Storage of bytes, an array of them, which can hold what isn't told by
     // its type, `alignas(t_CValue) unsigned char m_Data[sizeof(t_CValue)]`.

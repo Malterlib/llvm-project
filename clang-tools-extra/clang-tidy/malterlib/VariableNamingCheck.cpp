@@ -7,7 +7,6 @@
 //===----------------------------------------------------------------------===//
 
 #include "VariableNamingCheck.h"
-#include "ASTSnapshot.h"
 #include "CheckedAccess.h"
 #include "NamingUtils.h"
 #include "clang/AST/DeclCXX.h"
@@ -32,9 +31,9 @@ void VariableNamingCheck::registerMatchers(MatchFinder *Finder) {
 /// made by a constant expression doesn't make it one: it is declared
 /// constexpr then, like what was written before constexpr was.
 static bool isConstexpr(const VarDecl *Variable) {
-  return llvm::any_of(
-      snapshotOf(Variable->redecls()),
-      [](const VarDecl *Declaration) { return Declaration->isConstexpr(); });
+  return llvm::any_of(Variable->redecls(), [](const VarDecl *Declaration) {
+    return Declaration->isConstexpr();
+  });
 }
 
 
@@ -89,8 +88,7 @@ void VariableNamingCheck::check(const MatchFinder::MatchResult &Result) {
           return Object && Object->isStaticLocal() &&
                  Object->getType()->getAsRecordDecl() == Outermost;
         };
-        if (llvm::any_of(snapshotOf(Outermost->getDeclContext()->decls()),
-                         IsObject))
+        if (llvm::any_of(Outermost->getDeclContext()->decls(), IsObject))
           checkName(Field, Loc, "static local variable", {"s_"});
         else
           checkName(Field, Loc, "local variable", {""});
@@ -105,8 +103,7 @@ void VariableNamingCheck::check(const MatchFinder::MatchResult &Result) {
           return Object && Object->getStorageClass() == SC_Static &&
                  Object->getType()->getAsRecordDecl() == Outermost;
         };
-        if (llvm::any_of(snapshotOf(Outermost->getDeclContext()->decls()),
-                         IsStatic))
+        if (llvm::any_of(Outermost->getDeclContext()->decls(), IsStatic))
           checkName(Field, Loc, "static global variable", {"gs_"});
         else
           checkName(Field, Loc, "global variable", {"g_"});

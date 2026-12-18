@@ -7,7 +7,6 @@
 //===----------------------------------------------------------------------===//
 
 #include "MalterlibCheck.h"
-#include "ASTSnapshot.h"
 #include "ListEffects.h"
 #include "NamingUtils.h"
 #include "OncePerTypeVisitor.h"
@@ -842,13 +841,13 @@ const Decl *MalterlibCheck::instantiationAt(SourceLocation Loc) const {
     // t_CTraits, typename t_CTraits::CPointer t_pFlag> void
     // TCBox<t_CTraits, t_pFlag>::f_Run() {}`, which its instantiations have.
     if (const auto *Record = dyn_cast_or_null<CXXRecordDecl>(Pattern))
-      for (const Decl *Member : snapshotOf(Record->decls())) {
+      for (const Decl *Member : Record->decls()) {
         const Decl *Declared = Member;
         if (const auto *Template = dyn_cast<TemplateDecl>(Member))
           Declared = Template->getTemplatedDecl();
         if (!Declared || Declared->isImplicit())
           continue;
-        for (const Decl *Redeclaration : snapshotOf(Declared->redecls()))
+        for (const Decl *Redeclaration : Declared->redecls())
           if (Redeclaration->isOutOfLine() && Holds(Whole(Redeclaration)))
             return true;
       }

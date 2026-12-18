@@ -242,7 +242,7 @@ static bool isExternalType(const CXXRecordDecl *Record,
 
 /// The first declaration written in the body of \p Record.
 static const Decl *firstWrittenMember(const CXXRecordDecl *Record) {
-  for (const Decl *Member : snapshotOf(Record->decls()))
+  for (const Decl *Member : Record->decls())
     if (!Member->isImplicit())
       return Member;
   return nullptr;
@@ -373,12 +373,11 @@ static bool canFixDefinition(const CXXRecordDecl *Definition,
                     SM))
     return false;
   const FileID File = SM.getFileID(Definition->getInnerLocStart());
-  return llvm::all_of(
-      snapshotOf(Definition->redecls()), [&](const TagDecl *Redecl) {
-        const SourceLocation Keyword = Redecl->getInnerLocStart();
-        return !Redecl->isClass() ||
-               (Keyword.isFileID() && SM.getFileID(Keyword) == File);
-      });
+  return llvm::all_of(Definition->redecls(), [&](const TagDecl *Redecl) {
+    const SourceLocation Keyword = Redecl->getInnerLocStart();
+    return !Redecl->isClass() ||
+           (Keyword.isFileID() && SM.getFileID(Keyword) == File);
+  });
 }
 
 /// The range that removing the access label \p Access removes, its tokens
@@ -922,7 +921,7 @@ void StructNotClassCheck::reportRepeatedAccess(const CXXRecordDecl *Definition,
   const AccessSpecDecl *Previous = nullptr;
   bool FromLabel = false;
   AccessSpecifier InEffect = Definition->isClass() ? AS_private : AS_public;
-  for (const Decl *Member : snapshotOf(Definition->decls())) {
+  for (const Decl *Member : Definition->decls()) {
     const auto *Access = dyn_cast<AccessSpecDecl>(Member);
     if (!Access)
       continue;
@@ -1024,7 +1023,7 @@ void StructNotClassCheck::onEndOfTranslationUnit() {
       continue;
     // The keywords of the declarations and friends are fixed by themselves.
     llvm::SmallPtrSet<const void *, 8> Own;
-    for (const TagDecl *Redecl : snapshotOf(Definition->redecls()))
+    for (const TagDecl *Redecl : Definition->redecls())
       Own.insert(Redecl->getInnerLocStart().getPtrEncoding());
     for (const SourceLocation Keyword : Friends)
       Own.insert(Keyword.getPtrEncoding());
@@ -1087,7 +1086,7 @@ void StructNotClassCheck::onEndOfTranslationUnit() {
       else
         Fixable = false;
     };
-    for (const TagDecl *Redecl : snapshotOf(Definition->redecls()))
+    for (const TagDecl *Redecl : Definition->redecls())
       if (Redecl->isClass())
         Replace(Redecl->getInnerLocStart());
     for (const SourceLocation Keyword : Friends)
@@ -1142,7 +1141,7 @@ static bool keepsClass(const CXXRecordDecl *Record,
   const CXXRecordDecl *Definition = Record->getDefinition();
   if (Definition && Fixing.contains(Definition))
     return false;
-  return llvm::any_of(snapshotOf(Record->redecls()),
+  return llvm::any_of(Record->redecls(),
                       [](const TagDecl *Redecl) { return Redecl->isClass(); });
 }
 

@@ -645,7 +645,7 @@ class MalterlibPluginAction : public PluginASTAction {
                   Function->getTemplatedDecl()->getDeclContext());
               Pattern && Pattern->isDependentContext())
             for (const CXXRecordDecl *Instance : instancesOf(Pattern))
-              for (const Decl *Member : snapshotOf(Instance->decls()))
+              for (const Decl *Member : Instance->decls())
                 if (const auto *Instantiated =
                         dyn_cast<FunctionTemplateDecl>(Member);
                     Instantiated &&
@@ -706,7 +706,7 @@ class MalterlibPluginAction : public PluginASTAction {
                          dyn_cast<CXXRecordDecl>(Method->getDeclContext()))
             Instances = instancesOf(Pattern);
           for (const CXXRecordDecl *Instance : Instances)
-            for (CXXMethodDecl *Member : snapshotOf(Instance->methods()))
+            for (CXXMethodDecl *Member : Instance->methods())
               if (const CXXMethodDecl *From =
                       dyn_cast_or_null<CXXMethodDecl>(
                           Member->getInstantiatedFromMemberFunction());
@@ -717,7 +717,7 @@ class MalterlibPluginAction : public PluginASTAction {
       };
       TCRecursive<void(const DeclContext *)> Collect;
       Collect = [&](const DeclContext *Context) {
-        for (Decl *D : snapshotOf(Context->noload_decls())) {
+        for (Decl *D : Context->noload_decls()) {
           if (D->isFromASTFile())
             continue;
           const SourceLocation Loc = SM.getExpansionLoc(D->getLocation());
@@ -778,7 +778,7 @@ class MalterlibPluginAction : public PluginASTAction {
             for (const Decl *Attributed :
                  {static_cast<const Decl *>(D), Templated})
               if (Attributed && Attributed->hasAttrs())
-                for (const Attr *Attribute : snapshotOf(Attributed->attrs()))
+                for (const Attr *Attribute : Attributed->attrs())
                   if (!Attribute->isImplicit() &&
                       RangeIncludes(Attribute->getRange()))
                     return true;
@@ -883,7 +883,7 @@ class MalterlibPluginAction : public PluginASTAction {
       };
       TCRecursive<void(const DeclContext *)> Nested;
       Nested = [&](const DeclContext *Context) {
-        for (Decl *D : snapshotOf(Context->noload_decls())) {
+        for (Decl *D : Context->noload_decls()) {
           if (D->isFromASTFile())
             continue;
           if (isa<NamespaceDecl, LinkageSpecDecl, ExportDecl>(D))
@@ -963,7 +963,7 @@ class MalterlibPluginAction : public PluginASTAction {
         if (const auto *Record = dyn_cast<CXXRecordDecl>(Definition)) {
           TCRecursive<void(const RecordDecl *)> AddFields;
           AddFields = [&](const RecordDecl *From) {
-            for (const FieldDecl *Field : snapshotOf(From->fields())) {
+            for (const FieldDecl *Field : From->fields()) {
               if (Field->isAnonymousStructOrUnion()) {
                 if (const RecordDecl *Inner =
                         Field->getType()->getAsRecordDecl())
@@ -998,7 +998,7 @@ class MalterlibPluginAction : public PluginASTAction {
                              [](const CXXBaseSpecifier &Base) {
                                return Base.getType()->isDependentType();
                              });
-            for (Decl *Member : snapshotOf(From->decls())) {
+            for (Decl *Member : From->decls()) {
               // Also a member function template, `template <typename
               // tf_CValue> static void f_Run()`, of such a class.
               if (const auto *Template = dyn_cast<FunctionTemplateDecl>(Member);
@@ -1034,7 +1034,7 @@ class MalterlibPluginAction : public PluginASTAction {
             }
             // And of a named class in it, `struct CInner`, whose
             // instantiation with this one is used, each once.
-            for (const Decl *Member : snapshotOf(From->decls()))
+            for (const Decl *Member : From->decls())
               if (const auto *Nested = dyn_cast<CXXRecordDecl>(Member);
                   Nested && Nested->getIdentifier() && !Nested->isLambda() &&
                   Nested->isThisDeclarationADefinition() &&
@@ -1049,7 +1049,7 @@ class MalterlibPluginAction : public PluginASTAction {
           // And the declarations of its member functions as this one
           // instantiates them, `void f_Run(int const &o_Value)`, of those
           // with parameters of what it is instantiated with.
-          for (CXXMethodDecl *Method : snapshotOf(Record->methods()))
+          for (CXXMethodDecl *Method : Record->methods())
             if (const auto *From = dyn_cast_or_null<CXXMethodDecl>(
                     Method->getInstantiatedFromMemberFunction());
                 From && !Method->isImplicit() &&

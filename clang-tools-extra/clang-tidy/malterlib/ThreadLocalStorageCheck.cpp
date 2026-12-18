@@ -219,7 +219,7 @@ struct CImplicitDefaults {
     // Whether what makes \p Record by default is one the compiler defines.
     auto Implicit = [](const CXXRecordDecl *Record) {
       return Record && Record->hasDefinition() &&
-             llvm::none_of(snapshotOf(Record->getDefinition()->ctors()),
+             llvm::none_of(Record->getDefinition()->ctors(),
                            [](const CXXConstructorDecl *Constructor) {
                              return Constructor->isDefaultConstructor() &&
                                     Constructor->isUserProvided();
@@ -232,7 +232,7 @@ struct CImplicitDefaults {
     };
     for (const CXXBaseSpecifier &Base : Class->bases())
       Inner(Base.getType()->getAsCXXRecordDecl());
-    for (const FieldDecl *Field : snapshotOf(Class->fields())) {
+    for (const FieldDecl *Field : Class->fields()) {
       if (Field->hasInClassInitializer()) {
         Add(Field, Exempt);
         continue;
@@ -1244,7 +1244,7 @@ bool uses(const Decl *User, const Decl *Instantiation) {
     if (!Record->hasDefinition())
       return false;
     Record = Record->getDefinition();
-    return llvm::any_of(snapshotOf(Record->fields()),
+    return llvm::any_of(Record->fields(),
                         [&](const FieldDecl *Field) {
                           return typeNames(Field->getType(), Instantiation);
                         }) ||
@@ -1336,7 +1336,7 @@ ThreadLocalStorageCheck::templatePatterns(ASTContext &Context) {
       Context.getTranslationUnitDecl()};
   while (!Work.empty()) {
     const DeclContext *Current = Work.pop_back_val();
-    for (const Decl *Declared : snapshotOf(Current->decls())) {
+    for (const Decl *Declared : Current->decls()) {
       if (const auto *Template = dyn_cast<FunctionTemplateDecl>(Declared)) {
         if (Template->getTemplatedDecl()->doesThisDeclarationHaveABody())
           Patterns.push_back(Template->getTemplatedDecl());
@@ -1345,7 +1345,7 @@ ThreadLocalStorageCheck::templatePatterns(ASTContext &Context) {
       if (const auto *Template = dyn_cast<ClassTemplateDecl>(Declared)) {
         Patterns.push_back(Template);
         if (const CXXRecordDecl *Record = Template->getTemplatedDecl())
-          for (const Decl *Member : snapshotOf(Record->decls()))
+          for (const Decl *Member : Record->decls())
             if (const auto *Method = dyn_cast<FunctionDecl>(Member);
                 Method && Method->doesThisDeclarationHaveABody())
               Patterns.push_back(Method);
@@ -2100,7 +2100,7 @@ void ThreadLocalStorageCheck::debugFlow(const Stmt *Root, const Decl *Owner,
           holderName(holderKind(Declared)))
              .str());
     if (const auto *Context = dyn_cast<DeclContext>(Declared))
-      for (const Decl *Inner : snapshotOf(Context->decls()))
+      for (const Decl *Inner : Context->decls())
         if (!Inner->isImplicit() || isa<UsingShadowDecl, IndirectFieldDecl>(Inner))
           ShowKind(Inner, Depth + 1);
     if (const auto *Using = dyn_cast<BaseUsingDecl>(Declared))
@@ -3390,7 +3390,7 @@ void ThreadLocalStorageCheck::check(const MatchFinder::MatchResult &Result) {
         // On a coroutine by its result type a misuse, credited nowhere
         // (round 326); decided on the instantiation by the one routine,
         // reported where it is written (round 328).
-        if (llvm::any_of(snapshotOf(Misused->specific_attrs<AnnotateAttr>()),
+        if (llvm::any_of(Misused->specific_attrs<AnnotateAttr>(),
                          [&](const AnnotateAttr *Attribute) {
                            return Attribute->getAnnotation() == Kind &&
                                   !Attribute->isInherited();
@@ -3414,7 +3414,8 @@ void ThreadLocalStorageCheck::check(const MatchFinder::MatchResult &Result) {
   // instantiated classes clang made, whatever keyword, nesting or partial
   // specialization, decided on the instantiations themselves ("unit").
   auto CheckOverride = [&](const CXXMethodDecl *Override) {
-    for (const CXXMethodDecl *Overridden : Override->overridden_methods())
+    for (const CXXMethodDecl *Overridden :
+         snapshotOf(Override->overridden_methods()))
       if (returnsThreadLocal(Overridden) != returnsThreadLocal(Override) ||
           returnsGivenThreadLocal(Overridden) !=
               returnsGivenThreadLocal(Override))

@@ -179,7 +179,7 @@ static bool isHandleType(QualType Type) {
     const CXXRecordDecl *Class = Work.pop_back_val();
     if (!Seen.insert(Class).second)
       continue;
-    for (const CXXMethodDecl *Method : snapshotOf(Class->methods()))
+    for (const CXXMethodDecl *Method : Class->methods())
       if (Method->getOverloadedOperator() == OO_Star &&
               Method->getNumParams() == 0 ||
           Method->getOverloadedOperator() == OO_Arrow)
@@ -230,7 +230,7 @@ bool leadsToConstData(QualType Type, const ASTContext &Context) {
                     (Result->isPointerType() &&
                      isConstData(Result->getPointeeType(), Context));
       }
-    for (const CXXMethodDecl *Method : snapshotOf(Class->methods())) {
+    for (const CXXMethodDecl *Method : Class->methods()) {
       if (Method->isConst() || Method->isStatic() ||
           isa<CXXConstructorDecl, CXXDestructorDecl, CXXConversionDecl>(
               Method) ||

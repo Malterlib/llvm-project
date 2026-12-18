@@ -681,7 +681,7 @@ static llvm::SmallVector<CFitting, 4> fittingPaths(QualType Holder,
     });
     for (const CXXBaseSpecifier &Base : Record->bases())
       Walk(Base.getType(), Depth + 1);
-    for (const FieldDecl *Field : snapshotOf(Record->fields())) {
+    for (const FieldDecl *Field : Record->fields()) {
       if (Field->getType()->isReferenceType())
         continue;
       Path.push_back(Field);
@@ -5694,7 +5694,7 @@ static bool holdsObjectOf(QualType Outer, QualType Inner, ASTContext &Context) {
     for (const CXXBaseSpecifier &Base : Record->bases())
       if (const auto *Part = Base.getType()->getAsCXXRecordDecl())
         Parts.push_back(Part);
-    for (const FieldDecl *Field : snapshotOf(Record->fields()))
+    for (const FieldDecl *Field : Record->fields())
       if (!Field->getType()->isReferenceType())
         if (const auto *Part = Context.getBaseElementType(Field->getType())
                                    ->getAsCXXRecordDecl())
@@ -5772,7 +5772,7 @@ bool canBeInObject(QualType Written, QualType Holder, ASTContext &Context) {
     for (const CXXBaseSpecifier &Base : Record->bases())
       if (const auto *Part = Base.getType()->getAsCXXRecordDecl())
         Work.push_back(Part);
-    for (const FieldDecl *Field : snapshotOf(Record->fields())) {
+    for (const FieldDecl *Field : Record->fields()) {
       if (Field->getType()->isReferenceType())
         continue;
       const QualType Each =
@@ -8093,7 +8093,7 @@ static bool forEachMember(const RecordDecl *Record,
         return false;
     }
   }
-  for (const FieldDecl *Field : snapshotOf(Record->fields()))
+  for (const FieldDecl *Field : Record->fields())
     Each(Field);
   return true;
 }
@@ -9454,7 +9454,7 @@ void CProvenance::step(
       Member(Taken->Path.front(), true);
     else
       for (const FieldDecl *Field :
-           snapshotOf(Construct->getConstructor()->getParent()->fields()))
+           Construct->getConstructor()->getParent()->fields())
         Member(Field, false);
   }
   const auto *Call =

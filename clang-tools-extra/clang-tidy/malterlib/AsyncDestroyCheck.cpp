@@ -339,7 +339,7 @@ static constexpr std::pair<StringRef, StringRef> AsyncDestroyAnnotations[] = {
 /// from another declaration of it; null of none.
 static const AnnotateAttr *writtenAsyncDestroyAnnotation(const Decl *D,
                                                          StringRef Kind) {
-  for (const auto *Attribute : snapshotOf(D->specific_attrs<AnnotateAttr>()))
+  for (const auto *Attribute : D->specific_attrs<AnnotateAttr>())
     if (Attribute->getAnnotation() == Kind && !Attribute->isInherited())
       return Attribute;
   return nullptr;
@@ -370,7 +370,7 @@ AST_MATCHER(FunctionDecl, declaresAsyncDestroy) {
   // An override of one declared so, which must be declared the same.
   if (const auto *Method = dyn_cast<CXXMethodDecl>(&Node);
       Method && Method->size_overridden_methods() != 0)
-    return llvm::any_of(Method->overridden_methods(),
+    return llvm::any_of(snapshotOf(Method->overridden_methods()),
                         [&](const CXXMethodDecl *Overridden) {
                           return Written(Overridden) ||
                                  asyncDestroyOf(Overridden).Declared;
@@ -1385,7 +1385,7 @@ void AsyncDestroyCheck::checkAsyncDestroy(const CallExpr *Call,
           return It->second;
         Record = Record->getDefinition();
         const bool Held =
-            llvm::any_of(snapshotOf(Record->fields()),
+            llvm::any_of(Record->fields(),
                          [&](const FieldDecl *Field) {
                            return !Field->getType()->isReferenceType() &&
                                   HoldsGuard(Field->getType());
@@ -2881,7 +2881,8 @@ void AsyncDestroyCheck::judgeAsyncDestroyDeclaration(const FunctionDecl *Functio
     // same parameters, and nothing more.
     if (const auto *Method = dyn_cast<CXXMethodDecl>(Function);
         Method && Method == Method->getFirstDecl())
-      for (const CXXMethodDecl *Overridden : Method->overridden_methods()) {
+      for (const CXXMethodDecl *Overridden :
+           snapshotOf(Method->overridden_methods())) {
         auto Differs = [&](std::optional<unsigned> iParameter,
                            StringRef Kind) {
           return (statedAnnotation(Method, iParameter, Kind) != nullptr) !=

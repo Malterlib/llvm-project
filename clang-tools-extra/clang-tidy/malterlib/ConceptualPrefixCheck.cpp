@@ -572,7 +572,7 @@ std::optional<bool> ConceptualPrefixCheck::isRecordInList(
   // uses, which clang hasn't checked.
   if (const CXXRecordDecl *Definition = Record->getDefinition();
       Definition && !Operators.empty() && !Callable &&
-      llvm::any_of(snapshotOf(Definition->decls()), [&](const Decl *Member) {
+      llvm::any_of(Definition->decls(), [&](const Decl *Member) {
         const auto *Named = dyn_cast<NamedDecl>(Member);
         if (!Named)
           return false;
@@ -1909,7 +1909,7 @@ void ConceptualPrefixCheck::check(const MatchFinder::MatchResult &Result) {
             dyn_cast<CXXRecordDecl>(VariableTemplate->getDeclContext());
         Class && Class->isDependentContext())
       for (const CXXRecordDecl *Instance : instancesOf(Class))
-        for (const Decl *Member : snapshotOf(Instance->decls()))
+        for (const Decl *Member : Instance->decls())
           if (const auto *Instantiated = dyn_cast<VarTemplateDecl>(Member);
               Instantiated &&
               Instantiated->getInstantiatedFromMemberTemplate() &&
@@ -2557,14 +2557,14 @@ void ConceptualPrefixCheck::check(const MatchFinder::MatchResult &Result) {
           if (isInstanceOf(Instance, Pattern->getTemplatedDecl()))
             Add(Instance->getTemplateArgs().asArray(), Instance);
       };
-      for (const Decl *Member : snapshotOf(In->decls())) {
+      for (const Decl *Member : In->decls()) {
         if (const auto *Variable = dyn_cast<VarTemplateDecl>(Member);
             Variable &&
             llvm::is_contained(Variable->getTemplateParameters()->asArray(),
                                Parameter)) {
           AddOf(Variable, Variable);
           for (const CXXRecordDecl *Instance : Instances)
-            for (const Decl *InstanceMember : snapshotOf(Instance->decls()))
+            for (const Decl *InstanceMember : Instance->decls())
               if (const auto *Instantiated =
                       dyn_cast<VarTemplateDecl>(InstanceMember);
                   Instantiated &&
@@ -2676,7 +2676,7 @@ void ConceptualPrefixCheck::check(const MatchFinder::MatchResult &Result) {
           Class = dyn_cast<CXXRecordDecl>(Function->getLexicalParent());
         if (Class && Class->isDependentContext())
           for (const CXXRecordDecl *Instance : instancesOf(Class))
-            for (const Decl *Member : snapshotOf(Instance->decls()))
+            for (const Decl *Member : Instance->decls())
               if (const auto *Instantiated =
                       dyn_cast_or_null<FunctionTemplateDecl>(
                           isa<FriendDecl>(Member)

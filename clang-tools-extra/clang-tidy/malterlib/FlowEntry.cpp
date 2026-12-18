@@ -96,7 +96,7 @@ walkDefinitions(ASTContext &Context) {
         context(Class);
     }
     void context(const DeclContext *Context) {
-      for (const Decl *Each : snapshotOf(Context->decls())) {
+      for (const Decl *Each : Context->decls()) {
         if (const auto *Template = dyn_cast<FunctionTemplateDecl>(Each)) {
           function(Template->getTemplatedDecl());
           for (const FunctionDecl *Specialization :
@@ -133,7 +133,11 @@ walkDefinitions(ASTContext &Context) {
   // Every closure class with a body in the AST, wherever it is written (a
   // declaration context doesn't hold a closure class): its call operators
   // (of a generic lambda, each specialization).
-  for (const clang::Type *Each : snapshotOf(Context.getTypes())) {
+  // (By index, the size read each turn: the specializations asked below can
+  // load types from a precompiled header, which grows the list and can move
+  // it; a closure class loaded so is visited too.)
+  for (size_t iType = 0; iType < Context.getTypes().size(); ++iType) {
+    const clang::Type *Each = Context.getTypes()[iType];
     const auto *Class =
         isa<RecordType>(Each) ? Each->getAsCXXRecordDecl() : nullptr;
     if (!Class || !Class->isLambda() || Class->isDependentContext())

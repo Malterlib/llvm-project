@@ -7,7 +7,6 @@
 //===----------------------------------------------------------------------===//
 
 #include "FlowSolver.h"
-#include "ASTSnapshot.h"
 #include "CoroutineUtils.h"
 #include "FlowCells.h"
 #include "FlowLowering.h"
@@ -1281,7 +1280,7 @@ bool CFlowSolver::CImpl::hasItsValue(const CState &S, unsigned Id) const {
     }
     // The object itself: once every member has its value too.
     if (Places[Id].Place.Path.empty()) {
-      for (const FieldDecl *Field : snapshotOf(Class->fields()))
+      for (const FieldDecl *Field : Class->fields())
         if (!llvm::any_of(S.Given, [&](unsigned Each) {
               const CPlace &Place = Places[Each].Place;
               return Place.Root == ERoot::This && Place.Path.size() == 1 &&
