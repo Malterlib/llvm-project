@@ -3393,7 +3393,7 @@ void ThreadLocalStorageCheck::check(const MatchFinder::MatchResult &Result) {
              "defaulted or deleted, which is a misuse: it credits nothing")
             << Annotated << Name;
       else if (const FunctionDecl *Misused = coroutineMisuseAt(Annotated)) {
-        // On a coroutine by its result type a misuse, credited nowhere
+        // On a coroutine (by its body) a misuse, credited nowhere
         // (round 326); decided on the instantiation by the one routine,
         // reported where it is written (round 328).
         if (llvm::any_of(Misused->specific_attrs<AnnotateAttr>(),

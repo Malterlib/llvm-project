@@ -418,12 +418,9 @@ dereferenced.
   condition never takes, isn't verified. Nothing is verified in a translation
   unit that doesn't compile.
 
-A result annotation on a coroutine, a function whose definition's body is a
-coroutine or, from a declaration, whose result type the language finds a
-promise for (a future of :option:`FutureTypes`, a class that declares or
-inherits ``promise_type``, or one a specialization of
-``std::coroutine_traits`` is declared for, partial ones included, as
-Malterlib's ``TCAsyncGenerator`` and ``TCWrapped``), is a
+A result annotation on a coroutine, a function whose body is a coroutine (it
+has a ``co_await``, ``co_yield`` or ``co_return``; of a template, as its
+pattern is written), is a
 misuse reported at the declaration and credited nowhere: ``DMibReturnsPart``
 (on the function, with or without a member, or on a parameter) and
 ``DMibActorEntriesOf``, like ``DMibReturnsThreadLocal`` and
@@ -431,7 +428,21 @@ misuse reported at the declaration and credited nowhere: ``DMibReturnsPart``
 <thread-local-storage>`). What a future gives crosses a suspension, and
 possibly a thread, before the caller sees it; an awaited call gives nothing
 by these annotations and no ``co_return`` is verified for them.
-``DMibStaticStorage`` on a coroutine's result is the one exception.
+``DMibStaticStorage`` on a coroutine's result is the one exception. What a
+coroutine is is decided by the body alone, never by the result type: a
+function returning a future that has no coroutine body (an accessor of a
+container of futures returning a reference to one) is no coroutine, and a
+declaration whose body isn't seen in the translation unit is none either (its
+annotations are checked where its body is), but what it is declared is not
+credited when its result type is one the language finds a promise for (it
+may be a coroutine): the result annotations above, ``DMibNotGivenBack`` and
+``DMibRunsGivenFunctionInPlace``. Where a rule asks whether a
+callee's body may run after the call returns (a view given to it), the
+question is a different one: whether the language finds a promise for its
+declared result type (a future of :option:`FutureTypes`, a class that
+declares or inherits ``promise_type``, or one a specialization of
+``std::coroutine_traits`` is declared for, partial ones included, as
+Malterlib's ``TCAsyncGenerator`` and ``TCWrapped``).
 
 **DMibSetInConstructor** (a member that only its constructors and destructor
 change). In a constructor or the destructor of its class acting on ``this``

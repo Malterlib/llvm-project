@@ -598,24 +598,30 @@ bool setInConstructorStep(const MemberExpr *Use, const FieldDecl *Step);
 bool creditableMemberStep(const FieldDecl *Field);
 const FieldDecl *creditedEntriesOfAt(const Expr *Use, ASTContext &Context);
 
-bool coroutineResult(const FunctionDecl *Function);
+/// Whether \p Function's result type is one the language finds a promise
+/// for (a future of Malterlib, a class that declares or inherits
+/// `promise_type`, one `std::coroutine_traits` is specialized for), by the
+/// declaration alone: a function that may be a coroutine, whose body may run
+/// after the call returns. Not whether it is a coroutine (coroutineByBody).
+bool promiseResult(const FunctionDecl *Function);
 
-/// Whether \p Function is a coroutine as CONTRACTS.md §5.8 has it for an
-/// annotation verified in the body (`DMibRunsGivenFunctionInPlace`): of a
-/// definition that is seen, by its body; of a declaration alone, by its
-/// result type (coroutineResult).
+/// Whether \p Function is a coroutine: the one routine, by its body (a
+/// `co_await`, `co_yield` or `co_return` in it, isCoroutine), never by its
+/// result type; of an instantiation whose body isn't instantiated, by the
+/// pattern's; of a declaration whose body isn't seen: not a coroutine.
 bool coroutineByBody(const FunctionDecl *Function);
 
-/// Whether \p Function, as written, is a coroutine by its result type
-/// (coroutineResult): of a template whose result type is dependent, as one
-/// of its instantiations in the translation unit is (round 327).
-bool writtenCoroutineResult(const FunctionDecl *Function);
+/// Whether \p Function may be a coroutine, for what is credited by its
+/// declarations: where a body is seen, whether it is one (coroutineByBody);
+/// of a declaration alone, whether its result type has a promise
+/// (promiseResult). The misuses are reported by coroutineByBody alone, where
+/// the body is.
+bool mayBeCoroutine(const FunctionDecl *Function);
 
-/// The one routine for the coroutine misuse of a result annotation (round
-/// 328): the declaration where it is written, of \p Function or of what
-/// it was instantiated from, when \p Function is a coroutine by its result
-/// type, decided on the instantiation; null when it isn't. Of a template
-/// whose result type is dependent, as its instantiations are.
+/// The one routine for the coroutine misuse of a result annotation: the
+/// declaration where it is written, of \p Function or of what it was
+/// instantiated from, when \p Function is a coroutine (coroutineByBody);
+/// null when it isn't.
 const FunctionDecl *coroutineMisuseAt(const FunctionDecl *Function);
 
 /// Whether the awaiter of \p Suspend never suspends: `CSuspendNever`, or one

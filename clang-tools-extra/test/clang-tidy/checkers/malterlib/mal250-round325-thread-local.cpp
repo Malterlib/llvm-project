@@ -51,7 +51,7 @@ DMibReturnsThreadLocal CPlain *fg_PartOnly(DMibReturnsPart() CPlain *_p);
 
 // 4: (moot in round 326) an awaited coroutine gives nothing by its result
 // annotations, which are a misuse.
-DMibReturnsGivenThreadLocal TCFuture<CData *> fg_CoGivenData(int _ThreadID);
+DMibReturnsGivenThreadLocal TCFuture<CData *> fg_CoGivenData(int _ThreadID) { co_return nullptr; }
 // CHECK-MESSAGES: :[[@LINE-1]]:47: warning: 'fg_CoGivenData' is a coroutine declared DMibReturnsGivenThr{{.*}}
 DMibReturnsGivenThreadLocal CData *fg_GivenData(int _ThreadID);
 TCFuture<int> fg_AwaitGiven()

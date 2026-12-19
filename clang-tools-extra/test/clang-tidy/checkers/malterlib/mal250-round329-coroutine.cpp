@@ -1,10 +1,14 @@
 // RUN: %check_clang_tidy -std=c++23-or-later %s malterlib-actor-phase,malterlib-thread-local-storage %t -- -config="{CheckOptions: {malterlib.OptionsFile: '%S/Inputs/ClangTidyOptions.yaml'}}" -- -I %S/Inputs
 
-// Round 329, thread-local finding 2: one routine tells what a coroutine is: a
-// definition whose body is a coroutine, or a result type for which the
-// language finds a promise, also through std::coroutine_traits (partial or
-// explicit) or an inherited promise_type (lines marked // W must warn, // C
-// must stay clean).
+// Round 329, thread-local finding 2: one routine tells what a coroutine is.
+// Since K12 that is its body alone, never its result type: a declaration whose
+// body isn't seen, whatever promise the language finds for its result type
+// (through std::coroutine_traits, partial or explicit, or an inherited
+// promise_type), is no coroutine for the result annotations' misuse. Whether
+// a callee's body may run after the call returns is a different question, by
+// the declared result type (promiseResult): a view of a member declared
+// DMibSetInConstructor given to such a callee in a constructor leaves (lines
+// marked // W must warn, // C must stay clean).
 #include "malterlib-actor-phase.h"
 struct CPlain { int m_Value; };
 // Like TCAsyncGenerator: its promise only through a partial specialization.
@@ -21,15 +25,31 @@ namespace std
 	template <>
 	struct coroutine_traits<CWrappedLike> { using promise_type = CWrappedLike::CPromise; };
 }
-DMibReturnsThreadLocal TCAsyncGeneratorLike<CPlain *> fg_Generator(); // W (not reported by 7424ffa413ed)
-// CHECK-MESSAGES: :[[@LINE-1]]:55: warning: 'fg_Generator' is a coroutine declared DMibReturnsThreadLocal{{.*}}
-DMibReturnsThreadLocal CWrappedLike fg_Wrapped(); // W (not reported by 7424ffa413ed)
-// CHECK-MESSAGES: :[[@LINE-1]]:37: warning: 'fg_Wrapped' is a coroutine declared DMibReturnsThreadLocal{{.*}}
-DMibReturnsThreadLocal CInheritedLike fg_Inherited(); // W (not reported by 7424ffa413ed)
-// CHECK-MESSAGES: :[[@LINE-1]]:39: warning: 'fg_Inherited' is a coroutine declared DMibReturnsThreadLocal{{.*}}
+DMibReturnsThreadLocal TCAsyncGeneratorLike<CPlain *> fg_Generator(); // C its body isn't seen: no coroutine
+DMibReturnsThreadLocal CWrappedLike fg_Wrapped(); // C its body isn't seen: no coroutine
+DMibReturnsThreadLocal CInheritedLike fg_Inherited(); // C its body isn't seen: no coroutine
 struct CHolder
 {
-	DMibReturnsPart() TCAsyncGeneratorLike<int const *> f_Part(); // W (not reported by 7424ffa413ed)
-// CHECK-MESSAGES: :[[@LINE-1]]:54: warning: 'f_Part' is a coroutine declared to return a part{{.*}}
+	DMibReturnsPart() TCAsyncGeneratorLike<int const *> f_Part(); // C its body isn't seen: no coroutine
 };
 DMibReturnsThreadLocal CPlain *fg_NotCoroutine(); // C
+CWrappedLike fg_Later(int &_Value);
+TCAsyncGeneratorLike<int> fg_LaterGenerator(int &_Value);
+CInheritedLike fg_LaterInherited(int &_Value);
+int fg_Now(int &_Value);
+TCFuture<int> &fg_FutureOf(int &_Value);
+struct CSet
+{
+	DMibSetInConstructor int mp_Value = 0;
+	CSet()
+	{
+		(void)fg_Now(mp_Value); // C
+		(void)fg_FutureOf(mp_Value); // C a reference to a future: no promise for a reference
+		(void)fg_Later(mp_Value); // W its result has a promise: its body may run after the call returns
+// CHECK-MESSAGES: :[[@LINE-1]]:9: warning: 'mp_Value' is declared to change only while its object is made (DMibSetInConstructor), but is changed here in 'CSet'{{.*}}
+		(void)fg_LaterGenerator(mp_Value); // W
+// CHECK-MESSAGES: :[[@LINE-1]]:9: warning: 'mp_Value' is declared to change only while its object is made (DMibSetInConstructor), but is changed here in 'CSet'{{.*}}
+		(void)fg_LaterInherited(mp_Value); // W
+// CHECK-MESSAGES: :[[@LINE-1]]:9: warning: 'mp_Value' is declared to change only while its object is made (DMibSetInConstructor), but is changed here in 'CSet'{{.*}}
+	}
+};

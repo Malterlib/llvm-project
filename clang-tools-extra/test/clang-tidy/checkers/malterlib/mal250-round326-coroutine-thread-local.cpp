@@ -9,6 +9,7 @@ struct CPlain { int m_Value; };
 CPlain g_Shared;
 DMibReturnsThreadLocal TCFuture<CPlain *> fg_CoCalling() { co_return &g_Shared; } // W at the declaration only
 // CHECK-MESSAGES: :[[@LINE-1]]:43: warning: 'fg_CoCalling' is a coroutine declared DMibReturnsThreadLocal, which on a coroutine is a misuse{{.*}}
-DMibReturnsGivenThreadLocal TCFuture<CPlain *> fg_CoGiven(int _ThreadID); // W
+DMibReturnsGivenThreadLocal TCFuture<CPlain *> fg_CoGiven(int _ThreadID) { co_return nullptr; } // W
 // CHECK-MESSAGES: :[[@LINE-1]]:48: warning: 'fg_CoGiven' is a coroutine declared DMibReturnsGivenThreadLocal, which on a coroutine is a misuse{{.*}}
 DMibReturnsThreadLocal CPlain *fg_Plain(); // C
+DMibReturnsGivenThreadLocal TCFuture<CPlain *> fg_CoGivenDeclared(int _ThreadID); // C its body isn't seen: no coroutine here (K12)

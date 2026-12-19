@@ -1,9 +1,10 @@
 // RUN: %check_clang_tidy -std=c++23-or-later %s malterlib-actor-phase %t -- -config="{CheckOptions: {malterlib.OptionsFile: '%S/Inputs/ClangTidyOptions.yaml'}}" -- -I %S/Inputs
 
-// Round 326: a result annotation on a coroutine (by its result type, a
-// future or a class with a promise_type) is a misuse, reported at the
+// Round 326: a result annotation on a coroutine is a misuse, reported at the
 // declaration and credited nowhere; DMibStaticStorage is the one exception
-// (lines marked // W must warn, // C must stay clean).
+// (lines marked // W must warn, // C must stay clean). What a coroutine is is
+// decided by its body, never by its result type (K12): a declaration whose
+// body isn't seen is no coroutine here (reported where its body is).
 #include "malterlib-actor-phase.h"
 struct CEntry { int m_Value = 0; };
 inline CEntry g_Static;
@@ -17,22 +18,26 @@ namespace NR326
 }
 struct CResults : CPhaseActor
 {
-	DMibReturnsPart(mp_Fixed) TCFuture<CEntry const *> f_Part(); // W
+	DMibReturnsPart(mp_Fixed) TCFuture<CEntry const *> f_Part() { co_return nullptr; } // W
 // CHECK-MESSAGES: :[[@LINE-1]]:53: warning: 'f_Part' is a coroutine declared to return a part of what it is given (DMibReturnsPart), which on a coroutine is a misuse{{.*}}
-	DMibReturnsPart() TCFuture<CEntry const *> f_PartOfObject(); // W
+	DMibReturnsPart() TCFuture<CEntry const *> f_PartOfObject() { co_return nullptr; } // W
 // CHECK-MESSAGES: :[[@LINE-1]]:45: warning: 'f_PartOfObject' is a coroutine declared to return a part{{.*}}
-	DMibActorEntriesOf(mp_Pool) TCFuture<CEntry *> f_Entry(); // W
+	DMibActorEntriesOf(mp_Pool) TCFuture<CEntry *> f_Entry() { co_return nullptr; } // W
 // CHECK-MESSAGES: :[[@LINE-1]]:49: warning: 'f_Entry' is a coroutine declared to give an entry (DMibActorEntriesOf), which on a coroutine is a misuse{{.*}}
-	DMibReturnsPart() NR326::CGenerator f_Generator(); // W a coroutine by its promise_type
-// CHECK-MESSAGES: :[[@LINE-1]]:38: warning: 'f_Generator' is a coroutine declared to return a part{{.*}}
+	DMibReturnsPart() NR326::CGenerator f_Generator(); // W no coroutine by its result type (its body isn't seen), a part in a type that can refer to nothing
+// CHECK-MESSAGES: :[[@LINE-1]]:38: warning: 'f_Generator' is declared to return a part of what it is given (DMibReturnsPart), but it returns 'NR326::CGenerator', which can't refer to anything{{.*}}
+	DMibReturnsPart(mp_Fixed) TCFuture<CEntry const *> f_PartDeclared(); // C its body isn't seen: no coroutine here
 	DMibStaticStorage TCFuture<CEntry const *> f_Static() { co_return &g_Static; } // C the one exception
 	DMibSetInConstructor NR326::TCPool<CEntry> mp_Fixed;
 	DMibActorEntries(Destroy) NR326::TCPool<CEntry> mp_Pool;
 };
-TCFuture<CEntry const *> fg_ParameterPart(DMibReturnsPart() CEntry const *_pEntry); // W
+TCFuture<CEntry const *> fg_ParameterPart(DMibReturnsPart() CEntry const *_pEntry) { co_return _pEntry; } // W
 // CHECK-MESSAGES: :[[@LINE-1]]:75: warning: '_pEntry' is declared to be what 'fg_ParameterPart' returns a part of (DMibReturnsPart), but 'fg_ParameterPart' is a coroutine{{.*}}
-// Round 327: of a template whose result type is dependent, as its
-// instantiations are.
-template <typename T> TCFuture<T const *> fg_TemplatePart(DMibReturnsPart() T const *_p); // W
+TCFuture<CEntry const *> fg_ParameterPartDeclared(DMibReturnsPart() CEntry const *_pEntry); // C its body isn't seen: no coroutine here
+// Round 327: of a template, as its body is written.
+template <typename T> TCFuture<T const *> fg_TemplatePart(DMibReturnsPart() T const *_p) { co_return _p; } // W
 // CHECK-MESSAGES: :[[@LINE-1]]:86: warning: '_p' is declared to be what 'fg_TemplatePart' returns a part of (DMibReturnsPart), but 'fg_TemplatePart' is a coroutine{{.*}}
 inline auto g_TemplatePart = fg_TemplatePart(&g_Static);
+// K12: a function returning a reference to a future is no coroutine (its body isn't one).
+template <typename T> struct TCFirstOf { T m_First; DMibReturnsPart() T &f_GetFirst() { return m_First; } }; // C
+inline void fg_UseFirstOf(TCFirstOf<TCFuture<void>> &_Futures, TCFirstOf<int> &_Values) { (void)_Futures.f_GetFirst(); _Values.f_GetFirst() = 1; }

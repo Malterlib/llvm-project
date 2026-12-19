@@ -12190,7 +12190,7 @@ void CVerification::fixedUses() {
         } else if (!Parameter ||
                    keepsArgument(Callee, Parameter->getFunctionScopeIndex()))
           return false;
-        return !coroutineResult(Callee);
+        return !promiseResult(Callee);
       };
       // A change, dropped where a constructor makes the member (what the
       // call gives followed on), reported anywhere else.
@@ -12283,11 +12283,11 @@ void CVerification::fixedUses() {
           bConstObject = !Self->isReferenceType() ||
                          Self.getNonReferenceType().isConstQualified();
           if (!bConstObject &&
-              (keepsArgument(Method, 0) || coroutineResult(Method))) {
+              (keepsArgument(Method, 0) || promiseResult(Method))) {
             Leaves();
             break;
           }
-        } else if (!bConstObject && coroutineResult(Method)) {
+        } else if (!bConstObject && promiseResult(Method)) {
           Leaves();
           break;
         }
@@ -12380,7 +12380,7 @@ void CVerification::fixedUses() {
         break;
       // Kept by the callee, or by one that runs after the call returns: a
       // view that leaves, in a constructor too (r349, r352).
-      if (bNonConst && (bActor || coroutineResult(Target) ||
+      if (bNonConst && (bActor || promiseResult(Target) ||
                         keepsArgument(Target, iParameter))) {
         Leaves();
         break;

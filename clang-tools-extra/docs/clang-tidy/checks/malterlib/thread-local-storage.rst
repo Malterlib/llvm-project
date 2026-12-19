@@ -470,14 +470,12 @@ Options
    routine of :doc:`malterlib-actor-phase <actor-phase>` (tracked locals): a
    loaded conditional's arms are the pointers stored, not the slots. On a
    coroutine, by the one routine of :doc:`malterlib-actor-phase
-   <actor-phase>` (a definition whose body is a coroutine, or a result type
-   the language finds a promise for, also through ``std::coroutine_traits``
-   or an inherited ``promise_type``), the two annotations
+   <actor-phase>` (a function whose body is a coroutine, never decided by
+   the result type), the two annotations
    are a misuse, reported at the declaration and credited nowhere: what its
    future gives crosses a suspension, and possibly a thread, before the
    caller sees it; no ``co_return`` is verified and an awaited call gives
-   nothing by them. Of a template whose result type is dependent, it is
-   decided by its instantiations. The annotation vouches for the result only:
+   nothing by them. The annotation vouches for the result only:
    what the function is given is judged as for any function that stores it.
    The annotated member functions of one of :option:`ThreadLocalTemplates`
    are verified like any other (a primitive there takes a ``NOLINT``); their

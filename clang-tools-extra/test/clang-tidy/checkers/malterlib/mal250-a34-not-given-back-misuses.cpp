@@ -13,8 +13,10 @@ namespace NNgbMisuse
 	struct CKey { CE *m_pEntry = nullptr; };
 	CE g_E;
 	// On a coroutine: what its future gives crosses a suspension before the caller sees it.
-	TCFuture<CE *> fg_Coroutine(DMibNotGivenBack CKey const &_Key); // W
+	TCFuture<CE *> fg_Coroutine(DMibNotGivenBack CKey const &_Key) { co_return &g_E; } // W
 // CHECK-MESSAGES-NEW: :[[@LINE-1]]:59: warning: '_Key' is declared not to be given back by 'fg_Coroutine' (DMibNotGivenBack), but 'fg_Coro{{.*}}
+	// A declaration whose body isn't seen is no coroutine here, reported where its body is; not credited here.
+	TCFuture<CE *> fg_CoroutineDeclared(DMibNotGivenBack CKey const &_Key); // C
 	template <typename t_CKey> TCFuture<CE *> fg_TemplateCoroutine(DMibNotGivenBack t_CKey const &_Key) // W of the instantiation, reported once
 // CHECK-MESSAGES-NEW: :[[@LINE-1]]:96: warning: '_Key' is declared not to be given back by 'fg_TemplateCoroutine' (DMibNotGivenBack), but {{.*}}
 	{

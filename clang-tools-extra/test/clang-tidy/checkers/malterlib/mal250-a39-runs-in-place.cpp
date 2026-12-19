@@ -16,9 +16,12 @@ template <typename F> int fg_Other(F &&_f);
 template <typename F> void fg_Store(F &&_f) { (void)_f; }
 inline CRun g_Kept;
 inline CRun *g_pKept;
-struct CRunner : CActor { TCFuture<int> f_Run(DMibRunsGivenFunctionInPlace CRun _f); };
+struct CRunner : CActor { TCFuture<int> f_Run(DMibRunsGivenFunctionInPlace CRun _f) { co_return _f(1); } };
 // CHECK-MESSAGES: :[[@LINE-1]]:81: warning: '_f' is declared to be called by 'f_Run' only before it returns (DMibRunsGivenFunctionInPl{{.*}}
 // CHECK-MESSAGES-DEFAULT: :[[@LINE-2]]:81: warning: '_f' is declared to be called by 'f_Run' only before it returns (DMibRunsGivenFunctionInPl{{.*}}
+// A declaration whose body isn't seen is no coroutine here (reported where its body is); with a future result it isn't
+// credited (mayBeCoroutine).
+struct CRunnerDeclared : CActor { TCFuture<int> f_Run(DMibRunsGivenFunctionInPlace CRun _f); }; // C
 
 // The verification: every way the callable can be used in the body.
 int fg_Called(DMibRunsGivenFunctionInPlace CRun const &_f) { return _f(1) + _f(2); } // C called, twice

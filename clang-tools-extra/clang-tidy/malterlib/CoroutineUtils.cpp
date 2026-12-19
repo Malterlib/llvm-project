@@ -290,30 +290,29 @@ static bool coroutineTraitsFor(QualType Result, ASTContext &Context) {
 }
 
 namespace {
-/// Of each function, whether it is a coroutine (coroutineResult).
-struct CCoroutineResults {
+/// Of each function, whether its result type has a promise (promiseResult).
+struct CPromiseResults {
   llvm::DenseMap<const FunctionDecl *, bool> Of;
 };
 } // namespace
 
-bool coroutineResult(const FunctionDecl *Function) {
+bool promiseResult(const FunctionDecl *Function) {
   if (!Function)
     return false;
   ASTContext &Context = const_cast<ASTContext &>(Function->getASTContext());
   auto [It, Inserted] =
-      astCache<CCoroutineResults>(Context).Of.try_emplace(Function, false);
+      astCache<CPromiseResults>(Context).Of.try_emplace(Function, false);
   if (!Inserted)
     return It->second;
-  // The one routine of what a coroutine is (VERIFY-GRAMMAR, round 329), by
-  // the declaration alone, whether a body is seen or not (Assignment 91 item
-  // 3): a result type for which the language finds a promise: a future of
-  // Malterlib, a class that declares or inherits `promise_type`, or one a
-  // specialization of `std::coroutine_traits` is declared for. A coroutine
-  // gives its result object by value: a function that returns a reference (to
-  // a future, say) isn't one by its declaration.
+  // By the declaration alone, whether a body is seen or not: a result type
+  // for which the language finds a promise: a future of Malterlib, a class
+  // that declares or inherits `promise_type`, or one a specialization of
+  // `std::coroutine_traits` is declared for. (Not whether it is a coroutine:
+  // coroutineByBody.) A reference is no coroutine's result: the language
+  // finds no promise in it.
   bool Coroutine = false;
   const QualType Result = Function->getReturnType();
-  if (!Coroutine && !Result.isNull() && !Result->isDependentType() &&
+  if (!Result.isNull() && !Result->isDependentType() &&
       !Result->isReferenceType()) {
     if (isMalterlibFutureType(Result))
       Coroutine = true;
@@ -333,67 +332,43 @@ bool coroutineResult(const FunctionDecl *Function) {
         Coroutine = true;
     }
   }
-  astCache<CCoroutineResults>(Context).Of[Function] = Coroutine;
+  astCache<CPromiseResults>(Context).Of[Function] = Coroutine;
   return Coroutine;
 }
 
 bool coroutineByBody(const FunctionDecl *Function) {
   if (!Function)
     return false;
-  if (const FunctionDecl *Definition = Function->getDefinition();
-      Definition && Definition->getBody())
-    return isa<CoroutineBodyStmt>(Definition->getBody());
-  return coroutineResult(Function);
+  // The one routine of what a coroutine is: by its body (a `co_await`,
+  // `co_yield` or `co_return` in it), never by its result type (a function
+  // returning a reference to a future is no coroutine). Of an instantiation
+  // whose body isn't instantiated, the pattern's; of a declaration whose
+  // body isn't seen, none.
+  if (Function->getBody())
+    return isCoroutine(Function);
+  if (const FunctionDecl *Pattern = Function->getTemplateInstantiationPattern();
+      Pattern && Pattern->getBody())
+    return isCoroutine(Pattern);
+  return false;
+}
+
+bool mayBeCoroutine(const FunctionDecl *Function) {
+  if (!Function)
+    return false;
+  // By its body where one is seen (its own, or of an instantiation the
+  // pattern's); by its declaration where none is.
+  const FunctionDecl *Pattern = Function->getTemplateInstantiationPattern();
+  if (Function->getBody() || (Pattern && Pattern->getBody()))
+    return coroutineByBody(Function);
+  return promiseResult(Function);
 }
 
 const FunctionDecl *coroutineMisuseAt(const FunctionDecl *Function) {
-  if (!Function)
+  if (!coroutineByBody(Function))
     return nullptr;
   if (const FunctionDecl *Pattern = Function->getTemplateInstantiationPattern())
-    return coroutineResult(Function) ? Pattern : nullptr;
-  return writtenCoroutineResult(Function) ? Function : nullptr;
-}
-
-bool writtenCoroutineResult(const FunctionDecl *Function) {
-  if (!Function)
-    return false;
-  if (!Function->getReturnType()->isDependentType())
-    return coroutineResult(Function);
-  // A function template's specializations; a member of a class template,
-  // the members of its specializations instantiated from it.
-  if (const FunctionTemplateDecl *Template =
-          Function->getDescribedFunctionTemplate())
-    for (const FunctionDecl *Specialization :
-         snapshotOf(Template->specializations()))
-      if (coroutineResult(Specialization))
-        return true;
-  const auto *Method = dyn_cast<CXXMethodDecl>(Function);
-  const ClassTemplateDecl *Class =
-      Method ? Method->getParent()->getDescribedClassTemplate() : nullptr;
-  if (!Class)
-    return false;
-  for (const ClassTemplateSpecializationDecl *Specialization :
-       snapshotOf(Class->specializations()))
-    for (const Decl *Member : Specialization->decls()) {
-      const FunctionDecl *Instance = nullptr;
-      if (const auto *Each = dyn_cast<CXXMethodDecl>(Member))
-        Instance = Each;
-      else if (const auto *Each = dyn_cast<FunctionTemplateDecl>(Member)) {
-        for (const FunctionDecl *Of : snapshotOf(Each->specializations()))
-          if (Of->getTemplateInstantiationPattern() &&
-              Of->getTemplateInstantiationPattern()->getCanonicalDecl() ==
-                  Function->getCanonicalDecl() &&
-              coroutineResult(Of))
-            return true;
-        continue;
-      }
-      if (Instance && Instance->getTemplateInstantiationPattern() &&
-          Instance->getTemplateInstantiationPattern()->getCanonicalDecl() ==
-              Function->getCanonicalDecl() &&
-          coroutineResult(Instance))
-        return true;
-    }
-  return false;
+    return Pattern;
+  return Function;
 }
 
 bool coroutineStartsWhereCalled(const FunctionDecl *Coroutine) {

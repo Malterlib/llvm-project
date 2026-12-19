@@ -25,8 +25,7 @@ TCFuture<int> fg_FutureResultStored(DMibRunsGivenFunctionInPlace CRun const &_f)
 TCFuture<int> fg_FutureResultLambda(DMibRunsGivenFunctionInPlace CRun const &_f) { int i = _f(1); return [i]() -> TCFuture<int> { co_return i; }(); } // C (a coroutine lambda that doesn't capture it)
 TCFuture<int> fg_Coroutine(DMibRunsGivenFunctionInPlace CRun _f) { co_return _f(1); } // W (the misuse: a coroutine)
 // CHECK-MESSAGES: :[[@LINE-1]]:62: warning: '_f' is declared to be called by 'fg_Coroutine' only before it returns (DMibRunsGivenFunct{{.*}}
-TCFuture<int> fg_Declared(DMibRunsGivenFunctionInPlace CRun const &_f); // W (the misuse: no definition, a future result)
-// CHECK-MESSAGES: :[[@LINE-1]]:68: warning: '_f' is declared to be called by 'fg_Declared' only before it returns (DMibRunsGivenFuncti{{.*}}
+TCFuture<int> fg_Declared(DMibRunsGivenFunctionInPlace CRun const &_f); // C no body seen: no coroutine here, the misuse is reported where its body is; with a future result not credited (mayBeCoroutine)
 
 // B-3: captures by a lambda called in place, each spelling; the same not called in place.
 int fg_CaptureCopy(DMibRunsGivenFunctionInPlace CRun _f) { return [_f] { return _f(1); }(); } // C

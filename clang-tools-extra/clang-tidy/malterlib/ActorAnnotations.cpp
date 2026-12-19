@@ -699,7 +699,7 @@ static bool firstDeclarationFact(const FunctionDecl *Function, StringRef Kind) {
   return statedAnnotation(Function, std::nullopt, Kind) != nullptr;
 }
 
-// Of a coroutine by its result type (coroutineResult), no result annotation
+// Of what may be a coroutine (mayBeCoroutine), no result annotation
 // but DMibStaticStorage is credited (round 326).
 bool statedThreadLocalBoth(const FunctionDecl *Function) {
   return firstDeclarationFact(Function, AnnotationReturnsThreadLocal) &&
@@ -753,7 +753,7 @@ bool returnsThreadLocal(const FunctionDecl *Function) {
   // costly question.
   return !isLambdaFunction(Function) &&
          firstDeclarationFact(Function, AnnotationReturnsThreadLocal) &&
-         !coroutineResult(Function) && !statedThreadLocalBoth(Function) &&
+         !mayBeCoroutine(Function) && !statedThreadLocalBoth(Function) &&
          !listedThreadLocal(Function);
 }
 
@@ -762,7 +762,7 @@ bool returnsGivenThreadLocal(const FunctionDecl *Function) {
   // costly question.
   return !isLambdaFunction(Function) &&
          firstDeclarationFact(Function, AnnotationReturnsGivenThreadLocal) &&
-         !coroutineResult(Function) && !statedThreadLocalBoth(Function) &&
+         !mayBeCoroutine(Function) && !statedThreadLocalBoth(Function) &&
          !listedThreadLocal(Function);
 }
 
@@ -914,7 +914,7 @@ bool returnsPartOfParameter(const FunctionDecl *Function, unsigned iParameter) {
                                        AnnotationReturnsPart) &&
          !firstDeclarationParameterFact(Function, iParameter,
                                         AnnotationNotGivenBack) &&
-         !coroutineResult(Function);
+         !mayBeCoroutine(Function);
 }
 
 bool replacesHeldValue(const CXXMethodDecl *Method) {
@@ -940,7 +940,7 @@ bool notGivenBackParameter(const FunctionDecl *Function, unsigned iParameter) {
                                        AnnotationNotGivenBack) &&
          !firstDeclarationParameterFact(Function, iParameter,
                                         AnnotationReturnsPart) &&
-         !coroutineResult(Function);
+         !mayBeCoroutine(Function);
 }
 
 bool runsBeforeCompletionParameter(const FunctionDecl *Function,
@@ -963,7 +963,7 @@ bool runsInPlaceParameter(const FunctionDecl *Function, unsigned iParameter) {
   for (unsigned i = 0; i < Function->getNumParams(); ++i)
     if (firstDeclarationParameterFact(Function, i, AnnotationKeepsGivenFunction))
       return false;
-  return !coroutineByBody(Function);
+  return !mayBeCoroutine(Function);
 }
 
 /// The `DMibReturnsPart` annotation of \p Function itself, as the
@@ -975,7 +975,7 @@ static const AnnotateAttr *returnsPartAnnotation(const FunctionDecl *Function) {
   // costly question.
   const AnnotateAttr *Stated =
       statedAnnotation(Function, std::nullopt, AnnotationReturnsPart);
-  return Stated && !coroutineResult(Function) ? Stated : nullptr;
+  return Stated && !mayBeCoroutine(Function) ? Stated : nullptr;
 }
 
 std::optional<StringRef> returnsPartName(const FunctionDecl *Function) {
@@ -1365,7 +1365,7 @@ const FieldDecl *entriesOfDeclaration(const Decl *D) {
     return nullptr;
   // On a coroutine's result a misuse, credited nowhere (round 326).
   if (const auto *Function = dyn_cast<FunctionDecl>(D);
-      Function && coroutineResult(Function))
+      Function && mayBeCoroutine(Function))
     return nullptr;
   auto [It, Inserted] =
       astCache<CEntriesOf>(D->getASTContext()).Members.try_emplace(D, nullptr);

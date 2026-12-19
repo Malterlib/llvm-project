@@ -1398,14 +1398,11 @@ void ActorPhaseCheck::check(const MatchFinder::MatchResult &Result) {
             : Function;
     ReportStaticMisuse(Function, Written);
     ReportBodiless(Function);
-    // A result annotation on a coroutine by its result type
-    // (coroutineResult) is a misuse, credited nowhere: what its future gives
-    // crosses a suspension before the caller sees it. DMibStaticStorage is
-    // the one that applies (round 326).
-    // Of a template whose result type is dependent, decided on the
-    // instantiation (round 327).
-    // The one routine, decided on the instantiation, reported where it is
-    // written (coroutineMisuseAt, round 328).
+    // A result annotation on a coroutine (by its body, never its result
+    // type: coroutineByBody) is a misuse, credited nowhere: what its future
+    // gives crosses a suspension before the caller sees it.
+    // DMibStaticStorage is the one that applies (round 326). The one
+    // routine, reported where it is written (coroutineMisuseAt, round 328).
     const FunctionDecl *Misused = coroutineMisuseAt(Function);
     const bool Coroutine = Misused != nullptr;
     if (Misused && !isLambdaFunction(Function))
