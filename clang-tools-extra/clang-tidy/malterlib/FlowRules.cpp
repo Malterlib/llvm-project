@@ -3722,6 +3722,9 @@ void CVerification::constParameterKept(const CInstruction &Instruction,
   // can't be told).
   bool bStored = false;
   bool bReturned = false;
+  // Stored only into captures of closures made in this function: of a local
+  // of it, a view held by a local holder, not kept by itself.
+  bool bIntoCaptures = false;
   // Of a parameter declared DMibKeepsArgument it is given to: whether the
   // object it designates is kept itself, and what is kept of what a copy of
   // its value refers to.
@@ -3774,6 +3777,16 @@ void CVerification::constParameterKept(const CInstruction &Instruction,
           return Closure < 0 || !KeptLeavingClosures.contains(Closure);
         }))
       return;
+    bIntoCaptures =
+        !Destination.Targets.empty() &&
+        llvm::all_of(Destination.Targets, [&](const CTarget Target) {
+          if (Target.kind() != ETarget::Place)
+            return false;
+          const ERoot Root = Solver.place(Target.id()).Root;
+          return (Root == ERoot::Local || Root == ERoot::Temporary) &&
+                 Solver.parentOf(Target.id()) >= 0 &&
+                 KeptLeavingClosures.contains(Solver.parentOf(Target.id()));
+        });
     // Stored into what can't carry a view (canReferBack of the destination's
     // type: an arithmetic, enumeration or other view-free value): a copy of
     // a value read out of or computed from it keeps nothing, unless the
@@ -4005,6 +4018,11 @@ void CVerification::constParameterKept(const CInstruction &Instruction,
         carries(Parameter, EAnnotation::KeepsArgument))
       Kept(Parameter, iOperand < Instruction.Operands.size() ? iOperand : ~0u);
   }
+  // (A capture of a closure made here holding a view of a local of the
+  // function: a local holder of the view, judged by what is done with the
+  // holder, not here.)
+  if (bIntoCaptures)
+    return;
   // A local of the function lent to a call that gives it back by its
   // declaration (givesArgumentBack: the solver's givenBackLocal), stored
   // where it can be read after it ends or returned: kept beyond its life;

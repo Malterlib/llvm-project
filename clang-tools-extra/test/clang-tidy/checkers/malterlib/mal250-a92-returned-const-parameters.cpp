@@ -281,3 +281,9 @@ CD const &n3(CD const &_x) { return n1(_x); } // W returns what n1 gives back of
 // CHECK-MESSAGES-KEPT: :[[@LINE-1]]:37: warning: '_x' is given by reference to const{{.*}}is returned here{{.*}}
 void n4() { CD Local; g_p = &n1(Local); } // W a local kept through what is given back
 // CHECK-MESSAGES-KEPT: :[[@LINE-1]]:29: warning: 'Local' ends with its scope{{.*}}
+
+// (o) a closure made here capturing a local of the function by reference holds a view of it in a local holder: not
+// kept by itself, also when the local is given to a call that gives it back elsewhere (a range-for's begin).
+struct CEntity { int m_V = 0; };
+int o1(CEntity &_Root) { NMib::NContainer::TCVector<int> Dependencies; NMib::NFunction::TCFunction<void (CEntity &_Entity)> fFindDependencies = [&](CEntity &_Entity) { (void)Dependencies; if (_Entity.m_V) fFindDependencies(_Entity); }; fFindDependencies(_Root); int R = 0; for (auto &Value : Dependencies) R += Value; return R; } // C
+int o2(bool _b) { NMib::NContainer::TCVector<int> Lines; int nReplace = 0; auto fInitHash = [&](CS &o_Hash, bool _bX) { o_Hash.m_p = nullptr; (void)Lines; (void)nReplace; (void)_bX; }; CS Hash; fInitHash(Hash, _b); int R = 0; for (auto &Value : Lines) R += Value; return R; } // C
