@@ -11144,6 +11144,18 @@ static bool calledName(const Expr *Name, ASTContext &Context,
         return false;
       continue;
     }
+    // (`f.operator ()(...)` of a call operator with an explicit object
+    // parameter: a plain call given the object first.)
+    if (const auto *Call = dyn_cast<CallExpr>(Parent);
+        Call && !isa<CXXMemberCallExpr>(Call)) {
+      const auto *Method =
+          dyn_cast_or_null<CXXMethodDecl>(Call->getDirectCallee());
+      if (!Method || !Method->isExplicitObjectMemberFunction() ||
+          Method->getOverloadedOperator() != OO_Call ||
+          Call->getNumArgs() == 0 || Call->getArg(0) != Name)
+        return false;
+      continue;
+    }
     const auto *Member = dyn_cast<MemberExpr>(Parent);
     const auto *Method =
         Member ? dyn_cast<CXXMethodDecl>(Member->getMemberDecl()) : nullptr;

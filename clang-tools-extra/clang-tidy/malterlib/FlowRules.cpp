@@ -12951,9 +12951,37 @@ static void localClosureCalls(
       Calls.push_back(
           {Member->getImplicitObjectArgument(),
            llvm::ArrayRef(Member->getArgs(), Member->getNumArgs())});
+    // (`f.operator ()(...)` of a call operator with an explicit object
+    // parameter: a plain call given the object first.)
+    else if (const auto *Plain = dyn_cast<CallExpr>(Each);
+             Plain && !isa<CXXOperatorCallExpr, CXXMemberCallExpr>(Plain) &&
+             Plain->getNumArgs() >= 1)
+      if (const auto *Method =
+              dyn_cast_or_null<CXXMethodDecl>(Plain->getDirectCallee());
+          Method && Method->isExplicitObjectMemberFunction() &&
+          Method->getOverloadedOperator() == OO_Call &&
+          Method->getParent() == Closure)
+        Calls.push_back({Plain->getArg(0),
+                         llvm::ArrayRef(Plain->getArgs() + 1,
+                                        Plain->getNumArgs() - 1)});
     for (const Stmt *Child : Each->children())
       Work.push_back(Child);
   }
+}
+
+/// Which argument of a call of the closure's call operator (localClosureCalls:
+/// the arguments after the object) \p Parameter is given; none for an
+/// explicit object parameter, which is the closure itself.
+static std::optional<unsigned>
+localClosureArgumentIndex(const ParmVarDecl *Parameter) {
+  const auto *Operator =
+      dyn_cast_or_null<CXXMethodDecl>(Parameter->getDeclContext());
+  const unsigned Index = Parameter->getFunctionScopeIndex();
+  if (!Operator || !Operator->isExplicitObjectMemberFunction())
+    return Index;
+  if (Index == 0)
+    return std::nullopt;
+  return Index - 1;
 }
 
 /// The lambda expression of the closure class \p Closure in the function
@@ -13030,14 +13058,16 @@ static bool localInPlaceArgumentIsThis(const ParmVarDecl *Parameter,
   const FunctionDecl *Maker = nullptr;
   if (!localLambdaOf(Call->getParent(), Maker, Context))
     return false;
-  const unsigned Index = Parameter->getFunctionScopeIndex();
+  const std::optional<unsigned> Index = localClosureArgumentIndex(Parameter);
+  if (!Index)
+    return false;
   llvm::SmallVector<std::pair<const Expr *, llvm::ArrayRef<const Expr *>>, 2>
       Calls;
   localClosureCalls(Maker->getBody(), Call->getParent(), Calls);
   return !Calls.empty() &&
          llvm::all_of(Calls, [&](const auto &Each) {
-           return Index < Each.second.size() &&
-                  localDesignatesThis(Each.second[Index]);
+           return *Index < Each.second.size() &&
+                  localDesignatesThis(Each.second[*Index]);
          });
 }
 
@@ -13341,13 +13371,15 @@ static void localClosureParameterNames(
       continue;
     const bool bView = Parameter->getType()->isReferenceType() ||
                        Parameter->getType()->isPointerType();
-    const unsigned Index = Parameter->getFunctionScopeIndex();
+    const std::optional<unsigned> Index = localClosureArgumentIndex(Parameter);
+    if (!Index)
+      continue;
     std::optional<std::pair<const NamedDecl *, bool>> Name;
     bool bAllThis = true;
     bool bIterator = false;
     for (const auto &Each : Calls) {
       const Expr *Argument =
-          Index < Each.second.size() ? Each.second[Index] : nullptr;
+          *Index < Each.second.size() ? Each.second[*Index] : nullptr;
       auto Given = Argument && bView ? localNameOf(Argument, Context)
                                      : std::nullopt;
       // An iterator of the collection given: the parameter is that iterator.
