@@ -595,8 +595,11 @@ static bool givenBackLocalCanBeKept(const CFunctionIR &IR, bool bGivesView) {
              !Callee->getReturnType()->isPointerType()))
           break;
         for (unsigned k = 0; k < Made.Operands.size() && !bGivenBack; ++k)
-          bGivenBack =
-              LocalAddress(Made.Operands[k]) && givesArgumentBack(Callee, k);
+          bGivenBack = (LocalAddress(Made.Operands[k]) ||
+                        // (The object of the object form, the local itself.)
+                        (k == 0 && Made.Operands[k].Kind == EOperand::Place &&
+                         LocalPlace(Made.Operands[k]))) &&
+                       givesArgumentBack(Callee, k);
         break;
       }
       default:

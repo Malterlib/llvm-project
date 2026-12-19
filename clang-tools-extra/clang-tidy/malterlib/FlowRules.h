@@ -376,7 +376,8 @@ bool localRootWritten(ERootKind Kind, const Decl *Owner, const Expr *Default,
 /// implicit object) designates or a part of it: a parameter declared
 /// `DMibReturnsPart()` or `DMibForwardsArgument` (resultRefersToParameter),
 /// or the one parameter of a move or forward (the
-/// standard ones clang knows, MoveFunctions, ForwardFunctions). Of
+/// standard ones clang knows, MoveFunctions, ForwardFunctions); the object of
+/// a member function declared `DMibReturnsPart()` (the object form). Of
 /// KeptConstParameters: the call's result designates that argument at the
 /// caller. No body is read.
 bool givesArgumentBack(const FunctionDecl *Callee, unsigned iOperand);
@@ -384,8 +385,10 @@ bool givesArgumentBack(const FunctionDecl *Callee, unsigned iOperand);
 /// \p iOperand designates, by its declaration (the axiom of RULES §0): a
 /// parameter by reference or pointer to const not declared to give it back
 /// (givesArgumentBack), or declared `DMibKeepsArgument` (kept, not given
-/// back). Of KeptConstParameters: the call's result doesn't refer to that
-/// argument.
+/// back); any argument, the object included, that a callee declaring where
+/// its result comes from (the object form, a parameter declared
+/// `DMibReturnsPart()` or `DMibForwardsArgument`) doesn't name. Of
+/// KeptConstParameters: the call's result doesn't refer to that argument.
 bool givesNothingBack(const FunctionDecl *Callee, unsigned iOperand);
 /// Whether the parameter \p Parameter, returned by its function \p Function
 /// (a reference or pointer to it or to a part of it), is given back as

@@ -1891,7 +1891,15 @@ rules of the checks analyse such a function as they do without this rule.
    keeping it keeps the argument (of the caller's own parameter its own case
    above; of a local that ends with its scope, reported at the caller). Of
    any other such parameter, declared ``DMibKeepsArgument`` or not, the
-   result is not the argument, whatever its type can refer to.
+   result is not the argument, whatever its type can refer to. The object a
+   member function declared ``DMibReturnsPart()`` (the object form) is
+   called on is given back by the same path (``g_p = &Local.f_Part();``
+   keeps the local). A callee that declares where its result comes from
+   (the object form, a parameter declared ``DMibReturnsPart()`` or
+   ``DMibForwardsArgument``), whose body is verified against that, gives
+   back nothing of an argument it doesn't name, of any parameter type: a
+   map's key, forwarded or converted (``&Map.f_Get(CKey(_pName))``), or the
+   object of a function that names only a parameter.
 
    A parameter declared ``DMibKeepsArgument`` whose type names a template
    parameter (``T const &`` of a generic container) keeps, at the caller,

@@ -354,7 +354,11 @@ bool givesArgumentBack(const FunctionDecl *Callee, unsigned iOperand) {
                                   !isa<CXXConstructorDecl>(Method)
                               ? 1
                               : 0;
-  if (iOperand < Offset || iOperand - Offset >= Callee->getNumParams())
+  // (The implicit object, of the object form: one path for it and the
+  // parameters.)
+  if (iOperand < Offset)
+    return returnsPartOfObject(Callee);
+  if (iOperand - Offset >= Callee->getNumParams())
     return false;
   const unsigned iParameter = iOperand - Offset;
   return resultRefersToParameter(Callee, iParameter) ||
@@ -362,6 +366,20 @@ bool givesArgumentBack(const FunctionDecl *Callee, unsigned iOperand) {
 }
 
 static bool keptArgumentSubject(const Decl *Declared);
+
+/// Whether \p Callee's declarations name where its result comes from: the
+/// object form, or a parameter declared `DMibReturnsPart()` or
+/// `DMibForwardsArgument`. Its body is verified against them (each return
+/// null, static storage, or a part or view of one of them), so what it is
+/// given otherwise doesn't come back.
+static bool declaresResultSources(const FunctionDecl *Callee) {
+  if (returnsPartOfObject(Callee))
+    return true;
+  for (unsigned i = 0; i < Callee->getNumParams(); ++i)
+    if (resultRefersToParameter(Callee, i))
+      return true;
+  return false;
+}
 
 bool givesNothingBack(const FunctionDecl *Callee, unsigned iOperand) {
   if (!Callee || givesArgumentBack(Callee, iOperand))
@@ -371,6 +389,12 @@ bool givesNothingBack(const FunctionDecl *Callee, unsigned iOperand) {
                                   !isa<CXXConstructorDecl>(Method)
                               ? 1
                               : 0;
+  // An argument of a callee that declares its result's sources and doesn't
+  // name it (a map's key, converted or forwarded, `Map[CKey(_Name)]` of a
+  // subscript declared to give a part of the map), the object included.
+  if (iOperand < Offset + Callee->getNumParams() &&
+      declaresResultSources(Callee))
+    return true;
   if (iOperand < Offset || iOperand - Offset >= Callee->getNumParams())
     return false;
   const unsigned iParameter = iOperand - Offset;

@@ -394,3 +394,27 @@ char const *const *p15(CS const &_p) { auto fGet = [](DMibReturnsPart() CS const
 inline char const *const *g_ppChar = nullptr;
 void p16() { CS Local; auto fGet = [](DMibReturnsPart() CS const &_Source) -> char const * const * { return &_Source.m_p; }; g_ppChar = fGet(Local); } // W a local kept through it
 // CHECK-MESSAGES-KEPT: :[[@LINE-1]]:137: warning: 'Local' ends with its scope{{.*}}
+// The object of a member function declared DMibReturnsPart() (the object form) is given back as a parameter declared so
+// is, by one path: a local's part kept through it. A callee that declares where its result comes from gives back nothing
+// of an argument it doesn't name: a map's key, forwarded or converted (K2 through a conversion).
+struct CPartOf { int m_x = 0; DMibReturnsPart() int const &f_Part() const { return m_x; } };
+void q1() { CPartOf Local; g_pInt = &Local.f_Part(); } // W the local's part kept (not reported before: the object wasn't given back)
+// CHECK-MESSAGES-KEPT: :[[@LINE-1]]:37: warning: 'Local' ends with its scope{{.*}}
+void q2(CPartOf const &_x) { g_pInt = &_x.f_Part(); } // W
+// CHECK-MESSAGES-KEPT: :[[@LINE-1]]:39: warning: '_x' is given by reference to const{{.*}}is kept here{{.*}}
+struct CKey { CKey(char const *_pName); bool operator < (CKey const &) const; };
+template <typename t_CKey, typename t_CValue> struct TCLookup
+{
+	template <typename tf_CKey> DMibReturnsPart() t_CValue &f_Get(tf_CKey &&_Key);
+	template <typename tf_CKey> t_CValue &operator [] (tf_CKey &&_Key);
+};
+struct CMeasureStats { int m_V = 0; };
+struct CMeasure
+{
+	TCLookup<CKey, CMeasureStats> mp_Stats;
+	CMeasureStats *mp_pActive = nullptr;
+	void f_Forwarded(char const *_pName) { mp_pActive = &mp_Stats.f_Get(_pName); } // C the key isn't named by the declaration
+	void f_Converted(char const *_pName) { mp_pActive = &mp_Stats.f_Get(CKey(_pName)); } // C
+	void f_Undeclared(char const *_pName) { mp_pActive = &mp_Stats[_pName]; } // W a subscript that doesn't declare its result's sources may give back what its key refers to; declared as f_Get is, C
+// CHECK-MESSAGES-KEPT: :[[@LINE-1]]:55: warning: '_pName' is given by pointer to const{{.*}}is kept here{{.*}}
+};
