@@ -302,6 +302,13 @@ public:
   /// whose result is an lvalue reference or a pointer: what the result
   /// designates may be it.
   bool givenBackLocal(const Decl *Local) const;
+  /// Of KeptConstParameters (CFunctionIR::bLentByDeclaration): what the
+  /// object at \p Place designates because a constructor or a non-static
+  /// member function was given it on a parameter declared
+  /// `DMibKeepsArgument` (the object keeps the argument as long as it lives:
+  /// the argument itself, or of a parameter whose type names a template
+  /// parameter what a copy of its value refers to); null when nothing.
+  const CValue *keptBy(unsigned Place) const;
   /// Whether \p Place names one EXACT cell (an object the pass decided is
   /// never taken).
   bool isExact(unsigned Place) const;

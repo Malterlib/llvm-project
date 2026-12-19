@@ -1682,6 +1682,19 @@ rules of the checks analyse such a function as they do without this rule.
    ``DMibRunsGivenFunctionInPlace``, or run by a scope exit when the scope
    ends doesn't; a coroutine closure always leaves.
 
+   ``DMibKeepsArgument`` on a parameter of a constructor or a non-static
+   member function means the object (the one constructed, the one it is
+   called on) keeps the argument for as long as it lives. At the caller, an
+   object in the function's own storage (a local, a temporary) keeps nothing
+   beyond the function: reading through it is free, and what is done with
+   that object is judged as done with the argument (stored, or a pointer
+   read out of it stored: kept; returned: a returned part, answered by
+   ``DMibReturnsPart()`` on the caller's parameter; given on: by the
+   receiving declaration); the function's result object: returned; any other
+   object (a member of ``this``, a global): kept there. A copy or move the
+   compiler makes copies what the object designates. A closure given to such
+   a parameter of an object that is a local variable doesn't leave.
+
    The rule takes only a function or lambda with such a parameter, or one
    that calls a function that gives back or keeps what it is given; any other
    root (a variable's initializer) is neither judged nor refused for it.

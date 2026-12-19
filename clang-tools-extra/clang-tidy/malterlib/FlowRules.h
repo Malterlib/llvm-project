@@ -389,6 +389,10 @@ bool returnedAsDeclared(const FunctionDecl *Function,
 /// KeptConstParameters, kept beyond the call it is lent to when what a call
 /// gives back of it is kept.
 bool shortLivedLocal(const Decl *Declared);
+/// Whether \p Callee is a copy or move constructor or assignment the
+/// compiler makes (not user-provided): of KeptConstParameters, the object it
+/// makes or assigns designates what the object it copies designates.
+bool copiesDesignations(const FunctionDecl *Callee);
 /// Whether \p Field is a reference or a pointer to a listed container itself
 /// declared DMibActorEntries: it names its referent (what is done through it
 /// is done to the collection; keeping the collection in it is no hand-out

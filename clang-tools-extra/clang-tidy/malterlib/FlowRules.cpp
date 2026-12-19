@@ -329,6 +329,16 @@ bool returnedAsDeclared(const FunctionDecl *Function,
           givesItsArgumentBack(Function));
 }
 
+bool copiesDesignations(const FunctionDecl *Callee) {
+  const auto *Method = dyn_cast_or_null<CXXMethodDecl>(Callee);
+  if (!Method || Method->isUserProvided())
+    return false;
+  if (const auto *Constructor = dyn_cast<CXXConstructorDecl>(Method))
+    return Constructor->isCopyOrMoveConstructor();
+  return Method->isCopyAssignmentOperator() ||
+         Method->isMoveAssignmentOperator();
+}
+
 bool shortLivedLocal(const Decl *Declared) {
   const auto *Variable = dyn_cast_or_null<VarDecl>(Declared);
   return Variable && Variable->hasLocalStorage() &&
@@ -810,8 +820,9 @@ public:
             Each.Target.Kind == EOperand::Place) {
           LeavingClosures.insert(Each.Target.Id);
           // Of the axiom of RULES §0: one called only in place
-          // (calledOnlyInPlace) or run when its maker's scope ends
-          // (runsAtScopeEnd) keeps nothing beyond the call.
+          // (calledOnlyInPlace), run when its maker's scope ends
+          // (runsAtScopeEnd) or kept by a local object (keptByLocalObject)
+          // keeps nothing beyond the call.
           const auto *Class = dyn_cast_or_null<CXXRecordDecl>(Each.Declaration);
           // (A coroutine's frame outlives the call: it leaves.)
           const CXXMethodDecl *Operator = Class && Class->isLambda()
@@ -820,7 +831,8 @@ public:
           if (!(Operator &&
                 !isa_and_nonnull<CoroutineBodyStmt>(Operator->getBody()) &&
                 (closureInPlace(Class, Context) ||
-                 runsAtScopeEnd(lambdaOfClosure(Class, Context), Context))))
+                 runsAtScopeEnd(lambdaOfClosure(Class, Context), Context) ||
+                 keptByLocalObject(lambdaOfClosure(Class, Context), Context))))
             KeptLeavingClosures.insert(Each.Target.Id);
         }
         // The uses of each temporary, for the kept bound calls.
@@ -3707,6 +3719,32 @@ void CVerification::constParameterKept(const CInstruction &Instruction,
   bool bGiven = false;
   bool bKeptItself = true;
   CValue Carried;
+  // What objects in it designate by what they keep (the solver's keptBy, of
+  // each place and what holds it), and of a value read out of such an
+  // object, what the object designates.
+  auto Designated = [&](const CValue &Of) {
+    CValue Out;
+    llvm::SmallVector<unsigned, 8> Work;
+    llvm::DenseSet<unsigned> Seen;
+    for (const CTarget Target : Of.Targets)
+      if (Target.kind() == ETarget::Place)
+        Work.push_back(Target.id());
+    while (!Work.empty() && Seen.size() < 64) {
+      const unsigned Each = Work.pop_back_val();
+      for (int At = static_cast<int>(Each); At >= 0;
+           At = Solver.parentOf(static_cast<unsigned>(At))) {
+        if (!Seen.insert(static_cast<unsigned>(At)).second)
+          break;
+        if (const CValue *Kept = Solver.keptBy(static_cast<unsigned>(At)))
+          for (const CTarget Target : Kept->Targets) {
+            Out.add(Target);
+            if (Target.kind() == ETarget::Place)
+              Work.push_back(Target.id());
+          }
+      }
+    }
+    return Out;
+  };
   switch (Instruction.Op) {
   // Stored into a local of the function: still the call's; into anything
   // else (a member, a global, what a pointer designates, a capture of a
@@ -3769,22 +3807,59 @@ void CVerification::constParameterKept(const CInstruction &Instruction,
                 !isa<CXXConstructorDecl>(Method)
             ? 1
             : 0;
-    if (iOperand < Offset || iOperand - Offset >= Callee->getNumParams() ||
-        !keepsArgument(Callee, iOperand - Offset))
+    if (iOperand < Offset || iOperand - Offset >= Callee->getNumParams())
+      return;
+    // A copy or move the compiler makes (not user-provided) copies what the
+    // object it copies designates (the solver's keptBy), nothing else.
+    const bool bCopy = copiesDesignations(Callee);
+    if (!bCopy && !keepsArgument(Callee, iOperand - Offset))
       return;
     // What the parameter keeps: the object its argument designates
     // (keepsArgumentItself), and what a copy of its value can refer to, by
     // its instantiated type (canReferBack): of a reference what the referent
     // holds, of a pointer what it points to. A copy of a plain value keeps
     // nothing.
+    // Of a constructor or a non-static member function: the object keeps it
+    // (the solver's keptBy). The object in the function's own storage (a
+    // local, a temporary) keeps nothing beyond the function: what is done
+    // with that object is judged as done with the argument; the function's
+    // result object: returned; anywhere else: kept there.
+    const bool bObjectKeeps = Instruction.Op == EOp::Construct || Offset == 1;
+    if (bObjectKeeps) {
+      const CValue Object = Solver.valueOf(S, Instruction.Op == EOp::Construct
+                                                  ? Instruction.Target
+                                                  : Instruction.Operands[0]);
+      bool bOwnStorage = !Object.Targets.empty();
+      bool bResult = false;
+      for (const CTarget Target : Object.Targets) {
+        if (Target.kind() != ETarget::Place) {
+          bOwnStorage = false;
+          break;
+        }
+        const ERoot Root = Solver.place(Target.id()).Root;
+        if (Root == ERoot::ReturnSlot) {
+          bResult = true;
+          continue;
+        }
+        const int Closure = Solver.parentOf(Target.id());
+        if ((Root != ERoot::Local && Root != ERoot::Temporary) ||
+            (Closure >= 0 && KeptLeavingClosures.contains(Closure)))
+          bOwnStorage = false;
+      }
+      if (bOwnStorage && !bResult)
+        return;
+      bReturned = bOwnStorage && bResult;
+    }
     const ParmVarDecl *Parameter = Callee->getParamDecl(iOperand - Offset);
-    bKeptItself = keepsArgumentItself(Callee, iOperand - Offset);
-    if (canReferBack(Parameter->getType().getNonReferenceType(), Context))
+    bKeptItself = !bCopy && keepsArgumentItself(Callee, iOperand - Offset);
+    if (bCopy)
+      Carried = Designated(Own);
+    else if (canReferBack(Parameter->getType().getNonReferenceType(), Context))
       Carried =
           Parameter->getType()->isReferenceType() ? Solver.load(S, Own) : Own;
     if (!bKeptItself && Carried.Targets.empty())
       return;
-    bGiven = true;
+    bGiven = !bReturned;
     break;
   }
   case EOp::RampRet:
@@ -3836,8 +3911,37 @@ void CVerification::constParameterKept(const CInstruction &Instruction,
       break;
     }
   }
+  CValue ReadFrom;
+  if (iOperand < Instruction.Operands.size() && !bGiven) {
+    COperand Given = Instruction.Operands[iOperand];
+    for (int Depth = 0; Depth < 8; ++Depth) {
+      const CInstruction *Made = definition(Given);
+      if (!Made)
+        break;
+      if (Made->Op == EOp::Load && Made->Target.Kind == EOperand::Place) {
+        ReadFrom.add(CTarget::make(ETarget::Place, Made->Target.Id, false));
+        break;
+      }
+      if (Made->Op == EOp::Load || Made->Op == EOp::Addr ||
+          Made->Op == EOp::Deref)
+        Given = Made->Target;
+      else if (Made->Op == EOp::Pointer && !Made->Operands.empty())
+        Given = Made->Operands[0];
+      else
+        break;
+    }
+  }
   CValue KeptValue = bKeptItself ? Own : CValue();
   KeptValue.join(Carried);
+  // (An object given by value: the object, whose designations it keeps.)
+  CValue Objects = KeptValue;
+  if (bGiven && iOperand < Instruction.Operands.size() &&
+      Instruction.Operands[iOperand].Kind == EOperand::Object)
+    Objects.add(CTarget::make(ETarget::Place, Instruction.Operands[iOperand].Id,
+                              false));
+  CValue Designations = Designated(Objects);
+  Designations.join(Designated(ReadFrom));
+  KeptValue.join(Designations);
   for (const CTarget Target : KeptValue.Targets) {
     if (Target.kind() != ETarget::Place)
       continue;
@@ -3899,7 +4003,9 @@ void CVerification::constParameterKept(const CInstruction &Instruction,
   // DMibKeepsArgument refers to (its address, a view of it).
   if (!bStored && !bReturned && !bGiven)
     return;
-  for (const CTarget Target : (bGiven ? Carried : Own).Targets) {
+  CValue LocalsKept = bGiven ? Carried : Own;
+  LocalsKept.join(Designations);
+  for (const CTarget Target : LocalsKept.Targets) {
     if (Target.kind() != ETarget::Place)
       continue;
     const CPlace &Place = Solver.place(Target.id());
@@ -3909,10 +4015,14 @@ void CVerification::constParameterKept(const CInstruction &Instruction,
                             : nullptr;
     if (shortLivedLocal(Local) &&
         dyn_cast<Decl>(Local->getDeclContext()) == IR.Owner &&
-        (bGiven || Solver.givenBackLocal(Local)))
+        (bGiven || Solver.givenBackLocal(Local) ||
+         llvm::any_of(Designations.Targets, [&](const CTarget Each) {
+           return Each.kind() == ETarget::Place && Each.id() == Target.id();
+         })))
       report(bReturned ? CRowFinding::EKind::Unproven
-             : bGiven  ? CRowFinding::EKind::NoValue
-                       : CRowFinding::EKind::Unfollowed,
+             : bGiven || !Designations.Targets.empty()
+                 ? CRowFinding::EKind::NoValue
+                 : CRowFinding::EKind::Unfollowed,
              Instruction,
              iOperand < Instruction.Operands.size() ? iOperand : ~0u, Local,
              EAnnotation::KeepsArgument);

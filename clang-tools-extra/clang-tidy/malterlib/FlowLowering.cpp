@@ -10835,6 +10835,75 @@ bool runsAtScopeEnd(const LambdaExpr *Lambda, ASTContext &Context) {
   return false;
 }
 
+bool keptByLocalObject(const LambdaExpr *Lambda, ASTContext &Context) {
+  if (!Lambda)
+    return false;
+  auto LocalObject = [](const Expr *Object) {
+    const auto *Named =
+        Object ? dyn_cast<DeclRefExpr>(Object->IgnoreParenImpCasts()) : nullptr;
+    const auto *Variable =
+        Named ? dyn_cast<VarDecl>(Named->getDecl()) : nullptr;
+    return Variable && Variable->hasLocalStorage() &&
+           !Variable->getType()->isReferenceType();
+  };
+  TraversalKindScope AsIs(Context, TK_AsIs);
+  DynTypedNode Node = DynTypedNode::create(*Lambda);
+  const Expr *Given = Lambda;
+  for (int Depth = 0; Depth < 8; ++Depth) {
+    const auto Parents = Context.getParents(Node);
+    if (Parents.size() != 1)
+      return false;
+    Node = Parents[0];
+    const auto *Made = Node.get<Expr>();
+    // The parameter it is given to, of the object that keeps it.
+    auto KeptAt = [&](const FunctionDecl *Callee, unsigned iParameter) {
+      return Callee && iParameter < Callee->getNumParams() &&
+             keepsArgument(Callee, iParameter);
+    };
+    if (const auto *Construct = dyn_cast_or_null<CXXConstructExpr>(Made);
+        Construct && !Construct->isElidable()) {
+      for (unsigned k = 0; k < Construct->getNumArgs(); ++k)
+        if (Construct->getArg(k) == Given) {
+          // (A conversion that holds it, `TCFunction` made of it: what is
+          // done with that object is done with it.)
+          if (!KeptAt(Construct->getConstructor(), k))
+            break;
+          const auto Holders = Context.getParents(*Construct);
+          const auto *Local =
+              Holders.size() == 1 ? Holders[0].get<VarDecl>() : nullptr;
+          return Local && Local->hasLocalStorage() &&
+                 !Local->getType()->isReferenceType();
+        }
+      Given = Construct;
+      continue;
+    }
+    if (const auto *Call = dyn_cast_or_null<CallExpr>(Made)) {
+      const auto *Method =
+          dyn_cast_or_null<CXXMethodDecl>(Call->getDirectCallee());
+      if (!Method || !Method->isImplicitObjectMemberFunction())
+        return false;
+      const Expr *Object = nullptr;
+      unsigned First = 0;
+      if (const auto *Member = dyn_cast<CXXMemberCallExpr>(Call))
+        Object = Member->getImplicitObjectArgument();
+      else if (isa<CXXOperatorCallExpr>(Call) && Call->getNumArgs() > 0) {
+        Object = Call->getArg(0);
+        First = 1;
+      }
+      for (unsigned k = First; k < Call->getNumArgs(); ++k)
+        if (Call->getArg(k) == Given)
+          return KeptAt(Method, k - First) && LocalObject(Object);
+      return false;
+    }
+    if (!Made || !isa<MaterializeTemporaryExpr, CXXBindTemporaryExpr,
+                      ImplicitCastExpr, ParenExpr, ExprWithCleanups,
+                      CXXConstructExpr, CXXFunctionalCastExpr>(Made))
+      return false;
+    Given = Made;
+  }
+  return false;
+}
+
 bool calledOnlyInPlace(const LambdaExpr *Lambda, ASTContext &Context) {
   if (!Lambda)
     return false;

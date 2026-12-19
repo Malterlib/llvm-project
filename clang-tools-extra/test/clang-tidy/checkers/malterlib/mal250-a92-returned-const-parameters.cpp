@@ -138,7 +138,7 @@ void k1b(TCKeeper<CD> &_Keeper, CD const &_x) { _Keeper.f_Insert(_x); } // C CD 
 void k2(TCKeeper<CD const *> &_Keeper, CD const &_x) { _Keeper.f_Insert(&_x); } // W the caller's own parameter's address kept
 // CHECK-MESSAGES-KEPT: :[[@LINE-1]]:73: warning: '_x' is given by reference to const{{.*}}is kept here (stored where{{.*}}
 void k3(TCKeeper<CD const *> &_Keeper) { CD Local; _Keeper.f_Insert(&Local); } // W a local's address kept
-// CHECK-MESSAGES-KEPT: :[[@LINE-1]]:69: warning: 'Local' ends with its scope, but what is given here to a parameter declared DMibKeepsArgument refers to it, and is kept beyond the call; give the call what outlives what keeps it [malterlib-actor-phase]
+// CHECK-MESSAGES-KEPT: :[[@LINE-1]]:69: warning: 'Local' ends with its scope, but what is kept here refers to it (given to a parameter declared DMibKeepsArgument, or an object that keeps it); keep there only what outlives what keeps it [malterlib-actor-phase]
 void k4(TCKeeper<CD const *> &_Keeper) { static CD s_D; _Keeper.f_Insert(&s_D); } // C a static's address
 void k5(TCKeeper<int> &_Keeper) { int Local = 1; _Keeper.f_Insert(Local); } // C a number copied
 void k6(TCKeeper<CD const *> &_Keeper, CD const *_p) { _Keeper.f_Insert(_p); } // W the caller's own pointer parameter kept
@@ -213,3 +213,33 @@ void j3(CD const &_x) { g_p = _x.m_pNext; } // C a raw pointer member's pointee
 // A coroutine closure leaves even when kept in a local and only called: its frame outlives the call.
 NMib::NConcurrency::TCFuture<int> c11(CS const &_p) { auto fGet = [&]() -> NMib::NConcurrency::TCFuture<int> { co_return _p.m_p ? 1 : 0; }; co_return co_await fGet(); } // W
 // CHECK-MESSAGES-KEPT: :[[@LINE-1]]:68: warning: '_p' is given by reference to const{{.*}}is kept here{{.*}}
+
+// (g) DMibKeepsArgument on a parameter of a constructor or a non-static member function: the object keeps the
+// argument as long as it lives. The object in the function's own storage (a local, a temporary) keeps nothing beyond
+// it: what is done with it is done with the argument (stored: kept; returned: a returned part; given on: by the
+// receiving declaration); the function's result object: returned; anywhere else: kept there. A copy the compiler makes
+// copies what the object designates.
+struct CIt { int const *m_p = nullptr; CIt() = default; CIt(DMibKeepsArgument CIt const &_Other) : m_p(_Other.m_p) {} int f_Get() const { return *m_p; } };
+struct CView { int const &m_r; CView(DMibKeepsArgument int const &_r) : m_r(_r) {} };
+inline CIt g_It;
+void fg_KeepView(DMibKeepsArgument CView _View);
+int w1(CIt const &_It) { CIt Local(_It); return Local.f_Get(); } // C a local view, only read
+int w2(int const &_x) { CView View(_x); return View.m_r; } // C
+void w3(CIt const &_It) { g_It.m_p = CIt(_It).m_p; } // W what designates the argument kept in a global
+// CHECK-MESSAGES-KEPT: :[[@LINE-1]]:38: warning: '_It' is given by reference to const{{.*}}is kept here{{.*}}
+CIt w4(CIt const &_It) { return CIt(_It); } // W returned: a returned part
+// CHECK-MESSAGES-KEPT: :[[@LINE-1]]:37: warning: '_It' is given by reference to const{{.*}}is returned here{{.*}}
+CIt w4b(DMibReturnsPart() CIt const &_It) { return CIt(_It); } // C returned as declared
+void w5(int const &_x) { CView View(_x); fg_KeepView(View); } // W a local view given to a keeping parameter
+// CHECK-MESSAGES-KEPT: :[[@LINE-1]]:54: warning: '_x' is given by reference to const{{.*}}is kept here{{.*}}
+int const *w6(int const &_x) { CView View(_x); return &View.m_r; } // W what the local view refers to, returned
+// CHECK-MESSAGES-KEPT: :[[@LINE-1]]:55: warning: '_x' is given by reference to const{{.*}}is returned here{{.*}}
+struct CItHolder { CIt m_It; void f_Set(CIt const &_It) { m_It = CIt(_It); } }; // W a member of this set from the parameter
+// CHECK-MESSAGES-KEPT: :[[@LINE-1]]:66: warning: '_It' is given by reference to const{{.*}}is kept here{{.*}}
+int w7(int const &_x) { return CView(_x).m_r; } // C a temporary view used in one expression
+void w8() { int Local = 1; CView View(Local); fg_KeepView(View); } // W a local kept through a view
+// CHECK-MESSAGES-KEPT: :[[@LINE-1]]:59: warning: 'Local' ends with its scope, but what is kept here refers to it{{.*}}
+
+// (g1') a local object that keeps a closure and runs it before the function returns: nothing leaves.
+struct CSortedPerform { void f_Add(int _Key, DMibKeepsArgument NMib::NFunction::TCFunction<void ()> const &_fFunction); void f_Perform(); };
+void w9(CS const &_p) { CSortedPerform Sorted; Sorted.f_Add(1, [&] { (void)_p.m_p; }); Sorted.f_Perform(); } // C

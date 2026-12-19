@@ -2864,10 +2864,10 @@ void ActorPhaseCheck::reportStatic(const CStaticFinding &Each,
     // parameter declared DMibKeepsArgument carries (by the parameter's
     // instantiated type).
     if (Each.Annotation == flow::EAnnotation::KeepsArgument) {
-      diag(Each.At, "%0 ends with its scope, but what is given here to a "
-                    "parameter declared DMibKeepsArgument refers to it, and "
-                    "is kept beyond the call; give the call what outlives "
-                    "what keeps it")
+      diag(Each.At, "%0 ends with its scope, but what is kept here refers "
+                    "to it (given to a parameter declared DMibKeepsArgument, "
+                    "or an object that keeps it); keep there only what "
+                    "outlives what keeps it")
           << Each.Declared;
       return;
     }

@@ -420,6 +420,12 @@ bool calledOnlyInPlace(const LambdaExpr *Lambda, ASTContext &Context);
 /// parameter declared DMibRunsAtScopeEnd, or the table's).
 bool runsAtScopeEnd(const LambdaExpr *Lambda, ASTContext &Context);
 
+/// Whether \p Lambda is given to a parameter declared DMibKeepsArgument of a
+/// constructor making a local variable, or of a non-static member function
+/// called on one (not a reference): that object keeps it, and ends with the
+/// function (KeptConstParameters).
+bool keptByLocalObject(const LambdaExpr *Lambda, ASTContext &Context);
+
 /// Why \p Root is outside the supported subset, and where (LOWERING.md
 /// §0); a null reason when everything in it is supported.
 struct CRefusal {

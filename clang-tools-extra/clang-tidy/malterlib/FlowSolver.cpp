@@ -7,6 +7,7 @@
 //===----------------------------------------------------------------------===//
 
 #include "FlowSolver.h"
+#include "ActorAnnotations.h"
 #include "CoroutineUtils.h"
 #include "FlowCells.h"
 #include "FlowLowering.h"
@@ -291,6 +292,27 @@ public:
   /// The locals given to a call that gives them back by its declaration
   /// (CFlowSolver::givenBackLocal).
   llvm::SmallPtrSet<const Decl *, 4> GivenBackLocals;
+  /// What each object keeps by a parameter declared DMibKeepsArgument of a
+  /// constructor or member function called on it (CFlowSolver::keptBy).
+  llvm::DenseMap<unsigned, CValue> KeptBy;
+  /// Of a copy or move the compiler makes from \p From into \p Into: what
+  /// the copied object designates (KeptBy of it and what holds it).
+  void copyKeptBy(const CValue &Into, const CValue &From) {
+    if (!IR.bLentByDeclaration || KeptBy.empty())
+      return;
+    CValue Kept;
+    for (const CTarget Target : From.Targets)
+      if (Target.kind() == ETarget::Place)
+        for (int At = static_cast<int>(Target.id()); At >= 0;
+             At = Places[static_cast<unsigned>(At)].Parent)
+          if (const auto Found = KeptBy.find(static_cast<unsigned>(At));
+              Found != KeptBy.end())
+            Kept.join(Found->second);
+    if (!Kept.Targets.empty())
+      for (const CTarget Target : Into.Targets)
+        if (Target.kind() == ETarget::Place)
+          KeptBy[Target.id()].join(Kept);
+  }
   bool bReplaying = false;
   unsigned CurrentSite = 0;
   /// The kept block the block being run was reached from.
@@ -1833,6 +1855,39 @@ void CFlowSolver::CImpl::call(CState &S, const FunctionDecl *Callee,
               Places[Target.id()].Place.Root == ERoot::Local)
             if (const Decl *Local = Places[Target.id()].Place.anchorDecl())
               GivenBackLocals.insert(Local);
+  // An object that keeps what a parameter declared DMibKeepsArgument of its
+  // constructor or member function is given (KeptConstParameters): the
+  // argument itself (keepsArgumentItself), and what a copy of its value
+  // refers to by the parameter's type (canReferBack).
+  if (IR.bLentByDeclaration && Callee) {
+    const auto *Method = dyn_cast<CXXMethodDecl>(Callee);
+    const bool bObjectFirst = Form == ECallForm::Call && Method &&
+                              Method->isImplicitObjectMemberFunction() &&
+                              !isa<CXXConstructorDecl>(Method);
+    const CValue *Object = Form == ECallForm::Construct         ? ResultObject
+                           : bObjectFirst && !Arguments.empty() ? &Arguments[0]
+                                                                : nullptr;
+    const unsigned Offset = bObjectFirst ? 1 : 0;
+    if (Object)
+      for (unsigned i = 0;
+           i < Callee->getNumParams() && i + Offset < Arguments.size(); ++i) {
+        if (!keepsArgument(Callee, i))
+          continue;
+        const CValue &Given = Arguments[i + Offset];
+        const QualType Type = Callee->getParamDecl(i)->getType();
+        CValue Kept;
+        if (keepsArgumentItself(Callee, i))
+          Kept.join(Given);
+        if (canReferBack(Type.getNonReferenceType(), Context))
+          Kept.join(Type->isReferenceType() ? load(S, Given) : Given);
+        for (const CTarget Target : Object->Targets)
+          if (Target.kind() == ETarget::Place)
+            KeptBy[Target.id()].join(Kept);
+      }
+    // A copy or move the compiler makes: what the copied object designates.
+    if (Object && copiesDesignations(Callee) && Offset < Arguments.size())
+      copyKeptBy(*Object, Arguments[Offset]);
+  }
   CValue Result;
   // What a callee's body converts of what it is given: this root's own
   // conversions too (a conversion summary is of every callee it calls).
@@ -2482,6 +2537,7 @@ void CFlowSolver::CImpl::transfer(CState &S, unsigned Block, unsigned Index) {
         // source holds. The result is the object.
         if (!copyCells(S, Arguments[0], Arguments[1]))
           store(S, Arguments[0], load(S, Arguments[1]));
+        copyKeptBy(Arguments[0], Arguments[1]);
         if (Into)
           store(S, *Into, Arguments[0]);
         else
@@ -2538,6 +2594,7 @@ void CFlowSolver::CImpl::transfer(CState &S, unsigned Block, unsigned Index) {
         Arguments.size() == 1) {
       if (!copyCells(S, Made, Arguments[0]))
         store(S, Made, load(S, Arguments[0]));
+      copyKeptBy(Made, Arguments[0]);
       break;
     }
     call(S,
@@ -3264,6 +3321,11 @@ int CFlowSolver::parentOf(unsigned Place) const {
 
 bool CFlowSolver::givenBackLocal(const Decl *Local) const {
   return Impl->GivenBackLocals.contains(Local);
+}
+
+const CValue *CFlowSolver::keptBy(unsigned Place) const {
+  const auto Found = Impl->KeptBy.find(Place);
+  return Found == Impl->KeptBy.end() ? nullptr : &Found->second;
 }
 
 bool CFlowSolver::isExact(unsigned Place) const {
