@@ -1459,6 +1459,21 @@ private:
   /// from a source, static storage is accepted, and a call gives what its
   /// declaration says is a part of or reachable from what it is given.
   bool bReachableMode = false;
+  /// The `return` being judged: a value linked into a member declared
+  /// DMibOwnsLinked, or stored into one declared DMibOwnedPart, is a part
+  /// from there on, of the returns it runs before (partBecame).
+  const CInstruction *PartReturn = nullptr;
+  std::optional<CMakingOrder> PartOrder;
+  /// \p Object designates a member declared DMibOwnsLinked (through bases)
+  /// that is a part of a declared source.
+  bool partOwnsLinked(const COperand &Object, CProofs &Seen);
+  /// The local pointer \p Place's value is a part of a declared source from
+  /// a point that runs before PartReturn on every way, after every store
+  /// into the local: given to the linking parameter (EntryUnlinkingMethods)
+  /// of a function called on a member declared DMibOwnsLinked that is a
+  /// part, or stored into a member whose pointee is a part
+  /// (memberPointeeIsPart: DMibOwnedPart) of a part.
+  bool partBecame(unsigned Place, CProofs &Seen);
   /// What a `return` gives: the value a root slot parameter of the VALUE
   /// reading holds (partSlotValue), or a part (partProven), or of a class
   /// result by value a handle (partHandle).
@@ -5315,6 +5330,7 @@ void CVerification::ret(const CInstruction &Instruction, CState &S) {
       hasRow(Rows, EAnnotation::ReturnsPart, ECell::Sink, ESite::Return) &&
       carries(Function, EAnnotation::ReturnsPart)) {
     PartFunction = Function;
+    PartReturn = &Instruction;
     // Each return a part of a source declared DMibReturnsPart(), or reached
     // from one declared DMibReturnsReachable() (any chain of members and
     // dereferences, static storage, null): one of them answers it.
@@ -5325,6 +5341,7 @@ void CVerification::ret(const CInstruction &Instruction, CState &S) {
       bProven = partReturned(Instruction.Operands[0]);
       bReachableMode = false;
     }
+    PartReturn = nullptr;
     prove(EAnnotation::ReturnsPart, bProven, Instruction, 0, Function);
   }
   // `DMibNotGivenBack` (CONTRACTS.md §2.3 "Usability on real actors",
@@ -6720,10 +6737,127 @@ bool CVerification::partLoaded(const COperand &Designated, CProofs &Seen) {
   llvm::SmallVector<unsigned, 2> Places;
   llvm::DenseSet<unsigned> FormSeen;
   formPlaces(Designated, Places, FormSeen);
-  if (!Places.empty() && llvm::all_of(Places, [&](unsigned Place) {
-        return localCandidate(Place);
-      }))
-    return llvm::all_of(Places, [&](unsigned Place) { return partLocal(Place); });
+  if (!Places.empty() &&
+      llvm::all_of(Places,
+                   [&](unsigned Place) { return localCandidate(Place); }) &&
+      llvm::all_of(Places, [&](unsigned Place) { return partLocal(Place); }))
+    return true;
+  // A local pointer whose value became a part before the return.
+  if ((Designated.Kind == EOperand::Place ||
+       Designated.Kind == EOperand::Address) &&
+      Solver.place(Designated.Id).Root == ERoot::Local &&
+      Solver.place(Designated.Id).Path.empty() &&
+      partBecame(Designated.Id, Seen))
+    return true;
+  return false;
+}
+
+bool CVerification::partOwnsLinked(const COperand &Object, CProofs &Seen) {
+  const FieldDecl *Member = nullptr;
+  COperand At = Object;
+  for (int Depth = 0; Depth < 8 && !Member; ++Depth) {
+    if (At.Kind == EOperand::Place || At.Kind == EOperand::Address ||
+        At.Kind == EOperand::Object) {
+      // (The member, through the bases of it a call is made on.)
+      const CPlace &Place = Solver.place(At.Id);
+      for (auto Step = Place.Path.rbegin(); Step != Place.Path.rend(); ++Step) {
+        if (Step->Kind == EStep::Base)
+          continue;
+        if (Step->Kind == EStep::Field)
+          Member = dyn_cast_or_null<FieldDecl>(Step->Declaration);
+        break;
+      }
+      break;
+    }
+    const CInstruction *Made = definition(At);
+    if (!Made)
+      return false;
+    if (Made->Op == EOp::Addr || Made->Op == EOp::Base) {
+      At = Made->Target;
+      continue;
+    }
+    if (Made->Op == EOp::Field)
+      Member = dyn_cast_or_null<FieldDecl>(Made->Declaration);
+    break;
+  }
+  return Member && ownsLinkedMember(Member) && partProven(Object, Seen);
+}
+
+bool CVerification::partBecame(unsigned Place, CProofs &Seen) {
+  if (!PartReturn)
+    return false;
+  // Where the return is.
+  std::optional<std::pair<unsigned, unsigned>> Return;
+  for (unsigned iBlock = 0; iBlock < IR.Blocks.size() && !Return; ++iBlock)
+    for (unsigned i = 0; i < IR.Blocks[iBlock].Instructions.size(); ++i)
+      if (&IR.Blocks[iBlock].Instructions[i] == PartReturn) {
+        Return = {iBlock, i};
+        break;
+      }
+  if (!Return)
+    return false;
+  if (!PartOrder)
+    PartOrder.emplace(IR);
+  // The value the local holds: a load of it.
+  auto LoadOf = [&](const COperand &Given) {
+    const CInstruction *Made =
+        Given.Kind == EOperand::Register ? definition(Given) : nullptr;
+    return Made && Made->Op == EOp::Load &&
+           Made->Target.Kind == EOperand::Place && Made->Target.Id == Place;
+  };
+  llvm::SmallVector<std::pair<unsigned, unsigned>, 4> Stores;
+  for (unsigned iBlock = 0; iBlock < IR.Blocks.size(); ++iBlock)
+    for (unsigned i = 0; i < IR.Blocks[iBlock].Instructions.size(); ++i)
+      if (const CInstruction &Made = IR.Blocks[iBlock].Instructions[i];
+          Made.Op == EOp::Store && Made.Target.Kind == EOperand::Place &&
+          Made.Target.Id == Place)
+        Stores.push_back({iBlock, i});
+  for (unsigned iBlock = 0; iBlock < IR.Blocks.size(); ++iBlock)
+    for (unsigned i = 0; i < IR.Blocks[iBlock].Instructions.size(); ++i) {
+      const CInstruction &Made = IR.Blocks[iBlock].Instructions[i];
+      bool bBecomes = false;
+      if (Made.Op == EOp::Call) {
+        // Linked into a member declared DMibOwnsLinked that is a part.
+        const auto *Method = dyn_cast_or_null<CXXMethodDecl>(Made.Declaration);
+        const ParmVarDecl *Linking =
+            Method && Method->isImplicitObjectMemberFunction()
+                ? unlinkedParameterOf(Method)
+                : nullptr;
+        const unsigned iOperand =
+            Linking ? Linking->getFunctionScopeIndex() + 1 : 0;
+        bBecomes = Linking && iOperand < Made.Operands.size() &&
+                   LoadOf(Made.Operands[iOperand]) &&
+                   partOwnsLinked(Made.Operands[0], Seen);
+      } else if (Made.Op == EOp::Store && !Made.Operands.empty() &&
+                 LoadOf(Made.Operands[0])) {
+        // Stored into a member whose pointee is a part, of a part.
+        const FieldDecl *Member = nullptr;
+        bool bHolder = false;
+        if (const CInstruction *Field = definition(Made.Target);
+            Field && Field->Op == EOp::Field) {
+          Member = dyn_cast_or_null<FieldDecl>(Field->Declaration);
+          bHolder = Member && partProven(Field->Target, Seen);
+        } else if (Made.Target.Kind == EOperand::Place) {
+          const CPlace &Into = Solver.place(Made.Target.Id);
+          const int Holder = Solver.parentOf(Made.Target.Id);
+          if (!Into.Path.empty() && Into.Path.back().Kind == EStep::Field &&
+              Holder >= 0) {
+            Member = dyn_cast_or_null<FieldDecl>(Into.Path.back().Declaration);
+            bHolder =
+                Member && partReachedPlace(static_cast<unsigned>(Holder), Seen);
+          }
+        }
+        bBecomes = bHolder && !Member->isMutable() &&
+                   memberPointeeIsPart(Member, Member->getType(), Context);
+      }
+      if (!bBecomes ||
+          !PartOrder->dominates(iBlock, i, Return->first, Return->second))
+        continue;
+      if (llvm::all_of(Stores, [&](const std::pair<unsigned, unsigned> &Store) {
+            return PartOrder->dominates(Store.first, Store.second, iBlock, i);
+          }))
+        return true;
+    }
   return false;
 }
 
@@ -7075,6 +7209,12 @@ bool CVerification::partCall(const CInstruction &Made, const COperand &Operand,
   const auto *Method = dyn_cast<CXXMethodDecl>(Callee);
   const unsigned Offset =
       Method && Method->isImplicitObjectMemberFunction() ? 1 : 0;
+  // A DMibReturnsReachable() accessor (the object form) called on a member
+  // declared DMibOwnsLinked that is a part: what it gives belongs to the
+  // object, a part of it.
+  if (Method && !Made.Operands.empty() && returnsReachableOfObject(Callee) &&
+      partOwnsLinked(Made.Operands[0], Seen))
+    return true;
   // (Of DMibReturnsReachable(): a callee declared to give a part of, or what
   // is reachable from, what it is given, given what is reachable: by
   // composition of the declarations, never a body. Each source it names is

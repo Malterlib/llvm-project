@@ -135,6 +135,7 @@ IteratorMethods:
 EntryUnlinkingMethods:
   - 'NUnlinking::TCLinkedList::f_InsertAfter=0,pointer'
   - 'NUnlinking::TCLinkedList::f_InsertBefore=0,pointer'
+  - 'NOwnsLinked::TCIntrusiveList::f_Insert=0,pointer'
 # The member functions of a listed container whose result is an entry of it
 # (or a reference, pointer or iterator to one), `Class::Name`; the framework's
 # containers' lookups are built in. The tests' models' lookups. A model's

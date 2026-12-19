@@ -154,7 +154,7 @@ static bool misplacedKind(const Decl *D, StringRef Kind) {
            (Variable && !cast<VarDecl>(D)->isStaticDataMember());
   // A data member's pointee (ownedPartMember); a function's body
   // (unverifiedFunction).
-  if (Kind == AnnotationOwnedPart)
+  if (Kind == AnnotationOwnedPart || Kind == AnnotationOwnsLinked)
     return Parameter || Variable || Function;
   if (Kind == AnnotationUnverified)
     return Parameter || Variable || Field;
@@ -1041,6 +1041,19 @@ void ActorPhaseCheck::check(const MatchFinder::MatchResult &Result) {
               << Declared << Attribute->getAnnotation();
           break;
         }
+  // DMibOwnsLinked only on a member of a class type held by value: the
+  // intrusive collection itself, not a reference or pointer to one, nor a
+  // scalar or an array.
+  if (const auto *Field = Result.Nodes.getNodeAs<FieldDecl>("annotatedField");
+      Field && !instantiatedDeclaration(Field) &&
+      writtenAnnotation(Field, AnnotationOwnsLinked) &&
+      !ownsLinkedCandidate(Field))
+    diag(Field->getLocation(),
+         "%0 is declared DMibOwnsLinked, but it is %1, not a collection held "
+         "by value, which is a misuse: the annotation says what is linked in "
+         "the member it is written on belongs to the object; it credits "
+         "nothing")
+        << Field << Field->getType();
   // DMibOwnedPart only on a pointer member (or an array of pointers): what a
   // member holds by value is a part already, and an owner is one by the
   // lists.

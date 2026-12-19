@@ -57,6 +57,8 @@
 #define DMibDistinct [[clang::annotate("malterlib-distinct")]]
 #define DMibReturnsNew [[clang::annotate("malterlib-returns-new")]]
 #define DMibOwnedPart [[clang::annotate("malterlib-owned-part")]]
+// On an intrusive collection held by value: what is linked in it belongs to the object.
+#define DMibOwnsLinked [[clang::annotate("malterlib-owns-linked")]]
 #define DMibUnverified [[clang::annotate("malterlib-unverified")]]
 // An integer or pointer parameter of a conversion between integers and addresses whose origin the checks don't follow
 // (fg_UncheckedAddress, fg_UncheckedInteger).

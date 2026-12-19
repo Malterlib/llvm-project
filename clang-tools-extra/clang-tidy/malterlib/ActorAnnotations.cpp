@@ -1164,6 +1164,19 @@ bool ownedPartMember(const FieldDecl *Field) {
          ownedPartCandidate(Field);
 }
 
+bool ownsLinkedMember(const FieldDecl *Field) {
+  return Field && statedFact(Field, AnnotationOwnsLinked) &&
+         ownsLinkedCandidate(Field);
+}
+
+bool ownsLinkedCandidate(const FieldDecl *Field) {
+  if (!Field)
+    return false;
+  const QualType Type = Field->getType();
+  return !Type->isReferenceType() &&
+         (Type->isDependentType() || Type->isRecordType());
+}
+
 bool ownedPartCandidate(const FieldDecl *Field) {
   if (!Field)
     return false;

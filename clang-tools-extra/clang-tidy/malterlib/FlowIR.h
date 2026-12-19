@@ -824,10 +824,12 @@ public:
   /// Whether an instruction making \p Place dominates the exit: it is made
   /// on every way that returns.
   bool madeOnEveryWay(unsigned Place) const;
-
-private:
+  /// Whether the instruction \p Index of \p Block runs before the one
+  /// \p OtherIndex of \p OtherBlock on every way to it (dominance).
   bool dominates(unsigned Block, unsigned Index, unsigned OtherBlock,
                  unsigned OtherIndex) const;
+
+private:
   const CFunctionIR &IR;
   /// Of each block, its immediate dominator (itself of the entry; ~0u of a
   /// block not reached).

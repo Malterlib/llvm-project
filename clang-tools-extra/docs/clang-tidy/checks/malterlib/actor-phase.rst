@@ -1074,7 +1074,28 @@ object (what such a member of it points to). Reaching continues through
 such members of what was reached (a container's root, then the nodes'
 links). The one predicate is memberPointeeIsPart: a member declared so, or
 one whose type is an owner of OwnerTypes of the shared, unique or buffer
-kind. An undeclared raw pointer member's pointee stays another object.
+kind. An undeclared raw pointer member's pointee stays another object. A
+pointer a function's body stores into such a member of a part (a local
+holding a new buffer, ``mp_pData = pArray; return pArray + PrevLen;``) is a
+part from the store on: of the returns the store runs before on every way,
+after every store into the local; a return before it is still reported.
+
+**DMibOwnsLinked** (``[[clang::annotate("malterlib-owns-linked")]]``; on a
+data member of a class type held by value that is an intrusive collection,
+one that links objects and doesn't own them; on anything else a misuse,
+credited nowhere): what is linked in that member belongs to the object. The
+same intrusive classes serve owning containers and users that only link, so
+their accessors are declared ``DMibReturnsReachable()`` in the object form
+(true for every user); the owning container's member says the rest. The
+result of such an accessor called on a member declared so that is a part is
+a part of the object (``DMibReturnsPart``'s verification); and a pointer or
+reference given to a linking parameter of a function called on it (the
+parameter of ``EntryUnlinkingMethods``, which unlinks the entry from whatever
+list holds it and links it there) is a part from that call on, of the
+returns the call runs before on every way, after every store into the local
+that holds it (``mp_Data.m_List.f_Insert(pData); return pData->mp_Object;``;
+the same return before the insert is reported). Without the declaration the
+accessor's result is only reachable.
 
 A parameter that is a reference to a
 pointer declared ``DMibStaticStorage``, ``void fg_Set(DMibStaticStorage

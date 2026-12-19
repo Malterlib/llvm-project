@@ -129,6 +129,13 @@ inline constexpr llvm::StringLiteral AnnotationUncheckedAddress =
 /// (DMibOwnedPart).
 inline constexpr llvm::StringLiteral AnnotationOwnedPart =
     "malterlib-owned-part";
+/// On a data member held by value that is an intrusive collection (one that
+/// links objects and doesn't own them): what is linked in it belongs to the
+/// object (DMibOwnsLinked). A `DMibReturnsReachable()` accessor's result
+/// called on it is a part of the object, and what a body links into it is
+/// one from the link on.
+inline constexpr llvm::StringLiteral AnnotationOwnsLinked =
+    "malterlib-owns-linked";
 inline constexpr llvm::StringLiteral AnnotationKeepsThis =
     "malterlib-keeps-this";
 inline constexpr llvm::StringLiteral AnnotationDistinct =
@@ -281,6 +288,13 @@ bool ownedPartMember(const FieldDecl *Field);
 /// Whether \p Field is a data member that `DMibOwnedPart` can be declared on:
 /// of pointer type, or an array of pointers.
 bool ownedPartCandidate(const FieldDecl *Field);
+/// Whether \p Field, or the member it is instantiated from, is declared
+/// `DMibOwnsLinked` and may be (ownsLinkedCandidate).
+bool ownsLinkedMember(const FieldDecl *Field);
+/// Whether \p Field is a data member that `DMibOwnsLinked` can be declared
+/// on: of a class type held by value (not a reference, a pointer, an array
+/// or a scalar).
+bool ownsLinkedCandidate(const FieldDecl *Field);
 /// THE predicate of "what this member points to is a part of its object",
 /// for every rule: \p Field declared `DMibOwnedPart` (a pointer member, or an
 /// array of pointers), or \p Type, the member's type, an owner of OwnerTypes
