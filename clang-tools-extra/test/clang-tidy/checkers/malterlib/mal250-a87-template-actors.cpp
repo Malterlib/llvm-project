@@ -15,7 +15,7 @@ namespace NA87Templates
 	struct TCExplicit : CActor
 	{
 		void f_Drop() { m_Items.f_Clear(); } // W
-// CHECK-MESSAGES: :[[@LINE-1]]:19: warning: 'm_Items' is declared to lose entries only in Destroy, but i{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:19: warning: 'm_Items' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the authority of those phases on its own object (names rule N1a)
 		DMibActorPhase(Destroy) void f_DropInPhase() { m_Items.f_Clear(); } // C
 		DMibActorEntries(Destroy) TCMap<int, t_CType> m_Items;
 	};
@@ -28,11 +28,11 @@ namespace NA87Templates
 		void f_Drop();
 		template <typename t_CKey>
 		void f_Remove(t_CKey const &_Key) { m_Items.f_Remove(_Key); } // W
-// CHECK-MESSAGES: :[[@LINE-1]]:39: warning: 'm_Items' is declared to lose entries only in Destroy, but i{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:39: warning: 'm_Items' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Remove' here without the authority of those phases on its own object (names rule N1a)
 	};
 	template <typename t_CType>
 	void TCImplicit<t_CType>::f_Drop() { m_Items.f_Clear(); } // W
-// CHECK-MESSAGES: :[[@LINE-1]]:39: warning: 'm_Items' is declared to lose entries only in Destroy, but i{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:39: warning: 'm_Items' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the authority of those phases on its own object (names rule N1a)
 
 	template <typename t_CKey, typename t_CValue>
 	struct TCPartial : CActor
@@ -44,7 +44,7 @@ namespace NA87Templates
 	{
 		DMibActorEntries(Destroy) TCMap<int, t_CValue> m_Items;
 		void f_Drop() { m_Items.f_Clear(); } // W
-// CHECK-MESSAGES: :[[@LINE-1]]:19: warning: 'm_Items' is declared to lose entries only in Destroy, but i{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:19: warning: 'm_Items' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the authority of those phases on its own object (names rule N1a)
 	};
 
 	template <typename t_CType>
@@ -56,7 +56,7 @@ namespace NA87Templates
 	struct TCDerived : TCBase<t_CType>
 	{
 		void f_Drop() { this->m_Items.f_Clear(); } // W
-// CHECK-MESSAGES: :[[@LINE-1]]:19: warning: 'm_Items' is declared to lose entries only in Destroy, but i{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:19: warning: 'm_Items' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the authority of those phases on its own object (names rule N1a)
 	};
 
 	void fg_Use(TCImplicit<long> &_Implicit, TCPartial<int, long> &_Partial, TCDerived<long> &_Derived)

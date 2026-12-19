@@ -20,22 +20,26 @@ namespace NPP
 		NFunction::TCFunction<void ()> mp_fLater;
 		DMibActorPhase(Destroy) static void fs_Clear(CApp *_pThis) { _pThis->mp_Items.f_Clear(); } // C
 		DMibActorPhase(Destroy) static void fs_Fwd(CApp *_pThis) { fs_Clear(_pThis); } // C
-		DMibActorPhase(Destroy) static void fs_Base(CPhaseActor *_pThis) { static_cast<CApp *>(_pThis)->mp_Items.f_Clear(); } // C FIXME(F3): the cast to another class of the actor parameter is the same object (decided, not yet built)
-// CHECK-MESSAGES: :[[@LINE-1]]:70: warning: 'mp_Items' is declared to lose entries only in Destroy, but {{.*}}
-		DMibActorPhase(Destroy) void fp_Q01() { [p = mp_pOther] { fs_Clear(p); }(); } // W: another object, in a lambda
-// CHECK-MESSAGES: :[[@LINE-1]]:70: warning: 'fs_Clear' runs only in the Destroy phase of its actor, but {{.*}}
+		DMibActorPhase(Destroy) static void fs_Base(CPhaseActor *_pThis) { static_cast<CApp *>(_pThis)->mp_Items.f_Clear(); } // C FIXME(F3): the cast to another class of the actor parameter is the same object (decided, not yet built) [switch R2: reported where the rule puts it]
+		DMibActorPhase(Destroy) void fp_Q01() { [p = mp_pOther] { fs_Clear(p); }(); } // C: another object, in a lambda
+// CHECK-MESSAGES: :[[@LINE-1]]:70: warning: '_pThis' of the phase function 'fs_Clear', which may act on what it is given in that phase, is given here what isn't shown to be this actor's own (it holds 'mp_Items') (names rule D6)
+// CHECK-MESSAGES: :[[@LINE-2]]:70: warning: 'fs_Clear' runs only in the Destroy phase of its actor, but {{.*}}
 		DMibActorPhase(Destroy) void fp_Q02() { mp_fLater = [this] { fs_Clear(this); }; } // C
 		DMibActorPhase(Destroy) void fp_Q03() { fs_Fwd(this); fs_Base(this); } // C
 		DMibActorPhase(Destroy) void fp_Q04() { fs_Fwd(mp_pOther); } // W
-// CHECK-MESSAGES: :[[@LINE-1]]:50: warning: 'fs_Fwd' runs only in the Destroy phase of its actor, but is{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:50: warning: '_pThis' of the phase function 'fs_Fwd', which may act on what it is given in that phase, is given here what isn't shown to be this actor's own (it holds 'mp_Items') (names rule D6)
+// CHECK-MESSAGES: :[[@LINE-2]]:50: warning: 'fs_Fwd' runs only in the Destroy phase of its actor, but is{{.*}}
 		DMibActorPhase(Destroy) void fp_Q05() { fs_Base(mp_pOther); } // W
 // CHECK-MESSAGES: :[[@LINE-1]]:51: warning: 'fs_Base' runs only in the Destroy phase of its actor, but i{{.*}}
-		DMibActorPhase(Destroy) void fp_Q06(bool _b) { fs_Clear(_b ? this : mp_pOther); } // W: either value
-// CHECK-MESSAGES: :[[@LINE-1]]:59: warning: 'fs_Clear' runs only in the Destroy phase of its actor, but {{.*}}
+		DMibActorPhase(Destroy) void fp_Q06(bool _b) { fs_Clear(_b ? this : mp_pOther); } // C: either value
+// CHECK-MESSAGES: :[[@LINE-1]]:59: warning: '_pThis' of the phase function 'fs_Clear', which may act on what it is given in that phase, is given here what isn't shown to be this actor's own (it holds 'mp_Items') (names rule D6)
+// CHECK-MESSAGES: :[[@LINE-2]]:59: warning: 'fs_Clear' runs only in the Destroy phase of its actor, but {{.*}}
 		DMibActorPhase(Destroy) void fp_Q07() { CApp *p = this; p = mp_pOther; fs_Clear(p); } // W
-// CHECK-MESSAGES: :[[@LINE-1]]:83: warning: 'fs_Clear' runs only in the Destroy phase of its actor, but {{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:83: warning: '_pThis' of the phase function 'fs_Clear', which may act on what it is given in that phase, is given here what isn't shown to be this actor's own (it holds 'mp_Items') (names rule D6)
+// CHECK-MESSAGES: :[[@LINE-2]]:83: warning: 'fs_Clear' runs only in the Destroy phase of its actor, but {{.*}}
 		DMibActorPhase(Destroy) void fp_Q08() { mp_fLater = [this] { fs_Clear(mp_pOther); }; } // W
-// CHECK-MESSAGES: :[[@LINE-1]]:73: warning: 'fs_Clear' runs only in the Destroy phase of its actor, but {{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:73: warning: '_pThis' of the phase function 'fs_Clear', which may act on what it is given in that phase, is given here what isn't shown to be this actor's own (it holds 'mp_Items') (names rule D6)
+// CHECK-MESSAGES: :[[@LINE-2]]:73: warning: 'fs_Clear' runs only in the Destroy phase of its actor, but {{.*}}
 		DMibActorPhase(Destroy) void fp_Q09(CApp *_pOther) { fs_Clear(_pOther); } // W: a parameter
 // CHECK-MESSAGES: :[[@LINE-1]]:65: warning: 'fs_Clear' runs only in the Destroy phase of its actor, but {{.*}}
 	};

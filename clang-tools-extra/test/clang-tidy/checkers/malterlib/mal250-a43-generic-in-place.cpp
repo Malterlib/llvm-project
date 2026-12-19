@@ -69,7 +69,7 @@ struct CA : CPhaseActor
 // CHECK-MESSAGES-NEW: :[[@LINE-1]]:28: warning: 'm_pCurrent' is declared to point to an entry of 'mp_Pool' ({{.*}}
 	void e05() { CEntry *v = nullptr; [&](auto) { v = mp_Pool.f_GetFirst(); }(0); m_pCurrent = v; } // C stored inside
 	void e06() { CEntry *v = mp_Pool.f_GetFirst(); [&](auto) { mp_Pool.f_Clear(); }(0); m_pCurrent = v; } // W removed inside
-// CHECK-MESSAGES-NEW: :[[@LINE-1]]:61: warning: 'mp_Pool' is declared to lose entries only in Destroy, but i{{.*}}
+// CHECK-MESSAGES-NEW: :[[@LINE-1]]:61: warning: 'mp_Pool' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the authority of those phases on its own object (names rule N1a)
 	void e07() { [this](auto) { m_pCurrent = mp_Pool.f_GetFirst(); }(0); } // C this
 	TCFuture<int> e08() { CEntry *v = mp_Pool.f_GetFirst(); [&](auto) { m_pCurrent = v; }(0); co_return 0; } // C in a coroutine
 	void e09() { CEntry *v = mp_Pool.f_GetFirst(); [&](this auto const &) { m_pCurrent = v; }(); } // LIMIT

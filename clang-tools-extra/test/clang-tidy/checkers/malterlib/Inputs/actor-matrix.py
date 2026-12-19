@@ -294,14 +294,10 @@ Aliases = [
     ('copy', 'auto Copy = mp_State;', 'Copy.m_Items', False),
     ('reference_to_copy', 'auto Copy = mp_State;\n\t\t\tauto &State = Copy;', 'State.m_Items', False),
     ('pointer_to_copy', 'auto Copy = mp_State;\n\t\t\tauto *pState = &Copy;', 'pState->m_Items', False),
-    # (Assignment 73: with the union of the walk and the phase rows the default, a holder's address kept in a local
-    # struct's reference member is a view of the collection kept where it is formed: "A non-const pointer or reference
-    # to the collection kept where it outlives the function, in a member (also a member of a member held by value, an
-    # array element, a slot reached through a member) [...] the braces of a class holding a reference, or an object made
-    # from it, is a change where it is formed. A constructor, destructor or default member initializer, which may remove
-    # themselves, report it as given away [...]. A function of the collection's phases may keep one (the phases only
-    # begin)." (actor-phase.rst at a3d189ff4e3d), and the change through it is the collection's own.)
-    ('reference_member', 'CStateRef Ref{mp_State}; // @' + Phase + ' (kept)', 'Ref.m_State.m_Items', True),
+    # (A holder's address kept in a local struct's reference member is a holder handed on: it keeps its member's
+    # annotation, not reported where it is kept; what a reference member designates is any object, so the change
+    # through it is reported in every context.)
+    ('reference_member', 'CStateRef Ref{mp_State};', 'Ref.m_State.m_Items', 'any'),
 ]
 Changes = [
     ('clear', '%s.f_Clear();'),
@@ -344,7 +340,7 @@ for AName, ABefore, Path, Own in Aliases:
             Lines2.append('\t\t\t' + '\n'.join(Changed))
             phaseRow('phase_%s_%s_%s' % (AName, CName, XName),
                      '\t\t%s\n\t\t{\n%s\n\t\t}' % (Signature, '\n'.join(Lines2)),
-                     Own and Outside, Kept=XName != 'phase')
+                     Own == 'any' or (Own and Outside), Kept=XName != 'phase')
 
 # The callbacks a constructor makes: run before it returns, or kept to run
 # later.

@@ -7,9 +7,9 @@
 //===----------------------------------------------------------------------===//
 //
 // The closed list of what a call does to a listed container (EListEffect),
-// apart from listEffectOf (ListEffects.h), which decides it: the lowering
-// records it on its instructions (CInstruction::ListEffects) for the phase
-// rule's rows.
+// apart from listEffectOf (ListEffects.h), which decides it: the collection
+// rule reads it of each call on a name of an annotated collection
+// (localEffectOf).
 //
 //===----------------------------------------------------------------------===//
 

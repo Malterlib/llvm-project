@@ -189,12 +189,12 @@ namespace NA33Handles
 // CHECK-MESSAGES-NEW: :[[@LINE-1]]:18: warning: '_pEntry' is declared to point to an entry of 'mp_ById' (DMibActorEntriesOf), bu{{.*}}
 			auto Reset = mp_ById.f_GetIterator();
 			Reset = _Other.mp_ById;
-// CHECK-MESSAGES-NEW: :[[@LINE-1]]:4: warning: 'mp_ById' is given here by non-const reference or pointer to{{.*}}
+// CHECK-MESSAGES-NEW: :[[@LINE-1]]:12: warning: 'mp_ById' is declared to lose entries only in Destroy, but it is given here by non-const reference or pointer to 'operator=', whose parameter '_Map', which doesn't declare it DMibActorEntries; declare it, or hand it on explicitly by a function declared DMibDropsAnnotation (fg_Unannotated) (names rule N1d)
 			fp_UsePointer(Reset); // W: re-pointed at another map
 // CHECK-MESSAGES-NEW: :[[@LINE-1]]:18: warning: '_pEntry' is declared to point to an entry of 'mp_ById' (DMibActorEntriesOf), bu{{.*}}
 			auto Given = mp_ById.f_GetIterator();
 			fg_Repoint(Given);
-// CHECK-MESSAGES-NEW: :[[@LINE-1]]:4: warning: 'mp_ById' is given here by non-const reference or pointer to{{.*}}
+// CHECK-MESSAGES-NEW: :[[@LINE-1]]:15: warning: 'mp_ById' is declared to lose entries only in Destroy, but it is copied here, an iterator or view of it, into '_Iter', which doesn't declare it DMibActorEntries; declare it, or hand it on explicitly by a function declared DMibDropsAnnotation (fg_Unannotated) (names rule N1d)
 			fp_UsePointer(Given); // W: given by non-const reference
 // CHECK-MESSAGES-NEW: :[[@LINE-1]]:18: warning: '_pEntry' is declared to point to an entry of 'mp_ById' (DMibActorEntriesOf), bu{{.*}}
 			auto Captured = mp_ById.f_GetIterator();

@@ -32,7 +32,7 @@ namespace NL3
 	{
 		DMibActorEntries(Destroy) TCMap<int, CEntry> m_Items;
 		void f_Early() { m_Items.f_Clear(); } // W: defined before the pool is used
-// CHECK-MESSAGES: :[[@LINE-1]]:20: warning: 'm_Items' is declared to lose entries only in Destroy, but i{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:20: warning: 'm_Items' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the authority of those phases on its own object (names rule N1a)
 		void f_Late();
 		void f_Late2();
 	};
@@ -41,12 +41,12 @@ namespace NL3
 		DMibActorEntries(Destroy) TCPool<CEntry> mp_Pool;
 		CState mp_State;
 		void f_M01() { auto It = mp_Pool.f_GetIterator(); It.f_State()->m_Items.f_Clear(); } // W: through what the iterator gives
-// CHECK-MESSAGES: :[[@LINE-1]]:53: warning: 'm_Items' is declared to lose entries only in Destroy, but i{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:53: warning: 'm_Items' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the authority of those phases on its own object (names rule N1a)
 		void f_M02() { mp_State.f_Late(); mp_State.f_Late2(); } // C
 		void f_M03() { mp_Pool.f_GetIterator().f_State()->f_Late(); } // C
 	};
 	inline void CState::f_Late() { m_Items.f_Clear(); } // W: defined after the pool is used
-// CHECK-MESSAGES: :[[@LINE-1]]:33: warning: 'm_Items' is declared to lose entries only in Destroy, but i{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:33: warning: 'm_Items' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the authority of those phases on its own object (names rule N1a)
 	inline void CState::f_Late2() { CState Copy; Copy = *this; m_Items.f_Clear(); } // W
-// CHECK-MESSAGES: :[[@LINE-1]]:61: warning: 'm_Items' is declared to lose entries only in Destroy, but i{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:61: warning: 'm_Items' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the authority of those phases on its own object (names rule N1a)
 }

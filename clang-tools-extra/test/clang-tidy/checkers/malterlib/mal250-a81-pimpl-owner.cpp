@@ -26,19 +26,21 @@ struct CApp : CPhaseActor
 		auto Key = fg_RandomID(mp_pInternal->m_Owned);
 		mp_pInternal->m_Owned[Key];
 		co_await fg_Dispatch([] {});
-		mp_pInternal->m_Owned.f_Remove(Key); // C
+		mp_pInternal->m_Owned.f_Remove(Key); // W [switch R3 section 5 and section 10]
+// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'm_Owned' is declared to lose entries only in Destroy and by the calls that added them, but it loses or moves entries by 'f_Remove' here by a key that isn't proven the fresh key this call added the entry by; declare the key where it crosses a boundary DMibActorEntryKey(m_Owned) (names rule N5)
 		co_return 0;
 	}
 	// (The real-code audit's A20 AuthActor :50, seen once the owner's access gives the owned object: a `co_return`
 	// of the collection is the promise's copy, T7; only what its value refers to is returned, H4.)
 	TCFuture<CKeyed> f_Copy()
 	{
-		co_return mp_pInternal->m_Owned; // C
+		co_return mp_pInternal->m_Owned; // W [switch R3 section 2]
+// CHECK-MESSAGES: :[[@LINE-1]]:13: warning: 'm_Owned' is declared to lose entries only in Destroy, but it is given here by non-const reference or pointer to 'return_value', whose parameter '_Value', which doesn't declare it DMibActorEntries; declare it, or hand it on explicitly by a function declared DMibDropsAnnotation (fg_Unannotated) (names rule N1d)
 	}
 	TCFuture<CKeyed *> f_Address()
 	{
 		co_return &mp_pInternal->m_Owned; // W: a pointer to it returned
-// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'm_Owned' is returned here by non-const reference or pointer, so{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:14: warning: 'm_Owned' is declared to lose entries only in Destroy, but it is given here by non-const reference or pointer to 'return_value', whose parameter '_Value', which doesn't declare it DMibActorEntries; declare it, or hand it on explicitly by a function declared DMibDropsAnnotation (fg_Unannotated) (names rule N1d)
 	}
 	TCFuture<int> f_PimplReset()
 	{
@@ -46,9 +48,9 @@ struct CApp : CPhaseActor
 		mp_pInternal->m_Owned[Key];
 		co_await fg_Dispatch([] {});
 		mp_pInternal = {}; // W: replaces the pimpl
-// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'm_Owned' is declared to lose entries only in Destroy, but is{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'm_Owned' is declared to lose entries only in Destroy, but what holds it is ended by its owner's reset here without the authority of those phases on its own object (names rule N2)
 		mp_pInternal->m_Owned.f_Remove(Key); // W
-// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'm_Owned' is declared to lose entries only in Destroy, but is{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'm_Owned' is declared to lose entries only in Destroy and by the calls that added them, but it loses or moves entries by 'f_Remove' here by a key that isn't proven the fresh key this call added the entry by; declare the key where it crosses a boundary DMibActorEntryKey(m_Owned) (names rule N5)
 		co_return 0;
 	}
 };

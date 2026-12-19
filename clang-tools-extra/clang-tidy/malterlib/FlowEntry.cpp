@@ -232,37 +232,13 @@ static void printExclusions(const flow::CExclusions &Exclusions,
       << " unaccounted " << nUnaccounted << "\n";
 }
 
-/// The gate of the phase rule in front of the translation unit (the closed
-/// list EGate): RuleNotDeclared when the unit declares nothing the rule
-/// follows (\p bDeclared: the declarations' scan found none) and has no sink
-/// of a phase flag's holder (\p FlagRecord), else none (the rule runs;
-/// \p bFlagsOnly: for those sinks only). With the gates open (\p Gates
-/// bUngated) the rule runs in every translation unit.
-static std::optional<flow::EGate>
-phaseRuleGate(ASTContext &Context, bool bDeclared,
-              const flow::CFlagSinkRecord *FlagRecord,
-              const flow::CPhaseGates *Gates, bool &bFlagsOnly) {
-  bFlagsOnly = false;
-  const bool bSinks = FlagRecord && !FlagRecord->empty();
-  if (Gates && Gates->bUngated)
-    return std::nullopt;
-  if (bDeclared)
-    return std::nullopt;
-  if (!bSinks)
-    return flow::EGate::RuleNotDeclared;
-  bFlagsOnly = true;
-  return std::nullopt;
-}
-
 CEngineRun runFlowEngine(
     ASTContext &Context, llvm::ArrayRef<llvm::ArrayRef<flow::CRow>> Rules,
     llvm::StringRef DebugExclusions,
     llvm::function_ref<bool(const flow::CRowFinding &)> Credited,
     std::function<bool(const Decl *Owner, const FieldDecl *Member)> RemovesFrom,
     const CCastAwayConstOptions *CastAwayConst, const CKeepsOptions *Keeps,
-    const CListLists *Lists,
-    std::function<void(const flow::CSilence &)> Silences,
-    const flow::CFlagSinkRecord *FlagRecord, const flow::CPhaseGates *Gates,
+    const flow::CLocalEntriesConfig *LocalEntries,
     llvm::ArrayRef<const Decl *> FormingDefinitions) {
   CEngineRun Run;
   const SourceManager &SM = Context.getSourceManager();
@@ -285,21 +261,11 @@ CEngineRun runFlowEngine(
   // Of each rule, the annotations it verifies.
   auto Declares = [&](llvm::ArrayRef<flow::CRow> Rule, const Decl *Declared) {
     for (const flow::CRow &Row : Rule)
-      if (flow::declaredWith(Declared, Row.Annotation) ||
-          // The phase rows also follow the members the pointers declared
-          // DMibActorEntryCleared name: their removals are those pointers'
-          // events (entriesFollowed).
-          (Row.Annotation == flow::EAnnotation::ActorEntries &&
-           flow::declaredWith(Declared, flow::EAnnotation::ActorEntryCleared)))
+      if (flow::declaredWith(Declared, Row.Annotation))
         return true;
     return false;
   };
   llvm::SmallVector<bool, 4> DeclaredOf(Rules.size(), false);
-  auto bPhaseRule = [](llvm::ArrayRef<flow::CRow> Rule) {
-    return llvm::any_of(Rule, [](const flow::CRow &Row) {
-      return Row.Annotation == flow::EAnnotation::ActorEntries;
-    });
-  };
   // The axiom of RULES §0 (EAnnotation::KeepsArgument) holds of every
   // function's parameters by reference or pointer to const: declared by the
   // language, in every translation unit (Assignment 91 item 3).
@@ -341,24 +307,6 @@ CEngineRun runFlowEngine(
   // tells, not when it merely declares one (SOLVER.md §9f).
   // Those definitions are where the engine then finds the rule's roots
   // (CFlowEngine::BodyDefinitions).
-  // The phase rows judge the holders of phase flags too: they
-  // run where the translation unit has a sink of one (FlagRecord); where
-  // it declares nothing of the collection rule, for those sinks only
-  // (CFlowEngine::bPhaseFlagsOnly). The gate's exit is recorded.
-  bool bPhaseFlagsOnly = false;
-  for (size_t i = 0; i < Rules.size(); ++i)
-    if (bPhaseRule(Rules[i])) {
-      bool bFlagsOnly = false;
-      const std::optional<flow::EGate> Gate =
-          phaseRuleGate(Context, DeclaredOf[i], FlagRecord, Gates, bFlagsOnly);
-      DeclaredOf[i] = !Gate;
-      bPhaseFlagsOnly = bFlagsOnly;
-      if (Gate && Gates && Gates->Record) {
-        flow::CGateExit Exit;
-        Exit.Reason = *Gate;
-        Gates->Record(Exit);
-      }
-    }
   const llvm::SmallVector<const FunctionDecl *, 0> *Definitions = nullptr;
   std::vector<const Decl *> BodyDefinitions;
   for (size_t i = 0; i < Rules.size(); ++i) {
@@ -417,16 +365,12 @@ CEngineRun runFlowEngine(
   NewEngine.BodyDefinitions = std::move(BodyDefinitions);
   for (const Decl *Each : FormingDefinitions)
     NewEngine.FormingDefinitions.insert(Each->getCanonicalDecl());
-  NewEngine.bPhaseFlagsOnly = bPhaseFlagsOnly;
-  NewEngine.FlagRecord = FlagRecord;
-  NewEngine.Gates = Gates;
   NewEngine.RemovesFrom = std::move(RemovesFrom);
-  NewEngine.Silences = std::move(Silences);
-  NewEngine.Lists = Lists;
+  NewEngine.LocalEntries = LocalEntries;
   NewEngine.CastAwayConst = CastAwayConst;
   NewEngine.Keeps = Keeps;
   std::vector<CEngineFinding> &Found = Run.Findings;
-  // What the new engine leaves out, and why (DebugExclusions): its layers
+  // What the flow engine leaves out, and why (DebugExclusions): its layers
   // record into it, and so does this report path, by excluded() (the one
   // place here).
   flow::CExclusions Exclusions;
@@ -528,7 +472,7 @@ CEngineRun runFlowEngine(
         }
         }
         // A finding about code written in a macro's body is placed at the
-        // expansion in the function, as the old engine has it: one report per
+        // expansion in the function: one report per
         // use, which a NOLINT at the use reaches (CONTRACTS.md §2.5.0, after
         // the seventh audit).
         if (const SourceLocation Raw =
@@ -558,6 +502,7 @@ CEngineRun runFlowEngine(
         Found.back().ThroughLocal = Finding.ThroughLocal;
         Found.back().ThroughValue = Finding.ThroughValue;
         Found.back().bFlagMovedOut = Finding.bFlagMovedOut;
+        Found.back().Text = Finding.Text;
       },
       [&](const flow::CRefusedRoot &Refused) {
         // CONTRACTS.md §5.14: one warning, which NOLINT suppresses like any

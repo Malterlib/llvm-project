@@ -2018,7 +2018,7 @@ bool lookupMember(const CXXRecordDecl *Record, DeclarationName Name,
 /// key, nor its `key_type`.
 /// \p ElementAliases and \p KeyAliases, when given, are the names of the
 /// aliases read instead of `value_type`, `mapped_type`, `element_type` and
-/// `key_type` (the new engine's type summary gives the options'
+/// `key_type` (the flow engine's type summary gives the options'
 /// ElementTypeAliases and KeyTypeAliases; every other caller the default).
 /// What an entry of \p Collection designates (the phase rows' entry step,
 /// The one accessor of an entry's type): of elementTypesOf, a
@@ -2294,7 +2294,7 @@ EEntryClearedMisuse entryClearedMisuse(const Decl *Declared,
 /// it isn't a misuse (entryClearedMisuse). Null otherwise.
 const FieldDecl *creditedEntryCleared(const Decl *Declared);
 
-/// The member \p Declared holds entries of for the new engine's entries rows:
+/// The member \p Declared holds entries of for the flow engine's entries rows:
 /// creditedEntriesOf, or creditedEntryCleared (a pointer cleared with its
 /// entry is verified and credited as a pointer declared
 /// `DMibActorEntriesOf(Member)`, without Member's `DMibActorEntries`). Null

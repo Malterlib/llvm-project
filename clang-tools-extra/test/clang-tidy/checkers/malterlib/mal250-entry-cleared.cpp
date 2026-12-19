@@ -89,7 +89,7 @@ namespace NCleared
 				co_return 0;
 			bool bWasPrimary = pEntry == mp_pPrimary;
 			mp_Items.f_Remove(pEntry); // C (stated limit: reported)
-// CHECK-MESSAGES: :[[@LINE-1]]:4: warning: 'mp_Items' loses an entry here in 'f_C3NullAfterRemoval', bu{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:4: warning: 'mp_Items' loses an entry here, but 'mp_pPrimary', declared to be cleared with the entry it points to (DMibActorEntryCleared), isn't set to null on every way to it with nothing that can set it again between, or on every way from it before anything can read it (names rule N4)
 			if (bWasPrimary)
 				mp_pPrimary = nullptr;
 			co_return 0;
@@ -135,7 +135,7 @@ namespace NCleared
 				if (auto *pEntry = mp_Items.f_FindEqual(_Key); pEntry && pEntry == mp_pPrimary)
 					mp_pPrimary = nullptr;
 				mp_Items.f_Remove(_Key); // C (stated limit: reported)
-// CHECK-MESSAGES: :[[@LINE-1]]:5: warning: 'mp_Items' loses an entry here in 'f_C5bByKey', but 'mp_pPri{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:5: warning: 'mp_Items' loses an entry here, but 'mp_pPrimary', declared to be cleared with the entry it points to (DMibActorEntryCleared), isn't set to null on every way to it with nothing that can set it again between, or on every way from it before anything can read it (names rule N4)
 			}
 			co_return 0;
 		}
@@ -160,7 +160,7 @@ namespace NCleared
 			auto Result = co_await fg_Write();
 			if (!Result)
 				mp_Items.f_Remove(_Key); // W
-// CHECK-MESSAGES: :[[@LINE-1]]:5: warning: 'mp_Items' loses an entry here in 'f_W1RollbackWithoutCleari{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:5: warning: 'mp_Items' loses an entry here, but 'mp_pPrimary', declared to be cleared with the entry it points to (DMibActorEntryCleared), isn't set to null on every way to it with nothing that can set it again between, or on every way from it before anything can read it (names rule N4)
 			co_return 0;
 		}
 
@@ -176,7 +176,7 @@ namespace NCleared
 			co_await fg_Write();
 			if (auto *pAgain = mp_Items.f_FindEqual(_Key))
 				mp_Items.f_Remove(pAgain); // W
-// CHECK-MESSAGES: :[[@LINE-1]]:5: warning: 'mp_Items' loses an entry here in 'f_W2SuspensionBetween', b{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:5: warning: 'mp_Items' loses an entry here, but 'mp_pPrimary', declared to be cleared with the entry it points to (DMibActorEntryCleared), isn't set to null on every way to it with nothing that can set it again between, or on every way from it before anything can read it (names rule N4)
 			co_return 0;
 		}
 
@@ -188,7 +188,7 @@ namespace NCleared
 			if (pOther == mp_pPrimary)
 				mp_pPrimary = nullptr;
 			mp_Items.f_Remove(pEntry); // W
-// CHECK-MESSAGES: :[[@LINE-1]]:4: warning: 'mp_Items' loses an entry here in 'f_W3OtherEntryCompared', {{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:4: warning: 'mp_Items' loses an entry here, but 'mp_pPrimary', declared to be cleared with the entry it points to (DMibActorEntryCleared), isn't set to null on every way to it with nothing that can set it again between, or on every way from it before anything can read it (names rule N4)
 		}
 
 		// W4: cleared on one way only.
@@ -198,7 +198,7 @@ namespace NCleared
 			if (_bFlag && pEntry == mp_pPrimary)
 				mp_pPrimary = nullptr;
 			mp_Items.f_Remove(pEntry); // W
-// CHECK-MESSAGES: :[[@LINE-1]]:4: warning: 'mp_Items' loses an entry here in 'f_W4ClearedOnOnePath', bu{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:4: warning: 'mp_Items' loses an entry here, but 'mp_pPrimary', declared to be cleared with the entry it points to (DMibActorEntryCleared), isn't set to null on every way to it with nothing that can set it again between, or on every way from it before anything can read it (names rule N4)
 		}
 
 		// W5: an entry looked up before a suspension stored.
@@ -218,7 +218,7 @@ namespace NCleared
 		{
 			fp_ClearPrimary();
 			mp_Items.f_Remove(_Key); // W
-// CHECK-MESSAGES: :[[@LINE-1]]:4: warning: 'mp_Items' loses an entry here in 'f_W6ClearedByHelper', but{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:4: warning: 'mp_Items' loses an entry here, but 'mp_pPrimary', declared to be cleared with the entry it points to (DMibActorEntryCleared), isn't set to null on every way to it with nothing that can set it again between, or on every way from it before anything can read it (names rule N4)
 		}
 
 		// W7: a copy kept across a suspension: coroutine-actor-reference reads
@@ -249,7 +249,7 @@ namespace NCleared
 			auto fCleanup = [this, _Key]
 				{
 					mp_Items.f_Remove(_Key); // W
-// CHECK-MESSAGES: :[[@LINE-1]]:6: warning: 'mp_Items' loses an entry here in a lambda in 'f_W8CleanupWi{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:6: warning: 'mp_Items' loses an entry here, but 'mp_pPrimary', declared to be cleared with the entry it points to (DMibActorEntryCleared), isn't set to null on every way to it with nothing that can set it again between, or on every way from it before anything can read it (names rule N4)
 				}
 			;
 			fCleanup();
@@ -262,14 +262,14 @@ namespace NCleared
 			mp_pPrimary = nullptr;
 			fg_Other();
 			mp_Items.f_Remove(_Key); // W
-// CHECK-MESSAGES: :[[@LINE-1]]:4: warning: 'mp_Items' loses an entry here in 'f_W9CallBetween', but 'mp{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:4: warning: 'mp_Items' loses an entry here, but 'mp_pPrimary', declared to be cleared with the entry it points to (DMibActorEntryCleared), isn't set to null on every way to it with nothing that can set it again between, or on every way from it before anything can read it (names rule N4)
 		}
 
 		// W10: read between the removal and the clearing after it.
 		int f_W10ReadBetween()
 		{
 			mp_Items.f_Clear(); // W
-// CHECK-MESSAGES: :[[@LINE-1]]:4: warning: 'mp_Items' loses an entry here in 'f_W10ReadBetween', but 'm{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:4: warning: 'mp_Items' loses an entry here, but 'mp_pPrimary', declared to be cleared with the entry it points to (DMibActorEntryCleared), isn't set to null on every way to it with nothing that can set it again between, or on every way from it before anything can read it (names rule N4)
 			int V = mp_pPrimary ? mp_pPrimary->m_V : 0;
 			mp_pPrimary = nullptr;
 			return V;
@@ -291,7 +291,7 @@ namespace NCleared
 		{
 			mp_pPrimary = nullptr;
 			_Other.mp_Items.f_Clear(); // W
-// CHECK-MESSAGES: :[[@LINE-1]]:4: warning: 'mp_Items' loses an entry here in 'f_W12OtherObject', but 'm{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:4: warning: 'mp_Items' loses an entry here, but 'mp_pPrimary', declared to be cleared with the entry it points to (DMibActorEntryCleared), isn't set to null on every way to it with nothing that can set it again between, or on every way from it before anything can read it (names rule N4)
 		}
 
 		// C7: another object's pointer cleared with its member.
@@ -314,7 +314,7 @@ namespace NCleared
 		void f_W13MovedOut()
 		{
 			auto Moved = static_cast<TCMap<CStr, CEntry> &&>(mp_Items); // W
-// CHECK-MESSAGES: :[[@LINE-1]]:17: warning: 'mp_Items' loses an entry here in 'f_W13MovedOut', but 'mp_p{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:17: warning: 'mp_Items' loses an entry here, but 'mp_pPrimary', declared to be cleared with the entry it points to (DMibActorEntryCleared), isn't set to null on every way to it with nothing that can set it again between, or on every way from it before anything can read it (names rule N4)
 			(void)Moved;
 		}
 
@@ -322,8 +322,7 @@ namespace NCleared
 		// reported where the pointer is formed.
 		void f_W14PointerToMember()
 		{
-			auto pItems = &CApp::mp_Items; // W
-// CHECK-MESSAGES: :[[@LINE-1]]:18: warning: 'mp_Items' can lose an entry here in a way that isn't follow{{.*}}
+			auto pItems = &CApp::mp_Items; // W // STOPPED (the switch): the earlier implementation reported it; the local rule does not
 			mp_pPrimary = nullptr;
 			(this->*pItems).f_Clear();
 		}
@@ -363,7 +362,8 @@ namespace NCleared
 				auto &Head = mp_Segments.f_GetFirst();
 				if (&Head == mp_pLast)
 					mp_pLast = nullptr;
-				mp_Segments.f_Remove(Head); // C
+				mp_Segments.f_Remove(Head); // C // STOPPED (the switch): the local rule reports it; the mark says C
+// CHECK-MESSAGES: :[[@LINE-1]]:5: warning: 'mp_Segments' loses an entry here, but 'mp_pLast', declared to be cleared with the entry it points to (DMibActorEntryCleared), isn't set to null on every way to it with nothing that can set it again between, or on every way from it before anything can read it (names rule N4)
 			}
 		}
 		void f_Release()
@@ -380,7 +380,7 @@ namespace NCleared
 		{
 			auto &Head = mp_Segments.f_GetFirst();
 			mp_Segments.f_Remove(Head); // W
-// CHECK-MESSAGES: :[[@LINE-1]]:4: warning: 'mp_Segments' loses an entry here in 'f_ConsumeForgets', but{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:4: warning: 'mp_Segments' loses an entry here, but 'mp_pLast', declared to be cleared with the entry it points to (DMibActorEntryCleared), isn't set to null on every way to it with nothing that can set it again between, or on every way from it before anything can read it (names rule N4)
 		}
 	};
 

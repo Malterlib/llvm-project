@@ -308,10 +308,13 @@ bool coroutineResult(const FunctionDecl *Function) {
   // the declaration alone, whether a body is seen or not (Assignment 91 item
   // 3): a result type for which the language finds a promise: a future of
   // Malterlib, a class that declares or inherits `promise_type`, or one a
-  // specialization of `std::coroutine_traits` is declared for.
+  // specialization of `std::coroutine_traits` is declared for. A coroutine
+  // gives its result object by value: a function that returns a reference (to
+  // a future, say) isn't one by its declaration.
   bool Coroutine = false;
   const QualType Result = Function->getReturnType();
-  if (!Coroutine && !Result.isNull() && !Result->isDependentType()) {
+  if (!Coroutine && !Result.isNull() && !Result->isDependentType() &&
+      !Result->isReferenceType()) {
     if (isMalterlibFutureType(Result))
       Coroutine = true;
     else if (const CXXRecordDecl *Record = Result->getAsCXXRecordDecl()) {

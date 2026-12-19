@@ -81,14 +81,14 @@ namespace NCopies
 		void f_Vector() { auto Copy = mp_Vector; (void)Copy; } // C
 
 		void f_Moved() { auto Taken = fg_Move(mp_Map); (void)Taken; } // W
-// CHECK-MESSAGES: :[[@LINE-1]]:33: warning: 'mp_Map' is declared to lose entries only in Destroy, but is c{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:41: warning: 'mp_Map' is declared to lose entries only in Destroy, but it is given here by non-const reference or pointer to 'fg_Move', whose parameter '_Value', which doesn't declare it DMibActorEntries; declare it, or hand it on explicitly by a function declared DMibDropsAnnotation (fg_Unannotated) (names rule N1d)
 		void f_MovedCast() { CMap Taken(static_cast<CMap &&>(mp_Map)); (void)Taken; } // W
-// CHECK-MESSAGES: :[[@LINE-1]]:29: warning: 'mp_Map' is declared to lose entries only in Destroy, but is c{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:29: warning: 'mp_Map' is declared to lose entries only in Destroy, but it is moved from here without the authority of those phases on its own object (names rule N1e)
 		void f_MoveAssigned(CMap &_Out) { _Out = static_cast<CMap &&>(mp_Map); } // W
-// CHECK-MESSAGES: :[[@LINE-1]]:37: warning: 'mp_Map' is declared to lose entries only in Destroy, but is c{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:37: warning: 'mp_Map' is declared to lose entries only in Destroy, but it is moved from here without the authority of those phases on its own object (names rule N1e)
 		void f_User() { CUser User(mp_Map); (void)User; } // W: a class of no list
-// CHECK-MESSAGES: :[[@LINE-1]]:25: warning: 'mp_Map' is kept here by the 'CUser' constructed from it, wh{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:30: warning: 'mp_Map' is declared to lose entries only in Destroy, but it is given here by non-const reference or pointer to 'CUser', whose parameter '_Map', which doesn't declare it DMibActorEntries; declare it, or hand it on explicitly by a function declared DMibDropsAnnotation (fg_Unannotated) (names rule N1d)
 		void f_CopyThenClear() { auto Copy = mp_Map; Copy.f_Clear(); mp_Map.f_Clear(); } // W: the copy's own clear is clean, the member's isn't
-// CHECK-MESSAGES: :[[@LINE-1]]:64: warning: 'mp_Map' is declared to lose entries only in Destroy, but is c{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:64: warning: 'mp_Map' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the authority of those phases on its own object (names rule N1a)
 	};
 }

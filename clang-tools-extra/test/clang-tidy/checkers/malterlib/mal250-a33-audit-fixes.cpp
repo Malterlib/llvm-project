@@ -186,19 +186,19 @@ namespace NA33AuditFixes
 		{
 			{
 				auto Node = mp_Map.f_Extract(1);
-// CHECK-MESSAGES-NEW: :[[@LINE-1]]:17: warning: 'mp_Map' is declared to lose entries only in Destroy, but is changed here in 'f_{{.*}}
+// CHECK-MESSAGES-NEW: :[[@LINE-1]]:17: warning: 'mp_Map' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Extract' here without the authority of those phases on its own object (names rule N1a)
 				mp_pCur = &*Node; // W: the node left Member (the new engine had always accepted this form)
 // CHECK-MESSAGES-NEW: :[[@LINE-1]]:15: warning: 'mp_pCur' is declared to point to an entry of 'mp_Map' (DMibActorEntriesOf), but{{.*}}
 			}
 			{
 				auto Node = mp_Map.f_Extract(2);
-// CHECK-MESSAGES-NEW: :[[@LINE-1]]:17: warning: 'mp_Map' is declared to lose entries only in Destroy, but is changed here in 'f_{{.*}}
+// CHECK-MESSAGES-NEW: :[[@LINE-1]]:17: warning: 'mp_Map' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Extract' here without the authority of those phases on its own object (names rule N1a)
 				mp_pCur = Node.operator ->(); // W: the same through ->
 // CHECK-MESSAGES-NEW: :[[@LINE-1]]:15: warning: 'mp_pCur' is declared to point to an entry of 'mp_Map' (DMibActorEntriesOf), but{{.*}}
 			}
 			{
 				auto Node = mp_Map.f_Extract(4);
-// CHECK-MESSAGES-NEW: :[[@LINE-1]]:17: warning: 'mp_Map' is declared to lose entries only in Destroy, but is changed here in 'f_{{.*}}
+// CHECK-MESSAGES-NEW: :[[@LINE-1]]:17: warning: 'mp_Map' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Extract' here without the authority of those phases on its own object (names rule N1a)
 				if (!Node.f_IsEmpty())
 					mp_pCur = &*Node; // W: observed, still a node that left Member
 // CHECK-MESSAGES-NEW: :[[@LINE-1]]:16: warning: 'mp_pCur' is declared to point to an entry of 'mp_Map' (DMibActorEntriesOf), but{{.*}}
@@ -289,7 +289,8 @@ namespace NA33AuditFixes
 			}
 			{
 				auto Iter = mp_Map.f_GetIterator();
-				mp_Map2.f_ExtractAndInsert(mp_Map, Iter);
+				mp_Map2.f_ExtractAndInsert(mp_Map, Iter); // W [switch R3 section 2]
+// CHECK-MESSAGES-NEW: :[[@LINE-1]]:32: warning: 'mp_Map' is declared to lose entries only in Destroy, but it is given here by non-const reference or pointer to 'f_ExtractAndInsert', whose parameter '_Source', which doesn't declare it DMibActorEntries; declare it, or hand it on explicitly by a function declared DMibDropsAnnotation (fg_Unannotated) (names rule N1d)
 				mp_pCur = Iter; // W: the node is now another member's
 // CHECK-MESSAGES-NEW: :[[@LINE-1]]:15: warning: 'mp_pCur' is declared to point to an entry of 'mp_Map' (DMibActorEntriesOf), but{{.*}}
 			}

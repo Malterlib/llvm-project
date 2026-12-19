@@ -26,29 +26,31 @@ namespace NC
 		TCKept<void ()> mp_fKept;
 		void f_C1()
 		{
-			mp_fKept = [this] { auto Key = NMib::NCryptography::fg_RandomID(mp_Nodes[1].m_Owned); mp_Nodes[1].m_Owned[Key]; mp_Nodes[1].m_Owned.f_Remove(Key); }; // C
+			mp_fKept = [this] { auto Key = NMib::NCryptography::fg_RandomID(mp_Nodes[1].m_Owned); mp_Nodes[1].m_Owned[Key]; mp_Nodes[1].m_Owned.f_Remove(Key); }; // W [switch R3 section 5 and section 10]
+// CHECK-MESSAGES: :[[@LINE-1]]:116: warning: 'm_Owned' is declared to lose entries only in Destroy and by the calls that added them, but it loses or moves entries by 'f_Remove' here by a key that isn't proven the fresh key this call added the entry by; declare the key where it crosses a boundary DMibActorEntryKey(m_Owned) (names rule N5)
 		}
 		void f_C2()
 		{
 			mp_fKept = [this] { auto Key = NMib::NCryptography::fg_RandomID(mp_Nodes[1].m_Owned); mp_Nodes[1].m_Owned[Key]; mp_Nodes[2].m_Owned.f_Remove(Key); }; // W (another element)
-// CHECK-MESSAGES: :[[@LINE-1]]:116: warning: 'm_Owned' is declared to lose entries only in Destroy, but i{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:116: warning: 'm_Owned' is declared to lose entries only in Destroy and by the calls that added them, but it loses or moves entries by 'f_Remove' here by a key that isn't proven the fresh key this call added the entry by; declare the key where it crosses a boundary DMibActorEntryKey(m_Owned) (names rule N5)
 		}
 		void f_C3()
 		{
 			mp_fKept = [this] { auto Key = NMib::NCryptography::fg_RandomID(mp_Nodes[1].m_Owned); mp_Nodes[1].m_Owned[Key]; mp_Nodes.f_Clear(); mp_Nodes[1].m_Owned.f_Remove(Key); }; // W (the collection changed between; its clearing too)
-// CHECK-MESSAGES: :[[@LINE-1]]:116: warning: 'm_Owned' is declared to lose entries only in Destroy, but i{{.*}}
-// CHECK-MESSAGES: :[[@LINE-2]]:136: warning: 'm_Owned' is declared to lose entries only in Destroy, but i{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:116: warning: 'm_Owned' is declared to lose entries only in Destroy, but what holds it is removed from a container, which ends it, here without the authority of those phases on its own object (names rule N2)
+// CHECK-MESSAGES: :[[@LINE-2]]:136: warning: 'm_Owned' is declared to lose entries only in Destroy and by the calls that added them, but it loses or moves entries by 'f_Remove' here by a key that isn't proven the fresh key this call added the entry by; declare the key where it crosses a boundary DMibActorEntryKey(m_Owned) (names rule N5)
 		}
 		void f_C4()
 		{
 			CApp *pSelf = this;
 			mp_fKept = [pSelf]() mutable { auto Key = NMib::NCryptography::fg_RandomID(pSelf->mp_Nodes[1].m_Owned); pSelf->mp_Nodes[1].m_Owned[Key]; pSelf = nullptr; pSelf->mp_Nodes[1].m_Owned.f_Remove(Key); }; // W (a written capture: no form)
-// CHECK-MESSAGES: :[[@LINE-1]]:158: warning: 'm_Owned' is declared to lose entries only in Destroy, but i{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:158: warning: 'm_Owned' is declared to lose entries only in Destroy and by the calls that added them, but it loses or moves entries by 'f_Remove' here by a key that isn't proven the fresh key this call added the entry by; declare the key where it crosses a boundary DMibActorEntryKey(m_Owned) (names rule N5)
 		}
 		void f_C5()
 		{
 			CApp *pSelf = this;
-			mp_fKept = [pSelf] { auto Key = NMib::NCryptography::fg_RandomID(pSelf->mp_Nodes[1].m_Owned); pSelf->mp_Nodes[1].m_Owned[Key]; pSelf->mp_Nodes[1].m_Owned.f_Remove(Key); }; // C (a by-copy pointer never written)
+			mp_fKept = [pSelf] { auto Key = NMib::NCryptography::fg_RandomID(pSelf->mp_Nodes[1].m_Owned); pSelf->mp_Nodes[1].m_Owned[Key]; pSelf->mp_Nodes[1].m_Owned.f_Remove(Key); }; // W (a by-copy pointer never written) [switch R3 section 5 and section 10]
+// CHECK-MESSAGES: :[[@LINE-1]]:131: warning: 'm_Owned' is declared to lose entries only in Destroy and by the calls that added them, but it loses or moves entries by 'f_Remove' here by a key that isn't proven the fresh key this call added the entry by; declare the key where it crosses a boundary DMibActorEntryKey(m_Owned) (names rule N5)
 		}
 	};
 }
@@ -64,23 +66,27 @@ namespace NB
 		DMibActorPhase(Destroy) void f_B1()
 		{
 			NMib::NStorage::TCSharedPointer<CState> pLocal;
-			pLocal = mp_pState;
-			(void)[&]() -> TCFuture<TCMap<int, int> *> { co_return &pLocal->m_Items; }(); // C (only accessed: what it refers to is the member's)
+			pLocal = mp_pState; // W [switch R3 section 6 / D7]
+// CHECK-MESSAGES: :[[@LINE-1]]:4: warning: 'm_Items' is declared to lose entries only in Destroy, but what holds it is ended by its owner's reset here without the authority of those phases on its own object (names rule N2)
+			(void)[&]() -> TCFuture<TCMap<int, int> *> { co_return &pLocal->m_Items; }(); // W (only accessed: what it refers to is the member's) [switch R3 section 2]
+// CHECK-MESSAGES: :[[@LINE-1]]:60: warning: 'm_Items' is declared to lose entries only in Destroy, but it is given here by non-const reference or pointer to 'return_value', whose parameter '_Value', which doesn't declare it DMibActorEntries; declare it, or hand it on explicitly by a function declared DMibDropsAnnotation (fg_Unannotated) (names rule N1d)
 		}
 		DMibActorPhase(Destroy) void f_B2()
 		{
 			NMib::NStorage::TCSharedPointer<CState> pLocal;
-			pLocal = mp_pState;
+			pLocal = mp_pState; // W [switch R3 section 6 / D7]
+// CHECK-MESSAGES: :[[@LINE-1]]:4: warning: 'm_Items' is declared to lose entries only in Destroy, but what holds it is ended by its owner's reset here without the authority of those phases on its own object (names rule N2)
 			(void)[&]() -> TCFuture<TCMap<int, int> *> { pLocal = {}; co_return &pLocal->m_Items; }(); // W (the closure writes it)
-// CHECK-MESSAGES: :[[@LINE-1]]:11: warning: 'm_Items' is captured here by the lambda at line 74, which c{{.*}}
-// CHECK-MESSAGES: :[[@LINE-2]]:62: warning: 'm_Items' is returned here by non-const reference or pointer{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:49: warning: 'm_Items' is declared to lose entries only in Destroy, but what holds it is ended by its owner's reset here without the authority of those phases on its own object (names rule N2)
+// CHECK-MESSAGES: :[[@LINE-2]]:73: warning: 'm_Items' is declared to lose entries only in Destroy, but it is given here by non-const reference or pointer to 'return_value', whose parameter '_Value', which doesn't declare it DMibActorEntries; declare it, or hand it on explicitly by a function declared DMibDropsAnnotation (fg_Unannotated) (names rule N1d)
 		}
 		void f_B3()
 		{
 			NMib::NStorage::TCSharedPointer<CState> pLocal;
-			pLocal = mp_pState;
+			pLocal = mp_pState; // W [switch R3 section 6 / D7]
+// CHECK-MESSAGES: :[[@LINE-1]]:4: warning: 'm_Items' is declared to lose entries only in Destroy, but what holds it is ended by its owner's reset here without the authority of those phases on its own object (names rule N2)
 			(void)[&]() -> TCFuture<TCMap<int, int> *> { co_return &pLocal->m_Items; }(); // W (outside the phase: a change)
-// CHECK-MESSAGES: :[[@LINE-1]]:11: warning: 'm_Items' is captured here by the lambda at line 82, which c{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:60: warning: 'm_Items' is declared to lose entries only in Destroy, but it is given here by non-const reference or pointer to 'return_value', whose parameter '_Value', which doesn't declare it DMibActorEntries; declare it, or hand it on explicitly by a function declared DMibDropsAnnotation (fg_Unannotated) (names rule N1d)
 		}
 	};
 }
@@ -103,39 +109,40 @@ namespace NA
 		{
 			auto const &rG = fp_Get();
 			(void)[&]() -> TCFuture<CMap *> { co_return &const_cast<CMap &>(rG); }(); // W (what the reference designates)
-// CHECK-MESSAGES: :[[@LINE-1]]:38: warning: 'mp_Items' is returned here by non-const reference or pointe{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:49: warning: the const of a collection is cast away here, through a view the names rule can't follow to its name (names rule N1f)
 		}
 		void f_A2()
 		{
 			auto pG = fp_GetPtr();
 			(void)[&]() -> TCFuture<CMap *> { co_return const_cast<CMap *>(pG); }(); // W (what the maker stores into it)
-// CHECK-MESSAGES: :[[@LINE-1]]:38: warning: 'mp_Items' is returned here by non-const reference or pointe{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:48: warning: the const of a collection is cast away here, through a view the names rule can't follow to its name (names rule N1f)
 		}
 		void f_A3()
 		{
 			CMap const *pO = nullptr;
 			fp_GetOut(pO);
 			(void)[&]() -> TCFuture<CMap *> { co_return const_cast<CMap *>(pO); }(); // W (an out-parameter's store)
-// CHECK-MESSAGES: :[[@LINE-1]]:38: warning: 'mp_Items' is returned here by non-const reference or pointe{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:48: warning: the const of a collection is cast away here, through a view the names rule can't follow to its name (names rule N1f)
 		}
 		void f_A4()
 		{
 			CMap const *pG = &mp_Other;
 			auto fLater = [&]() -> TCFuture<CMap *> { co_return const_cast<CMap *>(pG); }; // W (flow-insensitive: what it holds anywhere)
+// CHECK-MESSAGES: :[[@LINE-1]]:56: warning: the const of a collection is cast away here, through a view the names rule can't follow to its name (names rule N1f)
 			pG = fp_GetPtr(); // (after the capture: the closure runs later)
 			(void)fLater();
-// CHECK-MESSAGES: :[[@LINE-3]]:46: warning: 'mp_Items' is returned here by non-const reference or pointe{{.*}}
 		}
 		void f_A5()
 		{
 			auto pG = fp_GetPtr();
 			(void)[pG]() -> TCFuture<CMap *> { co_return const_cast<CMap *>(pG); }(); // W (a by-copy member)
-// CHECK-MESSAGES: :[[@LINE-1]]:39: warning: 'mp_Items' is returned here by non-const reference or pointe{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:49: warning: the const of a collection is cast away here, through a view the names rule can't follow to its name (names rule N1f)
 		}
 		void f_A6()
 		{
 			auto const &rG = fp_GetOther();
-			(void)[&]() -> TCFuture<CMap *> { co_return &const_cast<CMap &>(rG); }(); // C (another member)
+			(void)[&]() -> TCFuture<CMap *> { co_return &const_cast<CMap &>(rG); }(); // W (another member) [switch R3 section 10]
+// CHECK-MESSAGES: :[[@LINE-1]]:49: warning: the const of a collection is cast away here, through a view the names rule can't follow to its name (names rule N1f)
 		}
 		void f_A7()
 		{
@@ -145,7 +152,8 @@ namespace NA
 		DMibActorPhase(Destroy) void f_A8()
 		{
 			auto const &rG = fp_Get();
-			(void)[&]() -> TCFuture<CMap *> { co_return &const_cast<CMap &>(rG); }(); // C (in its phase: the maker's own object)
+			(void)[&]() -> TCFuture<CMap *> { co_return &const_cast<CMap &>(rG); }(); // W (in its phase: the maker's own object) [switch R3 section 10]
+// CHECK-MESSAGES: :[[@LINE-1]]:49: warning: the const of a collection is cast away here, through a view the names rule can't follow to its name (names rule N1f)
 		}
 	};
 }

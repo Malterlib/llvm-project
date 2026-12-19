@@ -37,10 +37,11 @@ struct CApp : CDistributedAppActor
 // The phase rows credit a fresh key's removal only of the one place the solver has (Assignment 66 item 2, the
 // coordinator's decision): a constant offset past 0 into what a pointer points to is that element, whatever its width
 // (below); one before it is no one place.
-// CHECK-MESSAGES: :[[@LINE-4]]:3: warning: 'm_Items' is declared to lose entries only by the calls that added them, {{.*}}
+// CHECK-MESSAGES: :[[@LINE-4]]:3: warning: 'm_Items' is declared to never lose entries and by the calls that added them, but it loses or moves entries by 'f_Remove' here by a key that isn't proven the fresh key this call added the entry by; declare the key where it crosses a boundary DMibActorEntryKey(m_Items) (names rule N5)
 		auto Key1 = fg_RandomID(m_pStates[1i64].m_Items);
 		m_pStates[1i64].m_Items[Key1];
-		m_pStates[1i8].m_Items.f_Remove(Key1);
+		m_pStates[1i8].m_Items.f_Remove(Key1); // W [switch R3 section 5 / D3]
+// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'm_Items' is declared to never lose entries and by the calls that added them, but it loses or moves entries by 'f_Remove' here by a key that isn't proven the fresh key this call added the entry by; declare the key where it crosses a boundary DMibActorEntryKey(m_Items) (names rule N5)
 	}
 
 	void f_NegativeIsNotUnsigned()
@@ -48,6 +49,6 @@ struct CApp : CDistributedAppActor
 		auto Key = fg_RandomID(m_pStates[0xFFi8].m_Items);
 		m_pStates[0xFFi8].m_Items[Key];
 		m_pStates[255].m_Items.f_Remove(Key);
-// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'm_Items' is declared to lose entries only by the calls that added them, {{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'm_Items' is declared to never lose entries and by the calls that added them, but it loses or moves entries by 'f_Remove' here by a key that isn't proven the fresh key this call added the entry by; declare the key where it crosses a boundary DMibActorEntryKey(m_Items) (names rule N5)
 	}
 };

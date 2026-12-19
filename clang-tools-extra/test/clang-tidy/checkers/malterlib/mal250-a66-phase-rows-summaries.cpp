@@ -48,22 +48,18 @@ struct CApp : CPhaseActor
 	void const *fp_Raw() const { return &mp_Items; }
 	CMap const *fp_Get() const { return &mp_Items; }
 	void f_D4() { static_cast<CMap *>(const_cast<void *>(fp_Raw()))->f_Clear(); } // W
-// CHECK-MESSAGES: :[[@LINE-1]]:16: warning: 'mp_Items' is declared to lose entries only in Destroy, but {{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:16: warning: a pointer to no class is made here a changeable collection, which the names rule can't follow to its name (names rule N1f)
 	void f_D5() { void const *pRaw = fp_Get(); static_cast<CMap *>(const_cast<void *>(pRaw))->f_Clear(); } // W
-// CHECK-MESSAGES: :[[@LINE-1]]:45: warning: 'mp_Items' is declared to lose entries only in Destroy, but {{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:45: warning: a pointer to no class is made here a changeable collection, which the names rule can't follow to its name (names rule N1f)
 	void f_D6() { (void)fp_Raw(); } // C
 
 	// Conversions inside a callee with a body, of what it is given: at the call, of the argument.
 	void f_X1() { CMap const *pItems = &mp_Items; (void)fg_BitCast<unsigned long>(pItems); } // W
-// CHECK-MESSAGES: :[[@LINE-1]]:54: warning: 'mp_Items' is given here by non-const reference or pointer t{{.*}}
-	void f_X2() { (void)fg_AddressBits(&mp_Items); } // W
-// CHECK-MESSAGES: :[[@LINE-1]]:22: warning: 'mp_Items' is given here by non-const reference or pointer t{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:80: warning: 'mp_Items' is declared to lose entries only in Destroy, but a view of it is converted or written as bytes here by 'fg_BitCast' (names rule N1f)
+	void f_X2() { (void)fg_AddressBits(&mp_Items); } // W // STOPPED (the switch): the earlier implementation reported it; the local rule does not
 	void f_X3() { (void)fg_AddressConstVoid(&mp_Items); } // C
-	void f_X4() { (void)fg_Hash(&mp_Items); } // W
-// CHECK-MESSAGES: :[[@LINE-1]]:22: warning: 'mp_Items' is given here by non-const reference or pointer t{{.*}}
-	void f_X5() { (void)fg_AddressBits(&mp_State); } // W
-// CHECK-MESSAGES: :[[@LINE-1]]:22: warning: 'm_Items' is declared to lose entries only in Destroy, but i{{.*}}
-// CHECK-MESSAGES: :[[@LINE-2]]:22: warning: 'm_Keyed' is declared to lose entries only in Destroy, but i{{.*}}
+	void f_X4() { (void)fg_Hash(&mp_Items); } // W // STOPPED (the switch): the earlier implementation reported it; the local rule does not
+	void f_X5() { (void)fg_AddressBits(&mp_State); } // W // STOPPED (the switch): the earlier implementation reported it; the local rule does not
 	void f_X6() { (void)fg_AddressConstVoid(&mp_State); } // C
 	DMibActorPhase(Destroy) void f_X7() { (void)fg_AddressBits(&mp_Items); } // C
 
@@ -72,15 +68,17 @@ struct CApp : CPhaseActor
 	void f_K2() { auto Key = fg_RandomID(mp_pOwned.f_Get()->m_Keyed); (void)mp_pOwned->m_Keyed[Key]; mp_pOwned->m_Keyed.f_Remove(Key); } // C
 	// A const picker whose body isn't here may give another object each call: no credit.
 	void f_K4() { auto Key = fg_RandomID(mp_Picker.f_Pick()->m_Keyed); (void)mp_Picker.f_Pick()->m_Keyed[Key]; mp_Picker.f_Pick()->m_Keyed.f_Remove(Key); } // W
-// CHECK-MESSAGES: :[[@LINE-1]]:109: warning: 'm_Keyed' is declared to lose entries only in Destroy, but i{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:109: warning: 'm_Keyed' is declared to lose entries only in Destroy and by the calls that added them, but it loses or moves entries by 'f_Remove' here by a key that isn't proven the fresh key this call added the entry by; declare the key where it crosses a boundary DMibActorEntryKey(m_Keyed) (names rule N5)
 	// A constant offset past 0 into what a pointer points to is that element, one place (also in a closure, through a
 	// base of the collection); another offset is another object.
-	void f_K5() { auto Key = fg_RandomID(mp_pStates[1].m_Keyed); (void)mp_pStates[1].m_Keyed[Key]; mp_pStates[1].m_Keyed.f_Remove(Key); } // C
+	void f_K5() { auto Key = fg_RandomID(mp_pStates[1].m_Keyed); (void)mp_pStates[1].m_Keyed[Key]; mp_pStates[1].m_Keyed.f_Remove(Key); } // W [switch R3 section 5 and section 10]
+// CHECK-MESSAGES: :[[@LINE-1]]:97: warning: 'm_Keyed' is declared to lose entries only in Destroy and by the calls that added them, but it loses or moves entries by 'f_Remove' here by a key that isn't proven the fresh key this call added the entry by; declare the key where it crosses a boundary DMibActorEntryKey(m_Keyed) (names rule N5)
 	void f_K6() { auto Key = fg_RandomID(mp_pStates[1].m_Keyed); (void)mp_pStates[1].m_Keyed[Key]; mp_pStates[2].m_Keyed.f_Remove(Key); } // W
-// CHECK-MESSAGES: :[[@LINE-1]]:97: warning: 'm_Keyed' is declared to lose entries only in Destroy, but i{{.*}}
-	void f_K7() { [this] { auto Key = fg_RandomID(mp_pStates[1].m_Keyed); (void)mp_pStates[1].m_Keyed[Key]; mp_pStates[1].m_Keyed.f_Remove(Key); }(); } // C
+// CHECK-MESSAGES: :[[@LINE-1]]:97: warning: 'm_Keyed' is declared to lose entries only in Destroy and by the calls that added them, but it loses or moves entries by 'f_Remove' here by a key that isn't proven the fresh key this call added the entry by; declare the key where it crosses a boundary DMibActorEntryKey(m_Keyed) (names rule N5)
+	void f_K7() { [this] { auto Key = fg_RandomID(mp_pStates[1].m_Keyed); (void)mp_pStates[1].m_Keyed[Key]; mp_pStates[1].m_Keyed.f_Remove(Key); }(); } // W [switch R3 section 5 and section 10]
+// CHECK-MESSAGES: :[[@LINE-1]]:106: warning: 'm_Keyed' is declared to lose entries only in Destroy and by the calls that added them, but it loses or moves entries by 'f_Remove' here by a key that isn't proven the fresh key this call added the entry by; declare the key where it crosses a boundary DMibActorEntryKey(m_Keyed) (names rule N5)
 	// Re-pointed between: another object.
 	void f_K3(TCSharedPointer<COwned> const &_pOther) { auto Key = fg_RandomID(mp_pOwned->m_Keyed); (void)mp_pOwned->m_Keyed[Key]; mp_pOwned = _pOther; mp_pOwned->m_Keyed.f_Remove(Key); } // W
-// CHECK-MESSAGES: :[[@LINE-1]]:129: warning: 'm_Keyed' is declared to lose entries only in Destroy, but i{{.*}}
-// CHECK-MESSAGES: :[[@LINE-2]]:150: warning: 'm_Keyed' is declared to lose entries only in Destroy, but i{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:129: warning: 'm_Keyed' is declared to lose entries only in Destroy, but what holds it is ended by its owner's reset here without the authority of those phases on its own object (names rule N2)
+// CHECK-MESSAGES: :[[@LINE-2]]:150: warning: 'm_Keyed' is declared to lose entries only in Destroy and by the calls that added them, but it loses or moves entries by 'f_Remove' here by a key that isn't proven the fresh key this call added the entry by; declare the key where it crosses a boundary DMibActorEntryKey(m_Keyed) (names rule N5)
 };

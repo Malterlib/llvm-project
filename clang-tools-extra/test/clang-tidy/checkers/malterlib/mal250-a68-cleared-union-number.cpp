@@ -27,8 +27,7 @@ struct CApp : CActor
 {
 	CInternal *mp_pInternal = nullptr;
 	void f_L1() { auto &I = *mp_pInternal; I.m_pEntry = nullptr; I.m_pSecond = nullptr; I.m_Bits = 8; I.m_Map.f_Remove(1); } // W (m_Bits writes m_pEntry's storage; m_pSecond cleared)
-// CHECK-MESSAGES: :[[@LINE-1]]:{{[0-9]+}}: warning: 'm_Map' loses an entry here in 'f_L1', but 'm_pEntry'{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:{{[0-9]+}}: warning: 'm_Map' loses an entry here, but 'm_pSecond', declared to be cleared with the entry it points to (DMibActorEntryCleared), isn't set to null on every way to it with nothing that can set it again between, or on every way from it before anything can read it (names rule N4)
 	void f_L2() { auto &I = *mp_pInternal; I.m_pEntry = nullptr; I.m_pSecond = nullptr; I.m_pOther = nullptr; I.m_Map.f_Remove(1); } // W (a store of a pointer between: both clearings disturbed)
-// CHECK-MESSAGES: :[[@LINE-1]]:{{[0-9]+}}: warning: 'm_Map' loses an entry here in 'f_L2', but 'm_pEntry'{{.*}}
-// CHECK-MESSAGES: :[[@LINE-2]]:{{[0-9]+}}: warning: 'm_Map' loses an entry here in 'f_L2', but 'm_pSecond'{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:{{[0-9]+}}: warning: 'm_Map' loses an entry here, but 'm_pSecond', declared to be cleared with the entry it points to (DMibActorEntryCleared), isn't set to null on every way to it with nothing that can set it again between, or on every way from it before anything can read it (names rule N4)
 };

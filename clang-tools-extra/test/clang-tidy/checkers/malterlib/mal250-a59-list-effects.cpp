@@ -1,10 +1,7 @@
-// RUN: clang-tidy --checks='-*,malterlib-actor-phase' --config="{CheckOptions: {malterlib.OptionsFile: '%S/Inputs/ClangTidyOptions.yaml', malterlib-actor-phase.DebugPhaseRows: dump}}" %s -- -std=c++23 -I %S/Inputs 2>/dev/null | FileCheck %s --enable-var-scope
+// RUN: clang-tidy --checks='-*,malterlib-actor-phase' --config="{CheckOptions: {malterlib.OptionsFile: '%S/Inputs/ClangTidyOptions.yaml'}}" %s -- -std=c++23 -I %S/Inputs 2>&1 | FileCheck %s --implicit-check-not='warning:'
 
-// Assignment 59 slice a: the lowering records, of each call and construct,
-// what it does to each operand that is a listed container (listEffectOf, the
-// list(OPERAND: EFFECT) of the dump) and which operands it binds to an rvalue
-// reference or consumes by the callee's declaration (rvalue(OPERAND)). Only
-// with the phase rows' debug option; no rule reads them yet.
+// The calls on a collection whose container the options' lists describe (code that can't be annotated): each
+// judged by the list's effect at the call; a function the lists don't name that isn't const needs authority.
 #include "malterlib-actor-phase.h"
 namespace NL
 {
@@ -51,39 +48,29 @@ struct CActorA : NMib::NConcurrency::CActor
 void CActorA::f_Calls()
 {
 	mp_M.f_Remove(1);
+// CHECK: :[[@LINE-1]]:2: warning: 'mp_M' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Remove' here without the authority of those phases on its own object (names rule N1a)
 	mp_M.f_Clear();
+// CHECK: :[[@LINE-1]]:2: warning: 'mp_M' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the authority of those phases on its own object (names rule N1a)
 	(void)mp_M.f_GetLen();
 	(void)mp_M.f_FindEqual(1);
 	(void)mp_M[1];
 	mp_M = {};
+// CHECK: :[[@LINE-1]]:2: warning: 'mp_M' is declared to lose entries only in Destroy, but it is assigned here without the authority of those phases on its own object (names rule N1e)
 	mp_M -= CMap();
+// CHECK: :[[@LINE-1]]:2: warning: 'mp_M' is declared to lose entries only in Destroy, but it loses or moves entries by 'operator-=' here without the authority of those phases on its own object (names rule N1a)
 	mp_M += CMap();
 	(void)mp_M.f_GetIterator();
 	mp_M.f_ForEach([](auto &) {});
+// CHECK: :[[@LINE-1]]:2: warning: 'mp_M' is declared to lose entries only in Destroy, but 'f_ForEach' is called on it here, which the lists don't say keeps its entries (names rule N1a)
 	(void)mp_M.f_Xor(CMap());
 	(void)NL::fg_Move(mp_M).f_Xor(CMap());
+// CHECK: :[[@LINE-1]]:20: warning: 'mp_M' is declared to lose entries only in Destroy, but it is given here by non-const reference or pointer to 'fg_Move', whose parameter '_Value', which doesn't declare it DMibActorEntries; declare it, or hand it on explicitly by a function declared DMibDropsAnnotation (fg_Unannotated) (names rule N1d)
 	auto Copy = mp_M;
 	auto Taken = NL::fg_Move(mp_M);
+// CHECK: :[[@LINE-1]]:27: warning: 'mp_M' is declared to lose entries only in Destroy, but it is given here by non-const reference or pointer to 'fg_Move', whose parameter '_Value', which doesn't declare it DMibActorEntries; declare it, or hand it on explicitly by a function declared DMibDropsAnnotation (fg_Unannotated) (names rule N1d)
 	NL::fg_TakeRef(mp_M);
+// CHECK: :[[@LINE-1]]:17: warning: 'mp_M' is declared to lose entries only in Destroy, but it is given here by non-const reference or pointer to 'fg_TakeRef', whose parameter '_Value', which doesn't declare it DMibActorEntries; declare it, or hand it on explicitly by a function declared DMibDropsAnnotation (fg_Unannotated) (names rule N1d)
 	NL::fg_TakeConst(mp_M);
 	mp_M.~TCMap();
+// CHECK: :[[@LINE-1]]:2: warning: 'mp_M' is declared to lose entries only in Destroy, but it is ended here without the authority of those phases on its own object (names rule N1e)
 }
-// CHECK-LABEL: root CActorA::f_Calls function
-// CHECK: call direct NL::TCMap<int, NL::CE>::f_Remove [This.Field(mp_M), {{.*}}] list(0: removes key) throws
-// CHECK: call direct NL::TCMap<int, NL::CE>::f_Clear [This.Field(mp_M)] list(0: removes) throws
-// CHECK: call direct NL::TCMap<int, NL::CE>::f_GetLen [This.Field(mp_M)] list(0: const)
-// CHECK: call direct NL::TCMap<int, NL::CE>::f_FindEqual [This.Field(mp_M), {{.*}}] list(0: harmless) throws
-// CHECK: call direct NL::TCMap<int, NL::CE>::operator[] [This.Field(mp_M), {{.*}}] list(0: lookup) throws
-// CHECK: call direct NL::TCMap<int, NL::CE>::operator= [This.Field(mp_M), {{.*}}] list(0: removes) list(1: not-listed) rvalue(1) throws
-// CHECK: call direct NL::TCMap<int, NL::CE>::operator-= [This.Field(mp_M), {{.*}}] list(0: removes) list(1: not-listed) throws
-// CHECK: call direct NL::TCMap<int, NL::CE>::operator+= [This.Field(mp_M), {{.*}}] list(0: adds) list(1: not-listed) throws
-// CHECK: call direct NL::TCMap<int, NL::CE>::f_GetIterator [This.Field(mp_M)] -> {{.*}} list(0: makes-iterator) throws
-// CHECK: call direct NL::TCMap<int, NL::CE>::f_ForEach [This.Field(mp_M), {{.*}}] list(0: given-callable) rvalue(1) throws
-// CHECK: call direct NL::TCMap<int, NL::CE>::f_Xor [This.Field(mp_M), {{.*}}] -> {{.*}} list(0: harmless) list(1: not-listed) throws
-// CHECK: [[MOVED:%[0-9]+]] = call direct NL::fg_Move [&This.Field(mp_M)] list(0: not-listed) throws
-// CHECK: call direct NL::TCMap<int, NL::CE>::f_Xor [[[MOVED]], {{.*}}] -> {{.*}} list(0: consumes) list(1: not-listed) rvalue(0) throws
-// CHECK: construct Local(Copy) NL::TCMap<int, NL::CE>::TCMap [&This.Field(mp_M)] list(0: copies) throws
-// CHECK: construct Local(Taken) NL::TCMap<int, NL::CE>::TCMap [%{{[0-9]+}}] list(0: not-listed) rvalue(0) throws
-// CHECK: call direct NL::fg_TakeRef [&This.Field(mp_M)] list(0: not-listed) throws
-// CHECK: call direct NL::fg_TakeConst [&This.Field(mp_M)] list(0: not-listed) throws
-// CHECK: call direct NL::TCMap<int, NL::CE>::~TCMap [This.Field(mp_M)] list(0: removes)

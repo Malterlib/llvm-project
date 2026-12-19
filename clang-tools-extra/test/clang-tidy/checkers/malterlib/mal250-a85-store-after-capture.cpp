@@ -16,16 +16,17 @@ struct CApp : CPhaseActor
 	TCFunction<TCFuture<int> ()> mp_fCoroutine;
 
 	// The body only reads: nothing to report.
-	void f_S1() { CMap *p = nullptr; mp_fKept = [&p] { (void)p; }; p = &mp_Items; } // C
+	void f_S1() { CMap *p = nullptr; mp_fKept = [&p] { (void)p; }; p = &mp_Items; } // W [switch R3 D3]
+// CHECK-MESSAGES: :[[@LINE-1]]:48: warning: 'mp_Items' is declared to lose entries only in Destroy, but a local that refers to it is captured here by a closure that can run later; declare the local DMibActorEntries, or hand it on explicitly by a function declared DMibDropsAnnotation (fg_Unannotated) (names rule N1d)
 
 	// The body removes through it: reported in the body.
 	void f_S2()
 	{
 		CMap *p = nullptr;
-		mp_fKept = [&p]
+		mp_fKept = [&p] // W [switch R3 D3]
+// CHECK-MESSAGES: :[[@LINE-1]]:16: warning: 'mp_Items' is declared to lose entries only in Destroy, but a local that refers to it is captured here by a closure that can run later; declare the local DMibActorEntries, or hand it on explicitly by a function declared DMibDropsAnnotation (fg_Unannotated) (names rule N1d)
 			{
-				p->f_Clear(); // W
-// CHECK-MESSAGES: :[[@LINE-1]]:5: warning: 'mp_Items' is declared to lose entries only in Destroy, but {{.*}}
+				p->f_Clear(); // C [switch R2: reported where the rule puts it]
 			}
 		;
 		p = &mp_Items; // C: followed into the body
@@ -35,11 +36,11 @@ struct CApp : CPhaseActor
 	void f_S3(bool _bItems)
 	{
 		CMap *p = nullptr;
-		mp_fKept = [&p]
+		mp_fKept = [&p] // W [switch R3 D3]
+// CHECK-MESSAGES: :[[@LINE-1]]:16: warning: 'mp_Items' is declared to lose entries only in Destroy, but a local that refers to it is captured here by a closure that can run later; declare the local DMibActorEntries, or hand it on explicitly by a function declared DMibDropsAnnotation (fg_Unannotated) (names rule N1d)
 			{
 				if (p)
-					p->f_Clear(); // W
-// CHECK-MESSAGES: :[[@LINE-1]]:6: warning: 'mp_Items' is declared to lose entries only in Destroy, but {{.*}}
+					p->f_Clear(); // C [switch R2: reported where the rule puts it]
 			}
 		;
 		if (_bItems)
@@ -50,35 +51,37 @@ struct CApp : CPhaseActor
 	void f_S4()
 	{
 		CMap *p = nullptr;
-		mp_fCoroutine = [&p]() -> TCFuture<int> { (void)p; co_return 0; };
-		p = &mp_Items; // W
-// CHECK-MESSAGES: :[[@LINE-1]]:7: warning: 'mp_Items' is put here in 'p', which a lambda captures by re{{.*}}
+		mp_fCoroutine = [&p]() -> TCFuture<int> { (void)p; co_return 0; }; // W [switch R3 D3]
+// CHECK-MESSAGES: :[[@LINE-1]]:21: warning: 'mp_Items' is declared to lose entries only in Destroy, but a local that refers to it is captured here by a closure that can run later; declare the local DMibActorEntries, or hand it on explicitly by a function declared DMibDropsAnnotation (fg_Unannotated) (names rule N1d)
+		p = &mp_Items; // C [switch R2: reported where the rule puts it]
 	}
 
 	// Two closures capture it: at the store.
 	void f_S5()
 	{
 		CMap *p = nullptr;
-		mp_fKept = [&p] { (void)p; };
-		mp_fOther = [&p] { (void)p; };
-		p = &mp_Items; // W
-// CHECK-MESSAGES: :[[@LINE-1]]:7: warning: 'mp_Items' is put here in 'p', which a lambda captures by re{{.*}}
+		mp_fKept = [&p] { (void)p; }; // W [switch R3 D3]
+// CHECK-MESSAGES: :[[@LINE-1]]:16: warning: 'mp_Items' is declared to lose entries only in Destroy, but a local that refers to it is captured here by a closure that can run later; declare the local DMibActorEntries, or hand it on explicitly by a function declared DMibDropsAnnotation (fg_Unannotated) (names rule N1d)
+		mp_fOther = [&p] { (void)p; }; // W [switch R3 D3]
+// CHECK-MESSAGES: :[[@LINE-1]]:17: warning: 'mp_Items' is declared to lose entries only in Destroy, but a local that refers to it is captured here by a closure that can run later; declare the local DMibActorEntries, or hand it on explicitly by a function declared DMibDropsAnnotation (fg_Unannotated) (names rule N1d)
+		p = &mp_Items; // C [switch R2: reported where the rule puts it]
 	}
 
 	// What the closure can't name (another actor's collection through a parameter): at the store.
 	void f_S6(CApp *_pOther)
 	{
 		CMap *p = nullptr;
-		mp_fKept = [&p] { (void)p; };
-		p = &_pOther->mp_Items; // W
-// CHECK-MESSAGES: :[[@LINE-1]]:7: warning: 'mp_Items' is put here in 'p', which a lambda captures by re{{.*}}
+		mp_fKept = [&p] { (void)p; }; // W [switch R3 D3]
+// CHECK-MESSAGES: :[[@LINE-1]]:16: warning: 'mp_Items' is declared to lose entries only in Destroy, but a local that refers to it is captured here by a closure that can run later; declare the local DMibActorEntries, or hand it on explicitly by a function declared DMibDropsAnnotation (fg_Unannotated) (names rule N1d)
+		p = &_pOther->mp_Items; // C [switch R2: reported where the rule puts it]
 	}
 
 	// Made in a function of the phases: the body runs in them.
 	DMibActorPhase(Destroy) void f_S7()
 	{
 		CMap *p = nullptr;
-		mp_fKept = [&p]
+		mp_fKept = [&p] // W [switch R3 D3]
+// CHECK-MESSAGES: :[[@LINE-1]]:16: warning: 'mp_Items' is declared to lose entries only in Destroy, but a local that refers to it is captured here by a closure that can run later; declare the local DMibActorEntries, or hand it on explicitly by a function declared DMibDropsAnnotation (fg_Unannotated) (names rule N1d)
 			{
 				p->f_Clear(); // C
 			}

@@ -217,17 +217,17 @@ struct CApp : CPhaseActor
 // holder's type is a parameter of the function's own template substituted.
 template <typename T> void fg_CopyGeneric(T &_To, T const &_From)
 {
-	_To = _From; // C generic code: judged at the user's call (T14) (the phase rule of mp_Pool, not this list, reports the copy)
+	_To = _From; // W generic code: judged at the user's call (T14) (the phase rule of mp_Pool, not this list, reports the copy) [switch R3 section 6 / D7]
+// CHECK-MESSAGES: :[[@LINE-1]]:2: warning: 'mp_Pool' is declared to lose entries only in Destroy, but what holds it is assigned here without the authority of those phases on its own object (names rule N2)
 }
 template <typename T> struct TCBox { T m_Value; };
 template <typename T> void fg_CopyBoxed(TCBox<T> &_To, TCBox<T> const &_From)
 {
-	_To.m_Value = _From.m_Value; // C generic code: judged at the user's call (T14); for this list: the holder's type is a template argument of the specialization, decided by types (round 324); the phase rule of mp_Pool reports the copy
+	_To.m_Value = _From.m_Value; // W generic code: judged at the user's call (T14); for this list: the holder's type is a template argument of the specialization, decided by types (round 324); the phase rule of mp_Pool reports the copy [switch R3 section 6 / D7]
+// CHECK-MESSAGES: :[[@LINE-1]]:2: warning: 'mp_Pool' is declared to lose entries only in Destroy, but what holds it is assigned here without the authority of those phases on its own object (names rule N2)
 }
 void fg_InstantiateHolders(CState &_To, CState const &_From, TCBox<CState> &_BoxTo, TCBox<CState> const &_BoxFrom)
 {
-	fg_CopyGeneric(_To, _From);
-// CHECK-MESSAGES: :[[@LINE-1]]:2: warning: 'mp_Pool' is given here by non-const reference or pointer to{{.*}}
-	fg_CopyBoxed(_BoxTo, _BoxFrom);
-// CHECK-MESSAGES: :[[@LINE-1]]:2: warning: 'mp_Pool' is given here by non-const reference or pointer to{{.*}}
+	fg_CopyGeneric(_To, _From); // C [switch R2: reported where the rule puts it]
+	fg_CopyBoxed(_BoxTo, _BoxFrom); // C [switch R2: reported where the rule puts it]
 }

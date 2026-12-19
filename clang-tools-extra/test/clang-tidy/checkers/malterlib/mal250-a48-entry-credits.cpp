@@ -55,7 +55,7 @@ namespace NA48
 		void o3(int _K) { CE *p = mp_Map.f_FindEqual(_K); fg_OwnedLibrary(*this); mp_pCur = p; } // C here (k3's owned form)
 		// A removal by name between: the phase rule reports it where it is; the entry credit has no condition on it.
 		void r1(int _K) { CE *p = mp_Map.f_FindEqual(_K); fg_Visit([&](int) { mp_Map.f_Remove(_K); mp_pCur = p; }); } // W the phase report
-// CHECK-MESSAGES-STORE: :[[@LINE-1]]:73: warning: 'mp_Map' is declared to lose entries only in Destroy{{.*}}
+// CHECK-MESSAGES-STORE: :[[@LINE-1]]:73: warning: 'mp_Map' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Remove' here without the authority of those phases on its own object (names rule N1a)
 #endif
 	};
 
@@ -67,7 +67,8 @@ namespace NA48
 // CHECK-MESSAGES-STORE: :[[@LINE-1]]:36: warning: 'mp_pOwned' is declared to hold entries of 'mp_Owned' (DMibActorEntriesOf), but 'mp_Owned' loses entries in normal operation{{.*}}
 // CHECK-MESSAGES-CALLEE: :[[@LINE-2]]:36: warning: 'mp_pOwned' is declared to hold entries of 'mp_Owned' (DMibActorEntriesOf), but 'mp_Owned' loses entries in normal operation{{.*}}
 #ifndef CALLEE_UNIT
-		void x3() { auto Key = fg_RandomID(mp_Owned); CE *p = &mp_Owned[Key]; fg_Visit([&](int) { mp_Owned.f_Remove(Key); mp_pOwned = p; }); } // W X-o3 (the misuse)
+		void x3() { auto Key = fg_RandomID(mp_Owned); CE *p = &mp_Owned[Key]; fg_Visit([&](int) { mp_Owned.f_Remove(Key); mp_pOwned = p; }); } // C X-o3 (the misuse) [switch: W, R3 section 5 / D3]
+// CHECK-MESSAGES-STORE: :[[@LINE-1]]:93: warning: 'mp_Owned' is declared to lose entries only in Destroy and by the calls that added them, but it loses or moves entries by 'f_Remove' here by a key that isn't proven the fresh key this call added the entry by; declare the key where it crosses a boundary DMibActorEntryKey(mp_Owned) (names rule N5)
 		void x4() { auto Key = fg_RandomID(mp_Owned); mp_pOwned = &mp_Owned[Key]; mp_Owned.f_Remove(Key); } // W X-o4 (the misuse)
 #endif
 	};
@@ -76,7 +77,7 @@ namespace NA48
 	void fg_OwnedLibrary(CApp &_App)
 	{
 		_App.mp_Map.f_Clear(); // W the removal, reported in the unit that defines the callee
-// CHECK-MESSAGES-CALLEE: :[[@LINE-1]]:3: warning: 'mp_Map' is declared to lose entries only in Destroy{{.*}}
+// CHECK-MESSAGES-CALLEE: :[[@LINE-1]]:3: warning: 'mp_Map' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the authority of those phases on its own object (names rule N1a)
 	}
 #endif
 }

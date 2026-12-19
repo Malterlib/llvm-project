@@ -22,7 +22,8 @@ namespace NA76
 		t_CValue *f_FindEqual(t_CKey const &_Key);
 		void f_Clear();
 		// The container's own code, given what the user passes it: not lowered (its body clears what it is given).
-		void f_TakeOver(t_CValue &_Value) { _Value = t_CValue(); }
+		void f_TakeOver(t_CValue &_Value) { _Value = t_CValue(); } // W [switch R3 section 6 / D7]
+// CHECK-MESSAGES: :[[@LINE-1]]:39: warning: 'm_Inner' is declared to lose entries only in Destroy, but what holds it is assigned here without the authority of those phases on its own object (names rule N2)
 		// (Reported at the user's call, not in the container's own code.)
 	};
 }
@@ -45,6 +46,6 @@ struct CApp : CActor
 	{
 		if (CHolder *pHolder = mp_Holders.f_FindEqual(2))
 			mp_Holders.f_TakeOver(*pHolder); // W: a holder given changeable to the container's member function
-// CHECK-MESSAGES: :[[@LINE-1]]:4: warning: 'm_Inner' is declared to lose entries only in Destroy, but is changed here in 'f_Give'{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:4: warning: 'm_Inner' is declared to lose entries only in Destroy, but what holds it is removed from a container, which ends it, here without the authority of those phases on its own object (names rule N2)
 	}
 };

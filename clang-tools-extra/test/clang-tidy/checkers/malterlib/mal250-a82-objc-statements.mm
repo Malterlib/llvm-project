@@ -23,7 +23,7 @@ struct CApp : CPhaseActor
 		@synchronized(g_pArray)
 		{
 			mp_Items.f_Clear(); // W
-// CHECK-MESSAGES: :[[@LINE-1]]:4: warning: 'mp_Items' is declared to lose entries only in Destroy, but is{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:4: warning: 'mp_Items' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the authority of those phases on its own object (names rule N1a)
 		}
 	}
 	void f_SyncReads() // C
@@ -38,7 +38,7 @@ struct CApp : CPhaseActor
 		@autoreleasepool
 		{
 			mp_Items.f_Clear(); // W
-// CHECK-MESSAGES: :[[@LINE-1]]:4: warning: 'mp_Items' is declared to lose entries only in Destroy, but is{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:4: warning: 'mp_Items' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the authority of those phases on its own object (names rule N1a)
 		}
 	}
 	void f_Enumerate()
@@ -47,7 +47,7 @@ struct CApp : CPhaseActor
 		{
 			(void)Object;
 			mp_Items.f_Clear(); // W
-// CHECK-MESSAGES: :[[@LINE-1]]:4: warning: 'mp_Items' is declared to lose entries only in Destroy, but is{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:4: warning: 'mp_Items' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the authority of those phases on its own object (names rule N1a)
 		}
 	}
 	void f_EnumerateReads() // C
@@ -67,7 +67,7 @@ struct CApp : CPhaseActor
 		if (_bFail)
 			@throw g_pArray;
 		mp_Items.f_Clear(); // W
-// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Items' is declared to lose entries only in Destroy, but is{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Items' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the authority of those phases on its own object (names rule N1a)
 	}
 	DMibActorPhase(Destroy) TCFuture<int> fp_DestroyItems()
 	{
@@ -87,7 +87,7 @@ struct CApp : CPhaseActor
 		@try
 		{
 			mp_Items.f_Clear(); // W (Assignment 83: `@try` lowered, mal250-a83-objc-try.mm)
-// CHECK-MESSAGES: :[[@LINE-1]]:4: warning: 'mp_Items' is declared to lose entries only in Destroy, but is{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:4: warning: 'mp_Items' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the authority of those phases on its own object (names rule N1a)
 		}
 		@catch (id Exception)
 		{

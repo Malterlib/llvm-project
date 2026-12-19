@@ -99,9 +99,8 @@ enum class EStep : uint8_t {
   Any,
 };
 
-/// The Index of an Element step that is an ENTRY of a listed container: what
-/// a list call that gives an element gives (CInstruction::CListFact::
-/// bGivesEntry), only the solver makes it, after the collection's place. It
+/// The Index of an Element step that is an ENTRY of a listed container: only
+/// the solver makes it, after the collection's place. It
 /// stands for every entry (a wildcard), its key or value and anything inside
 /// them, never for the collection's own storage (SOLVER.md §9l).
 /// declarationNamed reads through it to the collection.
@@ -465,7 +464,7 @@ struct CInstruction {
   /// temporaries and cleanups): the type of that operand, what the await
   /// waits for (`DMibKeepsGivenFunction` C2, CONTRACTS.md §2.6). Null else.
   QualType AwaitedOperandType;
-  /// Of a call: the name the old engine's name rule judges it by
+  /// Of a call: the name the name rule judges it by
   /// (`callTargetName`: of an operator call the class of its first operand,
   /// of a member call the member function, else the callee's name), and
   /// bit k of NameCredits when that rule credits operand k in the position
@@ -500,7 +499,7 @@ struct CInstruction {
   /// solver can't summarize, `{This, unknown}`, made changeable.
   bool bUnconstInside = false;
   /// The views of annotated declarations this instruction forms that are
-  /// CONST by the old engine's condition, decided at the expression naming
+  /// CONST by the const-view condition, decided at the expression naming
   /// the declaration (CONTRACTS.md §2.5.0, 2026-12-03; LOWERING.md §15): bit
   /// k of operand k (k < DiscardedResultBit), ConstResultBit of a call's result
   /// when it is a reference to a pointer (the slot a collection's member
@@ -518,104 +517,43 @@ struct CInstruction {
   uint32_t CastsAwayOperands = 0;
   /// Of a direct call and a construct: bit k (k < DiscardedResultBit) when
   /// operand k is the address of a local variable LENT for the call alone, by
-  /// the old engine's condition for a local bound to a parameter
+  /// the condition for a local bound to a parameter
   /// (`keptBeyondCall`; SOLVER.md "Side branch: locals given by reference to
   /// const"): the view of the local the argument forms is const by the
   /// condition of ConstViews, it is bound to a reference parameter of the
   /// callee that isn't declared DMibKeepsArgument nor DMibCastsAwayConst, and
-  /// no body of the callee is in the translation unit (the old engine reads a
-  /// visible body for what it keeps; the new one reads none, so such a callee
-  /// keeps it). The cells pass doesn't count such an operand as taking the
-  /// local (CONTRACTS.md §1.C.2, row 8 (f)).
+  /// no body of the callee is in the translation unit (what a callee with a
+  /// body here keeps isn't read from its body: its operand isn't lent). The
+  /// cells pass doesn't count such an operand as taking the local
+  /// (CONTRACTS.md §1.C.2, row 8 (f)).
   uint32_t LentOperands = 0;
   /// Of each operand with its bit in CastsAwayOperands, the declarations
   /// malterlib-cast-away-const's peeling traces its expression back to (a
   /// pointer local written only by its initializer, `std::as_const`), as
   /// Traced of a cast: the view given is of these too.
   llvm::SmallVector<std::pair<unsigned, const ValueDecl *>, 0> OperandTraced;
-  /// Of a call: bit 0 when the old engine's const twin of list A3 is found for
+  /// Of a call: bit 0 when the const twin of list A3 is found for
   /// the member function it calls on its object (CONTRACTS.md §2.2 A3: a
   /// declared, callable const twin, by member lookup); bit k when operand k is
   /// a reference to non-const given to a free function with a declared const
-  /// twin for that parameter (A4). Asked of the call as written (the old
-  /// engine's `fixedConstTwins`).
+  /// twin for that parameter (A4). Asked of the call as written
+  /// (`fixedConstTwins`).
   uint32_t ConstTwins = 0;
   /// Of a call or a construct that is a holder operation (CONTRACTS.md §2.2,
   /// FixedHolder; §3.10): a defaulted copy or move assignment, a defaulted
   /// move construction, a swap or an exchange by the recognised helpers. Of
   /// each operand it changes as a whole, the members declared
-  /// `DMibSetInConstructor` its memberwise operations change (the old engine's
-  /// `holderChangedMembers`).
+  /// `DMibSetInConstructor` its memberwise operations change
+  /// (`holderChangedMembers`).
   llvm::SmallVector<std::pair<unsigned, const FieldDecl *>, 0> HolderChanged;
-  /// Of a call and a construct, when the engine runs a rule that reads them
-  /// (the phase rows, CLoweringStats::Lists): of each operand that is a
-  /// listed container (NodeStableContainers, or a buffer owner of
-  /// OwnerTypes), the object a member function is called on or an argument
-  /// given one, what the call does to it by the configuration's lists and the
-  /// callee's declaration (listEffectOf, ListEffects.h), with the parameter
-  /// an UnlinksEntry is given and the key a Removes removes by. Also, of the
-  /// object of a member function of a class that may be a view or an
-  /// iterator of a listed container (Receiver View: of a class that holds a
-  /// changeable reference or pointer to one; Receiver Iterator: of any
-  /// class), what the call does to the container if the object is one: the
-  /// rule takes the one its provenance says (CVerification::entriesHandleUse).
-  struct CListFact {
-    unsigned Operand = 0;
-    EListEffect Effect = EListEffect::Harmless;
-    EListReceiver Receiver = EListReceiver::Collection;
-    const ParmVarDecl *Parameter = nullptr;
-    const Expr *Key = nullptr;
-    /// Of MovesElements on a collection: the function also removes elements
-    /// by its name (RemovingMethods), which ends the holders a container of
-    /// holders holds (moving elements only relocates them).
-    bool bRemovesElements = false;
-    /// Of an argument a function of FreshKeyFunctions is given (its list
-    /// effect Lookup): the call makes a key fresh in that collection, its
-    /// result (the instruction's target); the phase rows credit a removal by
-    /// that key, unchanged, from the same collection (per removal).
-    bool bFreshKey = false;
-    /// Of a Removes fact with its Key: the operand the key is given as (-1:
-    /// none).
-    int KeyOperand = -1;
-    /// Of the collection a call adds an entry to by a key (insertedKeyOf,
-    /// ListEffects: EntryAddingMethods): the operand the key is given
-    /// as (-1: none), for the fresh-key credit's "and added the entry with".
-    int AddsKeyOperand = -1;
-    /// Of the object of a member function of a class that isn't listed (a
-    /// base of a listed container, written so: `rBase.f_Clear()`): what the
-    /// lists say it does to a collection of that class (only Removes,
-    /// MovesElements, Consumes), judged only of the followed collections the
-    /// object's places are, never of a holder.
-    bool bWrittenUnlisted = false;
-    /// Of the collection a call is made on (its object): the call's result
-    /// refers to an entry of it, not to its own storage (givesEntry,
-    /// ListEffects): the solver gives the collection's places stepped to an
-    /// entry (EntryIndex) instead of the collection itself.
-    bool bGivesEntry = false;
-  };
-  llvm::SmallVector<CListFact, 0> ListEffects;
-  /// Of a call and a construct, with ListEffects: bit k (k < 32) when, by the
-  /// callee's declaration, operand k is bound to an rvalue-reference
-  /// parameter, or is the object of a member function that consumes its
-  /// object (an explicit object parameter of rvalue-reference type, a `&&`
-  /// qualifier): what it designates may be moved from or consumed there.
-  uint32_t RvalueBound = 0;
-  /// Of a call, with ListEffects: bit k (k < 32) when operand k is an object
-  /// a swap or an exchange through the recognised helpers replaces whole
-  /// (replacedObjects, the holder operations' helpers).
-  uint32_t Replaced = 0;
-  /// Of a call, with ListEffects: a function of the standard library that
-  /// calls nothing it is given (standardCallsNothing, ListEffects: not
-  /// `std::invoke` and the like, nor one given a callable).
-  bool bStandardInert = false;
   /// Made by the `await_suspend` of a suspension (its call and what its
   /// operands are made of, the coroutine's handle): what runs while the
   /// coroutine is suspended, which the solver can't see.
   bool bSuspending = false;
-  /// Of a `ptradd` a subscript of a pointer makes, with ListEffects: its
-  /// constant offset (bOffsetKnown), what the solver's place doesn't keep
-  /// (an offset other than 0 is `Any`): two forms of one element compare
-  /// by it (the phase rows' fresh-key credit).
+  /// Of a `ptradd` a subscript of a pointer makes: its constant offset
+  /// (bOffsetKnown), what the solver's place doesn't keep (an offset other
+  /// than 0 is `Any`): two forms of one element compare by it (the
+  /// collection rule's Owner).
   int64_t Offset = 0;
   bool bOffsetKnown = false;
   /// Of an instruction a constructor runs for a member's default member
@@ -667,8 +605,8 @@ struct CForeignView {
 struct CDiscard {
   COperand Value;
   const Stmt *Source = nullptr;
-  /// The view of a declaration Value names directly is const by the old
-  /// engine's condition.
+  /// The view of a declaration Value names directly is const by the
+  /// const-view condition.
   bool bConst = false;
   /// Of a discard: the declaration whose view is discarded. Of a binding:
   /// the local reference bound.
@@ -839,46 +777,17 @@ struct CFunctionIR {
   /// held in one is followed through it (CONTRACTS.md §2.2 A5, design (b);
   /// LOWERING.md §19).
   llvm::DenseSet<unsigned> PeeledLocals;
-  /// Of a closure's root, with the lists (CLoweringStats::Lists): its
-  /// captures of the own object of the actor other than `this`, a pointer or
-  /// a reference the maker proves it (isOwnActorObject at the capture,
-  /// `[pThis]` of `auto pThis = m_pThis`): what each points to is the
-  /// closure's own object, as what its `this` capture points to is.
-  llvm::SmallPtrSet<const FieldDecl *, 2> OwnObjectCaptures;
   /// Of a closure root (with the lists): the class whose constructor or
   /// destructor makes the closure and runs it before it ends (a scope guard
   /// of it, a local only called there: not inDeferredLambda of its body,
   /// whose enclosingPhaseFunction is that constructor or destructor), whose
   /// object it may then remove from by value as they do.
   const CXXRecordDecl *MadeIn = nullptr;
-  /// Of a closure root (with the lists): it is made where code can't run (a
-  /// branch an `if constexpr` discards, after a return: not runsWhereItIs of
-  /// its lambda expression), so it never runs.
-  bool bNeverMade = false;
-  /// With the lists: the debug option DebugBodilessHolders `any` (the C3
-  /// measurement): replacesHeld of any name.
-  bool bAnyBodilessHolder = false;
-  /// Lowered with the lists (CLoweringStats::Lists): a root that has the
-  /// phase rows, or a callee body they summarize. Only such a root's solve
-  /// takes a callee's summary (CFlowSolver::calleeSummary); every other root
-  /// is lowered and solved as without the phase rows.
-  bool bListFacts = false;
   /// With the lists: the values of the integer constants the code computes
   /// (constants are values the phase rows compare): a number
   /// operand whose expression is an integer constant expression has Id k + 1
   /// for Constants[k] (else Id 0, as without the lists).
   std::vector<llvm::APSInt> Constants;
-  /// A callee's body solved for its summary (CDefaultSolutions::
-  /// solutionOfCallee): what its parameters refer or point to is its callers'
-  /// places, any of which may be followed (CFlowSolver's summarizedAt).
-  bool bCalleeBody = false;
-  /// Of the phase rows: a listed collection's or an owner's own code (a
-  /// member function of a class of NodeStableContainers, a buffer owner, an
-  /// owner of OwnerTypes or a class related to a listed container, or a
-  /// closure written in one): what it does to its own object the lists and
-  /// the owner facts decide at the user's call (ESilent::ListedOwnObject);
-  /// what it does to anything else it is given is judged as in any code.
-  bool bListedOwnCode = false;
   /// With the lists: of each owner class an owner's access is of
   /// (CInstruction::bOwnerAccess; its canonical type without qualifiers),
   /// the type it owns: the type of its `Deref`.

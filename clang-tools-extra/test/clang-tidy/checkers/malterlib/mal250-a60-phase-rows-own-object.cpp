@@ -1,16 +1,10 @@
 // RUN: %check_clang_tidy -std=c++23-or-later %s malterlib-actor-phase %t -- -config="{CheckOptions: {malterlib.OptionsFile: '%S/Inputs/ClangTidyOptions.yaml'}}" -- -I %S/Inputs
-// RUN: %check_clang_tidy -std=c++23-or-later -check-suffixes=,NONAMES %s malterlib-actor-phase %t -- -config="{CheckOptions: {malterlib.OptionsFile: '%S/Inputs/ClangTidyOptions.yaml', malterlib-actor-phase.DebugNoNamedOwnObject: true}}" -- -I %S/Inputs
+// RUN: %check_clang_tidy -std=c++23-or-later %s malterlib-actor-phase %t -- -config="{CheckOptions: {malterlib.OptionsFile: '%S/Inputs/ClangTidyOptions.yaml', malterlib-actor-phase.DebugNoNamedOwnObject: true}}" -- -I %S/Inputs
 
-// The own object of the phase rows beyond `this`, by the own-object
-// predicate's declaration part (ownActorDeclaration): the member the
-// framework macro DMibDelegatedActorImplementation declares and a member
-// declared DMibOwnActor, read on the own object (also through a local made
-// from it, which the solver follows); a hand-written `m_pThis` of a helper
-// read on `this` (a name: not under DebugNoNamedOwnObject); a parameter
-// declared DMibOwnActor, the actor parameter of a static or free function;
-// and a closure's capture of one of those (`[pThis]`), which the maker
-// proves (CFunctionIR::OwnObjectCaptures). W: reported, C: not; NONAMES:
-// reported only without the names.
+// The own object of the collection rule beyond `this` (D5): a member phase function's `this` and what it holds by
+// value or through an owner member, a static or free phase function's actor parameter (D6, judged at the call); a
+// pointer member's pointee, also one declared DMibOwnActor or named `m_pThis`, is any object. The second run
+// (DebugNoNamedOwnObject) gives the same reports. W: reported, C: not.
 #include "malterlib-actor-phase.h"
 namespace NPh
 {
@@ -183,40 +177,50 @@ struct CB : NMib::NConcurrency::CActor
 	{
 		DMibDelegatedActorImplementation(CB);
 		NPh::TCFunctionModel<void ()> m_fKept;
-		DMibActorPhase(Destroy) void f_D1() { m_pThis->mp_M.f_Clear(); } // C
-		DMibActorPhase(Destroy) void f_D2() { auto pThis = m_pThis; pThis->mp_M.f_Clear(); } // C
-		DMibActorPhase(Destroy) void f_D3() { auto pThis = m_pThis; [pThis] { pThis->mp_M.f_Clear(); }(); } // C
-		DMibActorPhase(Destroy) void f_D4() { auto pThis = m_pThis; m_fKept = [pThis] { pThis->mp_M.f_Clear(); }; } // C
-		DMibActorPhase(Destroy) void f_D5() { m_fKept = [this] { m_pThis->mp_M.f_Clear(); }; } // C
-		DMibActorPhase(Destroy) void f_D6() { m_fKept = [pThis = m_pThis] { pThis->mp_M.f_Clear(); }; } // C
-		DMibActorPhase(Destroy) void f_D7() { auto &App = *m_pThis; m_fKept = [&App] { App.mp_M.f_Clear(); }; } // C
-		DMibActorPhase(Destroy) TCFuture<int> f_D8() { auto pThis = m_pThis; co_await NPh::fg_Wait(); pThis->mp_M.f_Clear(); co_return 0; } // C
+		DMibActorPhase(Destroy) void f_D1() { m_pThis->mp_M.f_Clear(); } // W [switch R3 D5]
+// CHECK-MESSAGES: :[[@LINE-1]]:41: warning: 'mp_M' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the authority of those phases on its own object (names rule N1a)
+		DMibActorPhase(Destroy) void f_D2() { auto pThis = m_pThis; pThis->mp_M.f_Clear(); } // W [switch R3 D5]
+// CHECK-MESSAGES: :[[@LINE-1]]:63: warning: 'mp_M' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the authority of those phases on its own object (names rule N1a)
+		DMibActorPhase(Destroy) void f_D3() { auto pThis = m_pThis; [pThis] { pThis->mp_M.f_Clear(); }(); } // W [switch R3 D5]
+// CHECK-MESSAGES: :[[@LINE-1]]:73: warning: 'mp_M' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the authority of those phases on its own object (names rule N1a)
+		DMibActorPhase(Destroy) void f_D4() { auto pThis = m_pThis; m_fKept = [pThis] { pThis->mp_M.f_Clear(); }; } // W [switch R3 D5]
+// CHECK-MESSAGES: :[[@LINE-1]]:83: warning: 'mp_M' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the authority of those phases on its own object (names rule N1a)
+		DMibActorPhase(Destroy) void f_D5() { m_fKept = [this] { m_pThis->mp_M.f_Clear(); }; } // W [switch R3 D5]
+// CHECK-MESSAGES: :[[@LINE-1]]:60: warning: 'mp_M' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the authority of those phases on its own object (names rule N1a)
+		DMibActorPhase(Destroy) void f_D6() { m_fKept = [pThis = m_pThis] { pThis->mp_M.f_Clear(); }; } // W [switch R3 D5]
+// CHECK-MESSAGES: :[[@LINE-1]]:71: warning: 'mp_M' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the authority of those phases on its own object (names rule N1a)
+		DMibActorPhase(Destroy) void f_D7() { auto &App = *m_pThis; m_fKept = [&App] { App.mp_M.f_Clear(); }; } // W [switch R3 D5]
+// CHECK-MESSAGES: :[[@LINE-1]]:82: warning: 'mp_M' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the authority of those phases on its own object (names rule N1a)
+		DMibActorPhase(Destroy) TCFuture<int> f_D8() { auto pThis = m_pThis; co_await NPh::fg_Wait(); pThis->mp_M.f_Clear(); co_return 0; } // W [switch R3 D5]
+// CHECK-MESSAGES: :[[@LINE-1]]:97: warning: 'mp_M' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the authority of those phases on its own object (names rule N1a)
 		void f_N1() { m_pThis->mp_M.f_Clear(); } // W
-// CHECK-MESSAGES: :[[@LINE-1]]:17: warning: 'mp_M' is declared to lose entries only in Destroy, but is c{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:17: warning: 'mp_M' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the authority of those phases on its own object (names rule N1a)
 		void f_N2() { auto pThis = m_pThis; m_fKept = [pThis] { pThis->mp_M.f_Clear(); }; } // W
-// CHECK-MESSAGES: :[[@LINE-1]]:59: warning: 'mp_M' is declared to lose entries only in Destroy, but is c{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:59: warning: 'mp_M' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the authority of those phases on its own object (names rule N1a)
 		DMibActorPhase(Destroy) void f_W1() { m_pThis->mp_pOther->mp_M.f_Clear(); } // W
-// CHECK-MESSAGES: :[[@LINE-1]]:41: warning: 'mp_M' is declared to lose entries only in Destroy, but is c{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:41: warning: 'mp_M' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the authority of those phases on its own object (names rule N1a)
 		DMibActorPhase(Destroy) void f_W2() { auto pThis = m_pThis->mp_pOther; m_fKept = [pThis] { pThis->mp_M.f_Clear(); }; } // W
-// CHECK-MESSAGES: :[[@LINE-1]]:94: warning: 'mp_M' is declared to lose entries only in Destroy, but is c{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:94: warning: 'mp_M' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the authority of those phases on its own object (names rule N1a)
 		DMibActorPhase(Destroy) void f_W3() { auto pThis = m_pThis; pThis = pThis->mp_pOther; pThis->mp_M.f_Clear(); } // W
-// CHECK-MESSAGES: :[[@LINE-1]]:89: warning: 'mp_M' is declared to lose entries only in Destroy, but is c{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:89: warning: 'mp_M' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the authority of those phases on its own object (names rule N1a)
 		CImpl() { m_pThis->mp_M.f_Clear(); } // W (outside the phases)
-// CHECK-MESSAGES: :[[@LINE-1]]:13: warning: 'mp_M' is declared to lose entries only in Destroy, but is c{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:13: warning: 'mp_M' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the authority of those phases on its own object (names rule N1a)
 	};
 	DMibActorPhase(Destroy) static void fs_D1(CB *_pApp) { _pApp->mp_M.f_Clear(); } // C
 	DMibActorPhase(Destroy) static void fs_D2(CB &_App) { _App.mp_M.f_Clear(); } // C
-	DMibActorPhase(Destroy) static void fs_D3(CB *_pApp) { NPh::TCFunctionModel<void ()> fKept; fKept = [_pApp] { _pApp->mp_M.f_Clear(); }; } // C
+	DMibActorPhase(Destroy) static void fs_D3(CB *_pApp) { NPh::TCFunctionModel<void ()> fKept; fKept = [_pApp] { _pApp->mp_M.f_Clear(); }; } // W [switch R3 D5]
+// CHECK-MESSAGES: :[[@LINE-1]]:112: warning: 'mp_M' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the authority of those phases on its own object (names rule N1a)
 	static void fs_W1(CB *_pApp) { _pApp->mp_M.f_Clear(); } // W
-// CHECK-MESSAGES: :[[@LINE-1]]:33: warning: 'mp_M' is declared to lose entries only in Destroy, but is c{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:33: warning: 'mp_M' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the authority of those phases on its own object (names rule N1a)
 	DMibActorPhase(Destroy) static void fs_W2(CB *_pApp) { _pApp = _pApp->mp_pOther; _pApp->mp_M.f_Clear(); } // W
-// CHECK-MESSAGES: :[[@LINE-1]]:83: warning: 'mp_M' is declared to lose entries only in Destroy, but is c{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:83: warning: 'mp_M' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the authority of those phases on its own object (names rule N1a)
 };
-struct COwnHelper { DMibOwnActor CB *m_pApp; DMibActorPhase(Destroy) void f_D() { m_pApp->mp_M.f_Clear(); } }; // C
-struct CNamedHelper { CB *m_pThis; DMibActorPhase(Destroy) void f_D() { m_pThis->mp_M.f_Clear(); } }; // C names, W without
-// CHECK-MESSAGES-NONAMES: :[[@LINE-1]]:73: warning: 'mp_M' is declared to lose entries only in Destroy, but is c{{.*}}
+struct COwnHelper { DMibOwnActor CB *m_pApp; DMibActorPhase(Destroy) void f_D() { m_pApp->mp_M.f_Clear(); } }; // W [switch R3 D5]
+// CHECK-MESSAGES: :[[@LINE-1]]:83: warning: 'mp_M' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the authority of those phases on its own object (names rule N1a)
+struct CNamedHelper { CB *m_pThis; DMibActorPhase(Destroy) void f_D() { m_pThis->mp_M.f_Clear(); } }; // W: a pointer member's pointee is any object (D5)
+// CHECK-MESSAGES: :[[@LINE-1]]:73: warning: 'mp_M' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the authority of those phases on its own object (names rule N1a)
 struct COtherHelper { CB *m_pApp; DMibActorPhase(Destroy) void f_D() { m_pApp->mp_M.f_Clear(); } }; // W
-// CHECK-MESSAGES: :[[@LINE-1]]:72: warning: 'mp_M' is declared to lose entries only in Destroy, but is c{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:72: warning: 'mp_M' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the authority of those phases on its own object (names rule N1a)
 struct CDeclaredParameter { DMibActorPhase(Destroy) void f_D(DMibOwnActor CB *_pApp); };
 void CDeclaredParameter::f_D(CB *_pApp) { _pApp->mp_M.f_Clear(); } // C
 DMibActorPhase(Destroy) void fg_Named(CB *_pThis) { _pThis->mp_M.f_Clear(); } // C

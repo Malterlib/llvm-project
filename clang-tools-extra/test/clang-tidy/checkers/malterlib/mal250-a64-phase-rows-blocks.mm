@@ -14,18 +14,18 @@ struct CApp : CPhaseActor
 	CApp()
 	{
 		^{ mp_Items.f_Clear(); }(); // W
-		// CHECK-MESSAGES: :[[@LINE-1]]:6: warning: 'mp_Items' is declared to lose entries only in Destroy, but is changed here in 'CApp'{{.*}}
+		// CHECK-MESSAGES: :[[@LINE-1]]:6: warning: 'mp_Items' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the authority of those phases on its own object (names rule N1a)
 	}
 	void f_Method()
 	{
 		^{ mp_Items.f_Clear(); }(); // W
-		// CHECK-MESSAGES: :[[@LINE-1]]:6: warning: 'mp_Items' is declared to lose entries only in Destroy, but is changed here in 'f_Method'{{.*}}
+		// CHECK-MESSAGES: :[[@LINE-1]]:6: warning: 'mp_Items' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the authority of those phases on its own object (names rule N1a)
 	}
 	void f_Other()
 	{
 		CApp *pOther = mp_pOther;
 		^{ pOther->mp_Items.f_Clear(); }(); // W
-		// CHECK-MESSAGES: :[[@LINE-1]]:6: warning: 'mp_Items' is declared to lose entries only in Destroy, but is changed here in 'f_Other'{{.*}}
+		// CHECK-MESSAGES: :[[@LINE-1]]:6: warning: 'mp_Items' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the authority of those phases on its own object (names rule N1a)
 	}
 	void f_Lookup()
 	{
@@ -37,6 +37,6 @@ struct CApp : CPhaseActor
 	{
 		auto *p = &mp_Items;
 		mp_fKept = ^{ p->f_Clear(); }; // W
-		// CHECK-MESSAGES: :[[@LINE-1]]:14: warning: 'mp_Items' is captured here by a block, which can run after 'f_Captured' returns{{.*}}
+		// CHECK-MESSAGES: :[[@LINE-1]]:14: warning: 'mp_Items' is declared to lose entries only in Destroy, but it is stored here where the body doesn't follow it,, which doesn't declare it DMibActorEntries; declare it, or hand it on explicitly by a function declared DMibDropsAnnotation (fg_Unannotated) (names rule N1d)
 	}
 };

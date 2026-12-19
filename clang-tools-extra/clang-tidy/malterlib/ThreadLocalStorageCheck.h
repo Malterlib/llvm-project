@@ -154,16 +154,16 @@ private:
   /// DebugLowering tells.
   void debugLowering(ASTContext &Context);
   CThreadLocalLists Lists;
-  /// The new engine's debug mode (the option `DebugExclusions`: `engine`,
+  /// The flow engine's debug mode (the option `DebugExclusions`: `engine`,
   /// `count` or `list`), as malterlib-actor-phase's (LOWERING.md §14).
   const std::string DebugExclusions;
   /// The configuration of malterlib-cast-away-const (whether it runs, its
-  /// lists), read once whether or not it runs: the new engine asks that
+  /// lists), read once whether or not it runs: the flow engine asks that
   /// check's facts of declarations and leaves to it the casts it reports
   /// (CONTRACTS.md §2.12 phase 2).
   CCastAwayConstOptions CastAwayConst;
   ASTContext *Unit = nullptr;
-  /// The new engine of the translation unit for list D.
+  /// The flow engine of the translation unit for list D.
   void runNewEngine(ASTContext &Context);
   /// The definitions in which a pointer is formed to a function declared
   /// to return thread-local data, not as a direct call's callee (found in

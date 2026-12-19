@@ -58,12 +58,6 @@ struct CListLists {
   llvm::ArrayRef<StringRef> ElementAccessMethods;
   llvm::ArrayRef<StringRef> NodeStableContainers;
   llvm::ArrayRef<StringRef> FreshKeyFunctions;
-  /// The debug option DebugBodilessHolders `any` (replacesHeld's bAnyName).
-  bool bAnyBodilessHolder = false;
-  /// The phase rows' budget of one function's solve (the options
-  /// PhaseWorkBudget and PhasePlaceBudget; flow::CSolveBudget): 0, none.
-  uint64_t WorkBudget = 0;
-  uint64_t PlaceBudget = 0;
 };
 
 /// The effect, with what it names.
@@ -143,9 +137,7 @@ bool isLookupOperator(OverloadedOperatorKind Operator);
 /// fresh-key credit's "and added the entry with"): of a function of
 /// EntryAddingMethods (entryListingOf), its argument for the key's parameter;
 /// null of any other call. \p Call is a member call with its operator calls
-/// (memberCallOf(S, true)). One definition, which the fresh-key credit's
-/// insertion search (InsertionFinder) and the lowering's list facts
-/// (CInstruction::CListFact::AddsKeyOperand) both read.
+/// (memberCallOf(S, true)).
 const Expr *insertedKeyOf(const CMemberCall &Call, bool bExact);
 
 /// Whether \p Type is a reference or pointer through which the collection

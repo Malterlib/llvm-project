@@ -57,7 +57,7 @@ struct CApp : CDistributedAppActor
 		mp_Free.f_InsertLast(mp_Pool.f_GetFirst()); // C
 		mp_Free.f_InsertLast(mp_Pool.f_Virtual()); // W (not reported by e94503ca1f65): a virtual accessor
 // CHECK-MESSAGES-PHASE: :[[@LINE-1]]:24: warning: 'mp_Free' is declared to hold entries of 'mp_Pool' (DMibActorEntriesOf), but what is given{{.*}}
-// CHECK-MESSAGES-PHASE: :[[@LINE-2]]:24: warning: 'mp_Pool' is given away here, to 'f_Virtual', where the chec{{.*}}
+// CHECK-MESSAGES-PHASE: :[[@LINE-2]]:24: warning: 'mp_Pool' is declared to lose entries only in Destroy, but 'f_Virtual' is called on it here, which the lists don't say keeps its entries (names rule N1a)
 	}
 	DMibActorEntries(Destroy) NR347::TCPool<CEntry> mp_Pool;
 	DMibActorEntriesOf(mp_Pool) NR347::TCFree<CEntry> mp_Free;

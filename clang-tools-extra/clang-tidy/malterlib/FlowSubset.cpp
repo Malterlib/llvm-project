@@ -1271,7 +1271,7 @@ public:
     return true;
   }
   bool VisitCastExpr(CastExpr *E) {
-    // A view made const where it is formed is none, by the old engine's
+    // A view made const where it is formed is none, by the const-view
     // condition (CONTRACTS.md §2.5.0, 2026-12-03): the address IMMEDIATELY
     // converted by an implicit conversion to a pointer to const.
     if (!isa<ImplicitCastExpr>(E) || E->getCastKind() != CK_NoOp ||

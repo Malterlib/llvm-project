@@ -19,31 +19,34 @@ struct CApp : CPhaseActor
 	{
 		auto Key = fg_RandomID(mp_States);
 		mp_States[Key];
-		fg_Later([this, Key] { fg_Later([this, Key] { mp_States.f_Remove(Key); }); }); // C: the key's value, two lambdas deep
+		fg_Later([this, Key] { fg_Later([this, Key] { mp_States.f_Remove(Key); }); }); // W: the key's value, two lambdas deep [switch R3 section 5 / D3]
+// CHECK-MESSAGES: :[[@LINE-1]]:49: warning: 'mp_States' is declared to lose entries only in Destroy and by the calls that added them, but it loses or moves entries by 'f_Remove' here by the fresh key a closure that can run later captured; declare the captured key DMibActorEntryKey(mp_States) (names rule N5)
 	}
 	void f_NestedMutable()
 	{
 		auto Key = fg_RandomID(mp_States);
 		mp_States[Key];
-		fg_Later([this, Key]() mutable { fg_Later([this, Key] { mp_States.f_Remove(Key); }); }); // C
+		fg_Later([this, Key]() mutable { fg_Later([this, Key] { mp_States.f_Remove(Key); }); }); // W [switch R3 section 5 / D3]
+// CHECK-MESSAGES: :[[@LINE-1]]:59: warning: 'mp_States' is declared to lose entries only in Destroy and by the calls that added them, but it loses or moves entries by 'f_Remove' here by the fresh key a closure that can run later captured; declare the captured key DMibActorEntryKey(mp_States) (names rule N5)
 	}
 	void f_NestedCopy()
 	{
 		auto Key = fg_RandomID(mp_States);
 		mp_States[Key];
-		fg_Later([this, Key] { auto Copy = Key; fg_Later([this, Copy] { mp_States.f_Remove(Copy); }); }); // C: a copy in the outer lambda
+		fg_Later([this, Key] { auto Copy = Key; fg_Later([this, Copy] { mp_States.f_Remove(Copy); }); }); // W: a copy in the outer lambda [switch R3 section 5 / D3]
+// CHECK-MESSAGES: :[[@LINE-1]]:67: warning: 'mp_States' is declared to lose entries only in Destroy and by the calls that added them, but it loses or moves entries by 'f_Remove' here by the fresh key a closure that can run later captured; declare the captured key DMibActorEntryKey(mp_States) (names rule N5)
 	}
 	void f_NestedChanged()
 	{
 		auto Key = fg_RandomID(mp_States);
 		mp_States[Key];
 		fg_Later([this, Key]() mutable { Key = "x"; fg_Later([this, Key] { mp_States.f_Remove(Key); }); }); // W: the outer lambda changed the key
-// CHECK-MESSAGES: :[[@LINE-1]]:70: warning: 'mp_States' is declared to lose entries only in Destroy, but{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:70: warning: 'mp_States' is declared to lose entries only in Destroy and by the calls that added them, but it loses or moves entries by 'f_Remove' here by the fresh key a closure that can run later captured; declare the captured key DMibActorEntryKey(mp_States) (names rule N5)
 	}
 	void f_NestedNotAdded()
 	{
 		auto Key = fg_RandomID(mp_States);
 		fg_Later([this, Key] { fg_Later([this, Key] { mp_States.f_Remove(Key); }); }); // W: no entry added with it
-// CHECK-MESSAGES: :[[@LINE-1]]:49: warning: 'mp_States' is declared to lose entries only in Destroy, but{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:49: warning: 'mp_States' is declared to lose entries only in Destroy and by the calls that added them, but it loses or moves entries by 'f_Remove' here by the fresh key a closure that can run later captured; declare the captured key DMibActorEntryKey(mp_States) (names rule N5)
 	}
 };

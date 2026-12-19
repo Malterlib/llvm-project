@@ -14,13 +14,13 @@ struct CApp : CDistributedAppActor
 	TCFuture<CResult> f_Register()
 	{
 		mp_Items.f_Remove(1); // W
-// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Items' is declared to lose entries only in Destroy, but is changed here in 'f_Register'{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Items' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Remove' here without the authority of those phases on its own object (names rule N1a)
 		co_return {.m_A = 1, .m_B = 2}; // C: analysed
 	}
 	TCFuture<CResult> f_Kept()
 	{
 		co_return {.m_pItems = &mp_Items}; // W: a changeable pointer to it returned (the designated element stored where the
-// CHECK-MESSAGES: :[[@LINE-1]]:26: warning: 'mp_Items' is {{(declared to lose entries only |kept here in the member 'm_pIt)}}{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:27: warning: 'mp_Items' is declared to lose entries only in Destroy, but it is stored here into the member 'm_pItems', which doesn't declare it DMibActorEntries; declare it, or hand it on explicitly by a function declared DMibDropsAnnotation (fg_Unannotated) (names rule N1d)
 		// braces' semantic form says: the lowering took the syntactic form's designator before)
 	}
 	CResult f_Plain()

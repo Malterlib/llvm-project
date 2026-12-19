@@ -145,7 +145,7 @@ namespace NA33Iteration
 			{
 				fp_Use(*Iter); // W-old
 				Iter.f_Remove();
-// CHECK-MESSAGES-NEW: :[[@LINE-1]]:5: warning: 'mp_Map' is declared to lose entries only in Destroy, but is changed here in 'f_{{.*}}
+// CHECK-MESSAGES-NEW: :[[@LINE-1]]:5: warning: 'mp_Map' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Remove' here without the authority of those phases on its own object (names rule N1a)
 			}
 		}
 		void f_RangeFor()
@@ -174,12 +174,12 @@ namespace NA33Iteration
 // CHECK-MESSAGES-NEW: :[[@LINE-1]]:18: warning: '_pEntry' is declared to point to an entry of 'mp_Map' (DMibActorEntriesOf), but{{.*}}
 			auto Reset = mp_Map.f_GetIterator();
 			Reset = _Other.mp_Map;
-// CHECK-MESSAGES-NEW: :[[@LINE-1]]:4: warning: 'mp_Map' is given here by non-const reference or pointer to {{.*}}
+// CHECK-MESSAGES-NEW: :[[@LINE-1]]:12: warning: 'mp_Map' is declared to lose entries only in Destroy, but it is given here by non-const reference or pointer to 'operator=', whose parameter '_Map', which doesn't declare it DMibActorEntries; declare it, or hand it on explicitly by a function declared DMibDropsAnnotation (fg_Unannotated) (names rule N1d)
 			fp_UsePointer(Reset); // W: re-pointed at another map
 // CHECK-MESSAGES-NEW: :[[@LINE-1]]:18: warning: '_pEntry' is declared to point to an entry of 'mp_Map' (DMibActorEntriesOf), but{{.*}}
 			auto Moved = mp_Map.f_GetIterator();
 			Moved.f_Repoint(_Other.mp_Map);
-// CHECK-MESSAGES-NEW: :[[@LINE-1]]:4: warning: 'mp_Map' is given here by non-const reference or pointer to {{.*}}
+// CHECK-MESSAGES-NEW: :[[@LINE-1]]:20: warning: 'mp_Map' is declared to lose entries only in Destroy, but it is given here by non-const reference or pointer to 'f_Repoint', whose parameter '_Map', which doesn't declare it DMibActorEntries; declare it, or hand it on explicitly by a function declared DMibDropsAnnotation (fg_Unannotated) (names rule N1d)
 			fp_UsePointer(Moved); // W: a member function that re-points it
 // CHECK-MESSAGES-NEW: :[[@LINE-1]]:18: warning: '_pEntry' is declared to point to an entry of 'mp_Map' (DMibActorEntriesOf), but{{.*}}
 			auto Other = _Other.mp_Map.f_GetIterator();
@@ -190,12 +190,12 @@ namespace NA33Iteration
 // CHECK-MESSAGES-NEW: :[[@LINE-1]]:18: warning: '_pEntry' is declared to point to an entry of 'mp_Map' (DMibActorEntriesOf), but{{.*}}
 			auto Given = mp_Map.f_GetIterator();
 			fg_Repoint(Given);
-// CHECK-MESSAGES-NEW: :[[@LINE-1]]:4: warning: 'mp_Map' is given here by non-const reference or pointer to {{.*}}
+// CHECK-MESSAGES-NEW: :[[@LINE-1]]:15: warning: 'mp_Map' is declared to lose entries only in Destroy, but it is copied here, an iterator or view of it, into '_Iter', which doesn't declare it DMibActorEntries; declare it, or hand it on explicitly by a function declared DMibDropsAnnotation (fg_Unannotated) (names rule N1d)
 			fp_UsePointer(Given); // W: given by non-const reference
 // CHECK-MESSAGES-NEW: :[[@LINE-1]]:18: warning: '_pEntry' is declared to point to an entry of 'mp_Map' (DMibActorEntriesOf), but{{.*}}
 			auto Kept = mp_Map.f_GetIterator();
 			fg_Keep(&Kept);
-// CHECK-MESSAGES-NEW: :[[@LINE-1]]:4: warning: 'mp_Map' is given here by non-const reference or pointer to {{.*}}
+// CHECK-MESSAGES-NEW: :[[@LINE-1]]:13: warning: 'mp_Map' is declared to lose entries only in Destroy, but it is copied here, an iterator or view of it, into '_pIter', which doesn't declare it DMibActorEntries; declare it, or hand it on explicitly by a function declared DMibDropsAnnotation (fg_Unannotated) (names rule N1d)
 			fp_UsePointer(Kept); // W: its address taken
 // CHECK-MESSAGES-NEW: :[[@LINE-1]]:18: warning: '_pEntry' is declared to point to an entry of 'mp_Map' (DMibActorEntriesOf), but{{.*}}
 			auto Captured = mp_Map.f_GetIterator();

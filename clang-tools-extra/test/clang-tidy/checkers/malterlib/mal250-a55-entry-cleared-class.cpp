@@ -72,11 +72,11 @@ namespace NEntryClearedClass
 		void f_E18(int _Key) { mp_Two.m_pFirst = nullptr; mp_Two.m_pSecond = nullptr; mp_Two.m_Items.f_Remove(_Key); } // C: both cleared before
 		void f_E18b(int _Key) { mp_Two.m_Items.f_Remove(_Key); mp_Two.m_pSecond = nullptr; mp_Two.m_pFirst = nullptr; } // C: both cleared after
 		void f_E17(int _Key) { mp_Two.m_pFirst = nullptr; mp_Two.m_Items.f_Remove(_Key); } // W: one of two cleared
-// CHECK-MESSAGES: :[[@LINE-1]]:53: warning: 'm_Items' loses an entry here in 'f_E17', but 'm_pSecond', declared to be cleared with the entry it points to{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:53: warning: 'm_Items' loses an entry here, but 'm_pSecond', declared to be cleared with the entry it points to (DMibActorEntryCleared), isn't set to null on every way to it with nothing that can set it again between, or on every way from it before anything can read it (names rule N4)
 		void f_E38() { mp_State.m_Items = {}; mp_State.m_pCurrent = nullptr; } // C: assigned, then cleared
 		void f_E38b() { mp_State.m_pCurrent = nullptr; mp_State.m_Items = {}; } // C: cleared, then assigned
 		void f_E38w() { mp_State.m_Items = {}; } // W: assigned, not cleared
-// CHECK-MESSAGES: :[[@LINE-1]]:19: warning: 'm_Items' loses an entry here in 'f_E38w', but 'm_pCurrent', declared to be cleared with the entry it points to{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:19: warning: 'm_Items' loses an entry here, but 'm_pCurrent', declared to be cleared with the entry it points to (DMibActorEntryCleared), isn't set to null on every way to it with nothing that can set it again between, or on every way from it before anything can read it (names rule N4)
 		void f_E30() { std::destroy_at(&mp_State); std::construct_at(&mp_State); } // C: the whole holder ended and made again
 		void f_E30b() { new (&mp_State) CStateFixed(); } // C: the whole holder made again where it is
 	};

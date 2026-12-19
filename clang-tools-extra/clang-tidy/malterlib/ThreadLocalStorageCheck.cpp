@@ -3238,7 +3238,7 @@ void ThreadLocalStorageCheck::check(const MatchFinder::MatchResult &Result) {
       debugLowering(*Result.Context);
     return;
   }
-  // The translation unit, for the new engine at its end.
+  // The translation unit, for the flow engine at its end.
   Unit = Result.Context;
   // Nothing in a translation unit with an error that stops it from compiling
   // (hasUncompilableErrors): no flow is built there, and what the errors leave
@@ -3586,8 +3586,7 @@ void ThreadLocalStorageCheck::runNewEngine(ASTContext &Context) {
       [](const flow::CRowFinding &Finding) {
         return flow::carries(Finding.Declared, Finding.Annotation);
       },
-      {}, &CastAwayConst, nullptr, nullptr, {}, nullptr, nullptr,
-      FormingDefinitions);
+      {}, &CastAwayConst, nullptr, nullptr, FormingDefinitions);
   auto Report = [&](const CEngineFinding &Each) {
     switch (Each.Kind) {
     case CEngineFinding::EKind::Refused:

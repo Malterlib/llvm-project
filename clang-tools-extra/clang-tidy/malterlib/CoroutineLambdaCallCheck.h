@@ -60,14 +60,14 @@ private:
   /// FutureTypes (DMibKeepsGivenFunction, C2).
   const std::string FutureTypes;
   llvm::SmallVector<StringRef, 4> FutureTypeList;
-  /// The new engine's debug mode (the option `DebugExclusions`: `engine`,
+  /// The flow engine's debug mode (the option `DebugExclusions`: `engine`,
   /// `count` or `list`), as malterlib-actor-phase's (LOWERING.md §14).
   const std::string DebugExclusions;
   /// The lists the verification reads: the SafeCallees names that vouch (on
   /// the shared list and this check's own), the shared list, FutureTypes.
   CKeepsOptions keepsOptions(llvm::SmallVectorImpl<StringRef> &Safe);
   ASTContext *Unit = nullptr;
-  /// The new engine of the translation unit.
+  /// The flow engine of the translation unit.
   void runNewEngine(ASTContext &Context);
   InstantiationIndex &Instantiations = sharedInstantiationIndex();
   /// The nodes checked before in the translation unit.

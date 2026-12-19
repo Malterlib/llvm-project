@@ -1,5 +1,5 @@
-// RUN: %check_clang_tidy -std=c++23-or-later %s malterlib-actor-phase %t -- -config="{CheckOptions: {malterlib.OptionsFile: '%S/Inputs/ClangTidyOptions.yaml'}}" -- -I %S/Inputs
-// RUN: %check_clang_tidy -std=c++23-or-later %s malterlib-actor-phase %t -- -config="{CheckOptions: {malterlib.OptionsFile: '%S/Inputs/ClangTidyOptions.yaml'}}" -- -I %S/Inputs -DORDER_A
+// RUN: %check_clang_tidy -std=c++23-or-later -check-suffixes=,B %s malterlib-actor-phase %t -- -config="{CheckOptions: {malterlib.OptionsFile: '%S/Inputs/ClangTidyOptions.yaml'}}" -- -I %S/Inputs
+// RUN: %check_clang_tidy -std=c++23-or-later -check-suffixes=,A %s malterlib-actor-phase %t -- -config="{CheckOptions: {malterlib.OptionsFile: '%S/Inputs/ClangTidyOptions.yaml'}}" -- -I %S/Inputs -DORDER_A
 
 // From the thirteenth review's e02-related-order.cpp (Assignment 89 group 1x): the same reports in both orders.
 // CCursor is related (what TCPool<T>::CIterator::f_Cursor gives) in both orders: the same verdict in both (its own code
@@ -30,11 +30,14 @@ namespace NE
 		TCPool<CEntry> mp_Pool;
 	};
 #ifdef ORDER_A
-	inline void CCursor::f_X() { m_pApp->mp_Items.f_Clear(); } // W? (the same verdict in both orders)
+	inline void CCursor::f_X() { m_pApp->mp_Items.f_Clear(); } // W: a pointer member's pointee is any object (D5), in both orders [switch R3 D5]
+// CHECK-MESSAGES-A: :[[@LINE-1]]:31: warning: 'mp_Items' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the authority of those phases on its own object
 #endif
-	template <typename T> void TCPool<T>::CNested::f_N() { m_pApp->mp_Items.f_Clear(); } // W? listed own code (nested)
+	template <typename T> void TCPool<T>::CNested::f_N() { m_pApp->mp_Items.f_Clear(); } // W: a pointer member's pointee is any object (D5) [switch R3 D5]
+// CHECK-MESSAGES: :[[@LINE-1]]:57: warning: 'mp_Items' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the authority of those phases on its own object (names rule N1a)
 	template struct TCPool<CEntry>;
 #ifndef ORDER_A
-	inline void CCursor::f_X() { m_pApp->mp_Items.f_Clear(); } // W? (the same verdict in both orders)
+	inline void CCursor::f_X() { m_pApp->mp_Items.f_Clear(); } // W: a pointer member's pointee is any object (D5), in both orders [switch R3 D5]
+// CHECK-MESSAGES-B: :[[@LINE-1]]:31: warning: 'mp_Items' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the authority of those phases on its own object
 #endif
 }

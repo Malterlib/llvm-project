@@ -481,6 +481,18 @@ then rely on it.
   another of its calls gives, ``fg_CurrentJob()``, and a fitting keeper made
   of one keeps what the other owns by type; a factory whose body is seen is
   told by its body.
+- The declarations of ``DMibActorEntries`` collections (verified by
+  :doc:`malterlib-actor-phase <checks/malterlib/actor-phase>`, sections 7 and
+  8): ``DMibEntryContainer(Parameter)`` and ``DMibEntryIterator`` on a class;
+  ``DMibRemovesEntries``, ``DMibGivesEntry``, ``DMibGivesEntryKey``,
+  ``DMibGivesView``, ``DMibAddsEntry``, ``DMibKeepsEntries`` on a member
+  function; ``DMibUnlinksEntry`` and ``DMibRemovesEntries`` on a parameter;
+  ``DMibEndsArgument``, ``DMibMovesFromArgument``, ``DMibConstructsInPlace``
+  and ``DMibForwardsArgument`` on a parameter (or a member function, for its
+  object); ``DMibFreshStorage`` on a function; ``DMibActorEntryKey(Member)`` on
+  a variable, parameter or member holding an Owner collection's key; and
+  ``DMibDropsAnnotation`` on an identity function (``fg_Unannotated``). Each
+  says what the code does; the rule judges each call by it, never the body.
 
 Verified and crediting checks
 -----------------------------

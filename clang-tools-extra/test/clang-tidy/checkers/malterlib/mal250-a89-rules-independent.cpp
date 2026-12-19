@@ -1,7 +1,5 @@
 // RUN: %check_clang_tidy -std=c++23-or-later -check-suffixes=ALL,PHASE,ENTRIES %s malterlib-actor-phase %t -- -config="{CheckOptions: {malterlib.OptionsFile: '%S/Inputs/ClangTidyOptions.yaml'}}" -- -I %S/Inputs -DWITH_COLLECTION
 // RUN: %check_clang_tidy -std=c++23-or-later -check-suffixes=ALL %s malterlib-actor-phase %t -- -config="{CheckOptions: {malterlib.OptionsFile: '%S/Inputs/ClangTidyOptions.yaml'}}" -- -I %S/Inputs
-// RUN: %check_clang_tidy -std=c++23-or-later -check-suffixes=ALL,PHASE,ENTRIES %s malterlib-actor-phase %t -- -config="{CheckOptions: {malterlib.OptionsFile: '%S/Inputs/ClangTidyOptions.yaml', malterlib-actor-phase.DebugPhaseRows: ungated}}" -- -I %S/Inputs -DWITH_COLLECTION
-// RUN: %check_clang_tidy -std=c++23-or-later -check-suffixes=ALL %s malterlib-actor-phase %t -- -config="{CheckOptions: {malterlib.OptionsFile: '%S/Inputs/ClangTidyOptions.yaml', malterlib-actor-phase.DebugPhaseRows: ungated}}" -- -I %S/Inputs
 // RUN: %check_clang_tidy -std=c++23-or-later -check-suffixes=TL %s malterlib-thread-local-storage %t -- -config="{CheckOptions: {malterlib.OptionsFile: '%S/Inputs/ClangTidyOptions.yaml'}}" -- -I %S/Inputs -DWITH_COLLECTION
 // RUN: %check_clang_tidy -std=c++23-or-later -check-suffixes=TL %s malterlib-thread-local-storage %t -- -config="{CheckOptions: {malterlib.OptionsFile: '%S/Inputs/ClangTidyOptions.yaml'}}" -- -I %S/Inputs
 // RUN: %check_clang_tidy -std=c++23-or-later -check-suffixes=CALL %s malterlib-coroutine-lambda-call %t -- -config="{CheckOptions: {malterlib.OptionsFile: '%S/Inputs/ClangTidyOptions.yaml'}}" -- -I %S/Inputs -DWITH_COLLECTION
@@ -11,7 +9,7 @@
 // unit or has the function. Each of the eight rule sets of the engines has a report in a function that, with
 // WITH_COLLECTION, also removes from a collection declared DMibActorEntries outside its phase (the phase rule has the
 // function and reports it, PHASE), and in a function the phase rule doesn't have: the same reports with and without
-// the collection, at the default and with every gate open (`ungated`). A `[&]` lambda kept in a local and called
+// the collection. A `[&]` lambda kept in a local and called
 // later is code that can change what it captures for every rule but the collections' (whose solve follows its body).
 #include "malterlib-actor-phase.h"
 #include "malterlib-not-given-back.h"
@@ -50,22 +48,22 @@ struct CApp : CPhaseActor
 	// DMibStaticStorage.
 	void f_Static() { CD *p = &g_D; auto fL = [&] { fg_UCR(p); }; fg_Other(); fL(); fg_Other(); fg_Need(p); DRemove; } // W
 // CHECK-MESSAGES-ALL: :[[@LINE-1]]:102: warning: '_p' is declared to point to what has static storage duration (DMib{{.*}}
-// CHECK-MESSAGES-PHASE: :[[@LINE-2]]:106: warning: 'mp_Items' is declared to lose entries only in Destroy, but is cha{{.*}}
+// CHECK-MESSAGES-PHASE: :[[@LINE-2]]:106: warning: 'mp_Items' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the authority of those phases on its own object (names rule N1a)
 
 	// DMibReturnsPart.
 	int *f_Part(DMibReturnsPart() CPlain *_p) { int *p = &_p->m_Value; auto fL = [&] { fg_UCR(p); }; fg_Other(); fL(); DRemove; return p; } // W
-// CHECK-MESSAGES-PHASE: :[[@LINE-1]]:117: warning: 'mp_Items' is declared to lose entries only in Destroy, but is cha{{.*}}
+// CHECK-MESSAGES-PHASE: :[[@LINE-1]]:117: warning: 'mp_Items' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the authority of those phases on its own object (names rule N1a)
 // CHECK-MESSAGES-ALL: :[[@LINE-2]]:133: warning: 'f_Part' is declared to return a part of what it is given{{.*}}
 
 	// DMibNotGivenBack.
 	CPlain *f_NotGivenBack(DMibNotGivenBack CPlain *_p) { DRemove; return _p; } // W
-// CHECK-MESSAGES-PHASE: :[[@LINE-1]]:56: warning: 'mp_Items' is declared to lose entries only in Destroy, but is cha{{.*}}
+// CHECK-MESSAGES-PHASE: :[[@LINE-1]]:56: warning: 'mp_Items' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the authority of those phases on its own object (names rule N1a)
 // CHECK-MESSAGES-ALL: :[[@LINE-2]]:72: warning: 'f_NotGivenBack' is declared not to give back what '_p' is given{{.*}}
 
 	// DMibSetInConstructor.
 	void f_Fixed() { int *p = &mp_Fixed; auto fL = [&] { fg_UCR(p); }; fL(); DRemove; *p = 1; } // W
 // CHECK-MESSAGES-ALL: :[[@LINE-1]]:19: warning: 'mp_Fixed' is declared to change only while its object is made{{.*}}
-// CHECK-MESSAGES-PHASE: :[[@LINE-2]]:75: warning: 'mp_Items' is declared to lose entries only in Destroy, but is cha{{.*}}
+// CHECK-MESSAGES-PHASE: :[[@LINE-2]]:75: warning: 'mp_Items' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the authority of those phases on its own object (names rule N1a)
 
 #ifdef WITH_COLLECTION
 	// DMibActorEntriesOf, a value rule: by its own closed list in every function (an entry captured by reference by a
@@ -76,12 +74,12 @@ struct CApp : CPhaseActor
 // CHECK-MESSAGES-ENTRIES: :[[@LINE-1]]:133: warning: 'mp_pCur' is declared to point to an entry of 'mp_Pool' (DMibAc{{.*}}
 	void f_EntryKeptRemoving(DMibActorEntriesOf(mp_Pool) CEntry *_pGiven) { CEntry *p = _pGiven; auto fL = [&] { fg_UCR(p); }; fL(); mp_pCur = p; mp_Pool.f_Clear(); } // W
 // CHECK-MESSAGES-ENTRIES: :[[@LINE-1]]:141: warning: 'mp_pCur' is declared to point to an entry of 'mp_Pool' (DMibAc{{.*}}
-// CHECK-MESSAGES-PHASE: :[[@LINE-2]]:144: warning: 'mp_Pool' is declared to lose entries only in Destroy, but is cha{{.*}}
+// CHECK-MESSAGES-PHASE: :[[@LINE-2]]:144: warning: 'mp_Pool' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the authority of those phases on its own object (names rule N1a)
 	void f_EntryUnknown() { mp_pCur = fg_Unknown(); } // W
 // CHECK-MESSAGES-ENTRIES: :[[@LINE-1]]:36: warning: 'mp_pCur' is declared to point to an entry of 'mp_Pool' (DMibAc{{.*}}
 	void f_EntryUnknownRemoving() { mp_pCur = fg_Unknown(); mp_Pool.f_Clear(); } // W
 // CHECK-MESSAGES-ENTRIES: :[[@LINE-1]]:44: warning: 'mp_pCur' is declared to point to an entry of 'mp_Pool' (DMibAc{{.*}}
-// CHECK-MESSAGES-PHASE: :[[@LINE-2]]:58: warning: 'mp_Pool' is declared to lose entries only in Destroy, but is cha{{.*}}
+// CHECK-MESSAGES-PHASE: :[[@LINE-2]]:58: warning: 'mp_Pool' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the authority of those phases on its own object (names rule N1a)
 #endif
 };
 

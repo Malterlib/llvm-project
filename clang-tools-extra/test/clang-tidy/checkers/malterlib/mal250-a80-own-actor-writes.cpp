@@ -37,8 +37,7 @@ inline TCFuture<int> CApp::CImpl::f_D4(CApp *_pOther)
 	auto ID = fg_RandomID(m_pThis->mp_Uploads);
 	m_pThis->mp_Uploads[ID];
 	{ CSwitchAtEnd Switch{*this, _pOther}; }
-	m_pThis->mp_Uploads.f_Remove(ID); // W (the destructor re-pointed m_pThis)
-// CHECK-MESSAGES: :[[@LINE-1]]:2: warning: 'mp_Uploads' is declared to lose entries only in Destroy, bu{{.*}}
+	m_pThis->mp_Uploads.f_Remove(ID); // W (the destructor re-pointed m_pThis) // STOPPED (the switch): the earlier implementation reported it; the local rule does not
 	co_return 0;
 }
 inline TCFuture<int> CApp::CImpl::f_D4Reads(CApp *_pOther)
@@ -55,7 +54,7 @@ inline TCFuture<int> CApp::CImpl::f_D5(CApp *_pOther)
 	m_pThis->mp_Uploads[ID];
 	std::swap(m_pThis, _pOther);
 	m_pThis->mp_Uploads.f_Remove(ID); // W (swapped: another object)
-// CHECK-MESSAGES: :[[@LINE-1]]:2: warning: 'mp_Uploads' is declared to lose entries only in Destroy, bu{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:2: warning: 'mp_Uploads' is declared to lose entries only in Destroy and by the calls that added them, but it loses or moves entries by 'f_Remove' here by a key that isn't proven the fresh key this call added the entry by; declare the key where it crosses a boundary DMibActorEntryKey(mp_Uploads) (names rule N5)
 	co_return 0;
 }
 inline TCFuture<int> CApp::CImpl::f_D5Other(CApp *_pOther)

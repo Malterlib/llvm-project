@@ -56,7 +56,7 @@ struct CRoot {
   bool bUnparented = false;
 };
 
-/// Why the new engine leaves something out: a definition that isn't a root,
+/// Why the flow engine leaves something out: a definition that isn't a root,
 /// a root a rule doesn't verify, a part of a root that isn't walked or named,
 /// an expression lowered to `unknown`, a finding that isn't reported
 /// (CONTRACTS.md §2.5.0 after the ninth audit, NO SILENT EXCLUSION; LOWERING.md
@@ -112,7 +112,7 @@ enum class EExclusion : uint8_t {
   /// inline assembly, an atomic or a builtin whose effect isn't modelled, a
   /// block copied to the heap): its operands escape and its result is
   /// unknown, which proves nothing. A write it makes is not a sink (a stated
-  /// limit shared with the old engine).
+  /// limit).
   UnknownEffect,
   /// A finding already reported at the same place about the same
   /// declaration (a default member initializer verified in each constructor
@@ -244,11 +244,6 @@ struct CLoweringStats {
   /// has the row ConstParameterKept); else, as before Assignment 91 item 3,
   /// only when no function the call can run has a body in the unit.
   bool bLentByDeclaration = false;
-  /// The phase rule's lists, when a rule that reads what a call does to a
-  /// listed container runs (the phase rows): the lowering then records it
-  /// (CInstruction::ListEffects and RvalueBound, by listEffectOf); unset:
-  /// nothing is recorded.
-  const CListLists *Lists = nullptr;
   unsigned SuspensionsInParts = 0;
   unsigned SuspensionsInPartsWithDestructor = 0;
   std::vector<SourceLocation> SuspensionsInPartsAt;
@@ -379,10 +374,10 @@ const ValueDecl *referredByCapture(const CXXRecordDecl *Closure,
 
 /// Whether a specialization of the call operator template \p Operator is a
 /// specialization of, other than \p Operator, stores into the variable
-/// \p Captured or forms a view of it that isn't const by the old engine's
-/// condition: the specializations of a generic closure share its captures by
-/// reference, so what one stores into such a capture another reads (fix list
-/// 20).
+/// \p Captured or forms a view of it that isn't const by the const-view
+/// condition (ConstViews): the specializations of a generic closure share
+/// its captures by reference, so what one stores into such a capture another
+/// reads (fix list 20).
 bool changedByOtherSpecialization(const FunctionDecl *Operator,
                                   const VarDecl *Captured,
                                   ASTContext &Context);
@@ -400,10 +395,13 @@ inline bool isCalledInPlace(const LambdaExpr *Lambda, ASTContext &Context) {
 }
 
 /// Whether \p Lambda is called in place, a part of the body it is written in
-/// (Assignment 91 item 4): called where it is written (isCalledInPlace), or
-/// the initializer of a local variable of that body whose every name is the
+/// (the value rules' capture credits and the collection rule's D2 / D3 ask
+/// it): called where it is written, in any spelling (inPlaceOperator); the
+/// initializer of a local variable of that body whose every name is the
 /// object of a call of its call operator, none in another closure (never
-/// passed, stored, returned or captured): a fact of the one body.
+/// passed, stored, returned or captured); or given to a parameter declared
+/// DMibRunsGivenFunctionInPlace: a fact of the one body. Never a coroutine
+/// lambda, whose frame outlives the call that starts it.
 bool calledOnlyInPlace(const LambdaExpr *Lambda, ASTContext &Context);
 
 /// Why \p Root is outside the supported subset, and where (LOWERING.md

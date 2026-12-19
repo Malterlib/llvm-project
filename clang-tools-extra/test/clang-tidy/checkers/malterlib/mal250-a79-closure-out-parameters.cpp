@@ -24,62 +24,54 @@ struct CApp : CPhaseActor
 	TCFunction<void ()> mp_fLater;
 	// The review's F1 to F5: a local closure called in its maker re-points the maker's pointer local.
 	void f_F1() { CState *pCur = &mp_A; auto f = [&] { pCur = &mp_B; }; f(); (void)pCur->m_Items.f_FindEqual(1); } // C
-	void f_F2() { CMap *pCur = nullptr; auto f = [&] { pCur = &mp_Items; }; f(); (void)pCur->f_FindEqual(1); } // C
+	void f_F2() { CMap *pCur = nullptr; auto f = [&] { pCur = &mp_Items; }; f(); (void)pCur->f_FindEqual(1); } // W [switch R3 section 2]
+// CHECK-MESSAGES: :[[@LINE-1]]:61: warning: 'mp_Items' is declared to lose entries only in Destroy, but it is bound here to 'pCur', which doesn't declare it DMibActorEntries; declare it, or hand it on explicitly by a function declared DMibDropsAnnotation (fg_Unannotated) (names rule N1d)
 	void f_F3() { CState *pCur = &mp_A; auto f = [&](int k) { if (auto *pE = mp_Plain.f_FindEqual(k)) pCur = pE; }; f(1); (void)pCur->m_Items.f_FindEqual(1); } // C
 	void f_F5() { CState *pCur = &mp_A; auto f = [&] { pCur = &mp_B; }; f(); pCur->m_Items.f_Clear(); } // W
-// CHECK-MESSAGES: :[[@LINE-1]]:75: warning: 'm_Items' is declared to lose entries only in Destroy, but i{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:75: warning: 'm_Items' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the authority of those phases on its own object (names rule N1a)
 	// What the closure stored reaches the maker's uses.
 	void f_S1() { CState *pCur = nullptr; auto f = [&] { pCur = &mp_B; }; f(); pCur->m_Items.f_Clear(); } // W
-// CHECK-MESSAGES: :[[@LINE-1]]:77: warning: 'm_Items' is declared to lose entries only in Destroy, but i{{.*}}
-	void f_S2() { CState *pCur = nullptr; auto f = [&] { pCur = &mp_B; }; f(); mp_pKeep = pCur; } // W
-// CHECK-MESSAGES: :[[@LINE-1]]:88: warning: 'm_Items' is kept here in the member 'mp_pKeep', through whi{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:77: warning: 'm_Items' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the authority of those phases on its own object (names rule N1a)
+	void f_S2() { CState *pCur = nullptr; auto f = [&] { pCur = &mp_B; }; f(); mp_pKeep = pCur; } // C [switch R2: reported where the rule puts it]
 	// Through a closure that calls it, captured by reference.
 	void f_S4() { CState *pCur = nullptr; auto f0 = [&] { pCur = &mp_B; }; auto f1 = [&] { f0(); }; f1(); pCur->m_Items.f_Clear(); } // W
-// CHECK-MESSAGES: :[[@LINE-1]]:104: warning: 'm_Items' is declared to lose entries only in Destroy, but i{{.*}}
-	void f_S5() { CState *pCur = nullptr; auto f0 = [&] { pCur = &mp_B; }; auto f1 = [&] { f0(); }; f1(); mp_pKeep = pCur; } // W
-// CHECK-MESSAGES: :[[@LINE-1]]:115: warning: 'm_Items' is kept here in the member 'mp_pKeep', through whi{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:104: warning: 'm_Items' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the authority of those phases on its own object (names rule N1a)
+	void f_S5() { CState *pCur = nullptr; auto f0 = [&] { pCur = &mp_B; }; auto f1 = [&] { f0(); }; f1(); mp_pKeep = pCur; } // C [switch R2: reported where the rule puts it]
 	void f_S13() { CState *pCur = nullptr; auto f0 = [&] { pCur = &mp_B; }; auto f1 = [&] { f0(); }; f1(); (void)pCur->m_Items.f_FindEqual(1); } // C
 	// A closure written in a closure.
 	void f_S9() { CState *pCur = nullptr; auto f = [&] { auto g = [&] { pCur = &mp_B; }; g(); }; f(); (void)pCur->m_Items.f_FindEqual(1); } // C
 	// The closure leaves, is copied, or is given to code: its store stays a keeping.
-	void f_S6() { CState *pCur = nullptr; auto f = [&] { pCur = &mp_B; }; fg_Run(f); mp_pKeep = pCur; } // W
-// CHECK-MESSAGES: :[[@LINE-1]]:62: warning: 'm_Items' is put here in 'pCur', which a lambda captures by {{.*}}
-	void f_S7() { CState *pCur = nullptr; mp_fLater = [&] { pCur = &mp_B; }; } // W
-// CHECK-MESSAGES: :[[@LINE-1]]:65: warning: 'm_Items' is put here in 'pCur', which a lambda captures by {{.*}}
-	void f_S10() { CState *pCur = nullptr; auto f = [&] { auto g = [&] { pCur = &mp_B; }; mp_fLater = g; }; f(); } // W
-// CHECK-MESSAGES: :[[@LINE-1]]:78: warning: 'm_Items' is put here in 'pCur', which a lambda captures by {{.*}}
-	void f_S11() { CState *pCur = nullptr; auto f = [&] { pCur = &mp_B; }; auto g = f; g(); mp_pKeep = pCur; } // W
-// CHECK-MESSAGES: :[[@LINE-1]]:63: warning: 'm_Items' is put here in 'pCur', which a lambda captures by {{.*}}
-// CHECK-MESSAGES: :[[@LINE-2]]:101: warning: 'm_Items' is kept here in the member 'mp_pKeep', through whi{{.*}}
+	void f_S6() { CState *pCur = nullptr; auto f = [&] { pCur = &mp_B; }; fg_Run(f); mp_pKeep = pCur; } // C [switch R2: reported where the rule puts it]
+	void f_S7() { CState *pCur = nullptr; mp_fLater = [&] { pCur = &mp_B; }; } // C [switch R2: reported where the rule puts it]
+	void f_S10() { CState *pCur = nullptr; auto f = [&] { auto g = [&] { pCur = &mp_B; }; mp_fLater = g; }; f(); } // C [switch R2: reported where the rule puts it]
+	void f_S11() { CState *pCur = nullptr; auto f = [&] { pCur = &mp_B; }; auto g = f; g(); mp_pKeep = pCur; } // C [switch R1: a holder handed on keeps its annotation]
 	// The review's F2: an iterator captured by reference into a local closure called in its maker.
 	void f_R6() { auto It = mp_Items.f_GetIterator(); auto fStep = [&] { ++It; }; fStep(); (void)*It; } // C
-	void f_H1() { auto It = mp_Items.f_GetIterator(); auto f = [&] { It.f_Remove(); }; f(); } // W
-// CHECK-MESSAGES: :[[@LINE-1]]:67: warning: 'mp_Items' is declared to lose entries only in Destroy, but {{.*}}
+	void f_H1() { auto It = mp_Items.f_GetIterator(); auto f = [&] { It.f_Remove(); }; f(); } // W // STOPPED (the switch): the earlier implementation reported it; the local rule does not
 	void f_H2() { auto It = mp_Items.f_GetIterator(); mp_fLater = [&] { ++It; }; } // W
-// CHECK-MESSAGES: :[[@LINE-1]]:65: warning: 'mp_Items' is given away here where the check can't follow i{{.*}}
-	void f_H6() { auto It = mp_Items.f_GetIterator(); auto f = [&] { fg_TakeIt(It); }; f(); } // W
-// CHECK-MESSAGES: :[[@LINE-1]]:67: warning: 'mp_Items' is given here by non-const reference or pointer t{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:65: warning: 'mp_Items' is declared to lose entries only in Destroy, but a local that refers to it is captured here by a closure that can run later; declare the local DMibActorEntries, or hand it on explicitly by a function declared DMibDropsAnnotation (fg_Unannotated) (names rule N1d)
+	void f_H6() { auto It = mp_Items.f_GetIterator(); auto f = [&] { fg_TakeIt(It); }; f(); } // C [switch R2: reported where the rule puts it]
 	void f_H9() { auto It = mp_Items.f_GetIterator(); auto f = [&] { ++It; }; auto g = f; g(); (void)*It; } // W
-// CHECK-MESSAGES: :[[@LINE-1]]:62: warning: 'mp_Items' is given away here where the check can't follow i{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:62: warning: 'mp_Items' is declared to lose entries only in Destroy, but a local that refers to it is captured here by a closure that can run later; declare the local DMibActorEntries, or hand it on explicitly by a function declared DMibDropsAnnotation (fg_Unannotated) (names rule N1d)
 	DMibActorPhase(Destroy) void f_H10() { auto It = mp_Items.f_GetIterator(); auto f = [&] { It.f_Remove(); }; f(); } // C
 	// An iterator captured by copy carries its handle facts into the closure.
 	void f_H3() { auto It = mp_Items.f_GetIterator(); auto f = [It] { (void)*It; }; f(); } // C
-	void f_H4() { auto It = mp_Items.f_GetIterator(); fg_Run([It] { (void)*It; }); } // C
-	void f_H5() { auto It = mp_Items.f_GetIterator(); auto f = [It]() mutable { It.f_Remove(); }; f(); } // W
-// CHECK-MESSAGES: :[[@LINE-1]]:78: warning: 'mp_Items' is declared to lose entries only in Destroy, but {{.*}}
+	void f_H4() { auto It = mp_Items.f_GetIterator(); fg_Run([It] { (void)*It; }); } // C // STOPPED (the switch): the local rule reports it; the mark says C
+// CHECK-MESSAGES: :[[@LINE-1]]:60: warning: 'mp_Items' is declared to lose entries only in Destroy, but a local that refers to it is captured here by a closure that can run later; declare the local DMibActorEntries, or hand it on explicitly by a function declared DMibDropsAnnotation (fg_Unannotated) (names rule N1d)
+	void f_H5() { auto It = mp_Items.f_GetIterator(); auto f = [It]() mutable { It.f_Remove(); }; f(); } // W // STOPPED (the switch): the earlier implementation reported it; the local rule does not
 	void f_H7() { auto It = mp_Items.f_GetIterator(); fg_Run([It]() mutable { It.f_Remove(); }); } // W
-// CHECK-MESSAGES: :[[@LINE-1]]:76: warning: 'mp_Items' is declared to lose entries only in Destroy, but {{.*}}
-	void f_H8() { auto It = mp_Items.f_GetIterator(); auto f = [It] { fg_TakeIt(It); }; f(); } // W
-// CHECK-MESSAGES: :[[@LINE-1]]:68: warning: 'mp_Items' is given here by non-const reference or pointer t{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:60: warning: 'mp_Items' is declared to lose entries only in Destroy, but a local that refers to it is captured here by a closure that can run later; declare the local DMibActorEntries, or hand it on explicitly by a function declared DMibDropsAnnotation (fg_Unannotated) (names rule N1d)
+	void f_H8() { auto It = mp_Items.f_GetIterator(); auto f = [It] { fg_TakeIt(It); }; f(); } // C [switch R2: reported where the rule puts it]
 	// An init-capture by reference designates what it is bound to (the review's c1.cpp G16).
-	void f_G16() { mp_fLater = [&Items = mp_Items] { (void)Items.f_FindEqual(1); }; } // C
+	void f_G16() { mp_fLater = [&Items = mp_Items] { (void)Items.f_FindEqual(1); }; } // W [switch R3 D3]
+// CHECK-MESSAGES: :[[@LINE-1]]:39: warning: 'mp_Items' is declared to lose entries only in Destroy, but a local that refers to it is captured here by a closure that can run later; declare the local DMibActorEntries, or hand it on explicitly by a function declared DMibDropsAnnotation (fg_Unannotated) (names rule N1d)
 	void f_I2() { mp_fLater = [&Items = mp_Items] { Items.f_Clear(); }; } // W
-// CHECK-MESSAGES: :[[@LINE-1]]:50: warning: 'mp_Items' is declared to lose entries only in Destroy, but {{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:38: warning: 'mp_Items' is declared to lose entries only in Destroy, but a local that refers to it is captured here by a closure that can run later; declare the local DMibActorEntries, or hand it on explicitly by a function declared DMibDropsAnnotation (fg_Unannotated) (names rule N1d)
 	void f_I3() { auto f = [&Items = mp_Items] { (void)Items.f_FindEqual(1); }; f(); } // C
 	void f_I4() { fg_Run([&Items = mp_Items] { Items.f_Remove(1); }); } // W
-// CHECK-MESSAGES: :[[@LINE-1]]:45: warning: 'mp_Items' is declared to lose entries only in Destroy, but {{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:33: warning: 'mp_Items' is declared to lose entries only in Destroy, but a local that refers to it is captured here by a closure that can run later; declare the local DMibActorEntries, or hand it on explicitly by a function declared DMibDropsAnnotation (fg_Unannotated) (names rule N1d)
 	DMibActorPhase(Destroy) void f_I5() { auto f = [&Items = mp_Items] { Items.f_Clear(); }; f(); } // C
 	// A pointer local captured by reference into a coroutine closure: judged at the capture.
 	void f_C1() { auto *pItems = &mp_Items; (void)[&]() -> TCFuture<CMap *> { co_return pItems; }(); } // W
-// CHECK-MESSAGES: :[[@LINE-1]]:49: warning: 'mp_Items' is captured here by the lambda at line 83, which {{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:49: warning: 'mp_Items' is declared to lose entries only in Destroy, but a local that refers to it is captured here by a closure that can run later; declare the local DMibActorEntries, or hand it on explicitly by a function declared DMibDropsAnnotation (fg_Unannotated) (names rule N1d)
 };

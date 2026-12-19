@@ -24,7 +24,7 @@ struct CApp : CPhaseActor
 	DMibActorPhase(Destroy) TCFuture<int> fp_Destroy() override
 	{
 		[g_pObjTaker take:mp_Items];
-// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Items' is given away here, to 'take:', where the check can't follow it{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:21: warning: 'mp_Items' is declared to lose entries only in Destroy, but it is given here to code that can't be named (names rule N1d)
 		co_return 0;
 	}
 	CState mp_State;
@@ -32,19 +32,18 @@ struct CApp : CPhaseActor
 	{
 		[g_pObjTaker read:mp_Items]; // C: by a reference to const, read
 		[g_pObjTaker readState:&mp_State]; // C: a holder by a pointer to const
-		[g_pObjTaker takeState:&mp_State]; // W: a holder by a non-const pointer, given away
-// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'm_Items' is given away here, to 'takeState:', where the check can't follow it{{.*}}
+		[g_pObjTaker takeState:&mp_State]; // C: a holder by a non-const pointer, given away [switch R2: reported where the rule puts it]
 		if ([g_pObjTaker count] > 0) // C: what a message gives is no view
 			mp_Items.f_FindEqual(CStr());
 	}
 	void f_Normal()
 	{
 		[g_pObjTaker take:mp_Items];
-// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Items' is given away here, to 'take:', where the check can't follow it{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:21: warning: 'mp_Items' is declared to lose entries only in Destroy, but it is given here to code that can't be named (names rule N1d)
 	}
 	CApp()
 	{
 		[g_pObjTaker take:mp_Items];
-// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Items' is given away here, to 'take:', where the check can't follow it{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:21: warning: 'mp_Items' is declared to lose entries only in Destroy, but it is given here to code that can't be named (names rule N1d)
 	}
 };

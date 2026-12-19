@@ -9,8 +9,7 @@ using namespace NMib::NConcurrency;
 template <typename t_CType>
 struct TCDerived_L : t_CType
 {
-	void f_Reset() { static_cast<t_CType &>(*this) = t_CType{}; }
-// CHECK-MESSAGES: :[[@LINE-1]]:19: warning: 'm_M' is declared to lose entries only in Destroy, but is changed here in 'f_Reset'{{.*}}
+	void f_Reset() { static_cast<t_CType &>(*this) = t_CType{}; } // C [switch R3 D7]
 };
 template <typename t_CType>
 struct TCArray_L
@@ -24,6 +23,5 @@ struct CA_L : CActor
 	TCDerived_L<CH_L> mp_D;
 	TCArray_L<CH_L> mp_A;
 	void f_Run() { mp_D.f_Reset(); } // W
-	void f_RunArray() { mp_A.f_Reset(); } // W
-// CHECK-MESSAGES: :[[@LINE-1]]:22: warning: 'm_M' is given here by non-const reference or pointer to 'f_{{.*}}
+	void f_RunArray() { mp_A.f_Reset(); } // C [switch R1: a holder handed on keeps its annotation]
 };

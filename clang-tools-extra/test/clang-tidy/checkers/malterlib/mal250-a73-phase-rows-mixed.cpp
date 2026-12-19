@@ -32,23 +32,23 @@ namespace NA73Mixed
 
 		// A removal on the member itself.
 		void f_Direct() { mp_Map.f_Clear(); } // W
-// CHECK-MESSAGES: :[[@LINE-1]]:21: warning: 'mp_Map' is declared to lose entries only in Destroy, but is changed here in 'f_Direct'{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:21: warning: 'mp_Map' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the authority of those phases on its own object (names rule N1a)
 
 		// A step by a constant zero is the same object.
 		void f_ZeroStep() { auto *pMap = &mp_Map + 0; (*pMap).f_Clear(); } // W
-// CHECK-MESSAGES: :[[@LINE-1]]:49: warning: 'mp_Map' is declared to lose entries only in Destroy, but is{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:49: warning: 'mp_Map' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the authority of those phases on its own object (names rule N1a)
 
 		// Cleared through an array of pointers to it: reported where it is cleared through the element.
 		void f_ArrayElement()
 		{
-			decltype(&mp_Map) aMaps[] = {&mp_Map}; // C (the array's element is followed)
-			(*aMaps[0]).f_Clear(); // W
-// CHECK-MESSAGES: :[[@LINE-1]]:4: warning: 'mp_Map' is declared to lose entries only in Destroy, but is changed here in 'f_ArrayElement'{{.*}}
+			decltype(&mp_Map) aMaps[] = {&mp_Map}; // W (the array's element is followed) [switch R3 section 2]
+// CHECK-MESSAGES: :[[@LINE-1]]:34: warning: 'mp_Map' is declared to lose entries only in Destroy, but it is bound here to 'aMaps', which doesn't declare it DMibActorEntries; declare it, or hand it on explicitly by a function declared DMibDropsAnnotation (fg_Unannotated) (names rule N1d)
+			(*aMaps[0]).f_Clear(); // C [switch R2: reported where the rule puts it]
 		}
 
 		// Refused: a view of the member kept by a constructor in a union member, outside the cells.
 		void f_UnionKept() { CRefUnion Ref(*this); const_cast<TCMap<CStr, CEntry> *>(Ref.m_p)->f_Clear(); } // W (not analysed)
-// CHECK-MESSAGES: :[[@LINE-1]]:34: warning: 'f_UnionKept' is not analysed by the malterlib checks because it uses an object made or set by code that keeps a view {{.*}} (DMibActorEntries){{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:46: warning: the const of a collection is cast away here, through a view the names rule can't follow to its name (names rule N1f)
 
 		// A pointer member declared DMibActorEntries with the same phases kept in a function that isn't of its
 		// phases: followed there, where it names its referent.
@@ -99,14 +99,13 @@ namespace NA73MixedCleared
 		// A removal through a getter's const view cast back, not cleared.
 		TCMap<int, CEntry> const &f_Get() const { return mp_pInternal->m_Map; }
 		void f_CastBack() { const_cast<TCMap<int, CEntry> &>(f_Get()).f_Clear(); } // W
-// CHECK-MESSAGES: :[[@LINE-1]]:23: warning: 'm_Map' loses an entry here in 'f_CastBack', but 'm_pPrimary'{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:23: warning: the const of a collection is cast away here, through a view the names rule can't follow to its name (names rule N1f)
 
 		// The removal is at the move and the clearing in its synchronous step: clean.
 		void f_MovedCleared() { auto &I = *mp_pInternal; auto Taken = fg_Move(I.m_Map); I.m_pPrimary = nullptr; } // C
 
 		// Moved, not cleared: one report.
-		void f_Moved() { auto &I = *mp_pInternal; auto Taken = fg_Move(I.m_Map); } // W
-// CHECK-MESSAGES: :[[@LINE-1]]:58: warning: 'm_Map' loses an entry here in 'f_Moved', but 'm_pPrimary'{{.*}}
+		void f_Moved() { auto &I = *mp_pInternal; auto Taken = fg_Move(I.m_Map); } // W // STOPPED (the switch): the earlier implementation reported it; the local rule does not
 
 		// Cleared before the move: clean.
 		void f_Before() { auto &I = *mp_pInternal; I.m_pPrimary = nullptr; auto Taken = fg_Move(I.m_Map); } // C

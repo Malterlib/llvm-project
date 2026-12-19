@@ -574,90 +574,6 @@ public:
   bool capturedRead(const CInstruction &Made) const;
 
 private:
-  /// Whether a construction by a constructor with a body in the unit makes
-  /// the frame object of \p Key (its target one of its places).
-  bool constructedByBody(
-      const std::tuple<uint8_t, const void *, unsigned> &Key) const {
-    for (const CBlock &Block : IR.Blocks)
-      for (const CInstruction &Made : Block.Instructions) {
-        const auto *Constructor =
-            dyn_cast_or_null<CXXConstructorDecl>(Made.Declaration);
-        // (A constructor written with a body, or a copy or move one the
-        // compiler defines: what it copies is the cells' content too.)
-        if (Made.Op != EOp::Construct || !Constructor ||
-            !(Constructor->isUserProvided()
-                  ? Constructor->hasBody()
-                  : Constructor->isCopyOrMoveConstructor() &&
-                        Constructor->isDefined()))
-          continue;
-        if ((Made.Target.Kind == EOperand::Place ||
-             Made.Target.Kind == EOperand::Object) &&
-            Made.Target.Id < IR.Places.size() &&
-            wholeOrElement(IR.Places[Made.Target.Id], Key))
-          return true;
-      }
-    // (Assigned by a copy or move assignment with a body or one the compiler
-    // defines: what it copies is the cells' content too.)
-    for (const CBlock &Block : IR.Blocks)
-      for (const CInstruction &Made : Block.Instructions) {
-        const auto *Assignment =
-            dyn_cast_or_null<CXXMethodDecl>(Made.Declaration);
-        if (Made.Op != EOp::Call || !Assignment || Made.Operands.empty() ||
-            !(Assignment->isCopyAssignmentOperator() ||
-              Assignment->isMoveAssignmentOperator()) ||
-            !Assignment->isDefined())
-          continue;
-        const COperand &Object = Made.Operands[0];
-        if ((Object.Kind == EOperand::Place ||
-             Object.Kind == EOperand::Address ||
-             Object.Kind == EOperand::Object) &&
-            Object.Id < IR.Places.size() &&
-            wholeOrElement(IR.Places[Object.Id], Key))
-          return true;
-      }
-    return false;
-  }
-  /// Of the phase rows (D2): whether the object \p Key is a closure made
-  /// here (an `mkclosure` into it) that is called where it is held: the
-  /// object of a direct call of its own class's call operator. Its captures,
-  /// stored into it at the making, are what a call of it translates the
-  /// body's summary through.
-  bool madeAsCalledClosure(
-      const std::tuple<uint8_t, const void *, unsigned> &Key) const {
-    const CXXRecordDecl *Closure = nullptr;
-    for (const CBlock &Block : IR.Blocks)
-      for (const CInstruction &Made : Block.Instructions)
-        if (Made.Op == EOp::MkClosure &&
-            (Made.Target.Kind == EOperand::Place ||
-             Made.Target.Kind == EOperand::Object) &&
-            Made.Target.Id < IR.Places.size() &&
-            wholeOrElement(IR.Places[Made.Target.Id], Key))
-          if (const auto *Class =
-                  dyn_cast_or_null<CXXRecordDecl>(Made.Declaration);
-              Class && Class->isLambda())
-            Closure = Class;
-    if (!Closure)
-      return false;
-    for (const CBlock &Block : IR.Blocks)
-      for (const CInstruction &Made : Block.Instructions) {
-        const auto *Operator = dyn_cast_or_null<CXXMethodDecl>(Made.Declaration);
-        if (Made.Op != EOp::Call ||
-            static_cast<ECall>(Made.Kind) != ECall::Direct || !Operator ||
-            Operator->getOverloadedOperator() != OO_Call ||
-            Operator->getParent()->getCanonicalDecl() !=
-                Closure->getCanonicalDecl() ||
-            Made.Operands.empty())
-          continue;
-        const COperand &Object = Made.Operands[0];
-        if ((Object.Kind == EOperand::Place ||
-             Object.Kind == EOperand::Address ||
-             Object.Kind == EOperand::Object) &&
-            Object.Id < IR.Places.size() &&
-            wholeOrElement(IR.Places[Object.Id], Key))
-          return true;
-      }
-    return false;
-  }
   /// Whether \p Into is the object \p Key names or an element of it (an
   /// array of objects).
   static bool wholeOrElement(
@@ -718,8 +634,8 @@ private:
 bool CCellPass::lentForTheCall(const CInstruction &Made, unsigned iOperand,
                                unsigned Object, const FunctionDecl *Callee,
                                ECallForm Form) const {
-  // The lowering decided the old engine's condition (LentOperands): a const
-  // view of the whole local, bound to a reference parameter that isn't
+  // The lowering decided the condition (LentOperands, by keptBeyondCall): a
+  // const view of the whole local, bound to a reference parameter that isn't
   // declared to keep it or to take its const away, of a callee with no body
   // here. The callee can't change the local through it, and keeps nothing
   // the caller can't see. What remains is the pass's own invariant (no
@@ -822,17 +738,6 @@ void CCellPass::objects() {
     // call of it translates its body's summary through what it captured.)
     bool bMadeByBody = false;
     bool bCalledClosure = false;
-    if (Kind == ECellKind::None && IR.bListFacts && !bTooDeep && !bTooLarge &&
-        isConstructedCellShape(Type) && !holdsTrustedHandle(Type, Types) &&
-        cellDepth(Type.getCanonicalType()) <= CellDepthLimit &&
-        cellCount(Type) <= CellCountLimit) {
-      if (constructedByBody(Key))
-        bMadeByBody = true;
-      else if (madeAsCalledClosure(Key))
-        bCalledClosure = true;
-      if (bMadeByBody || bCalledClosure)
-        Kind = ECellKind::Aggregate;
-    }
     if (bTooDeep && Deep.insert(Key).second)
       ++Plan.DeepObjects;
     if (Kind != ECellKind::None || (bTooLarge && Large.insert(Key).second)) {
@@ -1316,7 +1221,7 @@ void CCellPass::classify(unsigned Block, unsigned Index) {
                                Plan.Objects[Object].Place))
           continue;
         // (f) a local lent for the call alone, by reference to const to a
-        // callee that doesn't keep it (the old engine's keptBeyondCall).
+        // callee that doesn't keep it (keptBeyondCall).
         if (lentForTheCall(Made, iOperand, Object, Callee, ECallForm::Call))
           continue;
         take(Object, "8 call argument", Block, Index);

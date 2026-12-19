@@ -78,14 +78,14 @@ namespace NKinds
 		void f_SetNotCleared(CStr _Key)
 		{
 			m_Set.f_Remove(_Key); // W
-			// CHECK-MESSAGES: :[[@LINE-1]]:4: warning: 'm_Set' loses an entry here in 'f_SetNotCleared', but 'm_pSet', declared to be cleared with the entry it points to (DMibActorEntryCleared), isn't cleared in the same synchronous step; {{.*}}
+			// CHECK-MESSAGES: :[[@LINE-1]]:4: warning: 'm_Set' loses an entry here, but 'm_pSet', declared to be cleared with the entry it points to (DMibActorEntryCleared), isn't set to null on every way to it with nothing that can set it again between, or on every way from it before anything can read it (names rule N4)
 		}
 		void f_SetCallBetween(CStr _Key)
 		{
 			m_pSet = nullptr;
 			fg_Other();
 			m_Set.f_Remove(_Key); // W
-			// CHECK-MESSAGES: :[[@LINE-1]]:4: warning: 'm_Set' loses an entry here in 'f_SetCallBetween', but 'm_pSet', declared to be cleared {{.*}}
+			// CHECK-MESSAGES: :[[@LINE-1]]:4: warning: 'm_Set' loses an entry here, but 'm_pSet', declared to be cleared with the entry it points to (DMibActorEntryCleared), isn't set to null on every way to it with nothing that can set it again between, or on every way from it before anything can read it (names rule N4)
 		}
 		void f_SetStore(CStr _Key)
 		{
@@ -104,7 +104,7 @@ namespace NKinds
 		void f_IntsNotCleared()
 		{
 			m_Ints.f_Clear(); // W
-			// CHECK-MESSAGES: :[[@LINE-1]]:4: warning: 'm_Ints' loses an entry here in 'f_IntsNotCleared', but 'm_pInt', declared to be cleared {{.*}}
+			// CHECK-MESSAGES: :[[@LINE-1]]:4: warning: 'm_Ints' loses an entry here, but 'm_pInt', declared to be cleared with the entry it points to (DMibActorEntryCleared), isn't set to null on every way to it with nothing that can set it again between, or on every way from it before anything can read it (names rule N4)
 		}
 		void f_PooledCleared(int _Key)
 		{
@@ -114,7 +114,7 @@ namespace NKinds
 		void f_PooledNotCleared(int _Key)
 		{
 			m_Pooled.f_Remove(_Key); // W
-			// CHECK-MESSAGES: :[[@LINE-1]]:4: warning: 'm_Pooled' loses an entry here in 'f_PooledNotCleared', but 'm_pPooled', declared to be cleared {{.*}}
+			// CHECK-MESSAGES: :[[@LINE-1]]:4: warning: 'm_Pooled' loses an entry here, but 'm_pPooled', declared to be cleared with the entry it points to (DMibActorEntryCleared), isn't set to null on every way to it with nothing that can set it again between, or on every way from it before anything can read it (names rule N4)
 		}
 	};
 
@@ -133,7 +133,7 @@ namespace NKinds
 		void f_Prune()
 		{
 			mp_Set.f_Clear(); // W
-			// CHECK-MESSAGES: :[[@LINE-1]]:4: warning: 'mp_Set' is declared to lose entries only in Destroy, but is changed here in 'f_Prune'; {{.*}}
+			// CHECK-MESSAGES: :[[@LINE-1]]:4: warning: 'mp_Set' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the authority of those phases on its own object (names rule N1a)
 		}
 	};
 }
@@ -171,13 +171,13 @@ namespace NThroughPointer
 		{
 			CMap *pMap = &mp_Map;
 			(void)fg_Move(*pMap).f_Xor(_Other); // W
-			// CHECK-MESSAGES: :[[@LINE-1]]:10: warning: 'mp_Map' is declared to lose entries only in Destroy, but is changed here in 'f_Consumed'; {{.*}}
+			// CHECK-MESSAGES: :[[@LINE-1]]:18: warning: 'mp_Map' is declared to lose entries only in Destroy, but it is given here by non-const reference or pointer to 'fg_Move', whose parameter '_Value', which doesn't declare it DMibActorEntries; declare it, or hand it on explicitly by a function declared DMibDropsAnnotation (fg_Unannotated) (names rule N1d)
 		}
 		void f_Removed(int _Key)
 		{
 			CMap *pMap = &mp_Map;
 			pMap->f_Remove(_Key); // W
-			// CHECK-MESSAGES: :[[@LINE-1]]:4: warning: 'mp_Map' is declared to lose entries only in Destroy, but is changed here in 'f_Removed'; {{.*}}
+			// CHECK-MESSAGES: :[[@LINE-1]]:4: warning: 'mp_Map' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Remove' here without the authority of those phases on its own object (names rule N1a)
 		}
 	};
 }

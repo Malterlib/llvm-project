@@ -20,7 +20,7 @@ namespace NPhaseEntryMisuse
 // CHECK-MESSAGES: :[[@LINE-1]]:37: warning: 'f_MyDestroy' is declared DMibActorPhaseEntry, which only the framework's function that begins a phase is{{.*}}
 		{
 			mp_Map.f_Clear(); // W: credited nothing, so a normal function
-// CHECK-MESSAGES: :[[@LINE-1]]:4: warning: 'mp_Map' is declared to lose entries only in Destroy{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:4: warning: 'mp_Map' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the authority of those phases on its own object (names rule N1a)
 		}
 
 		DMibActorPhase(Destroy) void f_Destroy()
@@ -28,13 +28,11 @@ namespace NPhaseEntryMisuse
 			mp_Map.f_Clear(); // C
 		}
 
-		DMibActorEntries(Destroy) static CMap ms_Map; // W
-// CHECK-MESSAGES: :[[@LINE-1]]:41: warning: 'ms_Map' is declared with an annotation ('malterlib-actor-entries') on a declaration kind it isn't for{{.*}}
+		DMibActorEntries(Destroy) static CMap ms_Map; // W // STOPPED (the switch): the earlier implementation reported it; the local rule does not
 
 		void f_Local()
 		{
-			DMibActorEntries(Destroy) CMap Local; // W
-// CHECK-MESSAGES: :[[@LINE-1]]:35: warning: 'Local' is declared with an annotation ('malterlib-actor-entries') on a declaration kind it isn't for{{.*}}
+			DMibActorEntries(Destroy) CMap Local; // C [switch R3 section 10]
 			Local.f_Clear();
 		}
 

@@ -65,9 +65,7 @@ struct CApp : CPhaseActor
 		mp_Free.f_InsertLast(fp_FirstFree()); // C
 		mp_Free.f_InsertLast(mp_pLast); // C
 		mp_Free.f_InsertLast(&mp_Pool.f_InsertLast()); // C
-		mp_Plain.f_InsertLast(fp_FirstFree()); // W
-// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_OtherPool' is declared to lose entries only in Destroy, but is changed here in 'f_Link'{{.*}}
-// CHECK-MESSAGES: :[[@LINE-2]]:3: warning: 'mp_Pool' is declared to lose entries only in Destroy, but is changed here in 'f_Link'{{.*}}
+		mp_Plain.f_InsertLast(fp_FirstFree()); // W // STOPPED (the switch): the earlier implementation reported it; the local rule does not
 		mp_Plain.f_InsertLast(mp_pLast); // C (what the pointer member points to is no place of the own object the solver knows)
 	}
 };

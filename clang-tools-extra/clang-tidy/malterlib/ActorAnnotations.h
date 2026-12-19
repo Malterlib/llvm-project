@@ -82,6 +82,10 @@ inline constexpr llvm::StringLiteral AnnotationReturnsGivenThreadLocal =
     "malterlib-returns-given-thread-local";
 inline constexpr llvm::StringLiteral AnnotationReturnsPart =
     "malterlib-returns-part";
+/// On a parameter: the function gives back what that argument designates
+/// (`DMibForwardsArgument`).
+inline constexpr llvm::StringLiteral AnnotationForwardsArgument =
+    "malterlib-forwards-argument";
 inline constexpr llvm::StringLiteral AnnotationNotGivenBack =
     "malterlib-not-given-back";
 /// On a function: what it is given loses every annotation of what it names,
@@ -166,6 +170,9 @@ inline constexpr llvm::StringLiteral BuiltInNodeStableContainers =
 /// declaration of it, and for a member function on a function it overrides.
 /// None when it isn't annotated.
 std::optional<unsigned> annotatedPhases(const Decl *D, llvm::StringRef Kind);
+
+/// The phases \p Attribute (an annotation of the phase annotations) names.
+unsigned phasesOfAnnotation(const AnnotateAttr *Attribute);
 
 /// Of an annotation whose arguments name phases (DMibActorEntries,
 /// DMibActorPhase, DMibActorPhaseEntry, DMibActorPhaseFlag,
@@ -323,6 +330,14 @@ bool returnsPartOfObject(const FunctionDecl *Function);
 /// on any declaration of it or of what it was instantiated from: what the
 /// function returns is that argument or a part of it by containment, or null.
 bool returnsPartOfParameter(const FunctionDecl *Function, unsigned iParameter);
+
+/// Whether what \p Function returns refers to the argument of its parameter
+/// \p iParameter, by the parameter's declaration: `DMibForwardsArgument`
+/// (the argument itself) or `DMibReturnsPart` (returnsPartOfParameter: the
+/// argument or a part of it), on any declaration of the function or of what
+/// it was instantiated from. The two spellings mean the same to every rule
+/// that asks it: the result designates what the argument designates.
+bool resultRefersToParameter(const FunctionDecl *Function, unsigned iParameter);
 
 /// Whether the parameter \p iParameter of \p Function is `DMibNotGivenBack`,
 /// as the declaration rules count it (statedAnnotation: on its first

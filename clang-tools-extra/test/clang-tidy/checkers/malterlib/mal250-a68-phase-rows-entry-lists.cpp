@@ -34,16 +34,15 @@ struct CPoolApp : CPhaseActor
 	CE **mp_ppKept = nullptr;
 	CE *mp_pEntry = nullptr;
 	void f_U1() { mp_pKept = &mp_Pool.mp_Count; } // W (its representation, an anonymous union's member)
-// CHECK-MESSAGES: :[[@LINE-1]]:27: warning: 'mp_Pool' is kept here in the member 'mp_pKept', through whi{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:27: warning: 'mp_Pool' is declared to lose entries only in Destroy, but a data member of it is named here, its representation (names rule N1f)
 	void f_U4() { mp_pKept = &mp_Pool.f_CountRef(); } // W (a reference to its own data: given away)
-// CHECK-MESSAGES: :[[@LINE-1]]:27: warning: 'mp_Pool' is kept here in the member 'mp_pKept', through whi{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:28: warning: 'mp_Pool' is declared to lose entries only in Destroy, but it is stored here into 'mp_pKept', which doesn't declare it DMibActorEntries; declare it, or hand it on explicitly by a function declared DMibDropsAnnotation (fg_Unannotated) (names rule N1d)
 	void f_U5() { fg_SetInt(mp_Pool.f_SizePtr()); } // W
-// CHECK-MESSAGES: :[[@LINE-1]]:16: warning: 'mp_Pool' is declared to lose entries only in Destroy, but {{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:26: warning: 'mp_Pool' is declared to lose entries only in Destroy, but it is given here by non-const reference or pointer to 'fg_SetInt', whose parameter '_pValue', which doesn't declare it DMibActorEntries; declare it, or hand it on explicitly by a function declared DMibDropsAnnotation (fg_Unannotated) (names rule N1d)
 	void f_U6() { mp_ppKept = mp_Pool.f_FirstSlot(); } // W
-// CHECK-MESSAGES: :[[@LINE-1]]:28: warning: 'mp_Pool' is kept here in the member 'mp_ppKept', through wh{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:28: warning: 'mp_Pool' is declared to lose entries only in Destroy, but it is stored here into 'mp_ppKept', which doesn't declare it DMibActorEntries; declare it, or hand it on explicitly by a function declared DMibDropsAnnotation (fg_Unannotated) (names rule N1d)
 	void f_U8() { mp_pEntry = mp_Pool.f_Lookup(1); } // C (an entry kept)
-	void f_U9() { mp_pEntry = mp_Pool.f_Find(1); } // W (unlisted: a view of its representation, kept)
-// CHECK-MESSAGES: :[[@LINE-1]]:28: warning: 'mp_Pool' is kept here in the member 'mp_pEntry', through wh{{.*}}
+	void f_U9() { mp_pEntry = mp_Pool.f_Find(1); } // C (unlisted: a view of its representation, kept) [switch R2: reported where the rule puts it]
 	void f_U10() { mp_Pool.f_Lookup(1)->m_V = 1; } // C (an entry written)
 };
 namespace NMine
@@ -73,9 +72,9 @@ struct CKeyApp : CPhaseActor
 	void f_K5() { auto Key = fg_RandomID(mp_Owned); mp_Owned[Key]; mp_Owned.f_Remove(Key); } // C
 	// Not added: W (the hint isn't the key; an unlisted function adds nothing).
 	void f_K6() { auto Key = fg_RandomID(mp_Owned); mp_Owned.f_Remove(Key); } // W
-// CHECK-MESSAGES: :[[@LINE-1]]:50: warning: 'mp_Owned' is declared to lose entries only in Destroy, but {{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:50: warning: 'mp_Owned' is declared to lose entries only in Destroy and by the calls that added them, but it loses or moves entries by 'f_Remove' here by a key that isn't proven the fresh key this call added the entry by; declare the key where it crosses a boundary DMibActorEntryKey(mp_Owned) (names rule N5)
 	void f_K7() { auto Key = fg_RandomID(mp_Owned); mp_Owned.f_InsertWithHint(&Key, NMib::NStr::CStr()); mp_Owned.f_Remove(Key); } // W
-// CHECK-MESSAGES: :[[@LINE-1]]:103: warning: 'mp_Owned' is declared to lose entries only in Destroy, but {{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:103: warning: 'mp_Owned' is declared to lose entries only in Destroy and by the calls that added them, but it loses or moves entries by 'f_Remove' here by a key that isn't proven the fresh key this call added the entry by; declare the key where it crosses a boundary DMibActorEntryKey(mp_Owned) (names rule N5)
 	void f_K8() { auto Key = fg_RandomID(mp_Owned); mp_Owned.f_InsertNamed(Key); mp_Owned.f_Remove(Key); } // W
-// CHECK-MESSAGES: :[[@LINE-1]]:79: warning: 'mp_Owned' is declared to lose entries only in Destroy, but {{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:79: warning: 'mp_Owned' is declared to lose entries only in Destroy and by the calls that added them, but it loses or moves entries by 'f_Remove' here by a key that isn't proven the fresh key this call added the entry by; declare the key where it crosses a boundary DMibActorEntryKey(mp_Owned) (names rule N5)
 };

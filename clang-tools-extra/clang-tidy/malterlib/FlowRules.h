@@ -20,6 +20,7 @@
 
 #include "FlowContracts.h"
 #include "FlowSolver.h"
+#include "LocalEntries.h"
 #include "llvm/ADT/ArrayRef.h"
 #include "llvm/ADT/DenseSet.h"
 #include "llvm/ADT/SmallSet.h"
@@ -86,6 +87,11 @@ enum class EAnnotation : uint8_t {
   /// declared `DMibKeepsArgument` keeps nothing of what it is given, in the
   /// callee's own body.
   KeepsArgument,
+  /// `DMibActorEntries(Phases)`, the local rule: every name of an annotated
+  /// collection followed within one function body, each use judged by what
+  /// is done with it; at every boundary the receiving declaration decides
+  /// (CVerification::localUses).
+  LocalEntries,
 };
 
 /// The cell of the table a row is in (CONTRACTS.md §2).
@@ -194,19 +200,6 @@ enum class ESite : uint8_t {
   /// declared `DMibSetInConstructor` by value, outside the constructors and the
   /// destructor of its class acting on `This` (FixedHolder).
   HolderChanged,
-  /// A removal from a member some pointer of its class is declared
-  /// `DMibActorEntryCleared` of: what the phase rows find a removal of it
-  /// (CVerification::entriesCleared), outside a constructor or the
-  /// destructor of the member's class acting on its object.
-  Removal,
-  /// What a collection declared `DMibActorEntries` loses entries by (the
-  /// phase rows' sinks 1 to 3): a call whose list effect on an operand
-  /// designating it removes, moves its elements or consumes it
-  /// (CInstruction::ListEffects); an operand designating it bound to an
-  /// rvalue reference or consumed by the callee's declaration (RvalueBound);
-  /// an end of its lifetime or an object made where it is (`endlife`,
-  /// `ends`, a construct at a pointer's target).
-  EntriesLost,
   // Call (3).
   /// A parameter is checked at the call (the Argument sink); a result as a
   /// source; never through `DMibReturnsPart`.
@@ -244,12 +237,9 @@ enum class ESite : uint8_t {
   /// parameter or a callee that runs after the call returns; reported in
   /// constructors too (CONTRACTS.md §2.2 (4)).
   FixedViewLeaves,
-  /// The phase rows' hand-outs: a changeable view of a collection declared
-  /// `DMibActorEntries` that leaves what the solver follows (stored into
-  /// memory, returned, given to a parameter by a changeable reference or
-  /// pointer, converted to an integer or to other bytes, given to what no
-  /// list follows, to what the lowering can't tell).
-  EntriesHandedOut,
+  /// Of the local rule: each use of a name of an annotated collection
+  /// (CVerification::localUses).
+  LocalUse,
 };
 
 /// What a sink must prove of the value given.
@@ -267,8 +257,8 @@ enum class EProof : uint8_t {
   /// makes nothing of these rows.
   ThreadLocal,
   /// `partOf` the root of the function's `DMibReturnsPart` (§2.0.1, §2.9
-  /// (2)): a value form of the closed list as the old engine accepts it,
-  /// judged on the forms alone; the solver makes nothing of these rows.
+  /// (2)): a value form of the closed list, judged on the forms alone; the
+  /// solver makes nothing of these rows.
   Part,
   /// Derived from nothing in G(p) of each parameter declared
   /// `DMibNotGivenBack` (SOLVER.md §9g): a value form of the closed list,
@@ -278,8 +268,8 @@ enum class EProof : uint8_t {
   NotGivenBack,
   /// Every use of Kept(f) in the annotated body consumed by a vouching callee
   /// or an awaited call (SOLVER.md §9h): its copies, moves and forwards
-  /// followed as the old engine follows them, on the IR's def-use alone; the
-  /// solver makes nothing of these rows.
+  /// followed on the IR's def-use alone; the solver makes nothing of these
+  /// rows.
   KeepsGivenFunction,
   /// Every use of the parameter's value in the annotated body consumed by a
   /// call of it or a parameter declared the same, followed as
@@ -342,42 +332,40 @@ llvm::ArrayRef<CRow> runsInPlaceRows();
 /// malterlib-actor-phase; the credit ("stable") is
 /// malterlib-coroutine-actor-reference's.
 llvm::ArrayRef<CRow> fixedMemberRows();
-/// The rows of `DMibActorEntryCleared`: each removal from the member it names
-/// (verified by malterlib-actor-phase; its stores and loads are the entries
-/// rows').
-llvm::ArrayRef<CRow> entryClearedRows();
 /// The row of the axiom (EAnnotation::KeepsArgument): a parameter by
 /// reference or pointer to const not declared `DMibKeepsArgument` kept in
 /// its function's body (malterlib-actor-phase).
 llvm::ArrayRef<CRow> keptArgumentRows();
-/// The phase rows of `DMibActorEntries` (run only with
-/// malterlib-actor-phase's debug option DebugPhaseRows): each removal from an
-/// annotated collection outside the functions its phases allow.
-llvm::ArrayRef<CRow> actorEntriesRows();
-/// Whether the phase rows follow \p Declared: a member declared
-/// DMibActorEntries, or one a pointer declared DMibActorEntryCleared of
-/// names (followed for its removals only, the events that pointer is
-/// verified against).
-bool entriesFollowed(const Decl *Declared);
+/// The rows of the local rule of `DMibActorEntries` and of
+/// `DMibActorEntryCleared`'s removals: each use of a name of an annotated
+/// collection, judged within one function body (CVerification::localUses).
+llvm::ArrayRef<CRow> localEntriesRows();
+/// Whether the local rule (CVerification::localUses) judges anything in the
+/// root of \p IR: a name of an annotated collection (a member, a parameter,
+/// a variable or a function's result declared DMibActorEntries, a member a
+/// pointer is declared DMibActorEntryCleared of, a closure's capture of
+/// one), a holder or a collection given to a phase function's parameter, an
+/// operation written with a holder's type, a cast taking const away from a
+/// collection. The rule judges only such roots, and the value rules' pass
+/// solves a root for the rule only when this holds (\p Kept: the blocks the
+/// lowering keeps, of an IR asked before its last passes).
+bool localRootJudged(const CFunctionIR &IR, ASTContext &Context,
+                     const llvm::BitVector *Kept);
+/// Whether the root of kind \p Kind of \p Owner (of a default, the
+/// expression \p Default) is written with anything localRootJudged asks of
+/// its IR, read from its code before it is lowered: a name of an annotated
+/// collection (or a closure's capture of one), an expression, a variable or
+/// a parameter of a holder's type, a call of a phase function given a holder
+/// or a collection, a cast of a collection; a constructor, destructor or
+/// assignment of a class holding one. The rule's rows are on such a root
+/// only (CFlowEngine::rowsOf), and CVerification::localUses asks it first.
+bool localRootWritten(ERootKind Kind, const Decl *Owner, const Expr *Default,
+                      ASTContext &Context);
 /// Whether \p Field is a reference or a pointer to a listed container itself
 /// declared DMibActorEntries: it names its referent (what is done through it
 /// is done to the collection; keeping the collection in it is no hand-out
 /// where the phases are the same).
 bool entriesReferring(const FieldDecl *Field);
-/// The members the phase rows follow (entriesFollowed) an object of \p Type
-/// holds, for their holders (sinks 3 to 6): \p Held those it holds as a holder
-/// (heldFields: by value at any depth, or owned through an owning pointer of
-/// OwnerTypes that isn't to an actor); \p Elements, of a class template's
-/// specialization that isn't a weak pointer of OwnerTypes, those its template
-/// type arguments hold that way (a container of holders by its elements, an
-/// actor among them excluded; of a class no list names, only an argument its
-/// layout holds, layoutHolds).
-/// \p Empty: as heldFields's (classes known to hold no member they follow).
-void phaseHeldEntries(QualType Type,
-                      llvm::SmallVectorImpl<const FieldDecl *> &Held,
-                      llvm::SmallVectorImpl<const FieldDecl *> &Elements,
-                      const ASTContext &Context,
-                      llvm::DenseSet<const CXXRecordDecl *> *Empty = nullptr);
 /// THE ONE DEFINITION of what holds a phase flag (shared by the
 /// phase flags' rule, malterlib-actor-phase's checkFlagHolderAssignment, and
 /// the phase rows' holder judgement): the data members declared
@@ -397,73 +385,6 @@ bool holdsPhaseFlag(QualType Type);
 /// phaseHeldFlags gives).
 bool phaseFlagMember(const Decl *Declared);
 
-/// THE SINKS OF A HOLDER OF A PHASE FLAG: the one closed list of what takes
-/// or overwrites the flags an object holds wherever the phase rows follow the
-/// object to. The scoping of the rows' roots asks it of the code
-/// (flagSinkOperands, the check's record CFlagSinkRecord) and the rows judge
-/// each kind at the instruction the lowering made of it
-/// (CVerification::entriesFlag). What the flag rule judges at the written
-/// target instead (checkFlagHolderAssignment) is no kind of it: an
-/// assignment, a swap, an exchange, an owner's clearing or reset (`f_Clear`,
-/// `= nullptr`), an explicit destructor call.
-enum class EFlagSink : uint8_t {
-  /// Bound to a reference to non-const rvalue: an argument of a parameter of
-  /// that type (a forwarding reference instantiated so too), the object of a
-  /// member function qualified `&&` that isn't const, an explicit object
-  /// parameter of that type: moved out.
-  RvalueBound,
-  /// Made again where it is or its bytes written: a `new` with a placement,
-  /// a function of placementOfCallee (`memset`, `memcpy`, `fg_MemClear`,
-  /// `std::construct_at`, `std::destroy_at`, ...) given the object or a
-  /// pointer to it.
-  Placement,
-  /// Ended by `delete`.
-  Delete,
-};
-
-/// An operand of a sink of the closed list EFlagSink.
-struct CFlagSinkOperand {
-  EFlagSink Kind = EFlagSink::RvalueBound;
-  /// The operand as written, past parentheses and casts.
-  const Expr *Operand = nullptr;
-  /// The object the sink acts on by the operand's type: the operand's own,
-  /// or what a pointer points to; null when the type tells nothing of it
-  /// (bErased).
-  QualType Object;
-  /// Given as a pointer that can point to any object (`void *`, a pointer to
-  /// a character or byte type): its type proves nothing.
-  bool bErased = false;
-};
-
-/// The operands of \p E that are sinks of a holder of a phase flag, by the
-/// closed list EFlagSink (none of an expression of no kind of it).
-void flagSinkOperands(const Expr *E,
-                      llvm::SmallVectorImpl<CFlagSinkOperand> &Out);
-
-/// What a translation unit has of the sinks of EFlagSink whose operand isn't
-/// proven not to be a holder of a phase flag (EGate::FlagsOnlyNoSink's
-/// proof): the check records it while it matches, the phase rows' scoping
-/// reads it, and their judgement of an end through a virtual destructor reads
-/// HolderBases.
-/// The unit's own, dropped with it.
-struct CFlagSinkRecord {
-  /// The sinks whose operand's class holds a phase flag, or is a base of a
-  /// class of the unit that does.
-  llvm::DenseSet<const Stmt *> Sinks;
-  /// The sinks whose operand is type-erased (CFlagSinkOperand::bErased), by
-  /// that operand: the scoping proves them by the root's code.
-  llvm::DenseMap<const Stmt *, const Expr *> Erased;
-  /// The classes that are a base of a class of the unit holding a phase
-  /// flag, each with the first flag of the first such class: of the classes
-  /// a sink's operand is (the only ones asked).
-  llvm::DenseMap<const CXXRecordDecl *, const FieldDecl *> HolderBases;
-  bool empty() const { return Sinks.empty() && Erased.empty(); }
-  void clear() {
-    Sinks.clear();
-    Erased.clear();
-    HolderBases.clear();
-  }
-};
 /// Whether an object of \p Class can hold an object of \p Element by its
 /// layout: a data member (of a base, of a member held by value, of an array's
 /// element, at any depth) of that type, a pointer or reference to one, or
@@ -621,27 +542,6 @@ struct CRowFinding {
   /// (Where), and whether in a lambda in it (1) or in an initializer (2).
   const NamedDecl *Where = nullptr;
   unsigned WhereKind = 0;
-  /// Of the phase rows' finding at a keeping into a closure's capture that
-  /// the closure's body follows (ESilent::FollowedIntoClosure): the closure's
-  /// class; the finding is made only when a root of that closure isn't
-  /// analysed after the root that made it (CFlowEngine::run).
-  const CXXRecordDecl *FollowedInto = nullptr;
-  /// Of FollowedInto: only when the closure doesn't leave either (a handle
-  /// captured by reference: the maker's object, the coordinator's decision
-  /// on captured classes).
-  bool bFollowedIfStays = false;
-  /// Of FollowedInto: only when no root of the closure is a coroutine (what
-  /// a local captured by reference holds, judged at the capture: a
-  /// coroutine's `co_return` of a capture isn't judged as a hand-out in its
-  /// body; the keeping stays the capture's).
-  bool bFollowedNotCoroutine = false;
-  /// Of the phase rows' finding at a store of a closure's root into a local
-  /// of its maker the closure captures by reference (its out-parameter,
-  /// ESilent::ClosureOutParameter): the closure's class and the local; the
-  /// finding is made only when the store may not reach the maker's local by
-  /// a call the maker's solve sees (CFlowEngine::run, closureOutParameters).
-  const CXXRecordDecl *OutParameterOf = nullptr;
-  const VarDecl *OutParameter = nullptr;
   /// Of the phase rows' Changed finding: how the view leaves (EHandOut), and
   /// what it is kept in, given to or converted to.
   EHandOut HandOut = EHandOut::None;
@@ -671,389 +571,8 @@ struct CRowFinding {
   /// expression: placed at what a cast converts, as written (the ninth
   /// review's message 10), and the type it converts to (FlowEntry).
   bool bConversion = false;
-};
-
-/// Why a judgement of the phase rows ends without a report:
-/// the closed list of silent outcomes, each with its PROOF OBLIGATION, what
-/// must be true for the silence to be right. Every exit of the rows' judging
-/// functions that doesn't report passes one (CVerification::silent; the lint
-/// silent-exit-lint.py). SOLVER.md §9l's table says where each obligation is
-/// established and pins it on both sides. Everything the rows can't prove
-/// silent is reported (the reporting side).
-enum class ESilent : uint8_t {
-  /// The phase rule isn't verified in this run (its rows aren't among the
-  /// run's rules), or its hand-out rows aren't.
-  NoPhaseRows,
-  /// The solve passed the phase rule's budget (in the fixpoint, the replay
-  /// or a rule's verification during it): the root is refused for the phase
-  /// rule, reported "not analysed", its findings dropped.
-  OverBudget,
-  /// A closure made only where code can't run (IR.bNeverMade: CFG
-  /// reachability, runsWhereItIs) never runs.
-  ClosureNeverMade,
-  /// A defaulted or implicit copy or move constructor or assignment has no
-  /// body of its own: the operation is judged at its call (the holder rows).
-  ImplicitCopyRoot,
-  /// The instruction makes a value the solver follows to its uses (a part, a
-  /// base, an element, a dereference, an address, a load, a step, a
-  /// computation, a move of a register): its uses are judged.
-  FollowedValue,
-  /// The instruction gives no operand to code: it marks a program point or a
-  /// lifetime (a suspension, `coret`, the ramp's return of the promise's
-  /// object, a throw after its object is made, an initialization's end, a
-  /// declaration, an unwound scope, a parameter, a catch parameter, a
-  /// default's use, a test point); a closure's making, whose captures are the
-  /// stores and constructions before it.
-  NoOperandUse,
-  /// A pointer to the member itself formed: the check reports it where it is
-  /// formed (a pointer to a collection declared DMibActorEntries taken),
-  /// whatever is done through it.
-  MemberPointerReported,
-  /// The lists say the call doesn't remove from the collection, move its
-  /// elements, consume it or give it away (a const object, adds, makes a
-  /// value, an iterator or a view, is the collection, element access,
-  /// harmless, copies): the lists' trust (actor-phase.rst, Options).
-  ListsHarmless,
-  /// A list fact of a view or an iterator: judged by the handle's
-  /// provenance (entriesHandles).
-  HandleFact,
-  /// The operand is what the lists decide (a listed container's own
-  /// operand), or was judged above as moved from, replaced or written whole.
-  JudgedAbove,
-  /// The callee gives back what it is given and does nothing else: an entry
-  /// of MoveFunctions / ForwardFunctions matched as written (the built-in
-  /// entries qualified, the standard's and the framework's real functions),
-  /// or a standard function giving its argument back (`std::launder`,
-  /// `std::to_address`, `std::assume_aligned`, the library table's); its
-  /// result is followed. A listed function with a body here is judged in it.
-  GivesBack,
-  /// The callee's body converts nothing it is given to an integer or other
-  /// bytes (its conversion summary); a callee whose body isn't here judges
-  /// what it is given in its own unit (the stated limit of bodiless
-  /// functions that aren't generic).
-  CalleeConvertsNothing,
-  /// The callee is a function of an intrusive collection's own class (or of a
-  /// base of it), called on an object of a class declared
-  /// DMibIntrusiveCollection: it links the objects it is given and never
-  /// copies or owns them (the axiom, trusted), so what its body converts of
-  /// them is the computing of their links. Linking a node into an intrusive
-  /// collection is an addition to that collection, no change of what owns
-  /// the node (the coordinator's decision).
-  IntrusiveLinks,
-  /// A conversion to a pointer to const, or one that keeps the address as a
-  /// pointer the solver follows (EConversion::None): it only reads.
-  ConstConversion,
-  /// Bytes made a pointer to the class of every object they designate (or a
-  /// base or a derived class of it) designate that object again: followed.
-  CastBack,
-  /// The store is into a place the solver keeps exact (a local variable, an
-  /// element of a local array, a closure's capture): followed to its uses.
-  StoreFollowed,
-  /// A store into a local captured by reference into leaving closures that
-  /// no capture reaches yet: judged at each capture it reaches
-  /// (entriesCapturedBy).
-  BeforeCaptures,
-  /// A target that is no place (unknown, null, a function, uninitialized)
-  /// designates no member: the contract's `unknown` is never M (SOLVER.md
-  /// §9l, "unknown is not M").
-  NotAPlace,
-  /// The view is const at this level (the solver's Mut cleared by a
-  /// conversion to const, or a pointee type that is const): it can't change
-  /// what it designates.
-  ConstView,
-  /// What an rvalue-reference parameter refers to, moved from in the callee:
-  /// the caller's binding is judged (RvalueBound).
-  MovedFromParameter,
-  /// The place names no member the rows follow (entriesPlace: the solver's
-  /// places are names, one per place) and is in no object of the class the
-  /// instruction takes it as that holds one (entriesInside).
-  NotTheCollection,
-  /// The object is of no class type: it holds no member.
-  NotAClass,
-  /// The place has no type the solver knows, isn't in a followed
-  /// collection's storage (entriesTypeless judges that as the collection),
-  /// and the instruction takes it as no class at that depth (a pointer that
-  /// can point to anything; of a class, the place is judged as one, NY19):
-  /// what it holds can't be told. OPEN: no proof (no member to name in a
-  /// report).
-  TypelessPlace,
-  /// The place is the member or a part of it: judged by the member's own
-  /// rows (entriesFinding) where the instruction judges members, else by the
-  /// lists' fact of the call (a listed container's own operation).
-  MemberOwnRows,
-  /// The object's class holds no member the rows follow by value, through
-  /// an owner, as elements, or (an owner of the `pointer` or weak kind)
-  /// through what it refers to (heldFields, phaseHeldEntries).
-  HoldsNoFollowed,
-  /// The instruction takes the operand as a class (its parameter's or
-  /// object's declared class) the object neither is, derives from, is a
-  /// base of, holds by value, owns, nor holds as elements: the place is what
-  /// the solver joins into the operand's value, not what it acts on.
-  NotOfTheClass,
-  /// The object moved out, made again or ended holds no data
-  /// member declared DMibActorPhaseFlag (phaseHeldFlags, the one definition
-  /// the phase flags' rule has): no flag of a phase is taken or overwritten;
-  /// ended through a virtual destructor, also no class of the unit derived
-  /// from its class holds one (CFlagSinkRecord::HolderBases).
-  HoldsNoFlag,
-  /// The phase flag this instruction takes or overwrites is
-  /// reported once at it (one place among the operand's places, or a second
-  /// judgement of the same operand, gives the same report; another holder's
-  /// flag of the same instruction is a report of its own).
-  FlagReported,
-  /// The holder of a phase flag moved out or made again is a
-  /// temporary of the root's full expression whose lifetime no reference
-  /// extends (`mp_Flags = {}` moves from the temporary `{}`; one bound to a
-  /// reference lives as a local and is judged as one): made here with the
-  /// flags its initializer gives,
-  /// referred to by nothing else, so no function of a phase can rely on a
-  /// flag of it (as the phase flags' rule had it: a holder is an object
-  /// named, never a temporary).
-  FlagOfTemporary,
-  /// A holder `co_return`ed or `co_yield`ed into a promise whose value type
-  /// (promiseValueType, by the promise's declarations: a non-template
-  /// function the call could select for the operand's type) is a reference
-  /// or a pointer to const: returned through that type, as by a `return`
-  /// from a function of that result type, a read (H4); not judged as given
-  /// to the generic `return_value` / `yield_value` (R4). The collection
-  /// itself given to it is still judged there.
-  ConstPromiseValue,
-  /// The place is in the root's own local or temporary by value
-  /// (entriesOwnLocal: made and ended in the root; through an owner only
-  /// one that owns its own, ownerOwnsOwn, at the use): the copy's own.
-  OwnLocalCopy,
-  /// The root's own local owner ended or replaced: what it referred to is
-  /// what the owner it was copied from refers to, which keeps it; one that
-  /// owns its own ends only its own (OPEN: the last reference).
-  OwnLocalEnd,
-  /// An owner's referent that is an owner being judged higher in this
-  /// judgement: judged there.
-  HolderJudgedAbove,
-  /// Generic code given the object by a parameter generic in a holder class
-  /// of it (genericRoot, the one predicate with genericCallee): judged at
-  /// the user's call.
-  GenericBody,
-  /// Generic code given the object is generic in none of its holder classes
-  /// (genericCallee): its body judges what it does with it.
-  NotGenericCallee,
-  /// The member is followed only for the pointers DMibActorEntryCleared
-  /// declares of it: its removal is their event (entriesCleared).
-  ClearedOnly,
-  /// A function of the member's phases (RemovesFrom) on the own object: the
-  /// definition allows it.
-  InItsPhase,
-  /// A static or free function of the member's phases (RemovesFrom) on its
-  /// actor parameter, which is the own object by the calls verified to give
-  /// it (T9; the own-object predicate's case of such a parameter), or on a
-  /// parameter of a static phase function of an actor class that refers or
-  /// points to an object of a class that class holds by value, a part of the
-  /// own object, which the calls are verified to give: the definition allows
-  /// it.
-  InItsPhaseOnParameter,
-  /// A constructor, destructor or default member initializer of the
-  /// member's class on its own object by value: allowed.
-  MadeHere,
-  /// A removal by the key the root made fresh for that collection of that
-  /// object, unchanged since, of a member declared to lose entries by Owner
-  /// (entriesFreshKey).
-  FreshKeyRemoval,
-  /// Kept in a member declared DMibActorEntries with the same phases that
-  /// names its referent, both of the own object: its uses are checked as the
-  /// collection's (the decision C1).
-  KeptIntoOwn,
-  /// No class to tell what is inside of (the contract's `{object, unknown}`
-  /// of a bodiless accessor): its own return is judged in its unit.
-  InsideNoClass,
-  /// The view relation's next depth is taken through a type that is neither
-  /// a reference nor a pointer: by value, nothing further is viewed.
-  ByValueDepth,
-  /// What this depth's places hold isn't followed by the solver: it was
-  /// stored where it isn't followed and judged where stored
-  /// (entriesStoreFollowed).
-  NoDeeperView,
-  /// A holder reached through a pointer loaded from memory, kept or
-  /// returned: its address was judged where it was kept (the store row); one
-  /// given to code is judged there.
-  LoadedHolder,
-  /// An entry of a collection the rows follow is no view of it (the stated
-  /// limit: a pointer to an entry is no view of the collection).
-  EntryNotView,
-  /// An actor is no holder handed out (the stated limit).
-  ActorNotHolder,
-  /// In a listed collection's or an owner's own code
-  /// (CFunctionIR::bListedOwnCode), a place on its own object (rooted at
-  /// `this`, or at a closure's `this` capture written in it): what that code
-  /// does to its own object the lists and the owner facts decide at the
-  /// user's call (the configuration's trust, the definition's section 4).
-  ListedOwnObject,
-  /// A call on a handle of a function of a class related to the handle's
-  /// listed container (relatedContainerOf, the coordinator's D3 decision of
-  /// 2026-12-13: nested in it, made by a function the lists say makes an
-  /// iterator or a view, the class an entry-giving function gives, or a base
-  /// of one in the container's namespace), whose fact as the handle is no
-  /// removal and makes no handle: an access gives the container's entry (no
-  /// view, no handle), everything else of it reads (the lists' trust).
-  RelatedClassReads,
-  /// Of a return, the object the function was called on is its caller's.
-  ReturnOwnObject,
-  /// Of a keeping into a closure's capture (a view captured by a closure is
-  /// followed into
-  /// the closure's body, never a hand-out by itself): the place kept is what
-  /// the closure's root names it by (its `this` capture, or the seed its
-  /// maker gives the capture: CVerification::closureFollows), so what the
-  /// body does with it is judged there. Obligation: the closure's every root
-  /// is analysed, after its maker, with the seed; else the keeping's findings
-  /// are made (CRowFinding::FollowedInto, CFlowEngine::run).
-  FollowedIntoClosure,
-  /// Of a store of a closure's root into a local of its maker that the
-  /// closure captures by reference (the eighth review's F1, the coordinator's
-  /// decision: a closure's by-reference captured variables are its
-  /// out-parameters): what it stores reaches the maker's local by the
-  /// closure's store summary at each call of it, where the maker follows the
-  /// local, as a callee's stores through a reference parameter do.
-  /// Obligation: every object of the closure, and of each closure between it
-  /// and the local's function, is made in a root scanned with the phase rows
-  /// and used only as the object of a direct call of its call operator (or
-  /// captured into a closure that is so used, whose body uses it so), and the
-  /// closure's root is analysed; else the store's findings are made
-  /// (CRowFinding::OutParameterOf, CFlowEngine::run).
-  ClosureOutParameter,
-  /// The root makes no handle of a followed collection.
-  NoHandles,
-  /// The handle local was assigned another object since every making that
-  /// made it one (entriesHandleReaches).
-  HandleReassigned,
-  /// The hidden iterators of a range-based `for`: stepped, compared and
-  /// dereferenced by the language only.
-  RangeLoop,
-  /// The object isn't the handle (neither its class, a base or a derived
-  /// class, nor one holding it by value): what the solver joins the handle's
-  /// place into.
-  NotTheHandle,
-  /// A member function of the handle's own class given it: its own code.
-  HandleOwnCode,
-  /// The handle is carried into another object (a copy, a move, an
-  /// assignment, a swap, a local object constructed with it, what a standard
-  /// function gives back): that object's uses are judged as the handle's
-  /// (addHandle).
-  HandleCarried,
-  /// A standard function that calls nothing it is given (the lowering's
-  /// fact) and returns no reference or pointer: nothing kept.
-  StandardInert,
-  /// A number returned, or a store into an exact local, of a handle: no
-  /// handle leaves.
-  HandleNotKept,
-  /// The removal's pointers declared DMibActorEntryCleared: none, already
-  /// verified at this instruction, ended with the object removed, or not a
-  /// call or construction.
-  ClearedNotARemoval,
-  /// Every pointer DMibActorEntryCleared declares of the member is cleared
-  /// on every way from the removal before it can be used (removalCleared).
-  ClearedAtRemoval,
-  /// What is unlinked is moved within the member that receives it (an entry
-  /// of no list the solver knows is judged by type, whatever the others are).
-  UnlinkedWithin,
-  /// Of an entry whose list can't be told given to the receiving list's own
-  /// removing function (its fact on the object a removal): a removal from
-  /// that list, judged by that fact, not from the other lists of its class
-  /// (the coordinator's decision on the second audit's F7).
-  RemovedFromReceiver,
-  /// A write of a collection's representation from inside its own class (or
-  /// a derived one), or of the root's own copy: its own code.
-  RepresentationOwnCode,
-  /// The place isn't in a collection's representation (no data member of its
-  /// class, nor its `Any` 3, after the member).
-  NotRepresentation,
-};
-
-/// The name of \p Reason (the debug modes' list).
-llvm::StringRef silentName(ESilent Reason);
-
-/// Why a gate in front of the phase rows doesn't let them look at something:
-/// the closed list of the gates' exits, each with its PROOF OBLIGATION, what
-/// must be true for no finding of the collection rule to be lost there. A
-/// gate decides, before the rows judge, whether the rule runs in a
-/// translation unit, whether a root's code is scoped, and whether an
-/// operation is a sink of a phase flag's holder. Every exit of a gate
-/// function passes one (the lint silent-exit-lint.py); the debug modes `dump`
-/// and `reasons` print each (gateName). SOLVER.md §9l's table says where each
-/// obligation is established. The debug mode `ungated` opens every gate (the
-/// rule runs wherever one of its annotations is spelled, every root is
-/// scoped): its reports must be the default's.
-enum class EGate : uint8_t {
-  /// The translation unit has an error that stops it from compiling: no
-  /// malterlib check analyses it (CONTRACTS.md §5.6).
-  UnitNotCompiled,
-  /// The translation unit declares no member the collection rule follows
-  /// (DMibActorEntries of a listed collection, also a class template's
-  /// member of a type that depends on its parameters; a pointer
-  /// DMibActorEntryCleared) and has no sink of a phase flag's holder: every
-  /// finding of the rule is about such a member or at such a sink.
-  RuleNotDeclared,
-  /// The rows run only for the sinks of a phase flag's holders (the unit
-  /// declares no member the collection rule follows, so no finding of a
-  /// collection can be made anywhere in it), and the root isn't code of a
-  /// declaration any recorded sink is written in (its parents out through
-  /// the declaration contexts; a lambda's call operator, a block), and no
-  /// sink is in a default argument or a default member initializer: no sink,
-  /// so no flag finding, is in its code.
-  FlagsOnlyNoSinkOwner,
-  /// The rows run only for the sinks of a phase flag's holders, and the
-  /// root's own code, where every flag finding is made, has no sink of the
-  /// closed list EFlagSink whose operand isn't proven no holder
-  /// (CFlowEngine::CFlagScan over the check's CFlagSinkRecord): each sink's
-  /// operand is of a class that holds no flag and no class of the unit
-  /// derived from it holds one, or is no class (a scalar, a pointer to one);
-  /// a type-erased one (`void *`, a pointer to a character or byte type)
-  /// only where the root names no holder of a phase flag (a pointer or
-  /// reference to one) and the erased pointer isn't given by a call of a
-  /// member function of a class that holds a phase flag (the only calls
-  /// whose result the solver summarizes to a place there).
-  FlagsOnlyNoSink,
-  /// The root is a function of a listed collection's or an owner's own code
-  /// given nothing the rows judge: every place it reaches but what enters it
-  /// as an argument is its own object (ESilent::ListedOwnObject), and no
-  /// parameter can bring anything in: each is of a type that depends on the
-  /// template's parameters (generic code, judged at the user's call, T14),
-  /// by value of no class, or a reference or pointer to const.
-  ListedOwnCodeNoArgument,
-  /// The root's code can hold no sink of the rows (rootMayChangeFixed): it
-  /// names no member the rows follow, makes no holder operation on a holder
-  /// (or a container of holders) of one, casts nothing to a listed container
-  /// or holder, calls no function that unlinks an entry by type or whose
-  /// summarized result is a view of a holder's object, and has no sink of a
-  /// phase flag's holder; and no maker seeded a capture of it with a place or
-  /// captured a closure into it. The rows' sinks are at places whose path
-  /// names such a member, which only such code forms.
-  NoPhaseSink,
-  /// A sink of the closed list EFlagSink whose operand, given by value or
-  /// reference (a pointer to what is no class, or made from an integer, is
-  /// erased: flagSinkOperands), is of no class with a definition (a scalar,
-  /// an incomplete class): no flag can be in it.
-  FlagSinkNoClass,
-  /// A sink of the closed list EFlagSink whose operand's class holds no
-  /// phase flag, and no class of the unit derived from it (at any depth)
-  /// holds one: no flag can be in what it acts on.
-  FlagSinkNoHolder,
-};
-
-/// The name of \p Reason (the debug modes' list).
-llvm::StringRef gateName(EGate Reason);
-
-/// One exit of a gate: the reason, the root (null for the translation unit or
-/// a sink) and where (a root's code, a sink; null for the translation unit).
-struct CGateExit {
-  EGate Reason = EGate::RuleNotDeclared;
-  const Decl *Root = nullptr;
-  const Stmt *At = nullptr;
-};
-
-/// The phase rows' gates as the check sets them: \p bUngated opens every
-/// gate (the debug mode `ungated`); \p Record, when set, is given each exit
-/// (the debug modes `dump` and `reasons`).
-struct CPhaseGates {
-  bool bUngated = false;
-  std::function<void(const CGateExit &)> Record;
+  /// Of the local rule's finding: its text, complete.
+  std::string Text;
 };
 
 /// Whether \p Type is written with a template's parameter: a type that a
@@ -1066,16 +585,6 @@ bool writtenWithTemplateParameter(QualType Type);
 /// container's function, the lists decide what that does to it at the
 /// user's call.
 bool listedArgumentType(QualType Type, const ASTContext &Context);
-
-/// One silent outcome: the root, the reason, and the instruction's source
-/// and position in its root's IR (the debug modes `dump` and `reasons` of
-/// malterlib-actor-phase's DebugPhaseRows).
-struct CSilence {
-  const Decl *Root = nullptr;
-  ESilent Reason = ESilent::NoPhaseRows;
-  const Stmt *At = nullptr;
-  unsigned Block = 0, Index = 0;
-};
 
 /// The credit query of coroutine-reference-capture (CONTRACTS.md §2.11):
 /// of each member of a closure, whether every value stored into it (a
@@ -1102,39 +611,6 @@ struct CCaptureCredits {
     }
   };
   llvm::DenseMap<const Decl *, CEntryCapture> EntryOf;
-  /// Of the phase rows' fresh-key credit (a member declared to lose entries
-  /// by the calls that added them, Owner): by the captured member's
-  /// declaration, the member of the maker's own object every value a by-copy
-  /// capture was made with, in the roots solved so far, is a key made fresh
-  /// for (CVerification::freshKeyOrigin); null where one isn't or they
-  /// disagree.
-  llvm::DenseMap<const Decl *, const FieldDecl *> FreshKeyOf;
-  /// Of the phase rows (D1a): by closure class, what its makers' replays gave
-  /// its captures, in the closure's root's names (CVerification::captureSeed),
-  /// joined over makers and makings; the closure's root, verified as its own
-  /// root after its makers (the root finder's pre-order), joins them to its
-  /// defaults (CSolverOptions::Seeds).
-  llvm::DenseMap<const Decl *, CClosureSeeds> Seeds;
-  /// Of the phase rows (the eighth review's F1, a closure's by-reference
-  /// captures as its out-parameters): by closure class, how its objects are
-  /// used in the roots verified with the phase rows (CVerification::
-  /// closureUses): whether a root that made one was scanned (bMade); whether
-  /// one is used otherwise than as the object of a direct call of its call
-  /// operator, a capture into another closure, or its own lifetime's
-  /// instructions (bLeaves); the closures captures of it went into; the
-  /// roots of the closure's own body that were scanned.
-  struct CClosureUses {
-    bool bMade = false;
-    bool bLeaves = false;
-    llvm::SmallVector<const Decl *, 2> CapturedInto;
-    llvm::SmallPtrSet<const Decl *, 2> Scanned;
-  };
-  llvm::DenseMap<const Decl *, CClosureUses> ClosureUses;
-  /// The closures a closure object was captured into (CClosureUses::
-  /// CapturedInto, of every closure): their roots are verified with the
-  /// phase rows, so that their uses of it are scanned (CFlowEngine::
-  /// phaseScoped).
-  llvm::SmallPtrSet<const Decl *, 4> HoldClosures;
   /// Of each outermost definition an entry credit is asked in, the views it
   /// gives to foreign code (foreignViews; a memo: the same for every root of
   /// it).
@@ -1198,18 +674,11 @@ struct CCaptureCredits {
   /// destructor). There the entries rule's refinements credit nothing
   /// (CONTRACTS.md §2.3, after the re-audit of the refinements); unset: never.
   std::function<bool(const Decl *Owner, const FieldDecl *Member)> RemovesFrom;
-  /// Of the phase rows: each silent outcome of a judgement (CSilence), in
-  /// the roots whose findings are reported; unset: none recorded.
-  std::function<void(const CSilence &)> Silences;
   /// The lists the verification of `DMibKeepsGivenFunction` reads (the
   /// SafeCallees names that vouch, FutureTypes, the shared SafeCallees),
   /// set by malterlib-coroutine-lambda-call; unset: nothing vouches by name
   /// and no await waits for a future.
   const CKeepsOptions *Keeps = nullptr;
-  /// The phase flags' sinks of the translation unit (CFlowEngine::FlagRecord):
-  /// the judgement of an end through a virtual destructor asks HolderBases;
-  /// unset: no sink.
-  const CFlagSinkRecord *FlagRecord = nullptr;
   /// Whether malterlib-cast-away-const runs too (its option Enabled, a fact
   /// of the run): it then reports at the site a cast that takes const away
   /// from what its peeling traces to no declaration, and the rules don't
@@ -1239,7 +708,8 @@ void verifyRows(llvm::ArrayRef<CRow> Rows, CFlowSolver &Solver,
                 ASTContext &Context, CTypeSummary *Types,
                 std::function<void(const CRowFinding &)> Report,
                 CCaptureCredits *Credits = nullptr,
-                CDefaultSolutions *Defaults = nullptr);
+                CDefaultSolutions *Defaults = nullptr,
+                const CLocalEntriesConfig *Local = nullptr);
 
 /// Whether \p Place of \p Solver is `static(P)` (CONTRACTS.md §2.0.1): a
 /// `Global` (not thread-local), `StaticLiteral` or `Synthetic(Static)` root,
@@ -1250,8 +720,6 @@ bool isStaticPlace(const CFlowSolver &Solver, unsigned Place);
 
 /// Whether every target of \p Value is `static(P)` or null.
 bool isStaticOrNull(const CFlowSolver &Solver, const CValue &Value);
-
-
 
 } // namespace clang::tidy::malterlib::flow
 

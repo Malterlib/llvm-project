@@ -12,11 +12,11 @@ template <typename T> struct DMibIntrusiveCollection TCFree { using value_type =
 struct CEB : CPhaseActor { DMibActorEntries(Destroy) TCPool<CE> mp_Pool; DMibActorEntriesOf(mp_Pool) TCFree<CE> mp_Free; };
 CEB &fg_GetEB();
 template <class T> using AT = decltype([] { struct K { static void f() { fg_GetEB().mp_Free.f_InsertLast(nullptr); } }; K::f(); return 0; });
-// CHECK-MESSAGES: :[[@LINE-1]]:40: warning: 'operator()' is not analysed by the malterlib checks because it uses a lambda whose closure type only a template's {{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:40: warning: 'operator()' is not analysed by the malterlib checks because it uses a lambda whose closure type only a template's type makes; nothing in it is verified or credited (DMibActorEntriesOf)
 void q3() { (void)AT<int>{}(); }
 template <class T> using AT2 = decltype([] { struct K { static void f() { CEB &r = fg_GetEB(); r.mp_Free.f_InsertLast(nullptr); } }; K::f(); return 0; });
-// CHECK-MESSAGES: :[[@LINE-1]]:41: warning: 'operator()' is not analysed by the malterlib checks because it uses a lambda whose closure type only a template's {{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:41: warning: 'operator()' is not analysed by the malterlib checks because it uses a lambda whose closure type only a template's type makes; nothing in it is verified or credited (DMibActorEntriesOf)
 void q4() { (void)AT2<int>{}(); }
 template <class T> using AT3 = decltype([] { ^{ fg_GetEB().mp_Free.f_InsertLast(nullptr); }(); return 0; });
-// CHECK-MESSAGES: :[[@LINE-1]]:41: warning: 'operator()' is not analysed by the malterlib checks because it uses a lambda whose closure type only a template's {{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:41: warning: 'operator()' is not analysed by the malterlib checks because it uses a lambda whose closure type only a template's type makes; nothing in it is verified or credited (DMibActorEntriesOf)
 void q5() { (void)AT3<int>{}(); }

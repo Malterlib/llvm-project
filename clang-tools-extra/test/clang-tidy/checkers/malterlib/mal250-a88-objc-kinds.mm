@@ -45,7 +45,7 @@ struct CApp : CPhaseActor
 		NSError *pError = nullptr;
 		[g_pMachine requestStopWithError:&pError];
 		mp_Items.f_Clear(); // W: analysed, not refused
-// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Items' is declared to lose entries only in Destroy, but is{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Items' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the authority of those phases on its own object (names rule N1a)
 	}
 	void f_ArrayLoop()
 	{
@@ -53,7 +53,7 @@ struct CApp : CPhaseActor
 		{
 			(void)Object;
 			mp_Items.f_Clear(); // W
-// CHECK-MESSAGES: :[[@LINE-1]]:4: warning: 'mp_Items' is declared to lose entries only in Destroy, but is{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:4: warning: 'mp_Items' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the authority of those phases on its own object (names rule N1a)
 		}
 	}
 	void f_Literals()
@@ -67,7 +67,7 @@ struct CApp : CPhaseActor
 		(void)@protocol(PProbe);
 		(void)@encode(int);
 		mp_Items.f_Clear(); // W: analysed, not refused
-// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Items' is declared to lose entries only in Destroy, but is{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Items' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the authority of those phases on its own object (names rule N1a)
 	}
 	void f_BoxedRead()
 	{

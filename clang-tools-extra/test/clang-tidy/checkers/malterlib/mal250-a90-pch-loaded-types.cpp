@@ -40,7 +40,7 @@ namespace NA90
 
 		// W: through the base's virtual destructor: every derived class holds a phase flag.
 		void f_Delete() { delete mp_pBase; }
-// CHECK-DAG: mal250-a90-pch-loaded-types.cpp:[[@LINE-1]]:21: warning: assigning the object overwrites 'm_bDestroyed', the flag of
+// CHECK-DAG: mal250-a90-pch-loaded-types.cpp:[[@LINE-1]]:21: warning: 'm_bDestroyed', the flag of a phase, which is only ever set to true, is held by what is ended by delete here
 		// W: an entry removed outside the phase.
 		void f_Clear() { mp_Items.f_Clear(); }
 // CHECK-DAG: mal250-a90-pch-loaded-types.cpp:[[@LINE-1]]:20: warning:

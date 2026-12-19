@@ -28,7 +28,7 @@ struct CInternal
 		m_fKept = [this]
 			{
 				m_Items.f_Remove(1); // W: in the closure's body, not a phase
-// CHECK-MESSAGES: :[[@LINE-1]]:5: warning: 'm_Items' is declared to lose entries only in Destroy, but is changed here {{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:5: warning: 'm_Items' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Remove' here without the authority of those phases on its own object (names rule N1a)
 			}
 		;
 	}

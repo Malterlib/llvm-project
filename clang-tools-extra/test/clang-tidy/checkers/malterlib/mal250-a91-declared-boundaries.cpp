@@ -40,8 +40,8 @@ namespace NA91
 		CState mp_State;
 		void f_Other() {}
 		// The Member given to an undeclared parameter of a callee with a body: the credit is withdrawn.
-		void a1(int _K) { CE *p = mp_Map.f_FindEqual(_K); fg_Visit([&](int) { fg_TakeMap(mp_Map); mp_pCur = p; }); } // W
-// CHECK-MESSAGES: :[[@LINE-1]]:73: warning: 'mp_Map' is given here by non-const reference or pointer to {{.*}}
+		void a1(int _K) { CE *p = mp_Map.f_FindEqual(_K); fg_Visit([&](int) { fg_TakeMap(mp_Map); mp_pCur = p; }); } // W [switch R2 at the argument]
+// CHECK-MESSAGES: :[[@LINE-1]]:84: warning: 'mp_Map' is declared to lose entries only in Destroy, but it is given here by non-const reference or pointer to 'fg_TakeMap', whose parameter '_Map', which doesn't declare it DMibActorEntries{{.*}}
 // CHECK-MESSAGES: :[[@LINE-2]]:103: warning: 'mp_pCur' is declared to point to an entry of 'mp_Map' (DMib{{.*}}
 		void a1c(int _K) { CE *p = mp_Map.f_FindEqual(_K); fg_Visit([&](int) { fg_ReadMap(mp_Map); mp_pCur = p; }); } // C a reference to const
 		// The actor and a holder given to code the checks verify: the annotation is in the type.
@@ -50,9 +50,8 @@ namespace NA91
 		// Given to code no check verifies, with a body: withdrawn.
 		void a4(int _K) { CE *p = mp_Map.f_FindEqual(_K); fg_Visit([&](int) { fg_SystemVisit(*this); mp_pCur = p; }); } // W
 // CHECK-MESSAGES: :[[@LINE-1]]:106: warning: 'mp_pCur' is declared to point to an entry of 'mp_Map' (DMib{{.*}}
-		void a4s(int _K) { CE *p = mp_State.m_Items.f_FindEqual(_K); fg_Visit([&](int) { fg_SystemVisit(mp_State); mp_State.m_pCur = p; }); } // W
-// CHECK-MESSAGES: :[[@LINE-1]]:84: warning: 'm_Items' is given here by non-const reference or pointer to{{.*}}
-// CHECK-MESSAGES: :[[@LINE-2]]:128: warning: 'm_pCur' is declared to point to an entry of 'm_Items' (DMib{{.*}}
+		void a4s(int _K) { CE *p = mp_State.m_Items.f_FindEqual(_K); fg_Visit([&](int) { fg_SystemVisit(mp_State); mp_State.m_pCur = p; }); } // W [switch R3 section 6: a holder passed on keeps its annotation; DMibActorEntriesOf's report stays]
+// CHECK-MESSAGES: :[[@LINE-1]]:128: warning: 'm_pCur' is declared to point to an entry of 'm_Items' (DMib{{.*}}
 		// Through a pointer to a function: nothing verifies what it runs.
 		void a5(int _K, void (*_pCall)(CApp &)) { CE *p = mp_Map.f_FindEqual(_K); fg_Visit([&](int) { _pCall(*this); mp_pCur = p; }); } // W
 // CHECK-MESSAGES: :[[@LINE-1]]:122: warning: 'mp_pCur' is declared to point to an entry of 'mp_Map' (DMib{{.*}}

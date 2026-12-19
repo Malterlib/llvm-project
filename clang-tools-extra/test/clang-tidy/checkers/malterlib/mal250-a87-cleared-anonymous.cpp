@@ -44,24 +44,21 @@ namespace NU
 		};
 
 		void f_U01(CStr const &_Key) { m_Items.f_Remove(_Key); } // W: m_pCur not cleared
-// CHECK-MESSAGES: :[[@LINE-1]]:34: warning: 'm_Items' loses an entry here in 'f_U01', but 'm_pCur', decl{{.*}}
-// CHECK-MESSAGES: :[[@LINE-2]]:34: warning: 'm_Items' loses an entry here in 'f_U01', but 'm_pDeep', dec{{.*}}
-// CHECK-MESSAGES: :[[@LINE-3]]:34: warning: 'm_Items' loses an entry here in 'f_U01', but 'm_pOther', de{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:34: warning: 'm_Items' loses an entry here, but 'm_pDeep', declared to be cleared with the entry it points to (DMibActorEntryCleared), isn't set to null on every way to it with nothing that can set it again between, or on every way from it before anything can read it (names rule N4)
 		void f_U02(CStr const &_Key) { m_pCur = nullptr; m_pOther = nullptr; m_pDeep = nullptr; m_Items.f_Remove(_Key); } // C
 		void f_U03(CStr const &_Key) { m_pCur = nullptr; m_pOther = nullptr; m_pDeep = nullptr; m_Raw = 1; m_Items.f_Remove(_Key); } // W: a store into its union disturbs
-// CHECK-MESSAGES: :[[@LINE-1]]:102: warning: 'm_Items' loses an entry here in 'f_U03', but 'm_pCur', decl{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:102: warning: 'm_Items' loses an entry here, but 'm_pDeep', declared to be cleared with the entry it points to (DMibActorEntryCleared), isn't set to null on every way to it with nothing that can set it again between, or on every way from it before anything can read it (names rule N4)
 		void f_U04(CStr const &_Key) { m_pCur = nullptr; m_pOther = nullptr; m_pDeep = nullptr; m_DeepOther = 1; m_Items.f_Remove(_Key); } // C: beside the pointer in its struct, no overlap
 		void f_U05(CStr const &_Key) { m_pCur = nullptr; m_pOther = nullptr; m_pDeep = nullptr; m_DeepRaw = 1; m_Items.f_Remove(_Key); } // W: overwrites m_pDeep's storage
-// CHECK-MESSAGES: :[[@LINE-1]]:106: warning: 'm_Items' loses an entry here in 'f_U05', but 'm_pDeep', dec{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:106: warning: 'm_Items' loses an entry here, but 'm_pDeep', declared to be cleared with the entry it points to (DMibActorEntryCleared), isn't set to null on every way to it with nothing that can set it again between, or on every way from it before anything can read it (names rule N4)
 		void f_U06(CStr const &_Key) { m_pCur = m_Items.f_FindEqual(_Key); } // C: looked up in the step
 		void f_U07(CEntry *_pEntry) { m_pCur = _pEntry; } // W: not an entry (R6.2)
 // CHECK-MESSAGES: :[[@LINE-1]]:42: warning: 'm_pCur' is declared to point to an entry of 'm_Items' and t{{.*}}
 		void f_U08(CStr const &_Key) { m_pCur = nullptr; m_pOther = nullptr; fg_Call(); m_pDeep = nullptr; m_Items.f_Remove(_Key); } // W: m_pCur and m_pOther cleared before a call that disturbs them
-// CHECK-MESSAGES: :[[@LINE-1]]:102: warning: 'm_Items' loses an entry here in 'f_U08', but 'm_pCur', decl{{.*}}
-// CHECK-MESSAGES: :[[@LINE-2]]:102: warning: 'm_Items' loses an entry here in 'f_U08', but 'm_pOther', de{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:102: warning: 'm_Items' loses an entry here, but 'm_pOther', declared to be cleared with the entry it points to (DMibActorEntryCleared), isn't set to null on every way to it with nothing that can set it again between, or on every way from it before anything can read it (names rule N4)
 		void f_U09(CStr const &_Key) { m_pOther = nullptr; m_pDeep = nullptr; m_Items.f_Remove(_Key); m_pCur = nullptr; } // C: cleared after, on every way out
 		void f_U10(CStr const &_Key) { m_pCur = nullptr; m_pOther = nullptr; m_Items.f_Remove(_Key); } // W: m_pDeep not cleared
-// CHECK-MESSAGES: :[[@LINE-1]]:72: warning: 'm_Items' loses an entry here in 'f_U10', but 'm_pDeep', dec{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:72: warning: 'm_Items' loses an entry here, but 'm_pDeep', declared to be cleared with the entry it points to (DMibActorEntryCleared), isn't set to null on every way to it with nothing that can set it again between, or on every way from it before anything can read it (names rule N4)
 	};
 	struct CNoUnion
 	{
@@ -119,32 +116,29 @@ namespace NU
 	{
 		DMibActorEntries(Destroy) CEntries mp_Items;
 		void f_L01() { CBig Big; Big.m_Pointers[0] = &mp_Items; Big.m_Pointers[0]->f_Clear(); } // W: removal, or the refusal F5
-// CHECK-MESSAGES: :[[@LINE-1]]:48: warning: 'mp_Items' is put here in a member of the local 'Big', which{{.*}}
-// CHECK-MESSAGES: :[[@LINE-2]]:59: warning: 'mp_Items' is declared to lose entries only in Destroy, but {{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:49: warning: 'mp_Items' is declared to lose entries only in Destroy, but it is stored here into 'm_Pointers', which doesn't declare it DMibActorEntries; declare it, or hand it on explicitly by a function declared DMibDropsAnnotation (fg_Unannotated) (names rule N1d)
 		void f_L02() { CDeep6 Deep; Deep.m_1.m_2.m_3.m_4.m_5.m_6.m_7.m_p = &mp_Items; Deep.m_1.m_2.m_3.m_4.m_5.m_6.m_7.m_p->f_Clear(); } // W
-// CHECK-MESSAGES: :[[@LINE-1]]:31: warning: 'f_L02' is not analysed by the malterlib checks because it u{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:71: warning: 'mp_Items' is declared to lose entries only in Destroy, but it is stored here into 'm_p', which doesn't declare it DMibActorEntries; declare it, or hand it on explicitly by a function declared DMibDropsAnnotation (fg_Unannotated) (names rule N1d)
 		void f_L03() { CBigWithCtor Big(&mp_Items); Big.m_Pointers[0]->f_Clear(); } // W
-// CHECK-MESSAGES: :[[@LINE-1]]:31: warning: 'mp_Items' is kept here by the 'CBigWithCtor' constructed fr{{.*}}
-// CHECK-MESSAGES: :[[@LINE-2]]:47: warning: 'mp_Items' is declared to lose entries only in Destroy, but {{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:36: warning: 'mp_Items' is declared to lose entries only in Destroy, but it is given here by non-const reference or pointer to 'CBigWithCtor', whose parameter '_p', which doesn't declare it DMibActorEntries; declare it, or hand it on explicitly by a function declared DMibDropsAnnotation (fg_Unannotated) (names rule N1d)
 		void f_L04() { CManyFields Many; Many.m_pItems = &mp_Items; Many.m_pItems->f_Clear(); } // W
-// CHECK-MESSAGES: :[[@LINE-1]]:52: warning: 'mp_Items' is put here in a member of the local 'Many', whic{{.*}}
-// CHECK-MESSAGES: :[[@LINE-2]]:63: warning: 'mp_Items' is declared to lose entries only in Destroy, but {{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:53: warning: 'mp_Items' is declared to lose entries only in Destroy, but it is stored here into 'm_pItems', which doesn't declare it DMibActorEntries; declare it, or hand it on explicitly by a function declared DMibDropsAnnotation (fg_Unannotated) (names rule N1d)
 		void f_L05() { CBig Big; Big.m_Pointers[0] = &mp_Items; } // W: by F5 refused (a warning)
-// CHECK-MESSAGES: :[[@LINE-1]]:48: warning: 'mp_Items' is put here in a member of the local 'Big', which{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:49: warning: 'mp_Items' is declared to lose entries only in Destroy, but it is stored here into 'm_Pointers', which doesn't declare it DMibActorEntries; declare it, or hand it on explicitly by a function declared DMibDropsAnnotation (fg_Unannotated) (names rule N1d)
 		void f_L06() { CBig Big; (void)Big; mp_Items.f_Clear(); } // W: a removal beside a large local that holds no view
-// CHECK-MESSAGES: :[[@LINE-1]]:39: warning: 'mp_Items' is declared to lose entries only in Destroy, but {{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:39: warning: 'mp_Items' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the authority of those phases on its own object (names rule N1a)
 		void f_L07() { static CBig s_Big; s_Big.m_Pointers[0] = &mp_Items; } // W: kept in a static
-// CHECK-MESSAGES: :[[@LINE-1]]:59: warning: 'mp_Items' is kept here in memory that outlives 'f_L07', thr{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:60: warning: 'mp_Items' is declared to lose entries only in Destroy, but it is stored here into 'm_Pointers', which doesn't declare it DMibActorEntries; declare it, or hand it on explicitly by a function declared DMibDropsAnnotation (fg_Unannotated) (names rule N1d)
 		void f_L08() { CBig *pBig = new CBig; pBig->m_Pointers[0] = &mp_Items; } // W: kept in the heap
-// CHECK-MESSAGES: :[[@LINE-1]]:63: warning: 'mp_Items' is kept here in memory that outlives 'f_L08', thr{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:64: warning: 'mp_Items' is declared to lose entries only in Destroy, but it is stored here where the body doesn't follow it,, which doesn't declare it DMibActorEntries; declare it, or hand it on explicitly by a function declared DMibDropsAnnotation (fg_Unannotated) (names rule N1d)
 		void f_L09() { CManyFields Many{}; Many.m_Fields[3] = 1; mp_Items.f_Clear(); } // W
-// CHECK-MESSAGES: :[[@LINE-1]]:60: warning: 'mp_Items' is declared to lose entries only in Destroy, but {{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:60: warning: 'mp_Items' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the authority of those phases on its own object (names rule N1a)
 		void f_L11() { CWide Wide; Wide.m_p = &mp_Items; Wide.m_p->f_Clear(); } // W: removal or the F5 refusal
-// CHECK-MESSAGES: :[[@LINE-1]]:30: warning: 'f_L11' is not analysed by the malterlib checks because it u{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:42: warning: 'mp_Items' is declared to lose entries only in Destroy, but it is stored here into 'm_p', which doesn't declare it DMibActorEntries; declare it, or hand it on explicitly by a function declared DMibDropsAnnotation (fg_Unannotated) (names rule N1d)
 		void f_L12() { CWide Wide; Wide.m_p = &mp_Items; } // W: the F5 refusal (or the keeping)
-// CHECK-MESSAGES: :[[@LINE-1]]:30: warning: 'f_L12' is not analysed by the malterlib checks because it u{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:42: warning: 'mp_Items' is declared to lose entries only in Destroy, but it is stored here into 'm_p', which doesn't declare it DMibActorEntries; declare it, or hand it on explicitly by a function declared DMibDropsAnnotation (fg_Unannotated) (names rule N1d)
 		void f_L13() { CWide Wide{}; Wide.m_F1 = 1; mp_Items.f_Clear(); } // W: a removal beside a wide local holding no view
-// CHECK-MESSAGES: :[[@LINE-1]]:47: warning: 'mp_Items' is declared to lose entries only in Destroy, but {{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:47: warning: 'mp_Items' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the authority of those phases on its own object (names rule N1a)
 		void f_L10() { CBig Big; CEntries const *p = &mp_Items; (void)p; Big.m_Pointers[1] = nullptr; } // C: no changeable view
 	};
 }

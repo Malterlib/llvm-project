@@ -55,25 +55,26 @@ struct CFresh : CDistributedAppActor
 	{
 		auto Key = fg_RandomID(mp_Owned);
 		mp_Owned[Key];
-		fg_RunNow([&](int) { mp_Owned.f_Remove(Key); }); // C
+		fg_RunNow([&](int) { mp_Owned.f_Remove(Key); }); // W [switch R3 section 5 and section 10]
+// CHECK-MESSAGES: :[[@LINE-1]]:24: warning: 'mp_Owned' is declared to lose entries only in Destroy and by the calls that added them, but it loses or moves entries by 'f_Remove' here by a key that isn't proven the fresh key this call added the entry by; declare the key where it crosses a boundary DMibActorEntryKey(mp_Owned) (names rule N5)
 	}
 	void f_OtherKey(CStr _Existing)
 	{
 		auto Key = fg_RandomID(mp_Owned);
 		mp_Owned[Key];
 		mp_Owned.f_Remove(_Existing); // W
-// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Owned' is declared to lose entries only in Destroy, but {{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Owned' is declared to lose entries only in Destroy and by the calls that added them, but it loses or moves entries by 'f_Remove' here by a key that isn't proven the fresh key this call added the entry by; declare the key where it crosses a boundary DMibActorEntryKey(mp_Owned) (names rule N5)
 		Key = _Existing;
 		mp_Owned.f_Remove(Key); // W
-// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Owned' is declared to lose entries only in Destroy, but {{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Owned' is declared to lose entries only in Destroy and by the calls that added them, but it loses or moves entries by 'f_Remove' here by a key that isn't proven the fresh key this call added the entry by; declare the key where it crosses a boundary DMibActorEntryKey(mp_Owned) (names rule N5)
 	}
 	void f_OtherCollection(CFresh *_pOther)
 	{
 		auto Key = fg_RandomID(mp_Owned);
 		mp_Other.f_Remove(Key); // W
-// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Other' is declared to lose entries only by the calls tha{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Other' is declared to never lose entries and by the calls that added them, but it loses or moves entries by 'f_Remove' here by a key that isn't proven the fresh key this call added the entry by; declare the key where it crosses a boundary DMibActorEntryKey(mp_Other) (names rule N5)
 		_pOther->mp_Owned.f_Remove(Key); // W
-// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Owned' is declared to lose entries only in Destroy, but {{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Owned' is declared to lose entries only in Destroy and by the calls that added them, but it loses or moves entries by 'f_Remove' here by a key that isn't proven the fresh key this call added the entry by; declare the key where it crosses a boundary DMibActorEntryKey(mp_Owned) (names rule N5)
 	}
 };
 
@@ -89,10 +90,10 @@ struct CGetter : CActor
 	CState *mp_pStates = nullptr;
 	TCMap<int, int> const &f_Items() const { return mp_Items; }
 	void f_Cast() { const_cast<TCMap<int, int> &>(f_Items()).f_Clear(); } // W
-// CHECK-MESSAGES: :[[@LINE-1]]:18: warning: 'mp_Items' is declared to lose entries only in Destroy, but {{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:18: warning: the const of a collection is cast away here, through a view the names rule can't follow to its name (names rule N1f)
 	void f_Read() { (void)f_Items().f_FindEqual(1); } // C
 	void f_Offset() { mp_pStates[1].m_Items.f_Clear(); } // W
-// CHECK-MESSAGES: :[[@LINE-1]]:20: warning: 'm_Items' is declared to lose entries only in Destroy, but i{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:20: warning: 'm_Items' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the authority of those phases on its own object (names rule N1a)
 };
 
 // A reference or pointer member itself declared DMibActorEntries names its
@@ -105,10 +106,11 @@ struct CFollowed : CPhaseActor
 	DMibActorEntries(Destroy) TCMap<CStr, CEntry> *mp_pFollowed = nullptr;
 	void f_Keep() { mp_pFollowed = &mp_Map; } // C
 	void f_Clear() { mr_Followed.f_Clear(); } // W
-// CHECK-MESSAGES: :[[@LINE-1]]:19: warning: 'mr_Followed' is declared to lose entries only in Destroy, b{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:19: warning: 'mr_Followed' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the authority of those phases on its own object (names rule N1a)
 	void f_ClearPointer() { mp_pFollowed->f_Clear(); } // W
-// CHECK-MESSAGES: :[[@LINE-1]]:26: warning: 'mp_pFollowed' is declared to lose entries only in Destroy, {{.*}}
-	DMibActorPhase(Destroy) void f_Destroy() { mr_Followed.f_Clear(); } // C
+// CHECK-MESSAGES: :[[@LINE-1]]:26: warning: 'mp_pFollowed' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the authority of those phases on its own object (names rule N1a)
+	DMibActorPhase(Destroy) void f_Destroy() { mr_Followed.f_Clear(); } // W [switch R3 D5]
+// CHECK-MESSAGES: :[[@LINE-1]]:45: warning: 'mr_Followed' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the authority of those phases on its own object (names rule N1a)
 };
 
 // The root's own local copy has collections of its own; what an rvalue-reference parameter refers to is its caller's to
@@ -164,7 +166,8 @@ struct CIterators : CDistributedAppActor
 	{
 		auto iEntry = mp_Items.f_GetIterator();
 		iEntry = mp_Other.f_GetIterator();
-		iEntry.f_Remove(); // C
+		iEntry.f_Remove(); // C // STOPPED (the switch): the local rule reports it; the mark says C
+// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Items' is declared to lose entries only in StopApp, but it loses or moves entries by 'f_Remove' here without the authority of those phases on its own object (names rule N1a)
 	}
 	void f_Swapped()
 	{
@@ -172,20 +175,23 @@ struct CIterators : CDistributedAppActor
 		decltype(iEntry) iOther;
 		std::swap(iEntry, iOther); // C
 		iOther.f_Remove(); // W
-// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Items' is declared to lose entries only in StopApp, but {{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Items' is declared to lose entries only in StopApp, but it loses or moves entries by 'f_Remove' here without the authority of those phases on its own object (names rule N1a)
 	}
 	void f_Exchanged()
 	{
 		auto iEntry = mp_Items.f_GetIterator();
 		auto iSaved = std::exchange(iEntry, decltype(iEntry){}); // C
 		iSaved.f_Remove(); // W
-// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Items' is declared to lose entries only in StopApp, but {{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Items' is declared to lose entries only in StopApp, but it loses or moves entries by 'f_Remove' here without the authority of those phases on its own object (names rule N1a)
 	}
-	long f_Count() { return std::distance(mp_Items.f_GetIterator(), mp_Items.f_GetIterator()); } // C
+	long f_Count() { return std::distance(mp_Items.f_GetIterator(), mp_Items.f_GetIterator()); } // W [switch R3 section 2]
+// CHECK-MESSAGES: :[[@LINE-1]]:40: warning: 'mp_Items' is declared to lose entries only in StopApp, but it is copied here, an iterator or view of it, into '_First', which doesn't declare it DMibActorEntries; declare it, or hand it on explicitly by a function declared DMibDropsAnnotation (fg_Unannotated) (names rule N1d)
+// CHECK-MESSAGES: :[[@LINE-2]]:66: warning: 'mp_Items' is declared to lose entries only in StopApp, but it is copied here, an iterator or view of it, into '_Last', which doesn't declare it DMibActorEntries; declare it, or hand it on explicitly by a function declared DMibDropsAnnotation (fg_Unannotated) (names rule N1d)
 	void f_Kept()
 	{
 		auto iEntry = mp_Items.f_GetIterator();
-		CHolder Holder(iEntry); // C (Assignment 64: a local object made from it carries it; a removal through it is the sink)
+		CHolder Holder(iEntry); // W (Assignment 64: a local object made from it carries it; a removal through it is the sink) [switch R3 section 2]
+// CHECK-MESSAGES: :[[@LINE-1]]:18: warning: 'mp_Items' is declared to lose entries only in StopApp, but it is copied here, an iterator or view of it, into '_Iterator', which doesn't declare it DMibActorEntries; declare it, or hand it on explicitly by a function declared DMibDropsAnnotation (fg_Unannotated) (names rule N1d)
 	}
 };
 

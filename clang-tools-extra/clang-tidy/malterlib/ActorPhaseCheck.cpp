@@ -14,6 +14,7 @@
 #include "CheckedAccess.h"
 #include "CoroutineUtils.h"
 #include "FlowEntry.h"
+#include "LocalEntries.h"
 #include "UseClassifier.h"
 #include "ValueFlow.h"
 #include "clang/AST/ASTContext.h"
@@ -38,9 +39,6 @@ ActorPhaseCheck::ActorPhaseCheck(StringRef Name, ClangTidyContext *Context)
       DebugNoNamedOwnObject(Options.get("DebugNoNamedOwnObject", "")),
       DebugPhaseRowsOption(
           StringRef(Options.get("DebugPhaseRows", "on")).trim().str()),
-      DebugBodilessHolders(Options.get("DebugBodilessHolders", "")),
-      PhaseWorkBudget(Options.get<uint64_t>("PhaseWorkBudget", 250000000)),
-      PhasePlaceBudget(Options.get<uint64_t>("PhasePlaceBudget", 300000)),
       RemovingMethods(listOption("RemovingMethods",
                                  CVocabulary::builtIn("RemovingMethods"))),
       IteratorMethods(listOption("IteratorMethods", BuiltInIteratorMethods)),
@@ -59,14 +57,6 @@ ActorPhaseCheck::ActorPhaseCheck(StringRef Name, ClangTidyContext *Context)
   splitOptionList(BuiltInElementAccessMethods, ElementAccessMethodList);
   splitOptionList(FreshKeyFunctions, FreshKeyFunctionList);
   PhaseLists = lists();
-  PhaseLists.bAnyBodilessHolder = DebugBodilessHolders == "any";
-  PhaseGates.bUngated = DebugPhaseRowsOption == "ungated";
-  if (DebugPhaseRowsOption == "dump" || DebugPhaseRowsOption == "reasons")
-    PhaseGates.Record = [this](const flow::CGateExit &Exit) {
-      GateExits.push_back(Exit);
-    };
-  PhaseLists.WorkBudget = PhaseWorkBudget;
-  PhaseLists.PlaceBudget = PhasePlaceBudget;
 }
 
 /// Whether the address \p Address, through parentheses and casts, is cast
@@ -98,9 +88,6 @@ void ActorPhaseCheck::storeCheckOptions(ClangTidyOptions::OptionMap &Opts) {
   Options.store(Opts, "KeptConstParameters", KeptConstParameters);
   Options.store(Opts, "DebugNoNamedOwnObject", DebugNoNamedOwnObject);
   Options.store(Opts, "DebugPhaseRows", DebugPhaseRowsOption);
-  Options.store(Opts, "DebugBodilessHolders", DebugBodilessHolders);
-  Options.store(Opts, "PhaseWorkBudget", PhaseWorkBudget);
-  Options.store(Opts, "PhasePlaceBudget", PhasePlaceBudget);
   Options.store(Opts, "RemovingMethods", RemovingMethods);
   Options.store(Opts, "IteratorMethods", IteratorMethods);
   Options.store(Opts, "FreshKeyFunctions", FreshKeyFunctions);
@@ -213,21 +200,6 @@ AST_MATCHER(CallExpr, callsConstruct) {
   return isConstructionFunction(Node.getDirectCallee());
 }
 
-/// A sink of a holder of a phase flag by the closed list flow::EFlagSink
-/// (flagSinkOperands) whose operand's type doesn't prove it no holder: a
-/// class, or a pointer that can point to any object. The check records it
-/// (CFlagSinkRecord); the phase rows run where the unit has one, and their
-/// scoping asks the record.
-AST_MATCHER(Expr, phaseFlagSink) {
-  llvm::SmallVector<flow::CFlagSinkOperand, 2> Operands;
-  flow::flagSinkOperands(&Node, Operands);
-  return llvm::any_of(Operands, [](const flow::CFlagSinkOperand &Each) {
-    return Each.bErased ||
-           (!Each.Object.isNull() &&
-            Each.Object->getBaseElementTypeUnsafe()->isRecordType());
-  });
-}
-
 /// Whether \p Type is a class with a member declared `DMibOwnActor`
 /// (declaredOwnActor).
 bool hasOwnActorMember(QualType Type) {
@@ -251,7 +223,7 @@ AST_MATCHER(Expr, parenInitializesOwnActorMember) {
 
 void ActorPhaseCheck::registerMatchers(MatchFinder *Finder) {
   registerFunctionBoundary(Finder);
-  // The translation unit itself: the new engine runs at its end whether or
+  // The translation unit itself: the flow engine runs at its end whether or
   // not anything in it is verified (its naming rule and its refusal warning
   // don't depend on a function; CONTRACTS.md §2.5.0 after the tenth audit).
   Finder->addMatcher(translationUnitDecl().bind("unit"), this);
@@ -372,16 +344,6 @@ void ActorPhaseCheck::registerMatchers(MatchFinder *Finder) {
                                        unless(isInUnevaluatedContext()))
                          .bind("destroy"),
                      this);
-  // A sink of a holder of a phase flag: the phase rows run in the
-  // translation unit, each recorded (FlagRecord).
-  {
-    const auto FlagSink =
-        allOf(phaseFlagSink(), unless(isInUnevaluatedContext()));
-    Finder->addMatcher(cxxDeleteExpr(FlagSink).bind("flagSink"), this);
-    Finder->addMatcher(cxxNewExpr(FlagSink).bind("flagSink"), this);
-    Finder->addMatcher(callExpr(FlagSink).bind("flagSink"), this);
-    Finder->addMatcher(cxxConstructExpr(FlagSink).bind("flagSink"), this);
-  }
   // An override restricted to phases, which callers of what it overrides
   // don't know about.
   Finder->addMatcher(cxxMethodDecl(isOverride()).bind("override"), this);
@@ -963,7 +925,7 @@ bool ActorPhaseCheck::checkOwnActor(const MatchFinder::MatchResult &Result) {
 }
 
 void ActorPhaseCheck::check(const MatchFinder::MatchResult &Result) {
-  // The translation unit, for the new engine at its end.
+  // The translation unit, for the flow engine at its end.
   if (Result.Nodes.getNodeAs<TranslationUnitDecl>("unit")) {
     Unit = Result.Context;
     return;
@@ -1010,7 +972,12 @@ void ActorPhaseCheck::check(const MatchFinder::MatchResult &Result) {
   // declaration.
   if (const auto *Field = Result.Nodes.getNodeAs<FieldDecl>("annotatedField");
       Field && writtenAnnotation(Field, AnnotationActorEntries) &&
-      unlistedCollection(Field))
+      unlistedCollection(Field) &&
+      // (A container that declares its element by annotation is one.)
+      !(Field->getType()->getAsCXXRecordDecl() &&
+        flow::localAnnotatedContainer(
+            Field->getType()->getAsCXXRecordDecl())
+            .first))
     if (const Decl *Written = writtenDeclaration(Field, Context);
         WrittenMisuses.insert({Written->getCanonicalDecl(), 41}).second)
       reportUnlisted(cast<NamedDecl>(Written), "DMibActorEntries", nullptr,
@@ -1027,7 +994,10 @@ void ActorPhaseCheck::check(const MatchFinder::MatchResult &Result) {
         Declared && !instantiatedDeclaration(Declared))
       for (const auto *Attribute : Declared->specific_attrs<AnnotateAttr>())
         if (!Attribute->isInherited() &&
-            misplacedKind(Declared, Attribute->getAnnotation())) {
+            misplacedKind(Declared, Attribute->getAnnotation()) &&
+            // DMibActorEntries is also on the receiving declaration of a
+            // boundary (a parameter, a variable, a function's result).
+            Attribute->getAnnotation() != AnnotationActorEntries) {
           diag(Declared->getLocation(),
                "%0 is declared with an annotation ('%1') on a declaration "
                "kind it isn't for: it credits nothing; see the annotation's "
@@ -1219,7 +1189,7 @@ void ActorPhaseCheck::check(const MatchFinder::MatchResult &Result) {
   if (const auto *Ref = Result.Nodes.getNodeAs<DeclRefExpr>("functionRef")) {
     const auto *Function = cast<FunctionDecl>(Ref->getDecl());
     // Its phases, as of any function (a pointer to a function with a
-    // parameter declared DMibStaticStorage or DMibActorEntriesOf is the new
+    // parameter declared DMibStaticStorage or DMibActorEntriesOf is the flow
     // engine's rows').
     if (std::optional<unsigned> Phases =
             annotatedPhases(Function, AnnotationActorPhase);
@@ -1932,7 +1902,7 @@ void ActorPhaseCheck::check(const MatchFinder::MatchResult &Result) {
     if (!Flag && !Entries && !Fixed && !EntriesOfField)
       return;
     // Also to const: a pointer to an annotated member formed (B), which the
-    // new engine's rows report.
+    // flow engine's rows report.
     if (EntriesOfField)
       return;
     // Of a member declared `DMibSetInConstructor`, as of a const member: a
@@ -2083,10 +2053,6 @@ void ActorPhaseCheck::check(const MatchFinder::MatchResult &Result) {
       checkFlagHolderAssignment(Destroy, Object, Context,
                                 /*Pointee=*/Destroy->isArrow());
     }
-    return;
-  }
-  if (const auto *Sink = Result.Nodes.getNodeAs<Expr>("flagSink")) {
-    recordFlagSink(Sink);
     return;
   }
   if (const auto *Swap = Result.Nodes.getNodeAs<CallExpr>("swap")) {
@@ -2314,94 +2280,21 @@ void ActorPhaseCheck::reportVerificationAt(const CVerifyFinding &Finding,
         << Declared << Points << entriesOfDeclaration(Declared);
 }
 
-/// The gate in front of every rule of a translation unit (the closed list
-/// flow::EGate): UnitNotCompiled when it has an error that stops it from
-/// compiling (CONTRACTS.md §5.6), else none.
-static std::optional<flow::EGate> unitGate(ASTContext &Context) {
-  if (hasUncompilableErrors(Context))
-    return flow::EGate::UnitNotCompiled;
-  return std::nullopt;
-}
-
-/// The gate of a sink's operand that isn't type-erased (the closed list
-/// flow::EGate): FlagSinkNoClass when it is of no class with a definition,
-/// else none (a sink when its class holds a phase flag, else told at the
-/// unit's end).
-static std::optional<flow::EGate>
-flagSinkOperandGate(const flow::CFlagSinkOperand &Each) {
-  const CXXRecordDecl *Class =
-      Each.Object.isNull()
-          ? nullptr
-          : Each.Object->getBaseElementTypeUnsafe()->getAsCXXRecordDecl();
-  if (!Class || !Class->hasDefinition())
-    return flow::EGate::FlagSinkNoClass;
-  return std::nullopt;
-}
-
-std::optional<flow::EGate>
-ActorPhaseCheck::pendingSinkGate(const CXXRecordDecl *Class) const {
-  if (!FlagRecord.HolderBases.contains(Class))
-    return flow::EGate::FlagSinkNoHolder;
-  return std::nullopt;
-}
-
-void ActorPhaseCheck::recordGate(flow::EGate Reason, const Stmt *At) {
-  if (!PhaseGates.Record)
-    return;
-  flow::CGateExit Exit;
-  Exit.Reason = Reason;
-  Exit.At = At;
-  PhaseGates.Record(Exit);
-}
-
-void ActorPhaseCheck::printGateExits(ASTContext &Context) {
-  if (GateExits.empty())
-    return;
-  const SourceManager &SM = Context.getSourceManager();
-  std::set<std::string> Lines;
-  for (const flow::CGateExit &Each : GateExits) {
-    std::string Root = "-";
-    if (const auto *Named = dyn_cast_or_null<NamedDecl>(Each.Root))
-      Root = Named->getQualifiedNameAsString();
-    // (Where: the root's code or the sink, from its start to its end line;
-    // of the translation unit `-`.)
-    SourceRange Range;
-    if (Each.At)
-      Range = Each.At->getSourceRange();
-    else if (Each.Root)
-      Range = Each.Root->getSourceRange();
-    std::string Where = "- -";
-    if (Range.isValid())
-      Where = SM.getExpansionLoc(Range.getBegin()).printToString(SM) + " " +
-              std::to_string(SM.getExpansionLineNumber(Range.getEnd()));
-    Lines.insert("gate-reason " + Where + " " +
-                 flow::gateName(Each.Reason).str() + " " + Root);
-  }
-  for (const std::string &Line : Lines)
-    llvm::outs() << Line << "\n";
-  GateExits.clear();
-}
-
 void ActorPhaseCheck::onEndOfTranslationUnit() {
   // Nothing in a translation unit with an error that stops it from compiling
   // (CONTRACTS.md §5.6).
   if (Unit) {
-    if (const std::optional<flow::EGate> Gate = unitGate(*Unit)) {
-      recordGate(*Gate, nullptr);
+    if (hasUncompilableErrors(*Unit)) {
       if (!DebugExclusions.empty())
         llvm::outs() << "exclusion-engine not run: the translation unit has "
                         "errors\n";
     } else
       runNewEngine(*Unit);
-    printGateExits(*Unit);
   }
-  GateExits.clear();
-  // The lowering of each root of the main file, with what each call does to
-  // a listed container (DebugPhaseRows: dump).
+  // The lowering of each root of the main file (DebugPhaseRows: dump).
   if (Unit && DebugPhaseRowsOption == "dump") {
     const SourceManager &SM = Unit->getSourceManager();
     flow::CLoweringStats Stats;
-    Stats.Lists = &PhaseLists;
     for (const flow::CRoot &Root : flow::rootsOf(*Unit)) {
       const Decl *Owner = Root.Function
                               ? static_cast<const Decl *>(Root.Function)
@@ -2423,8 +2316,6 @@ void ActorPhaseCheck::onEndOfTranslationUnit() {
           << OwnActorMacro;
   OwnActorUnknownConstructs.clear();
   bOwnActorConstructors = false;
-  FlagRecord.clear();
-  PendingFlagSinks.clear();
   Unit = nullptr;
 }
 
@@ -2432,115 +2323,19 @@ static bool rootRemovesFrom(const Decl *Owner, const FieldDecl *Member,
                             ASTContext &Context);
 static std::string diagnosticName(const NamedDecl *Named, ASTContext &Context);
 
-void ActorPhaseCheck::recordFlagSink(const Expr *Sink) {
-  llvm::SmallVector<flow::CFlagSinkOperand, 2> Operands;
-  flow::flagSinkOperands(Sink, Operands);
-  for (const flow::CFlagSinkOperand &Each : Operands) {
-    if (Each.bErased) {
-      FlagRecord.Erased.try_emplace(Sink, Each.Operand);
-      continue;
-    }
-    if (const std::optional<flow::EGate> Gate = flagSinkOperandGate(Each)) {
-      recordGate(*Gate, Sink);
-      continue;
-    }
-    const CXXRecordDecl *Class =
-        Each.Object->getBaseElementTypeUnsafe()->getAsCXXRecordDecl();
-    // (The one answer per class first; a class that holds none is proven
-    // only when no class of the unit derived from it holds one, which the
-    // unit's end tells: resolveFlagSinks.)
-    if (flow::holdsPhaseFlag(Each.Object)) {
-      FlagRecord.Sinks.insert(Sink);
-      return;
-    }
-    PendingFlagSinks.push_back({Sink, Class->getCanonicalDecl()});
-  }
-}
-
-void ActorPhaseCheck::resolveFlagSinks(ASTContext &Context) {
-  // (With the gates open, every class of the unit that is a base of one
-  // holding a phase flag: what the rows' judgement of an end through a
-  // virtual destructor asks.)
-  const bool bEvery = PhaseGates.bUngated;
-  if (PendingFlagSinks.empty() && !bEvery)
-    return;
-  // (The unit's classes as with every header read as text: the walk of the
-  // unit's definitions loads all a precompiled header declares, which the
-  // classes of the unit below are then among.)
-  definitionsOf(Context);
-  llvm::DenseSet<const CXXRecordDecl *> Candidates;
-  for (const auto &[Sink, Class] : PendingFlagSinks)
-    Candidates.insert(Class);
-  // Each class of the unit derived from one of them (its bases, at any
-  // depth) that holds a phase flag: its bases among them hold one through
-  // it (the first such class's first flag).
-  llvm::DenseMap<const CXXRecordDecl *, bool> Derives;
-  TCRecursive<bool(const CXXRecordDecl *)> DerivesFromCandidate;
-  DerivesFromCandidate = [&](const CXXRecordDecl *Record) -> bool {
-    const auto [It, bNew] = Derives.try_emplace(Record, false);
-    if (!bNew)
-      return It->second;
-    bool bAny = false;
-    for (const CXXBaseSpecifier &Base : Record->bases())
-      if (const CXXRecordDecl *Of = Base.getType()->getAsCXXRecordDecl();
-          Of && Of->hasDefinition()) {
-        Of = Of->getCanonicalDecl();
-        if (Candidates.contains(Of) || DerivesFromCandidate(Of->getDefinition()))
-          bAny = true;
-      }
-    Derives[Record] = bAny;
-    return bAny;
-  };
-  // (By index, the size read each turn: a query below can load a type from a
-  // precompiled header, which grows the list and can move it; a class loaded
-  // so is a class of the unit too.)
-  for (size_t iType = 0; iType < Context.getTypes().size(); ++iType) {
-    const clang::Type *Each = Context.getTypes()[iType];
-    const CXXRecordDecl *Class =
-        isa<RecordType>(Each) ? Each->getAsCXXRecordDecl() : nullptr;
-    if (!Class || !Class->hasDefinition() || Class->isDependentType())
-      continue;
-    Class = Class->getDefinition();
-    if (Class->getNumBases() == 0 || (!bEvery && !DerivesFromCandidate(Class)))
-      continue;
-    const QualType Type = Context.getCanonicalTagType(Class);
-    if (!flow::holdsPhaseFlag(Type))
-      continue;
-    llvm::SmallVector<const FieldDecl *, 1> Flags;
-    flow::phaseHeldFlags(Type, Flags, /*bFirst=*/true);
-    if (Flags.empty())
-      continue;
-    TCRecursive<void(const CXXRecordDecl *)> AddBases;
-    AddBases = [&](const CXXRecordDecl *Of) {
-      for (const CXXBaseSpecifier &Base : Of->bases())
-        if (const CXXRecordDecl *BaseClass = Base.getType()->getAsCXXRecordDecl();
-            BaseClass && BaseClass->hasDefinition()) {
-          if (bEvery || Candidates.contains(BaseClass->getCanonicalDecl()))
-            FlagRecord.HolderBases.try_emplace(BaseClass->getCanonicalDecl(),
-                                               Flags.front());
-          AddBases(BaseClass->getDefinition());
-        }
-    };
-    AddBases(Class);
-  }
-  for (const auto &[Sink, Class] : PendingFlagSinks)
-    if (const std::optional<flow::EGate> Gate = pendingSinkGate(Class))
-      recordGate(*Gate, Sink);
-    else
-      FlagRecord.Sinks.insert(Sink);
-  PendingFlagSinks.clear();
-}
-
 void ActorPhaseCheck::runNewEngine(ASTContext &Context) {
+  // The collection rule is judged locally on the value rules' pass
+  // (CVerification::localUses), with DMibActorEntryCleared's removals.
+  flow::CLocalEntriesConfig LocalEntries;
+  LocalEntries.Lists = &PhaseLists;
   const llvm::ArrayRef<flow::CRow> Rules[] = {
       flow::staticStorageRows(), flow::actorEntriesOfRows(),
       flow::returnsPartRows(),   flow::notGivenBackRows(),
-      flow::fixedMemberRows(),   flow::entryClearedRows(),
-      flow::actorEntriesRows(),  flow::keptArgumentRows()};
+      flow::fixedMemberRows(),   flow::localEntriesRows(),
+      flow::keptArgumentRows()};
   // (The axiom's row only with its option.)
   const size_t nRules = KeptConstParameters ? std::size(Rules)
                                             : std::size(Rules) - 1;
-  resolveFlagSinks(Context);
   CEngineRun Run = runFlowEngine(
       Context,
       llvm::ArrayRef<llvm::ArrayRef<flow::CRow>>(Rules, nRules),
@@ -2557,15 +2352,9 @@ void ActorPhaseCheck::runNewEngine(ASTContext &Context) {
         case flow::EAnnotation::ConstMember:
         case flow::EAnnotation::KeepsArgument:
           return flow::carries(Finding.Declared, Finding.Annotation);
-        // The phase rows' members: declared DMibActorEntries, or named only
-        // by a pointer declared DMibActorEntryCleared (of which only its
-        // being given away is reported).
-        // (Of a holder of a phase flag moved out, made again or ended: the
-        // flag, declared DMibActorPhaseFlag.)
-        case flow::EAnnotation::ActorEntries:
-          return Finding.Kind == flow::CRowFinding::EKind::PhaseFlag
-                     ? flow::phaseFlagMember(Finding.Declared)
-                     : flow::entriesFollowed(Finding.Declared);
+        // The local rule: its findings carry their own text.
+        case flow::EAnnotation::LocalEntries:
+          return true;
         default:
           return staticStorageOfDeclaration(Finding.Declared) ||
                  staticStorageSlotReference(Finding.Declared);
@@ -2584,44 +2373,9 @@ void ActorPhaseCheck::runNewEngine(ASTContext &Context) {
           It->second = rootRemovesFrom(Owner, Member, Context);
         return It->second;
       },
-      // The cast-away-const options, no keeps lists, the phase rows' lists.
-      &CastAwayConst, nullptr, &PhaseLists,
-      // The debug modes `dump` and `reasons`: each silent outcome of the
-      // phase rows' judgements, listed below.
-      DebugPhaseRowsOption == "dump" || DebugPhaseRowsOption == "reasons"
-          ? std::function<void(const flow::CSilence &)>(
-                [this](const flow::CSilence &Silence) {
-                  Silences.push_back(Silence);
-                })
-          : std::function<void(const flow::CSilence &)>(),
-      // Where the unit has a sink of a holder of a phase
-      // flag, the phase rows run, annotated collections or not.
-      &FlagRecord,
-      // The gates: open in the debug mode `ungated`, their exits recorded in
-      // `dump` and `reasons`.
-      &PhaseGates);
-  // (The debug modes `dump` and `reasons`: each root's silent outcomes, by
-  // reason, with the instruction's position: its block and index in the
-  // root's IR, and its source.)
-  if (!Silences.empty()) {
-    const SourceManager &SM = Context.getSourceManager();
-    std::set<std::string> Lines;
-    for (const flow::CSilence &Each : Silences) {
-      std::string Root = "?";
-      if (const auto *Named = dyn_cast_or_null<NamedDecl>(Each.Root))
-        Root = Named->getQualifiedNameAsString();
-      std::string Where = "-";
-      if (const auto *At = static_cast<const Stmt *>(Each.At))
-        Where = SM.getExpansionLoc(At->getBeginLoc()).printToString(SM);
-      Lines.insert("silent-reason " + Where + " " +
-                   flow::silentName(Each.Reason).str() + " b" +
-                   std::to_string(Each.Block) + "." +
-                   std::to_string(Each.Index) + " " + Root);
-    }
-    for (const std::string &Line : Lines)
-      llvm::outs() << Line << "\n";
-    Silences.clear();
-  }
+      // The cast-away-const options, no keeps lists, the local rule's
+      // configuration.
+      &CastAwayConst, nullptr, &LocalEntries);
   // One defect, one report: a
   // hand-out that a removal of the same member is reached through, its view
   // put in the local whose pointer the removal loads, or its conversion the
@@ -2714,6 +2468,11 @@ void ActorPhaseCheck::reportStatic(const CStaticFinding &Each,
     return;
   case EStaticKind::Changed:
   case EStaticKind::HolderChanged: {
+    // The local rule: its text, complete.
+    if (Each.Annotation == flow::EAnnotation::LocalEntries) {
+      diag(Each.At, "%0") << Each.Text;
+      return;
+    }
     // The phase rows: the texts of a change.
     if (Each.Annotation == flow::EAnnotation::ActorEntries) {
       const auto *Field = dyn_cast_or_null<FieldDecl>(Each.Declared);
@@ -3108,32 +2867,6 @@ void ActorPhaseCheck::reportStatic(const CStaticFinding &Each,
       diag(Each.At, "this is not analysed by the malterlib checks because it "
                     "uses %0; nothing in it is verified or credited (%1)")
           << Each.Reason << ruleNames(Rules);
-    // (The phase rule's own refusals: what to do, as actor-phase.rst section
-    // 6 says for each reason; the ninth review's message 10.)
-    if (llvm::is_contained(Rules, flow::EAnnotation::ActorEntries)) {
-      const StringRef Reason = Each.Reason;
-      const char *Advice =
-          Reason.starts_with("code whose solve exceeds the phase rule's work")
-              ? "split the function, or raise the option PhaseWorkBudget"
-          : Reason.starts_with("code whose solve exceeds the phase rule's "
-                               "place")
-              ? "split the function, or raise the option PhasePlaceBudget"
-          : Reason.starts_with("a call of a function whose summary exceeds")
-              ? "split the callee, or raise the options PhaseWorkBudget and "
-                "PhasePlaceBudget"
-          : Reason.starts_with("a chain of pointers longer than the solver")
-              ? "reach the holder through a local pointer, or through fewer "
-                "pointers"
-          : Reason.ends_with("too large for the solver's cells")
-              ? "keep the view in a smaller object"
-          : Reason.starts_with("an object made or set by code that keeps a "
-                               "view")
-              ? "give the place a name, a named member of a named class"
-              : nullptr;
-      if (Advice)
-        diag(Each.At, "to have it analysed, %0", DiagnosticIDs::Note)
-            << Advice;
-    }
     // The construct, where the warning isn't.
     if (Each.Construct.isValid())
       diag(Each.Construct, "%0 is written here", DiagnosticIDs::Note)
@@ -4484,7 +4217,7 @@ static bool derivesFrom(const CXXRecordDecl *Class, const CXXRecordDecl *Base) {
 /// later) remove from \p Field, declared to lose entries in \p Phases, on the
 /// actor's own object: a constructor or destructor of its class (or of one
 /// derived from it), not deferred, or a function of only those phases. Also
-/// asked by the new engine's entries rule (CONTRACTS.md §2.3, after the
+/// asked by the flow engine's entries rule (CONTRACTS.md §2.3, after the
 /// re-audit of the refinements).
 static bool removalsAllowedIn(const FunctionDecl *Enclosing, bool bDeferred,
                               const FieldDecl *Field, unsigned Phases) {
@@ -4504,7 +4237,7 @@ static bool removalsAllowedIn(const FunctionDecl *Enclosing, bool bDeferred,
   return Current && !(Current & ~EntryPhases);
 }
 
-/// Of the new engine's root \p Owner (a function, a lambda's call operator,
+/// Of the flow engine's root \p Owner (a function, a lambda's call operator,
 /// a block, a member's default initializer), whether the phase rule lets it
 /// remove from \p Member on the actor's own object: removalsAllowedIn of the
 /// function its body is in and whether that body can run later, as

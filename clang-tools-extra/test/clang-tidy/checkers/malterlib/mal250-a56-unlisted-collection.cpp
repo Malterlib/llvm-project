@@ -29,7 +29,7 @@ namespace NUnlisted
 	{
 		DMibActorEntries(Destroy) CMap m_Items;
 		void f_Drop() { m_Items.f_Clear(); } // W: a removal named in the holder's own function
-// CHECK-MESSAGES: :[[@LINE-1]]:19: warning: 'm_Items' is declared to lose entries only in Destroy, but is {{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:19: warning: 'm_Items' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the authority of those phases on its own object (names rule N1a)
 	};
 
 	template <typename t_CCollection>
@@ -62,11 +62,11 @@ namespace NUnlisted
 		void f_MyMap() { mp_MyMap.f_Clear(); mp_MyMap.f_Expire(); } // C: as above
 		void f_MyVec() { mp_MyVec.f_Insert(CEntry{}); mp_MyVec.f_Grow(); } // C: as above
 		void f_Map() { mp_Map.f_Clear(); } // W
-// CHECK-MESSAGES: :[[@LINE-1]]:18: warning: 'mp_Map' is declared to lose entries only in Destroy, but is c{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:18: warning: 'mp_Map' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the authority of those phases on its own object (names rule N1a)
 		void f_Maps() { mp_Maps[1].f_Clear(); } // W
-// CHECK-MESSAGES: :[[@LINE-1]]:19: warning: 'mp_Maps' is declared to lose entries only in Destroy, but is {{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:19: warning: 'mp_Maps' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the authority of those phases on its own object (names rule N1a)
 		void f_Holder() { mp_Holder.m_Items.f_Clear(); } // W
-// CHECK-MESSAGES: :[[@LINE-1]]:21: warning: 'm_Items' is declared to lose entries only in Destroy, but is {{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:21: warning: 'm_Items' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the authority of those phases on its own object (names rule N1a)
 		void f_HolderCall() { mp_Holder.f_Drop(); } // C: a call of a holder's function is no use of its members
 	};
 

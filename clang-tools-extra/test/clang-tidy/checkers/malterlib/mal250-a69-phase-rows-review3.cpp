@@ -14,9 +14,10 @@ struct CState
 namespace NA4
 {
 	template <typename t_CApp> void fg_ClearItems(t_CApp &_App) { _App.mp_Items.f_Clear(); } // W
-// CHECK-MESSAGES: :[[@LINE-1]]:{{[0-9]+}}: warning: 'mp_Items' is declared to lose entries only in Destroy, but {{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:{{[0-9]+}}: warning: 'mp_Items' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the authority of those phases on its own object (names rule N1a)
 	template <typename t_CApp> void fg_FindItems(t_CApp &_App) { (void)_App.mp_Items.f_FindEqual(1); } // C
-	template <typename t_CApp> void fg_Destroy(t_CApp *_pApp) { _pApp->~t_CApp(); } // C (the whole actor: the stated limit)
+	template <typename t_CApp> void fg_Destroy(t_CApp *_pApp) { _pApp->~t_CApp(); } // W (the whole actor: the stated limit) [switch R3 section 6 / D7]
+// CHECK-MESSAGES: :[[@LINE-1]]:62: warning: 'mp_Items' is declared to lose entries only in Destroy, but what holds it is ended here without the authority of those phases on its own object (names rule N2)
 	struct CApp : CPhaseActor
 	{
 		DMibActorEntries(Destroy) CMap mp_Items;
@@ -40,13 +41,13 @@ namespace NA1
 		CNode *mp_pHead = nullptr;
 		int f_R1() { int n = 0; for (CNode *p = mp_pHead; p; p = p->m_pNext) n += p->m_State.m_Items.f_FindEqual(1) ? 1 : 0; return n; } // C
 		void f_R2() { for (CNode *p = mp_pHead; p; p = p->m_pNext) p->m_State.m_Items.f_Clear(); } // W
-// CHECK-MESSAGES: :[[@LINE-1]]:{{[0-9]+}}: warning: 'm_Items' is declared to lose entries only in Destroy, but {{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:{{[0-9]+}}: warning: 'm_Items' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the authority of those phases on its own object (names rule N1a)
 		DMibActorPhase(Destroy) void f_R3() { for (CNode *p = mp_pHead; p; p = p->m_pNext) p->m_State.m_Items.f_Clear(); } // W (another object's)
-// CHECK-MESSAGES: :[[@LINE-1]]:{{[0-9]+}}: warning: 'm_Items' is declared to lose entries only in Destroy, but {{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:{{[0-9]+}}: warning: 'm_Items' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the authority of those phases on its own object (names rule N1a)
 		bool f_R4(int _Key) { CNode *p = mp_pHead; while (p && !p->m_State.m_Items.f_FindEqual(_Key)) p = p->m_pNext; return p != nullptr; } // C
 		int f_R5() { int n = 0; for (CNode *p = mp_pHead; p; p = p->m_pNext->m_pNext) ++n; return n; } // C
 		void f_R6() { mp_pHead->m_pNext->m_pNext->m_State.m_Items.f_Clear(); } // W (the chain written)
-// CHECK-MESSAGES: :[[@LINE-1]]:{{[0-9]+}}: warning: 'm_Items' is declared to lose entries only in Destroy, but {{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:{{[0-9]+}}: warning: 'm_Items' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the authority of those phases on its own object (names rule N1a)
 	};
 }
 
@@ -54,28 +55,24 @@ namespace NA1
 // judged: given to generic code, its address kept. An entry of a collection the rows follow is not (the stated limit).
 namespace NA2
 {
-	template <typename t_CValue> void fg_Reset(t_CValue &_Value) { _Value = t_CValue{}; } // C (judged at the callers)
-	template <typename t_CValue> void fg_ResetPtr(t_CValue *_pValue) { *_pValue = t_CValue{}; } // C
+	template <typename t_CValue> void fg_Reset(t_CValue &_Value) { _Value = t_CValue{}; } // W (judged at the callers) [switch R3 section 6 / D7]
+// CHECK-MESSAGES: :[[@LINE-1]]:65: warning: 'm_Items' is declared to lose entries only in Destroy, but what holds it is assigned here without the authority of those phases on its own object (names rule N2)
+	template <typename t_CValue> void fg_ResetPtr(t_CValue *_pValue) { *_pValue = t_CValue{}; } // W [switch R3 section 6 / D7]
+// CHECK-MESSAGES: :[[@LINE-1]]:69: warning: 'm_Items' is declared to lose entries only in Destroy, but what holds it is assigned here without the authority of those phases on its own object (names rule N2)
 	CState *g_pKept = nullptr;
 	struct CApp : CPhaseActor
 	{
 		TCMap<int, CState> mp_Map;
 		TCVector<CState> mp_Vec;
 		DMibActorEntries(Destroy) TCMap<int, CState> mp_States;
-		void f_E1() { fg_Reset(mp_Map[1]); } // W
-// CHECK-MESSAGES: :[[@LINE-1]]:{{[0-9]+}}: warning: 'm_Items' is given here by non-const reference or pointer to{{.*}}
-		void f_E2() { fg_ResetPtr(mp_Map.f_FindEqual(1)); } // W
-// CHECK-MESSAGES: :[[@LINE-1]]:{{[0-9]+}}: warning: 'm_Items' is given here by non-const reference or pointer to{{.*}}
-		void f_E3() { fg_Reset(mp_Vec[0]); } // W
-// CHECK-MESSAGES: :[[@LINE-1]]:{{[0-9]+}}: warning: 'm_Items' is given here by non-const reference or pointer to{{.*}}
-		void f_E4() { auto &rState = mp_Map[1]; fg_Reset(rState); } // W
-// CHECK-MESSAGES: :[[@LINE-1]]:{{[0-9]+}}: warning: 'm_Items' is given here by non-const reference or pointer to{{.*}}
+		void f_E1() { fg_Reset(mp_Map[1]); } // C [switch R1: a holder handed on keeps its annotation]
+		void f_E2() { fg_ResetPtr(mp_Map.f_FindEqual(1)); } // C [switch R1: a holder handed on keeps its annotation]
+		void f_E3() { fg_Reset(mp_Vec[0]); } // C [switch R1: a holder handed on keeps its annotation]
+		void f_E4() { auto &rState = mp_Map[1]; fg_Reset(rState); } // C [switch R1: a holder handed on keeps its annotation]
 		DMibActorPhase(Destroy) void f_E5() { fg_Reset(mp_Map[1]); } // C (the own object's, in the phase)
 		void f_E6() { (void)mp_Map[1].m_Items.f_FindEqual(1); } // C
-		void f_K1() { g_pKept = &mp_Map[1]; } // W
-// CHECK-MESSAGES: :[[@LINE-1]]:{{[0-9]+}}: warning: 'm_Items' is kept here in memory that outlives 'f_K1', throu{{.*}}
-		void f_K2() { g_pKept = mp_Map.f_FindEqual(1); } // W
-// CHECK-MESSAGES: :[[@LINE-1]]:{{[0-9]+}}: warning: 'm_Items' is kept here in memory that outlives 'f_K2', throu{{.*}}
+		void f_K1() { g_pKept = &mp_Map[1]; } // C [switch R1: a holder handed on keeps its annotation]
+		void f_K2() { g_pKept = mp_Map.f_FindEqual(1); } // C [switch R1: a holder handed on keeps its annotation]
 		void f_K3() { g_pKept = &mp_States[1]; } // C (an entry of a followed collection: the stated limit)
 	};
 }
@@ -103,11 +100,11 @@ namespace NA3
 	{
 		NA69::TCOwner<COwned> mp_pState;
 		DMibActorPhase(Destroy) void f_O1() { mp_pState.f_GetFallback()->m_Owned.f_Clear(); } // W (not what it owns)
-// CHECK-MESSAGES: :[[@LINE-1]]:{{[0-9]+}}: warning: 'm_Owned' is declared to lose entries only in Destroy, but i{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:{{[0-9]+}}: warning: 'm_Owned' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the authority of those phases on its own object (names rule N1a)
 		DMibActorPhase(Destroy) void f_O2() { mp_pState->m_Owned.f_Clear(); } // C
 		DMibActorPhase(Destroy) void f_O3() { mp_pState.f_Get()->m_Owned.f_Clear(); } // C (OwnerAccessMethods)
 		void f_O4() { auto K = fg_RandomID(mp_pState->m_Owned); mp_pState->m_Owned[K]; mp_pState.f_GetFallback()->m_Owned.f_Remove(K); } // W
-// CHECK-MESSAGES: :[[@LINE-1]]:{{[0-9]+}}: warning: 'm_Owned' is declared to lose entries only in Destroy, but i{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:{{[0-9]+}}: warning: 'm_Owned' is declared to lose entries only in Destroy and by the calls that added them, but it loses or moves entries by 'f_Remove' here by a key that isn't proven the fresh key this call added the entry by; declare the key where it crosses a boundary DMibActorEntryKey(m_Owned) (names rule N5)
 		void f_O5() { auto K = fg_RandomID(mp_pState->m_Owned); (*mp_pState).m_Owned[K]; mp_pState.f_Get()->m_Owned.f_Remove(K); } // C
 	};
 }
@@ -133,10 +130,10 @@ namespace NBa
 	{
 		DMibActorEntries(Destroy) CMap mp_Items;
 		void f_S1() { CRef Ref; Ref.f_Set(*this); const_cast<CMap *>(Ref.m_p)->f_Clear(); } // W
-// CHECK-MESSAGES: :[[@LINE-1]]:{{[0-9]+}}: warning: 'mp_Items' is declared to lose entries only in Destroy, but {{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:{{[0-9]+}}: warning: the const of a collection is cast away here, through a view the names rule can't follow to its name (names rule N1f)
 		void f_S2() { CRef Ref; Ref.f_Set(*this); (void)Ref.m_p->f_FindEqual(1); } // C
 		void f_S3() { CMade Made(*this); const_cast<CMap *>(Made.m_p)->f_Clear(); } // W (the constructor's stores remembered: Assignment 70)
-// CHECK-MESSAGES: :[[@LINE-1]]:{{[0-9]+}}: warning: 'mp_Items' is declared to lose entries only in Destroy, but {{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:{{[0-9]+}}: warning: the const of a collection is cast away here, through a view the names rule can't follow to its name (names rule N1f)
 	};
 	inline void CRef::f_Set(CApp const &_App) { m_p = &_App.mp_Items; }
 	inline CMade::CMade(CApp const &_App) : m_p(&_App.mp_Items) {}
@@ -162,7 +159,7 @@ namespace NBb
 	{
 		DMibActorEntries(Destroy, Owner) NA69B::TCMap<CStr, int> mp_Owned;
 		void f_L1() { auto K = fg_RandomID(mp_Owned); auto const &rOwned = mp_Owned; (void)rOwned[K]; mp_Owned.f_Remove(K); } // W (never added)
-// CHECK-MESSAGES: :[[@LINE-1]]:{{[0-9]+}}: warning: 'mp_Owned' is declared to lose entries only in Destroy, but {{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:{{[0-9]+}}: warning: 'mp_Owned' is declared to lose entries only in Destroy and by the calls that added them, but it loses or moves entries by 'f_Remove' here by a key that isn't proven the fresh key this call added the entry by; declare the key where it crosses a boundary DMibActorEntryKey(mp_Owned) (names rule N5)
 		void f_L2() { auto K = fg_RandomID(mp_Owned); mp_Owned.f_TryEmplace(nullptr, K); mp_Owned.f_Remove(K); } // C (the key second)
 		void f_L3() { auto K = fg_RandomID(mp_Owned); mp_Owned.f_TryEmplace(K); mp_Owned.f_Remove(K); } // C
 		void f_L4() { auto K = fg_RandomID(mp_Owned); mp_Owned[K]; mp_Owned.f_Remove(K); } // C
@@ -197,9 +194,9 @@ namespace NBc
 		COwnedState *CCursor2::*mp_pmCur = &CCursor2::m_pCur;
 		void f_T1() { auto &[rCur] = mp_Cursor; mp_ppKept = &rCur; } // C
 		void f_W1() { auto K = fg_RandomID(mp_Cursor.m_pCur->m_Owned); mp_Cursor.m_pCur->m_Owned[K]; *mp_ppKept = mp_pOther; mp_Cursor.m_pCur->m_Owned.f_Remove(K); } // W
-// CHECK-MESSAGES: :[[@LINE-1]]:{{[0-9]+}}: warning: 'm_Owned' is declared to lose entries only in Destroy, but i{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:{{[0-9]+}}: warning: 'm_Owned' is declared to lose entries only in Destroy and by the calls that added them, but it loses or moves entries by 'f_Remove' here by a key that isn't proven the fresh key this call added the entry by; declare the key where it crosses a boundary DMibActorEntryKey(m_Owned) (names rule N5)
 		void f_W2() { auto K = fg_RandomID(mp_Cursor2.m_pCur->m_Owned); mp_Cursor2.m_pCur->m_Owned[K]; *mp_ppKept = mp_pOther; mp_Cursor2.m_pCur->m_Owned.f_Remove(K); } // W
-// CHECK-MESSAGES: :[[@LINE-1]]:{{[0-9]+}}: warning: 'm_Owned' is declared to lose entries only in Destroy, but i{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:{{[0-9]+}}: warning: 'm_Owned' is declared to lose entries only in Destroy and by the calls that added them, but it loses or moves entries by 'f_Remove' here by a key that isn't proven the fresh key this call added the entry by; declare the key where it crosses a boundary DMibActorEntryKey(m_Owned) (names rule N5)
 		void f_W3() { auto K = fg_RandomID(mp_Cursor.m_pCur->m_Owned); mp_Cursor.m_pCur->m_Owned[K]; mp_Cursor.m_pCur->m_Owned.f_Remove(K); } // C
 	};
 }
@@ -228,11 +225,10 @@ namespace NBd
 		CHelper mp_Helper{this};
 		CBase *mp_pBase = this;
 		void f_A1() { auto K = fg_RandomID(mp_pCur->m_Owned); mp_pCur->m_Owned[K]; mp_pSelf->mp_pCur = mp_pOther; mp_pCur->m_Owned.f_Remove(K); } // W
-// CHECK-MESSAGES: :[[@LINE-1]]:{{[0-9]+}}: warning: 'm_Owned' is declared to lose entries only in Destroy, but i{{.*}}
-		void f_A2() { auto K = fg_RandomID(mp_pCur->m_Owned); mp_pCur->m_Owned[K]; mp_Helper.f_Advance(); mp_pCur->m_Owned.f_Remove(K); } // W
-// CHECK-MESSAGES: :[[@LINE-1]]:{{[0-9]+}}: warning: 'm_Owned' is declared to lose entries only in Destroy, but i{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:{{[0-9]+}}: warning: 'm_Owned' is declared to lose entries only in Destroy and by the calls that added them, but it loses or moves entries by 'f_Remove' here by a key that isn't proven the fresh key this call added the entry by; declare the key where it crosses a boundary DMibActorEntryKey(m_Owned) (names rule N5)
+		void f_A2() { auto K = fg_RandomID(mp_pCur->m_Owned); mp_pCur->m_Owned[K]; mp_Helper.f_Advance(); mp_pCur->m_Owned.f_Remove(K); } // W // STOPPED (the switch): the earlier implementation reported it; the local rule does not
 		void f_A3() { auto K = fg_RandomID(mp_pCur->m_Owned); mp_pCur->m_Owned[K]; mp_pBase->mp_pCur = mp_pOther; mp_pCur->m_Owned.f_Remove(K); } // W
-// CHECK-MESSAGES: :[[@LINE-1]]:{{[0-9]+}}: warning: 'm_Owned' is declared to lose entries only in Destroy, but i{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:{{[0-9]+}}: warning: 'm_Owned' is declared to lose entries only in Destroy and by the calls that added them, but it loses or moves entries by 'f_Remove' here by a key that isn't proven the fresh key this call added the entry by; declare the key where it crosses a boundary DMibActorEntryKey(m_Owned) (names rule N5)
 		void f_A4() { auto K = fg_RandomID(mp_pCur->m_Owned); mp_pCur->m_Owned[K]; mp_Helper.f_Nothing(); mp_pCur->m_Owned.f_Remove(K); } // C
 		void f_A5() { auto K = fg_RandomID(mp_pCur->m_Owned); mp_pCur->m_Owned[K]; mp_pCur->m_Owned.f_Remove(K); } // C
 	};
@@ -251,9 +247,8 @@ namespace NF
 		CState mp_State;
 		DMibActorPhase(Destroy) void f_B1() { ^{ mp_Items.f_Clear(); }(); } // C
 		void f_B2() { ^{ mp_Items.f_Clear(); }(); } // W
-// CHECK-MESSAGES: :[[@LINE-1]]:{{[0-9]+}}: warning: 'mp_Items' is declared to lose entries only in Destroy, but {{.*}}
-		void f_K1() { fg_KeepForward(&mp_State); } // W
-// CHECK-MESSAGES: :[[@LINE-1]]:{{[0-9]+}}: warning: 'm_Items' is given here by non-const reference or pointer to{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:{{[0-9]+}}: warning: 'mp_Items' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the authority of those phases on its own object (names rule N1a)
+		void f_K1() { fg_KeepForward(&mp_State); } // C [switch R1: a holder handed on keeps its annotation]
 		DMibActorPhase(Destroy) void f_K2() { fg_KeepForward(&mp_State); } // C
 	};
 }

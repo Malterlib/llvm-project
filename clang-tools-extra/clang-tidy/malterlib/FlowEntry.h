@@ -6,7 +6,7 @@
 //
 //===----------------------------------------------------------------------===//
 //
-// A check's entry into the new engine (FlowEngine): which rules run in a
+// A check's entry into the flow engine (FlowEngine): which rules run in a
 // translation unit (the shortcut, keyed by each rule's annotations), where
 // each finding and each refused root is reported, each once, the debug
 // listing of what is left out. The texts of the reports are the check's.
@@ -89,13 +89,15 @@ struct CEngineFinding {
   const Stmt *ThroughValue = nullptr;
   /// Of PhaseFlag: moved out (else made again or ended).
   bool bFlagMovedOut = false;
+  /// Of the local rule of DMibActorEntries: its text, complete.
+  std::string Text;
 };
 
 /// The names of \p Rules, separated by commas: what a refusal's warning
 /// says needed the root.
 std::string ruleNames(llvm::ArrayRef<flow::EAnnotation> Rules);
 
-/// What a check's run of the new engine on a translation unit gave.
+/// What a check's run of the flow engine on a translation unit gave.
 struct CEngineRun {
   /// Whether the engine ran (a rule's annotations are declared, or the mode
   /// runs it always).
@@ -104,24 +106,6 @@ struct CEngineRun {
   std::vector<CEngineFinding> Findings;
 };
 
-/// Runs the new engine of \p Context for the rules \p Rules (each the rows
-/// of one rule): the rows of each rule whose annotations the translation
-/// unit declares (the debug modes run every rule's), with \p DebugExclusions
-/// (`engine`, `count`, `list`) printed as LOWERING.md §14 says. \p Credited
-/// tells whether a finding's declaration carries its row's annotation (every
-/// finding is about one; any other is recorded as an exclusion). \p RemovesFrom
-/// is the phase rule's test the entries rule asks (CFlowEngine::RemovesFrom;
-/// unset: never); \p Lists the phase rule's lists for the phase rows
-/// (CFlowEngine::Lists; unset: none); \p Silences the phase rows' silent outcomes
-/// (CFlowEngine::Silences; unset: none recorded); \p FlagRecord: the sinks of
-/// a holder of a phase flag in the translation unit whose operand isn't proven
-/// not to be one (malterlib-actor-phase's record, the closed list
-/// flow::EFlagSink); where there is one, the phase rows run, whether it
-/// declares a collection DMibActorEntries or not, and their scoping of the
-/// flags asks them (CFlowEngine::FlagRecord); \p Gates: the phase rows'
-/// gates as the check sets them (open in its debug mode `ungated`; each exit
-/// recorded in its modes `dump` and `reasons`; unset: the default, nothing
-/// recorded).
 /// Every function definition with a body that clang has in the translation
 /// unit of \p Context, from its own declaration contexts and template
 /// specializations (the walk runs once per unit): the walk loads every
@@ -131,6 +115,17 @@ struct CEngineRun {
 const llvm::SmallVector<const FunctionDecl *, 0> &
 definitionsOf(ASTContext &Context);
 
+/// Runs the flow engine of \p Context for the rules \p Rules (each the rows
+/// of one rule): the rows of each rule whose annotations the translation
+/// unit declares (the debug modes run every rule's), with \p DebugExclusions
+/// (`engine`, `count`, `list`) printed as LOWERING.md §14 says. \p Credited
+/// tells whether a finding's declaration carries its row's annotation (every
+/// finding is about one; any other is recorded as an exclusion). \p RemovesFrom
+/// is the phase rule's test the entries rule asks (CFlowEngine::RemovesFrom;
+/// unset: never); \p LocalEntries the configuration of the local collection
+/// rule (its lists for code that can't be annotated); \p FormingDefinitions
+/// the definitions that form a pointer to a function carrying an annotation
+/// of a rule judged where such a pointer leaves (CFlowEngine::FormingDefinitions).
 CEngineRun runFlowEngine(
     ASTContext &Context, llvm::ArrayRef<llvm::ArrayRef<flow::CRow>> Rules,
     llvm::StringRef DebugExclusions,
@@ -138,10 +133,8 @@ CEngineRun runFlowEngine(
     std::function<bool(const Decl *Owner, const FieldDecl *Member)>
         RemovesFrom = {},
     const CCastAwayConstOptions *CastAwayConst = nullptr,
-    const CKeepsOptions *Keeps = nullptr, const CListLists *Lists = nullptr,
-    std::function<void(const flow::CSilence &)> Silences = {},
-    const flow::CFlagSinkRecord *FlagRecord = nullptr,
-    const flow::CPhaseGates *Gates = nullptr,
+    const CKeepsOptions *Keeps = nullptr,
+    const flow::CLocalEntriesConfig *LocalEntries = nullptr,
     llvm::ArrayRef<const Decl *> FormingDefinitions = {});
 
 } // namespace clang::tidy::malterlib

@@ -84,7 +84,7 @@ void CoroutineLambdaCallCheck::registerMatchers(MatchFinder *Finder) {
                          .bind("keepsParameterDeclaration"),
                      this);
   Finder->addMatcher(cxxMethodDecl(isOverride()).bind("keepsOverride"), this);
-  // The translation unit, for the new engine at its end.
+  // The translation unit, for the flow engine at its end.
   Finder->addMatcher(translationUnitDecl().bind("unit"), this);
 }
 
@@ -338,7 +338,7 @@ void CoroutineLambdaCallCheck::check(const MatchFinder::MatchResult &Result) {
            "so the calls that see only that declaration don't know it; "
            "declare it so there")
           << Function;
-    // Its body is verified by the new engine (runNewEngine).
+    // Its body is verified by the flow engine (runNewEngine).
     return;
   }
   if (const auto *Override =

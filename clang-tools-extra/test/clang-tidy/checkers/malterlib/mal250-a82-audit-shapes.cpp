@@ -52,13 +52,11 @@ namespace NA82Generic
 		CState mp_State;
 		void f_Later()
 		{
-			fg_Later(mp_State); // W: a view of mp_State given to generic code
-// CHECK-MESSAGES: :[[@LINE-1]]:{{[0-9]+}}: warning: 'm_Items' {{.*}}
+			fg_Later(mp_State); // C: a view of mp_State given to generic code [switch R1: a holder handed on keeps its annotation]
 		}
 		void f_LaterNested()
 		{
-			fg_LaterNested(mp_State); // W: the same
-// CHECK-MESSAGES: :[[@LINE-1]]:{{[0-9]+}}: warning: 'm_Items' {{.*}}
+			fg_LaterNested(mp_State); // C: the same [switch R1: a holder handed on keeps its annotation]
 		}
 	};
 }
@@ -73,7 +71,8 @@ namespace NA82MadeNew
 	void fg_MadeThenKept(CKeyed &&_Forwards)
 	{
 		NMib::NStorage::TCSharedPointer<CShared> pShared(new CShared);
-		pShared->m_Forwards = static_cast<CKeyed &&>(_Forwards); // C: a new object, nothing between its making and here
+		pShared->m_Forwards = static_cast<CKeyed &&>(_Forwards); // W: a new object, nothing between its making and here [switch R3 D5]
+// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'm_Forwards' is declared to lose entries only in Destroy, but it is assigned here without the authority of those phases on its own object (names rule N1e)
 		g_pKept = &pShared; // C: the owner of a new object, nothing on the way from its making
 	}
 	void fg_KeptThenUsed(CKeyed &&_Forwards)
@@ -81,7 +80,7 @@ namespace NA82MadeNew
 		NMib::NStorage::TCSharedPointer<CShared> pShared(new CShared);
 		g_pKept = &pShared; // C: the same, at the keeping itself
 		pShared->m_Forwards = static_cast<CKeyed &&>(_Forwards); // W: its address kept on the way
-// CHECK-MESSAGES: :[[@LINE-1]]:{{[0-9]+}}: warning: 'm_Forwards' {{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:{{[0-9]+}}: warning: 'm_Forwards' is declared to lose entries only in Destroy, but it is assigned here without the authority of those phases on its own object (names rule N1e)
 	}
 }
 
@@ -118,7 +117,8 @@ namespace NA82Subscribe
 			co_return g_ActorSubscription / [this, Key]() -> TCFuture<void>
 				{
 					auto &Internal = *mp_pInternal;
-					Internal.m_Owned.f_Remove(Key); // C: the call's own fresh key, the pimpl unchanged
+					Internal.m_Owned.f_Remove(Key); // W: the call's own fresh key, the pimpl unchanged [switch R3 section 5 / D3]
+// CHECK-MESSAGES: :[[@LINE-1]]:6: warning: 'm_Owned' is declared to lose entries only in Destroy and by the calls that added them, but it loses or moves entries by 'f_Remove' here by the fresh key a closure that can run later captured; declare the captured key DMibActorEntryKey(m_Owned) (names rule N5)
 					co_return {};
 				}
 			;
@@ -131,12 +131,12 @@ namespace NA82Subscribe
 			auto Subscription = g_ActorSubscription / [this, Key]() -> TCFuture<void>
 				{
 					mp_pInternal->m_Owned.f_Remove(Key); // W: the pimpl replaced below before it runs
-// CHECK-MESSAGES: :[[@LINE-1]]:{{[0-9]+}}: warning: 'm_Owned' {{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:{{[0-9]+}}: warning: 'm_Owned' is declared to lose entries only in Destroy and by the calls that added them, but it loses or moves entries by 'f_Remove' here by the fresh key a closure that can run later captured; declare the captured key DMibActorEntryKey(m_Owned) (names rule N5)
 					co_return {};
 				}
 			;
 			mp_pInternal = {};
-// CHECK-MESSAGES: :[[@LINE-1]]:{{[0-9]+}}: warning: 'm_Owned' {{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:{{[0-9]+}}: warning: 'm_Owned' is declared to lose entries only in Destroy, but what holds it is ended by its owner's reset here without the authority of those phases on its own object (names rule N2)
 			co_return fg_Move(Subscription);
 		}
 	};

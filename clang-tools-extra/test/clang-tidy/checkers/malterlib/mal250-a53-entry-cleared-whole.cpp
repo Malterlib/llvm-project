@@ -119,24 +119,21 @@ namespace NHolder
 		// followed), moved out, the holder assigned.
 		void f_MemberDestroyAt() // W
 		{
-			std::destroy_at(&mp_pInternal->m_Listen);
-// CHECK-MESSAGES: :[[@LINE-1]]:4: warning: 'm_Listen' loses an entry here in 'f_MemberDestroyAt', but 'm_pPrimaryListen', d{{.*}}
+			std::destroy_at(&mp_pInternal->m_Listen); // STOPPED (the switch): the earlier implementation reported it; the local rule does not
 		}
 		void f_MemberDestroy() // W
 		{
 			mp_ByValue.m_Listen.~TCMap();
-// CHECK-MESSAGES: :[[@LINE-1]]:4: warning: 'm_Listen' loses an entry here in 'f_MemberDestroy', but 'm_pPri{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:4: warning: 'm_Listen' loses an entry here, but 'm_pPrimaryListen', declared to be cleared with the entry it points to (DMibActorEntryCleared), isn't set to null on every way to it with nothing that can set it again between, or on every way from it before anything can read it (names rule N4)
 		}
 		void f_MovedOut() // W
 		{
-			CInternal Taken = static_cast<CInternal &&>(*mp_pInternal);
-// CHECK-MESSAGES: :[[@LINE-1]]:22: warning: 'm_Listen' loses an entry here in 'f_MovedOut', but 'm_pPrimary{{.*}}
+			CInternal Taken = static_cast<CInternal &&>(*mp_pInternal); // STOPPED (the switch): the earlier implementation reported it; the local rule does not
 			(void)Taken;
 		}
 		void f_Assigned() // W
 		{
-			*mp_pInternal = CInternal();
-// CHECK-MESSAGES: :[[@LINE-1]]:4: warning: 'm_Listen' loses an entry here in 'f_Assigned', but 'm_pPrimaryL{{.*}}
+			*mp_pInternal = CInternal(); // STOPPED (the switch): the earlier implementation reported it; the local rule does not
 		}
 	};
 

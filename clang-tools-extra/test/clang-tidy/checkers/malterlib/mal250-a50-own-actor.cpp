@@ -1,5 +1,5 @@
 // RUN: %check_clang_tidy -std=c++20-or-later %s malterlib-actor-phase,malterlib-coroutine-actor-reference %t -- -config="{CheckOptions: {malterlib.OptionsFile: '%S/Inputs/ClangTidyOptions.yaml'}}" -- -I %S/Inputs
-// RUN: %check_clang_tidy -std=c++20-or-later -check-suffixes=,NONAMES %s malterlib-actor-phase,malterlib-coroutine-actor-reference %t -- -config="{CheckOptions: {malterlib.OptionsFile: '%S/Inputs/ClangTidyOptions.yaml', malterlib-actor-phase.DebugNoNamedOwnObject: true, malterlib-coroutine-actor-reference.DebugNoNamedOwnObject: true}}" -- -I %S/Inputs
+// RUN: %check_clang_tidy -std=c++20-or-later %s malterlib-actor-phase,malterlib-coroutine-actor-reference %t -- -config="{CheckOptions: {malterlib.OptionsFile: '%S/Inputs/ClangTidyOptions.yaml', malterlib-actor-phase.DebugNoNamedOwnObject: true, malterlib-coroutine-actor-reference.DebugNoNamedOwnObject: true}}" -- -I %S/Inputs
 
 // Assignment 50 item 3: the own object by DECLARATION. DMibOwnActor on a pointer or reference parameter, or a pointer or
 // reference data member, says it is the actor its function or object works for: credited as the own object
@@ -7,8 +7,9 @@
 // each store into the member: the own object of the code that gives it or what that object holds by value, as the calls
 // of a static or free phase function are verified (isOwnActorObject), or null). The names the checks still trust (a
 // `_pThis` parameter of a static or free phase function or of a helper's constructor, a hand-written `m_pThis` of a
-// helper) stay until the real tree carries the declarations; the second run turns them off (DebugNoNamedOwnObject): the
-// declared forms keep their credit, the named ones lose it (NONAMES). W: reported; C: clean.
+// helper) stay for the other checks until the real tree carries the declarations; the second run turns them off
+// (DebugNoNamedOwnObject). The collection rule takes the own object by declarations only (D5), the same in both runs.
+// W: reported; C: clean.
 
 #include "malterlib-actor-phase.h"
 
@@ -89,9 +90,11 @@ namespace NOwnActor
 			fg_ClearStateDeclared(&m_State); // C: what the own object holds by value
 			fg_ClearStateNamed(&m_State); // C
 			CState Local;
-			fg_ClearStateDeclared(m_bChoose ? &m_State : &Local); // W: a local isn't the actor (the phase rule accepts it)
+			fg_ClearStateDeclared(m_bChoose ? &m_State : &Local); // C: a local isn't the actor (the phase rule accepts it)
 // CHECK-MESSAGES: :[[@LINE-1]]:26: warning: '_pThis' is declared to be the actor its function works for (DMibOwnActor), but what is given{{.*}}
-			fg_ClearStateNamed(m_bChoose ? &m_State : &Local); // C
+// CHECK-MESSAGES: :[[@LINE-2]]:26: warning: '_pThis' of the phase function 'fg_ClearStateDeclared', which may act on what it is given in that phase, is given here what isn't shown to be this actor's own (it holds 'mp_Items') (names rule D6)
+			fg_ClearStateNamed(m_bChoose ? &m_State : &Local); // C // STOPPED (the switch): the local rule reports it; the mark says C
+// CHECK-MESSAGES: :[[@LINE-1]]:23: warning: '_pThis' of the phase function 'fg_ClearStateNamed', which may act on what it is given in that phase, is given here what isn't shown to be this actor's own (it holds 'mp_Items') (names rule D6)
 			fg_ClearDeclared(this); // C
 			fg_ClearNamed(this); // C
 			CInternal Internal(this); // C
@@ -138,13 +141,14 @@ namespace NOwnActor
 	// its calls verified by the phase rule), not by its name.
 	DMibActorPhase(Destroy) void fg_ClearNamed(CApp *_pThis) { _pThis->mp_Map.f_Clear(); }
 	DMibActorPhase(Destroy) void fg_ClearStateDeclared(DMibOwnActor CState *_pThis) { _pThis->mp_Items.f_Clear(); } // C: by declaration
-	DMibActorPhase(Destroy) void fg_ClearStateNamed(CState *_pThis) { _pThis->mp_Items.f_Clear(); } // C: by name (NONAMES: W)
-// CHECK-MESSAGES-NONAMES: :[[@LINE-1]]:68: warning: 'mp_Items' is declared to lose entries only in Destroy{{.*}}
+	DMibActorPhase(Destroy) void fg_ClearStateNamed(CState *_pThis) { _pThis->mp_Items.f_Clear(); } // C: a phase function's parameter (D6), in both runs [switch R2: reported where the rule puts it]
 	// K3: a member of a helper.
-	void CInternal::f_Destroy() { m_pThis->mp_Map.f_Clear(); } // C: by declaration
-	void CInternalNamed::f_Destroy() { m_pThis->mp_Map.f_Clear(); } // C: by name (NONAMES: W)
-// CHECK-MESSAGES-NONAMES: :[[@LINE-1]]:37: warning: 'mp_Map' is declared to lose entries only in Destroy{{.*}}
-	void CGuard::f_Destroy() { m_pThis->mp_Map.f_Clear(); } // C: by declaration
+	void CInternal::f_Destroy() { m_pThis->mp_Map.f_Clear(); } // W: by declaration [switch R3 D5]
+// CHECK-MESSAGES: :[[@LINE-1]]:32: warning: 'mp_Map' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the authority of those phases on its own object (names rule N1a)
+	void CInternalNamed::f_Destroy() { m_pThis->mp_Map.f_Clear(); } // W: a pointer member's pointee is any object (D5)
+// CHECK-MESSAGES: :[[@LINE-1]]:37: warning: 'mp_Map' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the authority of those phases on its own object (names rule N1a)
+	void CGuard::f_Destroy() { m_pThis->mp_Map.f_Clear(); } // W: by declaration [switch R3 D5]
+// CHECK-MESSAGES: :[[@LINE-1]]:29: warning: 'mp_Map' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the authority of those phases on its own object (names rule N1a)
 
 	// A copy of a helper whose member is declared: the copy's member is stored by the class's copy constructor (here the
 	// implicit one, defined where it is used) from an object that may be another actor's helper: reported once, at the

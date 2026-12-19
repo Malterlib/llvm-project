@@ -6,10 +6,9 @@
 //
 //===----------------------------------------------------------------------===//
 //
-// The body facts and declaration helpers the new engine and the crediting
-// checks share, left from the old engine (its verification of every
-// annotation was removed), and the kinds of finding whose texts
-// malterlib-actor-phase reports the new engine's findings by. Within a body a
+// The body facts and declaration helpers the flow engine and the crediting
+// checks share, and the kinds of finding whose texts malterlib-actor-phase
+// reports the flow engine's findings by. Within a body a
 // value is followed through tracked locals (a pointer, iterator or reference
 // local that nothing takes the address of, binds a non-const reference to,
 // or captures by reference in a lambda that isn't called in place), by the
@@ -33,7 +32,7 @@
 namespace clang::tidy::malterlib {
 
 /// The kinds of finding malterlib-actor-phase has a text of
-/// (reportVerificationAt): the new engine's findings are told by them.
+/// (reportVerificationAt): the flow engine's findings are told by them.
 enum class EVerifyFinding {
   /// A member declared `DMibSetInConstructor` changed, or given where it can
   /// be, outside the construction of its object.
@@ -132,7 +131,7 @@ bool keepsGivenFunctionVerified(const FunctionDecl *Function,
                                 const ASTContext &Context);
 
 /// The declaration-level decisions of DMibKeepsGivenFunction (VERIFY-GRAMMAR
-/// C), which the new engine's rows of it ask (FlowRules.cpp, SOLVER.md §9h):
+/// C), which the flow engine's rows of it ask (FlowRules.cpp, SOLVER.md §9h):
 /// whether what starts from the kept parameter \p Parameter is a keeper,
 /// decided at its origin (round 353).
 bool keeperOriginOf(const ParmVarDecl *Parameter);
@@ -206,7 +205,7 @@ bool holdsCallableAnywhere(QualType Type, const ASTContext &Context);
 
 /// Whether \p Call, of \p Method on an object of type \p Owner, is an
 /// accessor of a declared owner that gives one of its elements (round 347),
-/// the ONE test of the credit (entryOfOwner) and of the new engine's rows:
+/// the ONE test of the credit (entryOfOwner) and of the flow engine's rows:
 /// \p Owner is a declared owner; the result is a
 /// pointer or reference to one of its element types or its iterator, of THAT
 /// owner (isEntryOfOwnerType, never a class name); the accessor isn't
@@ -277,7 +276,7 @@ bool isVerifiedFixedField(const FieldDecl *Field);
 bool isVerifiedConstField(const FieldDecl *Field);
 
 /// Of the call \p Call, as written, list A's const twins (CONTRACTS.md §2.2
-/// A3, A4), as the old engine decides them: of a member function called on an
+/// A3, A4): of a member function called on an
 /// object, bit 0 when it has a declared, callable const twin (by member
 /// lookup, the one const overload callable with the arguments written, not
 /// beside a deleted const one that isn't volatile); of a free function, bit k

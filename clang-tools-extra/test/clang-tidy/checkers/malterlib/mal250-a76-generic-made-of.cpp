@@ -19,7 +19,8 @@ namespace NA76
 	{
 		alignas(t_CType) unsigned char m_Data[sizeof(t_CType)];
 		t_CType &f_Get() { return *reinterpret_cast<t_CType *>(m_Data); }
-		void f_Destruct() { f_Get().~t_CType(); }
+		void f_Destruct() { f_Get().~t_CType(); } // W [switch R3 section 6 / D7]
+// CHECK-MESSAGES: :[[@LINE-1]]:23: warning: 'm_Items' is declared to lose entries only in Destroy, but what holds it is ended here without the authority of those phases on its own object (names rule N2)
 	};
 	void fg_Unknown(void *_pData);
 	template <typename t_CType>
@@ -43,12 +44,11 @@ struct CApp : CActor
 	NMib::NStorage::TCSharedPointer<CH> mp_pHolder;
 	void f_Give(NA76::TCResult<NMib::NStorage::TCSharedPointer<CH>> &_Result)
 	{
-		_Result.f_Report(); // W: the user's call of the generic code given the holder (judged at the call; the body isn't)
-// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'm_Items' is given away here{{.*}}
+		_Result.f_Report(); // C: the user's call of the generic code given the holder (judged at the call; the body isn't) [switch R1: a holder handed on keeps its annotation]
 	}
 	void f_Unknown()
 	{
 		NA76::fg_Unknown(&mp_pHolder->m_Items); // W: the user's own code, a holder's collection given changeable to a declared function
-// CHECK-MESSAGES: :[[@LINE-1]]:20: warning: 'm_Items' has its address converted here to 'void *', throug{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:20: warning: 'm_Items' is declared to lose entries only in Destroy, but it is converted here (BitCast) (names rule N1f)
 	}
 };

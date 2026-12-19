@@ -33,7 +33,7 @@ struct CApp : CActor {
   DMibActorEntries(Destroy) CSet mp_Items;
   CSet f_Intersection(CSet const &_Other) { return mp_Items & _Other; }
   void f_Subtract(CSet const &_Other) { mp_Items -= _Other; }
-// CHECK-MESSAGES: :[[@LINE-1]]:41: warning: 'mp_Items' is declared to lose entries only in Destroy, but {{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:41: warning: 'mp_Items' is declared to lose entries only in Destroy, but it loses or moves entries by 'operator-=' here without the authority of those phases on its own object (names rule N1a)
 };
 }
 
@@ -55,9 +55,9 @@ struct CApp : CActor {
   DMibActorEntries(Destroy) CSet mp_Items;
   CSet f_Copy(CSet const &_Other) { return mp_Items.f_Difference(_Other); }
   void f_Clear() { mp_Items.f_Clear(); }
-// CHECK-MESSAGES: :[[@LINE-1]]:20: warning: 'mp_Items' is declared to lose entries only in Destroy, but {{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:20: warning: 'mp_Items' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the authority of those phases on its own object (names rule N1a)
   int f_Remove() { return mp_Items.f_Remove(1); }
-// CHECK-MESSAGES: :[[@LINE-1]]:27: warning: 'mp_Items' is declared to lose entries only in Destroy, but {{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:27: warning: 'mp_Items' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Remove' here without the authority of those phases on its own object (names rule N1a)
 };
 }
 
@@ -80,7 +80,7 @@ struct CApp : CActor {
   DMibActorEntries(Destroy) CSet mp_Items;
   CSet f_Remaining(CSet const &_Other) { return mp_Items - _Other; }
   void f_Subtract(CSet const &_Other) { mp_Items -= _Other; }
-// CHECK-MESSAGES: :[[@LINE-1]]:41: warning: 'mp_Items' is declared to lose entries only in Destroy, but {{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:41: warning: 'mp_Items' is declared to lose entries only in Destroy, but it loses or moves entries by 'operator-=' here without the authority of those phases on its own object (names rule N1a)
 };
 }
 
@@ -102,9 +102,9 @@ struct CApp : CActor {
   DMibActorEntries(Destroy) TCVector mp_Values;
   TCFuture<int> f_Run() {
     mp_Values.f_GetArray(0);
-// CHECK-MESSAGES: :[[@LINE-1]]:5: warning: 'mp_Values' is declared to lose entries only in Destroy, but{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:5: warning: 'mp_Values' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_GetArray' here without the authority of those phases on its own object (names rule N1a)
     mp_Values.f_View(); // a non-const member function of a buffer owner (TCVector) that isn't element access: N2
-// CHECK-MESSAGES: :[[@LINE-1]]:5: warning: 'mp_Values' is declared to lose entries only in Destroy, but{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:5: warning: 'mp_Values' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_View' here without the authority of those phases on its own object (names rule N1a)
     co_return 0;
   }
 };
@@ -130,9 +130,9 @@ struct CApp : CActor {
   DMibActorEntries(Destroy) TCSet<int> mp_Items;
   void f_Process(TCSet<int> const &_Other) {
     auto And = static_cast<TCSet<int> &&>(mp_Items) & _Other;
-// CHECK-MESSAGES: :[[@LINE-1]]:16: warning: 'mp_Items' is declared to lose entries only in Destroy, but {{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:16: warning: 'mp_Items' is declared to lose entries only in Destroy, but it loses or moves entries by 'operator&' here without the authority of those phases on its own object (names rule N1a)
     auto Or = static_cast<TCSet<int> &&>(mp_Items) | _Other;
-// CHECK-MESSAGES: :[[@LINE-1]]:15: warning: 'mp_Items' is declared to lose entries only in Destroy, but {{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:15: warning: 'mp_Items' is declared to lose entries only in Destroy, but it loses or moves entries by 'operator|' here without the authority of those phases on its own object (names rule N1a)
     auto Copied = mp_Items & _Other;
     auto Difference = static_cast<TCSet<int> &&>(mp_Items) - _Other;
   }

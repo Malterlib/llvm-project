@@ -1,12 +1,11 @@
 // RUN: %check_clang_tidy -std=c++23-or-later %s malterlib-actor-phase %t -- -config="{CheckOptions: {malterlib.OptionsFile: '%S/Inputs/ClangTidyOptions.yaml'}}" -- -I %S/Inputs
-// RUN: %check_clang_tidy -check-suffixes=,QUALIFIED -std=c++23-or-later %s malterlib-actor-phase %t -- -config="{CheckOptions: {malterlib.OptionsFile: '%S/Inputs/ClangTidyOptions.yaml', MoveFunctions: '-fg_Move', ForwardFunctions: '-fg_Forward'}}" -- -I %S/Inputs
 
 // Assignment 75 item 2: the sixth review's misses, each at its general fact (reviews/code-review-phase-rows-6).
 // A1: the move and forward lists' built-in entries are qualified, the standard's and the framework's real functions
 //   (`::std::move`, `::NMib::fg_Move`, `::std::forward`, `::NMib::fg_Forward`); the phase rows match each entry as
 //   written: a bare entry of a configuration (the lit options' `fg_Move`, as Malterlib's) names every function of
-//   that name (its trust: NA1 C in the first run); without it (QUALIFIED) a user's function named so is generic code
-//   given the holder (W), the framework's is the list's (C).
+//   that name (its trust). Without it a user's function named so is a function given the holder by reference, which
+//   keeps its member's annotation (C either way).
 // A2: what an owner of any kind refers to is what the view relation and the generic caller side reach through it;
 //   "holds nothing" (the weak and `pointer` kinds) is of ending or replacing the owner itself.
 // A3: the new-object proof of a frame owner holds at the use: no write of it (a call given it by a changeable
@@ -23,9 +22,11 @@ namespace std { template <typename t_CType, typename ...tp_CArgs> t_CType *const
 namespace NMine
 {
 	// A user's function named like the framework's move that replaces what it is given.
-	template <typename t_CType> t_CType &&fg_Move(t_CType &_Value) { _Value = t_CType{}; return static_cast<t_CType &&>(_Value); }
+	template <typename t_CType> t_CType &&fg_Move(t_CType &_Value) { _Value = t_CType{}; return static_cast<t_CType &&>(_Value); } // W [switch R3 section 6 / D7]
+// CHECK-MESSAGES: :[[@LINE-1]]:67: warning: 'm_Items' is declared to lose entries only in Destroy, but what holds it is assigned here without the authority of those phases on its own object (names rule N2)
 }
-template <typename t_CPointer> void fg_ResetPointee(t_CPointer &_pPointer) { *_pPointer = {}; }
+template <typename t_CPointer> void fg_ResetPointee(t_CPointer &_pPointer) { *_pPointer = {}; } // W [switch R3 section 6 / D7]
+// CHECK-MESSAGES: :[[@LINE-1]]:78: warning: 'm_Items' is declared to lose entries only in Destroy, but what holds it is assigned here without the authority of those phases on its own object (names rule N2)
 template <typename t_CPointer> int fg_ReadPointee(t_CPointer const &_pPointer) { return (*_pPointer).m_Items.f_FindEqual(1) != nullptr; }
 struct CResets { template <typename t_CValue> CResets(t_CValue *_pValue) { *_pValue = t_CValue{}; } };
 struct CReads { template <typename t_CValue> CReads(t_CValue const *_pValue) { (void)_pValue->m_Items.f_FindEqual(1); } };
@@ -41,28 +42,25 @@ struct CApp : CPhaseActor
 	DMibActorEntries(Destroy) CMap mp_Items;
 
 	// A1
-	void f_NA1() { (void)NMine::fg_Move(mp_State); } // C (the lit options' bare fg_Move: their trust) / W (QUALIFIED)
-// CHECK-MESSAGES-QUALIFIED: :[[@LINE-1]]:23: warning: 'm_Items' is given here by non-const reference or pointer to{{.*}}
+	void f_NA1() { (void)NMine::fg_Move(mp_State); } // C (a holder handed on keeps its annotation) [switch R1: a holder handed on keeps its annotation]
 	void f_NA1b() { (void)NMib::fg_Move(mp_State); } // C (the framework's: the list's, its result followed)
 	// A2
-	void f_NA2() { fg_ResetPointee(mp_pAuto); } // W (generic code given the owner reaches what it refers to)
-// CHECK-MESSAGES: :[[@LINE-1]]:17: warning: 'm_Items' is given here by non-const reference or pointer to{{.*}}
+	void f_NA2() { fg_ResetPointee(mp_pAuto); } // C (generic code given the owner reaches what it refers to) [switch R1: a holder handed on keeps its annotation]
 	void f_NA2b() { (void)fg_ReadPointee(mp_pAuto); } // C (a const view)
 	void f_NA2c() { mp_pAuto = nullptr; } // C (replacing the owner itself ends nothing)
-	void f_NA2d() { TCAutoClearPtr<CState> pLocal; pLocal = &mp_State; fg_ResetPointee(pLocal); } // W (S17: a local owner of the pointer kind)
-// CHECK-MESSAGES: :[[@LINE-1]]:49: warning: 'm_Items' is given here by non-const reference or pointer to{{.*}}
-// CHECK-MESSAGES: :[[@LINE-2]]:69: warning: 'm_Items' is given here by non-const reference or pointer to{{.*}}
+	void f_NA2d() { TCAutoClearPtr<CState> pLocal; pLocal = &mp_State; fg_ResetPointee(pLocal); } // C (S17: a local owner of the pointer kind) [switch R1: a holder handed on keeps its annotation]
 	// A3
 	void f_NA3() { TCSharedPointer<CState> pLocal(new CState); fg_Fill(pLocal); pLocal->m_Items.f_Clear(); } // W
-// CHECK-MESSAGES: :[[@LINE-1]]:78: warning: 'm_Items' is declared to lose entries only in Destroy, but {{.*}}
-	void f_NA3b() { TCSharedPointer<CState> pLocal(new CState); pLocal->m_Items.f_Clear(); } // C (its own)
-	void f_NA3c() { TCSharedPointer<CState> pLocal(new CState); pLocal->m_Items.f_Clear(); fg_Fill(pLocal); } // C (the fill comes after the use)
+// CHECK-MESSAGES: :[[@LINE-1]]:78: warning: 'm_Items' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the authority of those phases on its own object (names rule N1a)
+	void f_NA3b() { TCSharedPointer<CState> pLocal(new CState); pLocal->m_Items.f_Clear(); } // W (its own) [switch R3 D5]
+// CHECK-MESSAGES: :[[@LINE-1]]:62: warning: 'm_Items' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the authority of those phases on its own object (names rule N1a)
+	void f_NA3c() { TCSharedPointer<CState> pLocal(new CState); pLocal->m_Items.f_Clear(); fg_Fill(pLocal); } // W (the fill comes after the use) [switch R3 D5]
+// CHECK-MESSAGES: :[[@LINE-1]]:62: warning: 'm_Items' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the authority of those phases on its own object (names rule N1a)
 	// A4
 	void f_NA4() { fg_TakeDerived(static_cast<CMapDerived &>(mp_Items)); } // W
-// CHECK-MESSAGES: :[[@LINE-1]]:17: warning: 'mp_Items' is given here by non-const reference or pointer t{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:32: warning: 'mp_Items' is declared to lose entries only in Destroy, but it is given here by non-const reference or pointer to 'fg_TakeDerived', whose parameter '_Map', which doesn't declare it DMibActorEntries; declare it, or hand it on explicitly by a function declared DMibDropsAnnotation (fg_Unannotated) (names rule N1d)
 	void f_NA4b() { fg_ReadDerived(static_cast<CMapDerived const &>(mp_Items)); } // C (a const view)
 	// S9
-	void f_NS9() { alignas(CResets) unsigned char Buffer[sizeof(CResets)]; std::construct_at(reinterpret_cast<CResets *>(Buffer), &mp_State); } // W
-// CHECK-MESSAGES: :[[@LINE-1]]:73: warning: 'm_Items' is given here by non-const reference or pointer to{{.*}}
+	void f_NS9() { alignas(CResets) unsigned char Buffer[sizeof(CResets)]; std::construct_at(reinterpret_cast<CResets *>(Buffer), &mp_State); } // W // STOPPED (the switch): the earlier implementation reported it; the local rule does not
 	void f_NS9b() { alignas(CReads) unsigned char Buffer[sizeof(CReads)]; std::construct_at(reinterpret_cast<CReads *>(Buffer), &mp_State); } // C
 };

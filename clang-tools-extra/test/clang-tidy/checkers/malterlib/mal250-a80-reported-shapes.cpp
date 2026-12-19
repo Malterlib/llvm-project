@@ -44,46 +44,48 @@ struct CApp : CPhaseActor
 
 	// #2: given to a type-erased callable.
 	void f_E1() { TCErasedA80<void (CMap &)> fTake; fTake(mp_Items); } // W
-// CHECK-MESSAGES: :[[@LINE-1]]:50: warning: 'mp_Items' is given away here, to 'operator()', where the ch{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:56: warning: 'mp_Items' is declared to lose entries only in Destroy, but it is given here by non-const reference or pointer to 'operator()', whose parameter '_Params', which doesn't declare it DMibActorEntries; declare it, or hand it on explicitly by a function declared DMibDropsAnnotation (fg_Unannotated) (names rule N1d)
 	DMibActorPhase(Destroy) TCFuture<int> fp_E2() { TCErasedA80<void (CMap &)> fTake; fTake(mp_Items); co_return 0; } // W (given away, also in its phase)
-// CHECK-MESSAGES: :[[@LINE-1]]:84: warning: 'mp_Items' is given away here, to 'operator()', where the ch{{.*}}
-	void f_E3() { TCErasedA80<void (CState &)> fTake; fTake(mp_State); } // W (a holder)
-// CHECK-MESSAGES: :[[@LINE-1]]:52: warning: 'm_Items' is given away here, to 'operator()', where the che{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:90: warning: 'mp_Items' is declared to lose entries only in Destroy, but it is given here by non-const reference or pointer to 'operator()', whose parameter '_Params', which doesn't declare it DMibActorEntries; declare it, or hand it on explicitly by a function declared DMibDropsAnnotation (fg_Unannotated) (names rule N1d)
+	void f_E3() { TCErasedA80<void (CState &)> fTake; fTake(mp_State); } // W (a holder) // STOPPED (the switch): the earlier implementation reported it; the local rule does not
 	void f_E4() { TCErasedA80<void (CMap const &)> fRead; fRead(mp_Items); } // C (a reference to const only reads)
 	void f_E5() { TCErasedA80<void (bool)> fCount; fCount(mp_Items.f_FindEqual(1) != nullptr); } // C (no view given)
 	void f_E6() { TCOptionalA80<CMap> fNot; fNot(mp_Items); } // W (a parameter of the class's type, not its pack: a change at the call, H1)
-// CHECK-MESSAGES: :[[@LINE-1]]:42: warning: 'mp_Items' is given here by non-const reference or pointer t{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:47: warning: 'mp_Items' is declared to lose entries only in Destroy, but it is given here by non-const reference or pointer to 'operator()', whose parameter '_Value', which doesn't declare it DMibActorEntries; declare it, or hand it on explicitly by a function declared DMibDropsAnnotation (fg_Unannotated) (names rule N1d)
 
 	// #1: the round trip through `void *` designates the collection again.
 	void f_R1() { void *pV = &mp_Items; auto *pBack = static_cast<CMap *>(pV); (void)pBack; } // W (the conversion: a change where formed, H5)
-// CHECK-MESSAGES: :[[@LINE-1]]:27: warning: 'mp_Items' has its address converted here to 'void *', throu{{.*}}
-	DMibActorPhase(Destroy) TCFuture<int> fp_R2() { void *pV = &mp_Items; static_cast<CMap *>(pV)->f_Clear(); co_return 0; } // C (in its phase)
+// CHECK-MESSAGES: :[[@LINE-1]]:27: warning: 'mp_Items' is declared to lose entries only in Destroy, but it is converted here (BitCast) (names rule N1f)
+	DMibActorPhase(Destroy) TCFuture<int> fp_R2() { void *pV = &mp_Items; static_cast<CMap *>(pV)->f_Clear(); co_return 0; } // W (in its phase) [switch R3 section 10]
+// CHECK-MESSAGES: :[[@LINE-1]]:61: warning: 'mp_Items' is declared to lose entries only in Destroy, but it is converted here (BitCast) (names rule N1f)
 	void f_R3()
 	{
 		void *pV = &mp_State.m_Items; // W (the conversion)
-// CHECK-MESSAGES: :[[@LINE-1]]:14: warning: 'm_Items' has its address converted here to 'void *', throug{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:14: warning: 'm_Items' is declared to lose entries only in Destroy, but it is converted here (BitCast) (names rule N1f)
 		auto *pBack = static_cast<CMap *>(pV);
-		pBack->f_Clear(); // W (the removal through the cast back)
-// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'm_Items' is declared to lose entries only in Destroy, but i{{.*}}
+		pBack->f_Clear(); // C (the removal through the cast back) [switch R2: reported where the rule puts it]
 	}
 	void f_R4() { void const *pV = &mp_Items; (void)static_cast<CMap const *>(pV)->f_FindEqual(1); } // C (to const: only read)
 
 	// #5: the cast back in a closure of what a call on its `this` capture gives.
 	void const *fp_Raw() const { return &mp_Items; }
-	void f_K1() { mp_fLater = [this] { (void)(*static_cast<CMap *>(const_cast<void *>(fp_Raw()))).f_FindEqual(1); }; } // C (a lookup reads)
+	void f_K1() { mp_fLater = [this] { (void)(*static_cast<CMap *>(const_cast<void *>(fp_Raw()))).f_FindEqual(1); }; } // C (a lookup reads) // STOPPED (the switch): the local rule reports it; the mark says C
+// CHECK-MESSAGES: :[[@LINE-1]]:45: warning: a pointer to no class is made here a changeable collection, which the names rule can't follow to its name (names rule N1f)
 	void f_K2() { mp_fLater = [this] { static_cast<CMap *>(const_cast<void *>(fp_Raw()))->f_Clear(); }; } // W (a removal in the closure)
-// CHECK-MESSAGES: :[[@LINE-1]]:37: warning: 'mp_Items' is declared to lose entries only in Destroy, but {{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:37: warning: a pointer to no class is made here a changeable collection, which the names rule can't follow to its name (names rule N1f)
 
 	// L1: a by-copy capture `co_return`ed by a coroutine lambda.
 	void f_L1() { (void)[pItems = &mp_Items]() -> TCFuture<CMap *> { co_return pItems; }(); } // W
-// CHECK-MESSAGES: :[[@LINE-1]]:67: warning: 'mp_Items' is returned here by non-const reference or pointe{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:32: warning: 'mp_Items' is declared to lose entries only in Destroy, but a local that refers to it is captured here by a closure that can run later; declare the local DMibActorEntries, or hand it on explicitly by a function declared DMibDropsAnnotation (fg_Unannotated) (names rule N1d)
 	void f_L2() { mp_fKept = [pItems = &mp_Items]() -> TCFuture<CMap *> { co_return pItems; }; } // W
-// CHECK-MESSAGES: :[[@LINE-1]]:72: warning: 'mp_Items' is returned here by non-const reference or pointe{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:37: warning: 'mp_Items' is declared to lose entries only in Destroy, but a local that refers to it is captured here by a closure that can run later; declare the local DMibActorEntries, or hand it on explicitly by a function declared DMibDropsAnnotation (fg_Unannotated) (names rule N1d)
 	void f_L3() { mp_Future = [pItems = &mp_Items]() -> TCFuture<CMap *> { co_return pItems; }(); } // W
-// CHECK-MESSAGES: :[[@LINE-1]]:73: warning: 'mp_Items' is returned here by non-const reference or pointe{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:38: warning: 'mp_Items' is declared to lose entries only in Destroy, but a local that refers to it is captured here by a closure that can run later; declare the local DMibActorEntries, or hand it on explicitly by a function declared DMibDropsAnnotation (fg_Unannotated) (names rule N1d)
 	void f_L4() { CMap *pItems = &mp_Items; mp_Future = [=]() -> TCFuture<CMap *> { co_return pItems; }(); } // W
-// CHECK-MESSAGES: :[[@LINE-1]]:82: warning: 'mp_Items' is returned here by non-const reference or pointe{{.*}}
-	DMibActorPhase(Destroy) void fp_L5() { mp_fKept = [pItems = &mp_Items]() -> TCFuture<CMap *> { co_return pItems; }; } // C (made in its phase)
-	void f_L6() { (void)[pItems = &mp_Items]() -> TCFuture<int> { co_return pItems->f_FindEqual(1) ? 1 : 0; }(); } // C (a number)
+// CHECK-MESSAGES: :[[@LINE-1]]:55: warning: 'mp_Items' is declared to lose entries only in Destroy, but a local that refers to it is captured here by a closure that can run later; declare the local DMibActorEntries, or hand it on explicitly by a function declared DMibDropsAnnotation (fg_Unannotated) (names rule N1d)
+	DMibActorPhase(Destroy) void fp_L5() { mp_fKept = [pItems = &mp_Items]() -> TCFuture<CMap *> { co_return pItems; }; } // W (made in its phase) [switch R3 D3]
+// CHECK-MESSAGES: :[[@LINE-1]]:62: warning: 'mp_Items' is declared to lose entries only in Destroy, but a local that refers to it is captured here by a closure that can run later; declare the local DMibActorEntries, or hand it on explicitly by a function declared DMibDropsAnnotation (fg_Unannotated) (names rule N1d)
+	void f_L6() { (void)[pItems = &mp_Items]() -> TCFuture<int> { co_return pItems->f_FindEqual(1) ? 1 : 0; }(); } // W (a number) [switch R3 D3]
+// CHECK-MESSAGES: :[[@LINE-1]]:32: warning: 'mp_Items' is declared to lose entries only in Destroy, but a local that refers to it is captured here by a closure that can run later; declare the local DMibActorEntries, or hand it on explicitly by a function declared DMibDropsAnnotation (fg_Unannotated) (names rule N1d)
 	void f_L7() { CMap const *pItems = &mp_Items; (void)[=]() -> TCFuture<CMap const *> { co_return pItems; }(); } // C (a pointer to const)
 };

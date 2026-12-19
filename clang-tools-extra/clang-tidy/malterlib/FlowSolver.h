@@ -47,24 +47,6 @@ struct CTarget {
   CTarget withMut(bool bMut) const { return {(Bits & ~1u) | (bMut ? 1u : 0u)}; }
 };
 
-/// THE BUDGET'S GUARD IN THE PRIMITIVES: the solve with the phase rows that
-/// runs on this thread meters the
-/// values' joins and additions (CValue::join, add, addAll) and the places it
-/// makes, whoever asks for them: the fixpoint, the replay and every rule's
-/// verification during it. Past its budget the joins and additions do
-/// nothing (the root is refused for the phase rule, its findings dropped),
-/// so no loop of any rule can grow a value any more.
-class CWorkMeter {
-public:
-  virtual ~CWorkMeter() = default;
-  /// Counts \p Units of work.
-  virtual void spend(uint64_t Units) = 0;
-  /// Whether the budget is passed.
-  virtual bool stopped() const = 0;
-};
-/// The meter of the solve running on this thread (null: none).
-CWorkMeter *&currentWorkMeter();
-
 /// A value (CONTRACTS.md §1): its targets, the kept-callable origins, the
 /// held places, and whether it was made before a suspension.
 struct CValue {
@@ -111,68 +93,11 @@ struct CState {
   bool bSuspended = false;
 };
 
-/// The limits of the solver: neither is a cap on the work; each hit is
-/// counted (SOLVER.md §4).
-/// Of the phase rows' closure seeds (D1a): one target a closure's capture may
-/// hold, in the closure's root's names (a place, null, a function, what can't
-/// be told), with whether the view can change what it shows.
-struct CSeedTarget {
-  ETarget Kind = ETarget::Unknown;
-  CPlace Place;
-  const FunctionDecl *Function = nullptr;
-  bool bMut = false;
-};
 
-/// Of the phase rows (D1a): what a closure's makers, in their replays, gave
-/// its captures, in the closure's root's names (CVerification::captureSeed),
-/// JOINED into the closure root's defaults (a seed never removes a target).
-struct CClosureSeeds {
-  /// By-copy pointer capture members: the values a making stored.
-  llvm::DenseMap<const FieldDecl *, llvm::SmallVector<CSeedTarget, 2>> ByCopy;
-  /// By-reference captures, by the captured variable: of a reference
-  /// variable, the object it designates; of a pointer, what the maker stores
-  /// into it anywhere (its contents over the whole maker: the closure may run
-  /// later).
-  llvm::DenseMap<const VarDecl *, llvm::SmallVector<CSeedTarget, 2>>
-      Designates, Holds;
-  /// Of Holds: the pointers whose seed is everything the
-  /// capture can hold: the maker initializes the variable once and nothing
-  /// writes it after (no closure capturing it by reference writes it,
-  /// closureWrites; its address is given nowhere else), and every value was
-  /// named in the closure (HoldsPartial: one wasn't); with one maker
-  /// (Makers). What the default (`Held`) designates is then what the seed
-  /// does (CVerification::entriesOwnRoot).
-  llvm::DenseSet<const VarDecl *> HoldsWhole, HoldsPartial;
-  llvm::SmallPtrSet<const Decl *, 2> Makers;
-  /// (The eighth review's F2, the coordinator's decision on captured
-  /// classes) Of an object of class type captured by copy, or by reference,
-  /// by the capture's member: the handles the maker's verification knew it
-  /// to be at the capture, each the collection's place in the closure's
-  /// root's names and the handle's kind (an EListReceiver); a capture one of
-  /// whose handles' collections the closure can't name is in
-  /// HandlesPartial (not seeded: the maker's finding stays).
-  llvm::DenseMap<const FieldDecl *,
-                 llvm::SmallVector<std::pair<CPlace, unsigned>, 1>>
-      Handles;
-  llvm::DenseSet<const FieldDecl *> HandlesPartial;
-  /// (The second audit's F1 variant) By-copy pointer captures followed into
-  /// the closure's body whose value its root can't name: the root is
-  /// verified with the phase rows (CVerification::closureFollows).
-  llvm::DenseSet<const FieldDecl *> FollowsUnnamed;
-  /// Whether the seed of \p Variable is everything the capture can hold.
-  bool holdsReplaces(const VarDecl *Variable) const {
-    return Makers.size() == 1 && HoldsWhole.contains(Variable) &&
-           !HoldsPartial.contains(Variable);
-  }
-};
 
 struct CSolverOptions {
   /// A target set with more places than this becomes `unknown`.
   unsigned TargetCap = 64;
-  /// Of a closure's root verified as its own root with the phase rows (D1a),
-  /// what its makers gave its captures; null of every other solve (a callee's
-  /// summary is never seeded: its `This` is translated by the caller).
-  const CClosureSeeds *Seeds = nullptr;
   /// A place made with a path longer than this ends in `Any`, "somewhere
   /// inside the prefix": in memory, since no cell-kind object is nested
   /// deeper (CONTRACTS.md §1.C.1).
@@ -193,38 +118,6 @@ struct CSolverStats {
   /// How often each limit was hit, and the first place of each.
   unsigned TargetCapHits = 0;
   unsigned PathLimitHits = 0;
-  /// With the lists (the phase rows): a dereference past the path limit to
-  /// an object that holds a member the rows follow, which no one place
-  /// names: the root is refused for the phase rule (PhaseCutAt: the first).
-  unsigned PhaseCuts = 0;
-  std::vector<SourceLocation> PhaseCutAt;
-  /// Of those cuts, whether the phase rows judged (a sink or a hand-out of)
-  /// what a cut place designates (CFlowSolver::noteCutJudged): only then is
-  /// the root refused for the phase rule; a root that only reads there isn't
-  ///.
-  unsigned PhaseCutsJudged = 0;
-  /// With the lists: a summarized
-  /// constructor or member function storing a view of a place the rows follow
-  /// into a frame object that is no cell (outside the cell invariant: a
-  /// union, a virtual or repeated base, an anonymous member; or too large):
-  /// what it holds is lost to the solver, so the root is refused for the
-  /// phase rule (PhaseUncelledAt: where).
-  unsigned PhaseUncelled = 0;
-  std::vector<SourceLocation> PhaseUncelledAt;
-  /// Of each of PhaseUncelledAt: the object is of a cell shape too large or
-  /// nested too deep for the cells (not outside the invariant by its form).
-  std::vector<bool> PhaseUncelledTooLarge;
-  /// With the lists: the solve passed its budget
-  /// (CSolveBudget) and stopped, of its work (Work), of the places it made
-  /// (Places), or a callee's summary it applies passed its own (Callee); the
-  /// root is refused for the phase rule (PhaseBudgetAt: where it stopped).
-  enum class EBudget : uint8_t { None, Work, Places, Callee };
-  EBudget PhaseBudget = EBudget::None;
-  SourceLocation PhaseBudgetAt;
-  /// What the budget counted (of a solve with the lists): its work and the
-  /// places it made.
-  uint64_t BudgetWork = 0;
-  uint64_t BudgetPlaces = 0;
   std::vector<SourceLocation> TargetCapAt;
   std::vector<SourceLocation> PathLimitAt;
   /// The defaults a use couldn't apply: one still being solved, or whose
@@ -278,23 +171,6 @@ struct CSolverStats {
 
 class CFlowSolver;
 
-/// The phase rows' budget of one solve: of a root lowered
-/// with the lists (the phase rows' roots and the bodies of the callees they
-/// summarize), what its solve may do, each counted by the solver itself (the
-/// same number on every platform and build type, never time or bytes): past
-/// either, the solve stops and the root is refused for the phase rule ("not
-/// analysed"), its other rules solved as without the phase rows. 0: none.
-struct CSolveBudget {
-  /// The work: each instruction transferred to the fixpoint, each target of
-  /// a value that a callee's summary or a default's solution gives at a use
-  /// (translated), each target stored into a cell, and each step of a path a
-  /// place is stepped from.
-  uint64_t Work = 0;
-  /// The state: the places the solve makes beyond its IR's own (what every
-  /// value's targets and every cell are of).
-  uint64_t Places = 0;
-};
-
 /// Gives the solved root of a default argument or a default member
 /// initializer, by the identity a `default` instruction has, or null when
 /// it has none (SOLVER.md §6).
@@ -310,42 +186,6 @@ public:
   virtual const CFlowSolver *solutionOfDefault(const Decl *Declared,
                                                const void *Key) {
     return nullptr;
-  }
-  /// The solved root of \p Callee's body whose result a call of it takes
-  /// (CFlowSolver: the places of its object it returns), or null: the
-  /// declaration's contract decides (the phase rows' getters, SOLVER.md §9l).
-  /// A summary is the least fixed point of a recursive body (direct or
-  /// mutual): a call of a callee whose summary is being made (\p bOpen) takes
-  /// the summary made so far, null at first: the empty result.
-  /// \p bOverBudget: the callee's summary passed its budget (Budget): no
-  /// summary, and the solve asking it stops (CSolverStats::PhaseBudget).
-  virtual const CFlowSolver *solutionOfCallee(const FunctionDecl *Callee,
-                                              bool &bOpen, bool &bOverBudget) {
-    bOpen = false;
-    bOverBudget = false;
-    return nullptr;
-  }
-  /// The budget of each solve with the lists (the phase rule's options).
-  CSolveBudget Budget;
-  /// Of the phase rows' callee summaries (CFlowSolver::calleeSummary, which
-  /// summarizes a call only where what it is given reaches one): whether
-  /// \p Place, of type \p Type, is a place they follow: in a member they
-  /// follow (the member, an entry of it, its storage), or an object that
-  /// holds one (a holder, the actor).
-  virtual bool followedPlace(const CPlace &Place, QualType Type) {
-    return false;
-  }
-  /// Whether an object of \p Class has or holds a member the phase rows
-  /// follow (a member function of it is summarized wherever it is called).
-  virtual bool followedClass(const CXXRecordDecl *Class) { return false; }
-  /// Of the phase rows (D1b): whether a root of the closure \p Closure (each
-  /// specialization of a generic call operator, the closures it makes that
-  /// capture it by reference too) may write the variable \p Variable it
-  /// captures by reference, or let it be written; true when that can't be
-  /// told.
-  virtual bool closureWrites(const CXXRecordDecl *Closure,
-                             const VarDecl *Variable) {
-    return true;
   }
 };
 
@@ -367,14 +207,6 @@ public:
 
   /// The value the root returns: the join of every `ret`.
   const CValue &returned() const;
-  /// Of a closure's root verified with the phase rows: what its makers gave
-  /// its captures (D1a); else null.
-  const CClosureSeeds *seeds() const;
-  /// Of a callee's body (CFunctionIR::bCalleeBody): whether its summary
-  /// (what it returns, converts, and stores through its parameters, and
-  /// whether it returns) is \p Other's, place by place: the fixed point of
-  /// a recursive summary is reached (CDefaultSolutions::solutionOfCallee).
-  bool sameSummary(const CFlowSolver &Other) const;
   /// Prints, of each cell-kind frame object, EXACT or OPEN and what took it
   /// (DebugLowering `cells`).
   void dumpCells(llvm::raw_ostream &Out, const SourceManager &SM) const;
@@ -390,14 +222,6 @@ public:
 
   const CSolverStats &stats() const;
   const CFunctionIR &ir() const;
-  /// The solve passed its budget (CSolveBudget) and stopped: nothing of it
-  /// was replayed (CSolverStats::PhaseBudget).
-  bool overBudget() const;
-  /// Whether \p Place is (in) one the path limit cut where it lost what the
-  /// phase rows follow (CSolverStats::PhaseCuts).
-  bool phaseCutPlace(unsigned Place) const;
-  /// The phase rows judged what a cut place designates.
-  void noteCutJudged();
 
   /// The text of a value, of a place, as the dump shows them.
   std::string valueText(const CValue &Value, const SourceManager &SM) const;
@@ -439,14 +263,6 @@ public:
   /// hold, in \p S; the source rows also by \p Named, the declarations the
   /// operand loaded from names (namedDeclarations).
   CValue valueOf(CState &S, const COperand &Operand);
-  /// Of a direct call \p Made in \p S (the phase rows'): what its callee's
-  /// body converts to an integer or other bytes (\p Changeable: makes a
-  /// pointer from) of what each parameter refers or points to, as of the
-  /// arguments given here, with the operand each is given by (the callee's
-  /// conversion summary, SOLVER.md §9l); false when there is none.
-  bool calleeConversions(
-      CState &S, const CInstruction &Made, bool bChangeable,
-      llvm::SmallVectorImpl<std::pair<unsigned, CValue>> &Out);
   CValue load(CState &S, const CValue &From,
               llvm::ArrayRef<const Decl *> Named = {});
   /// THE predicate "has its value" (CONTRACTS.md §2.5.0), asked by every

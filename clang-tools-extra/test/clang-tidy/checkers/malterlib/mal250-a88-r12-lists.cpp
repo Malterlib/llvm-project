@@ -66,38 +66,38 @@ namespace NL
 		void f_L01() { mp_Derived.f_Clear(); } // C: credits nothing
 		void f_L02() { mp_Unlisted.f_Clear(); } // C
 		void f_L03() { mp_Aliased.f_Clear(); } // W: through a namespace alias
-// CHECK-MESSAGES: :[[@LINE-1]]:18: warning: 'mp_Aliased' is declared to lose entries only in Destroy, bu{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:18: warning: 'mp_Aliased' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the authority of those phases on its own object (names rule N1a)
 		void f_L04() { mp_Pool.f_Clear(); } // W: a removing function of a base of the listed class
-// CHECK-MESSAGES: :[[@LINE-1]]:18: warning: 'mp_Pool' is declared to lose entries only in Destroy, but i{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:18: warning: 'mp_Pool' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the authority of those phases on its own object (names rule N1a)
 		void f_L05() { mp_Pool.f_Wipe(); } // W: a function of the collection whose body removes on its object
-// CHECK-MESSAGES: :[[@LINE-1]]:18: warning: 'mp_Pool' is declared to lose entries only in Destroy, but i{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:18: warning: 'mp_Pool' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Wipe' here without the authority of those phases on its own object (names rule N1a)
 		void f_L06() { mp_Pool.f_WipeTwice(); } // W?: two levels (see the report)
-// CHECK-MESSAGES: :[[@LINE-1]]:18: warning: 'mp_Pool' is declared to lose entries only in Destroy, but i{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:18: warning: 'mp_Pool' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_WipeTwice' here without the authority of those phases on its own object (names rule N1a)
 		void f_L07() { mp_Pool.f_WipeLambda(); } // W?: in a lambda of its body (see the report)
-// CHECK-MESSAGES: :[[@LINE-1]]:18: warning: 'mp_Pool' is declared to lose entries only in Destroy, but i{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:18: warning: 'mp_Pool' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_WipeLambda' here without the authority of those phases on its own object (names rule N1a)
 		void f_L08() { auto pf = &CEntries::f_Clear; (mp_Items.*pf)(); } // W: a pointer that can only be f_Clear
-// CHECK-MESSAGES: :[[@LINE-1]]:48: warning: 'mp_Items' is given here by non-const reference or pointer t{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:49: warning: 'mp_Items' is declared to lose entries only in Destroy, but it is given here to code that can't be named (names rule N1d)
 		void f_L09() { mp_pfClear = &CEntries::f_Clear; (mp_Items.*mp_pfClear)(); } // W: given away (H6)
-// CHECK-MESSAGES: :[[@LINE-1]]:51: warning: 'mp_Items' is given away here, to 'mp_pfClear', where the ch{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:52: warning: 'mp_Items' is declared to lose entries only in Destroy, but it is given here to code that can't be named (names rule N1d)
 		void f_L10() { bool (CEntries::*pf)(int const &) = &CEntries::f_Remove; (mp_Items.*pf)(1); } // W
-// CHECK-MESSAGES: :[[@LINE-1]]:75: warning: 'mp_Items' is given here by non-const reference or pointer t{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:76: warning: 'mp_Items' is declared to lose entries only in Destroy, but it is given here to code that can't be named (names rule N1d)
 		void f_L11() { CEntries Other; fg_Swap(mp_Items, Other); } // W: swapped
-// CHECK-MESSAGES: :[[@LINE-1]]:34: warning: 'mp_Items' is given here by non-const reference or pointer t{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:34: warning: 'mp_Items' is declared to lose entries only in Destroy, but it is swapped here without the authority of those phases on its own object (names rule N1e)
 		void f_L12() { fg_Exchange(mp_Items, CEntries{}); } // W: exchanged
-// CHECK-MESSAGES: :[[@LINE-1]]:18: warning: 'mp_Items' is given here by non-const reference or pointer t{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:18: warning: 'mp_Items' is declared to lose entries only in Destroy, but it is exchanged here without the authority of those phases on its own object (names rule N1e)
 		void f_L13() { static_cast<CMapDerived &>(mp_Items).f_Clear(); } // W: the same object as a derived class
-// CHECK-MESSAGES: :[[@LINE-1]]:18: warning: 'mp_Items' is declared to lose entries only in Destroy, but {{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:18: warning: 'mp_Items' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the authority of those phases on its own object (names rule N1a)
 		void f_L14() { mp_Items.~TCMap(); } // W: destroyed
-// CHECK-MESSAGES: :[[@LINE-1]]:18: warning: 'mp_Items' is declared to lose entries only in Destroy, but {{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:18: warning: 'mp_Items' is declared to lose entries only in Destroy, but it is ended here without the authority of those phases on its own object (names rule N1e)
 		void f_L15() { mp_ppSlot = mp_Pool.f_Slot(); } // W: a view of the representation kept
-// CHECK-MESSAGES: :[[@LINE-1]]:30: warning: 'mp_Pool' is kept here in the member 'mp_ppSlot', through wh{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:30: warning: 'mp_Pool' is declared to lose entries only in Destroy, but it is stored here into 'mp_ppSlot', which doesn't declare it DMibActorEntries; declare it, or hand it on explicitly by a function declared DMibDropsAnnotation (fg_Unannotated) (names rule N1d)
 		void f_L16() { CEntry *p = mp_Pool.f_Find(1); (void)p; } // C: an entry (L7)
 		void f_L17() { auto Items = mp_Items; Items.f_Clear(); } // C: a copy
 		void f_L18() { mp_Items.f_FindEqual(1); } // C: a lookup
 		void f_L19() { auto It = mp_Items.f_GetIterator(); It.f_Remove(); } // W: through a handle
-// CHECK-MESSAGES: :[[@LINE-1]]:54: warning: 'mp_Items' is declared to lose entries only in Destroy, but {{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:54: warning: 'mp_Items' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Remove' here without the authority of those phases on its own object (names rule N1a)
 		void f_L20() { mp_pKept = &mp_Holder.m_Items; } // W: kept
-// CHECK-MESSAGES: :[[@LINE-1]]:29: warning: 'm_Items' is kept here in the member 'mp_pKept', through whi{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:30: warning: 'm_Items' is declared to lose entries only in Destroy, but it is stored here into 'mp_pKept', which doesn't declare it DMibActorEntries; declare it, or hand it on explicitly by a function declared DMibDropsAnnotation (fg_Unannotated) (names rule N1d)
 	};
 }
 
@@ -124,13 +124,14 @@ namespace NL2
 		void f_ResetHolder(CState &_State);
 		void f_ClearApp(CApp *_pApp);
 		template <typename U>
-		void f_ResetOther(U &_Other) { _Other = {}; }
+		void f_ResetOther(U &_Other) { _Other = {}; } // W [switch R3 section 6 / D7]
+// CHECK-MESSAGES: :[[@LINE-1]]:34: warning: 'm_Items' is declared to lose entries only in Destroy, but what holds it is assigned here without the authority of those phases on its own object (names rule N2)
 	};
 	struct CState
 	{
 		DMibActorEntries(Destroy) TCMap<int, CEntry> m_Items;
 		void f_Early() { m_Items.f_Clear(); } // W: the holder's own code, defined before the pool is used
-// CHECK-MESSAGES: :[[@LINE-1]]:20: warning: 'm_Items' is declared to lose entries only in Destroy, but i{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:20: warning: 'm_Items' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the authority of those phases on its own object (names rule N1a)
 		void f_Late();
 	};
 	struct CApp : CPhaseActor
@@ -141,17 +142,16 @@ namespace NL2
 		void f_M01() { auto It = mp_Pool.f_GetIterator(); (void)It; } // C
 		void f_M02() { mp_Pool.f_ResetHolder(mp_State); } // W: a holder given by non-const reference to a listed container's own function
 		void f_M03() { mp_Pool.f_ClearApp(this); } // C: the actor isn't a holder handed out; the removal is in the body
-		void f_M04() { mp_Pool.f_ResetOther(mp_State); } // W: R4 (the definition's own example)
-// CHECK-MESSAGES: :[[@LINE-1]]:18: warning: 'm_Items' is given here by non-const reference or pointer to{{.*}}
+		void f_M04() { mp_Pool.f_ResetOther(mp_State); } // C: R4 (the definition's own example) [switch R1: a holder handed on keeps its annotation]
 		void f_M05() { mp_State.f_Early(); mp_State.f_Late(); } // C
 	};
 	template <typename T>
 	void TCPool<T>::f_ResetHolder(CState &_State) { _State.m_Items.f_Clear(); } // W?: listed own code (see the report)
-// CHECK-MESSAGES: :[[@LINE-1]]:50: warning: 'm_Items' is declared to lose entries only in Destroy, but i{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:50: warning: 'm_Items' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the authority of those phases on its own object (names rule N1a)
 	template <typename T>
 	void TCPool<T>::f_ClearApp(CApp *_pApp) { _pApp->mp_Items.f_Clear(); } // W?: listed own code (see the report)
-// CHECK-MESSAGES: :[[@LINE-1]]:44: warning: 'mp_Items' is declared to lose entries only in Destroy, but {{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:44: warning: 'mp_Items' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the authority of those phases on its own object (names rule N1a)
 	inline void CState::f_Late() { m_Items.f_Clear(); } // W: the holder's own code, defined after the pool is used
-// CHECK-MESSAGES: :[[@LINE-1]]:33: warning: 'm_Items' is declared to lose entries only in Destroy, but i{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:33: warning: 'm_Items' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the authority of those phases on its own object (names rule N1a)
 	template struct TCPool<CEntry>;
 }

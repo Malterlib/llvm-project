@@ -10,7 +10,8 @@ using namespace NMib::NConcurrency;
 
 struct CState { DMibActorEntries(Destroy) NMib::NContainer::TCMap<int, int> m_Items; };
 
-template <typename t_CMap> void fg_Visit(t_CMap &_Map) { _Map.f_Clear(); }
+template <typename t_CMap> void fg_Visit(t_CMap &_Map) { _Map.f_Clear(); } // W [switch R3 section 6 / D7]
+// CHECK-MESSAGES: :[[@LINE-1]]:58: warning: 'm_Items' is declared to lose entries only in Destroy, but what holds it is removed from a container, which ends it, here without the authority of those phases on its own object (names rule N2)
 
 template <typename t_CKey, typename t_CValue>
 t_CKey *NMib::NContainer::TCMap<t_CKey, t_CValue>::f_FindSmallestKey()
@@ -30,7 +31,6 @@ struct CApp : CPhaseActor
 
 	void f_Given()
 	{
-		fg_Visit(mp_States); // W (generic code given the holders, at the user's call)
-// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'm_Items' is given here by non-const reference or pointer to{{.*}}
+		fg_Visit(mp_States); // C (generic code given the holders, at the user's call) [switch R1: a holder handed on keeps its annotation]
 	}
 };

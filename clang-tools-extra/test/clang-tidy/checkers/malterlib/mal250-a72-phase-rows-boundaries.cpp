@@ -14,7 +14,8 @@ namespace NMib
 	NStorage::TCSharedPointer<t_CType> fg_Construct();
 }
 template <typename t_CValue>
-void fg_Reset(t_CValue &_Value) { _Value = t_CValue{}; }
+void fg_Reset(t_CValue &_Value) { _Value = t_CValue{}; } // W [switch R3 section 6 / D7]
+// CHECK-MESSAGES: :[[@LINE-1]]:35: warning: 'm_Items' is declared to lose entries only in Destroy, but what holds it is assigned here without the authority of those phases on its own object (names rule N2)
 
 // NL, layoutHolds: a class no list names holds its template argument's holders only if its layout can hold one (a
 // member, a base, a pointer or reference, an owner, an array, storage typed as anything); a "no" is exact (C++ layout).
@@ -31,10 +32,8 @@ namespace NL
 		TCBagArray<CState> mp_Array;
 		TCBagNone<CState> mp_None;
 		TCBagEmpty<CState> mp_Empty;
-		void f_L1() { mp_Derived.f_Reset(); } // W (a base holds a pointer to it)
-// CHECK-MESSAGES: :[[@LINE-1]]:17: warning: 'm_Items' is given away here{{.*}}
-		void f_L2() { mp_Array.f_Reset(); } // W (an array member by value: a holder, its bodiless function a change)
-// CHECK-MESSAGES: :[[@LINE-1]]:17: warning: 'm_Items' is declared to lose entries only in Destroy, but {{.*}}
+		void f_L1() { mp_Derived.f_Reset(); } // C (a base holds a pointer to it) [switch R1: a holder handed on keeps its annotation]
+		void f_L2() { mp_Array.f_Reset(); } // C (an array member by value: a holder, its bodiless function a change) [switch R1: a holder handed on keeps its annotation]
 		void f_L3() { mp_None.f_Reset(); } // C (a number only)
 		void f_L4() { mp_Empty.f_Reset(); } // C (nothing)
 	};
@@ -48,12 +47,13 @@ namespace NO
 	{
 		TCSharedPointer<CState> mp_pState;
 		TCSharedPointer<CState> fp_Get() const;
-		void f_O1() { TCSharedPointer<CState> pLocal(new CState); pLocal->m_Items.f_Clear(); } // C
+		void f_O1() { TCSharedPointer<CState> pLocal(new CState); pLocal->m_Items.f_Clear(); } // W [switch R3 D5]
+// CHECK-MESSAGES: :[[@LINE-1]]:61: warning: 'm_Items' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the authority of those phases on its own object (names rule N1a)
 		void f_O2() { auto pLocal = NMib::fg_Construct<CState>(); pLocal->m_Items.f_Clear(); } // C
 		void f_O3() { auto pLocal = fp_Get(); pLocal->m_Items.f_Clear(); } // W
-// CHECK-MESSAGES: :[[@LINE-1]]:41: warning: 'm_Items' is declared to lose entries only in Destroy, but {{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:41: warning: 'm_Items' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the authority of those phases on its own object (names rule N1a)
 		void f_O4() { TCSharedPointer<CState> pLocal(fp_Get()); pLocal->m_Items.f_Clear(); } // W (a copy of what can't be told)
-// CHECK-MESSAGES: :[[@LINE-1]]:59: warning: 'm_Items' is declared to lose entries only in Destroy, but {{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:59: warning: 'm_Items' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the authority of those phases on its own object (names rule N1a)
 	};
 }
 
@@ -66,10 +66,8 @@ namespace NE
 		TCVector<TCSharedPointer<CState>> mp_Owners;
 		TCVector<CState> mp_Holders;
 		TCVector<int> mp_Numbers;
-		void f_E1() { fg_Reset(*mp_Owners[0]); } // W (an owner element's object)
-// CHECK-MESSAGES: :[[@LINE-1]]:17: warning: 'm_Items' is given here by non-const reference or pointer to{{.*}}
-		void f_E2() { fg_Reset(mp_Holders[0]); } // W (a holder element)
-// CHECK-MESSAGES: :[[@LINE-1]]:17: warning: 'm_Items' is given here by non-const reference or pointer to{{.*}}
+		void f_E1() { fg_Reset(*mp_Owners[0]); } // C (an owner element's object) [switch R1: a holder handed on keeps its annotation]
+		void f_E2() { fg_Reset(mp_Holders[0]); } // C (a holder element) [switch R1: a holder handed on keeps its annotation]
 		void f_E3() { fg_Reset(mp_Numbers[0]); } // C (a number)
 		void f_E4() { (void)mp_Owners[0]->m_Items; } // C (only read)
 	};
@@ -86,9 +84,9 @@ namespace NT
 		DMibActorEntries(Destroy) CMap mp_Items;
 		void const *fp_Raw() const { return &mp_Items; }
 		void f_T1() { static_cast<CMap *>(const_cast<void *>(fp_Raw()))->f_Clear(); } // W (the class itself)
-// CHECK-MESSAGES: :[[@LINE-1]]:17: warning: 'mp_Items' is declared to lose entries only in Destroy, but {{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:17: warning: a pointer to no class is made here a changeable collection, which the names rule can't follow to its name (names rule N1f)
 		void f_T2() { static_cast<CMapDerived *>(const_cast<void *>(fp_Raw()))->f_Clear(); } // W (a derived class)
-// CHECK-MESSAGES: :[[@LINE-1]]:17: warning: 'mp_Items' is declared to lose entries only in Destroy, but {{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:17: warning: a pointer to no class is made here a changeable collection, which the names rule can't follow to its name (names rule N1f)
 		void f_T3() { (void)static_cast<CMap const *>(fp_Raw())->f_FindSmallestKey(); } // C (read)
 		void f_T4() { (void)static_cast<COther const *>(fp_Raw())->m_V; } // C (another class, only read)
 	};
@@ -103,7 +101,8 @@ namespace NB
 	{
 		void f_Clear();
 		template <typename tf_COther>
-		void f_ResetOther(tf_COther &_Other) { _Other = tf_COther{}; }
+		void f_ResetOther(tf_COther &_Other) { _Other = tf_COther{}; } // W [switch R3 section 6 / D7]
+// CHECK-MESSAGES: :[[@LINE-1]]:42: warning: 'm_Items' is declared to lose entries only in Destroy, but what holds it is assigned here without the authority of those phases on its own object (names rule N2)
 		template <typename tf_COther>
 		void f_ReadOther(tf_COther const &_Other) { (void)_Other; }
 	};
@@ -111,10 +110,9 @@ namespace NB
 	{
 		DMibActorEntries(Destroy) TCPool<CE> mp_Pool;
 		CState mp_State;
-		void f_B1() { mp_Pool.f_ResetOther(mp_State); } // W (a holder given)
-// CHECK-MESSAGES: :[[@LINE-1]]:17: warning: 'm_Items' is given here by non-const reference or pointer to{{.*}}
+		void f_B1() { mp_Pool.f_ResetOther(mp_State); } // C (a holder given) [switch R1: a holder handed on keeps its annotation]
 		void f_B2() { mp_Pool.f_Clear(); } // W (the lists: a removal from the pool)
-// CHECK-MESSAGES: :[[@LINE-1]]:17: warning: 'mp_Pool' is declared to lose entries only in Destroy, but {{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:17: warning: 'mp_Pool' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the authority of those phases on its own object (names rule N1a)
 		void f_B3() { mp_Pool.f_ReadOther(mp_State); } // C (a const view)
 		DMibActorPhase(Destroy) void f_B4() { mp_Pool.f_ResetOther(mp_State); } // C (in its phase)
 	};
@@ -128,11 +126,13 @@ namespace NK
 	struct CApp : CPhaseActor
 	{
 		TCMap<int, CNode> mp_Nodes;
-		void f_K1() { auto Key = fg_RandomID(mp_Nodes[7].m_Owned); mp_Nodes[7].m_Owned[Key]; mp_Nodes[7].m_Owned.f_Remove(Key); } // C
-		void f_K2() { auto Key = fg_RandomID(mp_Nodes[0x10].m_Owned); mp_Nodes[16].m_Owned[Key]; mp_Nodes[0x10].m_Owned.f_Remove(Key); } // C (one value)
+		void f_K1() { auto Key = fg_RandomID(mp_Nodes[7].m_Owned); mp_Nodes[7].m_Owned[Key]; mp_Nodes[7].m_Owned.f_Remove(Key); } // W [switch R3 section 5 and section 10]
+// CHECK-MESSAGES: :[[@LINE-1]]:88: warning: 'm_Owned' is declared to lose entries only in Destroy and by the calls that added them, but it loses or moves entries by 'f_Remove' here by a key that isn't proven the fresh key this call added the entry by; declare the key where it crosses a boundary DMibActorEntryKey(m_Owned) (names rule N5)
+		void f_K2() { auto Key = fg_RandomID(mp_Nodes[0x10].m_Owned); mp_Nodes[16].m_Owned[Key]; mp_Nodes[0x10].m_Owned.f_Remove(Key); } // W (one value) [switch R3 section 5 and section 10]
+// CHECK-MESSAGES: :[[@LINE-1]]:92: warning: 'm_Owned' is declared to lose entries only in Destroy and by the calls that added them, but it loses or moves entries by 'f_Remove' here by a key that isn't proven the fresh key this call added the entry by; declare the key where it crosses a boundary DMibActorEntryKey(m_Owned) (names rule N5)
 		void f_K3() { auto Key = fg_RandomID(mp_Nodes[7].m_Owned); mp_Nodes[7].m_Owned[Key]; mp_Nodes[8].m_Owned.f_Remove(Key); } // W
-// CHECK-MESSAGES: :[[@LINE-1]]:88: warning: 'm_Owned' is declared to lose entries only in Destroy, but i{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:88: warning: 'm_Owned' is declared to lose entries only in Destroy and by the calls that added them, but it loses or moves entries by 'f_Remove' here by a key that isn't proven the fresh key this call added the entry by; declare the key where it crosses a boundary DMibActorEntryKey(m_Owned) (names rule N5)
 		void f_K4(int _i) { auto Key = fg_RandomID(mp_Nodes[_i].m_Owned); mp_Nodes[_i].m_Owned[Key]; mp_Nodes[_i].m_Owned.f_Remove(Key); } // W (not a constant)
-// CHECK-MESSAGES: :[[@LINE-1]]:96: warning: 'm_Owned' is declared to lose entries only in Destroy, but i{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:96: warning: 'm_Owned' is declared to lose entries only in Destroy and by the calls that added them, but it loses or moves entries by 'f_Remove' here by a key that isn't proven the fresh key this call added the entry by; declare the key where it crosses a boundary DMibActorEntryKey(m_Owned) (names rule N5)
 	};
 }

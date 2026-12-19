@@ -36,22 +36,22 @@ namespace NB2
 		void f_HelperClosure(int _Key) { CE *p = mp_List.f_Find(_Key); fg_Visit(_Key, [&](int) { fp_RemoveAll(); mp_pCurrent = p; }); } // W (not seen: a helper of the actor)
 		void f_HelperBefore(int _Key) { CE *p = mp_List.f_Find(_Key); fp_RemoveAll(); fg_Visit(_Key, [&](int) { mp_pCurrent = p; }); } // W (not seen: a helper of the actor)
 		void f_CompactPlain(int _Key) { CE *p = mp_List.f_Find(_Key); mp_List.f_Compact(); mp_pCurrent = p; } // W (Assignment 60 item 4b: f_Compact, which moves or frees entries, is on RemovingMethods)
-// CHECK-MESSAGES-NEW: :[[@LINE-1]]:65: warning: 'mp_List' is declared to lose entries only in Destroy, but is changed here in 'f_CompactPlain{{.*}}
+// CHECK-MESSAGES-NEW: :[[@LINE-1]]:65: warning: 'mp_List' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Compact' here without the authority of those phases on its own object (names rule N1a)
 		void f_CompactClosure(int _Key) { CE *p = mp_List.f_Find(_Key); fg_Visit(_Key, [&](int) { mp_List.f_Compact(); mp_pCurrent = p; }); } // W (as above)
-// CHECK-MESSAGES-NEW: :[[@LINE-1]]:93: warning: 'mp_List' is declared to lose entries only in Destroy, but is changed here in 'f_CompactClosure{{.*}}
+// CHECK-MESSAGES-NEW: :[[@LINE-1]]:93: warning: 'mp_List' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Compact' here without the authority of those phases on its own object (names rule N1a)
 		void f_MemberVisitor(int _Key) { CE *p = mp_List.f_Find(_Key); mp_List.f_ForEachThenDrop([&](CE &) { mp_pCurrent = p; }); } // W (f_ForEachThenDrop, which drops the entries, is on RemovingMethods: a removal)
-// CHECK-MESSAGES-NEW: :[[@LINE-1]]:66: warning: 'mp_List' is declared to lose entries only in Destroy, but is changed here in 'f_MemberVisitor{{.*}}
+// CHECK-MESSAGES-NEW: :[[@LINE-1]]:66: warning: 'mp_List' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_ForEachThenDrop' here without the authority of those phases on its own object (names rule N1a)
 		void f_ExtractAllPlain(int _Key) { CE *p = mp_List.f_Find(_Key); mp_List.f_ExtractAll([](CE &) {}); mp_pCurrent = p; } // W (and a phase report)
-// CHECK-MESSAGES-NEW: :[[@LINE-1]]:68: warning: 'mp_List' is declared to lose entries only in Destroy, but is changed here in 'f_ExtractAl{{.*}}
+// CHECK-MESSAGES-NEW: :[[@LINE-1]]:68: warning: 'mp_List' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_ExtractAll' here without the authority of those phases on its own object (names rule N1a)
 		void f_ExtractAllClosure(int _Key) { CE *p = mp_List.f_Find(_Key); mp_List.f_ExtractAll([&](CE &) { mp_pCurrent = p; }); } // W (and a phase report)
-// CHECK-MESSAGES-NEW: :[[@LINE-1]]:70: warning: 'mp_List' is declared to lose entries only in Destroy, but is changed here in 'f_ExtractAl{{.*}}
+// CHECK-MESSAGES-NEW: :[[@LINE-1]]:70: warning: 'mp_List' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_ExtractAll' here without the authority of those phases on its own object (names rule N1a)
 		DMibActorPhase(Destroy) void f_ExtractAllDestroy(int _Key) { CE *p = mp_List.f_Find(_Key); mp_List.f_ExtractAll([&](CE &) { mp_pCurrent = p; }); } // W (the shared gap)
 // CHECK-MESSAGES-NEW: :[[@LINE-1]]:141: warning: 'mp_pCurrent' is declared to point to an entry of 'mp_List' (DMibActorEntriesOf), but what{{.*}}
 		void f_Control(int _Key) { CE *p = mp_List.f_Find(_Key); fg_Visit(_Key, [&](int) { mp_pCurrent = p; }); } // C
 		DMibActorPhase(Destroy) void f_ControlDestroy(int _Key) { CE *p = mp_List.f_Find(_Key); fg_Visit(_Key, [&](int) { mp_pCurrent = p; }); } // C (not credited in a removal phase: reported by the letter)
 // CHECK-MESSAGES-NEW: :[[@LINE-1]]:131: warning: 'mp_pCurrent' is declared to point to an entry of 'mp_List' (DMibActorEntriesOf), but what{{.*}}
 		void f_RemovedInClosure(int _Key) { CE *p = mp_List.f_Find(_Key); fg_Visit(_Key, [&](int) { mp_List.f_Remove(_Key); mp_pCurrent = p; }); } // W (and a phase report)
-// CHECK-MESSAGES-NEW: :[[@LINE-1]]:95: warning: 'mp_List' is declared to lose entries only in Destroy, but is changed here in 'f_RemovedIn{{.*}}
+// CHECK-MESSAGES-NEW: :[[@LINE-1]]:95: warning: 'mp_List' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Remove' here without the authority of those phases on its own object (names rule N1a)
 		DMibActorPhase(Destroy) void f_RemovedInClosureDestroy(int _Key) { CE *p = mp_List.f_Find(_Key); fg_Visit(_Key, [&](int) { mp_List.f_Remove(_Key); mp_pCurrent = p; }); } // W
 // CHECK-MESSAGES-NEW: :[[@LINE-1]]:164: warning: 'mp_pCurrent' is declared to point to an entry of 'mp_List' (DMibActorEntriesOf), but what{{.*}}
 		DMibActorPhase(Destroy) void f_RemovedBeforeDestroy(int _Key) { CE *p = mp_List.f_Find(_Key); mp_List.f_Clear(); fg_Visit(_Key, [&](int) { mp_pCurrent = p; }); } // W

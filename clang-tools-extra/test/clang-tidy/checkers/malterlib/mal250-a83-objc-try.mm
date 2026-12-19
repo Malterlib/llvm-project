@@ -28,7 +28,7 @@ struct CApp : CPhaseActor
 		@try
 		{
 			mp_Items.f_Clear(); // W
-// CHECK-MESSAGES: :[[@LINE-1]]:4: warning: 'mp_Items' is declared to lose entries only in Destroy, but is changed{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:4: warning: 'mp_Items' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the authority of those phases on its own object (names rule N1a)
 		}
 		@catch (id Exception)
 		{
@@ -44,7 +44,7 @@ struct CApp : CPhaseActor
 		{
 			(void)Exception;
 			mp_Items.f_Clear(); // W
-// CHECK-MESSAGES: :[[@LINE-1]]:4: warning: 'mp_Items' is declared to lose entries only in Destroy, but is changed{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:4: warning: 'mp_Items' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the authority of those phases on its own object (names rule N1a)
 		}
 	}
 	void f_CatchAll()
@@ -56,7 +56,7 @@ struct CApp : CPhaseActor
 		@catch (...)
 		{
 			mp_Items.f_Clear(); // W
-// CHECK-MESSAGES: :[[@LINE-1]]:4: warning: 'mp_Items' is declared to lose entries only in Destroy, but is changed{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:4: warning: 'mp_Items' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the authority of those phases on its own object (names rule N1a)
 		}
 	}
 	void f_Finally()
@@ -68,7 +68,7 @@ struct CApp : CPhaseActor
 		@finally
 		{
 			mp_Items.f_Clear(); // W
-// CHECK-MESSAGES: :[[@LINE-1]]:4: warning: 'mp_Items' is declared to lose entries only in Destroy, but is changed{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:4: warning: 'mp_Items' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the authority of those phases on its own object (names rule N1a)
 		}
 	}
 	void f_FinallyEmpty()
@@ -79,7 +79,7 @@ struct CApp : CPhaseActor
 		@finally
 		{
 			mp_Items.f_Clear(); // W
-// CHECK-MESSAGES: :[[@LINE-1]]:4: warning: 'mp_Items' is declared to lose entries only in Destroy, but is changed{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:4: warning: 'mp_Items' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the authority of those phases on its own object (names rule N1a)
 		}
 	}
 	void f_FinallyOnlyThrown()
@@ -91,7 +91,7 @@ struct CApp : CPhaseActor
 		@finally
 		{
 			mp_Items.f_Clear(); // W
-// CHECK-MESSAGES: :[[@LINE-1]]:4: warning: 'mp_Items' is declared to lose entries only in Destroy, but is changed{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:4: warning: 'mp_Items' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the authority of those phases on its own object (names rule N1a)
 		}
 	}
 	void f_FinallyAfterCatchThrows()
@@ -107,7 +107,7 @@ struct CApp : CPhaseActor
 		@finally
 		{
 			mp_Items.f_Clear(); // W
-// CHECK-MESSAGES: :[[@LINE-1]]:4: warning: 'mp_Items' is declared to lose entries only in Destroy, but is changed{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:4: warning: 'mp_Items' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the authority of those phases on its own object (names rule N1a)
 		}
 	}
 	void f_FinallyOnReturn(bool _bLeave)
@@ -123,7 +123,7 @@ struct CApp : CPhaseActor
 			@finally
 			{
 				mp_Items.f_Clear(); // W
-// CHECK-MESSAGES: :[[@LINE-1]]:5: warning: 'mp_Items' is declared to lose entries only in Destroy, but is changed{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:5: warning: 'mp_Items' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the authority of those phases on its own object (names rule N1a)
 			}
 		}
 	}
@@ -173,7 +173,7 @@ struct CApp : CPhaseActor
 		@try
 		{
 			mp_States.f_Remove("a"); // W (a call before the @finally clears the pointer)
-// CHECK-MESSAGES: :[[@LINE-1]]:4: warning: 'mp_States' loses an entry here in 'f_NotClearedBeforeCall', but 'mp_p{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:4: warning: 'mp_States' loses an entry here, but 'mp_pCurrent', declared to be cleared with the entry it points to (DMibActorEntryCleared), isn't set to null on every way to it with nothing that can set it again between, or on every way from it before anything can read it (names rule N4)
 			[g_pObject send];
 		}
 		@finally
@@ -192,7 +192,7 @@ struct CApp : CPhaseActor
 			@finally
 			{
 				break; // W (refused: a jump out of an @finally block)
-// CHECK-MESSAGES: :[[@LINE-1]]:5: warning: 'f_JumpOutOfFinally' is not analysed by the malterlib checks because i{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:5: warning: 'f_JumpOutOfFinally' is not analysed by the malterlib checks because it uses a jump out of an @finally block; nothing in it is verified or credited (DMibActorEntriesOf, DMibActorEntries)
 			}
 		}
 	}

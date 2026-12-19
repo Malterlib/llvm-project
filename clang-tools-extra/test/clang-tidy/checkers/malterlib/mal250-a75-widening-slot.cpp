@@ -16,15 +16,14 @@ struct CApp : CPhaseActor
 	void f_X2()
 	{
 		CArr Arr; Arr.m_p[1] = &mp_Items; Arr.m_p[3] = &mp_Plain; // W (the store)
-// CHECK-MESSAGES: :[[@LINE-1]]:26: warning: 'mp_Items' is put here in a member of the local 'Arr', which{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:27: warning: 'mp_Items' is declared to lose entries only in Destroy, but it is stored here into 'm_p', which doesn't declare it DMibActorEntries; declare it, or hand it on explicitly by a function declared DMibDropsAnnotation (fg_Unannotated) (names rule N1d)
 		auto *pAs = reinterpret_cast<CArr *>(&Arr.m_p[2]);
-		pAs->m_p[1]->f_Clear(); // reported: can't be told from Arr.m_p[1]
-// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Items' is declared to lose entries only in Destroy, but is changed here in 'f_X2'{{.*}}
+		pAs->m_p[1]->f_Clear(); // reported: can't be told from Arr.m_p[1] [switch: C, R2: reported where the rule puts it]
 	}
 	void f_X2Plain()
 	{
 		CArr Arr; Arr.m_p[1] = &mp_Items; Arr.m_p[3] = &mp_Plain; // W (the store)
-// CHECK-MESSAGES: :[[@LINE-1]]:26: warning: 'mp_Items' is put here in a member of the local 'Arr', which{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:27: warning: 'mp_Items' is declared to lose entries only in Destroy, but it is stored here into 'm_p', which doesn't declare it DMibActorEntries; declare it, or hand it on explicitly by a function declared DMibDropsAnnotation (fg_Unannotated) (names rule N1d)
 		Arr.m_p[3]->f_Clear(); // C
 	}
 };

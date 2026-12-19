@@ -39,9 +39,11 @@ struct CApp : CPhaseActor
 	{
 		auto const InnerID = fg_RandomID(mp_Owned);
 		mp_Owned[InnerID];
-		{ auto InnerCleanup = g_OnScopeExit / [this, InnerID] { mp_Owned.f_Remove(InnerID); }; } // C
+		{ auto InnerCleanup = g_OnScopeExit / [this, InnerID] { mp_Owned.f_Remove(InnerID); }; } // W [switch R3 section 5 / D3]
+// CHECK-MESSAGES: :[[@LINE-1]]:59: warning: 'mp_Owned' is declared to lose entries only in Destroy and by the calls that added them, but it loses or moves entries by 'f_Remove' here by the fresh key a closure that can run later captured; declare the captured key DMibActorEntryKey(mp_Owned) (names rule N5)
 		co_await fg_Dispatch([] {});
-		mp_Owned.f_Remove(InnerID); // C: L13, after the guard's removal by the key
+		mp_Owned.f_Remove(InnerID); // W: L13, after the guard's removal by the key [switch R3 section 5 and section 10]
+// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Owned' is declared to lose entries only in Destroy and by the calls that added them, but it loses or moves entries by 'f_Remove' here by a key that isn't proven the fresh key this call added the entry by; declare the key where it crosses a boundary DMibActorEntryKey(mp_Owned) (names rule N5)
 		co_return 0;
 	}
 	TCFuture<int> f_GuardReads()
@@ -50,7 +52,8 @@ struct CApp : CPhaseActor
 		mp_Owned[InnerID];
 		{ auto InnerRead = g_OnScopeExit / [this, InnerID] { (void)mp_Owned.f_FindEqual(InnerID); }; } // C
 		co_await fg_Dispatch([] {});
-		mp_Owned.f_Remove(InnerID); // C: the guard's closure only reads by the key
+		mp_Owned.f_Remove(InnerID); // W: the guard's closure only reads by the key [switch R3 section 5 and section 10]
+// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Owned' is declared to lose entries only in Destroy and by the calls that added them, but it loses or moves entries by 'f_Remove' here by a key that isn't proven the fresh key this call added the entry by; declare the key where it crosses a boundary DMibActorEntryKey(mp_Owned) (names rule N5)
 		co_return 0;
 	}
 	void f_OtherCollection(CApp *_pOther) // the removal from another object's collection by the key is its own report
@@ -58,7 +61,7 @@ struct CApp : CPhaseActor
 		auto Key = fg_RandomID(mp_Owned);
 		mp_Owned[Key];
 		_pOther->mp_Owned.f_Remove(Key); // W
-// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Owned' is declared to lose entries only in Destroy, but is{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Owned' is declared to lose entries only in Destroy and by the calls that added them, but it loses or moves entries by 'f_Remove' here by a key that isn't proven the fresh key this call added the entry by; declare the key where it crosses a boundary DMibActorEntryKey(mp_Owned) (names rule N5)
 		mp_Owned.f_Remove(Key); // C: by the key from this collection, no removal from it before
 	}
 	void f_Loop(int _n)
@@ -66,13 +69,15 @@ struct CApp : CPhaseActor
 		auto Key = fg_RandomID(mp_Owned);
 		mp_Owned[Key];
 		for (int i = 0; i < _n; ++i)
-			mp_Owned.f_Remove(Key); // C: L13, the next turn removes by the key again
+			mp_Owned.f_Remove(Key); // W: L13, the next turn removes by the key again [switch R3 section 5 and section 10]
+// CHECK-MESSAGES: :[[@LINE-1]]:4: warning: 'mp_Owned' is declared to lose entries only in Destroy and by the calls that added them, but it loses or moves entries by 'f_Remove' here by a key that isn't proven the fresh key this call added the entry by; declare the key where it crosses a boundary DMibActorEntryKey(mp_Owned) (names rule N5)
 	}
 	TCFuture<int> f_GuardOnly()
 	{
 		auto const InnerID = fg_RandomID(mp_Owned);
 		mp_Owned[InnerID];
-		auto InnerCleanup = g_OnScopeExit / [this, InnerID] { mp_Owned.f_Remove(InnerID); }; // C
+		auto InnerCleanup = g_OnScopeExit / [this, InnerID] { mp_Owned.f_Remove(InnerID); }; // W [switch R3 section 5 / D3]
+// CHECK-MESSAGES: :[[@LINE-1]]:57: warning: 'mp_Owned' is declared to lose entries only in Destroy and by the calls that added them, but it loses or moves entries by 'f_Remove' here by the fresh key a closure that can run later captured; declare the captured key DMibActorEntryKey(mp_Owned) (names rule N5)
 		co_await fg_Dispatch([] {});
 		co_return 0;
 	}

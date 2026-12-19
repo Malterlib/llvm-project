@@ -26,19 +26,21 @@ struct CApp : CPhaseActor
 	int *mp_pKept = nullptr;
 	int const *mp_pRead = nullptr;
 	void f_N1() { mp_pKept = &mp_Pool.mp_BaseCount; } // W
-// CHECK-MESSAGES: :[[@LINE-1]]:27: warning: 'mp_Pool' is kept here in the member 'mp_pKept', through whi{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:27: warning: 'mp_Pool' is declared to lose entries only in Destroy, but a data member of it is named here, its representation (names rule N1f)
 	void f_N2() { mp_pKept = &mp_Pool.mp_Storage.m_Count; } // W
-// CHECK-MESSAGES: :[[@LINE-1]]:27: warning: 'mp_Pool' is kept here in the member 'mp_pKept', through whi{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:27: warning: 'mp_Pool' is declared to lose entries only in Destroy, but a data member of it is named here, its representation (names rule N1f)
 	void f_N3() { mp_Pool.mp_pImpl->m_Count = 0; } // W
-// CHECK-MESSAGES: :[[@LINE-1]]:44: warning: 'mp_Pool' is given away here where the check can't follow it{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:16: warning: 'mp_Pool' is declared to lose entries only in Destroy, but a data member of it is named here, its representation (names rule N1f)
 	void f_N4() { fg_SetInt(&mp_Pool.mp_pImpl->m_Count); } // W
-// CHECK-MESSAGES: :[[@LINE-1]]:16: warning: 'mp_Pool' is given away here{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:27: warning: 'mp_Pool' is declared to lose entries only in Destroy, but a data member of it is named here, its representation (names rule N1f)
 	void f_N5() { mp_pKept = &mp_Pool.mp_pImpl->m_Count; } // W
-// CHECK-MESSAGES: :[[@LINE-1]]:27: warning: 'mp_Pool' is given away here where the check can't follow it{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:28: warning: 'mp_Pool' is declared to lose entries only in Destroy, but a data member of it is named here, its representation (names rule N1f)
 	void f_N6() { fg_SetInt(&mp_Pool.f_Find(1)->m_V); } // C (an entry's payload)
 	// Two dereferences deep.
 	void f_N7() { mp_pKept = &mp_Pool.mp_pImpl->m_pNext->m_Count; } // W
-// CHECK-MESSAGES: :[[@LINE-1]]:27: warning: 'mp_Pool' is given away here where the check can't follow it{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:28: warning: 'mp_Pool' is declared to lose entries only in Destroy, but a data member of it is named here, its representation (names rule N1f)
 	// Only read: nothing.
-	void f_N8() { mp_pRead = &mp_Pool.mp_pImpl->m_Count; fg_ReadInt(&mp_Pool.mp_pImpl->m_Count); } // C
+	void f_N8() { mp_pRead = &mp_Pool.mp_pImpl->m_Count; fg_ReadInt(&mp_Pool.mp_pImpl->m_Count); } // W [switch R3 section 10]
+// CHECK-MESSAGES: :[[@LINE-1]]:28: warning: 'mp_Pool' is declared to lose entries only in Destroy, but a data member of it is named here, its representation (names rule N1f)
+// CHECK-MESSAGES: :[[@LINE-2]]:67: warning: 'mp_Pool' is declared to lose entries only in Destroy, but a data member of it is named here, its representation (names rule N1f)
 };

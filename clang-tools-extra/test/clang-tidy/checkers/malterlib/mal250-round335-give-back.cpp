@@ -37,7 +37,7 @@ struct CA : CDistributedAppActor
 	void f_Set()
 	{
 		mp_pCurrent = mp_Pool.f_FindOr(1, [] { return g_pOther->mp_Items.f_FindEqual("A"); }); // W (not reported by 023bd083b264) foreign
-// CHECK-MESSAGES-PHASE: :[[@LINE-1]]:17: warning: 'mp_Pool' is given away here, to 'f_FindOr<{{.*}}
+// CHECK-MESSAGES-PHASE: :[[@LINE-1]]:17: warning: 'mp_Pool' is declared to lose entries only in Destroy, but 'f_FindOr' is called on it here, which the lists don't say keeps its entries (names rule N1a)
 // CHECK-MESSAGES-PHASE: :[[@LINE-2]]:17: warning: 'mp_pCurrent' is declared to point to an entry of 'mp_Pool' (DMibActorEntriesOf), but what{{.*}}
 		mp_pCurrent = mp_Index.f_GetOr(1, [] { return g_pOther->mp_Items.f_FindEqual("A"); }); // W (not reported by 023bd083b264) foreign
 // CHECK-MESSAGES-PHASE: :[[@LINE-1]]:17: warning: 'mp_pCurrent' is declared to point to an entry of 'mp_Pool' (DMibActorEntriesOf), but what{{.*}}

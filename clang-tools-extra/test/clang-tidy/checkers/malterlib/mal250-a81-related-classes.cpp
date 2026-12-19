@@ -79,6 +79,6 @@ struct CApp : CPhaseActor
 	{
 		for (auto It = mp_Items.f_GetIterator(); It; ++It)
 			It.f_Remove(); // W
-// CHECK-MESSAGES: :[[@LINE-1]]:4: warning: 'mp_Items' is declared to lose entries only in Destroy, but i{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:4: warning: 'mp_Items' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Remove' here without the authority of those phases on its own object (names rule N1a)
 	}
 };

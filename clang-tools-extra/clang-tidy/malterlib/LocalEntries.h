@@ -1,0 +1,140 @@
+//===--- LocalEntries.h - clang-tidy ----------------------------*- C++ -*-===//
+//
+// Part of the LLVM Project, under the Apache License v2.0 with LLVM Exceptions.
+// See https://llvm.org/LICENSE.txt for license information.
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+//
+//===----------------------------------------------------------------------===//
+//
+// The declarations the local collection rule of malterlib-actor-phase reads
+// (DebugPhaseRows `local`; the rows are CVerification::localUses in
+// FlowRules.cpp): what a declaration says of an annotated collection, of a
+// container's member functions and of their parameters, and the texts of its
+// reports. Nothing here reads a function body.
+//
+//===----------------------------------------------------------------------===//
+
+#ifndef LLVM_CLANG_TOOLS_EXTRA_CLANG_TIDY_MALTERLIB_LOCALENTRIES_H
+#define LLVM_CLANG_TOOLS_EXTRA_CLANG_TIDY_MALTERLIB_LOCALENTRIES_H
+
+#include "ListEffects.h"
+#include "clang/AST/ASTContext.h"
+#include "clang/AST/Attr.h"
+#include <optional>
+#include <string>
+
+namespace clang::tidy::malterlib::flow {
+
+/// The configuration of the local collection rule: the lists for code that
+/// can't be annotated (without them, a container that declares its element is
+/// asked about by its declarations alone).
+struct CLocalEntriesConfig {
+  const CListLists *Lists = nullptr;
+};
+
+/// The annotation \p Name on \p D or a declaration of it (of a parameter of
+/// an instantiated function, as its pattern declares it).
+const AnnotateAttr *localAnnotation(const Decl *D, llvm::StringRef Name);
+
+/// The phases \p D (a member, a parameter, a variable, a function for its
+/// result) is declared DMibActorEntries of, with ActorPhase_Owner.
+std::optional<unsigned> localEntriesPhases(const Decl *D);
+
+
+/// What a container's declaration says of one of its member functions:
+/// Kind is one of "removes", "gives", "adds", "keeps"; Argument "key" or
+/// "view" of gives.
+struct CLocalDeclared {
+  llvm::StringRef Kind;
+  llvm::StringRef Argument;
+  llvm::StringRef Macro;
+};
+
+/// The entries declaration of \p Function, of its declarations, the pattern
+/// it is instantiated from, or its template.
+std::optional<CLocalDeclared> localDeclaredEntries(const FunctionDecl *Function);
+
+/// The index of an iterator class's (or an unnamed) element.
+inline constexpr unsigned LocalNoElement = ~0u;
+
+/// The class that declares, by `DMibEntryContainer(Parameter)`, which of its
+/// template parameters is its element (\p Record or a class it is nested in),
+/// with the parameter's index; or an iterator class declared
+/// `DMibEntryIterator` (the index LocalNoElement).
+std::pair<const CXXRecordDecl *, unsigned>
+localAnnotatedContainer(const CXXRecordDecl *Record);
+
+/// What \p Use does: by the container's declaration of the function where it
+/// has one; else by the lists (without the configuration's lists, a container
+/// that declares its element isn't asked about: a const function keeps
+/// entries, any other isn't declared). A declaration and the lists that
+/// disagree are a configuration error: \p Conflict is set to the function and
+/// \p ConflictText to its text.
+CListEffect localEffectOf(const CListUse &Use, const CLocalEntriesConfig &Config,
+                          const ASTContext &Context,
+                          const CXXMethodDecl **Conflict,
+                          std::string *ConflictText);
+
+/// Whether \p Method gives a key of the collection: by its declaration, else
+/// by the lists.
+bool localGivesKey(const FunctionDecl *Method, const CLocalEntriesConfig &Config);
+
+/// Whether parameter \p iParameter of \p Callee is given an entry of another
+/// list, which it unlinks: declared `DMibUnlinksEntry`, else by the lists'
+/// EntryUnlinkingMethods (\p Call and \p Given, the call and the argument as
+/// written).
+bool localUnlinksEntry(const FunctionDecl *Callee, unsigned iParameter,
+                       const CMemberCall &Call, const Expr *Given,
+                       const CLocalEntriesConfig &Config,
+                       const ASTContext &Context);
+
+/// Whether parameter \p iParameter of \p Callee is declared to make the
+/// collection it is given lose entries (`DMibRemovesEntries`).
+bool localRemovesParameter(const FunctionDecl *Callee, unsigned iParameter);
+
+/// What a function's declaration says it does to what one of its parameters
+/// designates (or, of a member function declared so, its object): ends it
+/// (`DMibEndsArgument`), moves from it (`DMibMovesFromArgument`), or makes an
+/// object in that storage (`DMibConstructsInPlace`). The declaration is the
+/// contract: the function's body isn't judged for it, each call is.
+enum class ELocalContract : uint8_t { None, Ends, MovesFrom, ConstructsInPlace };
+
+/// The contract of parameter \p iParameter of \p Callee (-1: its object):
+/// by its declaration, else by the lists for the library's own placement
+/// functions (`std::destroy_at`, `std::construct_at`, of their first
+/// parameter).
+ELocalContract localArgumentContract(const FunctionDecl *Callee,
+                                     int iParameter);
+
+/// The first parameter of \p Callee whose argument its result refers to by
+/// the parameter's declaration (resultRefersToParameter: `DMibForwardsArgument`
+/// or `DMibReturnsPart`; D15), -1 when none is.
+int localForwardedParameter(const FunctionDecl *Callee);
+
+/// Whether \p Function is declared `DMibFreshStorage`: its result is storage
+/// that holds no object yet (or an object that holds such storage: what its
+/// pointer members and member functions give designate it), so making an
+/// object there replaces nothing.
+bool localFreshStorage(const FunctionDecl *Function);
+
+/// The element types of the container \p Type: by its declaration, else by
+/// the lists.
+void localElementTypes(QualType Type, const CLocalEntriesConfig &Config,
+                       const ASTContext &Context,
+                       llvm::SmallVectorImpl<QualType> &Out);
+
+/// Whether \p Callee converts or writes what it is given as bytes (`memcpy`,
+/// `memmove`, `memset`, `bit_cast`, `fg_BitCast`).
+bool localBytesFunction(const FunctionDecl *Callee);
+
+/// The beginning of each report: "'mp_Items' is declared to lose entries only
+/// in Destroy" or "... to never lose entries".
+std::string localWhat(const NamedDecl *Declared, unsigned Phases);
+
+/// Whether \p Record is an actor: derived from the framework's
+/// `NMib::NConcurrency::CActor`.
+bool localFrameworkActor(const CXXRecordDecl *Record);
+
+} // namespace clang::tidy::malterlib::flow
+
+#endif // LLVM_CLANG_TOOLS_EXTRA_CLANG_TIDY_MALTERLIB_LOCALENTRIES_H

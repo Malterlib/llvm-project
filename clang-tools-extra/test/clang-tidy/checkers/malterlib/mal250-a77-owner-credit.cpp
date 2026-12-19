@@ -47,7 +47,8 @@ inline TCFuture<int> CApp::CImpl::f_Sub1()
 	pThis->mp_Uploads[UploadID];
 	auto Cleanup = g_ActorSubscription / [pThis, UploadID]() -> TCFuture<int>
 		{
-			pThis->mp_Uploads.f_Remove(UploadID); // C
+			pThis->mp_Uploads.f_Remove(UploadID); // W [switch R3 section 5 / D3]
+// CHECK-MESSAGES: :[[@LINE-1]]:4: warning: 'mp_Uploads' is declared to lose entries only in Destroy and by the calls that added them, but it loses or moves entries by 'f_Remove' here by the fresh key a closure that can run later captured; declare the captured key DMibActorEntryKey(mp_Uploads) (names rule N5)
 			co_return 0;
 		}
 	;
@@ -61,7 +62,8 @@ inline TCFuture<int> CApp::CImpl::f_Sub2()
 	This.mp_Uploads[ID];
 	auto Handle = g_ActorSubscription / [pThis = &This, ID]() -> TCFuture<int>
 		{
-			pThis->mp_Uploads.f_Remove(ID); // C
+			pThis->mp_Uploads.f_Remove(ID); // W [switch R3 section 5 / D3]
+// CHECK-MESSAGES: :[[@LINE-1]]:4: warning: 'mp_Uploads' is declared to lose entries only in Destroy and by the calls that added them, but it loses or moves entries by 'f_Remove' here by the fresh key a closure that can run later captured; declare the captured key DMibActorEntryKey(mp_Uploads) (names rule N5)
 			co_return 0;
 		}
 	;
@@ -75,7 +77,8 @@ inline TCFuture<int> CApp::CImpl::f_Sub3()
 	pThis->mp_Uploads[ID];
 	auto Handle = g_ActorSubscription / [=, pThis = m_pThis]() -> TCFuture<int>
 		{
-			pThis->mp_Uploads.f_Remove(ID); // C
+			pThis->mp_Uploads.f_Remove(ID); // W [switch R3 section 5 / D3]
+// CHECK-MESSAGES: :[[@LINE-1]]:4: warning: 'mp_Uploads' is declared to lose entries only in Destroy and by the calls that added them, but it loses or moves entries by 'f_Remove' here by the fresh key a closure that can run later captured; declare the captured key DMibActorEntryKey(mp_Uploads) (names rule N5)
 			co_return 0;
 		}
 	;
@@ -87,7 +90,8 @@ inline TCFuture<int> CApp::CImpl::f_Sub4()
 	auto pThis = m_pThis;
 	auto const DeleteID = fg_RandomID(pThis->mp_Uploads);
 	pThis->mp_Uploads[DeleteID];
-	auto RemoveDelete = g_OnScopeExit / [&] { pThis->mp_Uploads.f_Remove(DeleteID); }; // C
+	auto RemoveDelete = g_OnScopeExit / [&] { pThis->mp_Uploads.f_Remove(DeleteID); }; // W [switch R3 section 5 and section 10]
+// CHECK-MESSAGES: :[[@LINE-1]]:44: warning: 'mp_Uploads' is declared to lose entries only in Destroy and by the calls that added them, but it loses or moves entries by 'f_Remove' here by a key that isn't proven the fresh key this call added the entry by; declare the key where it crosses a boundary DMibActorEntryKey(mp_Uploads) (names rule N5)
 	co_return 0;
 }
 // A violation: another key removed.
@@ -100,7 +104,7 @@ inline TCFuture<int> CApp::CImpl::f_Bad1()
 	auto Handle = g_ActorSubscription / [pThis, Other]() -> TCFuture<int>
 		{
 			pThis->mp_Uploads.f_Remove(Other); // W
-// CHECK-MESSAGES: :[[@LINE-1]]:{{[0-9]+}}: warning: 'mp_Uploads' is declared to lose entries only in Destroy, bu{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:{{[0-9]+}}: warning: 'mp_Uploads' is declared to lose entries only in Destroy and by the calls that added them, but it loses or moves entries by 'f_Remove' here by the fresh key a closure that can run later captured; declare the captured key DMibActorEntryKey(mp_Uploads) (names rule N5)
 			co_return 0;
 		}
 	;
@@ -126,7 +130,8 @@ inline TCFuture<int> CApp::CImpl::f_Sub5()
 	;
 	auto Cleanup = g_ActorSubscription / [pThis, UploadID]() -> TCFuture<int>
 		{
-			pThis->mp_Uploads.f_Remove(UploadID); // C
+			pThis->mp_Uploads.f_Remove(UploadID); // W [switch R3 section 5 / D3]
+// CHECK-MESSAGES: :[[@LINE-1]]:4: warning: 'mp_Uploads' is declared to lose entries only in Destroy and by the calls that added them, but it loses or moves entries by 'f_Remove' here by the fresh key a closure that can run later captured; declare the captured key DMibActorEntryKey(mp_Uploads) (names rule N5)
 			co_return 0;
 		}
 	;
@@ -142,7 +147,8 @@ inline TCFuture<int> CApp::CImpl::f_Sub6()
 	fRead();
 	auto Cleanup = g_ActorSubscription / [pThis, UploadID]() -> TCFuture<int>
 		{
-			pThis->mp_Uploads.f_Remove(UploadID); // C
+			pThis->mp_Uploads.f_Remove(UploadID); // W [switch R3 section 5 / D3]
+// CHECK-MESSAGES: :[[@LINE-1]]:4: warning: 'mp_Uploads' is declared to lose entries only in Destroy and by the calls that added them, but it loses or moves entries by 'f_Remove' here by the fresh key a closure that can run later captured; declare the captured key DMibActorEntryKey(mp_Uploads) (names rule N5)
 			co_return 0;
 		}
 	;
@@ -158,7 +164,8 @@ inline TCFuture<int> CApp::CImpl::f_Sub7()
 	fRead();
 	auto Cleanup = g_ActorSubscription / [pThis, UploadID]() -> TCFuture<int>
 		{
-			pThis->mp_Uploads.f_Remove(UploadID); // C
+			pThis->mp_Uploads.f_Remove(UploadID); // W [switch R3 section 5 / D3]
+// CHECK-MESSAGES: :[[@LINE-1]]:4: warning: 'mp_Uploads' is declared to lose entries only in Destroy and by the calls that added them, but it loses or moves entries by 'f_Remove' here by the fresh key a closure that can run later captured; declare the captured key DMibActorEntryKey(mp_Uploads) (names rule N5)
 			co_return 0;
 		}
 	;
@@ -174,7 +181,8 @@ inline TCFuture<int> CApp::CImpl::f_Sub8()
 	fRead();
 	auto Cleanup = g_ActorSubscription / [pThis, UploadID]() -> TCFuture<int>
 		{
-			pThis->mp_Uploads.f_Remove(UploadID); // C
+			pThis->mp_Uploads.f_Remove(UploadID); // W [switch R3 section 5 / D3]
+// CHECK-MESSAGES: :[[@LINE-1]]:4: warning: 'mp_Uploads' is declared to lose entries only in Destroy and by the calls that added them, but it loses or moves entries by 'f_Remove' here by the fresh key a closure that can run later captured; declare the captured key DMibActorEntryKey(mp_Uploads) (names rule N5)
 			co_return 0;
 		}
 	;
@@ -187,7 +195,7 @@ inline TCFuture<int> CApp::CImpl::f_Bad2()
 	NMib::NStr::CStr DeleteID = fg_RandomID(pThis->mp_Uploads);
 	pThis->mp_Uploads[DeleteID];
 	auto RemoveDelete = g_OnScopeExit / [&] { DeleteID = "x"; pThis->mp_Uploads.f_Remove(DeleteID); }; // W
-// CHECK-MESSAGES: :[[@LINE-1]]:{{[0-9]+}}: warning: 'mp_Uploads' is declared to lose entries only in Destroy, bu{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:{{[0-9]+}}: warning: 'mp_Uploads' is declared to lose entries only in Destroy and by the calls that added them, but it loses or moves entries by 'f_Remove' here by a key that isn't proven the fresh key this call added the entry by; declare the key where it crosses a boundary DMibActorEntryKey(mp_Uploads) (names rule N5)
 	co_return 0;
 }
 // Another closure capturing pThis by reference writes it: no credit.
@@ -199,7 +207,7 @@ inline TCFuture<int> CApp::CImpl::f_Bad3(CApp *_pOther)
 	auto fSwitch = [&] { pThis = _pOther; };
 	fSwitch();
 	auto RemoveDelete = g_OnScopeExit / [&] { pThis->mp_Uploads.f_Remove(DeleteID); }; // W
-// CHECK-MESSAGES: :[[@LINE-1]]:{{[0-9]+}}: warning: 'mp_Uploads' is declared to lose entries only in Destroy, bu{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:{{[0-9]+}}: warning: 'mp_Uploads' is declared to lose entries only in Destroy and by the calls that added them, but it loses or moves entries by 'f_Remove' here by a key that isn't proven the fresh key this call added the entry by; declare the key where it crosses a boundary DMibActorEntryKey(mp_Uploads) (names rule N5)
 	co_return 0;
 }
 // The maker changes pThis after the guard is made: no credit.
@@ -209,7 +217,7 @@ inline TCFuture<int> CApp::CImpl::f_Bad4(CApp *_pOther)
 	auto const DeleteID = fg_RandomID(pThis->mp_Uploads);
 	pThis->mp_Uploads[DeleteID];
 	auto RemoveDelete = g_OnScopeExit / [&] { pThis->mp_Uploads.f_Remove(DeleteID); }; // W
-// CHECK-MESSAGES: :[[@LINE-1]]:{{[0-9]+}}: warning: 'mp_Uploads' is declared to lose entries only in Destroy, bu{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:{{[0-9]+}}: warning: 'mp_Uploads' is declared to lose entries only in Destroy and by the calls that added them, but it loses or moves entries by 'f_Remove' here by a key that isn't proven the fresh key this call added the entry by; declare the key where it crosses a boundary DMibActorEntryKey(mp_Uploads) (names rule N5)
 	pThis = _pOther;
 	co_return 0;
 }
@@ -224,7 +232,7 @@ inline TCFuture<int> CApp::CImpl::f_Bad5()
 	auto Cleanup = g_ActorSubscription / [pThis, UploadID]() -> TCFuture<int>
 		{
 			pThis->mp_Uploads.f_Remove(UploadID); // W
-// CHECK-MESSAGES: :[[@LINE-1]]:{{[0-9]+}}: warning: 'mp_Uploads' is declared to lose entries only in Destroy, bu{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:{{[0-9]+}}: warning: 'mp_Uploads' is declared to lose entries only in Destroy and by the calls that added them, but it loses or moves entries by 'f_Remove' here by the fresh key a closure that can run later captured; declare the captured key DMibActorEntryKey(mp_Uploads) (names rule N5)
 			co_return 0;
 		}
 	;
@@ -250,7 +258,8 @@ inline TCFuture<int> CApp::CImpl::f_Sub9()
 	;
 	auto Cleanup = g_ActorSubscription / [pThis, UploadID]() -> TCFuture<int>
 		{
-			pThis->mp_Uploads.f_Remove(UploadID); // C
+			pThis->mp_Uploads.f_Remove(UploadID); // W [switch R3 section 5 / D3]
+// CHECK-MESSAGES: :[[@LINE-1]]:4: warning: 'mp_Uploads' is declared to lose entries only in Destroy and by the calls that added them, but it loses or moves entries by 'f_Remove' here by the fresh key a closure that can run later captured; declare the captured key DMibActorEntryKey(mp_Uploads) (names rule N5)
 			co_return 0;
 		}
 	;
@@ -265,7 +274,8 @@ inline TCFuture<int> CApp::CImpl::f_Sub10()
 	co_await pThis->f_CheckDestroyedOnResume();
 	auto Cleanup = g_ActorSubscription / [pThis, UploadID]() -> TCFuture<int>
 		{
-			pThis->mp_Uploads.f_Remove(UploadID); // C
+			pThis->mp_Uploads.f_Remove(UploadID); // W [switch R3 section 5 / D3]
+// CHECK-MESSAGES: :[[@LINE-1]]:4: warning: 'mp_Uploads' is declared to lose entries only in Destroy and by the calls that added them, but it loses or moves entries by 'f_Remove' here by the fresh key a closure that can run later captured; declare the captured key DMibActorEntryKey(mp_Uploads) (names rule N5)
 			co_return 0;
 		}
 	;
@@ -280,7 +290,8 @@ inline TCFuture<int> CApp::CImpl::f_Sub11()
 	pThis->mp_Uploads[UploadID];
 	auto Cleanup = g_ActorSubscription / [pThis, UploadID]() -> TCFuture<int>
 		{
-			pThis->mp_Uploads.f_Remove(UploadID); // C
+			pThis->mp_Uploads.f_Remove(UploadID); // W [switch R3 section 5 / D3]
+// CHECK-MESSAGES: :[[@LINE-1]]:4: warning: 'mp_Uploads' is declared to lose entries only in Destroy and by the calls that added them, but it loses or moves entries by 'f_Remove' here by the fresh key a closure that can run later captured; declare the captured key DMibActorEntryKey(mp_Uploads) (names rule N5)
 			co_return 0;
 		}
 	;
@@ -295,7 +306,8 @@ inline TCFuture<int> CApp::CImpl::f_Sub12()
 	co_await fg_Dispatch([] {});
 	auto Cleanup = g_ActorSubscription / [pThis, UploadID]() -> TCFuture<int>
 		{
-			pThis->mp_Uploads.f_Remove(UploadID); // C
+			pThis->mp_Uploads.f_Remove(UploadID); // W [switch R3 section 5 / D3]
+// CHECK-MESSAGES: :[[@LINE-1]]:4: warning: 'mp_Uploads' is declared to lose entries only in Destroy and by the calls that added them, but it loses or moves entries by 'f_Remove' here by the fresh key a closure that can run later captured; declare the captured key DMibActorEntryKey(mp_Uploads) (names rule N5)
 			co_return 0;
 		}
 	;

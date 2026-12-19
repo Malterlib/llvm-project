@@ -37,7 +37,8 @@ DMibActorPhase(Destroy) void fg_ClearState(CState *_pThis) {
   _pThis->mp_Items.f_Clear();
 }
 DMibActorPhase(Destroy) void fg_ClearStateRef(CState *const &_pThis) {
-  _pThis->mp_Items.f_Clear();
+  _pThis->mp_Items.f_Clear(); // W [switch R3 D5]
+// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Items' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the authority of those phases on its own object (names rule N1a)
 }
 struct COuter {
   CState m_Inner;
@@ -86,23 +87,27 @@ struct CParts : CPhaseActor {
 
   DMibActorPhase(Destroy) void f_Other() {
     fs_Clear(m_pOther);
-// CHECK-MESSAGES: :[[@LINE-1]]:14: warning: 'fs_Clear' runs only in the Destroy phase of its actor, but is given another object here, which may not be in that phase [malterlib-actor-phase]
+// CHECK-MESSAGES: :[[@LINE-1]]:14: warning: '_pThis' of the phase function 'fs_Clear', which may act on what it is given in that phase, is given here what isn't shown to be this actor's own (it holds 'mp_Items') (names rule D6)
+// CHECK-MESSAGES: :[[@LINE-2]]:14: warning: 'fs_Clear' runs only in the Destroy phase of its actor, but is given another object here, which may not be in that phase [malterlib-actor-phase]
   }
 
   DMibActorPhase(Destroy) void f_OtherAlias() {
     auto *pOther = m_pOther;
     fs_Clear(pOther);
-// CHECK-MESSAGES: :[[@LINE-1]]:14: warning: 'fs_Clear' runs only in the Destroy phase of its actor, but is given another object here, which may not be in that phase [malterlib-actor-phase]
+// CHECK-MESSAGES: :[[@LINE-1]]:14: warning: '_pThis' of the phase function 'fs_Clear', which may act on what it is given in that phase, is given here what isn't shown to be this actor's own (it holds 'mp_Items') (names rule D6)
+// CHECK-MESSAGES: :[[@LINE-2]]:14: warning: 'fs_Clear' runs only in the Destroy phase of its actor, but is given another object here, which may not be in that phase [malterlib-actor-phase]
   }
 
   DMibActorPhase(Destroy) void f_OtherConditional() {
     fs_Clear(m_bChoose ? this : m_pOther);
-// CHECK-MESSAGES: :[[@LINE-1]]:14: warning: 'fs_Clear' runs only in the Destroy phase of its actor, but is given another object here, which may not be in that phase [malterlib-actor-phase]
+// CHECK-MESSAGES: :[[@LINE-1]]:14: warning: '_pThis' of the phase function 'fs_Clear', which may act on what it is given in that phase, is given here what isn't shown to be this actor's own (it holds 'mp_Items') (names rule D6)
+// CHECK-MESSAGES: :[[@LINE-2]]:14: warning: 'fs_Clear' runs only in the Destroy phase of its actor, but is given another object here, which may not be in that phase [malterlib-actor-phase]
   }
 
   DMibActorPhase(Destroy) void f_OtherComma() {
     fs_Clear(((void)0, m_pOther));
-// CHECK-MESSAGES: :[[@LINE-1]]:14: warning: 'fs_Clear' runs only in the Destroy phase of its actor, but is given another object here, which may not be in that phase [malterlib-actor-phase]
+// CHECK-MESSAGES: :[[@LINE-1]]:14: warning: '_pThis' of the phase function 'fs_Clear', which may act on what it is given in that phase, is given here what isn't shown to be this actor's own (it holds 'mp_Items') (names rule D6)
+// CHECK-MESSAGES: :[[@LINE-2]]:14: warning: 'fs_Clear' runs only in the Destroy phase of its actor, but is given another object here, which may not be in that phase [malterlib-actor-phase]
   }
 
   DMibActorPhase(Destroy) void f_ByValue() {
@@ -141,33 +146,39 @@ struct CParts : CPhaseActor {
 
   DMibActorPhase(Destroy) void f_ThroughPointer() {
     fg_ClearState(&m_pOther->m_State);
-// CHECK-MESSAGES: :[[@LINE-1]]:19: warning: 'fg_ClearState' runs only in the Destroy phase of its actor, but is given another object here, which may not be in that phase [malterlib-actor-phase]
+// CHECK-MESSAGES: :[[@LINE-1]]:19: warning: '_pThis' of the phase function 'fg_ClearState', which may act on what it is given in that phase, is given here what isn't shown to be this actor's own (it holds 'mp_Items') (names rule D6)
+// CHECK-MESSAGES: :[[@LINE-2]]:19: warning: 'fg_ClearState' runs only in the Destroy phase of its actor, but is given another object here, which may not be in that phase [malterlib-actor-phase]
   }
 
   DMibActorPhase(Destroy) void f_ThroughPointerMemberOfMember() {
     fg_ClearState(&m_pOther->m_Outer.m_Inner);
-// CHECK-MESSAGES: :[[@LINE-1]]:19: warning: 'fg_ClearState' runs only in the Destroy phase of its actor, but is given another object here, which may not be in that phase [malterlib-actor-phase]
+// CHECK-MESSAGES: :[[@LINE-1]]:19: warning: '_pThis' of the phase function 'fg_ClearState', which may act on what it is given in that phase, is given here what isn't shown to be this actor's own (it holds 'mp_Items') (names rule D6)
+// CHECK-MESSAGES: :[[@LINE-2]]:19: warning: 'fg_ClearState' runs only in the Destroy phase of its actor, but is given another object here, which may not be in that phase [malterlib-actor-phase]
   }
 
   DMibActorPhase(Destroy) void f_ThroughPointerAlias() {
     auto *pOther = m_pOther;
     fg_ClearState(&pOther->m_State);
-// CHECK-MESSAGES: :[[@LINE-1]]:19: warning: 'fg_ClearState' runs only in the Destroy phase of its actor, but is given another object here, which may not be in that phase [malterlib-actor-phase]
+// CHECK-MESSAGES: :[[@LINE-1]]:19: warning: '_pThis' of the phase function 'fg_ClearState', which may act on what it is given in that phase, is given here what isn't shown to be this actor's own (it holds 'mp_Items') (names rule D6)
+// CHECK-MESSAGES: :[[@LINE-2]]:19: warning: 'fg_ClearState' runs only in the Destroy phase of its actor, but is given another object here, which may not be in that phase [malterlib-actor-phase]
   }
 
   DMibActorPhase(Destroy) void f_ThroughPointerCast() {
     fg_ClearState(static_cast<CState *>(&m_pOther->m_State));
-// CHECK-MESSAGES: :[[@LINE-1]]:19: warning: 'fg_ClearState' runs only in the Destroy phase of its actor, but is given another object here, which may not be in that phase [malterlib-actor-phase]
+// CHECK-MESSAGES: :[[@LINE-1]]:19: warning: '_pThis' of the phase function 'fg_ClearState', which may act on what it is given in that phase, is given here what isn't shown to be this actor's own (it holds 'mp_Items') (names rule D6)
+// CHECK-MESSAGES: :[[@LINE-2]]:19: warning: 'fg_ClearState' runs only in the Destroy phase of its actor, but is given another object here, which may not be in that phase [malterlib-actor-phase]
   }
 
   DMibActorPhase(Destroy) void f_ThroughPointerConditional() {
     fg_ClearState(m_bChoose ? &m_State : &m_pOther->m_State);
-// CHECK-MESSAGES: :[[@LINE-1]]:19: warning: 'fg_ClearState' runs only in the Destroy phase of its actor, but is given another object here, which may not be in that phase [malterlib-actor-phase]
+// CHECK-MESSAGES: :[[@LINE-1]]:19: warning: '_pThis' of the phase function 'fg_ClearState', which may act on what it is given in that phase, is given here what isn't shown to be this actor's own (it holds 'mp_Items') (names rule D6)
+// CHECK-MESSAGES: :[[@LINE-2]]:19: warning: 'fg_ClearState' runs only in the Destroy phase of its actor, but is given another object here, which may not be in that phase [malterlib-actor-phase]
   }
 
   DMibActorPhase(Destroy) void f_ThroughPointerComma() {
     fg_ClearState(((void)0, &m_pOther->m_State));
-// CHECK-MESSAGES: :[[@LINE-1]]:19: warning: 'fg_ClearState' runs only in the Destroy phase of its actor, but is given another object here, which may not be in that phase [malterlib-actor-phase]
+// CHECK-MESSAGES: :[[@LINE-1]]:19: warning: '_pThis' of the phase function 'fg_ClearState', which may act on what it is given in that phase, is given here what isn't shown to be this actor's own (it holds 'mp_Items') (names rule D6)
+// CHECK-MESSAGES: :[[@LINE-2]]:19: warning: 'fg_ClearState' runs only in the Destroy phase of its actor, but is given another object here, which may not be in that phase [malterlib-actor-phase]
   }
 
   DMibActorPhase(Destroy) void f_ConstantCondition() {
@@ -177,7 +188,8 @@ struct CParts : CPhaseActor {
 
   DMibActorPhase(Destroy) void f_WrapperGetter() {
     fg_ClearState(&m_Ref.get()->m_State);
-// CHECK-MESSAGES: :[[@LINE-1]]:19: warning: 'fg_ClearState' runs only in the Destroy phase of its actor, but is given another object here, which may not be in that phase [malterlib-actor-phase]
+// CHECK-MESSAGES: :[[@LINE-1]]:19: warning: '_pThis' of the phase function 'fg_ClearState', which may act on what it is given in that phase, is given here what isn't shown to be this actor's own (it holds 'mp_Items') (names rule D6)
+// CHECK-MESSAGES: :[[@LINE-2]]:19: warning: 'fg_ClearState' runs only in the Destroy phase of its actor, but is given another object here, which may not be in that phase [malterlib-actor-phase]
   }
 
   DMibActorPhase(Destroy) void f_ConditionallyAssigned() {
@@ -185,7 +197,8 @@ struct CParts : CPhaseActor {
     CState *pState = &Local;
     if (m_bChoose) pState = &m_pOther->m_State;
     fg_ClearState(pState);
-// CHECK-MESSAGES: :[[@LINE-1]]:19: warning: 'fg_ClearState' runs only in the Destroy phase of its actor, but is given another object here, which may not be in that phase [malterlib-actor-phase]
+// CHECK-MESSAGES: :[[@LINE-1]]:19: warning: '_pThis' of the phase function 'fg_ClearState', which may act on what it is given in that phase, is given here what isn't shown to be this actor's own (it holds 'mp_Items') (names rule D6)
+// CHECK-MESSAGES: :[[@LINE-2]]:19: warning: 'fg_ClearState' runs only in the Destroy phase of its actor, but is given another object here, which may not be in that phase [malterlib-actor-phase]
   }
 
   DMibActorPhase(Destroy) void f_AssignedInBranches() {
@@ -193,49 +206,58 @@ struct CParts : CPhaseActor {
     if (m_bChoose) pState = m_pOther->m_pState;
     else pState = &m_pOther->m_State;
     fg_ClearState(pState);
-// CHECK-MESSAGES: :[[@LINE-1]]:19: warning: 'fg_ClearState' runs only in the Destroy phase of its actor, but is given another object here, which may not be in that phase [malterlib-actor-phase]
+// CHECK-MESSAGES: :[[@LINE-1]]:19: warning: '_pThis' of the phase function 'fg_ClearState', which may act on what it is given in that phase, is given here what isn't shown to be this actor's own (it holds 'mp_Items') (names rule D6)
+// CHECK-MESSAGES: :[[@LINE-2]]:19: warning: 'fg_ClearState' runs only in the Destroy phase of its actor, but is given another object here, which may not be in that phase [malterlib-actor-phase]
   }
 
   DMibActorPhase(Destroy) void f_IdentityOfOther() {
     fs_Clear(fg_IdPointer(m_pOther));
-// CHECK-MESSAGES: :[[@LINE-1]]:14: warning: 'fs_Clear' runs only in the Destroy phase of its actor, but is given another object here, which may not be in that phase [malterlib-actor-phase]
+// CHECK-MESSAGES: :[[@LINE-1]]:14: warning: '_pThis' of the phase function 'fs_Clear', which may act on what it is given in that phase, is given here what isn't shown to be this actor's own (it holds 'mp_Items') (names rule D6)
+// CHECK-MESSAGES: :[[@LINE-2]]:14: warning: 'fs_Clear' runs only in the Destroy phase of its actor, but is given another object here, which may not be in that phase [malterlib-actor-phase]
   }
 
   DMibActorPhase(Destroy) void f_IdentityOfOwn() {
     CParts *pThis = this;
-    fs_Clear(fg_IdPointer(pThis));
+    fs_Clear(fg_IdPointer(pThis)); // W [switch R3 D6]
+// CHECK-MESSAGES: :[[@LINE-1]]:14: warning: '_pThis' of the phase function 'fs_Clear', which may act on what it is given in that phase, is given here what isn't shown to be this actor's own (it holds 'mp_Items') (names rule D6)
   }
 
   DMibActorPhase(Destroy) void f_ChoiceWithGlobal() {
     fs_Clear(&fg_ChooseRef(m_bChoose, *this));
-// CHECK-MESSAGES: :[[@LINE-1]]:14: warning: 'fs_Clear' runs only in the Destroy phase of its actor, but is given another object here, which may not be in that phase [malterlib-actor-phase]
+// CHECK-MESSAGES: :[[@LINE-1]]:14: warning: '_pThis' of the phase function 'fs_Clear', which may act on what it is given in that phase, is given here what isn't shown to be this actor's own (it holds 'mp_Items') (names rule D6)
+// CHECK-MESSAGES: :[[@LINE-2]]:14: warning: 'fs_Clear' runs only in the Destroy phase of its actor, but is given another object here, which may not be in that phase [malterlib-actor-phase]
   }
 
   DMibActorPhase(Destroy) void f_ConstantConditionOfPointers() {
     auto *pLocal = this;
-    fs_Clear(true ? pLocal : m_pOther);
+    fs_Clear(true ? pLocal : m_pOther); // W [switch R3 D6]
+// CHECK-MESSAGES: :[[@LINE-1]]:14: warning: '_pThis' of the phase function 'fs_Clear', which may act on what it is given in that phase, is given here what isn't shown to be this actor's own (it holds 'mp_Items') (names rule D6)
   }
 
   DMibActorPhase(Destroy) void f_ConstantConditionOfPointersOther() {
     auto *pLocal = this;
     fs_Clear(false ? pLocal : m_pOther);
-// CHECK-MESSAGES: :[[@LINE-1]]:14: warning: 'fs_Clear' runs only in the Destroy phase of its actor, but is given another object here, which may not be in that phase [malterlib-actor-phase]
+// CHECK-MESSAGES: :[[@LINE-1]]:14: warning: '_pThis' of the phase function 'fs_Clear', which may act on what it is given in that phase, is given here what isn't shown to be this actor's own (it holds 'mp_Items') (names rule D6)
+// CHECK-MESSAGES: :[[@LINE-2]]:14: warning: 'fs_Clear' runs only in the Destroy phase of its actor, but is given another object here, which may not be in that phase [malterlib-actor-phase]
   }
 
   DMibActorPhase(Destroy) void f_ConditionalPointeesByReference() {
     CState *pOther = &m_pOther->m_State;
     fg_ClearStateRef(m_bChoose ? pOther : m_pState);
-// CHECK-MESSAGES: :[[@LINE-1]]:22: warning: 'fg_ClearStateRef' runs only in the Destroy phase of its actor, but is given another object here, which may not be in that phase [malterlib-actor-phase]
+// CHECK-MESSAGES: :[[@LINE-1]]:22: warning: '_pThis' of the phase function 'fg_ClearStateRef', which may act on what it is given in that phase, is given here what isn't shown to be this actor's own (it holds 'mp_Items') (names rule D6)
+// CHECK-MESSAGES: :[[@LINE-2]]:22: warning: 'fg_ClearStateRef' runs only in the Destroy phase of its actor, but is given another object here, which may not be in that phase [malterlib-actor-phase]
   }
 
   DMibActorPhase(Destroy) void f_OtherActorThroughArrow() {
     fg_ClearState(&(*this)->m_State);
-// CHECK-MESSAGES: :[[@LINE-1]]:19: warning: 'fg_ClearState' runs only in the Destroy phase of its actor, but is given another object here, which may not be in that phase [malterlib-actor-phase]
+// CHECK-MESSAGES: :[[@LINE-1]]:19: warning: '_pThis' of the phase function 'fg_ClearState', which may act on what it is given in that phase, is given here what isn't shown to be this actor's own (it holds 'mp_Items') (names rule D6)
+// CHECK-MESSAGES: :[[@LINE-2]]:19: warning: 'fg_ClearState' runs only in the Destroy phase of its actor, but is given another object here, which may not be in that phase [malterlib-actor-phase]
   }
 
   DMibActorPhase(Destroy) void f_LambdaGivesPointerMember() {
     fs_Clear([](CParts *const &_pParts) { return _pParts; }(m_pOther));
-// CHECK-MESSAGES: :[[@LINE-1]]:14: warning: 'fs_Clear' runs only in the Destroy phase of its actor, but is given another object here, which may not be in that phase [malterlib-actor-phase]
+// CHECK-MESSAGES: :[[@LINE-1]]:14: warning: '_pThis' of the phase function 'fs_Clear', which may act on what it is given in that phase, is given here what isn't shown to be this actor's own (it holds 'mp_Items') (names rule D6)
+// CHECK-MESSAGES: :[[@LINE-2]]:14: warning: 'fs_Clear' runs only in the Destroy phase of its actor, but is given another object here, which may not be in that phase [malterlib-actor-phase]
   }
 
   DMibActorPhase(Destroy) void f_LongAliasChain() {
@@ -500,12 +522,14 @@ struct CParts : CPhaseActor {
     auto &pAlias258 = pAlias257;
     auto &pAlias259 = pAlias258;
     fg_ClearState(&pAlias259->m_State);
-// CHECK-MESSAGES: :[[@LINE-1]]:19: warning: 'fg_ClearState' runs only in the Destroy phase of its actor, but is given another object here, which may not be in that phase [malterlib-actor-phase]
+// CHECK-MESSAGES: :[[@LINE-1]]:19: warning: '_pThis' of the phase function 'fg_ClearState', which may act on what it is given in that phase, is given here what isn't shown to be this actor's own (it holds 'mp_Items') (names rule D6)
+// CHECK-MESSAGES: :[[@LINE-2]]:19: warning: 'fg_ClearState' runs only in the Destroy phase of its actor, but is given another object here, which may not be in that phase [malterlib-actor-phase]
   }
 
   DMibActorPhase(Destroy) void f_SteppedPointerMember() {
     fs_Clear(++m_pOther);
-// CHECK-MESSAGES: :[[@LINE-1]]:14: warning: 'fs_Clear' runs only in the Destroy phase of its actor, but is given another object here, which may not be in that phase [malterlib-actor-phase]
+// CHECK-MESSAGES: :[[@LINE-1]]:14: warning: '_pThis' of the phase function 'fs_Clear', which may act on what it is given in that phase, is given here what isn't shown to be this actor's own (it holds 'mp_Items') (names rule D6)
+// CHECK-MESSAGES: :[[@LINE-2]]:14: warning: 'fs_Clear' runs only in the Destroy phase of its actor, but is given another object here, which may not be in that phase [malterlib-actor-phase]
   }
 
   DMibActorPhase(Destroy) void f_LocalPointerStorage() {
@@ -515,42 +539,49 @@ struct CParts : CPhaseActor {
 
   DMibActorPhase(Destroy) void f_OwnOrLocal() {
     CState Local;
-    fg_ClearState(m_bChoose ? &m_State : &Local);
+    fg_ClearState(m_bChoose ? &m_State : &Local); // W [switch R3 D6]
+// CHECK-MESSAGES: :[[@LINE-1]]:19: warning: '_pThis' of the phase function 'fg_ClearState', which may act on what it is given in that phase, is given here what isn't shown to be this actor's own (it holds 'mp_Items') (names rule D6)
   }
 
   DMibActorPhase(Destroy) void f_OtherOrLocal() {
     CState Local;
     fg_ClearState(m_bChoose ? &m_pOther->m_State : &Local);
-// CHECK-MESSAGES: :[[@LINE-1]]:19: warning: 'fg_ClearState' runs only in the Destroy phase of its actor, but is given another object here, which may not be in that phase [malterlib-actor-phase]
+// CHECK-MESSAGES: :[[@LINE-1]]:19: warning: '_pThis' of the phase function 'fg_ClearState', which may act on what it is given in that phase, is given here what isn't shown to be this actor's own (it holds 'mp_Items') (names rule D6)
+// CHECK-MESSAGES: :[[@LINE-2]]:19: warning: 'fg_ClearState' runs only in the Destroy phase of its actor, but is given another object here, which may not be in that phase [malterlib-actor-phase]
   }
 
   DMibActorPhase(Destroy) void f_OwnOrLocalCast() {
     CState Local;
-    fg_ClearState(static_cast<CState *>(m_bChoose ? &m_State : &Local));
+    fg_ClearState(static_cast<CState *>(m_bChoose ? &m_State : &Local)); // W [switch R3 D6]
+// CHECK-MESSAGES: :[[@LINE-1]]:19: warning: '_pThis' of the phase function 'fg_ClearState', which may act on what it is given in that phase, is given here what isn't shown to be this actor's own (it holds 'mp_Items') (names rule D6)
   }
 
   DMibActorPhase(Destroy) void f_OwnOrLocalComma() {
     CState Local;
-    fg_ClearState(((void)0, m_bChoose ? &m_State : &Local));
+    fg_ClearState(((void)0, m_bChoose ? &m_State : &Local)); // W [switch R3 D6]
+// CHECK-MESSAGES: :[[@LINE-1]]:19: warning: '_pThis' of the phase function 'fg_ClearState', which may act on what it is given in that phase, is given here what isn't shown to be this actor's own (it holds 'mp_Items') (names rule D6)
   }
 
   DMibActorPhase(Destroy) void f_OwnOrLocalAlias() {
     CState Local;
     CState *pState = m_bChoose ? &m_State : &Local;
-    fg_ClearState(pState);
+    fg_ClearState(pState); // W [switch R3 D6]
+// CHECK-MESSAGES: :[[@LINE-1]]:19: warning: '_pThis' of the phase function 'fg_ClearState', which may act on what it is given in that phase, is given here what isn't shown to be this actor's own (it holds 'mp_Items') (names rule D6)
   }
 
   DMibActorPhase(Destroy) void f_OtherOrLocalAlias() {
     CState Local;
     CState *pState = m_bChoose ? &m_pOther->m_State : &Local;
     fg_ClearState(pState);
-// CHECK-MESSAGES: :[[@LINE-1]]:19: warning: 'fg_ClearState' runs only in the Destroy phase of its actor, but is given another object here, which may not be in that phase [malterlib-actor-phase]
+// CHECK-MESSAGES: :[[@LINE-1]]:19: warning: '_pThis' of the phase function 'fg_ClearState', which may act on what it is given in that phase, is given here what isn't shown to be this actor's own (it holds 'mp_Items') (names rule D6)
+// CHECK-MESSAGES: :[[@LINE-2]]:19: warning: 'fg_ClearState' runs only in the Destroy phase of its actor, but is given another object here, which may not be in that phase [malterlib-actor-phase]
   }
 
   DMibActorPhase(Destroy) void f_OtherOrLocalCast() {
     CState Local;
     fg_ClearState(static_cast<CState *>(m_bChoose ? &m_pOther->m_State : &Local));
-// CHECK-MESSAGES: :[[@LINE-1]]:19: warning: 'fg_ClearState' runs only in the Destroy phase of its actor, but is given another object here, which may not be in that phase [malterlib-actor-phase]
+// CHECK-MESSAGES: :[[@LINE-1]]:19: warning: '_pThis' of the phase function 'fg_ClearState', which may act on what it is given in that phase, is given here what isn't shown to be this actor's own (it holds 'mp_Items') (names rule D6)
+// CHECK-MESSAGES: :[[@LINE-2]]:19: warning: 'fg_ClearState' runs only in the Destroy phase of its actor, but is given another object here, which may not be in that phase [malterlib-actor-phase]
   }
 
   DMibActorPhase(Destroy) void f_LocalPointerStorageOfOwn() {
@@ -564,7 +595,8 @@ struct CParts : CPhaseActor {
 
   DMibActorPhase(Destroy) void f_SteppedPointerMemberCompound() {
     fs_Clear(m_pOther += 1);
-// CHECK-MESSAGES: :[[@LINE-1]]:14: warning: 'fs_Clear' runs only in the Destroy phase of its actor, but is given another object here, which may not be in that phase [malterlib-actor-phase]
+// CHECK-MESSAGES: :[[@LINE-1]]:14: warning: '_pThis' of the phase function 'fs_Clear', which may act on what it is given in that phase, is given here what isn't shown to be this actor's own (it holds 'mp_Items') (names rule D6)
+// CHECK-MESSAGES: :[[@LINE-2]]:14: warning: 'fs_Clear' runs only in the Destroy phase of its actor, but is given another object here, which may not be in that phase [malterlib-actor-phase]
   }
 };
 }

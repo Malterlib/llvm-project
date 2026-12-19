@@ -23,25 +23,23 @@ struct CA : CPhaseActor
 	CH mp_H;
 	CA *mp_pOther = nullptr;
 	CTaker *mp_pTaker = nullptr;
-	DMibActorPhase(Destroy) void f_Virtual() { mp_pTaker->f_Take(mp_H); } // W (given away, also in the phase)
-// CHECK-MESSAGES: :[[@LINE-1]]:45: warning: 'm_M' is given away here, to 'f_Take', where the check can't{{.*}}
-	DMibActorPhase(Destroy) void f_Pointer() { g_pfTake(mp_H); } // W (given away)
-// CHECK-MESSAGES: :[[@LINE-1]]:45: warning: 'm_M' is given away here, to 'g_pfTake', where the check can{{.*}}
+	DMibActorPhase(Destroy) void f_Virtual() { mp_pTaker->f_Take(mp_H); } // C (given away, also in the phase) [switch R1: a holder handed on keeps its annotation]
+	DMibActorPhase(Destroy) void f_Pointer() { g_pfTake(mp_H); } // C (given away) [switch R2: reported where the rule puts it]
 	CMapTaker *mp_pMapTaker = nullptr;
 	DMibActorPhase(Destroy) void f_VirtualMap() { mp_pMapTaker->f_Take(mp_M); } // W (given away, also in the phase)
-// CHECK-MESSAGES: :[[@LINE-1]]:48: warning: 'mp_M' is given away here, to 'f_Take', where the check can'{{.*}}
-	DMibActorPhase(Destroy) void f_Declared() { fg_Declared(mp_M); } // C (a change, in the phase)
+// CHECK-MESSAGES: :[[@LINE-1]]:69: warning: 'mp_M' is declared to lose entries only in Destroy, but it is given here by non-const reference or pointer to 'f_Take', whose parameter '_M', which doesn't declare it DMibActorEntries; declare it, or hand it on explicitly by a function declared DMibDropsAnnotation (fg_Unannotated) (names rule N1d)
+	DMibActorPhase(Destroy) void f_Declared() { fg_Declared(mp_M); } // W (a change, in the phase) [switch R3 section 2]
+// CHECK-MESSAGES: :[[@LINE-1]]:58: warning: 'mp_M' is declared to lose entries only in Destroy, but it is given here by non-const reference or pointer to 'fg_Declared', whose parameter '_M', which doesn't declare it DMibActorEntries; declare it, or hand it on explicitly by a function declared DMibDropsAnnotation (fg_Unannotated) (names rule N1d)
 	void f_DeclaredOutside() { fg_Declared(mp_M); } // W (a change)
-// CHECK-MESSAGES: :[[@LINE-1]]:29: warning: 'mp_M' is given here by non-const reference or pointer to 'f{{.*}}
-	void f_Loaded() { g_pfTake(mp_pOther->mp_H); } // W (given away at the call)
-// CHECK-MESSAGES: :[[@LINE-1]]:20: warning: 'm_M' is given away here, to 'g_pfTake', where the check can{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:41: warning: 'mp_M' is declared to lose entries only in Destroy, but it is given here by non-const reference or pointer to 'fg_Declared', whose parameter '_M', which doesn't declare it DMibActorEntries; declare it, or hand it on explicitly by a function declared DMibDropsAnnotation (fg_Unannotated) (names rule N1d)
+	void f_Loaded() { g_pfTake(mp_pOther->mp_H); } // C (given away at the call) [switch R2: reported where the rule puts it]
 	CA()
 	{
-		CMap *pM = &mp_M;
-// CHECK-MESSAGES: :[[@LINE-1]]:14: warning: 'mp_M' is given away here where the check can't follow it, s{{.*}}
-		fg_TakePtrRef(pM); // W (given away)
+		CMap *pM = &mp_M; // C [switch R2: reported where the rule puts it]
+		fg_TakePtrRef(pM); // C (given away) [switch: W, R3 section 2]
+// CHECK-MESSAGES: :[[@LINE-1]]:17: warning: 'mp_M' is declared to lose entries only in Destroy, but it is given here by non-const reference or pointer to 'fg_TakePtrRef', whose parameter '_p', which doesn't declare it DMibActorEntries; declare it, or hand it on explicitly by a function declared DMibDropsAnnotation (fg_Unannotated) (names rule N1d)
 		auto It = mp_M.f_GetIterator();
 		fg_KeepIterator(It); // W (given away)
-// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_M' is given away here, to 'fg_KeepIterator', where the c{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:19: warning: 'mp_M' is declared to lose entries only in Destroy, but it is copied here, an iterator or view of it, into '_It', which doesn't declare it DMibActorEntries; declare it, or hand it on explicitly by a function declared DMibDropsAnnotation (fg_Unannotated) (names rule N1d)
 	}
 };

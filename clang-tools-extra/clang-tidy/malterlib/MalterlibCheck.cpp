@@ -403,8 +403,8 @@ MalterlibCheck::MalterlibCheck(StringRef Name, ClangTidyContext *Context)
                                          const std::string &Message) {
     ReportOnce(Key, Message, DiagnosticIDs::Warning);
   });
-  // The options that chose between the flow rules' two engines, removed with
-  // the old engine: a configuration that still sets one is told so, once.
+  // The removed options Engine and NewEngineRules of the flow checks: a
+  // configuration that still sets one is told so, once.
   for (const char *Removed :
        {"malterlib-actor-phase.Engine", "malterlib-actor-phase.NewEngineRules",
         "malterlib-thread-local-storage.Engine",
@@ -417,31 +417,44 @@ MalterlibCheck::MalterlibCheck(StringRef Name, ClangTidyContext *Context)
                            "engine, which verifies every rule; remove the "
                            "option from the configuration")
                               .str());
-  // The values of malterlib-actor-phase's DebugPhaseRows, a closed set: `on`,
-  // `dump`, `reasons`, `ungated`; `off`, `union` and `both` are told so as
-  // removed, any
+  // The budget and debug options of the collection rule's earlier
+  // implementation, which the local rule doesn't read: told so, once.
+  for (const char *Removed : {"malterlib-actor-phase.PhaseWorkBudget",
+                              "malterlib-actor-phase.PhasePlaceBudget",
+                              "malterlib-actor-phase.DebugBodilessHolders"})
+    if (CheckOptions.count(Removed))
+      ReportOnce(Removed, (llvm::Twine("the option '") + Removed +
+                           "' was removed with the collection rule's earlier "
+                           "implementation, which read it; the rule checks "
+                           "each function body locally, with no budget; "
+                           "remove the option from the configuration")
+                              .str());
+  // The values of malterlib-actor-phase's DebugPhaseRows, a closed set: `on`
+  // (the default) and `dump`; the values of the collection rule's earlier
+  // implementations (`off`, `union`, `both`, `ungated`, `reasons`, `names`,
+  // `names-nolists`, `local`, `local-nolists`) are told so as removed, any
   // other value as none of them, once; the check runs as with `on`.
   if (auto It = CheckOptions.find("malterlib-actor-phase.DebugPhaseRows");
       It != CheckOptions.end()) {
     const StringRef Value = StringRef(It->second.Value).trim();
     if (llvm::is_contained({StringRef("off"), StringRef("union"),
-                            StringRef("both")},
+                            StringRef("both"), StringRef("ungated"),
+                            StringRef("reasons"), StringRef("names"),
+                            StringRef("names-nolists"), StringRef("local"),
+                            StringRef("local-nolists")},
                            Value))
       ReportOnce("malterlib-actor-phase.DebugPhaseRows",
                  (llvm::Twine("the value '") + Value +
                   "' of the option 'malterlib-actor-phase.DebugPhaseRows' "
-                  "was removed with the older implementation of the "
-                  "collection rule: the phase rows are its only "
+                  "was removed with the earlier implementations of the "
+                  "collection rule: the local rule is its only "
                   "implementation; remove the value from the configuration")
                      .str());
-    else if (!llvm::is_contained({StringRef("on"), StringRef("dump"),
-                                  StringRef("reasons"), StringRef("ungated")},
-                                 Value))
+    else if (!llvm::is_contained({StringRef("on"), StringRef("dump")}, Value))
       ReportOnce("malterlib-actor-phase.DebugPhaseRows",
                  (llvm::Twine("the value '") + Value +
                   "' of the option 'malterlib-actor-phase.DebugPhaseRows' is "
-                  "none of on, dump, reasons, ungated; the check runs as "
-                  "with on")
+                  "none of on, dump; the check runs as with on")
                      .str());
   }
   if (auto It = CheckOptions.find(OptionsFileOption);

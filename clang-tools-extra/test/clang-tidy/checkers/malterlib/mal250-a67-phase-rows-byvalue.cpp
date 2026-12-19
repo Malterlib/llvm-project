@@ -16,17 +16,17 @@ struct CClosures : CPhaseActor
 {
 	DMibActorEntries(Destroy) CMap mp_Items;
 	void f_C1() { fg_LaterByValue([pItems = &mp_Items] { pItems->f_Clear(); }); } // W
-// CHECK-MESSAGES: :[[@LINE-1]]:{{[0-9]+}}: warning: 'mp_Items' {{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:42: warning: 'mp_Items' is declared to lose entries only in Destroy, but a local that refers to it is captured here by a closure that can run later; declare the local DMibActorEntries, or hand it on explicitly by a function declared DMibDropsAnnotation (fg_Unannotated) (names rule N1d)
 	void f_C2() { fg_LaterByValue([&Items = mp_Items] { Items.f_Clear(); }); } // W
-// CHECK-MESSAGES: :[[@LINE-1]]:{{[0-9]+}}: warning: 'mp_Items' {{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:42: warning: 'mp_Items' is declared to lose entries only in Destroy, but a local that refers to it is captured here by a closure that can run later; declare the local DMibActorEntries, or hand it on explicitly by a function declared DMibDropsAnnotation (fg_Unannotated) (names rule N1d)
 	void f_C3() { auto fClear = [pItems = &mp_Items] { pItems->f_Clear(); }; fg_LaterByValue(fClear); } // W
-// CHECK-MESSAGES: :[[@LINE-1]]:{{[0-9]+}}: warning: 'mp_Items' {{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:40: warning: 'mp_Items' is declared to lose entries only in Destroy, but a local that refers to it is captured here by a closure that can run later; declare the local DMibActorEntries, or hand it on explicitly by a function declared DMibDropsAnnotation (fg_Unannotated) (names rule N1d)
 	void f_C4() { fg_LaterByRef([pItems = &mp_Items] { pItems->f_Clear(); }); } // W
-// CHECK-MESSAGES: :[[@LINE-1]]:{{[0-9]+}}: warning: 'mp_Items' {{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:40: warning: 'mp_Items' is declared to lose entries only in Destroy, but a local that refers to it is captured here by a closure that can run later; declare the local DMibActorEntries, or hand it on explicitly by a function declared DMibDropsAnnotation (fg_Unannotated) (names rule N1d)
 	void f_C5() { auto fClear = [pItems = &mp_Items] { pItems->f_Clear(); }; fg_LaterByRef(fClear); } // W
-// CHECK-MESSAGES: :[[@LINE-1]]:{{[0-9]+}}: warning: 'mp_Items' {{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:40: warning: 'mp_Items' is declared to lose entries only in Destroy, but a local that refers to it is captured here by a closure that can run later; declare the local DMibActorEntries, or hand it on explicitly by a function declared DMibDropsAnnotation (fg_Unannotated) (names rule N1d)
 	void f_C6() { fg_LaterByValue([this] { mp_Items.f_Clear(); }); } // W (control: the closure's own root)
-// CHECK-MESSAGES: :[[@LINE-1]]:{{[0-9]+}}: warning: 'mp_Items' {{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:{{[0-9]+}}: warning: 'mp_Items' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the authority of those phases on its own object (names rule N1a)
 };
 namespace std
 {
@@ -55,17 +55,16 @@ struct CHandles : CPhaseActor
 {
 	DMibActorEntries(Destroy) CMap mp_Items;
 	void f_H1() { auto It = mp_Items.f_GetIterator(); fg_TakeList({It}); } // W
-// CHECK-MESSAGES: :[[@LINE-1]]:{{[0-9]+}}: warning: 'mp_Items' {{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:65: warning: 'mp_Items' is declared to lose entries only in Destroy, but it is stored here where the body doesn't follow it,, which doesn't declare it DMibActorEntries; declare it, or hand it on explicitly by a function declared DMibDropsAnnotation (fg_Unannotated) (names rule N1d)
 	void f_H2() { auto It = mp_Items.f_GetIterator(); fg_TakeVoid(&It); } // W
-// CHECK-MESSAGES: :[[@LINE-1]]:{{[0-9]+}}: warning: 'mp_Items' {{.*}}
-	void f_H3() { auto It = mp_Items.f_GetIterator(); fg_TakeConstVoid(&It); } // W (a const view of an iterator can be copied)
-// CHECK-MESSAGES: :[[@LINE-1]]:{{[0-9]+}}: warning: 'mp_Items' {{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:{{[0-9]+}}: warning: 'mp_Items' is declared to lose entries only in Destroy, but it is converted here (BitCast) (names rule N1f)
+	void f_H3() { auto It = mp_Items.f_GetIterator(); fg_TakeConstVoid(&It); } // W (a const view of an iterator can be copied) // STOPPED (the switch): the earlier implementation reported it; the local rule does not
 	void f_H4() { auto It = mp_Items.f_GetIterator(); CItPtr Holder{&It}; fg_TakeItPtr(Holder); } // W
-// CHECK-MESSAGES: :[[@LINE-1]]:{{[0-9]+}}: warning: 'mp_Items' {{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:67: warning: 'mp_Items' is declared to lose entries only in Destroy, but it is stored here into the member 'm_pIt', which doesn't declare it DMibActorEntries; declare it, or hand it on explicitly by a function declared DMibDropsAnnotation (fg_Unannotated) (names rule N1d)
 	void f_H5() { auto It = mp_Items.f_GetIterator(); fg_TakePack(1, It); } // W
-// CHECK-MESSAGES: :[[@LINE-1]]:{{[0-9]+}}: warning: 'mp_Items' {{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:67: warning: 'mp_Items' is declared to lose entries only in Destroy, but it is copied here, an iterator or view of it, into '_Values', which doesn't declare it DMibActorEntries; declare it, or hand it on explicitly by a function declared DMibDropsAnnotation (fg_Unannotated) (names rule N1d)
 	void f_H6() { auto It = mp_Items.f_GetIterator(); fg_TakeErased(It); } // W
-// CHECK-MESSAGES: :[[@LINE-1]]:{{[0-9]+}}: warning: 'mp_Items' {{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:66: warning: 'mp_Items' is declared to lose entries only in Destroy, but it is copied here, an iterator or view of it, into '_Value', which doesn't declare it DMibActorEntries; declare it, or hand it on explicitly by a function declared DMibDropsAnnotation (fg_Unannotated) (names rule N1d)
 	void f_H7() { auto It = mp_Items.f_GetIterator(); for (auto Each : {It}) Each.f_Remove(); } // W (a removal)
-// CHECK-MESSAGES: :[[@LINE-1]]:{{[0-9]+}}: warning: 'mp_Items' {{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:70: warning: 'mp_Items' is declared to lose entries only in Destroy, but it is stored here where the body doesn't follow it,, which doesn't declare it DMibActorEntries; declare it, or hand it on explicitly by a function declared DMibDropsAnnotation (fg_Unannotated) (names rule N1d)
 };

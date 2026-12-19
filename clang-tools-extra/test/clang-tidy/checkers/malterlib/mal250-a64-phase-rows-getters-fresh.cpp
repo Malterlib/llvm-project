@@ -47,39 +47,41 @@ struct CGetters : CDistributedAppActor
 	void f_MoveOut()
 	{
 		auto Taken = fg_Move(const_cast<TCMap<int, CEntry> &>(fp_Items())); // W
-		// CHECK-MESSAGES: :[[@LINE-1]]:16: warning: 'mp_Items' is declared to lose entries only in Destroy, but is changed here in 'f_MoveOut'{{.*}}
+		// CHECK-MESSAGES: :[[@LINE-1]]:24: warning: the const of a collection is cast away here, through a view the names rule can't follow to its name (names rule N1f)
 		(void)Taken;
 	}
 	void f_Iterator()
 	{
-		auto It = const_cast<TCMap<int, CEntry> &>(fp_Alias()).f_GetIterator();
-		It.f_Remove(); // W
-		// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Items' is declared to lose entries only in Destroy, but is changed here in 'f_Iterator'{{.*}}
+		auto It = const_cast<TCMap<int, CEntry> &>(fp_Alias()).f_GetIterator(); // W [switch R3 section 10]
+		// CHECK-MESSAGES: :[[@LINE-1]]:13: warning: the const of a collection is cast away here, through a view the names rule can't follow to its name (names rule N1f)
+		It.f_Remove(); // W // STOPPED (the switch): the earlier implementation reported it; the local rule does not
 	}
 	void f_Kept()
 	{
 		fg_Keep(const_cast<TCMap<int, CEntry> *>(fp_Pointer())); // W
-		// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Items' is given here by non-const reference or pointer t{{.*}}
+		// CHECK-MESSAGES: :[[@LINE-1]]:11: warning: the const of a collection is cast away here, through a view the names rule can't follow to its name (names rule N1f)
 	}
 	void f_Read()
 	{
-		(void)const_cast<TCMap<int, CEntry> &>(fp_Items()).f_FindEqual(1); // C
+		(void)const_cast<TCMap<int, CEntry> &>(fp_Items()).f_FindEqual(1); // W [switch R3 section 10]
+		// CHECK-MESSAGES: :[[@LINE-1]]:9: warning: the const of a collection is cast away here, through a view the names rule can't follow to its name (names rule N1f)
 		(void)fp_Items().f_FindEqual(1); // C
 	}
 	void f_BodilessClear()
 	{
 		const_cast<TCMap<int, CEntry> &>(fp_Bodiless()).f_Clear(); // W
-		// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Items' is declared to lose entries only in Destroy, but is changed here in 'f_BodilessClear'{{.*}}
+		// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: the const of a collection is cast away here, through a view the names rule can't follow to its name (names rule N1f)
 	}
 	void f_BodilessMoveOut()
 	{
 		auto Taken = fg_Move(const_cast<TCMap<int, CEntry> &>(fp_Bodiless())); // W
-		// CHECK-MESSAGES: :[[@LINE-1]]:16: warning: 'mp_Items' is declared to lose entries only in Destroy, but is changed here in 'f_BodilessMoveOut'{{.*}}
+		// CHECK-MESSAGES: :[[@LINE-1]]:24: warning: the const of a collection is cast away here, through a view the names rule can't follow to its name (names rule N1f)
 		(void)Taken;
 	}
 	DMibActorPhase(Destroy) void f_Destroy()
 	{
-		auto Taken = fg_Move(const_cast<TCMap<int, CEntry> &>(fp_Items())); // C
+		auto Taken = fg_Move(const_cast<TCMap<int, CEntry> &>(fp_Items())); // W [switch R3 section 10]
+		// CHECK-MESSAGES: :[[@LINE-1]]:24: warning: the const of a collection is cast away here, through a view the names rule can't follow to its name (names rule N1f)
 		(void)Taken;
 	}
 };
@@ -103,7 +105,7 @@ struct CFreshAdded : CDistributedAppActor
 		auto Other = fg_RandomID(mp_Owned);
 		mp_Owned[Key];
 		mp_Owned.f_Remove(Other); // W
-		// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Owned' is declared to lose entries only in Destroy, but {{.*}}
+		// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Owned' is declared to lose entries only in Destroy and by the calls that added them, but it loses or moves entries by 'f_Remove' here by a key that isn't proven the fresh key this call added the entry by; declare the key where it crosses a boundary DMibActorEntryKey(mp_Owned) (names rule N5)
 	}
 	void f_Added()
 	{
@@ -116,7 +118,7 @@ struct CFreshAdded : CDistributedAppActor
 		auto Key = fg_RandomID(mp_Owned);
 		mp_Held.m_Owned[Key];
 		mp_Owned.f_Remove(Key); // W
-		// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Owned' is declared to lose entries only in Destroy, but {{.*}}
+		// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Owned' is declared to lose entries only in Destroy and by the calls that added them, but it loses or moves entries by 'f_Remove' here by a key that isn't proven the fresh key this call added the entry by; declare the key where it crosses a boundary DMibActorEntryKey(mp_Owned) (names rule N5)
 	}
 	CFreshAdded()
 	{

@@ -30,26 +30,7 @@ static bool lessIdentity(CTarget Left, CTarget Right) {
   return Left.identity() < Right.identity();
 }
 
-CWorkMeter *&currentWorkMeter() {
-  static thread_local CWorkMeter *Meter = nullptr;
-  return Meter;
-}
-
-/// Counts \p Units on the meter of the solve on this thread; whether that
-/// solve passed its budget (then nothing grows any more).
-static bool meterStopped(uint64_t Units) {
-  CWorkMeter *Meter = currentWorkMeter();
-  if (!Meter)
-    return false;
-  if (Meter->stopped())
-    return true;
-  Meter->spend(Units);
-  return false;
-}
-
 void CValue::add(CTarget Target) {
-  if (meterStopped(1 + Targets.size() / 16))
-    return;
   auto It = llvm::lower_bound(Targets, Target, lessIdentity);
   if (It != Targets.end() && It->identity() == Target.identity()) {
     if (Target.mut())
@@ -92,8 +73,6 @@ static bool joinSorted(llvm::SmallVectorImpl<uint32_t> &Into,
 }
 
 bool CValue::join(const CValue &Other) {
-  if (meterStopped(1 + Targets.size() + Other.Targets.size()))
-    return false;
   bool bChanged = false;
   if (Other.bStale && !bStale) {
     bStale = true;
@@ -146,22 +125,6 @@ void CSolverStats::merge(const CSolverStats &Other) {
                      Other.TargetCapAt.end());
   PathLimitAt.insert(PathLimitAt.end(), Other.PathLimitAt.begin(),
                      Other.PathLimitAt.end());
-  PhaseCuts += Other.PhaseCuts;
-  PhaseCutsJudged += Other.PhaseCutsJudged;
-  PhaseUncelled += Other.PhaseUncelled;
-  PhaseUncelledAt.insert(PhaseUncelledAt.end(), Other.PhaseUncelledAt.begin(),
-                         Other.PhaseUncelledAt.end());
-  PhaseUncelledTooLarge.insert(PhaseUncelledTooLarge.end(),
-                               Other.PhaseUncelledTooLarge.begin(),
-                               Other.PhaseUncelledTooLarge.end());
-  PhaseCutAt.insert(PhaseCutAt.end(), Other.PhaseCutAt.begin(),
-                    Other.PhaseCutAt.end());
-  if (PhaseBudget == EBudget::None) {
-    PhaseBudget = Other.PhaseBudget;
-    PhaseBudgetAt = Other.PhaseBudgetAt;
-  }
-  BudgetWork = std::max(BudgetWork, Other.BudgetWork);
-  BudgetPlaces = std::max(BudgetPlaces, Other.BudgetPlaces);
   DefaultsUnsolved += Other.DefaultsUnsolved;
   DefaultsUnsolvedAt.insert(DefaultsUnsolvedAt.end(),
                             Other.DefaultsUnsolvedAt.begin(),
@@ -258,7 +221,7 @@ enum class EStoreEffect : uint8_t {
 
 } // namespace
 
-class CFlowSolver::CImpl : public CWorkMeter {
+class CFlowSolver::CImpl {
 public:
   CImpl(const CFunctionIR &IR, ASTContext &Context,
         const CContractResolver &Contracts, CDefaultSolutions &Defaults,
@@ -303,7 +266,7 @@ public:
   /// Of a default member initializer's root: what it stores into the object
   /// it initializes (its value, at the use).
   CValue StoredToThis;
-  /// With the lists (IR.bListFacts): what the root converts to an integer or
+  /// What the root converts to an integer or
   /// other bytes (`ptr toint`, `ptr bits` to what isn't const, `ptr dynamic`
   /// to `void` that isn't const), also in the callees whose conversions a
   /// call of it takes (calleeConversions); Changeable: what it makes a pointer
@@ -319,59 +282,10 @@ public:
   /// constructor's body, also what it (with its member initializers) stores
   /// into the object it makes: the made object's content.
   std::map<unsigned, CValue> ParameterStores;
-  /// Whether \p Id is in the object a constructor's body makes (rooted at
-  /// its `this`), in a callee's body.
-  bool madeObjectOf(unsigned Id) const;
-  /// Of the parameter whose referent (or pointee as it starts) \p Id is in,
-  /// in a callee's body: the parameter, or null.
-  const Decl *parameterOf(unsigned Id) const;
-  /// Whether \p Id is a variable a closure's call operator captures by
-  /// reference (or inside one), in its body lowered as a callee (D2): its
-  /// out-parameter, what the closure object's reference member of the
-  /// capture holds at the call (the eighth review's F1).
-  bool capturedOutOf(unsigned Id) const;
   /// A store that joins whatever its destination (a callee's may-write
   /// through what it is given, calleeStores).
   bool bJoining = false;
-  /// Whether the target cap keeps place \p Id (with the lists, the phase
-  /// rows'): a place they follow (a member they follow, inside one, an
-  /// object holding one: bounded by the unit's annotated members) or one of
-  /// the root's own frame objects (a handle among them: bounded by the IR).
-  bool keptByCap(unsigned Id);
-  /// Records a cut of the path limit that loses what the phase rows follow
-  /// (CSolverStats::PhaseCuts): the root is refused for their rule.
-  llvm::DenseSet<unsigned> CutPlaces;
-  void phaseCut() {
-    ++Stats.PhaseCuts;
-    if (Stats.PhaseCutAt.size() < 16)
-      Stats.PhaseCutAt.push_back(siteLocation(CurrentSite));
-  }
   std::vector<CPointState> Points;
-  /// THE BUDGET (with the lists, CDefaultSolutions::Budget):
-  /// the work counted so far, and whether the solve passed its budget: then
-  /// it stops (every loop of the fixpoint ends at its next step) and nothing
-  /// is replayed. Counted before the replay only: the replay runs the fixpoint
-  /// once more and makes nothing new.
-  uint64_t Spent = 0;
-  bool bOverBudget = false;
-  void overBudget(CSolverStats::EBudget Which) {
-    if (bOverBudget)
-      return;
-    bOverBudget = true;
-    Stats.PhaseBudget = Which;
-    Stats.PhaseBudgetAt = siteLocation(CurrentSite);
-  }
-  /// (Counted in the replay too: the rules' verification runs there, and
-  /// in every join and addition of a value and every place made, through
-  /// the meter of the solve, currentWorkMeter.)
-  void spend(uint64_t Units) override {
-    if (!IR.bListFacts)
-      return;
-    Spent += Units;
-    if (Defaults.Budget.Work && Spent > Defaults.Budget.Work)
-      overBudget(CSolverStats::EBudget::Work);
-  }
-  bool stopped() const override { return bOverBudget; }
   bool bReplaying = false;
   unsigned CurrentSite = 0;
   /// The kept block the block being run was reached from.
@@ -400,27 +314,6 @@ public:
   /// What the owners \p Owner designates refer to (OwnerRefers), each read
   /// registered.
   CValue ownerReferent(const CValue &Owner);
-  /// Whether the owner at \p Id is a local of the root whose value only its
-  /// making, its assignments from another owner and its copies, accesses and
-  /// shares use: nothing the solver doesn't follow can give it one (each
-  /// local once, OwnerLocalsClosed).
-  bool ownerLocalClosed(unsigned Id);
-  /// Whether \p Id is a frame object by value (a local, a temporary, the
-  /// return slot, or a part of one) of a referring owner's class.
-  bool frameOwner(unsigned Id) const;
-  /// Whether the place \p Id is a view of what the phase rows follow: a
-  /// followed member named with no entry step after it, or a holder that
-  /// isn't the actor (PhaseUncelled).
-  bool viewOfFollowed(unsigned Id);
-  /// Of the refusal of a view stored beyond the cells (PhaseUncelled): a
-  /// view of a followed collection, viewOfFollowed, but of a place somewhere
-  /// in an object (its last step `Any`) only where its path names a followed
-  /// member: a moved object that holds no view the solver tracks (a
-  /// functor's members, what a holder's other members hold) is none.
-  bool viewStoredUncelled(unsigned Id);
-  /// Whether the place \p Id is in a member that is a listed collection
-  /// (isListedContainer): its own representation.
-  bool inListedCollection(unsigned Id) const;
   /// The frame owners made from a new object (CInstruction::bOwnerNew).
   llvm::DenseSet<unsigned> OwnerNew;
   llvm::DenseMap<const void *, bool> OwnerLocalsClosed;
@@ -430,10 +323,6 @@ public:
   /// or assignment too.
   void ownerValue(const CInstruction &Instruction, ECallForm Form,
                   llvm::ArrayRef<CValue> Arguments, const CValue *ResultObject);
-  /// Joins \p Referred into what the owner at \p Place refers to
-  /// (\p bAssigned: also what it referred to before); the readers of it run
-  /// again when it grows.
-  void ownerRefersJoin(unsigned Place, const CValue &Referred, bool bAssigned);
   std::set<unsigned> *Work = nullptr;
   /// The pointer locals of a coroutine loaded after a suspension.
   llvm::DenseSet<unsigned> AfterSuspension;
@@ -476,16 +365,6 @@ public:
   void leafPaths(QualType Type, llvm::SmallVectorImpl<CStep> &Prefix,
                  std::vector<llvm::SmallVector<CStep, 4>> &Out);
   CValue memoryValue(unsigned Id);
-  /// Of a closure's root (D1a, Options.Seeds): the seeds as values of this
-  /// solve, interned at prepare: by a by-copy capture member, and by a
-  /// by-reference captured variable what it designates (a reference) and what
-  /// it holds (any other).
-  llvm::DenseMap<const FieldDecl *, CValue> SeedByCopy;
-  llvm::DenseMap<const VarDecl *, CValue> SeedDesignates, SeedHolds;
-  CValue seedValue(llvm::ArrayRef<CSeedTarget> Seed);
-  /// The seed joined to the default of the place \p Id (memoryValue): of
-  /// `This.Field(F)`, a by-copy capture; of `Captured(v)`, what v holds.
-  const CValue *seedOfMemory(unsigned Id) const;
   CValue initial(unsigned Cell);
   CValue &openContents(unsigned Cell);
   CValue cellValue(const CState &S, unsigned Cell);
@@ -573,16 +452,6 @@ public:
   void call(CState &S, const FunctionDecl *Callee, ECallForm Form,
             llvm::ArrayRef<CValue> Arguments, const CInstruction &Instruction,
             const CValue *ResultObject);
-  /// Whether \p Callee, called by \p Instruction, is an access of a class
-  /// related to a listed container (D3, relatedContainerKnown): a member
-  /// function giving a reference or pointer that makes no iterator or view
-  /// and removes nothing.
-  bool relatedAccess(const FunctionDecl *Callee,
-                     const CInstruction &Instruction,
-                     const ASTContext &Context) const;
-  /// \p Place as an entry: itself when a step of it is an entry's, else its
-  /// entry (`Element` EntryIndex).
-  unsigned entryOfPlace(unsigned Place);
   bool trustedCall(CState &S, const FunctionDecl *Callee,
                    llvm::ArrayRef<CValue> Arguments,
                    const CInstruction &Instruction, const CValue *Into);
@@ -593,35 +462,6 @@ public:
                     const llvm::DenseMap<const Decl *, CValue> *Parameters =
                         nullptr,
                     const CXXRecordDecl *Closure = nullptr);
-  /// Of a call, the result its callee's solved body gives (a getter's
-  /// summary, CDefaultSolutions::solutionOfCallee), into \p Result; false
-  /// when there is none to apply.
-  bool calleeSummary(CState &S, const FunctionDecl *Callee,
-                     llvm::ArrayRef<CValue> Arguments, unsigned Context,
-                     CValue &Result);
-  /// Of calleeSummary: whether the call is summarized: \p Callee is a member
-  /// function of a class whose objects hold a followed member
-  /// (CDefaultSolutions::followedClass), or what it is given (its object
-  /// included) reaches a followed place (followedPlace) at any depth, by
-  /// what the places hold in \p S.
-  bool summarizedAt(CState &S, const FunctionDecl *Callee,
-                    llvm::ArrayRef<CValue> Arguments);
-  /// Of a call of \p Callee given \p Arguments (its object first), where it
-  /// is summarized (summarizedAt): its body's conversions (Converted) of what
-  /// each parameter refers or points to, as of the arguments given here,
-  /// each with the operand it is given by (\p Changeable: of
-  /// ConvertedChangeable). False when there is none to apply.
-  bool calleeConversions(
-      CState &S, const FunctionDecl *Callee, llvm::ArrayRef<CValue> Arguments,
-      unsigned Context, bool bChangeable,
-      llvm::SmallVectorImpl<std::pair<unsigned, CValue>> &Out);
-  /// Of a call of \p Callee given \p Arguments (its object first), where it
-  /// is summarized (summarizedAt): what its body stores through what it is
-  /// given (ParameterStores), stored into what the arguments designate here
-  /// (joined): its out-parameters.
-  void calleeStores(CState &S, const FunctionDecl *Callee,
-                    llvm::ArrayRef<CValue> Arguments, unsigned Context,
-                    const CValue *Made = nullptr);
   bool refine(CState &S, unsigned Block, bool bTrue);
   bool pointerTest(unsigned Register, bool bTrue, unsigned &Pointer,
                    bool &bNonNull) const;
@@ -672,9 +512,6 @@ unsigned CFlowSolver::CImpl::intern(const CPlace &Place) {
   Places[Id].Place = Place;
   finish(Id);
   // (The places the solve makes, past the IR's own.)
-  if (IR.bListFacts && !bReplaying && Defaults.Budget.Places &&
-      Places.size() - IR.Places.size() > Defaults.Budget.Places)
-    overBudget(CSolverStats::EBudget::Places);
   return Id;
 }
 
@@ -706,22 +543,11 @@ void CFlowSolver::CImpl::finish(unsigned Id) {
 
 unsigned CFlowSolver::CImpl::stepPlace(unsigned Id, CStep Step) {
   // (The budget's work: a step reads and copies the place's whole path.)
-  spend(Places[Id].Place.Path.size() + 1);
   // Past the path limit: `Any` takes every step (SOLVER.md §1). (With the
   // lists: a member taken so past the path limit's `Any` that is one the
   // phase rows follow, or an object holding one, is what no one place names
   // there: a cut, phaseCut.)
   if (Places[Id].bEndsInAny) {
-    if (IR.bListFacts && Step.Kind == EStep::Field &&
-        (Places[Id].Place.Path.back().Index == 1 ||
-         Places[Id].Place.Path.back().Index == 3)) {
-      CPlace Last;
-      Last.Path.push_back(Step);
-      if (Defaults.followedPlace(Last, stepType(QualType(), Step))) {
-        phaseCut();
-        CutPlaces.insert(Id);
-      }
-    }
     return Id;
   }
   // A member of a base subobject is named by its declaration on the object
@@ -762,46 +588,7 @@ unsigned CFlowSolver::CImpl::stepPlace(unsigned Id, CStep Step) {
   // (a step by value into a followed place isn't cut by the path limit), a
   // fixpoint without end. Only a chain of distinct steps reaches the path
   // limit.)
-  if (IR.bListFacts && Step.Kind == EStep::Field && Step.Declaration)
-    for (size_t j = 0; j < Place.Path.size(); ++j)
-      if (Place.Path[j].Kind == EStep::Field &&
-          Place.Path[j].Declaration == Step.Declaration) {
-        CPlace Widened = Place;
-        Widened.Path.resize(j + 1);
-        return intern(Widened);
-      }
-  // (With the lists, a base step isn't stepped past the limit: it names
-  // the same object, and bases don't recurse; past it the base would be an
-  // `Any`, no one place, where the phase rows compare places. Nor a step
-  // by value, a member or an element, into a place the phase rows follow
-  //: objects nest by value finitely; a dereference
-  // can recur, and one into an object that holds a member they follow is
-  // a cut they can't judge: the root is refused for the phase rule.)
-  bool bFollowedByValue = false, bCut = false;
-  if (IR.bListFacts && Step.Kind != EStep::Any &&
-      Step.Kind != EStep::Base && Places[Id].Depth >= Options.PathLimit) {
-    CPlace Made = Place;
-    Made.Path.push_back(Step);
-    const QualType Type = stepType(Places[Id].Type, Step);
-    if (Step.Kind == EStep::Deref) {
-      // (Into an object that holds a member they follow, or through a
-      // reference or pointer member itself declared DMibActorEntries: what
-      // a dereference past the limit no longer names. Inside a member they
-      // follow, past an entry or its storage's own pointers, it names no
-      // other collection: one of M's own is reached by the walk of M.)
-      CPlace Last;
-      if (!Place.Path.empty() && Place.Path.back().Kind == EStep::Field)
-        Last.Path.push_back(Place.Path.back());
-      if (Defaults.followedPlace(Last, Type)) {
-        phaseCut();
-        bCut = true;
-      }
-    } else
-      bFollowedByValue = Defaults.followedPlace(Made, Type);
-  }
-  if (Step.Kind != EStep::Any &&
-      !(IR.bListFacts && Step.Kind == EStep::Base) && !bFollowedByValue &&
-      Places[Id].Depth >= Options.PathLimit) {
+  if (Step.Kind != EStep::Any && Places[Id].Depth >= Options.PathLimit) {
     if (!bReplaying) {
       ++Stats.PathLimitHits;
       if (Stats.PathLimitAt.size() < 16)
@@ -812,10 +599,7 @@ unsigned CFlowSolver::CImpl::stepPlace(unsigned Id, CStep Step) {
     Step = {EStep::Any, nullptr, 1};
   }
   Place.Path.push_back(Step);
-  const unsigned Made = intern(Place);
-  if (bCut)
-    CutPlaces.insert(Made);
-  return Made;
+  return intern(Place);
 }
 
 unsigned CFlowSolver::CImpl::stepPath(unsigned Id,
@@ -898,11 +682,6 @@ QualType CFlowSolver::CImpl::stepType(QualType Parent,
     // (elementTypesOf: a class among them first), with the collection's
     // constness, for every reader of the place's type: an owner's access on
     // it, the holder rows, generic code, the view relation.)
-    if (IR.bListFacts && Step.Index == EntryIndex)
-      if (const QualType Element = entryTypeOf(Parent, Context);
-          !Element.isNull())
-        return Context.getQualifiedType(
-            Element, Parent.getNonReferenceType().getQualifiers());
     return Parent;
   case EStep::Deref:
     if (Parent.isNull())
@@ -1121,57 +900,7 @@ CValue CFlowSolver::CImpl::memoryValue(unsigned Id) {
        (Type->isAnyPointerType() || Type->isBlockPointerType() ||
         Type->isMemberPointerType())))
     Value.add(CTarget::make(ETarget::Null, 0, false));
-  // (D1a: joined with what the closure's makers gave the capture; the
-  // default stays, a seed only adds.)
-  if (const CValue *Seed = seedOfMemory(Id))
-    Value.join(*Seed);
   return Value;
-}
-
-CValue CFlowSolver::CImpl::seedValue(llvm::ArrayRef<CSeedTarget> Seed) {
-  CValue Value;
-  for (const CSeedTarget &Each : Seed)
-    switch (Each.Kind) {
-    case ETarget::Place: {
-      // (The root, then the path stepped as the solver steps: the path limit
-      // applies.)
-      CPlace Root = Each.Place;
-      Root.Path.clear();
-      Value.add(CTarget::make(ETarget::Place,
-                              stepPath(intern(Root), Each.Place.Path),
-                              Each.bMut));
-      break;
-    }
-    case ETarget::Null:
-    case ETarget::Uninit:
-      Value.add(CTarget::make(Each.Kind, 0, false));
-      break;
-    case ETarget::Function:
-      Value.add(CTarget::make(ETarget::Function, functionId(Each.Function),
-                              Each.bMut));
-      break;
-    case ETarget::Unknown:
-      Value.add(unknownTarget(0).withMut(Each.bMut));
-      break;
-    }
-  return Value;
-}
-
-const CValue *CFlowSolver::CImpl::seedOfMemory(unsigned Id) const {
-  if (SeedByCopy.empty() && SeedHolds.empty())
-    return nullptr;
-  const CPlace &Place = Places[Id].Place;
-  if (Place.Root == ERoot::This && Place.Path.size() == 1 &&
-      Place.Path[0].Kind == EStep::Field)
-    if (const auto *Member = dyn_cast_or_null<FieldDecl>(Place.Path[0].Declaration))
-      if (const auto It = SeedByCopy.find(Member); It != SeedByCopy.end())
-        return &It->second;
-  if (Place.Root == ERoot::Captured && Place.Path.empty())
-    if (const auto *Variable =
-            dyn_cast_or_null<VarDecl>(Place.anchorDecl()))
-      if (const auto It = SeedHolds.find(Variable); It != SeedHolds.end())
-        return &It->second;
-  return nullptr;
 }
 
 CValue CFlowSolver::CImpl::initial(unsigned Cell) {
@@ -1764,11 +1493,6 @@ bool CFlowSolver::CImpl::settle(CValue &Value, unsigned Register,
   // With the lists (the phase rows'), the cap never makes a place they
   // follow `unknown` (keptByCap): "unknown is not M" holds only where M
   // left through a row; only the other places are cut.
-  if (IR.bListFacts &&
-      llvm::all_of(Value.Targets, [&](CTarget Target) {
-        return Target.kind() != ETarget::Place || keptByCap(Target.id());
-      }))
-    return false;
   if (!bReplaying && !bCapped) {
     ++Stats.TargetCapHits;
     if (Stats.TargetCapAt.size() < 16)
@@ -1782,10 +1506,7 @@ bool CFlowSolver::CImpl::settle(CValue &Value, unsigned Register,
   for (const CTarget Target : Value.Targets) {
     if (Target.kind() != ETarget::Place)
       Kept.add(Target);
-    else if (IR.bListFacts && keptByCap(Target.id()))
-      Kept.add(Target);
-    else
-      bMut |= Target.mut();
+    else bMut |= Target.mut();
   }
   Kept.add(CTarget::make(ETarget::Unknown, 0, bMut));
   // The places the cap cut: the instruction leaves them.
@@ -1794,58 +1515,8 @@ bool CFlowSolver::CImpl::settle(CValue &Value, unsigned Register,
   return true;
 }
 
-bool CFlowSolver::CImpl::keptByCap(unsigned Id) {
-  if (Defaults.followedPlace(Places[Id].Place, Places[Id].Type))
-    return true;
-  // The root's own frame objects and their parts (no dereference): a
-  // finite set, the IR's.
-  const CPlace &Root = Places[Places[Id].Root].Place;
-  if (Root.Root != ERoot::Local && Root.Root != ERoot::Temporary)
-    return false;
-  return !Places[Id].bThroughMemory;
-}
-
-const Decl *CFlowSolver::CImpl::parameterOf(unsigned Id) const {
-  int At = static_cast<int>(Id);
-  int Below = -1;
-  while (Places[At].Parent >= 0) {
-    Below = At;
-    At = Places[At].Parent;
-  }
-  const CPlace &Root = Places[At].Place;
-  const auto *Parameter =
-      dyn_cast_or_null<ParmVarDecl>(Root.anchorDecl());
-  if (!Parameter)
-    return nullptr;
-  if (Root.Root == ERoot::ParamReferent ||
-      (Root.Root == ERoot::Local && Below >= 0 &&
-       Places[Below].Place.Path.back().Kind == EStep::Deref))
-    return Parameter;
-  return nullptr;
-}
-
 static const FieldDecl *captureMemberOf(const CXXRecordDecl *Closure,
                                         const Decl *Anchor);
-static const CXXRecordDecl *closureOf(const CFunctionIR &Body);
-
-bool CFlowSolver::CImpl::capturedOutOf(unsigned Id) const {
-  int At = static_cast<int>(Id);
-  while (Places[At].Parent >= 0)
-    At = Places[At].Parent;
-  const CPlace &Root = Places[At].Place;
-  return Root.Root == ERoot::Captured &&
-         captureMemberOf(closureOf(IR), Root.anchorDecl()) != nullptr;
-}
-
-bool CFlowSolver::CImpl::madeObjectOf(unsigned Id) const {
-  const auto *Method = dyn_cast_or_null<CXXMethodDecl>(IR.Owner);
-  if (!Method || !Method->isImplicitObjectMemberFunction())
-    return false;
-  int At = static_cast<int>(Id);
-  while (Places[At].Parent >= 0)
-    At = Places[At].Parent;
-  return Places[At].Place.Root == ERoot::This;
-}
 
 bool CFlowSolver::CImpl::derivedStale(
     llvm::ArrayRef<const CValue *> From) const {
@@ -1927,9 +1598,6 @@ void CFlowSolver::CImpl::storePlace(CState &S, const CValue &Destination,
     for (const unsigned Cell : Named.Cells) {
       // (The budget's work: each target stored into a cell; past it, the
       // solve stops.)
-      if (bOverBudget)
-        return;
-      spend(Settled.Targets.size());
       if (!bForeign &&
           storeEffect(S, Destination, Id, Cell, Stored) != EStoreEffect::Join) {
         S.Cells[Cell] = Settled;
@@ -1945,9 +1613,6 @@ void CFlowSolver::CImpl::storePlace(CState &S, const CValue &Destination,
   }
   // OPEN: joined into its contents; what loaded it is taken again.
   for (const unsigned Cell : Named.Cells) {
-    if (bOverBudget)
-      return;
-    spend(Settled.Targets.size());
     CValue Added = Settled;
     Added.bStale = false;
     // Once the cap cut the cell's places, what is stored into it is cut the
@@ -1981,14 +1646,8 @@ void CFlowSolver::CImpl::store(CState &S, const CValue &Destination,
   bool bUnknown = false;
   for (const CTarget Target : Destination.Targets) {
     // (Past the budget: the solve stops.)
-    if (bOverBudget)
-      return;
     if (Target.kind() == ETarget::Place) {
       storePlace(S, Destination, Target.id(), Value, Stored);
-      if (IR.bCalleeBody && IR.bListFacts &&
-          (parameterOf(Target.id()) || madeObjectOf(Target.id()) ||
-           capturedOutOf(Target.id())))
-        ParameterStores[Target.id()].join(Value);
     }
     bUnknown |= Target.kind() == ETarget::Unknown;
   }
@@ -1997,8 +1656,6 @@ void CFlowSolver::CImpl::store(CState &S, const CValue &Destination,
   // pass; reviews/solver-5 U1): none does nothing.
   if (bUnknown)
     for (const unsigned Cell : openCells()) {
-      if (bOverBudget)
-        return;
       const QualType Type = Places[Cell].Type;
       if (!Stored.isNull() && !Type.isNull() &&
           Stored.getCanonicalType().getUnqualifiedType() !=
@@ -2132,25 +1789,6 @@ CValue CFlowSolver::CImpl::valueOf(const CState &S, const COperand &Operand) {
     Value.add(unknownTarget(CurrentSite));
     break;
   }
-  // (D1a: of a closure's root, a place in what a captured reference
-  // designates is also each object its makers bound it to, the same steps
-  // from there; joined, the `Captured` place stays.)
-  if ((Operand.Kind == EOperand::Place || Operand.Kind == EOperand::Object ||
-       Operand.Kind == EOperand::Address) &&
-      !SeedDesignates.empty() && Operand.Id < IR.Places.size())
-    if (const CPlace &Place = IR.Places[Operand.Id];
-        Place.Root == ERoot::Captured)
-      if (const auto It = SeedDesignates.find(dyn_cast_or_null<VarDecl>(
-              Place.anchorDecl()));
-          It != SeedDesignates.end()) {
-        const bool bMut = mutOf(Operand.Id);
-        for (const CTarget Seed : It->second.Targets)
-          Value.add(Seed.kind() == ETarget::Place
-                        ? CTarget::make(ETarget::Place,
-                                        stepPath(Seed.id(), Place.Path),
-                                        Seed.mut() && bMut)
-                        : Seed);
-      }
   return Value;
 }
 
@@ -2182,41 +1820,6 @@ bool resultMayReferToOperand(const CContractResolver &Contracts,
   });
 }
 
-bool CFlowSolver::CImpl::relatedAccess(const FunctionDecl *Callee,
-                                       const CInstruction &Instruction,
-                                       const ASTContext &Context) const {
-  const auto *Method = dyn_cast_or_null<CXXMethodDecl>(Callee);
-  // (Not of a listed container itself, the entry class of another, a map of
-  // collections' inner collection: its own functions are what the lists
-  // say, an entry's key a view of its representation.)
-  if (!Method || !Method->isImplicitObjectMemberFunction() ||
-      !relatedContainerKnown(Method->getParent(), Context) ||
-      isListedContainer(Context.getCanonicalTagType(Method->getParent()),
-                        Context))
-    return false;
-  const QualType Result = Method->getReturnType();
-  if (!Result->isReferenceType() && !Result->isPointerType())
-    return false;
-  // (What makes another iterator or view, or removes, is a handle's own
-  // function: not an access.)
-  return llvm::none_of(Instruction.ListEffects,
-                       [](const CInstruction::CListFact &Fact) {
-                         return Fact.Operand == 0 &&
-                                (Fact.Effect == EListEffect::MakesIterator ||
-                                 Fact.Effect == EListEffect::MakesView ||
-                                 Fact.Effect == EListEffect::Removes ||
-                                 Fact.Effect == EListEffect::Consumes ||
-                                 Fact.Effect == EListEffect::MovesElements);
-                       });
-}
-
-unsigned CFlowSolver::CImpl::entryOfPlace(unsigned Place) {
-  for (const CStep &Step : Places[Place].Place.Path)
-    if (Step.Kind == EStep::Element && Step.Index == EntryIndex)
-      return Place;
-  return stepPlace(Place, {EStep::Element, nullptr, EntryIndex});
-}
-
 void CFlowSolver::CImpl::call(CState &S, const FunctionDecl *Callee,
                               ECallForm Form,
                               llvm::ArrayRef<CValue> Arguments,
@@ -2230,14 +1833,6 @@ void CFlowSolver::CImpl::call(CState &S, const FunctionDecl *Callee,
   CValue Result;
   // What a callee's body converts of what it is given: this root's own
   // conversions too (a conversion summary is of every callee it calls).
-  if (IR.bListFacts && Form == ECallForm::Call)
-    for (const bool bChangeable : {false, true}) {
-      llvm::SmallVector<std::pair<unsigned, CValue>, 2> Converts;
-      if (calleeConversions(S, Callee, Arguments, Instruction.Context,
-                            bChangeable, Converts))
-        for (const auto &[Operand, Value] : Converts)
-          (bChangeable ? ConvertedChangeable : Converted).join(Value);
-    }
   // A source row (CONTRACTS.md §2, cell (1)): a call of a function annotated
   // on its result, or the await of one, gives a `Synthetic`.
   ESynthetic Kind;
@@ -2258,55 +1853,6 @@ void CFlowSolver::CImpl::call(CState &S, const FunctionDecl *Callee,
     // given is judged where it is given (given away); what it returns is what
     // can't be told, no view of what it was given.
     Result.add(unknownTarget(CurrentSite));
-  } else if (Form == ECallForm::Call && IR.bListFacts && !Arguments.empty() &&
-             relatedAccess(Callee, Instruction, Context)) {
-    // (The coordinator's D3 decision) An access of a class related to a
-    // listed container (an iterator's `*`, `->` or conversion to its node, a
-    // node's key or value: a reference or pointer it gives that makes no
-    // other iterator or view) gives the container's entry, no view and no
-    // handle: of each place of its object, that place as an entry (already
-    // one, or its entry), nothing of its other arguments; its body is never
-    // walked (FlowEngine listedOwnCode).
-    // (An object that is an entry already, a node: itself; an iterator or
-    // a view: the entry of what it holds.)
-    for (const CTarget Target : Arguments[0].Targets) {
-      if (Target.kind() != ETarget::Place) {
-        Result.add(Target);
-        continue;
-      }
-      if (entryOfPlace(Target.id()) == Target.id()) {
-        Result.add(Target);
-        continue;
-      }
-      CValue Object;
-      Object.add(Target);
-      const CValue Held = load(S, Object);
-      // (Holding no place the solver knows: the entry of the handle itself,
-      // which stands for its collection, CVerification's handles.)
-      if (llvm::none_of(Held.Targets, [](const CTarget &Each) {
-            return Each.kind() == ETarget::Place;
-          }))
-        Result.add(CTarget::make(ETarget::Place, entryOfPlace(Target.id()),
-                                 Target.mut()));
-      for (const CTarget Each : Held.Targets) {
-        // (What the solver has of its own contents, a place within the
-        // object itself: the handle's own entry.)
-        bool bWithin = false;
-        for (int Up = Each.kind() == ETarget::Place
-                          ? static_cast<int>(Each.id())
-                          : -1;
-             Up >= 0 && !bWithin; Up = Places[static_cast<unsigned>(Up)].Parent)
-          bWithin = static_cast<unsigned>(Up) == Target.id();
-        Result.add(Each.kind() != ETarget::Place ? Each
-                   : bWithin ? CTarget::make(ETarget::Place,
-                                             entryOfPlace(Target.id()),
-                                             Each.mut())
-                             : CTarget::make(ETarget::Place,
-                                             entryOfPlace(Each.id()),
-                                             Each.mut()));
-      }
-    }
-    Result.bStale = derivedStale({&Arguments[0]});
   } else if (Contract.bResolved && Contract.Result == EResult::Argument &&
       Contract.ResultArgument < Arguments.size()) {
     Result = Arguments[Contract.ResultArgument];
@@ -2332,29 +1878,13 @@ void CFlowSolver::CImpl::call(CState &S, const FunctionDecl *Callee,
                      ? Target.withMut(!Given.isConstQualified())
                      : Target);
     Result.bStale = derivedStale({&Arguments[0]});
-  } else if (Form == ECallForm::Call &&
-             llvm::none_of(Instruction.ListEffects,
-                           [](const CInstruction::CListFact &Fact) {
-                             return Fact.bGivesEntry;
-                           }) &&
-             calleeSummary(S, Callee, Arguments, Instruction.Context, Result)) {
-    // A callee's result: what its solved body returns of its object and of
-    // what it is given (an entry a list call gives aside: the lists').
   } else {
     // (A call the lists say gives an entry of a listed collection gives that
     // entry and nothing else, of an annotated collection or not: no
     // `unknown` beside it (the coordinator's decision on the second audit's
     // F6; an accessor returning such an entry keeps its summary).)
     // (A pointer it gives may be null: a lookup that finds nothing.)
-    if (!(IR.bListFacts &&
-          llvm::any_of(Instruction.ListEffects,
-                       [](const CInstruction::CListFact &Fact) {
-                         return Fact.bGivesEntry &&
-                                Fact.Receiver == EListReceiver::Collection;
-                       })))
-      Result.add(unknownTarget(CurrentSite));
-    else if (!Callee || !Callee->getReturnType()->isReferenceType())
-      Result.add(CTarget::make(ETarget::Null, 0, false));
+    Result.add(unknownTarget(CurrentSite));
     QualType ResultType;
     if (Form == ECallForm::Construct && ResultObject &&
         ResultObject->Targets.size() == 1 &&
@@ -2369,47 +1899,12 @@ void CFlowSolver::CImpl::call(CState &S, const FunctionDecl *Callee,
         if (Target.kind() == ETarget::Place &&
             !Places[Target.id()].Type.isNull())
           Objects.push_back(Places[Target.id()].Type);
-      // Of a listed collection a call gives no entry of where the lists
-      // decide that (listsDecideEntry): a reference or pointer it gives is a
-      // view of its representation, whatever its type
-      // can refer to by the contract (what the collection's own pointers
-      // point to is its representation too, A5).
-      const bool bRepresentation =
-          !ResultType.isNull() &&
-          (ResultType->isReferenceType() || ResultType->isAnyPointerType()) &&
-          llvm::any_of(Instruction.ListEffects,
-                       [&](const CInstruction::CListFact &Fact) {
-                         return Fact.Operand == iArgument &&
-                                Fact.Receiver == EListReceiver::Collection &&
-                                !Fact.bWrittenUnlisted && !Fact.bGivesEntry &&
-                                listsDecideEntry(Fact.Effect);
-                       });
-      // (A call the lists say gives an entry of a listed collection gives
-      // that entry only, the lists' trust: no other argument is joined into
-      // its result, a lookup's key included.)
-      const bool bEntryOnly =
-          llvm::any_of(Instruction.ListEffects,
-                       [&](const CInstruction::CListFact &Fact) {
-                         return Fact.bGivesEntry && Fact.Operand != iArgument;
-                       });
       const bool bRefers =
-          bRepresentation ||
-          (!bEntryOnly && !(Instruction.bOwnerOther && iArgument == 0) &&
-           resultMayReferToOperand(Contracts, Contract, Callee, Form,
-                                   ResultType, iArgument, Objects, Context,
-                                   Types));
-      if (bRepresentation) {
-        // (Somewhere in its representation, also reached through its own
-        // pointers: `Any` 3 after the collection's place.)
-        for (const CTarget Target : Arguments[iArgument].Targets)
-          Result.add(Target.kind() == ETarget::Place
-                         ? CTarget::make(ETarget::Place,
-                                         stepPlace(Target.id(),
-                                                   {EStep::Any, nullptr, 3}),
-                                         Target.mut())
-                         : Target);
-        Referred.push_back(&Arguments[iArgument]);
-      } else if (bRefers) {
+          !(Instruction.bOwnerOther && iArgument == 0) &&
+          resultMayReferToOperand(Contracts, Contract, Callee, Form,
+                                  ResultType, iArgument, Objects, Context,
+                                  Types);
+      if (bRefers) {
         // Given through a reference or pointer to const, it comes back a
         // view that can't change it (converting to const clears Mut).
         const auto *Method = dyn_cast_or_null<CXXMethodDecl>(Callee);
@@ -2423,21 +1918,7 @@ void CFlowSolver::CImpl::call(CState &S, const FunctionDecl *Callee,
                     iArgument - Offset < Callee->getNumParams()
                 ? Callee->getParamDecl(iArgument - Offset)->getType()
                 : QualType();
-        // Of a collection a list call gives an entry of (the phase rows'
-        // lists): an entry of each place it designates, not the place itself.
-        if (llvm::any_of(Instruction.ListEffects,
-                         [&](const CInstruction::CListFact &Fact) {
-                           return Fact.bGivesEntry && Fact.Operand == iArgument;
-                         })) {
-          for (const CTarget Target : Arguments[iArgument].Targets)
-            Result.add(Target.kind() == ETarget::Place
-                           ? CTarget::make(ETarget::Place,
-                                           stepPlace(Target.id(),
-                                                     {EStep::Element, nullptr,
-                                                      EntryIndex}),
-                                           Target.mut())
-                           : Target);
-        } else if (!Parameter.isNull() &&
+        if (!Parameter.isNull() &&
             (Parameter->isReferenceType() || Parameter->isPointerType()) &&
             Parameter->getPointeeType().isConstQualified()) {
           CValue Const = Arguments[iArgument];
@@ -2460,10 +1941,6 @@ void CFlowSolver::CImpl::call(CState &S, const FunctionDecl *Callee,
   ownerValue(Instruction, Form, Arguments, ResultObject);
   // What a summarized callee writes through what it is given; of a
   // constructor, also into the object it makes.
-  if (IR.bListFacts && Form == ECallForm::Call)
-    calleeStores(S, Callee, Arguments, Instruction.Context);
-  else if (IR.bListFacts && Form == ECallForm::Construct && ResultObject)
-    calleeStores(S, Callee, Arguments, Instruction.Context, ResultObject);
 }
 
 void CFlowSolver::CImpl::ownerValue(const CInstruction &Instruction,
@@ -2494,196 +1971,8 @@ void CFlowSolver::CImpl::ownerValue(const CInstruction &Instruction,
     // (ownerOwnsOwn): made from a new object (bOwnerNew). A default local
     // nothing else can give a value to
     // (ownerLocalClosed): nothing, null until it is assigned.)
-    if (ResultObject && IR.bListFacts)
-      for (const CTarget Target : ResultObject->Targets)
-        if (Target.kind() == ETarget::Place) {
-          CValue Own;
-          if (Instruction.bOwnerNew)
-            OwnerNew.insert(Target.id());
-          if (Instruction.bOwnerNew || Form != ECallForm::Construct ||
-              !Arguments.empty() || !ownerLocalClosed(Target.id()))
-            Own.add(placeTarget(
-                stepPlace(Target.id(), {EStep::Deref, nullptr, -1})));
-          ownerRefersJoin(Target.id(), Own, false);
-        }
     break;
   }
-  if (Into && From && IR.bListFacts) {
-    const CValue Referred = ownerReferent(*From);
-    for (const CTarget Target : Into->Targets)
-      if (Target.kind() == ETarget::Place)
-        ownerRefersJoin(Target.id(), Referred, bAssigned);
-  }
-}
-
-bool CFlowSolver::CImpl::viewOfFollowed(unsigned Id) {
-  const CPlace &Place = Places[Id].Place;
-  // (The root's own frame object by value, a local copy of a holder, up to
-  // the first member the rows follow it holds (and that collection's own
-  // storage past it): its collections are its own, never judged.)
-  if (Place.Root == ERoot::Local || Place.Root == ERoot::Temporary) {
-    bool bOwnCopy = true;
-    for (const CStep &Step : Place.Path) {
-      if (Step.Kind == EStep::Field) {
-        CPlace One;
-        One.Path.push_back(Step);
-        if (Defaults.followedPlace(One, QualType()))
-          break;
-        continue;
-      }
-      if (Step.Kind == EStep::Base ||
-          (Step.Kind == EStep::Element && Step.Index != EntryIndex))
-        continue;
-      bOwnCopy = false;
-      break;
-    }
-    if (bOwnCopy)
-      return false;
-  }
-  // (A member the rows follow named with no entry step after it: the
-  // collection, inside it or its storage; an entry of it is no view of it.)
-  bool bView = false;
-  for (const CStep &Step : Places[Id].Place.Path) {
-    if (Step.Kind == EStep::Element && Step.Index == EntryIndex) {
-      bView = false;
-      continue;
-    }
-    CPlace One;
-    One.Path.push_back(Step);
-    if (Step.Kind == EStep::Field && Defaults.followedPlace(One, QualType()))
-      bView = true;
-  }
-  if (bView)
-    return true;
-  // (A holder of such members, not the actor: its own members are no view
-  // the rows take; nor a new object, `new` made, whose collections are its
-  // own.)
-  if (Place.Root == ERoot::Heap)
-    return false;
-  const QualType Type = Places[Id].Type;
-  const CXXRecordDecl *Class =
-      Type.isNull() ? nullptr : Type.getNonReferenceType()->getAsCXXRecordDecl();
-  return Class && !derivesFromActorClass(Class) &&
-         Defaults.followedPlace(CPlace(), Type);
-}
-
-bool CFlowSolver::CImpl::inListedCollection(unsigned Id) const {
-  for (const CStep &Step : Places[Id].Place.Path)
-    if (const auto *Field = Step.Kind == EStep::Field
-                                ? dyn_cast_or_null<FieldDecl>(Step.Declaration)
-                                : nullptr;
-        Field && isListedContainer(Field->getType(), Context))
-      return true;
-  return false;
-}
-
-bool CFlowSolver::CImpl::viewStoredUncelled(unsigned Id) {
-  const CPlace &Place = Places[Id].Place;
-  if (Place.Path.empty() || Place.Path.back().Kind != EStep::Any)
-    return viewOfFollowed(Id);
-  bool bView = false;
-  for (const CStep &Step : Place.Path) {
-    if (Step.Kind == EStep::Element && Step.Index == EntryIndex) {
-      bView = false;
-      continue;
-    }
-    CPlace One;
-    One.Path.push_back(Step);
-    if (Step.Kind == EStep::Field && Defaults.followedPlace(One, QualType()))
-      bView = true;
-  }
-  return bView;
-}
-
-bool CFlowSolver::CImpl::frameOwner(unsigned Id) const {
-  const CPlace &Object = Places[Id].Place;
-  if (Object.Root != ERoot::Local && Object.Root != ERoot::Temporary &&
-      Object.Root != ERoot::ReturnSlot)
-    return false;
-  for (const CStep &Step : Object.Path)
-    if (Step.Kind != EStep::Field && Step.Kind != EStep::Base &&
-        (Step.Kind != EStep::Element || Step.Index == EntryIndex))
-      return false;
-  const QualType Type = Places[Id].Type;
-  return !Type.isNull() &&
-         referringOwner(Type.getNonReferenceType()->getAsCXXRecordDecl());
-}
-
-bool CFlowSolver::CImpl::ownerLocalClosed(unsigned Id) {
-  const CPlace &Local = Places[Id].Place;
-  if (Local.Root != ERoot::Local || !Local.Path.empty())
-    return false;
-  if (const auto It = OwnerLocalsClosed.find(Local.anchorKey());
-      It != OwnerLocalsClosed.end())
-    return It->second;
-  auto Names = [&](const COperand &Operand) {
-    if ((Operand.Kind != EOperand::Place && Operand.Kind != EOperand::Address &&
-         Operand.Kind != EOperand::Object) ||
-        Operand.Id >= IR.Places.size())
-      return false;
-    const CPlace &Each = IR.Places[Operand.Id];
-    return Each.Root == ERoot::Local && Each.anchorKey() == Local.anchorKey() &&
-           Each.Context == Local.Context;
-  };
-  // (D1b: its address bound into a by-reference capture of a closure whose
-  // roots don't write it, CDefaultSolutions::closureWrites: a use of it as
-  // the closed ones are. The scan's list of reads, CFlowEngine's
-  // writesCaptured, mirrors the closed uses here.)
-  const auto *Variable =
-      dyn_cast_or_null<VarDecl>(Local.anchorDecl());
-  auto CapturedUnwritten = [&](const CInstruction &Made, size_t k) {
-    if (Made.Op != EOp::Store || k != 0 || !Variable ||
-        static_cast<EStore>(Made.Kind) != EStore::Bind ||
-        Made.Operands[k].Kind != EOperand::Address ||
-        Made.Target.Kind != EOperand::Place ||
-        Made.Target.Id >= IR.Places.size())
-      return false;
-    const CPlace &Into = IR.Places[Made.Target.Id];
-    const auto *Member =
-        !Into.Path.empty() && Into.Path.back().Kind == EStep::Field
-            ? dyn_cast_or_null<FieldDecl>(Into.Path.back().Declaration)
-            : nullptr;
-    const auto *Closure =
-        Member ? dyn_cast<CXXRecordDecl>(Member->getParent()) : nullptr;
-    if (!Closure || !Closure->isLambda() ||
-        !Member->getType()->isReferenceType())
-      return false;
-    llvm::DenseMap<const ValueDecl *, FieldDecl *> Fields;
-    FieldDecl *ThisField = nullptr;
-    Closure->getCaptureFields(Fields, ThisField);
-    return Fields.lookup(Variable) == Member &&
-           !Defaults.closureWrites(Closure, Variable);
-  };
-  bool bClosed = true;
-  for (const CBlock &Block : IR.Blocks)
-    for (const CInstruction &Made : Block.Instructions) {
-      if (Made.Op == EOp::Decl || Made.Op == EOp::Ends ||
-          Made.Op == EOp::Unwound || Made.Op == EOp::EndLife)
-        continue;
-      // (Its making; the object of one of its accesses, its assignment or a
-      // share; the source of a copy or an assignment of another.)
-      if (Names(Made.Target) && Made.Op == EOp::Construct &&
-          Made.OwnerValue != EOwnerValue::None)
-        continue;
-      for (size_t k = 0; k < Made.Operands.size() && bClosed; ++k)
-        if (Names(Made.Operands[k]) &&
-            !(Made.Op == EOp::Call && k == 0 &&
-              (Made.bOwnerAccess || Made.OwnerValue == EOwnerValue::Assign ||
-               Made.OwnerValue == EOwnerValue::Share)) &&
-            !(Made.Op == EOp::Call && k == 1 &&
-              Made.OwnerValue == EOwnerValue::Assign) &&
-            !(Made.Op == EOp::Construct && k == 0 &&
-              Made.OwnerValue == EOwnerValue::Copy) &&
-            !CapturedUnwritten(Made, k))
-          bClosed = false;
-      if (Names(Made.Target) || Names(Made.Callee))
-        bClosed = false;
-    }
-  for (const CDiscard &Each : IR.Bindings)
-    if (Names(Each.Value))
-      bClosed = false;
-  OwnerLocalsClosed[Local.anchorKey()] = bClosed;
-  return bClosed;
 }
 
 CValue CFlowSolver::CImpl::ownerReferent(const CValue &Owner) {
@@ -2706,20 +1995,6 @@ CValue CFlowSolver::CImpl::ownerReferent(const CValue &Owner) {
           placeTarget(stepPlace(Target.id(), {EStep::Deref, nullptr, -1})));
   }
   return Referred;
-}
-
-void CFlowSolver::CImpl::ownerRefersJoin(unsigned Place, const CValue &Referred,
-                                         bool bAssigned) {
-  CValue Before;
-  if (bAssigned && !OwnerRefers.contains(Place))
-    Before.add(placeTarget(stepPlace(Place, {EStep::Deref, nullptr, -1})));
-  CValue &Refers = OwnerRefers[Place];
-  bool bGrew = Refers.join(Before);
-  bGrew |= Refers.join(Referred);
-  if (!bGrew || bReplaying || !Work)
-    return;
-  for (const unsigned Block : OwnerReaders.lookup(Place))
-    Work->insert(Block);
 }
 
 bool CFlowSolver::CImpl::trustedCall(CState &S, const FunctionDecl *Callee,
@@ -2780,17 +2055,7 @@ bool CFlowSolver::CImpl::trustedCall(CState &S, const FunctionDecl *Callee,
       Result.add(unknownTarget(CurrentSite));
     // (Of a class related to a listed container, an access: the entry of
     // what it points to, D3; no part of what it points to as an object.)
-    else if (IR.bListFacts && relatedAccess(Callee, Instruction, Context)) {
-      CValue Entries;
-      Entries.bStale = Result.bStale;
-      for (const CTarget Target : Result.Targets)
-        Entries.add(Target.kind() == ETarget::Place
-                        ? CTarget::make(ETarget::Place,
-                                        entryOfPlace(Target.id()),
-                                        Target.mut())
-                        : Target);
-      Result = std::move(Entries);
-    }
+    
   }
   if (Into)
     store(S, *Into, Result);
@@ -2927,14 +2192,6 @@ static const FieldDecl *captureMemberOf(const CXXRecordDecl *Closure,
   return nullptr;
 }
 
-/// Of a callee's body lowered as a closure's own root (D2), the closure's
-/// class; null of any other.
-static const CXXRecordDecl *closureOf(const CFunctionIR &Body) {
-  const auto *Method = dyn_cast_or_null<CXXMethodDecl>(Body.Owner);
-  return Body.Kind == ERootKind::Lambda && Method ? Method->getParent()
-                                                   : nullptr;
-}
-
 CValue CFlowSolver::CImpl::translated(
     CState &S, const CImpl &Other, const CValue &Object,
     const CValue &ResultObject, unsigned Context, const CValue &Value,
@@ -2952,8 +2209,6 @@ CValue CFlowSolver::CImpl::translated(
     if (const auto It = Translated.find(Id); It != Translated.end())
       return It->second;
     // (Past the budget: nothing more is made.)
-    if (bOverBudget)
-      return CValue();
     const CSolverPlace &Place = Other.Places[Id];
     CValue Result;
     if (Place.Parent < 0) {
@@ -2991,8 +2246,6 @@ CValue CFlowSolver::CImpl::translated(
             Member && !Object.Targets.empty()) {
           llvm::SmallVector<CTarget, 8> Held;
           for (const CTarget Target : Object.Targets) {
-            if (bOverBudget)
-              return CValue();
             if (Target.kind() != ETarget::Place) {
               Held.push_back(unknownTarget(CurrentSite));
               continue;
@@ -3000,7 +2253,6 @@ CValue CFlowSolver::CImpl::translated(
             bool bStale = false;
             const CValue Loaded = loadPlace(
                 S, stepPlace(Target.id(), {EStep::Field, Member, -1}), bStale);
-            spend(Loaded.Targets.size());
             for (const CTarget Each : Loaded.Targets)
               if (Each.kind() != ETarget::Null)
                 Held.push_back(Each);
@@ -3035,8 +2287,6 @@ CValue CFlowSolver::CImpl::translated(
       // (The budget's work: each target gathered; past it, nothing more.)
       llvm::SmallVector<CTarget, 8> More;
       for (const CTarget Target : Parent.Targets) {
-        if (bOverBudget)
-          return CValue();
         if (Target.kind() != ETarget::Place) {
           More.push_back(Target);
           continue;
@@ -3046,12 +2296,10 @@ CValue CFlowSolver::CImpl::translated(
           // What it held on the default's entry: what it holds here.
           bool bStale = false;
           const CValue Held = loadPlace(S, Target.id(), bStale);
-          spend(Held.Targets.size());
           for (const CTarget Each : Held.Targets)
             if (Each.kind() != ETarget::Null)
               More.push_back(Each.withMut(Each.mut() && Target.mut()));
         } else {
-          spend(1);
           const unsigned Made = stepPlace(Target.id(), Step);
           More.push_back(placeTarget(Made).withMut(Target.mut() && mutOf(Made)));
         }
@@ -3066,10 +2314,7 @@ CValue CFlowSolver::CImpl::translated(
     for (const CTarget Target : Value.Targets) {
       switch (Target.kind()) {
       case ETarget::Place: {
-        if (bOverBudget)
-          return CValue();
         const CValue Of = placeOf(Target.id());
-        spend(Of.Targets.size());
         for (const CTarget Each : Of.Targets)
           More.push_back(Each.withMut(Each.mut() && Target.mut()));
         break;
@@ -3106,313 +2351,6 @@ static bool unrelatedClasses(QualType Object, QualType Given) {
     return false;
   return Of->getCanonicalDecl() != To->getCanonicalDecl() &&
          !Of->isDerivedFrom(To) && !To->isDerivedFrom(Of);
-}
-
-bool CFlowSolver::CImpl::calleeSummary(CState &S, const FunctionDecl *Callee,
-                                      llvm::ArrayRef<CValue> Arguments,
-                                      unsigned Context, CValue &Result) {
-  // A function whose solved body (CDefaultSolutions::solutionOfCallee, with
-  // the phase rows' lists) returns only places of its own object, of what its
-  // reference parameters refer to, or of what its by-value parameters point
-  // to as it starts: those places of the object it is called on and of the
-  // arguments it is given, as they are held here. Only in a root lowered
-  // with the lists (the phase rows').
-  if (!Callee || !IR.bListFacts)
-    return false;
-  const auto *Method = dyn_cast<CXXMethodDecl>(Callee);
-  const unsigned Shift =
-      Method && Method->isImplicitObjectMemberFunction() ? 1 : 0;
-  // (Of a reference or a pointer, of any type.)
-  const QualType Returns = Callee->getReturnType();
-  if (Arguments.size() < Shift + Callee->getNumParams() ||
-      !(Returns->isReferenceType() || Returns->isPointerType()) ||
-      !summarizedAt(S, Callee, Arguments))
-    return false;
-  bool bOpen = false, bCalleeOverBudget = false;
-  const CFlowSolver *Solved =
-      Defaults.solutionOfCallee(Callee, bOpen, bCalleeOverBudget);
-  if (bCalleeOverBudget) {
-    overBudget(CSolverStats::EBudget::Callee);
-    return false;
-  }
-  // (A call of a callee whose summary is being made: the summary so far,
-  // from the empty result: the least fixed point.)
-  if (bOpen && (!Solved || !Solved->Impl->Exit.bReached)) {
-    llvm::SmallVector<const CValue *, 4> Given;
-    for (const CValue &Argument : Arguments)
-      Given.push_back(&Argument);
-    Result.bStale = derivedStale(Given);
-    return true;
-  }
-  if (!Solved || !Solved->Impl->Exit.bReached)
-    return false;
-  const CImpl &Body = *Solved->Impl;
-  // The arguments by the parameters of the body's own declaration (its
-  // definition's).
-  const auto *Owner = dyn_cast_or_null<FunctionDecl>(Body.IR.Owner);
-  if (!Owner || Owner->getNumParams() != Callee->getNumParams())
-    return false;
-  llvm::DenseMap<const Decl *, CValue> Parameters;
-  for (unsigned i = 0; i < Owner->getNumParams(); ++i)
-    Parameters[Owner->getParamDecl(i)] = Arguments[Shift + i];
-  const CXXRecordDecl *const Closure = closureOf(Body.IR);
-  bool bPlace = false;
-  for (const CTarget Target : Body.Returned.Targets) {
-    if (Target.kind() == ETarget::Null)
-      continue;
-    if (Target.kind() != ETarget::Place)
-      return false;
-    int Id = static_cast<int>(Target.id());
-    int Below = -1;
-    while (Body.Places[Id].Parent >= 0) {
-      Below = Id;
-      Id = Body.Places[Id].Parent;
-    }
-    const CPlace &Root = Body.Places[Id].Place;
-    const bool bParameter =
-        Parameters.contains(Root.anchorDecl());
-    // (Of a closure's call operator, D2: also what it captured by reference,
-    // through the closure object it is called on.)
-    if (!((Root.Root == ERoot::This && Shift) ||
-          (Root.Root == ERoot::ParamReferent && bParameter) ||
-          (Root.Root == ERoot::Local && bParameter && Below >= 0 &&
-           Body.Places[Below].Place.Path.back().Kind == EStep::Deref) ||
-          (Root.Root == ERoot::Captured && Shift &&
-           captureMemberOf(Closure, Root.anchorDecl()))))
-      return false;
-    bPlace = true;
-  }
-  if (!bPlace && !bOpen)
-    return false;
-  const CValue Translated =
-      translated(S, Body, Shift ? Arguments[0] : CValue(), CValue(), Context,
-                 Body.Returned, &Parameters, Closure);
-  // Through a reference or pointer to const, a view that can't change what it
-  // shows.
-  const QualType ResultType = Callee->getReturnType();
-  const bool bConst =
-      (ResultType->isReferenceType() || ResultType->isAnyPointerType()) &&
-      ResultType->getPointeeType().isConstQualified();
-  for (const CTarget Target : Translated.Targets)
-    Result.add(bConst ? Target.withMut(false) : Target);
-  llvm::SmallVector<const CValue *, 4> Given;
-  for (const CValue &Argument : Arguments)
-    Given.push_back(&Argument);
-  Result.bStale = derivedStale(Given);
-  return true;
-}
-
-bool CFlowSolver::CImpl::calleeConversions(
-    CState &S, const FunctionDecl *Callee, llvm::ArrayRef<CValue> Arguments,
-    unsigned Context, bool bChangeable,
-    llvm::SmallVectorImpl<std::pair<unsigned, CValue>> &Out) {
-  if (!Callee || !IR.bListFacts)
-    return false;
-  const auto *Method = dyn_cast<CXXMethodDecl>(Callee);
-  const unsigned Shift =
-      Method && Method->isImplicitObjectMemberFunction() ? 1 : 0;
-  if (Arguments.size() < Shift + Callee->getNumParams() ||
-      !summarizedAt(S, Callee, Arguments))
-    return false;
-  bool bOpen = false, bCalleeOverBudget = false;
-  const CFlowSolver *Solved =
-      Defaults.solutionOfCallee(Callee, bOpen, bCalleeOverBudget);
-  if (bCalleeOverBudget) {
-    overBudget(CSolverStats::EBudget::Callee);
-    return false;
-  }
-  if (!Solved)
-    return false;
-  const CImpl &Body = *Solved->Impl;
-  const CValue &Of = bChangeable ? Body.ConvertedChangeable : Body.Converted;
-  const auto *Owner = dyn_cast_or_null<FunctionDecl>(Body.IR.Owner);
-  if (Of.Targets.empty() || !Owner ||
-      Owner->getNumParams() != Callee->getNumParams())
-    return false;
-  llvm::DenseMap<const Decl *, CValue> Parameters;
-  for (unsigned i = 0; i < Owner->getNumParams(); ++i)
-    Parameters[Owner->getParamDecl(i)] = Arguments[Shift + i];
-  // Of each parameter, the places of what it refers to (`ParamReferent`) or
-  // points to as it starts (`Local(p).Deref`) among them, as calleeSummary
-  // reads a result's; of its object, the body's own root judges them.
-  for (unsigned i = 0; i < Owner->getNumParams(); ++i) {
-    const Decl *const Parameter = Owner->getParamDecl(i);
-    CValue Group;
-    for (const CTarget Target : Of.Targets) {
-      if (Target.kind() != ETarget::Place)
-        continue;
-      int Id = static_cast<int>(Target.id());
-      int Below = -1;
-      while (Body.Places[Id].Parent >= 0) {
-        Below = Id;
-        Id = Body.Places[Id].Parent;
-      }
-      const CPlace &Root = Body.Places[Id].Place;
-      if (Root.anchorDecl() != Parameter)
-        continue;
-      if (Root.Root == ERoot::ParamReferent ||
-          (Root.Root == ERoot::Local && Below >= 0 &&
-           Body.Places[Below].Place.Path.back().Kind == EStep::Deref))
-        Group.add(Target);
-    }
-    if (Group.Targets.empty())
-      continue;
-    Out.push_back({Shift + i, translated(S, Body,
-                                          Shift ? Arguments[0] : CValue(),
-                                          CValue(), Context, Group,
-                                          &Parameters, closureOf(Body.IR))});
-  }
-  return !Out.empty();
-}
-
-void CFlowSolver::CImpl::calleeStores(CState &S, const FunctionDecl *Callee,
-                                      llvm::ArrayRef<CValue> Arguments,
-                                      unsigned Context, const CValue *Made) {
-  if (!Callee || !IR.bListFacts)
-    return;
-  const auto *Method = dyn_cast<CXXMethodDecl>(Callee);
-  // (A construction's arguments are its parameters' only: the object it
-  // makes is \p Made.)
-  const unsigned Shift =
-      !Made && Method && Method->isImplicitObjectMemberFunction() ? 1 : 0;
-  if (Arguments.size() < Shift + Callee->getNumParams() ||
-      !summarizedAt(S, Callee, Arguments))
-    return;
-  bool bOpen = false, bCalleeOverBudget = false;
-  const CFlowSolver *Solved =
-      Defaults.solutionOfCallee(Callee, bOpen, bCalleeOverBudget);
-  if (bCalleeOverBudget) {
-    overBudget(CSolverStats::EBudget::Callee);
-    return;
-  }
-  if (!Solved)
-    return;
-  const CImpl &Body = *Solved->Impl;
-  const auto *Owner = dyn_cast_or_null<FunctionDecl>(Body.IR.Owner);
-  if (Body.ParameterStores.empty() || !Owner ||
-      Owner->getNumParams() != Callee->getNumParams())
-    return;
-  llvm::DenseMap<const Decl *, CValue> Parameters;
-  for (unsigned i = 0; i < Owner->getNumParams(); ++i)
-    Parameters[Owner->getParamDecl(i)] = Arguments[Shift + i];
-  const CValue Object = Made ? *Made : Shift ? Arguments[0] : CValue();
-  const bool bMakes = Made || (Shift && (Method->isCopyAssignmentOperator() ||
-                                         Method->isMoveAssignmentOperator()));
-  // What the body stores into each place of what it is given, as of the
-  // arguments given here, joined into those places (may-write: the body
-  // stores on some path), of the type stored (what a destination that
-  // can't be told reaches).
-  for (const auto &[Id, Value] : Body.ParameterStores) {
-    if (bOverBudget)
-      return;
-    CValue Place;
-    Place.add(Body.placeTarget(Id));
-    CValue Into = translated(S, Body, Object, CValue(), Context, Place,
-                             &Parameters, closureOf(Body.IR));
-    // (Of a closure's by-reference capture, its out-parameter: the places
-    // the closure object's reference member was bound to; a reference is
-    // never bound again, so what can't be told of it (the object's memory
-    // joined after its address was given) is no destination.)
-    if (Body.capturedOutOf(Id))
-      llvm::erase_if(Into.Targets, [](const CTarget Target) {
-        return Target.kind() != ETarget::Place;
-      });
-    const CValue Stored = translated(S, Body, Object, CValue(), Context, Value,
-                                     &Parameters, closureOf(Body.IR));
-    const QualType Type = Body.Places[Id].Type;
-    // (Into a frame object that is no cell a constructor or an assignment
-    // makes, a view of a place the phase rows follow: lost to the solver; the
-    // root is refused for the phase rule. What other functions store through
-    // their parameters, a swap's temporary, is judged by their own rows.)
-    if (!bReplaying && bMakes)
-      for (const CTarget Target : Into.Targets) {
-        if (Target.kind() != ETarget::Place || inCell(Target.id()))
-          continue;
-        const CPlace &Root = Places[Places[Target.id()].Root].Place;
-        if (Root.Root != ERoot::Local && Root.Root != ERoot::Temporary)
-          continue;
-        // (Outside the cell invariant by its shape: a union member, a virtual
-        // or repeated base, an anonymous member; or of a cell shape too large
-        // or nested too deep for the cells (NY18, the coordinator's decision).)
-        if (const QualType Object = Places[Places[Target.id()].Root].Type;
-            isConstructedCellShape(Object) && !tooLargeForCells(Object))
-          continue;
-        // (Into a listed collection's own representation, a collection moved
-        // or copied into the object: the collection itself, no view kept.)
-        if (inListedCollection(Target.id()))
-          continue;
-        if (llvm::any_of(Stored.Targets, [&](const CTarget Each) {
-              return Each.kind() == ETarget::Place &&
-                     viewStoredUncelled(Each.id());
-            })) {
-          ++Stats.PhaseUncelled;
-          if (Stats.PhaseUncelledAt.size() < 16) {
-            const QualType Object = Places[Places[Target.id()].Root].Type;
-            Stats.PhaseUncelledAt.push_back(siteLocation(CurrentSite));
-            Stats.PhaseUncelledTooLarge.push_back(
-                isConstructedCellShape(Object) && tooLargeForCells(Object));
-          }
-          break;
-        }
-      }
-    bJoining = true;
-    store(S, Into, Stored,
-          Type.isNull() ? QualType() : Type.getNonReferenceType());
-    bJoining = false;
-  }
-}
-
-bool CFlowSolver::CImpl::summarizedAt(CState &S, const FunctionDecl *Callee,
-                                      llvm::ArrayRef<CValue> Arguments) {
-  if (const auto *Method = dyn_cast<CXXMethodDecl>(Callee);
-      Method && Defaults.followedClass(Method->getParent()))
-    return true;
-  // The places of each depth, each once; the next depth what they hold (as
-  // a load reads it, without its accounting: a read of no value is the
-  // load's to count; an open cell's loader is registered, so that the call
-  // is transferred again when what it holds grows).
-  llvm::SmallVector<unsigned, 16> Pending;
-  llvm::DenseSet<unsigned> Seen;
-  auto Add = [&](const CValue &Value) {
-    for (const CTarget Target : Value.Targets)
-      if (Target.kind() == ETarget::Place && Seen.insert(Target.id()).second)
-        Pending.push_back(Target.id());
-  };
-  for (const CValue &Argument : Arguments)
-    Add(Argument);
-  while (!Pending.empty()) {
-    const unsigned Id = Pending.pop_back_val();
-    if (Defaults.followedPlace(Places[Id].Place, Places[Id].Type))
-      return true;
-    // (In a callee's body solved for its summary, what a parameter refers or
-    // points to is a caller's place: any may be followed.)
-    // (So is what a closure's call operator captured by reference, its
-    // maker's: capturedOutOf.)
-    if (IR.bCalleeBody)
-      if (const CPlace &Root = Places[Places[Id].Root].Place;
-          ((Root.Root == ERoot::ParamReferent || Root.Root == ERoot::Local) &&
-           isa_and_nonnull<ParmVarDecl>(Root.anchorDecl())) ||
-          capturedOutOf(Id))
-        return true;
-    if (!inCell(Id)) {
-      Add(memoryValue(Id));
-      continue;
-    }
-    const int Object = Places[Id].Object;
-    for (const unsigned Cell : cellsOf(Id).Cells) {
-      if (isExactObject(Object)) {
-        Add(cellValue(S, Cell));
-        continue;
-      }
-      Add(openContents(Cell));
-      if (!bReplaying && Work) {
-        auto &Loaders = OpenLoaders[Cell];
-        if (!llvm::is_contained(Loaders, ChainStart))
-          Loaders.push_back(ChainStart);
-      }
-    }
-  }
-  return false;
 }
 
 void CFlowSolver::CImpl::applyDefault(CState &S,
@@ -3495,26 +2433,6 @@ void CFlowSolver::CImpl::transfer(CState &S, unsigned Block, unsigned Index) {
         // step as an object made there (else what is done to
         // it names no member the rows can judge, where the definition makes
         // each named use of an annotated member one).)
-        if (Target.kind() == ETarget::Unknown && IR.bListFacts &&
-            Step.Kind == EStep::Field &&
-            llvm::none_of(Base.Targets, [](const CTarget &Each) {
-              return Each.kind() == ETarget::Place;
-            }))
-          if (const auto *Field =
-                  dyn_cast_or_null<FieldDecl>(Instruction.Declaration)) {
-            CPlace Last;
-            Last.Path.push_back(Step);
-            if (const auto *Class = dyn_cast<CXXRecordDecl>(Field->getParent());
-                Class && Defaults.followedPlace(Last, Field->getType())) {
-              CPlace Object;
-              Object.Root = ERoot::Heap;
-              Object.setAnchor(Instruction.Source);
-              Object.Context = Instruction.Context;
-              Object.Type = Context.getCanonicalTagType(Class);
-              Result.add(placeTarget(stepPlace(intern(Object), Step))
-                             .withMut(Target.mut() || Field->isMutable()));
-            }
-          }
         continue;
       }
       const unsigned Made = stepPlace(Target.id(), Step);
@@ -3563,28 +2481,6 @@ void CFlowSolver::CImpl::transfer(CState &S, unsigned Block, unsigned Index) {
     // the phase rows follow stored into a frame object of a cell shape too
     // large or nested too deep for the cells: lost to the solver; the root is
     // refused for the phase rule, as of a constructor's store, below.)
-    if (!bReplaying && IR.bListFacts)
-      for (const CTarget Target : Destination.Targets) {
-        if (Target.kind() != ETarget::Place || inCell(Target.id()))
-          continue;
-        const CSolverPlace &Root = Places[Places[Target.id()].Root];
-        if ((Root.Place.Root != ERoot::Local &&
-             Root.Place.Root != ERoot::Temporary) ||
-            !isConstructedCellShape(Root.Type) ||
-            !tooLargeForCells(Root.Type) || inListedCollection(Target.id()))
-          continue;
-        if (llvm::any_of(Value.Targets, [&](const CTarget Each) {
-              return Each.kind() == ETarget::Place &&
-                     viewStoredUncelled(Each.id());
-            })) {
-          ++Stats.PhaseUncelled;
-          if (Stats.PhaseUncelledAt.size() < 16) {
-            Stats.PhaseUncelledAt.push_back(siteLocation(CurrentSite));
-            Stats.PhaseUncelledTooLarge.push_back(true);
-          }
-          break;
-        }
-      }
     bInitializing = static_cast<EStore>(Instruction.Kind) == EStore::Init;
     // A member of an object being initialized has its value from here.
     if (bInitializing)
@@ -3702,17 +2598,6 @@ void CFlowSolver::CImpl::transfer(CState &S, unsigned Block, unsigned Index) {
     CValue Result;
     Result.bStale = derivedStale({&Given});
     const auto Kind = static_cast<EPointer>(Instruction.Kind);
-    if (IR.bListFacts)
-      switch (conversionOf(Instruction)) {
-      case EConversion::None:
-        break;
-      case EConversion::Converted:
-        Converted.join(Given);
-        break;
-      case EConversion::Changeable:
-        ConvertedChangeable.join(Given);
-        break;
-      }
     for (const CTarget Target : Given.Targets) {
       switch (Kind) {
       case EPointer::Base:
@@ -3741,15 +2626,6 @@ void CFlowSolver::CImpl::transfer(CState &S, unsigned Block, unsigned Index) {
         // object again, changeably unless the pointer made is to const: the
         // bytes carried it as no view (below), the cast back is the object
         // again and what is done through it is judged where it is done.)
-        if (IR.bListFacts && Target.kind() == ETarget::Place &&
-            !Instruction.Type.isNull() &&
-            Instruction.Type->getAsCXXRecordDecl() &&
-            !Places[Target.id()].Type.isNull() &&
-            Places[Target.id()].Type.getNonReferenceType()->getAsCXXRecordDecl() &&
-            !unrelatedClasses(Places[Target.id()].Type, Instruction.Type)) {
-          Result.add(Target.withMut(!Instruction.Type.isConstQualified()));
-          break;
-        }
         [[fallthrough]];
       case EPointer::ToInt:
         // An integer, or other bytes, carries the targets of the pointer it
@@ -3801,10 +2677,6 @@ void CFlowSolver::CImpl::transfer(CState &S, unsigned Block, unsigned Index) {
       }
       // (With the lists: a step by a constant zero, `&mp_M + 0`, is the same
       // place. CInstruction::bZeroStep.)
-      if (IR.bListFacts && Instruction.bZeroStep) {
-        Result.add(Target);
-        continue;
-      }
       // Somewhere in the array the pointer is into, never the same
       // element: of an element, the element `*`; of anything else,
       // somewhere in or around the object (SOLVER.md §3).
@@ -3814,26 +2686,6 @@ void CFlowSolver::CImpl::transfer(CState &S, unsigned Block, unsigned Index) {
       // to, `p[1]`, is that element of it, one place: of an element of a
       // known index, the element that far past it; of what a pointer points
       // to, its element of the offset. CInstruction::Offset.)
-      if (IR.bListFacts && Instruction.bOffsetKnown && Instruction.Offset > 0 &&
-          Instruction.Offset < (1 << 30) && !Places[Id].Place.Path.empty()) {
-        const CStep &Last = Places[Id].Place.Path.back();
-        if (Parent >= 0 && Last.Kind == EStep::Element && Last.Index >= 0 &&
-            Last.Index < (1 << 30)) {
-          Result.add(placeTarget(stepPlace(Parent,
-                                           {EStep::Element, nullptr,
-                                            Last.Index + static_cast<int>(
-                                                             Instruction.Offset)}))
-                         .withMut(Target.mut()));
-          continue;
-        }
-        if (Last.Kind == EStep::Deref) {
-          Result.add(placeTarget(stepPlace(Id, {EStep::Element, nullptr,
-                                                static_cast<int>(
-                                                    Instruction.Offset)}))
-                         .withMut(Target.mut()));
-          continue;
-        }
-      }
       // (An entry stepped is an entry.)
       if (Parent >= 0 && Places[Id].Place.Path.back().Kind == EStep::Element) {
         Result.add(placeTarget(
@@ -4034,13 +2886,7 @@ void CFlowSolver::CImpl::prepare() {
   // variable isn't tracked, by the value rules' closed list.)
   Plan = planCells(
       IR, Context, Contracts, Types,
-      IR.bListFacts ? std::function<bool(const CXXRecordDecl *,
-                                         const VarDecl *)>(
-                          [this](const CXXRecordDecl *Closure,
-                                 const VarDecl *Variable) {
-                            return !Defaults.closureWrites(Closure, Variable);
-                          })
-                    : nullptr);
+      nullptr);
   Stats.CellObjects += Plan.Objects.size();
   Stats.DeepObjects += Plan.DeepObjects;
   Stats.LargeObjects += Plan.LargeObjects;
@@ -4100,15 +2946,6 @@ void CFlowSolver::CImpl::prepare() {
     finish(Id);
   // (D1a) What the closure's makers gave its captures, as this solve's
   // values (never of a callee's body, never without the lists).
-  if (Options.Seeds && IR.bListFacts && !IR.bCalleeBody &&
-      IR.Kind == ERootKind::Lambda) {
-    for (const auto &[Member, Seed] : Options.Seeds->ByCopy)
-      SeedByCopy[Member] = seedValue(Seed);
-    for (const auto &[Variable, Seed] : Options.Seeds->Designates)
-      SeedDesignates[Variable] = seedValue(Seed);
-    for (const auto &[Variable, Seed] : Options.Seeds->Holds)
-      SeedHolds[Variable] = seedValue(Seed);
-  }
   const unsigned nBlocks = IR.Blocks.size();
   FirstSite.resize(nBlocks);
   for (unsigned Block = 0; Block < nBlocks; ++Block) {
@@ -4185,8 +3022,6 @@ void CFlowSolver::CImpl::run(unsigned Block, CState S,
     const bool bThrowing = nInstructions && Made.Instructions.back().bThrows;
     for (unsigned Index = 0; Index < nInstructions; ++Index) {
       // (Past the budget: the solve stops.)
-      if (bOverBudget)
-        return;
       if (bThrowing && Index + 1 == nInstructions)
         Before = State;
       if (!Work && Made.Instructions[Index].Op == EOp::Point)
@@ -4200,7 +3035,6 @@ void CFlowSolver::CImpl::run(unsigned Block, CState S,
         viewUses(State, At, Index);
       }
       transfer(State, At, Index);
-      spend(1);
     }
     if (!Work && At == IR.Exit)
       Exit = State;
@@ -4238,11 +3072,6 @@ void CFlowSolver::CImpl::run(unsigned Block, CState S,
 void CFlowSolver::CImpl::solve() {
   // (The meter of this solve, with the phase rows: every join, addition and
   // place of it and of the rules' verification counted.)
-  CWorkMeter *const Outer = currentWorkMeter();
-  if (IR.bListFacts)
-    currentWorkMeter() = this;
-  auto Restore =
-      llvm::make_scope_exit([Outer] { currentWorkMeter() = Outer; });
   prepare();
   const unsigned nBlocks = IR.Blocks.size();
   In.assign(nBlocks, CState());
@@ -4264,7 +3093,7 @@ void CFlowSolver::CImpl::solve() {
   // cell it loaded grew.
   std::set<unsigned> Queue{IR.Entry};
   Work = &Queue;
-  while (!Queue.empty() && !bOverBudget) {
+  while (!Queue.empty()) {
     const unsigned Block = *Queue.begin();
     Queue.erase(Queue.begin());
     if (!In[Block].bReached)
@@ -4272,12 +3101,6 @@ void CFlowSolver::CImpl::solve() {
     run(Block, In[Block], &Queue);
   }
   Work = nullptr;
-  Stats.BudgetWork = Spent;
-  Stats.BudgetPlaces = IR.bListFacts ? Places.size() - IR.Places.size() : 0;
-  // (Past the budget: no replay; the root is refused for the phase rule, a
-  // callee gives no summary.)
-  if (bOverBudget)
-    return;
   Stats.Roots = 1;
   Stats.Blocks = nBlocks;
   for (unsigned Block = 0; Block < nBlocks; ++Block) {
@@ -4300,8 +3123,6 @@ void CFlowSolver::CImpl::solve() {
     checkExact(Value);
   checkExact(Returned);
   bReplaying = false;
-  // (With the replay's own work, the rules' verification.)
-  Stats.BudgetWork = Spent;
   for (const unsigned Object : AfterSuspension) {
     ++Stats.PointersAfterSuspension;
     const CCellObject &Each = Plan.Objects[Object];
@@ -4403,97 +3224,11 @@ void CFlowSolver::release() {
   std::vector<CPointState>().swap(Impl->Points);
 }
 
-bool CFlowSolver::calleeConversions(
-    CState &S, const CInstruction &Made, bool bChangeable,
-    llvm::SmallVectorImpl<std::pair<unsigned, CValue>> &Out) {
-  if (Made.Op != EOp::Call ||
-      callNotNamed(static_cast<ECall>(Made.Kind)))
-    return false;
-  llvm::SmallVector<CValue, 4> Arguments;
-  for (const COperand &Operand : Made.Operands)
-    Arguments.push_back(Impl->valueOf(S, Operand));
-  return Impl->calleeConversions(
-      S, dyn_cast_or_null<FunctionDecl>(Made.Declaration), Arguments,
-      Made.Context, bChangeable, Out);
-}
-
 const CValue &CFlowSolver::returned() const { return Impl->Returned; }
-
-const CClosureSeeds *CFlowSolver::seeds() const {
-  return Impl->IR.bListFacts && !Impl->IR.bCalleeBody &&
-                 Impl->IR.Kind == ERootKind::Lambda
-             ? Impl->Options.Seeds
-             : nullptr;
-}
-
-bool CFlowSolver::sameSummary(const CFlowSolver &Other) const {
-  // Each target by what it names (a place by its key, its interning: the
-  // same in every solve of the root), never by its number in the solve.
-  auto Keys = [](const CImpl &Of, const CValue &Value) {
-    std::set<std::vector<uintptr_t>> Made;
-    for (const CTarget Target : Value.Targets) {
-      std::vector<uintptr_t> Key{static_cast<uintptr_t>(Target.kind()),
-                                 static_cast<uintptr_t>(Target.mut())};
-      switch (Target.kind()) {
-      case ETarget::Place: {
-        const CPlaceKey Place = keyOf(Of.Places[Target.id()].Place);
-        Key.insert(Key.end(), Place.begin(), Place.end());
-        break;
-      }
-      case ETarget::Function:
-        Key.push_back(reinterpret_cast<uintptr_t>(Of.Functions[Target.id()]));
-        break;
-      case ETarget::Unknown:
-        Key.push_back(Target.id());
-        break;
-      case ETarget::Null:
-      case ETarget::Uninit:
-        break;
-      }
-      Made.insert(std::move(Key));
-    }
-    return Made;
-  };
-  const CImpl &Left = *Impl;
-  const CImpl &Right = *Other.Impl;
-  if (Left.Exit.bReached != Right.Exit.bReached ||
-      Keys(Left, Left.Returned) != Keys(Right, Right.Returned) ||
-      Keys(Left, Left.Converted) != Keys(Right, Right.Converted) ||
-      Keys(Left, Left.ConvertedChangeable) !=
-          Keys(Right, Right.ConvertedChangeable) ||
-      Left.ParameterStores.size() != Right.ParameterStores.size())
-    return false;
-  std::map<std::vector<uintptr_t>, std::set<std::vector<uintptr_t>>> Stores;
-  for (const auto &[Id, Value] : Left.ParameterStores) {
-    const CPlaceKey Place = keyOf(Left.Places[Id].Place);
-    Stores[std::vector<uintptr_t>(Place.begin(), Place.end())] =
-        Keys(Left, Value);
-  }
-  for (const auto &[Id, Value] : Right.ParameterStores) {
-    const CPlaceKey Place = keyOf(Right.Places[Id].Place);
-    const auto It =
-        Stores.find(std::vector<uintptr_t>(Place.begin(), Place.end()));
-    if (It == Stores.end() || It->second != Keys(Right, Value))
-      return false;
-  }
-  return true;
-}
 
 const CSolverStats &CFlowSolver::stats() const { return Impl->Stats; }
 
-bool CFlowSolver::phaseCutPlace(unsigned Place) const {
-  for (int At = static_cast<int>(Place); At >= 0;
-       At = Impl->Places[static_cast<unsigned>(At)].Parent)
-    if (Impl->CutPlaces.contains(static_cast<unsigned>(At)))
-      return true;
-  return false;
-}
-
-void CFlowSolver::noteCutJudged() { ++Impl->Stats.PhaseCutsJudged; }
-
 const CFunctionIR &CFlowSolver::ir() const { return Impl->IR; }
-
-bool CFlowSolver::overBudget() const { return Impl->bOverBudget; }
 
 std::string CFlowSolver::valueText(const CValue &Value,
                                    const SourceManager &SM) const {
@@ -4569,8 +3304,7 @@ bool CFlowSolver::isExact(unsigned Place) const {
 }
 
 bool CFlowSolver::ownerOwnsOwn(unsigned Place) const {
-  return !Impl->IR.bListFacts || !Impl->frameOwner(Place) ||
-         Impl->OwnerNew.contains(Place);
+  return true;
 }
 
 CValue CFlowSolver::ownerReferent(unsigned Place) {

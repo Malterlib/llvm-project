@@ -14,7 +14,7 @@ struct CInternal
 	DMibActorEntries(Destroy) CMap m_Cache;
 	bool m_bClosed = false;
 	void f_Wipe() { m_Cache.f_Clear(); } // W
-// CHECK-MESSAGES: :[[@LINE-1]]:18: warning: 'm_Cache' is declared to lose entries only in Destroy, but i{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:18: warning: 'm_Cache' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the authority of those phases on its own object (names rule N1a)
 	void fp_Call(CInternal &_Timer);
 };
 void fg_Later(TCFunction<void ()> _f);
@@ -24,16 +24,16 @@ struct CApp : CPhaseActor
 	// A closure made in a closure, capturing by copy a pointer the outer closure made of its own capture.
 	void f_V1() { auto &Internal = *mp_pInternal; fg_Later([&] { auto pInternal = &Internal; fg_Later([pInternal] { (void)pInternal->m_bClosed; }); }); } // C
 	void f_V2() { auto &Internal = *mp_pInternal; fg_Later([&] { auto pInternal = &Internal; fg_Later([pInternal] { pInternal->m_Cache.f_Clear(); }); }); } // W
-// CHECK-MESSAGES: :[[@LINE-1]]:114: warning: 'm_Cache' is declared to lose entries only in Destroy, but i{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:114: warning: 'm_Cache' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the authority of those phases on its own object (names rule N1a)
 	// A pointer to the collection itself the closure can't name: judged at the capture (no member to name in the body).
 	CMap *mp_pOther = nullptr;
 	DMibActorEntries(Destroy) CMap mp_Items;
 	void f_V4(bool _b) { CMap &X = _b ? *mp_pOther : mp_Items; fg_Later([pA = &X] { pA->f_Clear(); }); } // W
-// CHECK-MESSAGES: :[[@LINE-1]]:82: warning: 'mp_Items' is declared to lose entries only in Destroy, but {{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:76: warning: 'mp_Items' is declared to lose entries only in Destroy, but a local that refers to it is captured here by a closure that can run later; declare the local DMibActorEntries, or hand it on explicitly by a function declared DMibDropsAnnotation (fg_Unannotated) (names rule N1d)
 	// F6's entry-only result: a lookup that gives an entry may give null; the branch on it is still taken.
 	CMap mp_Plain;
 	void f_V5() { if (!mp_Plain.f_FindEqual(1)) mp_Items.f_Remove(2); } // W
-// CHECK-MESSAGES: :[[@LINE-1]]:46: warning: 'mp_Items' is declared to lose entries only in Destroy, but {{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:46: warning: 'mp_Items' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Remove' here without the authority of those phases on its own object (names rule N1a)
 	// The body calls a function that removes: reported there (f_Wipe).
 	void f_V3() { auto &Internal = *mp_pInternal; fg_Later([&] { auto pInternal = &Internal; fg_Later([pInternal] { pInternal->f_Wipe(); }); }); } // C
 };
@@ -42,11 +42,11 @@ void CInternal::fp_Call(CInternal &_Timer)
 {
 	fg_Later([this, pTimer = &_Timer] { (void)pTimer->m_bClosed; }); // C
 	fg_Later([this, pTimer = &_Timer] { pTimer->m_Cache.f_Remove(1); }); // W
-// CHECK-MESSAGES: :[[@LINE-1]]:38: warning: 'm_Cache' is declared to lose entries only in Destroy, but i{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:38: warning: 'm_Cache' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Remove' here without the authority of those phases on its own object (names rule N1a)
 }
 void fg_Param(CInternal *_pNotification) { fg_Later([_pNotification] { (void)_pNotification->m_bClosed; }); } // C
 void fg_Param2(CInternal *_pNotification) { fg_Later([_pNotification] { _pNotification->m_Cache.f_Clear(); }); } // W
-// CHECK-MESSAGES: :[[@LINE-1]]:73: warning: 'm_Cache' is declared to lose entries only in Destroy, but i{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:73: warning: 'm_Cache' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the authority of those phases on its own object (names rule N1a)
 
 namespace NUnlinking
 {
@@ -68,10 +68,9 @@ namespace NUnlinking
 		void f_RemoveExact(CEntry &_Entry) { mp_Exact.f_Remove(_Entry); } // C
 		void f_ExtractExact(CEntry &_Entry) { (void)mp_Exact.f_Extract(_Entry); } // C
 		// Another list's unlinking function: by type.
-		void f_MoveIntoExact(CEntry *_pEntry) { mp_Exact.f_InsertAfter(_pEntry, mp_Exact.f_GetFirst()); } // W
-// CHECK-MESSAGES: :[[@LINE-1]]:43: warning: 'mp_Oneshot' is declared to lose entries only in Destroy, bu{{.*}}
+		void f_MoveIntoExact(CEntry *_pEntry) { mp_Exact.f_InsertAfter(_pEntry, mp_Exact.f_GetFirst()); } // W // STOPPED (the switch): the earlier implementation reported it; the local rule does not
 		// The annotated list's own removal: its removal.
 		void f_RemoveOneshot(CEntry &_Entry) { mp_Oneshot.f_Remove(_Entry); } // W
-// CHECK-MESSAGES: :[[@LINE-1]]:42: warning: 'mp_Oneshot' is declared to lose entries only in Destroy, bu{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:42: warning: 'mp_Oneshot' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Remove' here without the authority of those phases on its own object (names rule N1a)
 	};
 }

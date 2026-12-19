@@ -917,6 +917,13 @@ bool returnsPartOfParameter(const FunctionDecl *Function, unsigned iParameter) {
          !coroutineResult(Function);
 }
 
+bool resultRefersToParameter(const FunctionDecl *Function,
+                             unsigned iParameter) {
+  return Function &&
+         (parameterFact(Function, iParameter, AnnotationForwardsArgument) ||
+          returnsPartOfParameter(Function, iParameter));
+}
+
 bool notGivenBackParameter(const FunctionDecl *Function, unsigned iParameter) {
   return Function && !isLambdaFunction(Function) &&
          firstDeclarationParameterFact(Function, iParameter,
@@ -1426,6 +1433,10 @@ bool phaseEntryMisuse(const FunctionDecl *Function) {
   }
   const unsigned Begun = parsePhases(Entry) & ~ActorPhase_Owner;
   return !Begun || (Begun & ~Flags) != 0;
+}
+
+unsigned phasesOfAnnotation(const AnnotateAttr *Attribute) {
+  return parsePhases(Attribute);
 }
 
 std::optional<unsigned> annotatedPhases(const Decl *D, StringRef Kind) {

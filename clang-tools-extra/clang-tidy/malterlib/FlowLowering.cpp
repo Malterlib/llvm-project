@@ -46,64 +46,6 @@
 
 namespace clang::tidy::malterlib::flow {
 
-/// Whether \p Made is a new object: a `new` expression, or a
-/// call of ConstructionFunctions (`fg_Construct()`, `std::make_shared<T>()`),
-/// through parentheses, implicit conversions and temporaries.
-static bool madeFromNewObject(const Expr *Made) {
-  while (Made) {
-    Made = Made->IgnoreParenImpCasts();
-    if (const auto *Temporary = dyn_cast<MaterializeTemporaryExpr>(Made))
-      Made = Temporary->getSubExpr();
-    else if (const auto *Bound = dyn_cast<CXXBindTemporaryExpr>(Made))
-      Made = Bound->getSubExpr();
-    else if (const auto *Cast = dyn_cast<CXXFunctionalCastExpr>(Made))
-      Made = Cast->getSubExpr();
-    else
-      break;
-  }
-  if (isa_and_nonnull<CXXNewExpr>(Made))
-    return true;
-  const auto *Call = dyn_cast_or_null<CallExpr>(Made);
-  return Call && isConstructionFunction(Call->getDirectCallee());
-}
-
-/// EOwnerValue of a call (\p bConstruct: a construction) of \p Callee: by
-/// the declarations of its class and parameters (referringOwner), never by
-/// a name.
-static EOwnerValue ownerValueOf(bool bConstruct, const FunctionDecl *Callee) {
-  const auto *Method = dyn_cast_or_null<CXXMethodDecl>(Callee);
-  QualType Referred;
-  if (!Method || !referringOwner(Method->getParent(), &Referred))
-    return EOwnerValue::None;
-  auto Owner = [](QualType Type) {
-    return referringOwner(
-        Type.getNonReferenceType()->getAsCXXRecordDecl());
-  };
-  if (bConstruct) {
-    if (!isa<CXXConstructorDecl>(Method))
-      return EOwnerValue::None;
-    return Method->getNumParams() >= 1 &&
-                   Owner(Method->getParamDecl(0)->getType())
-               ? EOwnerValue::Copy
-               : EOwnerValue::Made;
-  }
-  if (!Method->isImplicitObjectMemberFunction())
-    return EOwnerValue::None;
-  if (Method->getOverloadedOperator() == OO_Equal &&
-      Method->getNumParams() == 1 &&
-      Owner(Method->getParamDecl(0)->getType()))
-    return EOwnerValue::Assign;
-  const QualType Result = Method->getReturnType();
-  QualType Gives;
-  if (Method->isConst() && !Result->isReferenceType() &&
-      referringOwner(Result->getAsCXXRecordDecl(), &Gives) &&
-      !Referred.isNull() && !Gives.isNull() &&
-      Referred.getCanonicalType().getUnqualifiedType() ==
-          Gives.getCanonicalType().getUnqualifiedType())
-    return EOwnerValue::Share;
-  return EOwnerValue::None;
-}
-
 
 namespace {
 
@@ -411,11 +353,11 @@ public:
   /// The question of the solve's need, asked of the final lowering.
   CNeedQuestion *Need = nullptr;
   /// Puts on each instruction which views of annotated declarations it forms
-  /// are const by the old engine's condition (CInstruction::ConstViews).
+  /// are const by the const-view condition (CInstruction::ConstViews).
   void markConstViews();
   /// Puts on the IR the facts the rule of the members that never change
   /// reads (LOWERING.md §19): the locals malterlib-cast-away-const's peeling
-  /// follows (PeeledLocals), the old engine's const twins of list A3 / A4 of
+  /// follows (PeeledLocals), the const twins of list A3 / A4 of
   /// each call (ConstTwins), the members a holder operation changes
   /// (HolderChanged).
   void markFixedFacts();
@@ -423,14 +365,6 @@ public:
   /// initializer: that member (CInstruction::DefaultMember), for the members
   /// that never change and the phase rows.
   void markDefaultMembers();
-  void markListEffects();
-  /// Of \p Made, a call of \p Callee on an object of class type \p Object
-  /// that isn't a listed container: what it does to a listed container if
-  /// the object is a view of one (it holds a changeable reference or pointer
-  /// to one) and if it is an iterator of one, each a fact of its receiver
-  /// (CInstruction::ListEffects).
-  void markHandleEffects(CInstruction &Made, const FunctionDecl *Callee,
-                         const CMemberCall &Call, QualType Object);
   /// Of a first lowering that found resume registrations: where their
   /// callbacks run, which a second lowering splices.
   bool hasRegistrations() const { return !Registrations.empty(); }
@@ -940,8 +874,6 @@ private:
   llvm::DenseMap<const CoroutineSuspendExpr *, unsigned> RegistrationSplices;
   /// The promise calls of the `co_return`s.
   llvm::DenseSet<const CallExpr *> CoreturnCalls;
-  /// The promise calls `co_yield`s make (CInstruction::bYield).
-  llvm::DenseSet<const CallExpr *> YieldCalls;
   /// Of each `await_resume` call, the function the await's operand calls
   /// directly (CInstruction::Awaited).
   llvm::DenseMap<const Expr *, const FunctionDecl *> AwaitedOf;
@@ -1400,7 +1332,7 @@ static DynTypedNode parentOf(const DynTypedNodeList &Parents,
   return Parents[Parents.size() - 1];
 }
 
-/// The parent of \p Node, as the old engine's walk takes it.
+/// The parent of \p Node for the walk of a view's formation (parentOf).
 static DynTypedNode formationParent(const DynTypedNode &Node,
                                     ASTContext &Context) {
   const auto Parents = Context.getParents(Node);
@@ -1409,8 +1341,6 @@ static DynTypedNode formationParent(const DynTypedNode &Node,
   return parentOf(Parents, Context);
 }
 
-/// Whether \p S is in a statement that discards its value (the old engine's
-/// `discards`).
 /// Whether the number \p Number is a constant zero (a `ptradd` by it is no
 /// step).
 static bool constantZero(const Expr *Number, const ASTContext &Context) {
@@ -1421,6 +1351,7 @@ static bool constantZero(const Expr *Number, const ASTContext &Context) {
   return Known && Known->isZero();
 }
 
+/// Whether \p Child is in a position of \p S that discards its value.
 static bool discardsChild(const Stmt *S, const Stmt *Child) {
   if (!S || !Child)
     return false;
@@ -1449,11 +1380,10 @@ static bool discardsChild(const Stmt *S, const Stmt *Child) {
 namespace {
 
 /// THE condition of a const view (CONTRACTS.md §2.5.0, 2026-12-03; SOLVER.md
-/// §9): the old engine's, taken from its code (its
-/// walks of a slot's and a collection's uses). A view of
-/// the declaration an expression names is const only where the walk from that
-/// expression through its parents meets one of the old engine's exemptions;
-/// nothing else makes a view const.
+/// §9): a view of the declaration an expression names is const only where the
+/// walk from that expression through its parents (of a slot's or a
+/// collection's uses) meets one of the exemptions below; nothing else makes a
+/// view const.
 class COldFormation {
 public:
   /// \p Root: the declaration whose code is judged (its body, member
@@ -1494,7 +1424,7 @@ private:
   bool walk(const Expr *E, const ValueDecl *Declared, bool bCollection,
             bool bStatic) {
     const Stmt *At = E;
-    // The old engine reports a use it has climbed from more than 32 times.
+    // A use climbed from more than 32 times forms a view that isn't const.
     for (int Depth = 0; Depth <= 32; ++Depth) {
       const DynTypedNode Parent = up(DynTypedNode::create(*At));
       if (const auto *Variable = Parent.get<VarDecl>()) {
@@ -1676,8 +1606,7 @@ private:
 private:
   /// The parent of \p Node: the one it has in the root's own code (its body,
   /// member initializers or initializer, as written: of a braced list its
-  /// semantic form), as the old engine takes parents from the body it judges;
-  /// else the translation unit's.
+  /// semantic form); else the translation unit's.
   DynTypedNode up(const DynTypedNode &Node) {
     if (!Root)
       return formationParent(Node, Context);
@@ -3782,16 +3711,6 @@ void CLowering::lowerElement(unsigned Ctx, const Stmt *S) {
   if (stackNearlyExhausted())
     return withStack([&] { lowerElement(Ctx, S); });
   COperand Result = lowerStmt(Ctx, S);
-  // (With the lists, an integer constant's value: IR.Constants.)
-  if (Stats.Lists && Result.Kind == EOperand::Number && Result.Id == 0)
-    if (const auto *Value = dyn_cast<Expr>(S);
-        Value && !Value->isValueDependent() &&
-        Value->getType()->isIntegralOrEnumerationType())
-      if (std::optional<llvm::APSInt> Known =
-              Value->getIntegerConstantExpr(Context)) {
-        IR.Constants.push_back(*Known);
-        Result.Id = static_cast<unsigned>(IR.Constants.size());
-      }
   if (isa<Expr>(S))
     Values[{Ctx, S}] = Result;
   // A temporary made by what its place is of begins when that is done:
@@ -4505,12 +4424,6 @@ COperand CLowering::capturePlace(unsigned Ctx, const LambdaExpr *Lambda,
     const auto *Self = dyn_cast<ParmVarDecl>(Captured);
     const bool bSelf = bRoot && Self && Self->isExplicitObjectParameter() &&
                        Self->getType()->isReferenceType() && Field;
-    // (Of the phase rows (H3): an init-capture by reference of a local named
-    // whole, `[&rp = p]`, is a by-reference capture of that local.)
-    if (bRoot && Stats.Lists)
-      if (const VarDecl *Local = initCapturedLocal(Init))
-        return rootPlace(ERoot::Captured,
-                         referredByCapture(Lambda->getLambdaClass(), Local));
     if (Capture.getCaptureKind() == LCK_ByRef &&
         !(Init && Init->isInitCapture()) && !bSelf) {
       // By reference: in the body of a lambda that leaves, what it refers
@@ -4841,7 +4754,7 @@ static llvm::SmallVector<QualType, 1> ownTypesOf(const Stmt *Source) {
       continue;
     }
     // A local reference or pointer by what it names where it is made once
-    // and never assigned (the old engine's localNamedSource); past `*` of
+    // and never assigned (localNamedSource); past `*` of
     // the address of an object, that object.
     if (const auto *Ref = dyn_cast<DeclRefExpr>(E))
       if (const auto *Local = dyn_cast<VarDecl>(Ref->getDecl());
@@ -5110,12 +5023,6 @@ void CLowering::suspensionRoles(const Stmt *Subtree) {
               pastFullExpression(Return->getPromiseCall())))
         CoreturnCalls.insert(Call);
     }
-    // A `co_yield`'s own promise call.
-    if (const auto *Yield = dyn_cast<CoyieldExpr>(S))
-      if (const Expr *Operand = Yield->getOperand())
-        if (const auto *Call =
-                dyn_cast<CallExpr>(Operand->IgnoreImplicit()->IgnoreParens()))
-          YieldCalls.insert(Call);
     if (const auto *Loop = dyn_cast<CXXForRangeStmt>(S)) {
       if (Loop->getEndStmt())
         RangeLoops[Loop->getEndStmt()] = Loop;
@@ -5245,8 +5152,8 @@ COperand CLowering::call(unsigned Ctx, const CallExpr *E) {
                             anchorOf(Ctx, E));
     return compute(Ctx, E, {});
   }
-  // Clang's address-of is an address taken, as `&` (isBuiltinAddressOf, the
-  // old engine's test of the value form). A function only named like one
+  // Clang's address-of is an address taken, as `&` (isBuiltinAddressOf). A
+  // function only named like one
   // (isAddressOfCall: `addressof`, `__addressof`, `fg_AddressOf` in any
   // namespace) is a call given the ADDRESS of its argument (argumentsOf,
   // the effects pass's AddressOf use): the argument's object is taken, what
@@ -5354,7 +5261,7 @@ COperand CLowering::call(unsigned Ctx, const CallExpr *E) {
     Made.OperandOwnTypes.push_back(ownTypesOf(Source));
   Made.Awaited = AwaitedOf.lookup(E);
   Made.AwaitedOperandType = AwaitedCalls.lookup(E);
-  // The old engine's name rule, of each operand as it is written
+  // The name rule, of each operand as it is written
   // (DMibKeepsGivenFunction C1 (c), (d)).
   Made.JudgedName = callTargetName(E);
   if (!Made.JudgedName.empty())
@@ -5383,7 +5290,6 @@ COperand CLowering::call(unsigned Ctx, const CallExpr *E) {
   Made.Callee = CalleeValue;
   // A `co_return`'s own promise call (the pass decides row 8 (d) on the IR).
   Made.bCoreturn = CoreturnCalls.contains(E);
-  Made.bYield = Stats.Lists && YieldCalls.contains(E);
   const COperand Object =
       isa_and_nonnull<CXXDestructorDecl>(Callee) && !Arguments.empty()
           ? Arguments.front()
@@ -5831,7 +5737,6 @@ COperand CLowering::unconsted(unsigned Ctx, const Expr *E,
   Made.bUntracedPlace = Trace.bUntracedPlace;
   // (With the lists: what it gives of a whole object of another class is
   // somewhere inside it, for the phase rows.)
-  Made.bUnconstInside = Stats.Lists != nullptr;
   return {EOperand::Register, Register};
 }
 
@@ -5906,7 +5811,7 @@ COperand CLowering::castOf(unsigned Ctx, const CastExpr *E) {
   case CK_LValueToRValue:
     // A constant read without an odr-use is its value (review 6's #2); a
     // function or member it designates was formed where it was initialized
-    // (reported there once, as the old engine does), not here.
+    // (reported there once), not here.
     if (const APValue *Constant = nonOdrConstant(Operand);
         Constant && !E->getType()->isRecordType())
       return constantValue(Ctx, E, *Constant, E->getType(), {}, nullptr,
@@ -7228,17 +7133,6 @@ COperand CLowering::of(unsigned Ctx, const ArraySubscriptExpr *S) {
   const COperand Stepped = {EOperand::Register,
                             emitResult(EOp::PtrAdd, Ctx, S, false, {},
                                        {Pointer, IndexValue})};
-  // (Its constant offset, whatever its width, for the phase rows.)
-  if (Stats.Lists)
-    if (std::optional<llvm::APSInt> Known =
-            Index->getIntegerConstantExpr(Context);
-        Known && Known->getSignificantBits() <= 64) {
-      CInstruction &Made = IR.Blocks[Current].Instructions.back();
-      Made.Offset = Known->isSigned()
-                        ? Known->getSExtValue()
-                        : static_cast<int64_t>(Known->getZExtValue());
-      Made.bOffsetKnown = Known->isSigned() || Known->getActiveBits() <= 63;
-    }
   return derefOf(Ctx, S, Stepped);
 }
 
@@ -8680,299 +8574,14 @@ bool CLowering::run() {
   canonical();
   IR.markAmbiguousLocals();
   markConstViews();
-  if (Stats.bFixedFacts || Stats.Lists)
+  if (Stats.bFixedFacts)
     markDefaultMembers();
   if (Stats.bFixedFacts)
     markFixedFacts();
-  if (Stats.Lists)
-    markListEffects();
   return !bGraphFailed;
 }
 
-void CLowering::markListEffects() {
-  // Of a closure: its captures of the own object other than `this`, a
-  // pointer to it or a reference to it the maker proves by what it is made
-  // from (isOwnActorObject, the own-object predicate, at the capture's
-  // initializer in the maker's code): `[pThis]` of `auto pThis = m_pThis`.
-  if (Root.Kind == ERootKind::Lambda && Root.Lambda)
-    for (const auto &[Capture, Init] :
-         llvm::zip(Root.Lambda->captures(), Root.Lambda->capture_inits())) {
-      if (!Capture.capturesVariable() || !Init)
-        continue;
-      const FieldDecl *Field = captureField(Root.Lambda, Capture.getCapturedVar());
-      if (!Field)
-        continue;
-      const QualType Type = Field->getType();
-      const QualType Referent =
-          Type->isPointerType()     ? Type->getPointeeType()
-          : Type->isReferenceType() ? Type.getNonReferenceType()
-                                    : QualType();
-      if (Referent.isNull() || !Referent->getAsCXXRecordDecl() ||
-          !isOwnActorObject(Init, &Context))
-        continue;
-      IR.OwnObjectCaptures.insert(Field);
-    }
-  if (Root.Kind == ERootKind::Lambda && Root.Lambda &&
-      !runsWhereItIs(Root.Lambda, Context) &&
-      !madeWhereItsTypeIsUsed(Root.Lambda, Context))
-    IR.bNeverMade = true;
-  IR.bListFacts = true;
-  IR.bAnyBodilessHolder = Stats.Lists->bAnyBodilessHolder;
-  // Of a closure: the constructor or destructor that makes it and runs it
-  // before it ends.
-  if (Root.Kind == ERootKind::Lambda && Root.Lambda && Root.Lambda->getBody() &&
-      !inDeferredLambda(Root.Lambda->getBody(), Context))
-    if (const auto *Making = dyn_cast_or_null<CXXMethodDecl>(
-            enclosingPhaseFunction(Root.Lambda->getBody(), Context));
-        Making && isa<CXXConstructorDecl, CXXDestructorDecl>(Making))
-      IR.MadeIn = Making->getParent();
-  // Of each call and construct lowered from an expression: by the callee's
-  // declaration, the operands it consumes or binds to an rvalue reference,
-  // and what it does to each operand that is a listed container
-  // (listEffectOf, the one closed list of the configuration's lists).
-  for (CBlock &Block : IR.Blocks)
-    for (CInstruction &Made : Block.Instructions) {
-      if ((Made.Op != EOp::Call && Made.Op != EOp::Construct) ||
-          !isa_and_nonnull<Expr>(Made.Source))
-        continue;
-      const auto *Callee = dyn_cast_or_null<FunctionDecl>(Made.Declaration);
-      if (!Callee)
-        continue;
-      const auto *Method = dyn_cast<CXXMethodDecl>(Callee);
-      // The operand the first parameter is given: past the implicit object.
-      const unsigned Shift = Made.Op == EOp::Call && Method &&
-                                     Method->isImplicitObjectMemberFunction()
-                                 ? 1
-                                 : 0;
-      // (Not of a const rvalue, which can't be moved from: a `const &&`
-      // qualifier, an rvalue reference to const.)
-      if (Shift && !Made.Operands.empty() &&
-          Method->getRefQualifier() == RQ_RValue && !Method->isConst())
-        Made.RvalueBound |= 1u;
-      for (unsigned k = Shift; k < Made.Operands.size() && k < 32; ++k)
-        if (k - Shift < Callee->getNumParams())
-          if (const QualType Type = Callee->getParamDecl(k - Shift)->getType();
-              Type->isRValueReferenceType() &&
-              !Type.getNonReferenceType().isConstQualified())
-            Made.RvalueBound |= 1u << k;
-      // The objects a swap or an exchange replaces whole, each as the operand
-      // it was lowered from (as HolderChanged's).
-      for (const Expr *Object : replacedObjects(cast<Expr>(Made.Source)))
-        for (unsigned k = 0; k < Made.OperandSources.size() && k < 32; ++k)
-          if (const auto *Source =
-                  dyn_cast_or_null<Expr>(Made.OperandSources[k]);
-              Source && Source->IgnoreParenImpCasts() ==
-                            Object->IgnoreParenImpCasts()) {
-            Made.Replaced |= 1u << k;
-            break;
-          }
-      if (const auto *Called = dyn_cast<CallExpr>(cast<Expr>(Made.Source)))
-        Made.bStandardInert = standardCallsNothing(Called);
-      // An owner's access, by its declaration (the owner's list entry and
-      // what it is declared to give), whether its body is here or not
-      // (Assignment 91 item 3).
-      // (Of a `pointer`-kind owner, referredAccessOf: what it refers to, the
-      // same step, which the rows' own-object predicate takes as a
-      // pointer's.)
-      if (Made.Op == EOp::Call && Method)
-        if (QualType Owned = ownerAccessOf(Callee);
-            !Owned.isNull() ||
-            !(Owned = referredAccessOf(Callee)).isNull()) {
-          Made.bOwnerAccess = true;
-          IR.OwnedTypes[Context.getCanonicalTagType(Method->getParent())
-                            .getTypePtr()] = Owned;
-        } else if (Method->isConst() &&
-                   !ownedType(Method->getParent()).isNull())
-          Made.bOwnerOther = true;
-      Made.OwnerValue = ownerValueOf(Made.Op == EOp::Construct, Callee);
-      // Made from a new object: the construction's first
-      // argument a `new` or a call of ConstructionFunctions.
-      if (Made.OwnerValue == EOwnerValue::Made)
-        if (const auto *Construction =
-                dyn_cast_or_null<CXXConstructExpr>(
-                    dyn_cast_or_null<Expr>(Made.Source));
-            Construction && Construction->getNumArgs() >= 1)
-          Made.bOwnerNew = madeFromNewObject(Construction->getArg(0));
-      // (A call of ConstructionFunctions whose result is such an owner makes
-      // it, from a new object.)
-      if (Made.OwnerValue == EOwnerValue::None && Made.Op == EOp::Call &&
-          isConstructionFunction(Callee) &&
-          referringOwner(Callee->getReturnType()->getAsCXXRecordDecl())) {
-        Made.OwnerValue = EOwnerValue::Made;
-        Made.bOwnerNew = true;
-      }
-      const CMemberCall Call = memberCallOf(Made.Source, true);
-      // The object a member function is called on, as written.
-      if (Shift && !Made.Operands.empty()) {
-        QualType Object = !Made.ObjectType.isNull()
-                              ? Made.ObjectType.getNonReferenceType()
-                              : Context.getCanonicalTagType(
-                                    Method->getParent());
-        // A function of a base of a listed container called on it,
-        // `mp_List.f_ClearBase()`: the listed container, as written (the
-        // lists name the functions of its bases too).
-        if (!isListedContainer(Object, Context) && Call)
-          if (const Expr *Written = Call->getImplicitObjectArgument()) {
-            QualType Type = Written->IgnoreParenImpCasts()->getType();
-            if (Call->isArrow() && Type->isPointerType())
-              Type = Type->getPointeeType();
-            if (isListedContainer(Type.getNonReferenceType(), Context))
-              Object = Type.getNonReferenceType();
-          }
-        if (isListedContainer(Object, Context)) {
-          CListUse Use;
-          Use.Callee = Callee;
-          Use.Call = Call;
-          Use.Operand = EListOperand::Object;
-          Use.Receiver = EListReceiver::Collection;
-          Use.Collection = Object;
-          const CListEffect Effect = listEffectOf(Use, *Stats.Lists, Context);
-          Made.ListEffects.push_back(
-              {0, Effect.Effect, EListReceiver::Collection, Effect.Parameter,
-               Effect.Key,
-               Effect.Effect == EListEffect::MovesElements &&
-                   isRemovingName(Method, Stats.Lists->RemovingMethods)});
-          // (The operand its key is given as; the operand of the key an
-          // insertion adds the entry by.)
-          auto OperandOf = [&](const Expr *Key) {
-            for (unsigned k = 1; Key && k < Made.OperandSources.size() &&
-                                 k < Made.Operands.size();
-                 ++k)
-              if (const auto *Given =
-                      dyn_cast_or_null<Expr>(Made.OperandSources[k]);
-                  Given && Given->IgnoreParenImpCasts() ==
-                               Key->IgnoreParenImpCasts())
-                return static_cast<int>(k);
-            return -1;
-          };
-          Made.ListEffects.back().KeyOperand = OperandOf(Effect.Key);
-          // (Its result an entry of it, not the collection.)
-          Made.ListEffects.back().bGivesEntry = givesEntry(Effect);
-          if (Call)
-            Made.ListEffects.back().AddsKeyOperand =
-                OperandOf(insertedKeyOf(Call, true));
-          // The argument it unlinks an entry it is given from whatever list
-          // holds it (EntryUnlinkingMethods): an entry, not a listed
-          // container, so not among the arguments below.
-          for (unsigned k = 1; k < Made.Operands.size(); ++k) {
-            CListUse Given;
-            Given.Callee = Callee;
-            Given.Call = Call;
-            Given.Operand = EListOperand::Argument;
-            Given.iParameter = k - 1;
-            Given.Collection = Object;
-            const CListEffect Unlinks =
-                listEffectOf(Given, *Stats.Lists, Context);
-            if (Unlinks.Effect == EListEffect::UnlinksEntry)
-              Made.ListEffects.push_back({k, Unlinks.Effect,
-                                          EListReceiver::Collection,
-                                          Unlinks.Parameter, nullptr});
-          }
-        } else {
-          markHandleEffects(Made, Callee, Call, Object);
-          // The list judgement follows the object, not the type written at
-          // the call (a base reference, a base pointer, a cast to a base of a
-          // listed container: `rBase.f_Clear()`): what removes, moves the
-          // elements of or consumes its object by the lists, as of a
-          // collection of the written class; the rows judge it only where
-          // the object's places are a collection they follow of a class
-          // derived from it. So of what gives it away by the call itself
-          // (given a callable, virtual, its result what isn't followed):
-          // the lists' row of the function, not of its written class.
-          CListUse Use;
-          Use.Callee = Callee;
-          Use.Call = Call;
-          Use.Operand = EListOperand::Object;
-          Use.Receiver = EListReceiver::Collection;
-          Use.Collection = Object;
-          const CListEffect Effect = listEffectOf(Use, *Stats.Lists, Context);
-          if (Effect.Effect == EListEffect::Removes ||
-              Effect.Effect == EListEffect::MovesElements ||
-              Effect.Effect == EListEffect::Consumes ||
-              Effect.Effect == EListEffect::GivenCallable ||
-              Effect.Effect == EListEffect::Virtual ||
-              Effect.Effect == EListEffect::GivesUnfollowed)
-          {
-            Made.ListEffects.push_back(
-                {0, Effect.Effect, EListReceiver::Collection, Effect.Parameter,
-                 Effect.Key,
-                 Effect.Effect == EListEffect::MovesElements &&
-                     isRemovingName(Method, Stats.Lists->RemovingMethods)});
-            Made.ListEffects.back().bWrittenUnlisted = true;
-          }
-        }
-      }
-      if (Method && Method->isExplicitObjectMemberFunction() &&
-          !Made.Operands.empty())
-        if (const auto *Given = dyn_cast_or_null<Expr>(
-                Made.OperandSources.empty() ? nullptr
-                                            : Made.OperandSources[0]);
-            Given &&
-            !isListedContainer(Given->getType().getNonReferenceType(), Context))
-          markHandleEffects(Made, Callee, Call,
-                            Given->getType().getNonReferenceType());
-      // Each argument that is one (of an explicit object member function,
-      // its object too: its first parameter).
-      for (unsigned k = Shift; k < Made.Operands.size(); ++k) {
-        const auto *Given = dyn_cast_or_null<Expr>(
-            k < Made.OperandSources.size() ? Made.OperandSources[k] : nullptr);
-        if (!Given || !isListedContainer(Given->getType().getNonReferenceType(),
-                                         Context))
-          continue;
-        CListUse Use;
-        Use.Callee = Callee;
-        Use.Call = Call;
-        Use.Given = Given;
-        Use.Receiver = EListReceiver::Collection;
-        Use.Collection = Given->getType().getNonReferenceType();
-        if (Method && Method->isExplicitObjectMemberFunction() && k == 0)
-          Use.Operand = EListOperand::Object;
-        else {
-          Use.Operand = EListOperand::Argument;
-          Use.iParameter = k - Shift;
-        }
-        const CListEffect Effect = listEffectOf(Use, *Stats.Lists, Context);
-        Made.ListEffects.push_back(
-            {k, Effect.Effect, EListReceiver::Collection, Effect.Parameter,
-             Effect.Key, false,
-             // (An argument's Lookup: a function of FreshKeyFunctions.)
-             Use.Operand == EListOperand::Argument &&
-                 Effect.Effect == EListEffect::Lookup});
-        // (An iterator a free `begin(Container)` makes of it: an entry.)
-        Made.ListEffects.back().bGivesEntry =
-            Effect.Effect == EListEffect::MakesIterator && givesEntry(Effect);
-      }
-    }
-}
 
-void CLowering::markHandleEffects(CInstruction &Made,
-                                  const FunctionDecl *Callee,
-                                  const CMemberCall &Call, QualType Object) {
-  const auto *Class = Object->getAsCXXRecordDecl();
-  if (!Class || !Class->hasDefinition())
-    return;
-  CListUse Use;
-  Use.Callee = Callee;
-  Use.Call = Call;
-  Use.Operand = EListOperand::Object;
-  // A view: it holds a changeable reference or pointer to a listed
-  // container (viewOf).
-  if (const CXXRecordDecl *Viewed = viewedCollection(Object, Context)) {
-    Use.Receiver = EListReceiver::View;
-    Use.Collection = Context.getCanonicalTagType(Viewed);
-    const CListEffect Effect = listEffectOf(Use, *Stats.Lists, Context);
-    Made.ListEffects.push_back(
-        {0, Effect.Effect, EListReceiver::View, nullptr, nullptr});
-  }
-  // An iterator: what it does as one (removing by name, another of its
-  // class), whatever the class is.
-  Use.Receiver = EListReceiver::Iterator;
-  Use.Collection = QualType();
-  Use.IteratorClass = Class->getDefinition();
-  const CListEffect Effect = listEffectOf(Use, *Stats.Lists, Context);
-  Made.ListEffects.push_back(
-      {0, Effect.Effect, EListReceiver::Iterator, nullptr, nullptr});
-}
 
 void CLowering::markFixedFacts() {
   // A local reference with a slot and a pointer local, followed as the
@@ -9074,8 +8683,7 @@ void CLowering::markConstViews() {
         Named = Ref->getDecl();
       else if (const auto *Member = dyn_cast<MemberExpr>(At))
         Named = Member->getMemberDecl();
-      // A structured binding names the member its binding designates, as the
-      // old engine takes a use of it.
+      // A structured binding names the member its binding designates.
       if (const auto *Binding = dyn_cast_or_null<BindingDecl>(Named))
         if (const auto *Bound = dyn_cast_or_null<MemberExpr>(
                 Binding->getBinding() ? Binding->getBinding()->IgnoreImplicit()
@@ -9125,19 +8733,19 @@ void CLowering::markConstViews() {
     return Pattern && Pattern->hasBody();
   };
   // Whether operand k of a direct call or a construct is a local variable
-  // lent for the call alone (CInstruction::LentOperands): the old engine's
-  // condition for a local bound to a parameter (`keptBeyondCall`), with the
-  // constness of the view decided as ConstViews decides it. With
-  // bLentByDeclaration (malterlib-actor-phase's KeptConstParameters), by the
-  // callee's DECLARATION alone, whether a body of it (or of an override a
-  // call that dispatches can run) is in the translation unit or not
-  // (Assignment 91 item 3, design B): a reference parameter not declared
-  // DMibKeepsArgument keeps nothing (the axiom of RULES §0, then checked in
-  // the callee's own body: ESite::ConstParameterKept; an override must be
-  // declared as what it overrides; a const taken away there is
-  // malterlib-cast-away-const's). Without it, no function the call can run
-  // has a body here: the callee, and of a call that dispatches, every
-  // override of it the object can be of.
+  // lent for the call alone (CInstruction::LentOperands): the condition for
+  // a local bound to a parameter (`keptBeyondCall`), with the constness of
+  // the view decided as ConstViews decides it. With bLentByDeclaration
+  // (malterlib-actor-phase's KeptConstParameters), by the callee's
+  // DECLARATION alone, whether a body of it (or of an override a call that
+  // dispatches can run) is in the translation unit or not (Assignment 91
+  // item 3, design B): a reference parameter not declared DMibKeepsArgument
+  // keeps nothing (the axiom of RULES §0, then checked in the callee's own
+  // body: ESite::ConstParameterKept; an override must be declared as what it
+  // overrides; a const taken away there is malterlib-cast-away-const's).
+  // Without it, no function the call can run has a body here: the callee,
+  // and of a call that dispatches, every override of it the object can be
+  // of.
   auto Lent = [&](const CInstruction &Made, unsigned k) {
     const COperand &Given = Made.Operands[k];
     if ((Made.Op != EOp::Call && Made.Op != EOp::Construct) ||
@@ -9214,7 +8822,7 @@ void CLowering::markConstViews() {
         if (const auto *Member = dyn_cast_or_null<ValueDecl>(Made.Declaration);
             annotatedDeclaration(Member)) {
           // Lowered from a structured binding's expression, per use: the use
-          // names the member (as the old engine takes it).
+          // names the member.
           const Stmt *Scope = Made.Source;
           for (unsigned At = Made.Context, Steps = 0;
                At < Contexts.size() && Steps < 64; ++Steps) {
@@ -9506,7 +9114,7 @@ void CLowering::foldReferences() {
       for (CInstruction &Made : Block.Instructions) {
         // The slot's bind, `decl`, loads; the `deref`s of its loads. The bind
         // stays as the formation of a view where it is written (CONTRACTS.md
-        // §2.5.0, 2026-12-03: bound, a leaving unless the old engine's
+        // §2.5.0, 2026-12-03: bound, a leaving unless the const-view
         // condition makes it const).
         if (Made.Target.Kind == EOperand::Place &&
             Folded.count(Made.Target.Id) &&
@@ -11095,8 +10703,7 @@ bool changedByOtherSpecialization(const FunctionDecl *Operator,
   if (!Template || !Captured)
     return false;
   // Each name of it, and whether one is stored into (an assignment, a step):
-  // the old engine's condition takes the left side of an assignment for a
-  // store, not a view.
+  // the left side of an assignment is a store, not a view.
   struct CNames : RecursiveASTVisitor<CNames> {
     const VarDecl *Captured;
     llvm::SmallVector<const DeclRefExpr *, 4> Found;
@@ -11143,7 +10750,13 @@ bool changedByOtherSpecialization(const FunctionDecl *Operator,
 bool calledOnlyInPlace(const LambdaExpr *Lambda, ASTContext &Context) {
   if (!Lambda)
     return false;
-  if (isCalledInPlace(Lambda, Context))
+  // A coroutine lambda's frame outlives the call that starts it (D3).
+  if (const CXXMethodDecl *Pattern = Lambda->getCallOperator();
+      Pattern && isa_and_nonnull<CoroutineBodyStmt>(Pattern->getBody()))
+    return false;
+  // Called where it is written, in any spelling (also one whose body is a
+  // root of its own: inPlaceOperator, not only inlinedOperator).
+  if (inPlaceOperator(Lambda, Context))
     return true;
   // The initializer of a local variable, through what only makes or keeps
   // the closure object; or an argument bound to a parameter declared
@@ -11174,7 +10787,8 @@ bool calledOnlyInPlace(const LambdaExpr *Lambda, ASTContext &Context) {
     }
     if (Parents.size() != 1 || !Made ||
         !isa<MaterializeTemporaryExpr, CXXBindTemporaryExpr, ImplicitCastExpr,
-             ParenExpr, ExprWithCleanups, CXXConstructExpr>(Made))
+             ParenExpr, ExprWithCleanups, CXXConstructExpr,
+             CXXFunctionalCastExpr>(Made))
       return false;
     Given = Made;
   }
@@ -11417,7 +11031,6 @@ std::unique_ptr<CFunctionIR> lowerRoot(const CRoot &Root, ASTContext &Context,
     Unused.ConstFacts = Stats.ConstFacts;
     Unused.bFixedFacts = Stats.bFixedFacts;
     Unused.bLentByDeclaration = Stats.bLentByDeclaration;
-    Unused.Lists = Stats.Lists;
     Unused.Exclusions = Exclusions;
     CLowering Second(Root, Context, *Again, Unused, &Lowering.Decisions);
     Second.Need = Need;

@@ -23,10 +23,9 @@ namespace NHolderBodiless
 		void f_Normal()
 		{
 			fg_ClearHolder(mp_Holder); // the removal is in the callee's unit
-			mp_Owner.f_Reset(); // W: a non-const member function of a holder without a body is a change at the call
-// CHECK-MESSAGES-STORE: :[[@LINE-1]]:4: warning: 'm_Items' is declared to lose entries only in Destroy{{.*}}
+			mp_Owner.f_Reset(); // C: a non-const member function of a holder without a body is a change at the call [switch R2: reported where the rule puts it]
 			mp_Holder = CHolder{}; // W: the holder assigned, a removal here
-// CHECK-MESSAGES-STORE: :[[@LINE-1]]:4: warning: 'm_Items' is declared to lose entries only in Destroy{{.*}}
+// CHECK-MESSAGES-STORE: :[[@LINE-1]]:4: warning: 'm_Items' is declared to lose entries only in Destroy, but what holds it is assigned here without the authority of those phases on its own object (names rule N2)
 		}
 #endif
 	};
@@ -35,12 +34,12 @@ namespace NHolderBodiless
 	void fg_ClearHolder(CHolder &_Holder)
 	{
 		_Holder.m_Items.f_Clear(); // W: reported in this unit
-// CHECK-MESSAGES-CALLEE: :[[@LINE-1]]:3: warning: 'm_Items' is declared to lose entries only in Destroy{{.*}}
+// CHECK-MESSAGES-CALLEE: :[[@LINE-1]]:3: warning: 'm_Items' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the authority of those phases on its own object (names rule N1a)
 	}
 	void CHolderOwner::f_Reset()
 	{
 		m_Holder.m_Items.f_Clear(); // W
-// CHECK-MESSAGES-CALLEE: :[[@LINE-1]]:3: warning: 'm_Items' is declared to lose entries only in Destroy{{.*}}
+// CHECK-MESSAGES-CALLEE: :[[@LINE-1]]:3: warning: 'm_Items' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the authority of those phases on its own object (names rule N1a)
 	}
 #endif
 }

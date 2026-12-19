@@ -20,21 +20,21 @@ struct CApp : CPhaseActor
 {
 	DMibActorEntries(Destroy) CMap mp_Items;
 	void f_C1() { CRefPlain Ref(*this); const_cast<CMap *>(Ref.m_p)->f_Clear(); } // W (control)
-// CHECK-MESSAGES: :[[@LINE-1]]:38: warning: 'mp_Items' is declared to lose entries only in Destroy, but {{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:38: warning: the const of a collection is cast away here, through a view the names rule can't follow to its name (names rule N1f)
 	void f_C2() { CRefBase Ref(*this); const_cast<CMap *>(Ref.m_p)->f_Clear(); } // W
-// CHECK-MESSAGES: :[[@LINE-1]]:37: warning: 'mp_Items' is declared to lose entries only in Destroy, but {{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:37: warning: the const of a collection is cast away here, through a view the names rule can't follow to its name (names rule N1f)
 	void f_C3() { CRefDtor Ref(*this); const_cast<CMap *>(Ref.m_p)->f_Clear(); } // W
-// CHECK-MESSAGES: :[[@LINE-1]]:37: warning: 'mp_Items' is declared to lose entries only in Destroy, but {{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:37: warning: the const of a collection is cast away here, through a view the names rule can't follow to its name (names rule N1f)
 	void f_C7() { CRefInBase Ref(*this); const_cast<CMap *>(Ref.m_p)->f_Clear(); } // W
-// CHECK-MESSAGES: :[[@LINE-1]]:39: warning: 'mp_Items' is declared to lose entries only in Destroy, but {{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:39: warning: the const of a collection is cast away here, through a view the names rule can't follow to its name (names rule N1f)
 	void f_C10() { CRefMutable Ref(*this); const_cast<CMap *>(Ref.m_p)->f_Clear(); } // W
-// CHECK-MESSAGES: :[[@LINE-1]]:41: warning: 'mp_Items' is declared to lose entries only in Destroy, but {{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:41: warning: the const of a collection is cast away here, through a view the names rule can't follow to its name (names rule N1f)
 	void f_C11() { CRefDerivedOwn Ref(*this); const_cast<CMap *>(Ref.m_p)->f_Clear(); } // W
-// CHECK-MESSAGES: :[[@LINE-1]]:44: warning: 'mp_Items' is declared to lose entries only in Destroy, but {{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:44: warning: the const of a collection is cast away here, through a view the names rule can't follow to its name (names rule N1f)
 	void f_P2() { CRefCopy Ref(*this); CRefCopy Copy(Ref); const_cast<CMap *>(Copy.m_p)->f_Clear(); } // W
-// CHECK-MESSAGES: :[[@LINE-1]]:57: warning: 'mp_Items' is declared to lose entries only in Destroy, but {{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:57: warning: the const of a collection is cast away here, through a view the names rule can't follow to its name (names rule N1f)
 	void f_P4() { CRefDtor Ref(*this); CRefDtor Copy(Ref); const_cast<CMap *>(Copy.m_p)->f_Clear(); } // W (an implicit copy)
-// CHECK-MESSAGES: :[[@LINE-1]]:57: warning: 'mp_Items' is declared to lose entries only in Destroy, but {{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:57: warning: the const of a collection is cast away here, through a view the names rule can't follow to its name (names rule N1f)
 	// Only read through the kept view: no report.
 	void f_R1() { CRefBase Ref(*this); (void)Ref.m_p->f_FindSmallestKey(); } // C
 	void f_R2() { CRefInBase Ref(*this); (void)Ref.m_p->f_FindSmallestKey(); } // C

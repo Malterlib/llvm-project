@@ -1,9 +1,7 @@
 // RUN: %check_clang_tidy -std=c++23-or-later %s malterlib-actor-phase %t -- -config="{CheckOptions: {malterlib.OptionsFile: '%S/Inputs/ClangTidyOptions.yaml'}}" -- -I %S/Inputs
 
-// The budget bounds everything the phase rows do for a root, the replay and
-// the rules' verification included, through the meter in the values' join and addition and the places' steps
-// (CWorkMeter). The a74 shape with eight link fields: refused within a second (the verification's loads after a
-// solve under the budget are counted too).
+// The a74 shape with eight link fields (a walk the earlier implementation refused by its work budget): the local
+// rule judges the removal at once.
 #include "malterlib-actor-phase.h"
 using namespace NMib::NConcurrency;
 struct CLink { CLink *m_p0 = nullptr; CLink *m_p1 = nullptr; CLink *m_p2 = nullptr; CLink *m_p3 = nullptr; CLink *m_p4 = nullptr; CLink *m_p5 = nullptr; CLink *m_p6 = nullptr; CLink *m_p7 = nullptr; };
@@ -23,7 +21,7 @@ struct CApp : CPhaseActor {
 	void f_Walk(int _n) {
 		CState *pState = mp_States.f_FindEqual(1); CLink **ppSlot = &pState->m_Tree.m_pRoot;
 		for (int i = 0; i < _n; ++i) switch (i % 8) {
-		case 0: ppSlot = CTree::fs_Descend0(*ppSlot); break;
+		case 0: ppSlot = CTree::fs_Descend0(*ppSlot); break; // C [switch R5]
 		case 1: ppSlot = CTree::fs_Descend1(*ppSlot); break;
 		case 2: ppSlot = CTree::fs_Descend2(*ppSlot); break;
 		case 3: ppSlot = CTree::fs_Descend3(*ppSlot); break;
@@ -32,8 +30,7 @@ struct CApp : CPhaseActor {
 		case 6: ppSlot = CTree::fs_Descend6(*ppSlot); break;
 		case 7: ppSlot = CTree::fs_Descend7(*ppSlot); break;
 		}
-// (Refused where the work passes the budget, inside the loop.)
-// CHECK-MESSAGES: :{{2[6-9]|3[0-4]}}:{{[0-9]+}}: warning: 'f_Walk' is not analysed by the malterlib checks because it uses code whose solve exceeds the phase rule's work budget {{.*}}
-		mp_States.f_Clear(); // (refused: the work budget)
+		mp_States.f_Clear(); // W: not in Destroy
+// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_States' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the authority of those phases on its own object (names rule N1a)
 	}
 };

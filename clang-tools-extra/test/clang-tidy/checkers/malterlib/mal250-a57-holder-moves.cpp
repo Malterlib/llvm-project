@@ -38,7 +38,7 @@ namespace NHolderMoves
 	void fg_Keep(CState const &_State);
 	void fg_Consume(CState &&_State) { CState Moved = fg_Move(_State); } // C: given to be moved from; the caller's binding is the move
 	void fg_Steal(CState &_State) { CState Moved = fg_Move(_State); } // W: H47, a holder given by non-const reference moved out
-// CHECK-MESSAGES: :[[@LINE-1]]:49: warning: 'm_Items' is declared to lose entries only in Destroy, but i{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:49: warning: 'm_Items' is declared to lose entries only in Destroy, but what holds it is moved out here without the authority of those phases on its own object (names rule N2)
 
 	struct CApp : NMib::NConcurrency::CPhaseActor
 	{
@@ -46,42 +46,42 @@ namespace NHolderMoves
 		CState mp_Other;
 		TCUniquePointer<CState> mp_pState;
 
-		CState &fp_State() { return mp_State; } // W: a holder returned changeable (Assignment 67 A2; the rows, in the default union since Assignment 73)
-// CHECK-MESSAGES: :[[@LINE-1]]:24: warning: 'm_Items' is returned here by non-const reference or pointer{{.*}}
-		CState *fp_StatePtr() { return &mp_State; } // W: the same
-// CHECK-MESSAGES: :[[@LINE-1]]:27: warning: 'm_Items' is returned here by non-const reference or pointer{{.*}}
+		CState &fp_State() { return mp_State; } // C: a holder returned changeable (Assignment 67 A2; the rows, in the default union since Assignment 73) [switch R1: a holder handed on keeps its annotation]
+		CState *fp_StatePtr() { return &mp_State; } // C: the same [switch R1: a holder handed on keeps its annotation]
 
 		void f_Accessor() { CState Moved = fg_Move(fp_State()); } // W: A1, H31
-// CHECK-MESSAGES: :[[@LINE-1]]:38: warning: 'm_Items' is declared to lose entries only in Destroy, but i{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:38: warning: 'm_Items' is declared to lose entries only in Destroy, but what holds it is moved out here without the authority of those phases on its own object (names rule N2)
 		void f_PointerAccessor() { CState Moved = fg_Move(*fp_StatePtr()); } // W: H33
-// CHECK-MESSAGES: :[[@LINE-1]]:45: warning: 'm_Items' is declared to lose entries only in Destroy, but i{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:45: warning: 'm_Items' is declared to lose entries only in Destroy, but what holds it is moved out here without the authority of those phases on its own object (names rule N2)
 		void f_LocalFromAccessor() { auto *p = fp_StatePtr(); CState Moved = fg_Move(*p); } // W: H34
-// CHECK-MESSAGES: :[[@LINE-1]]:72: warning: 'm_Items' is declared to lose entries only in Destroy, but i{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:72: warning: 'm_Items' is declared to lose entries only in Destroy, but what holds it is moved out here without the authority of those phases on its own object (names rule N2)
 		void f_Owned() { CState Old = fg_Move(*mp_pState.f_Get()); } // W: Z03
-// CHECK-MESSAGES: :[[@LINE-1]]:33: warning: 'm_Items' is declared to lose entries only in Destroy, but i{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:33: warning: 'm_Items' is declared to lose entries only in Destroy, but what holds it is moved out here without the authority of those phases on its own object (names rule N2)
 		void f_OwnedLocal() { auto *p = mp_pState.f_Get(); CState Old = fg_Move(*p); } // W: Z04
-// CHECK-MESSAGES: :[[@LINE-1]]:67: warning: 'm_Items' is declared to lose entries only in Destroy, but i{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:67: warning: 'm_Items' is declared to lose entries only in Destroy, but what holds it is moved out here without the authority of those phases on its own object (names rule N2)
 		void f_OwnedIndex() { CState Moved = fg_Move(mp_pState.f_Get()[0]); } // W: H67
-// CHECK-MESSAGES: :[[@LINE-1]]:40: warning: 'm_Items' is declared to lose entries only in Destroy, but i{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:40: warning: 'm_Items' is declared to lose entries only in Destroy, but what holds it is moved out here without the authority of those phases on its own object (names rule N2)
 		void f_RvalueLocal() { auto &&rState = fg_Move(mp_State); CState Moved(fg_Move(rState)); } // W: A3, H64
-// CHECK-MESSAGES: :[[@LINE-1]]:68: warning: 'm_Items' is declared to lose entries only in Destroy, but i{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:74: warning: 'm_Items' is declared to lose entries only in Destroy, but what holds it is moved out here without the authority of those phases on its own object (names rule N2)
 		void f_Given() { fg_Take(fg_Move(mp_State)); } // W: any function's `&&` parameter
-// CHECK-MESSAGES: :[[@LINE-1]]:20: warning: 'm_Items' is declared to lose entries only in Destroy, but i{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:28: warning: 'm_Items' is declared to lose entries only in Destroy, but what holds it is moved out here without the authority of those phases on its own object (names rule N2)
 		void f_Cast() { CState Moved = static_cast<CState &&>(mp_State); } // W: control (H63)
-// CHECK-MESSAGES: :[[@LINE-1]]:34: warning: 'm_Items' is declared to lose entries only in Destroy, but i{{.*}}
-		void f_Assigned() { mp_Other = fg_Move(mp_State); } // W: mp_Other assigned and mp_State moved out, one diagnostic at one place (H59)
-// CHECK-MESSAGES: :[[@LINE-1]]:23: warning: 'm_Items' is declared to lose entries only in Destroy, but i{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:34: warning: 'm_Items' is declared to lose entries only in Destroy, but what holds it is moved out here without the authority of those phases on its own object (names rule N2)
+		void f_Assigned() { mp_Other = fg_Move(mp_State); } // C: mp_Other assigned and mp_State moved out, one diagnostic at one place (H59)
+// CHECK-MESSAGES: :[[@LINE-1]]:23: warning: 'm_Items' is declared to lose entries only in Destroy, but what holds it is assigned here without the authority of those phases on its own object (names rule N2)
+// CHECK-MESSAGES: :[[@LINE-2]]:34: warning: 'm_Items' is declared to lose entries only in Destroy, but what holds it is moved out here without the authority of those phases on its own object (names rule N2)
 		void f_Conditional() { CState Moved = fg_Move(fg_Cond() ? mp_State : mp_Other); } // W
-// CHECK-MESSAGES: :[[@LINE-1]]:41: warning: 'm_Items' is declared to lose entries only in Destroy, but i{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:41: warning: 'm_Items' is declared to lose entries only in Destroy, but what holds it is moved out here without the authority of those phases on its own object (names rule N2)
 		void f_Reference() { auto &rState = mp_State; CState Moved = fg_Move(rState); } // W
-// CHECK-MESSAGES: :[[@LINE-1]]:64: warning: 'm_Items' is declared to lose entries only in Destroy, but i{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:64: warning: 'm_Items' is declared to lose entries only in Destroy, but what holds it is moved out here without the authority of those phases on its own object (names rule N2)
 
 		void f_Local() { CState Local; CState Moved = fg_Move(Local); } // C: a local holder of its own
 		void f_Copy() { CState Copy = mp_State; CState Moved = fg_Move(Copy); } // C: a copy
 		void f_ConstGiven() { fg_Keep(fg_Move(mp_State)); } // C: bound to a reference to const, not moved from
 		void f_Read() { CState const &rState = mp_State; (void)rState.m_Other; } // C
 		DMibActorPhase(Destroy) void f_InPhase() { CState Moved = fg_Move(mp_State); } // C: in its phase
-		DMibActorPhase(Destroy) void f_InPhaseAccessor() { CState Moved = fg_Move(fp_State()); } // C: in its phase
+		DMibActorPhase(Destroy) void f_InPhaseAccessor() { CState Moved = fg_Move(fp_State()); } // W: in its phase [switch R3 section 6 / D7]
+// CHECK-MESSAGES: :[[@LINE-1]]:69: warning: 'm_Items' is declared to lose entries only in Destroy, but what holds it is moved out here without the authority of those phases on its own object (names rule N2)
 	};
 
 	struct CFlagApp : NMib::NConcurrency::CPhaseActor
@@ -89,6 +89,6 @@ namespace NHolderMoves
 		CFlagged mp_Flags;
 		CFlagged &fp_Flags() { return mp_Flags; }
 		void f_Flag() { CFlagged Moved = fg_Move(fp_Flags()); } // W: the flag taken
-// CHECK-MESSAGES: :[[@LINE-1]]:36: warning: moving the object out takes 'm_bDestroyed', the flag of a phase, {{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:36: warning: 'm_bDestroyed', the flag of a phase, which is only ever set to true, is held by what is moved out here (names rule N2, the flags)
 	};
 }

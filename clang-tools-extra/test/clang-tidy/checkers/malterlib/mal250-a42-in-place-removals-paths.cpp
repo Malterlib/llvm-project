@@ -32,17 +32,17 @@ namespace NV
 		DMibActorEntries(Destroy) TCList<CE> mp_List;
 		DMibActorEntriesOf(mp_List) CE *mp_pCurrent = nullptr;
 		void f_ThisArrow(int _Key) { CE *p = mp_List.f_Find(_Key); fg_Visit(_Key, [&](int) { this->mp_List.f_Compact(); mp_pCurrent = p; }); } // W (Assignment 60 item 4b: f_Compact is on RemovingMethods)
-// CHECK-MESSAGES-NEW: :[[@LINE-1]]:88: warning: 'mp_List' is declared to lose entries only in Destroy, but is changed here in 'f_ThisArrow{{.*}}
+// CHECK-MESSAGES-NEW: :[[@LINE-1]]:88: warning: 'mp_List' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Compact' here without the authority of those phases on its own object (names rule N1a)
 		void f_ThisPointer(int _Key) { CE *p = mp_List.f_Find(_Key); CApp *pThis = this; fg_Visit(_Key, [&](int) { pThis->mp_List.f_Compact(); mp_pCurrent = p; }); } // W (as above)
-// CHECK-MESSAGES-NEW: :[[@LINE-1]]:110: warning: 'mp_List' is declared to lose entries only in Destroy, but is changed here in 'f_ThisPointer{{.*}}
+// CHECK-MESSAGES-NEW: :[[@LINE-1]]:110: warning: 'mp_List' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Compact' here without the authority of those phases on its own object (names rule N1a)
 		void f_GivenReference(int _Key) { CE *p = mp_List.f_Find(_Key); fg_VisitL(mp_List, [&](int) { mp_pCurrent = p; }); } // W (and a phase report)
-// CHECK-MESSAGES-NEW: :[[@LINE-1]]:67: warning: 'mp_List' is given here by non-const reference or pointer to{{.*}}
+// CHECK-MESSAGES-NEW: :[[@LINE-1]]:77: warning: 'mp_List' is declared to lose entries only in Destroy, but it is given here by non-const reference or pointer to 'fg_VisitL', whose parameter '_L', which doesn't declare it DMibActorEntries; declare it, or hand it on explicitly by a function declared DMibDropsAnnotation (fg_Unannotated) (names rule N1d)
 // CHECK-MESSAGES-NEW: :[[@LINE-2]]:111: warning: 'mp_pCurrent' is declared to point to an entry of 'mp_List' {{.*}}
 		void f_GivenPointer(int _Key) { CE *p = mp_List.f_Find(_Key); fg_VisitP(&mp_List, [&](int) { mp_pCurrent = p; }); } // W (and a phase report)
-// CHECK-MESSAGES-NEW: :[[@LINE-1]]:65: warning: 'mp_List' is given here by non-const reference or pointer to{{.*}}
+// CHECK-MESSAGES-NEW: :[[@LINE-1]]:76: warning: 'mp_List' is declared to lose entries only in Destroy, but it is given here by non-const reference or pointer to 'fg_VisitP', whose parameter '_pL', which doesn't declare it DMibActorEntries; declare it, or hand it on explicitly by a function declared DMibDropsAnnotation (fg_Unannotated) (names rule N1d)
 // CHECK-MESSAGES-NEW: :[[@LINE-2]]:110: warning: 'mp_pCurrent' is declared to point to an entry of 'mp_List' {{.*}}
 		void f_GivenTemplate(int _Key) { CE *p = mp_List.f_Find(_Key); fg_VisitList(mp_List, [&](int) { mp_pCurrent = p; }); } // W (and a phase report)
-// CHECK-MESSAGES-NEW: :[[@LINE-1]]:66: warning: 'mp_List' is given here by non-const reference or pointer to{{.*}}
+// CHECK-MESSAGES-NEW: :[[@LINE-1]]:79: warning: 'mp_List' is declared to lose entries only in Destroy, but it is given here by non-const reference or pointer to 'fg_VisitList', whose parameter '_List', which doesn't declare it DMibActorEntries; declare it, or hand it on explicitly by a function declared DMibDropsAnnotation (fg_Unannotated) (names rule N1d)
 // CHECK-MESSAGES-NEW: :[[@LINE-2]]:113: warning: 'mp_pCurrent' is declared to point to an entry of 'mp_List' {{.*}}
 		void f_GivenConst(int _Key) { CE *p = mp_List.f_Find(_Key); fg_VisitLC(mp_List, [&](int) { mp_pCurrent = p; }); } // C
 		void f_ConstCall(int _Key) { CE *p = mp_List.f_Find(_Key); fg_Visit(_Key, [&](int) { (void)mp_List.f_Count(); mp_pCurrent = p; }); } // C

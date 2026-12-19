@@ -1,0 +1,409 @@
+//===--- LocalEntries.cpp - clang-tidy ------------------------------------===//
+//
+// Part of the LLVM Project, under the Apache License v2.0 with LLVM Exceptions.
+// See https://llvm.org/LICENSE.txt for license information.
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+//
+//===----------------------------------------------------------------------===//
+
+#include "LocalEntries.h"
+#include "ActorAnnotations.h"
+#include "CoroutineUtils.h"
+#include "clang/AST/DeclTemplate.h"
+#include "clang/AST/ExprCXX.h"
+
+using namespace clang;
+
+namespace clang::tidy::malterlib::flow {
+
+const AnnotateAttr *localAnnotation(const Decl *D, llvm::StringRef Name) {
+  if (!D)
+    return nullptr;
+  for (const Decl *Each : D->redecls())
+    for (const auto *Annotation : Each->specific_attrs<AnnotateAttr>())
+      if (Annotation->getAnnotation() == Name)
+        return Annotation;
+  // A parameter of an instantiated function: as its pattern declares it.
+  if (const auto *Parameter = dyn_cast<ParmVarDecl>(D))
+    if (const auto *Function =
+            dyn_cast_or_null<FunctionDecl>(Parameter->getDeclContext()))
+      if (const FunctionDecl *Pattern =
+              Function->getTemplateInstantiationPattern();
+          Pattern && Pattern != Function &&
+          Parameter->getFunctionScopeIndex() < Pattern->getNumParams())
+        return localAnnotation(
+            Pattern->getParamDecl(Parameter->getFunctionScopeIndex()), Name);
+  return nullptr;
+}
+
+std::optional<unsigned> localEntriesPhases(const Decl *D) {
+  if (const std::optional<unsigned> Phases =
+          annotatedPhases(D, AnnotationActorEntries))
+    return Phases;
+  // A member of a container that declares its element by annotation (not
+  // one the lists name): from the annotation itself.
+  const AnnotateAttr *Attribute = localAnnotation(D, AnnotationActorEntries);
+  if (!Attribute)
+    return std::nullopt;
+  QualType Type;
+  if (const auto *Function = dyn_cast<FunctionDecl>(D))
+    Type = Function->getReturnType();
+  else if (const auto *Value = dyn_cast<ValueDecl>(D))
+    Type = Value->getType();
+  if (Type.isNull())
+    return std::nullopt;
+  Type = Type.getNonReferenceType();
+  if (Type->isPointerType())
+    Type = Type->getPointeeType();
+  if (Type->getAsCXXRecordDecl() &&
+      localAnnotatedContainer(Type->getAsCXXRecordDecl()).first)
+    return phasesOfAnnotation(Attribute);
+  return std::nullopt;
+}
+
+/// The declaration an annotation \p Name of a member function is, if one.
+static std::optional<CLocalDeclared> declarationOf(llvm::StringRef Name) {
+  if (Name == "malterlib-removes-entries")
+    return CLocalDeclared{"removes", "", "DMibRemovesEntries"};
+  if (Name == "malterlib-gives-entry")
+    return CLocalDeclared{"gives", "", "DMibGivesEntry"};
+  if (Name == "malterlib-gives-entry-key")
+    return CLocalDeclared{"gives", "key", "DMibGivesEntryKey"};
+  if (Name == "malterlib-gives-view")
+    return CLocalDeclared{"gives", "view", "DMibGivesView"};
+  if (Name == "malterlib-adds-entry")
+    return CLocalDeclared{"adds", "", "DMibAddsEntry"};
+  if (Name == "malterlib-keeps-entries")
+    return CLocalDeclared{"keeps", "", "DMibKeepsEntries"};
+  return std::nullopt;
+}
+
+std::optional<CLocalDeclared>
+localDeclaredEntries(const FunctionDecl *Function) {
+  for (int Steps = 0; Function && Steps < 4; ++Steps) {
+    for (const FunctionDecl *Each : Function->redecls())
+      for (const auto *Annotation : Each->specific_attrs<AnnotateAttr>())
+        if (const std::optional<CLocalDeclared> Declared =
+                declarationOf(Annotation->getAnnotation()))
+          return Declared;
+    Function = Function->getTemplateInstantiationPattern();
+  }
+  return std::nullopt;
+}
+
+/// The string argument of \p Annotation, or empty.
+static llvm::StringRef annotationText(const AnnotateAttr *Annotation) {
+  if (!Annotation || Annotation->args_size() == 0)
+    return llvm::StringRef();
+  const auto *Text =
+      dyn_cast<StringLiteral>((*Annotation->args_begin())->IgnoreImplicit());
+  return Text ? Text->getString() : llvm::StringRef();
+}
+
+std::pair<const CXXRecordDecl *, unsigned>
+localAnnotatedContainer(const CXXRecordDecl *Record) {
+  for (int Depth = 0; Record && Depth < 4; ++Depth) {
+    const CXXRecordDecl *Pattern = Record;
+    if (const auto *Made = dyn_cast<ClassTemplateSpecializationDecl>(Record))
+      Pattern = Made->getSpecializedTemplate()->getTemplatedDecl();
+    else if (const CXXRecordDecl *Member =
+                 Record->getInstantiatedFromMemberClass())
+      Pattern = Member;
+    for (const CXXRecordDecl *Each : {Record, Pattern})
+      for (const auto *Annotation : Each->specific_attrs<AnnotateAttr>()) {
+        if (Annotation->getAnnotation() == "malterlib-entry-iterator")
+          return {Record, LocalNoElement};
+        if (Annotation->getAnnotation() != "malterlib-entry-container")
+          continue;
+        // The template parameter named by the annotation.
+        const llvm::StringRef Parameter = annotationText(Annotation);
+        const ClassTemplateDecl *Template = Pattern->getDescribedClassTemplate();
+        if (const auto *Made = dyn_cast<ClassTemplateSpecializationDecl>(Record))
+          Template = Made->getSpecializedTemplate();
+        unsigned Index = LocalNoElement;
+        if (Template)
+          for (unsigned k = 0; k < Template->getTemplateParameters()->size();
+               ++k)
+            if (Template->getTemplateParameters()->getParam(k)->getName() ==
+                Parameter)
+              Index = k;
+        return {Record, Index};
+      }
+    Record = dyn_cast<CXXRecordDecl>(Record->getDeclContext());
+  }
+  return {nullptr, 0};
+}
+
+/// The annotation that says what the lists say of a function they name, or
+/// null.
+static const char *listedKind(EListEffect Effect) {
+  switch (Effect) {
+  case EListEffect::Removes:
+  case EListEffect::MovesElements:
+  case EListEffect::Consumes:
+    return "removes";
+  case EListEffect::Adds:
+    return "adds";
+  case EListEffect::MakesIterator:
+  case EListEffect::MakesView:
+  case EListEffect::ElementAccess:
+  case EListEffect::Lookup:
+    return "gives";
+  // (Harmless is what the lists say of what they don't name.)
+  case EListEffect::Harmless:
+  case EListEffect::ConstObject:
+  case EListEffect::MakesValue:
+  case EListEffect::Copies:
+  case EListEffect::IsCollection:
+  case EListEffect::GivesUnfollowed:
+  case EListEffect::Virtual:
+  case EListEffect::GivenCallable:
+  case EListEffect::NotListed:
+  case EListEffect::UnlinksEntry:
+    return nullptr;
+  }
+  return nullptr;
+}
+
+/// The effect a declaration \p Declared gives \p Method.
+static EListEffect declaredEffect(const CLocalDeclared &Declared,
+                                  const FunctionDecl *Method) {
+  if (Declared.Kind == "removes")
+    return EListEffect::Removes;
+  if (Declared.Kind == "adds")
+    return EListEffect::Adds;
+  if (Declared.Kind == "keeps")
+    return EListEffect::Harmless;
+  if (Declared.Kind != "gives")
+    return EListEffect::NotListed;
+  if (Declared.Argument == "key")
+    return EListEffect::Lookup;
+  if (Declared.Argument == "view")
+    return EListEffect::MakesView;
+  const QualType Result = Method->getReturnType();
+  if (!Result->isReferenceType() && !Result->isPointerType() &&
+      Result->getAsCXXRecordDecl())
+    return EListEffect::MakesIterator;
+  return EListEffect::ElementAccess;
+}
+
+CListEffect localEffectOf(const CListUse &Use, const CLocalEntriesConfig &Config,
+                          const ASTContext &Context,
+                          const CXXMethodDecl **Conflict,
+                          std::string *ConflictText) {
+  const auto *Method = dyn_cast_or_null<CXXMethodDecl>(Use.Callee);
+  const bool bObject = Method && Use.Operand == EListOperand::Object;
+  const std::optional<CLocalDeclared> Declared =
+      bObject ? localDeclaredEntries(Method) : std::nullopt;
+  // (A constructor, the destructor and an assignment are what the class's
+  // operations do, by the same rules with or without the lists.)
+  const bool bOperation =
+      Method && (isa<CXXConstructorDecl, CXXDestructorDecl>(Method) ||
+                 Method->isCopyAssignmentOperator() ||
+                 Method->isMoveAssignmentOperator());
+  if (bObject && !Config.Lists && !bOperation &&
+      localAnnotatedContainer(Method->getParent()).first) {
+    CListEffect Effect;
+    Effect.Effect = Declared ? declaredEffect(*Declared, Method)
+                    : Method->isConst() ? EListEffect::ConstObject
+                                        : EListEffect::NotListed;
+    return Effect;
+  }
+  if (!Config.Lists) {
+    CListEffect Effect;
+    Effect.Effect = Declared ? declaredEffect(*Declared, Method)
+                    : !Method || Method->isConst() ? EListEffect::ConstObject
+                                                   : EListEffect::NotListed;
+    return Effect;
+  }
+  const CListEffect Listed = listEffectOf(Use, *Config.Lists, Context);
+  const char *Kind = listedKind(Listed.Effect);
+  // A container that declares its element: what it doesn't declare and the
+  // lists don't name isn't declared (a const function keeps entries).
+  if (!Declared) {
+    if (bObject && !bOperation && !Kind &&
+        Listed.Effect == EListEffect::Harmless &&
+        localAnnotatedContainer(Method->getParent()).first &&
+        !Method->isConst()) {
+      CListEffect Effect;
+      Effect.Effect = EListEffect::NotListed;
+      return Effect;
+    }
+    return Listed;
+  }
+  if (!Kind) {
+    CListEffect Effect;
+    Effect.Effect = declaredEffect(*Declared, Method);
+    return Effect;
+  }
+  // (A function that adds and gives an entry, `operator[]`, is both: only
+  // removing against keeping is a disagreement.)
+  if ((Declared->Kind == "removes") == (llvm::StringRef(Kind) == "removes"))
+    return Listed;
+  if (Conflict)
+    *Conflict = Method;
+  if (ConflictText)
+    *ConflictText =
+        "'" + Method->getNameAsString() + "' is declared " +
+        Declared->Macro.str() + ", but the options' lists say it " +
+        (llvm::StringRef(Kind) == "removes" ? "removes entries"
+                                            : "keeps every entry") +
+        "; a declaration and the lists must agree (a configuration error) "
+        "(names rule, declarations)";
+  CListEffect Effect;
+  Effect.Effect = declaredEffect(*Declared, Method);
+  return Effect;
+}
+
+bool localGivesKey(const FunctionDecl *Method,
+                   const CLocalEntriesConfig &Config) {
+  if (const std::optional<CLocalDeclared> Declared =
+          localDeclaredEntries(Method))
+    return Declared->Kind == "gives" && Declared->Argument == "key";
+  const auto *Member = dyn_cast<CXXMethodDecl>(Method);
+  if (!Config.Lists && Member &&
+      localAnnotatedContainer(Member->getParent()).first)
+    return false;
+  return entryListingOf(Method).bGivesKey;
+}
+
+bool localUnlinksEntry(const FunctionDecl *Callee, unsigned iParameter,
+                       const CMemberCall &Call, const Expr *Given,
+                       const CLocalEntriesConfig &Config,
+                       const ASTContext &Context) {
+  if (!Callee || iParameter >= Callee->getNumParams())
+    return false;
+  if (localAnnotation(Callee->getParamDecl(iParameter),
+                      "malterlib-unlinks-entry"))
+    return true;
+  if (!Config.Lists)
+    return false;
+  CListUse Use;
+  Use.Callee = Callee;
+  Use.Call = Call;
+  Use.Given = Given;
+  Use.Operand = EListOperand::Argument;
+  Use.iParameter = iParameter;
+  Use.Receiver = EListReceiver::Collection;
+  return listEffectOf(Use, *Config.Lists, Context).Effect ==
+         EListEffect::UnlinksEntry;
+}
+
+bool localRemovesParameter(const FunctionDecl *Callee, unsigned iParameter) {
+  return Callee && iParameter < Callee->getNumParams() &&
+         localAnnotation(Callee->getParamDecl(iParameter),
+                         "malterlib-removes-entries");
+}
+
+/// The function itself, the pattern it is instantiated from, and so on.
+template <typename t_FCheck>
+static bool localOfFunction(const FunctionDecl *Function, t_FCheck &&fCheck) {
+  for (int Steps = 0; Function && Steps < 4; ++Steps) {
+    if (fCheck(Function))
+      return true;
+    Function = Function->getTemplateInstantiationPattern();
+  }
+  return false;
+}
+
+ELocalContract localArgumentContract(const FunctionDecl *Callee,
+                                     int iParameter) {
+  if (!Callee)
+    return ELocalContract::None;
+  const auto Of = [](const Decl *D) {
+    if (localAnnotation(D, "malterlib-ends-argument"))
+      return ELocalContract::Ends;
+    if (localAnnotation(D, "malterlib-moves-from-argument"))
+      return ELocalContract::MovesFrom;
+    if (localAnnotation(D, "malterlib-constructs-in-place"))
+      return ELocalContract::ConstructsInPlace;
+    return ELocalContract::None;
+  };
+  // Of a member function declared so: its object.
+  if (iParameter < 0) {
+    ELocalContract Found = ELocalContract::None;
+    localOfFunction(Callee, [&](const FunctionDecl *Each) {
+      Found = Of(Each);
+      return Found != ELocalContract::None;
+    });
+    return isa<CXXMethodDecl>(Callee) ? Found : ELocalContract::None;
+  }
+  if (static_cast<unsigned>(iParameter) >= Callee->getNumParams())
+    return ELocalContract::None;
+  if (const ELocalContract Found =
+          Of(Callee->getParamDecl(static_cast<unsigned>(iParameter)));
+      Found != ELocalContract::None)
+    return Found;
+  // The library's own, which can't be annotated: `std::destroy_at` ends what
+  // it is given, `std::construct_at` makes an object there.
+  if (iParameter == 0 && placementOfCallee(Callee) == EPlacement::Ends)
+    return Callee->getName() == "destroy_at"
+               ? ELocalContract::Ends
+               : ELocalContract::ConstructsInPlace;
+  return ELocalContract::None;
+}
+
+int localForwardedParameter(const FunctionDecl *Callee) {
+  for (unsigned i = 0; Callee && i < Callee->getNumParams(); ++i)
+    if (resultRefersToParameter(Callee, i))
+      return static_cast<int>(i);
+  return -1;
+}
+
+bool localFreshStorage(const FunctionDecl *Function) {
+  return localOfFunction(Function, [](const FunctionDecl *Each) {
+    return localAnnotation(Each, "malterlib-fresh-storage") != nullptr;
+  });
+}
+
+void localElementTypes(QualType Type, const CLocalEntriesConfig &Config,
+                       const ASTContext &Context,
+                       llvm::SmallVectorImpl<QualType> &Out) {
+  const CXXRecordDecl *Record = Type->getAsCXXRecordDecl();
+  const auto [Container, Index] =
+      Record ? localAnnotatedContainer(Record)
+             : std::pair<const CXXRecordDecl *, unsigned>();
+  if (const auto *Made =
+          dyn_cast_or_null<ClassTemplateSpecializationDecl>(Container);
+      Made && Index != LocalNoElement) {
+    if (Index < Made->getTemplateArgs().size() &&
+        Made->getTemplateArgs()[Index].getKind() == TemplateArgument::Type)
+      Out.push_back(Made->getTemplateArgs()[Index].getAsType());
+    return;
+  }
+  if (Container && !Config.Lists)
+    return;
+  elementTypesOf(Type, Context, Out);
+}
+
+bool localBytesFunction(const FunctionDecl *Callee) {
+  if (!Callee || !Callee->getIdentifier())
+    return false;
+  const llvm::StringRef Name = Callee->getName();
+  return Name == "memcpy" || Name == "memmove" || Name == "memset" ||
+         Name == "bit_cast" || Name == "fg_BitCast" ||
+         Name == "__builtin_memcpy" || Name == "__builtin_memmove" ||
+         Name == "__builtin_memset";
+}
+
+std::string localWhat(const NamedDecl *Declared, unsigned Phases) {
+  const unsigned EntryPhases = Phases & ~ActorPhase_Owner;
+  return "'" + Declared->getNameAsString() + "'" +
+         (EntryPhases ? " is declared to lose entries only in " +
+                            phaseNames(EntryPhases)
+                      : std::string(" is declared to never lose entries"));
+}
+
+bool localFrameworkActor(const CXXRecordDecl *Record) {
+  if (!Record || !Record->hasDefinition())
+    return false;
+  Record = Record->getDefinition();
+  const auto IsActor = [](const CXXRecordDecl *Each) {
+    return Each->getQualifiedNameAsString() == "NMib::NConcurrency::CActor";
+  };
+  return IsActor(Record) || !Record->forallBases([&](const CXXRecordDecl *Base) {
+    return !IsActor(Base);
+  });
+}
+
+} // namespace clang::tidy::malterlib::flow

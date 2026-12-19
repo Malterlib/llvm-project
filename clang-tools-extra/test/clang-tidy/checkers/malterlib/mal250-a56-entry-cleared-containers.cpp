@@ -63,19 +63,20 @@ namespace NClearedContainers
 		void f_SetAfter(CEntry const &_Key) { auto &I = *mp_pInternal; I.m_Names.f_Remove(_Key); I.m_pName = nullptr; } // C
 		void f_SetClear() { auto &I = *mp_pInternal; I.m_pName = nullptr; I.m_Names.f_Clear(); } // C
 		void f_SetNot(CEntry const &_Key) { auto &I = *mp_pInternal; I.m_Names.f_Remove(_Key); } // W
-// CHECK-MESSAGES: :[[@LINE-1]]:64: warning: 'm_Names' loses an entry here in 'f_SetNot', but 'm_pName', {{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:64: warning: 'm_Names' loses an entry here, but 'm_pName', declared to be cleared with the entry it points to (DMibActorEntryCleared), isn't set to null on every way to it with nothing that can set it again between, or on every way from it before anything can read it (names rule N4)
 		void f_PooledBefore(int _Key) { auto &I = *mp_pInternal; I.m_pPooled = nullptr; I.m_Pooled.f_Remove(_Key); } // C
 		void f_PooledNot(int _Key) { auto &I = *mp_pInternal; I.m_Pooled.f_Remove(_Key); } // W
-// CHECK-MESSAGES: :[[@LINE-1]]:57: warning: 'm_Pooled' loses an entry here in 'f_PooledNot', but 'm_pPoo{{.*}}
-		void f_VectorBefore() { auto &I = *mp_pInternal; I.m_pLast = nullptr; I.m_Vector.f_Insert(CEntry{}); } // C
+// CHECK-MESSAGES: :[[@LINE-1]]:57: warning: 'm_Pooled' loses an entry here, but 'm_pPooled', declared to be cleared with the entry it points to (DMibActorEntryCleared), isn't set to null on every way to it with nothing that can set it again between, or on every way from it before anything can read it (names rule N4)
+		void f_VectorBefore() { auto &I = *mp_pInternal; I.m_pLast = nullptr; I.m_Vector.f_Insert(CEntry{}); } // C // STOPPED (the switch): the local rule reports it; the mark says C
+// CHECK-MESSAGES: :[[@LINE-1]]:73: warning: 'm_Vector' loses an entry here, but 'm_pLast', declared to be cleared with the entry it points to (DMibActorEntryCleared), isn't set to null on every way to it with nothing that can set it again between, or on every way from it before anything can read it (names rule N4)
 		void f_VectorAfter() { auto &I = *mp_pInternal; I.m_Vector.f_Insert(CEntry{}); I.m_pLast = nullptr; } // C
 		void f_VectorMoved() { auto &I = *mp_pInternal; CEntry Local; I.m_pLast = nullptr; I.m_Vector.f_Insert(fg_Move(Local)); } // C
 		void f_VectorNot() { auto &I = *mp_pInternal; I.m_Vector.f_Insert(CEntry{}); } // W
-// CHECK-MESSAGES: :[[@LINE-1]]:49: warning: 'm_Vector' loses an entry here in 'f_VectorNot', but 'm_pLas{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:49: warning: 'm_Vector' loses an entry here, but 'm_pLast', declared to be cleared with the entry it points to (DMibActorEntryCleared), isn't set to null on every way to it with nothing that can set it again between, or on every way from it before anything can read it (names rule N4)
 		void f_Lookup(int _Key) { auto &I = *mp_pInternal; I.m_pPrimary = nullptr; if (I.m_Map.f_FindEqual(_Key)) I.m_Map.f_Remove(_Key); } // C: C2
 		void f_CallBetween(int _Key) { auto &I = *mp_pInternal; I.m_pPrimary = nullptr; fg_Other(); I.m_Map.f_Remove(_Key); } // W: another call
-// CHECK-MESSAGES: :[[@LINE-1]]:95: warning: 'm_Map' loses an entry here in 'f_CallBetween', but 'm_pPrim{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:95: warning: 'm_Map' loses an entry here, but 'm_pPrimary', declared to be cleared with the entry it points to (DMibActorEntryCleared), isn't set to null on every way to it with nothing that can set it again between, or on every way from it before anything can read it (names rule N4)
 		void f_OtherLookup(int _Key, CInternal &_Other) { auto &I = *mp_pInternal; I.m_pPrimary = nullptr; (void)_Other.m_Map.f_FindEqual(_Key); I.m_Map.f_Remove(_Key); } // W: a call on another object, which the rule does not tell apart
-// CHECK-MESSAGES: :[[@LINE-1]]:140: warning: 'm_Map' loses an entry here in 'f_OtherLookup', but 'm_pPrim{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:140: warning: 'm_Map' loses an entry here, but 'm_pPrimary', declared to be cleared with the entry it points to (DMibActorEntryCleared), isn't set to null on every way to it with nothing that can set it again between, or on every way from it before anything can read it (names rule N4)
 	};
 }

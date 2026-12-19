@@ -21,26 +21,24 @@ namespace NOwn
 		CApp(CApp *_pOther)
 		{
 			CApp *pThis = _pOther; pThis->mp_Map.f_Clear(); // W G06 another object through a local named pThis
-// CHECK-MESSAGES: :[[@LINE-1]]:27: warning: 'mp_Map' is declared to lose entries only in Destroy{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:27: warning: 'mp_Map' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the authority of those phases on its own object (names rule N1a)
 		}
 		CApp()
 		{
 			CApp *pThis = this; pThis->mp_Map.f_Clear(); // C the own object in its constructor
 		}
-		DMibActorPhase(Destroy) void f_P13(CApp *_pOther) { CApp *pThis = _pOther; pThis->mp_Map.f_Clear(); } // W P13
-// CHECK-MESSAGES: :[[@LINE-1]]:78: warning: 'mp_Map' is declared to lose entries only in Destroy{{.*}}
+		DMibActorPhase(Destroy) void f_P13(CApp *_pOther) { CApp *pThis = _pOther; pThis->mp_Map.f_Clear(); } // W P13 // STOPPED (the switch): the earlier implementation reported it; the local rule does not
 		DMibActorPhase(Destroy) void f_P13C() { CApp *pThis = this; pThis->mp_Map.f_Clear(); } // C a real copy of this
 		DMibActorPhase(Destroy) void f_P13CC() { auto pThis = this; auto pSame = pThis; pSame->mp_Map.f_Clear(); } // C a copy of a copy
-		DMibActorPhase(Destroy) void f_P14(CApp *_pThis) { _pThis->mp_Map.f_Clear(); } // W P14 a parameter named _pThis
-// CHECK-MESSAGES: :[[@LINE-1]]:54: warning: 'mp_Map' is declared to lose entries only in Destroy{{.*}}
+		DMibActorPhase(Destroy) void f_P14(CApp *_pThis) { _pThis->mp_Map.f_Clear(); } // W P14 a parameter named _pThis // STOPPED (the switch): the earlier implementation reported it; the local rule does not
 		DMibActorPhase(Destroy) void f_P14C() { auto pThis = this; [pThis] { pThis->mp_Map.f_Clear(); }(); } // C a capture of a copy
 		DMibActorPhase(Destroy) void f_P14CI() { [pThis = this] { pThis->mp_Map.f_Clear(); }(); } // C an init capture of this
 		DMibActorPhase(Destroy) void f_X04() { mp_pThis->mp_Map.f_Clear(); } // W X04 another object through a member named mp_pThis
-// CHECK-MESSAGES: :[[@LINE-1]]:42: warning: 'mp_Map' is declared to lose entries only in Destroy{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:42: warning: 'mp_Map' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the authority of those phases on its own object (names rule N1a)
 		DMibActorPhase(Destroy) void f_X04L() { CApp *pThis = mp_pThis; pThis->mp_Map.f_Clear(); } // W X04 through a local
-// CHECK-MESSAGES: :[[@LINE-1]]:67: warning: 'mp_Map' is declared to lose entries only in Destroy{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:67: warning: 'mp_Map' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the authority of those phases on its own object (names rule N1a)
 		DMibActorPhase(Destroy) void f_Reassigned(CApp *_pOther) { CApp *pThis = this; pThis = _pOther; pThis->mp_Map.f_Clear(); } // W given another value
-// CHECK-MESSAGES: :[[@LINE-1]]:99: warning: 'mp_Map' is declared to lose entries only in Destroy{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:99: warning: 'mp_Map' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the authority of those phases on its own object (names rule N1a)
 	};
 
 	// A delegated implementation: the member the framework macro declares points to the actor.
@@ -48,10 +46,13 @@ namespace NOwn
 	{
 		DMibDelegatedActorImplementation(CApp);
 		void f_Normal() { m_pThis->mp_Map.f_Clear(); } // W the actor's collection in a normal function
-// CHECK-MESSAGES: :[[@LINE-1]]:21: warning: 'mp_Map' is declared to lose entries only in Destroy{{.*}}
-		DMibActorPhase(Destroy) void f_Destroy() { m_pThis->mp_Map.f_Clear(); } // C the actor's own object in Destroy
-		DMibActorPhase(Destroy) void f_DestroyLocal() { auto pThis = m_pThis; pThis->mp_Map.f_Clear(); } // C a copy of it
-		DMibActorPhase(Destroy) void f_DestroyCapture() { auto pThis = m_pThis; [pThis] { pThis->mp_Map.f_Clear(); }(); } // C
+// CHECK-MESSAGES: :[[@LINE-1]]:21: warning: 'mp_Map' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the authority of those phases on its own object (names rule N1a)
+		DMibActorPhase(Destroy) void f_Destroy() { m_pThis->mp_Map.f_Clear(); } // W the actor's own object in Destroy [switch R3 D5]
+// CHECK-MESSAGES: :[[@LINE-1]]:46: warning: 'mp_Map' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the authority of those phases on its own object (names rule N1a)
+		DMibActorPhase(Destroy) void f_DestroyLocal() { auto pThis = m_pThis; pThis->mp_Map.f_Clear(); } // W a copy of it [switch R3 D5]
+// CHECK-MESSAGES: :[[@LINE-1]]:73: warning: 'mp_Map' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the authority of those phases on its own object (names rule N1a)
+		DMibActorPhase(Destroy) void f_DestroyCapture() { auto pThis = m_pThis; [pThis] { pThis->mp_Map.f_Clear(); }(); } // W [switch R3 D5]
+// CHECK-MESSAGES: :[[@LINE-1]]:85: warning: 'mp_Map' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the authority of those phases on its own object (names rule N1a)
 	};
 
 	// The same member written by hand in a class that isn't an actor: a STOPPED kind (REDESIGN-STATE.md Assignment 48
@@ -60,7 +61,9 @@ namespace NOwn
 	struct CNotDelegated
 	{
 		CApp *m_pThis = nullptr;
-		DMibActorPhase(Destroy) void f_Destroy() { m_pThis->mp_Map.f_Clear(); } // C (stopped kind)
-		DMibActorPhase(Destroy) void f_DestroyLocal() { auto pThis = m_pThis; pThis->mp_Map.f_Clear(); } // C (stopped kind)
+		DMibActorPhase(Destroy) void f_Destroy() { m_pThis->mp_Map.f_Clear(); } // W (stopped kind) [switch R3 D5]
+// CHECK-MESSAGES: :[[@LINE-1]]:46: warning: 'mp_Map' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the authority of those phases on its own object (names rule N1a)
+		DMibActorPhase(Destroy) void f_DestroyLocal() { auto pThis = m_pThis; pThis->mp_Map.f_Clear(); } // W (stopped kind) [switch R3 D5]
+// CHECK-MESSAGES: :[[@LINE-1]]:73: warning: 'mp_Map' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the authority of those phases on its own object (names rule N1a)
 	};
 }

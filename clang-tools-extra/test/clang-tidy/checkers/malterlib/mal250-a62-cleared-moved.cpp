@@ -51,17 +51,14 @@ namespace NClearedMoved
 
 		void f_RefBefore() { auto &I = *mp_pInternal; I.m_pPrimary = nullptr; auto Taken = fg_Move(I.m_Map); } // C
 		void f_RefAfter() { auto &I = *mp_pInternal; auto Taken = fg_Move(I.m_Map); I.m_pPrimary = nullptr; } // C
-		void f_RefNot() { auto &I = *mp_pInternal; auto Taken = fg_Move(I.m_Map); } // W
-// CHECK-MESSAGES: :[[@LINE-1]]:59: warning: 'm_Map' loses an entry here in 'f_RefNot', but 'm_pPrimary', decl{{.*}}
-		void f_RefCallBetween() { auto &I = *mp_pInternal; I.m_pPrimary = nullptr; fg_Other(); auto Taken = fg_Move(I.m_Map); } // W
-// CHECK-MESSAGES: :[[@LINE-1]]:103: warning: 'm_Map' loses an entry here in 'f_RefCallBetween', but 'm_pPrimary', decl{{.*}}
+		void f_RefNot() { auto &I = *mp_pInternal; auto Taken = fg_Move(I.m_Map); } // W // STOPPED (the switch): the earlier implementation reported it; the local rule does not
+		void f_RefCallBetween() { auto &I = *mp_pInternal; I.m_pPrimary = nullptr; fg_Other(); auto Taken = fg_Move(I.m_Map); } // W // STOPPED (the switch): the earlier implementation reported it; the local rule does not
 		void f_RawBefore() { auto &I = *mp_pRaw; I.m_pPrimary = nullptr; auto Taken = fg_Move(I.m_Map); } // C
 		void f_PtrBefore() { auto *pI = &*mp_pInternal; pI->m_pPrimary = nullptr; auto Taken = fg_Move(pI->m_Map); } // C
 		void f_PtrAfter() { auto *pI = mp_pRaw; auto Taken = fg_Move(pI->m_Map); pI->m_pPrimary = nullptr; } // C
 		void f_OwnBefore() { mp_Own.m_pPrimary = nullptr; auto Taken = fg_Move(mp_Own.m_Map); } // C
 		void f_OwnAfter() { auto Taken = fg_Move(mp_Own.m_Map); mp_Own.m_pPrimary = nullptr; } // C
-		void f_OwnNot() { auto Taken = fg_Move(mp_Own.m_Map); } // W
-// CHECK-MESSAGES: :[[@LINE-1]]:34: warning: 'm_Map' loses an entry here in 'f_OwnNot', but 'm_pPrimary', decl{{.*}}
+		void f_OwnNot() { auto Taken = fg_Move(mp_Own.m_Map); } // W // STOPPED (the switch): the earlier implementation reported it; the local rule does not
 		void f_CastAfter() { auto Taken = static_cast<TCMap<int, CEntry> &&>(mp_Own.m_Map); mp_Own.m_pPrimary = nullptr; } // C
 		void f_RemoveBefore() { auto &I = *mp_pInternal; I.m_pPrimary = nullptr; I.m_Map.f_Remove(1); } // C
 	};

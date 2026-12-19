@@ -50,22 +50,22 @@ namespace NMovesElements
 				Entry.m_Value = 1;
 			(void)mp_Vec.f_GetLen(); // C: const
 			mp_Vec.f_Reserve(8); // W: reallocates
-// CHECK-MESSAGES: :[[@LINE-1]]:4: warning: 'mp_Vec' is declared to lose entries only in Destroy{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:4: warning: 'mp_Vec' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Reserve' here without the authority of those phases on its own object (names rule N1a)
 			mp_Vec.f_Grow(8); // W: it reallocates
-// CHECK-MESSAGES: :[[@LINE-1]]:4: warning: 'mp_Vec' is declared to lose entries only in Destroy{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:4: warning: 'mp_Vec' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Grow' here without the authority of those phases on its own object (names rule N1a)
 			mp_Vec.f_Sort(); // W: moves elements between slots
-// CHECK-MESSAGES: :[[@LINE-1]]:4: warning: 'mp_Vec' is declared to lose entries only in Destroy{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:4: warning: 'mp_Vec' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Sort' here without the authority of those phases on its own object (names rule N1a)
 			mp_Vec.f_Reverse(); // W
-// CHECK-MESSAGES: :[[@LINE-1]]:4: warning: 'mp_Vec' is declared to lose entries only in Destroy{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:4: warning: 'mp_Vec' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Reverse' here without the authority of those phases on its own object (names rule N1a)
 			mp_Vec.f_InsertLast(_Entry); // W: grows
-// CHECK-MESSAGES: :[[@LINE-1]]:4: warning: 'mp_Vec' is declared to lose entries only in Destroy{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:4: warning: 'mp_Vec' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_InsertLast' here without the authority of those phases on its own object (names rule N1a)
 			mp_Vec << _Entry; // W: an adding operator grows it
-// CHECK-MESSAGES: :[[@LINE-1]]:4: warning: 'mp_Vec' is declared to lose entries only in Destroy{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:4: warning: 'mp_Vec' is declared to lose entries only in Destroy, but it loses or moves entries by 'operator<<' here without the authority of those phases on its own object (names rule N1a)
 			mp_Vec += _Entry; // W
-// CHECK-MESSAGES: :[[@LINE-1]]:4: warning: 'mp_Vec' is declared to lose entries only in Destroy{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:4: warning: 'mp_Vec' is declared to lose entries only in Destroy, but it loses or moves entries by 'operator+=' here without the authority of those phases on its own object (names rule N1a)
 			auto &rVec = mp_Vec;
 			rVec.f_Reserve(16); // W: through an alias
-// CHECK-MESSAGES: :[[@LINE-1]]:4: warning: 'mp_Vec' is declared to lose entries only in Destroy{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:4: warning: 'mp_Vec' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Reserve' here without the authority of those phases on its own object (names rule N1a)
 		}
 
 		// A collection of neither list (a user's own class) can't be declared DMibActorEntries: a misuse at the declaration,

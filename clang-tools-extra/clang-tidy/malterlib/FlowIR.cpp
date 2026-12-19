@@ -784,32 +784,6 @@ void dumpIR(const CFunctionIR &IR, llvm::raw_ostream &Out,
       }
       if (Instruction.Target && Instruction.Op == EOp::Call)
         Out << " -> " << operandText(IR, Instruction.Target);
-      for (const CInstruction::CListFact &Fact : Instruction.ListEffects)
-        Out << " list(" << Fact.Operand << ": "
-            << [&] {
-                 switch (Fact.Receiver) {
-                 case EListReceiver::Collection:
-                   return "";
-                 case EListReceiver::View:
-                   return "as view ";
-                 case EListReceiver::Iterator:
-                   return "as iterator ";
-                 }
-                 return "";
-               }()
-            << listEffectName(Fact.Effect)
-            << (Fact.Parameter ? " " + nameOf(Fact.Parameter) : std::string())
-            << (Fact.Key ? " key" : "")
-            << (Fact.bRemovesElements ? " removes-elements" : "")
-            << (Fact.bFreshKey ? " fresh" : "") << ")";
-      if (Instruction.RvalueBound)
-        for (unsigned k = 0; k < 32; ++k)
-          if ((Instruction.RvalueBound >> k) & 1)
-            Out << " rvalue(" << k << ")";
-      if (Instruction.Replaced)
-        for (unsigned k = 0; k < 32; ++k)
-          if ((Instruction.Replaced >> k) & 1)
-            Out << " replaced(" << k << ")";
       if (Instruction.bReturnsTwice)
         Out << " returns_twice";
       if (Instruction.bCoreturn)

@@ -53,25 +53,23 @@ struct CApp : CActor
 	{
 		auto &Internal = *mp_pInternal;
 		mp_fKept = [pThis = &Internal]() { pThis->m_Items.f_Remove(1); }; // W (in the body)
-// CHECK-MESSAGES: :[[@LINE-1]]:38: warning: 'm_Items' is declared to lose entries only in Destroy, but {{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:38: warning: 'm_Items' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Remove' here without the authority of those phases on its own object (names rule N1a)
 	}
 	void f_A4()
 	{
 		auto &Internal = *mp_pInternal;
-		mp_fKept = [pThis = &Internal]() { g_fUnknown(pThis); }; // W (in the body: given to code not known)
-// CHECK-MESSAGES: :[[@LINE-1]]:38: warning: 'm_Items' is given away here, to 'g_fUnknown', where the che{{.*}}
+		mp_fKept = [pThis = &Internal]() { g_fUnknown(pThis); }; // C (in the body: given to code not known) [switch R2: reported where the rule puts it]
 	}
 	void f_A5()
 	{
 		auto &Internal = *mp_pInternal;
-		mp_fKept = [pThis = &Internal]() { g_pKept = pThis; }; // W (kept in the body)
-// CHECK-MESSAGES: :[[@LINE-1]]:48: warning: 'm_Items' is kept here in memory that outlives 'f_A5', throu{{.*}}
+		mp_fKept = [pThis = &Internal]() { g_pKept = pThis; }; // C (kept in the body) [switch R2: reported where the rule puts it]
 	}
 	void f_A6()
 	{
 		auto &Internal = *mp_pInternal;
 		mp_fKept = [&] { Internal.m_Items.f_Remove(1); }; // W (in the body)
-// CHECK-MESSAGES: :[[@LINE-1]]:20: warning: 'm_Items' is declared to lose entries only in Destroy, but {{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:20: warning: 'm_Items' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Remove' here without the authority of those phases on its own object (names rule N1a)
 	}
 	DMibActorPhase(Destroy) void f_A7()
 	{
@@ -81,7 +79,8 @@ struct CApp : CActor
 	DMibActorPhase(Destroy) void f_A8()
 	{
 		auto &Internal = *mp_pInternal;
-		mp_fKept = [pThis = &Internal]() { pThis->m_Items.f_Remove(1); }; // C (made in a phase function)
+		mp_fKept = [pThis = &Internal]() { pThis->m_Items.f_Remove(1); }; // W (made in a phase function) [switch R3 D5]
+// CHECK-MESSAGES: :[[@LINE-1]]:38: warning: 'm_Items' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Remove' here without the authority of those phases on its own object (names rule N1a)
 	}
 	DMibActorPhase(Destroy) void f_A9()
 	{
@@ -92,13 +91,11 @@ struct CApp : CActor
 	{
 		auto &Internal = *mp_pInternal;
 		mp_fKept = [pThis = &Internal]() { pThis->m_pLinks->m_pNext->m_pNext->m_pNext->m_pNext->m_pNext->m_pNext->m_pNext->m_Items.f_Clear(); }; // W at the capture (the closure's root is refused)
-// CHECK-MESSAGES: :[[@LINE-1]]:23: warning: 'm_Items' is captured here by the lambda at line {{[0-9]+}}, which c{{.*}}
-// CHECK-MESSAGES: :[[@LINE-2]]:38: warning: 'operator()' is not analysed by the malterlib checks because it uses a chain {{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:38: warning: 'm_Items' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the authority of those phases on its own object (names rule N1a)
 	}
 	void f_A11()
 	{
 		auto &Internal = *mp_pInternal;
-		mp_fKept = [pThis = &Internal](auto...) { (void)pThis; }; // W at the capture (a generic closure with no specialization: no root)
-// CHECK-MESSAGES: :[[@LINE-1]]:23: warning: 'm_Items' is captured here by the lambda at line {{[0-9]+}}, which {{.*}}
+		mp_fKept = [pThis = &Internal](auto...) { (void)pThis; }; // C at the capture (a generic closure with no specialization: no root) [switch R1: a holder handed on keeps its annotation]
 	}
 };

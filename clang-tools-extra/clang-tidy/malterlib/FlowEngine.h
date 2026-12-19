@@ -6,7 +6,7 @@
 //
 //===----------------------------------------------------------------------===//
 //
-// The new engine of one translation unit for the rows of a rule: every root
+// The flow engine of one translation unit for the rows of a rule: every root
 // lowered, refused or solved once, the rows verified on the solver's states
 // (FlowRules), and the solved roots kept for the credit queries.
 //
@@ -94,23 +94,6 @@ public:
   llvm::DenseSet<const Decl *> FormingDefinitions;
   /// Whether \p Owner is, or is written in, one of FormingDefinitions.
   bool inFormingDefinition(const Decl *Owner) const;
-  /// The sinks of a holder of a phase flag the check recorded in the
-  /// translation unit (malterlib-actor-phase's `phaseFlagSink`, the closed
-  /// list EFlagSink): the phase rows' scoping of the flags asks whether code
-  /// is one (flagScan), their judgement of an end through a virtual
-  /// destructor its HolderBases; none: null.
-  const CFlagSinkRecord *FlagRecord = nullptr;
-  /// The phase rows run only because the translation unit has a sink of a
-  /// holder of a phase flag (the caller's FlagRecord): it declares no
-  /// member the collection rule follows, so no root can have a finding of it,
-  /// and only a root with such a sink in its own code is scoped
-  /// (phaseScoped).
-  bool bPhaseFlagsOnly = false;
-  /// The phase rows' gates as the check sets them (CPhaseGates): whether
-  /// every gate is open (the debug mode `ungated`: every root scoped) and
-  /// where each exit of a root's scoping is recorded (rowsOf, once per root
-  /// and reason); none: the default, nothing recorded.
-  const CPhaseGates *Gates = nullptr;
   /// After a run that records exclusions (the debug mode): each root a body
   /// rule has that one way of finding them (the whole translation unit,
   /// rowsOf) finds and the other (in BodyDefinitions) doesn't, described.
@@ -118,12 +101,9 @@ public:
   /// The phase rule's test, set by the check: whether the root of \p Owner
   /// may remove from \p Member (CCaptureCredits::RemovesFrom); unset: never.
   std::function<bool(const Decl *Owner, const FieldDecl *Member)> RemovesFrom;
-  /// The phase rows' silent outcomes, set by the check in its debug modes
-  /// (CCaptureCredits::Silences); unset: none recorded.
-  std::function<void(const CSilence &)> Silences;
-  /// The phase rule's lists, set by the check: the lowering records what each
-  /// call does to a listed container (CLoweringStats::Lists); unset: nothing.
-  const CListLists *Lists = nullptr;
+  /// The configuration of the local rule of DMibActorEntries, set by the
+  /// check in its mode `local`; unset: the local rule has no lists.
+  const CLocalEntriesConfig *LocalEntries = nullptr;
   /// The configuration of malterlib-cast-away-const in this run, set by the
   /// check that runs the engine (castAwayConstOptions); unset: the built-in
   /// lists, the check off.
@@ -149,20 +129,6 @@ private:
   rowsOf(const CRoot &Root,
          llvm::SmallVectorImpl<EAnnotation> *Warns = nullptr,
          llvm::SmallVectorImpl<EAnnotation> *Bodies = nullptr);
-  /// Whether the rule \p Key (a rule's first annotation) is judged on a solve
-  /// with the lists: the phase rows (DMibActorEntries) and
-  /// DMibActorEntryCleared, whose removals they find (entriesCleared); every
-  /// other rule, the value rules among them, on a solve without the lists,
-  /// by its own closed list in every root.
-  bool listedRule(EAnnotation Key) const;
-  /// Of the rows \p Had (a set rowsOf gave): the rows of the rules judged with
-  /// the lists (\p bListed, listedRule), or the others. THE RULES ARE
-  /// INDEPENDENT: a root with rows of both is lowered, solved and verified
-  /// once with the lists for the first and once without them for the others
-  /// (as a root without the first is), and so is a default (CDefaults): what
-  /// a rule finds never depends on whether the phase rule is declared in the
-  /// unit or has the root.
-  llvm::ArrayRef<CRow> rulesOf(llvm::ArrayRef<CRow> Had, bool bListed);
   /// The rows of the rules of \p Set (a bit per rule, in the order of Keys),
   /// kept by the engine.
   llvm::ArrayRef<CRow> rowSet(unsigned Set);
@@ -172,82 +138,6 @@ private:
   /// finding of it in a root outside these fails the accounting
   /// (BodyRootsDiffer).
   bool fixedScoped(const CRoot &Root);
-  /// Of the phase rows: whether the code of \p Root can hold
-  /// one of their sinks: it names a member declared DMibActorEntries, or
-  /// makes a holder operation that changes one (rootMayChangeFixed's walk
-  /// with that member predicate). Their sinks are at places whose path
-  /// names such a member, which only such a root's code forms. The scoping
-  /// is phaseGate's: no exit, scoped.
-  bool phaseScoped(const CRoot &Root) { return !phaseGate(Root); }
-  /// The gate of the phase rows in front of \p Root: the reason (the closed
-  /// list EGate) its code isn't scoped, or none: scoped. Every root is
-  /// scoped when the gates are open (CPhaseGates::bUngated).
-  std::optional<EGate> phaseGate(const CRoot &Root);
-  /// The reason of phaseGate in a run for the flags only (bPhaseFlagsOnly).
-  std::optional<EGate> flagsOnlyGate(const CRoot &Root);
-  /// Whether \p Root is a function of a listed collection's or an owner's
-  /// own code that no parameter can bring anything into: each is written
-  /// with a template's parameter (generic), of a listed container or a
-  /// related class (the lists'), by value of no class, or a reference or
-  /// pointer to const at every level (EGate::ListedOwnCodeNoArgument).
-  bool listedCodeTakesNothing(const CRoot &Root);
-  /// The lists a root with the rows \p Had is lowered with: the phase rows'
-  /// (Lists) when it has the phase rows (phaseScoped), else none: a root
-  /// without them is lowered and solved as without the phase rows (no list
-  /// facts, no callee summaries), which none of its rows reads. Only the
-  /// rules listedRule names are verified on a solve with the lists (rulesOf).
-  const CListLists *listsFor(llvm::ArrayRef<CRow> Had) const;
-  /// Whether \p Type holds a member the phase rows follow as a holder or a
-  /// container of holders (phaseHeldEntries), once per type (its canonical
-  /// type without qualifiers and reference: what phaseHeldEntries reads).
-  bool phaseHoldsType(QualType Type);
-  llvm::DenseMap<const clang::Type *, bool> HoldsActorEntries;
-  /// Whether \p Type holds a data member declared
-  /// DMibActorPhaseFlag (holdsPhaseFlag, once per class): a holder of a phase
-  /// flag, whose move out, placement or `delete` the phase rows judge
-  /// (entriesFlag), followed and scoped as a holder of members they follow.
-  bool phaseHoldsFlag(QualType Type);
-  /// The scan of \p Root's code for the sinks of FlagRecord (one of its
-  /// Sinks; one of its Erased whose root also names a holder of a phase
-  /// flag, a pointer or a reference to one, or whose operand's value a call
-  /// gives): the proof of EGate::FlagsOnlyNoSink is that it finds none.
-  /// Its two parts, the sink expression and each type the code names, for
-  /// rootMayChangeFixed.
-  struct CFlagScan {
-    CFlowEngine &Engine;
-    /// The root can have an erased sink (flagSinkMayBeIn's Erased owners).
-    bool bErasedOwner = false;
-    bool bErased = false, bNamesHolder = false;
-    bool sink(const Expr *E);
-    bool named(QualType Type);
-  };
-  CFlagScan flagScan(const CRoot &Root);
-  /// Whether \p Operand, an erased sink's, is a value a call gives whose
-  /// result the rows can take as a place: a call (or a local initialized by
-  /// one) of a member function of a class that holds a phase flag (what the
-  /// solver summarizes when nothing of a holder is named in the root).
-  bool erasedFromCall(const Expr *Operand);
-  /// Whether \p Root can have a sink in its code (\p bErased: an erased
-  /// one), by the declarations the sinks are written in (its owner one of
-  /// them), before its code is scanned; true where a sink is in a default
-  /// argument or a default member initializer (code of other roots too) and
-  /// of a default member initializer's root.
-  bool flagSinkMayBeIn(const CRoot &Root, bool bErased = false);
-  bool bFlagSinkOwnersKnown = false;
-  /// The roots the phase rows' gate was asked of and exited, by owner and
-  /// kind (rowsOf): their exits are recorded at the end of the run with the
-  /// answer that holds then (recordGates).
-  std::map<std::pair<const Decl *, unsigned>, CRoot> GateRoots;
-  void recordGates();
-  bool bFlagSinkAnywhere = false;
-  llvm::DenseSet<const Decl *> FlagSinkOwners, ErasedSinkOwners;
-  /// The classes known to hold no member the phase rows follow.
-  llvm::DenseSet<const clang::CXXRecordDecl *> HoldsNoEntries;
-  /// Of the phase rows: whether \p Type is a listed container or a holder
-  /// (or a container of holders) of members they follow: what a cast that
-  /// takes const away to it gives (phaseScoped's CastTo), and what a getter
-  /// whose body the solver summarizes gives a view of (solutionOfCallee).
-  bool phaseFollowsType(QualType Type);
   /// Whether the solve of \p Root, lowered to \p IR, with the rows \p Had,
   /// can give anything (SOLVER.md §9k): a site of one of the rows, as each
   /// row's cell and site say what the verification judges there; a closure
@@ -274,8 +164,6 @@ private:
   llvm::DenseMap<std::pair<const Decl *, unsigned>, bool> CalleeCarrying;
   llvm::DenseMap<std::pair<const Decl *, unsigned>, bool> HoldsCarrying;
   std::map<std::pair<const void *, unsigned>, bool> FixedScoped;
-  std::map<std::pair<const void *, unsigned>, std::optional<EGate>>
-      PhaseScoped;
   /// What \p Report gets of \p Root's findings: in the debug mode, of a root
   /// fixedScoped doesn't take, a finding of the members that never change is
   /// a failure, not a report.

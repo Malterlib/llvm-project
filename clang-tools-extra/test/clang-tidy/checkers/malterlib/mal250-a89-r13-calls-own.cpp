@@ -28,19 +28,19 @@ namespace NL
 	{
 		DMibActorEntries(Destroy) TCPool<CEntry> mp_Pool;
 		void f_1() { mp_Pool.f_W1(); } // W
-// CHECK-MESSAGES: :[[@LINE-1]]:16: warning: 'mp_Pool' is declared to lose entries only in Destroy, but i{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:16: warning: 'mp_Pool' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_W1' here without the authority of those phases on its own object (names rule N1a)
 		void f_2() { mp_Pool.f_W2(); } // W parentheses
-// CHECK-MESSAGES: :[[@LINE-1]]:16: warning: 'mp_Pool' is declared to lose entries only in Destroy, but i{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:16: warning: 'mp_Pool' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_W2' here without the authority of those phases on its own object (names rule N1a)
 		void f_3() { mp_Pool.f_W3(); } // W by name
-// CHECK-MESSAGES: :[[@LINE-1]]:16: warning: 'mp_Pool' is declared to lose entries only in Destroy, but i{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:16: warning: 'mp_Pool' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_W3' here without the authority of those phases on its own object (names rule N1a)
 		void f_4() { mp_Pool.f_W4(); } // W a generic lambda called where written
-// CHECK-MESSAGES: :[[@LINE-1]]:16: warning: 'mp_Pool' is declared to lose entries only in Destroy, but i{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:16: warning: 'mp_Pool' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_W4' here without the authority of those phases on its own object (names rule N1a)
 		void f_5() { mp_Pool.f_W5(); } // W two deep
-// CHECK-MESSAGES: :[[@LINE-1]]:16: warning: 'mp_Pool' is declared to lose entries only in Destroy, but i{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:16: warning: 'mp_Pool' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_W5' here without the authority of those phases on its own object (names rule N1a)
 		void f_6() { mp_Pool.f_W6(); } // W [&]
-// CHECK-MESSAGES: :[[@LINE-1]]:16: warning: 'mp_Pool' is declared to lose entries only in Destroy, but i{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:16: warning: 'mp_Pool' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_W6' here without the authority of those phases on its own object (names rule N1a)
 		void f_7() { mp_Pool.f_W7(); } // W an init-capture of this
-// CHECK-MESSAGES: :[[@LINE-1]]:16: warning: 'mp_Pool' is declared to lose entries only in Destroy, but i{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:16: warning: 'mp_Pool' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_W7' here without the authority of those phases on its own object (names rule N1a)
 		void f_8() { mp_Pool.f_W8(); } // C a copy of the object (*this)
 		void f_9() { mp_Pool.f_W9(); } // C? held in a local, then called (not "where it is written")
 	};

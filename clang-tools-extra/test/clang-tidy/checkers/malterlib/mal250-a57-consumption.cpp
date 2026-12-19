@@ -63,19 +63,19 @@ namespace NConsumption
 		CState mp_State;
 
 		void f_Cast(CMap const &_Other) { (void)static_cast<CMap &&>(mp_Map).f_Xor(_Other); } // W
-// CHECK-MESSAGES: :[[@LINE-1]]:43: warning: 'mp_Map' is declared to lose entries only in Destroy, but is c{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:43: warning: 'mp_Map' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Xor' here without the authority of those phases on its own object (names rule N1a)
 		void f_CastDifference(CMap const &_Other) { (void)static_cast<CMap &&>(mp_Map).f_Difference(_Other); } // W
-// CHECK-MESSAGES: :[[@LINE-1]]:53: warning: 'mp_Map' is declared to lose entries only in Destroy, but is c{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:53: warning: 'mp_Map' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Difference' here without the authority of those phases on its own object (names rule N1a)
 		void f_CStyle() { (void)((CMap &&)mp_Map).f_Xor(CMap{}); } // W
-// CHECK-MESSAGES: :[[@LINE-1]]:27: warning: 'mp_Map' is declared to lose entries only in Destroy, but is c{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:27: warning: 'mp_Map' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Xor' here without the authority of those phases on its own object (names rule N1a)
 		void f_HolderMember() { (void)fg_Move(mp_State).m_Items.f_Xor(CMap{}); } // W: a member of a moved holder
-// CHECK-MESSAGES: :[[@LINE-1]]:33: warning: 'm_Items' is declared to lose entries only in Destroy, but is {{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:33: warning: 'm_Items' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Xor' here without the authority of those phases on its own object (names rule N1a)
 		void f_Destructive() { auto It = static_cast<CMap &&>(mp_Map).f_GetIteratorDestructive(); while (It) ++It; } // W
-// CHECK-MESSAGES: :[[@LINE-1]]:36: warning: 'mp_Map' is declared to lose entries only in Destroy, but is c{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:36: warning: 'mp_Map' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_GetIteratorDestructive' here without the authority of those phases on its own object (names rule N1a)
 		void f_DestructiveView() { auto It = static_cast<CMap &&>(mp_Map).f_Entries().f_GetIteratorDestructive(); while (It) ++It; } // W
-// CHECK-MESSAGES: :[[@LINE-1]]:40: warning: 'mp_Map' is declared to lose entries only in Destroy, but is c{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:40: warning: 'mp_Map' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Entries' here without the authority of those phases on its own object (names rule N1a)
 		void f_Moved(CMap const &_Other) { (void)fg_Move(mp_Map).f_Xor(_Other); } // W: at the move, once
-// CHECK-MESSAGES: :[[@LINE-1]]:44: warning: 'mp_Map' is declared to lose entries only in Destroy, but is c{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:52: warning: 'mp_Map' is declared to lose entries only in Destroy, but it is given here by non-const reference or pointer to 'fg_Move', whose parameter '_Value', which doesn't declare it DMibActorEntries; declare it, or hand it on explicitly by a function declared DMibDropsAnnotation (fg_Unannotated) (names rule N1d)
 
 		void f_Lvalue(CMap const &_Other) { (void)mp_Map.f_Xor(_Other); } // C: an lvalue is copied
 		void f_View() { (void)mp_Map.f_Entries(); } // C: the lvalue view

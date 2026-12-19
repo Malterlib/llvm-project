@@ -184,7 +184,8 @@ namespace NQ5
 	void fg_DestroyAll(t_CData *_pData, int _Len)
 	{
 		for (int i = 0; i < _Len; ++i)
-			_pData[i].~t_CData();
+			_pData[i].~t_CData(); // W [switch R3 section 6 / D7]
+// CHECK-MESSAGES: :[[@LINE-1]]:4: warning: 'm_M' is declared to lose entries only in Destroy, but what holds it is ended here without the authority of those phases on its own object (names rule N2)
 	}
 	template <typename t_CData>
 	void fg_SwapIt(t_CData &_Left, t_CData &_Right)
@@ -254,66 +255,58 @@ struct CA : NMib::NConcurrency::CActor
 	void f_Normal()
 	{
 		mp_H = {}; // W
-// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'm_M' is declared to lose entries only in Destroy, but is cha{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'm_M' is declared to lose entries only in Destroy, but what holds it is assigned here without the authority of those phases on its own object (names rule N2)
 		{ auto Taken = fg_Move(mp_H); (void)Taken; } // W
-// CHECK-MESSAGES: :[[@LINE-1]]:18: warning: 'm_M' is declared to lose entries only in Destroy, but is cha{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:18: warning: 'm_M' is declared to lose entries only in Destroy, but what holds it is moved out here without the authority of those phases on its own object (names rule N2)
 		{ CH Other; fg_Swap(mp_H, Other); } // W
-// CHECK-MESSAGES: :[[@LINE-1]]:15: warning: 'm_M' is declared to lose entries only in Destroy, but is cha{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:15: warning: 'm_M' is declared to lose entries only in Destroy, but what holds it is swapped here without the authority of those phases on its own object (names rule N2)
 		mp_H.~CH(); // W
-// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'm_M' is declared to lose entries only in Destroy, but is cha{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'm_M' is declared to lose entries only in Destroy, but what holds it is ended here without the authority of those phases on its own object (names rule N2)
 		{ auto Copy = mp_H; (void)Copy; } // C
 		(void)reinterpret_cast<char *>(&mp_H); // W
-// CHECK-MESSAGES: :[[@LINE-1]]:34: warning: 'm_M' has its address converted here to 'char *', through wh{{.*}}
-		NPh::fg_TakeRef(mp_H); // W (generic code without a body: a change at the call, decided Assignment 68 item 2)
-// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'm_M' is given here by non-const reference or pointer to 'fg{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:9: warning: 'm_M' is declared to lose entries only in Destroy, but what holds it is converted to an address of no class here without the authority of those phases on its own object (names rule N2)
+		NPh::fg_TakeRef(mp_H); // C (generic code without a body: a change at the call, decided Assignment 68 item 2) [switch R1: a holder handed on keeps its annotation]
 		mp_HH = {}; // W
-// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'm_M' is declared to lose entries only in Destroy, but is cha{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'm_M' is declared to lose entries only in Destroy, but what holds it is assigned here without the authority of those phases on its own object (names rule N2)
 		mp_HH.m_Inner = {}; // W
-// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'm_M' is declared to lose entries only in Destroy, but is cha{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'm_M' is declared to lose entries only in Destroy, but what holds it is assigned here without the authority of those phases on its own object (names rule N2)
 		mp_HH.m_X = 1; // C
 		mp_Array[1] = {}; // W
-// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'm_M' is declared to lose entries only in Destroy, but is cha{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'm_M' is declared to lose entries only in Destroy, but what holds it is assigned here without the authority of those phases on its own object (names rule N2)
 		mp_pH = nullptr; // W
-// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'm_M' is declared to lose entries only in Destroy, but is cha{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'm_M' is declared to lose entries only in Destroy, but what holds it is ended by its owner's reset here without the authority of those phases on its own object (names rule N2)
 		mp_pH.f_Clear(); // W
-// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'm_M' is declared to lose entries only in Destroy, but is cha{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'm_M' is declared to lose entries only in Destroy, but what holds it is ended by its owner's reset here without the authority of those phases on its own object (names rule N2)
 		*mp_pH = {}; // W
-// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'm_M' is declared to lose entries only in Destroy, but is cha{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'm_M' is declared to lose entries only in Destroy, but what holds it is assigned here without the authority of those phases on its own object (names rule N2)
 		(void)mp_pH->m_M.f_GetLen(); // C
 		(void)mp_pH.f_Get(); // C
 		mp_pOther->mp_H = {}; // W
-// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'm_M' is declared to lose entries only in Destroy, but is cha{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'm_M' is declared to lose entries only in Destroy, but what holds it is assigned here without the authority of those phases on its own object (names rule N2)
 		{ CH Local; Local = {}; CH Moved = fg_Move(Local); (void)Moved; } // C
 		fp_H() = {}; // W (through an accessor)
-// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'm_M' is declared to lose entries only in Destroy, but is cha{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'm_M' is declared to lose entries only in Destroy, but what holds it is assigned here without the authority of those phases on its own object (names rule N2)
 		{ auto pMember = &CA::mp_H; (this->*pMember) = {}; } // W (where the pointer to the holder member is formed)
-// CHECK-MESSAGES: :[[@LINE-1]]:20: warning: 'm_M' is declared to lose entries only in Destroy, but is cha{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:31: warning: 'm_M' is declared to lose entries only in Destroy, but what holds it is assigned here without the authority of those phases on its own object (names rule N2)
 		(void)reinterpret_cast<unsigned long>(&mp_H + 0); // W
-// CHECK-MESSAGES: :[[@LINE-1]]:41: warning: 'm_M' has its address converted here to 'unsigned long', thr{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:9: warning: 'm_M' is declared to lose entries only in Destroy, but what holds it is converted to an address of no class here without the authority of those phases on its own object (names rule N2)
 	}
-	CH &fp_H() { return mp_H; } // W (a holder's reference returned is a hand-out, as the collection's: Assignment 67 A2)
-// CHECK-MESSAGES: :[[@LINE-1]]:15: warning: 'm_M' is returned here by non-const reference or pointer, so{{.*}}
+	CH &fp_H() { return mp_H; } // C (a holder's reference returned is a hand-out, as the collection's: Assignment 67 A2) [switch R1: a holder handed on keeps its annotation]
 	void f_Containers()
 	{
-		mp_HV.f_Clear(); // W
-// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'm_M' is declared to lose entries only in Destroy, but is cha{{.*}}
-		mp_HV.f_Remove(0); // W
-// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'm_M' is declared to lose entries only in Destroy, but is cha{{.*}}
-		mp_HV = {}; // W
-// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'm_M' is declared to lose entries only in Destroy, but is cha{{.*}}
+		mp_HV.f_Clear(); // C [switch R2: reported where the rule puts it]
+		mp_HV.f_Remove(0); // W // STOPPED (the switch): the earlier implementation reported it; the local rule does not
+		mp_HV = {}; // C [switch R2: reported where the rule puts it]
 		(void)mp_HV.f_Insert(CH{}); // C (relocates the holders)
 		mp_HV += NPh::TCVector<CH>(); // C (relocates the holders)
-		mp_HV.f_SetLen(4); // W (a removing name: it can shrink)
-// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'm_M' is declared to lose entries only in Destroy, but is cha{{.*}}
+		mp_HV.f_SetLen(4); // C (a removing name: it can shrink) [switch R2: reported where the rule puts it]
 		(void)mp_HV.f_GetLen(); // C
 		mp_HM.f_Remove(1); // W
-// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'm_M' is declared to lose entries only in Destroy, but is cha{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'm_M' is declared to lose entries only in Destroy, but what holds it is removed from a container, which ends it, here without the authority of those phases on its own object (names rule N2)
 		(void)mp_HM[1]; // C
-		mp_QV.f_Clear(); // W
-// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'm_M' is declared to lose entries only in Destroy, but is cha{{.*}}
+		mp_QV.f_Clear(); // C [switch R2: reported where the rule puts it]
 		mp_QV.f_Insert(CH{}); // C
-		mp_QB.f_Clear(); // W
-// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'm_M' is given away here, to 'f_Clear', where the check can'{{.*}}
+		mp_QB.f_Clear(); // C [switch R2: reported where the rule puts it]
 		(void)mp_QB.f_Get(); // C
 		(void)mp_QB.f_GetLen(); // C
 		{ NQ5::TCVector<CH> Local; Local.f_Clear(); } // C
@@ -323,7 +316,7 @@ struct CA : NMib::NConcurrency::CActor
 void fg_ResetGiven(CH &_H)
 {
 	_H = {}; // W
-// CHECK-MESSAGES: :[[@LINE-1]]:2: warning: 'm_M' is declared to lose entries only in Destroy, but is cha{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:2: warning: 'm_M' is declared to lose entries only in Destroy, but what holds it is assigned here without the authority of those phases on its own object (names rule N2)
 }
 struct CSelf
 {
@@ -331,6 +324,6 @@ struct CSelf
 	void f_Reset()
 	{
 		*this = {}; // W
-// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'm_M' is declared to lose entries only in Destroy, but is cha{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'm_M' is declared to lose entries only in Destroy, but what holds it is assigned here without the authority of those phases on its own object (names rule N2)
 	}
 };

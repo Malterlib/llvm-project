@@ -73,19 +73,19 @@ struct CViews : CPhaseActor
 	{
 		auto It = mp_Map.f_Entries().f_GetIterator();
 		It.f_Remove();
-// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Map' is declared to lose entries only in Destroy, but is{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Map' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Remove' here without the authority of those phases on its own object (names rule N1a)
 	}
 	void f_A15() // W
 	{
 		mp_Map.f_Keys().f_GetIterator().f_Remove();
-// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Map' is declared to lose entries only in Destroy, but is{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Map' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Remove' here without the authority of those phases on its own object (names rule N1a)
 	}
 	void f_A16() // W
 	{
 		auto Entries = mp_Map.f_Entries();
 		for (auto It = Entries.f_GetIterator(); It;)
 			It.f_Remove();
-// CHECK-MESSAGES: :[[@LINE-1]]:4: warning: 'mp_Map' is declared to lose entries only in Destroy, but is{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:4: warning: 'mp_Map' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Remove' here without the authority of those phases on its own object (names rule N1a)
 	}
 	void f_ViewRead() // C
 	{
@@ -155,50 +155,50 @@ struct CGenericLambdas : CPhaseActor
 	void f_L01() // W
 	{
 		[&](auto) { auto It = mp_Map.f_GetIterator(); It.f_Remove(); }(0);
-// CHECK-MESSAGES: :[[@LINE-1]]:49: warning: 'mp_Map' is declared to lose entries only in Destroy, but is{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:49: warning: 'mp_Map' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Remove' here without the authority of those phases on its own object (names rule N1a)
 	}
 	void f_L02() // W
 	{
 		[&](auto) { auto &r = mp_Map; r.f_Clear(); }(0);
-// CHECK-MESSAGES: :[[@LINE-1]]:33: warning: 'mp_Map' is declared to lose entries only in Destroy, but is{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:33: warning: 'mp_Map' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the authority of those phases on its own object (names rule N1a)
 	}
 	void f_L03() // W
 	{
 		[&](auto) { auto *p = &mp_Map; p->f_Clear(); }(0);
-// CHECK-MESSAGES: :[[@LINE-1]]:34: warning: 'mp_Map' is declared to lose entries only in Destroy, but is{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:34: warning: 'mp_Map' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the authority of those phases on its own object (names rule N1a)
 	}
 	void f_L05() // W
 	{
 		[&](auto) { auto Copy = mp_Map.f_GetIterator(); auto It = Copy; It.f_Remove(); }(0);
-// CHECK-MESSAGES: :[[@LINE-1]]:67: warning: 'mp_Map' is declared to lose entries only in Destroy, but is{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:67: warning: 'mp_Map' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Remove' here without the authority of those phases on its own object (names rule N1a)
 	}
 	void f_L06() // W
 	{
 		[&](auto) { for (auto It = mp_Map.f_GetIterator(); It;) It.f_Remove(); }(0);
-// CHECK-MESSAGES: :[[@LINE-1]]:59: warning: 'mp_Map' is declared to lose entries only in Destroy, but is{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:59: warning: 'mp_Map' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Remove' here without the authority of those phases on its own object (names rule N1a)
 	}
 	void f_L09() // W
 	{
 		auto fRemove = [this](auto _Key) { auto It = mp_Map.f_GetIterator(_Key); if (It) It.f_Remove(); };
-// CHECK-MESSAGES: :[[@LINE-1]]:84: warning: 'mp_Map' is declared to lose entries only in Destroy, but is{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:84: warning: 'mp_Map' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Remove' here without the authority of those phases on its own object (names rule N1a)
 		fRemove(CStr("a"));
 	}
 	TCFuture<int> f_L11() // W
 	{
 		co_await fg_OtherWork();
 		[&](auto) { auto It = mp_Map.f_GetIterator(); It.f_Remove(); }(0);
-// CHECK-MESSAGES: :[[@LINE-1]]:49: warning: 'mp_Map' is declared to lose entries only in Destroy, but is{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:49: warning: 'mp_Map' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Remove' here without the authority of those phases on its own object (names rule N1a)
 		co_return 0;
 	}
 	void f_L12() // W
 	{
 		[&]<typename t_CType>(t_CType) { auto It = mp_Map.f_GetIterator(); It.f_Remove(); }(0);
-// CHECK-MESSAGES: :[[@LINE-1]]:70: warning: 'mp_Map' is declared to lose entries only in Destroy, but is{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:70: warning: 'mp_Map' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Remove' here without the authority of those phases on its own object (names rule N1a)
 	}
 	void f_ViewInGeneric() // W
 	{
 		[&](auto) { auto Entries = mp_Map.f_Entries(); Entries.f_GetIterator().f_Remove(); }(0);
-// CHECK-MESSAGES: :[[@LINE-1]]:50: warning: 'mp_Map' is declared to lose entries only in Destroy, but is{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:50: warning: 'mp_Map' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Remove' here without the authority of those phases on its own object (names rule N1a)
 	}
 	void f_ReadInGeneric() // C
 	{
@@ -236,13 +236,13 @@ DMibActorPhase(Destroy) void CLater::f_Prune() // W (the annotation, and the rem
 // CHECK-MESSAGES: :[[@LINE-1]]:38: warning: 'f_Prune' is declared DMibActorPhase(Destroy) here, but not {{.*}}
 {
 	mp_Map.f_Clear();
-// CHECK-MESSAGES: :[[@LINE-1]]:2: warning: 'mp_Map' is declared to lose entries only in Destroy, but is{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:2: warning: 'mp_Map' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the authority of those phases on its own object (names rule N1a)
 }
 DMibActorPhase(Destroy) void CLater::f_Conflict() // W (the annotation, and the removal)
 // CHECK-MESSAGES: :[[@LINE-1]]:38: warning: 'f_Conflict' is declared DMibActorPhase(Destroy) here, but D{{.*}}
 {
 	mp_Map.f_Clear();
-// CHECK-MESSAGES: :[[@LINE-1]]:2: warning: 'mp_Map' is declared to lose entries only in Destroy, but is{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:2: warning: 'mp_Map' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the authority of those phases on its own object (names rule N1a)
 }
 DMibActorPhase(Destroy) void CLater::f_Same() // C
 {
@@ -287,11 +287,11 @@ struct CAliases : CPhaseActor
 {
 	DMibActorEntries(Destroy) TCMap<CStr, CEntry> mp_Map;
 	TCMap<CStr, CEntry> &mr_Alias = mp_Map; // W
-// CHECK-MESSAGES: :[[@LINE-1]]:34: warning: 'mp_Map' is given away here where the check can't follow it,{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:34: warning: 'mp_Map' is declared to lose entries only in Destroy, but it is stored here into the member 'mr_Alias', which doesn't declare it DMibActorEntries; declare it, or hand it on explicitly by a function declared DMibDropsAnnotation (fg_Unannotated) (names rule N1d)
 	TCMap<CStr, CEntry> *mp_pAlias = &mp_Map; // W
-// CHECK-MESSAGES: :[[@LINE-1]]:35: warning: 'mp_Map' is given away here where the check can't follow it,{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:36: warning: 'mp_Map' is declared to lose entries only in Destroy, but it is stored here into the member 'mp_pAlias', which doesn't declare it DMibActorEntries; declare it, or hand it on explicitly by a function declared DMibDropsAnnotation (fg_Unannotated) (names rule N1d)
 	CRefHolder mp_RefHolder{mp_Map}; // W
-// CHECK-MESSAGES: :[[@LINE-1]]:26: warning: 'mp_Map' is given away here where the check can't follow it,{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:26: warning: 'mp_Map' is declared to lose entries only in Destroy, but it is stored here into the member 'm_Map', which doesn't declare it DMibActorEntries; declare it, or hand it on explicitly by a function declared DMibDropsAnnotation (fg_Unannotated) (names rule N1d)
 	TCMap<CStr, CEntry> &mr_Init;
 	TCMap<CStr, CEntry> *mp_pInit;
 	TCMap<CStr, CEntry> *mp_pBody = nullptr;
@@ -303,18 +303,18 @@ struct CAliases : CPhaseActor
 
 	CAliases()
 		: mr_Init(mp_Map) // W
-// CHECK-MESSAGES: :[[@LINE-1]]:13: warning: 'mp_Map' is given away here where the check can't follow it,{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:13: warning: 'mp_Map' is declared to lose entries only in Destroy, but it is stored here into the member 'mr_Init', which doesn't declare it DMibActorEntries; declare it, or hand it on explicitly by a function declared DMibDropsAnnotation (fg_Unannotated) (names rule N1d)
 		, mp_pInit(&mp_Map) // W
-// CHECK-MESSAGES: :[[@LINE-1]]:14: warning: 'mp_Map' is given away here where the check can't follow it,{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:15: warning: 'mp_Map' is declared to lose entries only in Destroy, but it is stored here into the member 'mp_pInit', which doesn't declare it DMibActorEntries; declare it, or hand it on explicitly by a function declared DMibDropsAnnotation (fg_Unannotated) (names rule N1d)
 	{
 		mp_pBody = &mp_Map; // W
-// CHECK-MESSAGES: :[[@LINE-1]]:14: warning: 'mp_Map' is given away here where the check can't follow it,{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:15: warning: 'mp_Map' is declared to lose entries only in Destroy, but it is stored here into 'mp_pBody', which doesn't declare it DMibActorEntries; declare it, or hand it on explicitly by a function declared DMibDropsAnnotation (fg_Unannotated) (names rule N1d)
 		mp_Inner.m_pMap = &mp_Map; // W
-// CHECK-MESSAGES: :[[@LINE-1]]:21: warning: 'mp_Map' is given away here where the check can't follow it,{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:22: warning: 'mp_Map' is declared to lose entries only in Destroy, but it is stored here into 'm_pMap', which doesn't declare it DMibActorEntries; declare it, or hand it on explicitly by a function declared DMibDropsAnnotation (fg_Unannotated) (names rule N1d)
 		mp_Inners[0].m_pMap = &mp_Map; // W
-// CHECK-MESSAGES: :[[@LINE-1]]:25: warning: 'mp_Map' is given away here where the check can't follow it,{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:26: warning: 'mp_Map' is declared to lose entries only in Destroy, but it is stored here into 'm_pMap', which doesn't declare it DMibActorEntries; declare it, or hand it on explicitly by a function declared DMibDropsAnnotation (fg_Unannotated) (names rule N1d)
 		CKeeper Keeper(mp_Map); // W
-// CHECK-MESSAGES: :[[@LINE-1]]:11: warning: 'mp_Map' is given away here, to 'CKeeper', where the check c{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:18: warning: 'mp_Map' is declared to lose entries only in Destroy, but it is given here by non-const reference or pointer to 'CKeeper', whose parameter '_Map', which doesn't declare it DMibActorEntries; declare it, or hand it on explicitly by a function declared DMibDropsAnnotation (fg_Unannotated) (names rule N1d)
 		mp_pFollowed = &mp_Map; // C
 		auto *pLocal = &mp_Map; // C
 		pLocal->f_Clear(); // C
@@ -330,14 +330,14 @@ struct CAliases : CPhaseActor
 	void f_Followed() // W
 	{
 		mr_Followed.f_Clear();
-// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mr_Followed' is declared to lose entries only in Destroy, b{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mr_Followed' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the authority of those phases on its own object (names rule N1a)
 		mp_pFollowed->f_Clear();
-// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_pFollowed' is declared to lose entries only in Destroy, {{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_pFollowed' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the authority of those phases on its own object (names rule N1a)
 	}
 	void f_Normal() // W (as before)
 	{
 		mp_pBody = &mp_Map;
-// CHECK-MESSAGES: :[[@LINE-1]]:14: warning: 'mp_Map' is kept here in the member 'mp_pBody', through whic{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:15: warning: 'mp_Map' is declared to lose entries only in Destroy, but it is stored here into 'mp_pBody', which doesn't declare it DMibActorEntries; declare it, or hand it on explicitly by a function declared DMibDropsAnnotation (fg_Unannotated) (names rule N1d)
 	}
 };
 
@@ -356,17 +356,17 @@ struct CPimpl : CPhaseActor
 	void f_Q04() // W
 	{
 		mp_pInternal.f_Clear();
-// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'm_Items' is declared to lose entries only in Destroy, but i{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'm_Items' is declared to lose entries only in Destroy, but what holds it is ended by its owner's reset here without the authority of those phases on its own object (names rule N2)
 	}
 	void f_Q06() // W
 	{
 		(void)mp_pInternal.f_Detach();
-// CHECK-MESSAGES: :[[@LINE-1]]:9: warning: 'm_Items' is declared to lose entries only in Destroy, but i{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:9: warning: 'm_Items' is declared to lose entries only in Destroy, but what holds it is ended by its owner's reset here without the authority of those phases on its own object (names rule N2)
 	}
 	void f_Q07() // W
 	{
 		mp_pInternal = NMib::NStorage::TCSharedPointer<CInternal>();
-// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'm_Items' is declared to lose entries only in Destroy, but i{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'm_Items' is declared to lose entries only in Destroy, but what holds it is ended by its owner's reset here without the authority of those phases on its own object (names rule N2)
 	}
 	// The model's shared pointer has no move constructor, so this copies; the
 	// real one's move is followed (the audit's Q08 on the real headers).
@@ -377,7 +377,7 @@ struct CPimpl : CPhaseActor
 	void f_Q09() // W
 	{
 		mp_pInternal->m_Items.f_Clear();
-// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'm_Items' is declared to lose entries only in Destroy, but i{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'm_Items' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the authority of those phases on its own object (names rule N1a)
 	}
 	void f_Read() // C
 	{
@@ -386,7 +386,7 @@ struct CPimpl : CPhaseActor
 	void f_Q02() // W
 	{
 		mp_pInternal->~CInternal();
-// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'm_Items' is declared to lose entries only in Destroy, but i{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'm_Items' is declared to lose entries only in Destroy, but what holds it is ended here without the authority of those phases on its own object (names rule N2)
 	}
 	DMibActorPhase(Destroy) void f_DestroyReset() // C
 	{

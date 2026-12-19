@@ -24,21 +24,21 @@ struct CServer : CPhaseActor
 
 	// The key written, kept, given by non-const reference: changes and hand-outs.
 	void f_W1() { *mp_Subs.f_FindSmallestKey() = "x"; } // W
-// CHECK-MESSAGES: :[[@LINE-1]]:16: warning: 'mp_Subs' is declared to lose entries only in Destroy, but i{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:16: warning: 'mp_Subs' is declared to lose entries only in Destroy, but it has a changeable key of it changed here without the authority of those phases on its own object (names rule N1c)
 	void f_W2() { *mp_Ints.f_FindSmallestKey() = 3; } // W
-// CHECK-MESSAGES: :[[@LINE-1]]:16: warning: 'mp_Ints' is declared to lose entries only in Destroy, but i{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:16: warning: 'mp_Ints' is declared to lose entries only in Destroy, but it has a changeable key of it written here without the authority of those phases on its own object (names rule N1c)
 	void f_W3() { CStr *p = mp_Subs.f_FindSmallestKey(); *p = "x"; } // W
-// CHECK-MESSAGES: :[[@LINE-1]]:55: warning: 'mp_Subs' is declared to lose entries only in Destroy, but i{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:55: warning: 'mp_Subs' is declared to lose entries only in Destroy, but it has a changeable key of it changed here without the authority of those phases on its own object (names rule N1c)
 	void f_W4() { fg_TakeStr(*mp_Subs.f_FindSmallestKey()); } // W
-// CHECK-MESSAGES: :[[@LINE-1]]:16: warning: 'mp_Subs' is declared to lose entries only in Destroy, but i{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:27: warning: 'mp_Subs' is declared to lose entries only in Destroy, but it gives a changeable key of it away here without the authority of those phases on its own object (names rule N1c)
 	void f_W5() { mp_pKey = mp_Subs.f_FindSmallestKey(); } // W
-// CHECK-MESSAGES: :[[@LINE-1]]:26: warning: 'mp_Subs' is kept here in the member 'mp_pKey', through whic{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:26: warning: 'mp_Subs' is declared to lose entries only in Destroy, but it gives a changeable key of it away here without the authority of those phases on its own object (names rule N1c)
 	void f_W6() { (*mp_Ints.f_FindSmallestKey())++; } // W
-// CHECK-MESSAGES: :[[@LINE-1]]:16: warning: 'mp_Ints' is declared to lose entries only in Destroy, but i{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:16: warning: 'mp_Ints' is declared to lose entries only in Destroy, but it has a changeable key of it written here without the authority of those phases on its own object (names rule N1c)
 	void f_W7() { mp_pCleared = mp_Ints.f_FindSmallestKey(); } // W
-// CHECK-MESSAGES: :[[@LINE-1]]:30: warning: 'mp_Ints' is kept here in the member 'mp_pCleared', through {{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:30: warning: 'mp_Ints' is declared to lose entries only in Destroy, but it gives a changeable key of it away here without the authority of those phases on its own object (names rule N1c)
 	CStr *f_W8() { return mp_Subs.f_FindSmallestKey(); } // W
-// CHECK-MESSAGES: :[[@LINE-1]]:17: warning: 'mp_Subs' is returned here by non-const reference or pointer{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:24: warning: 'mp_Subs' is declared to lose entries only in Destroy, but it gives a changeable key of it away here without the authority of those phases on its own object (names rule N1c)
 
 	// Read through const: no view.
 	void f_C1() { fg_ReadStr(*mp_Subs.f_FindSmallestKey()); } // C
@@ -60,6 +60,6 @@ struct CServer : CPhaseActor
 	// value (L5).
 	DMibActorEntries(Destroy) TCMap<CStr, CSubs> mp_Nested;
 	void f_W9() { *mp_Nested.f_FindSmallestKey() = "x"; } // W
-// CHECK-MESSAGES: :[[@LINE-1]]:16: warning: 'mp_Nested' is declared to lose entries only in Destroy, but{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:16: warning: 'mp_Nested' is declared to lose entries only in Destroy, but it has a changeable key of it changed here without the authority of those phases on its own object (names rule N1c)
 	void f_C11() { *mp_Nested.f_FindEqual("a")->f_FindSmallestKey() = "x"; } // C
 };

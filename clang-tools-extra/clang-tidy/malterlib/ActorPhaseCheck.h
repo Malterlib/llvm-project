@@ -44,9 +44,6 @@ public:
   void onStartOfTranslationUnit() override {
     // (What a unit records of its own is dropped at its end, never seen by
     // the next unit, whose declarations can be at the same addresses.)
-    assert(FlagRecord.empty() && FlagRecord.HolderBases.empty() &&
-           PendingFlagSinks.empty() && Silences.empty() && GateExits.empty() &&
-           "a unit's flag sinks or silences left from the unit before");
     Repeated.invalidate();
     EntriesOfClassesChecked.clear();
     WrittenMisuses.clear();
@@ -72,7 +69,7 @@ private:
   CListLists lists() const;
   /// Reports a finding of the members that never change, of
   /// DMibStaticStorage, DMibActorEntriesOf or DMibReturnsPart at \p Loc, by
-  /// its kind (reportStatic gives it the new engine's findings).
+  /// its kind (reportStatic gives it the flow engine's findings).
   void reportVerificationAt(const CVerifyFinding &Finding, SourceLocation Loc,
                             ASTContext &Context);
   /// Reports a declaration made `DMibActorEntriesOf(Member)` that can't hold
@@ -95,7 +92,7 @@ private:
   /// configuration lists (unlistedCollection): a misuse that credits nothing.
   void reportUnlisted(const NamedDecl *Written, StringRef Annotation,
                       const FieldDecl *Member, QualType Type);
-  /// The new engine's debug mode (the `DebugExclusions` option: `count` or
+  /// The flow engine's debug mode (the `DebugExclusions` option: `count` or
   /// `list`): what it leaves out, by layer and reason, printed at the end of
   /// each translation unit (LOWERING.md §14).
   const std::string DebugExclusions;
@@ -111,46 +108,18 @@ private:
   /// credit is printed.
   const std::string DebugNoNamedOwnObject;
   /// The debug option DebugPhaseRows: `on` (the default) and no value, the
-  /// phase rows as they always run; `dump`, also the lowering of each root of
-  /// the main file printed with what each call does to a listed container
-  /// (CInstruction::ListEffects), and the reasons of the rows' silent
-  /// outcomes; `reasons`, those reasons alone: `silent-reason FILE:LINE:COL
-  /// REASON bBLOCK.INDEX ROOT`, and the exits of the gates in front of the
-  /// rows (flow::EGate): `gate-reason FILE:LINE:COL END-LINE REASON ROOT`
-  /// (of the translation unit `-` for the place and the root); `ungated`,
-  /// every gate open, slow, for the tests: the rule runs in every
-  /// translation unit and every root is scoped, whose reports (and every
-  /// other rule's) must be the default's. The values `off`, `union` and `both` are a configuration
-  /// error (MalterlibCheck).
+  /// check as it always runs; `dump`, also the lowering of each root of the
+  /// main file printed. The values of the collection rule's earlier
+  /// implementations are a configuration error (MalterlibCheck).
   const std::string DebugPhaseRowsOption;
-  /// The phase rows' gates of the debug modes (flow::CPhaseGates).
-  flow::CPhaseGates PhaseGates;
-  /// Of the debug modes `dump` and `reasons`: the gates' exits of the
-  /// translation unit, printed after the engine's run.
-  std::vector<flow::CGateExit> GateExits;
-  /// Of the debug modes `dump` and `reasons`: the rows' silent outcomes of
-  /// the translation unit, printed after the engine's run.
-  std::vector<flow::CSilence> Silences;
-  /// The debug option DebugBodilessHolders: `any`, the phase rows take any
-  /// member function of a holder that isn't const and has no body here as
-  /// replacing what it holds, not only one of holderReplacingNames; empty (the
-  /// default): the names.
-  const std::string DebugBodilessHolders;
-  /// The options PhaseWorkBudget and PhasePlaceBudget: the
-  /// phase rows' budget of one function's solve (flow::CSolveBudget): its
-  /// work (the instructions it transfers, the targets the summaries it
-  /// applies give) and the places it makes; past either, the function is
-  /// reported as not analysed by the phase rule. 0: no budget.
-  const uint64_t PhaseWorkBudget;
-  const uint64_t PhasePlaceBudget;
-  /// The lists (lists()), for the lowering of the phase rows.
+  /// The lists (lists()) for code that can't be annotated, of the local rule.
   CListLists PhaseLists;
   /// The configuration of malterlib-cast-away-const (whether it runs, its
-  /// lists), read once whether or not it runs: the new engine asks that
+  /// lists), read once whether or not it runs: the flow engine asks that
   /// check's facts of declarations and leaves to it the casts it reports
   /// (CONTRACTS.md §2.12 phase 2).
   CCastAwayConstOptions CastAwayConst;
-  /// The new engine's findings, each reported at the end of the translation
+  /// The flow engine's findings, each reported at the end of the translation
   /// unit (reportStatic).
   using EStaticKind = CEngineFinding::EKind;
   using CStaticFinding = CEngineFinding;
@@ -177,35 +146,9 @@ private:
   /// it declares a constructor with a parameter declared so.
   std::vector<const Expr *> OwnActorUnknownConstructs;
   bool bOwnActorConstructors = false;
-  /// The sinks of a holder of a phase flag of the translation unit whose
-  /// operand isn't proven not to be one (the matcher `phaseFlagSink`, the
-  /// closed list flow::EFlagSink): where there is one the phase rows run,
-  /// which judge it (flow::CVerification::entriesFlag), annotated collections
-  /// or not; their scoping of the flags asks this record
-  /// (CFlowEngine::FlagRecord).
-  flow::CFlagSinkRecord FlagRecord;
-  /// The sinks whose operand's class holds no phase flag, until the unit's
-  /// end tells whether a class of the unit derived from it holds one.
-  std::vector<std::pair<const Stmt *, const CXXRecordDecl *>> PendingFlagSinks;
-  /// Records \p Sink's operands that aren't proven no holder of a phase flag
-  /// (FlagRecord, PendingFlagSinks).
-  void recordFlagSink(const Expr *Sink);
-  /// At the unit's end: of PendingFlagSinks, the sinks whose class a class of
-  /// the unit derived from it that holds a phase flag makes a holder
-  /// (FlagRecord's Sinks and HolderBases).
-  void resolveFlagSinks(ASTContext &Context);
-  /// The gate of a pending sink whose operand is of \p Class (the closed list
-  /// flow::EGate): FlagSinkNoHolder when no class of the unit derived from it
-  /// holds a phase flag (HolderBases), else none.
-  std::optional<flow::EGate> pendingSinkGate(const CXXRecordDecl *Class) const;
-  /// Gives \p Reason at \p At (null: the translation unit) to the gates'
-  /// record of the debug modes.
-  void recordGate(flow::EGate Reason, const Stmt *At);
-  /// Prints the gates' exits of the debug modes (`gate-reason ...`).
-  void printGateExits(ASTContext &Context);
   /// The flow engine of the translation unit: the static-storage rows and the
-  /// phase rows verified on every root, the refused roots the rule needs
-  /// reported.
+  /// local collection rule verified on every root, the refused roots the
+  /// rule needs reported.
   void runNewEngine(ASTContext &Context);
 
   const std::string RemovingMethods;

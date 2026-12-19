@@ -176,50 +176,51 @@ struct CA : NMib::NConcurrency::CActor
 {
 	DMibActorEntries(Destroy) CMap mp_M;
 	CMap *mp_pAlias = &mp_M; // W
-// CHECK-MESSAGES: :[[@LINE-1]]:20: warning: 'mp_M' is given away here where the check can't follow it, s{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:21: warning: 'mp_M' is declared to lose entries only in Destroy, but it is stored here into the member 'mp_pAlias', which doesn't declare it DMibActorEntries; declare it, or hand it on explicitly by a function declared DMibDropsAnnotation (fg_Unannotated) (names rule N1d)
 	CMap::CEntries mp_Kept = mp_M.f_Entries(); // W
-// CHECK-MESSAGES: :[[@LINE-1]]:27: warning: 'mp_M' is kept here in the member 'mp_Kept' by an iterator o{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:27: warning: 'mp_M' is declared to lose entries only in Destroy, but it is copied here, an iterator or view of it, into 'mp_Kept', which doesn't declare it DMibActorEntries; declare it, or hand it on explicitly by a function declared DMibDropsAnnotation (fg_Unannotated) (names rule N1d)
 	NPh::TCFunctionModel<void ()> mp_fKept;
 	CA() {}
 	CA(int) {}
 	CA(char) : mp_pAlias(nullptr), mp_Kept(mp_M.f_Entries()) {} // W
-// CHECK-MESSAGES: :[[@LINE-1]]:41: warning: 'mp_M' is kept here in the member 'mp_Kept' by an iterator o{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:41: warning: 'mp_M' is declared to lose entries only in Destroy, but it is copied here, an iterator or view of it, into 'mp_Kept', which doesn't declare it DMibActorEntries; declare it, or hand it on explicitly by a function declared DMibDropsAnnotation (fg_Unannotated) (names rule N1d)
 	void f_Captured()
 	{
 		auto View = mp_M.f_Entries();
 		mp_fKept = [View] { auto Copy = View; Copy.f_GetIterator().f_Remove(); }; // W
+// CHECK-MESSAGES: :[[@LINE-1]]:15: warning: 'mp_M' is declared to lose entries only in Destroy, but a local that refers to it is captured here by a closure that can run later; declare the local DMibActorEntries, or hand it on explicitly by a function declared DMibDropsAnnotation (fg_Unannotated) (names rule N1d)
 // (Assignment 79, captured classes: the view's copy is followed into the closure's body; the capture at :15 before.)
-// CHECK-MESSAGES: :[[@LINE-2]]:41: warning: 'mp_M' is declared to lose entries only in Destroy, but is c{{.*}}
 	}
 	void f_CapturedIterator()
 	{
 		auto It = mp_M.f_GetIterator();
 		mp_fKept = [It] { auto Copy = It; Copy.f_Remove(); }; // W
+// CHECK-MESSAGES: :[[@LINE-1]]:15: warning: 'mp_M' is declared to lose entries only in Destroy, but a local that refers to it is captured here by a closure that can run later; declare the local DMibActorEntries, or hand it on explicitly by a function declared DMibDropsAnnotation (fg_Unannotated) (names rule N1d)
 // (Assignment 79, captured classes: the iterator's copy is followed into the closure's body; the capture at :15 before.)
-// CHECK-MESSAGES: :[[@LINE-2]]:37: warning: 'mp_M' is declared to lose entries only in Destroy, but is c{{.*}}
 	}
 	void f_Stored()
 	{
 		auto *pView = new CMap::CEntries(mp_M.f_Entries()); // W
-// CHECK-MESSAGES: :[[@LINE-1]]:36: warning: 'mp_M' is given away here, to 'f_Entries', where the check c{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:36: warning: 'mp_M' is declared to lose entries only in Destroy, but it is copied here, an iterator or view of it, into, which doesn't declare it DMibActorEntries; declare it, or hand it on explicitly by a function declared DMibDropsAnnotation (fg_Unannotated) (names rule N1d)
 		(void)pView;
 	}
 	DMibActorPhase(Destroy) void f_StoredInPhase()
 	{
-		auto *pView = new CMap::CEntries(mp_M.f_Entries()); // C
+		auto *pView = new CMap::CEntries(mp_M.f_Entries()); // W [switch R3 section 2]
+// CHECK-MESSAGES: :[[@LINE-1]]:36: warning: 'mp_M' is declared to lose entries only in Destroy, but it is copied here, an iterator or view of it, into, which doesn't declare it DMibActorEntries; declare it, or hand it on explicitly by a function declared DMibDropsAnnotation (fg_Unannotated) (names rule N1d)
 		(void)pView;
 	}
 	CMap::CEntries f_Returned()
 	{
 		return mp_M.f_Entries(); // W
-// CHECK-MESSAGES: :[[@LINE-1]]:10: warning: 'mp_M' is given here by non-const reference or pointer to 'f{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:10: warning: 'mp_M' is declared to lose entries only in Destroy, but it is copied here, an iterator or view of it, into 'f_Returned', which doesn't declare it DMibActorEntries; declare it, or hand it on explicitly by a function declared DMibDropsAnnotation (fg_Unannotated) (names rule N1d)
 	}
 	void f_Generic()
 	{
 		[&](auto)
 		{
 			mp_M.f_Clear(); // W
-// CHECK-MESSAGES: :[[@LINE-1]]:4: warning: 'mp_M' is declared to lose entries only in Destroy, but is changed here in 'f_Generic'; {{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:4: warning: 'mp_M' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the authority of those phases on its own object (names rule N1a)
 		}(0);
 	}
 	DMibActorPhase(Destroy) void f_GenericInPhase()

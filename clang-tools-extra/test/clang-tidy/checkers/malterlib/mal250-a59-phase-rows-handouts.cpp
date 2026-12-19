@@ -184,7 +184,7 @@ struct CA : NMib::NConcurrency::CActor
 	CMap &fp_M()
 	{
 		return mp_M; // W
-// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_M' is returned here by non-const reference or pointer, s{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:10: warning: 'mp_M' is declared to lose entries only in Destroy, but it is returned here by 'fp_M', which doesn't declare it DMibActorEntries; declare it, or hand it on explicitly by a function declared DMibDropsAnnotation (fg_Unannotated) (names rule N1d)
 	}
 	CMap const &fp_ConstM()
 	{
@@ -192,46 +192,49 @@ struct CA : NMib::NConcurrency::CActor
 	}
 	CA()
 	{
-		NPh::fg_TakeRef(mp_M); // C
+		NPh::fg_TakeRef(mp_M); // W [switch R3 section 2]
+// CHECK-MESSAGES: :[[@LINE-1]]:19: warning: 'mp_M' is declared to lose entries only in Destroy, but it is given here by non-const reference or pointer to 'fg_TakeRef', whose parameter '_Value', which doesn't declare it DMibActorEntries; declare it, or hand it on explicitly by a function declared DMibDropsAnnotation (fg_Unannotated) (names rule N1d)
 		NPh::fg_Keep(&mp_M); // W (NY3, Assignment 86: a pointer given by a forwarding reference in a constructor is given away)
-// CHECK-MESSAGES: :[[@LINE-1]]:16: warning: 'mp_M' is given away here where the check can't follow it, s{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:17: warning: 'mp_M' is declared to lose entries only in Destroy, but it is given here by non-const reference or pointer to 'fg_Keep', whose parameter '_Value', which doesn't declare it DMibActorEntries; declare it, or hand it on explicitly by a function declared DMibDropsAnnotation (fg_Unannotated) (names rule N1d)
 		(void)reinterpret_cast<unsigned long>(&mp_M); // W
-// CHECK-MESSAGES: :[[@LINE-1]]:41: warning: 'mp_M' is given away here where the check can't follow it, s{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:9: warning: 'mp_M' is declared to lose entries only in Destroy, but it is converted here to an integer (names rule N1f)
 		(void)reinterpret_cast<unsigned long>(&mp_pH->m_M); // W
-// CHECK-MESSAGES: :[[@LINE-1]]:41: warning: 'm_M' has its address converted here to 'unsigned long', thr{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:9: warning: 'm_M' is declared to lose entries only in Destroy, but it is converted here to an integer (names rule N1f)
 	}
 	void f_Normal()
 	{
 		NPh::fg_TakeRef(mp_M); // W
-// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_M' is given here by non-const reference or pointer to 'f{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:19: warning: 'mp_M' is declared to lose entries only in Destroy, but it is given here by non-const reference or pointer to 'fg_TakeRef', whose parameter '_Value', which doesn't declare it DMibActorEntries; declare it, or hand it on explicitly by a function declared DMibDropsAnnotation (fg_Unannotated) (names rule N1d)
 		NPh::fg_TakeConst(mp_M); // C
 		NPh::fg_ClearBody(mp_M); // W
-// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_M' is given here by non-const reference or pointer to 'f{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:21: warning: 'mp_M' is declared to lose entries only in Destroy, but it is given here by non-const reference or pointer to 'fg_ClearBody', whose parameter '_Value', which doesn't declare it DMibActorEntries; declare it, or hand it on explicitly by a function declared DMibDropsAnnotation (fg_Unannotated) (names rule N1d)
 		NPh::fg_Keep(&mp_M); // W
-// CHECK-MESSAGES: :[[@LINE-1]]:16: warning: 'mp_M' is given here by non-const reference or pointer to 'f{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:17: warning: 'mp_M' is declared to lose entries only in Destroy, but it is given here by non-const reference or pointer to 'fg_Keep', whose parameter '_Value', which doesn't declare it DMibActorEntries; declare it, or hand it on explicitly by a function declared DMibDropsAnnotation (fg_Unannotated) (names rule N1d)
 		mp_M.f_ForEach([](auto &) {}); // W
-// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_M' is given away here, to 'f_ForEach<(the lambda at line{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_M' is declared to lose entries only in Destroy, but 'f_ForEach' is called on it here, which the lists don't say keeps its entries (names rule N1a)
 		mp_M.f_Visit(); // W
-// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_M' is given away here, to 'f_Visit', where the check can{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_M' is declared to lose entries only in Destroy, but 'f_Visit' is called on it here, which the lists don't say keeps its entries (names rule N1a)
 		(void)reinterpret_cast<unsigned long>(&mp_M); // W
-// CHECK-MESSAGES: :[[@LINE-1]]:41: warning: 'mp_M' has its address converted here to 'unsigned long', th{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:9: warning: 'mp_M' is declared to lose entries only in Destroy, but it is converted here to an integer (names rule N1f)
 		struct { CMap *m_p; } Kept{&mp_M}; // W
-// CHECK-MESSAGES: :[[@LINE-1]]:30: warning: 'mp_M' is put here in a member of the local 'Kept', which th{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:31: warning: 'mp_M' is declared to lose entries only in Destroy, but it is stored here into the member 'm_p', which doesn't declare it DMibActorEntries; declare it, or hand it on explicitly by a function declared DMibDropsAnnotation (fg_Unannotated) (names rule N1d)
 		(void)Kept;
 		void *pV = &mp_M; // W
-// CHECK-MESSAGES: :[[@LINE-1]]:14: warning: 'mp_M' has its address converted here to 'void *', through w{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:14: warning: 'mp_M' is declared to lose entries only in Destroy, but it is converted here (BitCast) (names rule N1f)
 		(void)pV;
 		mp_Other = mp_M; // C
 		auto *pA = &mp_M + 0;
 		(void)pA->f_GetLen(); // C
 		(void)NPh::fg_IdBodiless(mp_M).f_GetLen(); // W
-// CHECK-MESSAGES: :[[@LINE-1]]:9: warning: 'mp_M' is given here by non-const reference or pointer to 'f{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:28: warning: 'mp_M' is declared to lose entries only in Destroy, but it is given here by non-const reference or pointer to 'fg_IdBodiless', whose parameter '_Value', which doesn't declare it DMibActorEntries; declare it, or hand it on explicitly by a function declared DMibDropsAnnotation (fg_Unannotated) (names rule N1d)
 	}
 	DMibActorPhase(Destroy) void f_Phase()
 	{
-		NPh::fg_TakeRef(mp_M); // C
-		NPh::fg_Keep(&mp_M); // C
+		NPh::fg_TakeRef(mp_M); // W [switch R3 section 2]
+// CHECK-MESSAGES: :[[@LINE-1]]:19: warning: 'mp_M' is declared to lose entries only in Destroy, but it is given here by non-const reference or pointer to 'fg_TakeRef', whose parameter '_Value', which doesn't declare it DMibActorEntries; declare it, or hand it on explicitly by a function declared DMibDropsAnnotation (fg_Unannotated) (names rule N1d)
+		NPh::fg_Keep(&mp_M); // W [switch R3 section 2]
+// CHECK-MESSAGES: :[[@LINE-1]]:17: warning: 'mp_M' is declared to lose entries only in Destroy, but it is given here by non-const reference or pointer to 'fg_Keep', whose parameter '_Value', which doesn't declare it DMibActorEntries; declare it, or hand it on explicitly by a function declared DMibDropsAnnotation (fg_Unannotated) (names rule N1d)
 		mp_M.f_ForEach([](auto &) {}); // W
-// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_M' is given away here, to 'f_ForEach<(the lambda at line{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_M' is declared to lose entries only in Destroy, but 'f_ForEach' is called on it here, which the lists don't say keeps its entries (names rule N1a)
 	}
 };

@@ -338,12 +338,11 @@ struct CApp : CPhaseActor
 		m_pCur = mp_Pool.f_FindKeyTwin(_Key); // b-accessor-key-twin C
 		m_pCur = mp_Pool.f_SlotRef(0); // b-member-slot-not-entry W
 // CHECK-MESSAGES: :[[@LINE-1]]:12: warning: 'm_pCur' is declared to point to an entry of 'mp_Pool' (DMibActorEntriesOf), but what is given to it here may not b{{.*}}
-// CHECK-MESSAGES: :[[@LINE-2]]:12: warning: 'mp_Pool' is kept here in the member 'm_pCur', through which{{.*}}
 		m_pCur = mp_Pool.f_Variadic(0); // b-variadic-accessor W
 // CHECK-MESSAGES: :[[@LINE-1]]:12: warning: 'm_pCur' is declared to point to an entry of 'mp_Pool' (DMibActorEntriesOf), but what is given to it here may not b{{.*}}
 		m_pCur = mp_Pool.f_Virtual(); // b-virtual-accessor W
 // CHECK-MESSAGES: :[[@LINE-1]]:12: warning: 'm_pCur' is declared to point to an entry of 'mp_Pool' (DMibActorEntriesOf), but what is given to it here may not b{{.*}}
-// CHECK-MESSAGES: :[[@LINE-2]]:12: warning: 'mp_Pool' is given away here, to 'f_Virtual', where the chec{{.*}}
+// CHECK-MESSAGES: :[[@LINE-2]]:12: warning: 'mp_Pool' is declared to lose entries only in Destroy, but 'f_Virtual' is called on it here, which the lists don't say keeps its entries (names rule N1a)
 		m_pCur = &*mp_Pool.begin(); // b-iterator-dereferenced C
 		for (CEntry &e : mp_Pool)
 			m_pCur = &e; // b-range-for-reference C

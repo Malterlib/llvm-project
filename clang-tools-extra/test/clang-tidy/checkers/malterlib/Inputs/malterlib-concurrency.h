@@ -4,6 +4,11 @@
 
 #define MAL250_CONCURRENCY_INCLUDED
 
+// A parameter whose argument the function gives back (its result designates what the argument designates).
+#ifndef DMibForwardsArgument
+#define DMibForwardsArgument [[clang::annotate("malterlib-forwards-argument")]]
+#endif
+
 // The annotations of Mib/Core/TidyAnnotations that state what the checks can't
 // see.
 #define DMibRunsGivenFunction [[clang::annotate("malterlib-runs-given-function")]]
@@ -201,7 +206,7 @@ namespace NMib::NConcurrency
 			// can't throw.
 			CCaptureExceptionScopeAwaiter await_transform(CCaptureExceptionsHelper) noexcept;
 			template <typename t_CAwaitable>
-			t_CAwaitable &&await_transform(t_CAwaitable &&_Awaitable)
+			t_CAwaitable &&await_transform(DMibForwardsArgument t_CAwaitable &&_Awaitable)
 			{
 				return static_cast<t_CAwaitable &&>(_Awaitable);
 			}
@@ -261,7 +266,7 @@ namespace NMib::NConcurrency
 			// can't throw.
 			CCaptureExceptionScopeAwaiter await_transform(CCaptureExceptionsHelper) noexcept;
 			template <typename t_CAwaitable>
-			t_CAwaitable &&await_transform(t_CAwaitable &&_Awaitable)
+			t_CAwaitable &&await_transform(DMibForwardsArgument t_CAwaitable &&_Awaitable)
 			{
 				return static_cast<t_CAwaitable &&>(_Awaitable);
 			}

@@ -43,17 +43,17 @@ namespace NGC
 	};
 	template <typename T>
 	void TCHelper<T>::fs_Kept(CApp *_pApp) { g_fLater = [_pApp] { _pApp->mp_Holder = {}; }; } // W: a capture of a type that doesn't depend on T
-// CHECK-MESSAGES: :[[@LINE-1]]:64: warning: 'm_Items' is declared to lose entries only in Destroy, but i{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:64: warning: 'm_Items' is declared to lose entries only in Destroy, but what holds it is assigned here without the authority of those phases on its own object (names rule N2)
 	template <typename T>
 	void TCHelper<T>::fs_InPlace(CApp *_pApp) { [_pApp] { _pApp->mp_Holder.m_Items.f_Clear(); }(); } // W
-// CHECK-MESSAGES: :[[@LINE-1]]:56: warning: 'm_Items' is declared to lose entries only in Destroy, but i{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:56: warning: 'm_Items' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the authority of those phases on its own object (names rule N1a)
 	template <typename T>
 	void TCHelper<T>::fs_Actor(CApp *_pApp) { g_fLater = [_pApp] { _pApp->mp_Items.f_Clear(); }; } // W: the actor's own member
-// CHECK-MESSAGES: :[[@LINE-1]]:65: warning: 'mp_Items' is declared to lose entries only in Destroy, but {{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:65: warning: 'mp_Items' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the authority of those phases on its own object (names rule N1a)
 	template <typename T>
 	void TCHelper<T>::fs_Direct(CApp *_pApp) { _pApp->mp_Holder = {}; } // W: the same without a closure
-// CHECK-MESSAGES: :[[@LINE-1]]:45: warning: 'm_Items' is declared to lose entries only in Destroy, but i{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:45: warning: 'm_Items' is declared to lose entries only in Destroy, but what holds it is assigned here without the authority of those phases on its own object (names rule N2)
 	template <typename T>
 	void TCHelper<T>::fs_KeptRef(CApp &_App) { g_fLater = [&_App] { _App.mp_Holder.m_Items.f_Clear(); }; } // W
-// CHECK-MESSAGES: :[[@LINE-1]]:66: warning: 'm_Items' is declared to lose entries only in Destroy, but i{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:66: warning: 'm_Items' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the authority of those phases on its own object (names rule N1a)
 }

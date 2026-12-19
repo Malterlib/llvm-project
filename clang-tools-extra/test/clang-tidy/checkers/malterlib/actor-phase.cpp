@@ -16,7 +16,7 @@ struct CApp : CDistributedAppActor
 	{
 		mp_Downloads.f_Clear();
 		mp_Cache.f_Clear();
-// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Cache' is declared to lose entries only in Destroy, but is changed here in 'fp_DestroyAll'; change it in a function of that phase (DMibActorPhase) [malterlib-actor-phase]
+// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Cache' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the authority of those phases on its own object (names rule N1a)
 		co_return 0;
 	}
 
@@ -54,17 +54,17 @@ struct CApp : CDistributedAppActor
 // CHECK-MESSAGES: :[[@LINE-1]]:19: warning: 'fp_DestroyAll' runs only in the Destroy and StopApp phases of its actor, but a pointer to it is taken here, {{.*}}
 		(void)pMember;
 		mp_Downloads.f_Remove("Key");
-// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Downloads' is declared to lose entries only in Destroy and StopApp, but is changed here in 'f_Other'; change it in a function of those phases (DMibActorPhase), or remove only the entry this call added, by its fresh key [malterlib-actor-phase]
+// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Downloads' is declared to lose entries only in Destroy and StopApp and by the calls that added them, but it loses or moves entries by 'f_Remove' here by a key that isn't proven the fresh key this call added the entry by; declare the key where it crosses a boundary DMibActorEntryKey(mp_Downloads) (names rule N5)
 		for (auto iEntry = mp_Cache.f_GetIterator(); iEntry; )
 			iEntry.f_Remove();
-// CHECK-MESSAGES: :[[@LINE-1]]:4: warning: 'mp_Cache' is declared to lose entries only in Destroy, {{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:4: warning: 'mp_Cache' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Remove' here without the authority of those phases on its own object (names rule N1a)
 		auto &Cache = mp_Cache;
 		Cache.f_Clear();
-// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Cache' is declared to lose entries only in Destroy, {{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Cache' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the authority of those phases on its own object (names rule N1a)
 		auto Moved = fg_Move(mp_Cache);
-// CHECK-MESSAGES: :[[@LINE-1]]:16: warning: 'mp_Cache' is declared to lose entries only in Destroy, {{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:16: warning: 'mp_Cache' is declared to lose entries only in Destroy, but it is moved from here without the authority of those phases on its own object (names rule N1e)
 		mp_Cache = {};
-// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Cache' is declared to lose entries only in Destroy, {{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Cache' is declared to lose entries only in Destroy, but it is assigned here without the authority of those phases on its own object (names rule N1e)
 		// Adding, finding and reading entries doesn't remove any, and neither does
 		// making a fresh key of the collection, or looping over it.
 		mp_Cache["Key"].m_Value = 1;
@@ -96,10 +96,10 @@ struct CApp : CDistributedAppActor
 		CStr Other = "Other";
 		mp_Downloads[Other];
 		mp_Downloads.f_Remove(Other);
-// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Downloads' is declared to lose entries only in Destroy and StopApp, {{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Downloads' is declared to lose entries only in Destroy and StopApp and by the calls that added them, but it loses or moves entries by 'f_Remove' here by a key that isn't proven the fresh key this call added the entry by; declare the key where it crosses a boundary DMibActorEntryKey(mp_Downloads) (names rule N5)
 		mp_Cache[DownloadID];
 		mp_Cache.f_Remove(DownloadID);
-// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Cache' is declared to lose entries only in Destroy, {{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Cache' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Remove' here without the authority of those phases on its own object (names rule N1a)
 		co_return 0;
 	}
 
@@ -126,7 +126,7 @@ struct CApp : CDistributedAppActor
 		mp_Downloads[DownloadID];
 		mp_Downloads.f_Remove(DownloadID);
 		mp_Downloads.f_Remove(ID);
-// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Downloads' is declared to lose entries only in Destroy and StopApp, {{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Downloads' is declared to lose entries only in Destroy and StopApp and by the calls that added them, but it loses or moves entries by 'f_Remove' here by a key that isn't proven the fresh key this call added the entry by; declare the key where it crosses a boundary DMibActorEntryKey(mp_Downloads) (names rule N5)
 		(void)ID;
 		co_return 0;
 	}
@@ -167,7 +167,7 @@ struct COtherApp : CDistributedAppActor
 		co_await m_pApp->fp_DestroyAll();
 // CHECK-MESSAGES: :[[@LINE-1]]:20: warning: 'fp_DestroyAll' runs only in the Destroy and StopApp phases of its actor, but is used here on another object, {{.*}}
 		m_pApp->mp_Cache.f_Clear();
-// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Cache' is declared to lose entries only in Destroy, {{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Cache' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the authority of those phases on its own object (names rule N1a)
 		co_return 0;
 	}
 
@@ -188,7 +188,7 @@ template <typename t_CApp>
 void fg_ClearCache(t_CApp &_App)
 {
 	_App.mp_Cache.f_Clear();
-// CHECK-MESSAGES: :[[@LINE-1]]:2: warning: 'mp_Cache' is declared to lose entries only in Destroy, but is changed here in 'fg_ClearCache'; {{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:2: warning: 'mp_Cache' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the authority of those phases on its own object (names rule N1a)
 }
 
 void fg_Instantiate(CApp &_App)
@@ -201,8 +201,7 @@ struct CAliasApp : CDistributedAppActor
 	DMibActorPhase(Destroy) void f_ClearOther(CAliasApp &_Other)
 	{
 		auto &Alias = _Other.mp_Items;
-		Alias.f_Clear();
-// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Items' is declared to lose entries only in Destroy, but {{.*}}
+		Alias.f_Clear(); // C [switch R3 D6]
 		auto &OwnAlias = mp_Items;
 		OwnAlias.f_Clear();
 	}
@@ -211,7 +210,7 @@ struct CAliasApp : CDistributedAppActor
 	{
 		auto *pItems = &mp_Items;
 		pItems->f_Clear();
-// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Items' is declared to lose entries only in Destroy, but is changed here in 'f_Pointer'; {{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Items' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the authority of those phases on its own object (names rule N1a)
 	}
 
 	// The call that added the entry through an alias removes it.
@@ -241,11 +240,11 @@ struct CRound22 : CDistributedAppActor
 		mp_Owned[Key];
 		Key = _Existing;
 		mp_Owned.f_Remove(Key);
-// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Owned' is declared to lose entries only by the calls that added them, {{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Owned' is declared to never lose entries and by the calls that added them, but it loses or moves entries by 'f_Remove' here by a key that isn't proven the fresh key this call added the entry by; declare the key where it crosses a boundary DMibActorEntryKey(mp_Owned) (names rule N5)
 		auto Fresh = fg_RandomID(mp_Owned);
 		mp_Owned[Fresh];
 		_pOther->mp_Owned.f_Remove(Fresh);
-// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Owned' is declared to lose entries only by the calls that added them, {{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Owned' is declared to never lose entries and by the calls that added them, but it loses or moves entries by 'f_Remove' here by a key that isn't proven the fresh key this call added the entry by; declare the key where it crosses a boundary DMibActorEntryKey(mp_Owned) (names rule N5)
 		auto Copy = Fresh;
 		mp_Owned.f_Remove(Copy);
 	}
@@ -255,15 +254,15 @@ struct CRound22 : CDistributedAppActor
 		auto iEntry = mp_Items.f_GetIterator();
 		auto iCopy = iEntry;
 		iCopy.f_Remove();
-// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Items' is declared to lose entries only in Destroy, {{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Items' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Remove' here without the authority of those phases on its own object (names rule N1a)
 		mp_Items.f_GetIterator().f_Remove();
-// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Items' is declared to lose entries only in Destroy, {{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Items' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Remove' here without the authority of those phases on its own object (names rule N1a)
 	}
 
 	TCMap<CStr, CDownload> &f_Expose()
 	{
 		return mp_Items;
-// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Items' is returned here by non-const reference or pointe{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:10: warning: 'mp_Items' is declared to lose entries only in Destroy, but it is returned here by 'f_Expose', which doesn't declare it DMibActorEntries; declare it, or hand it on explicitly by a function declared DMibDropsAnnotation (fg_Unannotated) (names rule N1d)
 	}
 
 	struct CResetFlag
@@ -276,7 +275,8 @@ struct CRound22 : CDistributedAppActor
 		CResetFlag Reset(mp_State.m_bStoppingApp);
 // CHECK-MESSAGES: :[[@LINE-1]]:20: warning: 'm_bStoppingApp' is the flag of a phase, {{.*}}
 		mp_State = {};
-// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: assigning the object overwrites 'm_bStoppingApp', the flag of a phase, {{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'm_bStoppingApp', the flag of a phase, which is only ever set to true, is held by what is assigned here (names rule N2, the flags)
+// CHECK-MESSAGES: :[[@LINE-2]]:3: warning: assigning the object overwrites 'm_bStoppingApp', the flag of a phase, {{.*}}
 	}
 
 	DMibActorEntries(Destroy) TCMap<CStr, CDownload> mp_Items;
@@ -302,7 +302,7 @@ struct CRound23 : CDistributedAppActor
 		[](bool &o_bFlag) { o_bFlag = false; }(mp_State.m_bStoppingApp);
 // CHECK-MESSAGES: :[[@LINE-1]]:42: warning: 'm_bStoppingApp' is the flag of a phase, {{.*}}
 		[](TCMap<CStr, CDownload> &o_Items, int) { o_Items.f_Clear(); }(mp_Items, 0);
-// CHECK-MESSAGES: :[[@LINE-1]]:46: warning: 'mp_Items' is declared to lose entries only in Destroy, {{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:46: warning: 'mp_Items' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the authority of those phases on its own object (names rule N1a)
 // (The rows' report in the closure's body, a function of its own: the union key is the innermost function, Assignment 75.)
 		struct CAlias
 		{
@@ -311,14 +311,15 @@ struct CRound23 : CDistributedAppActor
 		CAlias Alias{mp_State.m_bStoppingApp};
 // CHECK-MESSAGES: :[[@LINE-1]]:16: warning: 'm_bStoppingApp' is the flag of a phase, {{.*}}
 		(_bLeft ? mp_Items : mp_Other).f_Clear();
-// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Items' is declared to lose entries only in Destroy, {{.*}}
-// CHECK-MESSAGES: :[[@LINE-2]]:3: warning: 'mp_Other' is declared to lose entries only in Destroy, {{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Items' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the authority of those phases on its own object (names rule N1a)
+// CHECK-MESSAGES: :[[@LINE-2]]:3: warning: 'mp_Other' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the authority of those phases on its own object (names rule N1a)
 	}
 
 	void f_Derived(CDerivedState &o_State)
 	{
 		o_State = {};
-// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: assigning the object overwrites 'm_bStoppingApp', {{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'm_bStoppingApp', the flag of a phase, which is only ever set to true, is held by what is assigned here (names rule N2, the flags)
+// CHECK-MESSAGES: :[[@LINE-2]]:3: warning: assigning the object overwrites 'm_bStoppingApp', {{.*}}
 	}
 
 	void f_OtherMember()
@@ -326,7 +327,7 @@ struct CRound23 : CDistributedAppActor
 		auto Key = fg_RandomID(m_Left.m_Items);
 		m_Left.m_Items[Key];
 		m_Right.m_Items.f_Remove(Key);
-// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'm_Items' is declared to lose entries only by the calls that added them, {{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'm_Items' is declared to never lose entries and by the calls that added them, but it loses or moves entries by 'f_Remove' here by a key that isn't proven the fresh key this call added the entry by; declare the key where it crosses a boundary DMibActorEntryKey(m_Items) (names rule N5)
 		m_Left.m_Items.f_Remove(Key);
 	}
 
@@ -360,9 +361,9 @@ struct CRound24 : CPhaseActor
 	void f_Assign()
 	{
 		m_Storage = {};
-// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'm_Items' is declared to never lose entries, but is changed {{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'm_Items' is declared to never lose entries, but what holds it is assigned here without the authority of those phases on its own object (names rule N2)
 		fg_EraseThrough(mp_Items.f_GetIterator());
-// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Items' is given here by non-const reference or pointer t{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:19: warning: 'mp_Items' is declared to lose entries only in Destroy, but it is copied here, an iterator or view of it, into '_Iterator', which doesn't declare it DMibActorEntries; declare it, or hand it on explicitly by a function declared DMibDropsAnnotation (fg_Unannotated) (names rule N1d)
 	}
 
 	CRound24Storage m_Storage;
@@ -390,11 +391,11 @@ struct CRound25 : CDistributedAppActor, CDestroyBase, CStopBase
 	void f_Casts()
 	{
 		static_cast<TCMap<CStr, CDownload> &>(mp_Items).f_Clear();
-// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Items' is declared to lose entries only in Destroy, {{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Items' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the authority of those phases on its own object (names rule N1a)
 		static_cast<bool &>(mp_State.m_bStoppingApp) = false;
 // CHECK-MESSAGES: :[[@LINE-1]]:48: warning: 'm_bStoppingApp' is the flag of a phase, {{.*}}
 		mp_Items >> 0;
-// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Items' is given here by non-const reference or pointer t{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Items' is declared to lose entries only in Destroy, but it is given here by non-const reference or pointer to 'operator>>', whose parameter 'o_Items', which doesn't declare it DMibActorEntries; declare it, or hand it on explicitly by a function declared DMibDropsAnnotation (fg_Unannotated) (names rule N1d)
 	}
 
 	DMibActorPhase(StopApp) void f_Mutable(CRound25 *_pOther)
@@ -413,7 +414,7 @@ struct CRound25 : CDistributedAppActor, CDestroyBase, CStopBase
 	void f_Cleanup() override
 	{
 		mp_Items.f_Clear();
-// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Items' is declared to lose entries only in Destroy, but is changed here in 'f_Cleanup'; {{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Items' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the authority of those phases on its own object (names rule N1a)
 	}
 
 	DMibActorEntries(Destroy) TCMap<CStr, CDownload> mp_Items;
@@ -427,7 +428,7 @@ struct CRound26 : CDistributedAppActor
 	DMibActorPhase(Destroy) TCFuture<int> fp_StopApp() override
 	{
 		mp_Items.f_Clear();
-// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Items' is declared to lose entries only in Destroy, but is changed here in 'fp_StopApp'; {{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Items' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the authority of those phases on its own object (names rule N1a)
 		co_return 0;
 	}
 
@@ -442,9 +443,9 @@ struct CRound26 : CDistributedAppActor
 		auto iEntry = mp_Items.f_GetIterator();
 		auto *piEntry = &iEntry;
 		piEntry->f_Remove();
-// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Items' is declared to lose entries only in Destroy, {{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Items' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Remove' here without the authority of those phases on its own object (names rule N1a)
 		(0, mp_Items).f_Clear();
-// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Items' is declared to lose entries only in Destroy, {{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Items' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the authority of those phases on its own object (names rule N1a)
 	}
 
 	void f_Reassigned(CRound26 *_pApp, CRound26 *_pVictim)
@@ -453,7 +454,7 @@ struct CRound26 : CDistributedAppActor
 		_pApp->mp_Owned[Key];
 		_pApp = _pVictim;
 		_pApp->mp_Owned.f_Remove(Key);
-// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Owned' is declared to lose entries only by the calls that added them, {{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Owned' is declared to never lose entries and by the calls that added them, but it loses or moves entries by 'f_Remove' here by a key that isn't proven the fresh key this call added the entry by; declare the key where it crosses a boundary DMibActorEntryKey(mp_Owned) (names rule N5)
 	}
 
 	DMibActorEntries(Destroy) TCMap<CStr, CDownload> mp_Items;
@@ -491,7 +492,7 @@ struct CRound27 : CDistributedAppActor
 	{
 		// A future of a reference: the promise keeps a reference to the member, returned by non-const reference (H4).
 		co_return mp_Items;
-// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Items' is returned here by non-const reference or pointer, so the {{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:13: warning: 'mp_Items' is declared to lose entries only in Destroy, but it is given here by non-const reference or pointer to 'return_value', whose parameter '_Value', which doesn't declare it DMibActorEntries; declare it, or hand it on explicitly by a function declared DMibDropsAnnotation (fg_Unannotated) (names rule N1d)
 	}
 
 	void f_ChangedThis(CRound27 *_pOther)
@@ -501,20 +502,20 @@ struct CRound27 : CDistributedAppActor
 		pThis->mp_Owned[Key];
 		pThis = _pOther;
 		pThis->mp_Owned.f_Remove(Key);
-// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Owned' is declared to lose entries only by the calls that added them, {{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Owned' is declared to never lose entries and by the calls that added them, but it loses or moves entries by 'f_Remove' here by a key that isn't proven the fresh key this call added the entry by; declare the key where it crosses a boundary DMibActorEntryKey(mp_Owned) (names rule N5)
 	}
 
 	void f_Escapes()
 	{
 		auto *pItems = &mp_Items;
 		fg_ClearThrough(pItems);
-// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Items' is given here by non-const reference or pointer t{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:19: warning: 'mp_Items' is declared to lose entries only in Destroy, but it is given here by non-const reference or pointer to 'fg_ClearThrough', whose parameter '_pItems', which doesn't declare it DMibActorEntries; declare it, or hand it on explicitly by a function declared DMibDropsAnnotation (fg_Unannotated) (names rule N1d)
 		decltype(mp_Items.f_GetIterator()) iEntry;
 		iEntry = mp_Items.f_GetIterator();
 		iEntry.f_Remove();
-// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Items' is declared to lose entries only in Destroy, {{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Items' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Remove' here without the authority of those phases on its own object (names rule N1a)
 		CMapAlias Alias{{}, mp_Items};
-// CHECK-MESSAGES: :[[@LINE-1]]:23: warning: 'mp_Items' is put here in a member of the local 'Alias', whi{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:23: warning: 'mp_Items' is declared to lose entries only in Destroy, but it is stored here into the member 'm_Items', which doesn't declare it DMibActorEntries; declare it, or hand it on explicitly by a function declared DMibDropsAnnotation (fg_Unannotated) (names rule N1d)
 		m_bAtomic = true;
 	}
 
@@ -552,7 +553,7 @@ struct CRound28 : CActor
 		decltype(iEntry) iCopy;
 		iCopy = iEntry;
 		iCopy.f_Remove();
-// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Items' is declared to lose entries only in Destroy, {{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Items' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Remove' here without the authority of those phases on its own object (names rule N1a)
 	}
 
 	DMibActorEntries(Destroy) TCMap<CStr, CDownload> mp_Items;
@@ -575,8 +576,7 @@ struct CRound29 : CDistributedAppActor
 	{
 		auto fItems = [this]() -> TCMap<CStr, CDownload> &
 		{
-			return mp_Items;
-// CHECK-MESSAGES: :[[@LINE-1]]:4: warning: 'mp_Items' is returned here by non-const reference or pointe{{.*}}
+			return mp_Items; // C [switch R3 D9 / D2]
 		};
 		fItems();
 		auto fFlag = [this]() -> bool &
@@ -593,21 +593,21 @@ struct CRound29 : CDistributedAppActor
 		auto iEntry = mp_Items.f_GetIterator();
 		auto *piEntry = &iEntry;
 		(*piEntry).f_Remove();
-// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Items' is declared to lose entries only in Destroy, {{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Items' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Remove' here without the authority of those phases on its own object (names rule N1a)
 	}
 
 	// A returned iterator can remove the entry it is at anywhere.
 	auto f_ReturnedIterator()
 	{
 		return mp_Items.f_GetIterator();
-// CHECK-MESSAGES: :[[@LINE-1]]:10: warning: 'mp_Items' is given here by non-const reference or pointer t{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:10: warning: 'mp_Items' is declared to lose entries only in Destroy, but it is copied here, an iterator or view of it, into 'f_ReturnedIterator', which doesn't declare it DMibActorEntries; declare it, or hand it on explicitly by a function declared DMibDropsAnnotation (fg_Unannotated) (names rule N1d)
 	}
 
 	auto f_ReturnedIteratorCopy()
 	{
 		auto iEntry = mp_Items.f_GetIterator();
 		return iEntry;
-// CHECK-MESSAGES: :[[@LINE-1]]:10: warning: 'mp_Items' is kept here by the 'CIterator' constructed from {{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:10: warning: 'mp_Items' is declared to lose entries only in Destroy, but it is returned here by 'f_ReturnedIteratorCopy', which doesn't declare it DMibActorEntries; declare it, or hand it on explicitly by a function declared DMibDropsAnnotation (fg_Unannotated) (names rule N1d)
 	}
 
 	DMibActorEntries(Destroy) TCMap<CStr, CDownload> mp_Items;
@@ -646,14 +646,14 @@ struct CRound30 : CRound30Base
 	{
 		auto iEntry = mp_Destructed.f_GetIterator();
 		iEntry.f_Remove();
-// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Destructed' is declared to lose entries only in Destroy, {{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Destructed' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Remove' here without the authority of those phases on its own object (names rule N1a)
 	}
 
 	// Assigning by name.
 	void f_AssignByName()
 	{
 		mp_Items.operator=({});
-// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Items' is declared to lose entries only in Destroy, {{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Items' is declared to lose entries only in Destroy, but it is assigned here without the authority of those phases on its own object (names rule N1e)
 	}
 
 	// An override restricted to a phase, of a function that isn't.
@@ -683,6 +683,7 @@ struct CRound30Flags : CActor
 	{
 		m_State.operator=({});
 // CHECK-MESSAGES: :[[@LINE-1]]:3: warning: {{.*}}
+// CHECK-MESSAGES: :[[@LINE-2]]:3: warning: assigning the object overwrites 'm_bDestroyed', the flag of a phase, which is only ever set to true, so that what runs in the phase can rely on it staying set
 	}
 
 	CRound30State m_State;
@@ -700,7 +701,7 @@ struct CRound31 : CDistributedAppActor
 	DMibActorPhase(Destroy) void f_Reset()
 	{
 		m_State = {};
-// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'm_Second' is declared to lose entries only in StopApp, {{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'm_Second' is declared to lose entries only in StopApp, but what holds it is assigned here without the authority of those phases on its own object (names rule N2)
 	}
 
 	// A static flag, and what setting the flag gives.
@@ -741,15 +742,15 @@ struct CRound32 : CActor
 		bDestroyed = false;
 // CHECK-MESSAGES: :[[@LINE-1]]:14: warning: 'm_bDestroyed' is the flag of a phase, {{.*}}
 		Items.f_Clear();
-// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'm_Items' is declared to lose entries only in Destroy, {{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'm_Items' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the authority of those phases on its own object (names rule N1a)
 	}
 
 	// An iterator kept in an object.
 	void f_HeldIterator()
 	{
-		CHolder Holder{mp_Items.f_GetIterator()};
-		Holder.m_Iterator.f_Remove();
-// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Items' is declared to lose entries only in Destroy, but is changed here in '{{.*}}
+		CHolder Holder{mp_Items.f_GetIterator()}; // W [switch R3 section 2]
+// CHECK-MESSAGES: :[[@LINE-1]]:18: warning: 'mp_Items' is declared to lose entries only in Destroy, but it is copied here, an iterator or view of it, into 'm_Iterator', which doesn't declare it DMibActorEntries; declare it, or hand it on explicitly by a function declared DMibDropsAnnotation (fg_Unannotated) (names rule N1d)
+		Holder.m_Iterator.f_Remove(); // STOPPED (the switch): the earlier implementation reported it; the local rule does not
 	}
 
 	DMibActorEntries(Destroy) TCMap<CStr, CDownload> mp_Items;
@@ -779,14 +780,14 @@ struct CRound33 : CRound33Phased, CRound33Unrestricted
 	CRound33(CRound33 &_Other)
 	{
 		_Other.mp_Items.f_Clear();
-// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Items' is declared to lose entries only in Destroy, {{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Items' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the authority of those phases on its own object (names rule N1a)
 		mp_Items.f_Clear();
 	}
 
 	~CRound33()
 	{
 		m_pOther->mp_Items.f_Clear();
-// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Items' is declared to lose entries only in Destroy, {{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Items' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the authority of those phases on its own object (names rule N1a)
 	}
 
 	DMibActorEntries(Destroy) TCMap<CStr, CDownload> mp_Items;
@@ -802,7 +803,7 @@ DMibActorPhase(Destroy) void CRound33::f_Later()
 // CHECK-MESSAGES: :[[@LINE-1]]:40: warning: 'f_Later' is declared DMibActorPhase(Destroy) here, but not {{.*}}
 {
 	mp_Items.f_Clear();
-// CHECK-MESSAGES: :[[@LINE-1]]:2: warning: 'mp_Items' is declared to lose entries only in Destroy, but {{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:2: warning: 'mp_Items' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the authority of those phases on its own object (names rule N1a)
 }
 
 struct CRound34 : CDistributedAppActor
@@ -826,7 +827,7 @@ struct CRound34 : CDistributedAppActor
 		this->*&CRound34::m_bStopped = false;
 // CHECK-MESSAGES: :[[@LINE-1]]:11: warning: a pointer to 'm_bStopped', the flag of a phase, is taken here, {{.*}}
 		(this->*&CRound34::mp_Items).f_Clear();
-// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Items' is declared to lose entries only in StopApp, but is changed here in '{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Items' is declared to lose entries only in StopApp, but it loses or moves entries by 'f_Clear' here without the authority of those phases on its own object (names rule N1a)
 // CHECK-MESSAGES: :[[@LINE-2]]:12: warning: a pointer to 'mp_Items', a collection declared with DMibActorEntries, is taken here, {{.*}}
 		bool const CRound34::*pConst = &CRound34::m_bStopped;
 		(void)pConst;
@@ -847,7 +848,9 @@ struct CRound34Distance : CActor
 	// A standard algorithm has no collection to remove from.
 	int f_Count()
 	{
-		return std::distance(mp_Items.f_GetIterator(), mp_Items.f_GetIterator());
+		return std::distance(mp_Items.f_GetIterator(), mp_Items.f_GetIterator()); // W [switch R3 section 2]
+// CHECK-MESSAGES: :[[@LINE-1]]:24: warning: 'mp_Items' is declared to lose entries only in Destroy, but it is copied here, an iterator or view of it, into '_First', which doesn't declare it DMibActorEntries; declare it, or hand it on explicitly by a function declared DMibDropsAnnotation (fg_Unannotated) (names rule N1d)
+// CHECK-MESSAGES: :[[@LINE-2]]:50: warning: 'mp_Items' is declared to lose entries only in Destroy, but it is copied here, an iterator or view of it, into '_Last', which doesn't declare it DMibActorEntries; declare it, or hand it on explicitly by a function declared DMibDropsAnnotation (fg_Unannotated) (names rule N1d)
 	}
 
 	DMibActorEntries(Destroy) TCMap<CStr, CDownload> mp_Items;
@@ -870,16 +873,15 @@ struct CRound35 : CDistributedAppActor
 		auto Key = fg_RandomID(mp_Owned);
 		CRound35KeyReplace Replace(Key, _Existing);
 		mp_Owned[Key];
-		mp_Owned.f_Remove(Key);
-// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Owned' is declared to lose entries only by the calls that added them, {{.*}}
+		mp_Owned.f_Remove(Key); // STOPPED (the switch): the earlier implementation reported it; the local rule does not
 	}
 
 	void f_OtherRemovals(CRound35Stream &_Stream)
 	{
 		mp_Items.f_TryRemovePointerBasedComparison(mp_Items.f_FindEqual("Key"));
-// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Items' is declared to lose entries only in StopApp, {{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Items' is declared to lose entries only in StopApp, but it loses or moves entries by 'f_TryRemovePointerBasedComparison' here without the authority of those phases on its own object (names rule N1a)
 		mp_Items.f_Consume(_Stream);
-// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Items' is declared to lose entries only in StopApp, {{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Items' is declared to lose entries only in StopApp, but it loses or moves entries by 'f_Consume' here without the authority of those phases on its own object (names rule N1a)
 	}
 
 	// A pointer to const of a flag can't clear it.
@@ -936,7 +938,7 @@ struct CRound37Moved : CPhaseActor
 		auto iOriginal = mp_Items.f_GetIterator();
 		auto iMoved = std::move(iOriginal);
 		iMoved.f_Remove();
-// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Items' is declared to lose entries only in Destroy, {{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Items' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Remove' here without the authority of those phases on its own object (names rule N1a)
 	}
 
 	DMibActorEntries(Destroy) TCMap<CStr, CDownload> mp_Items;
@@ -977,7 +979,7 @@ struct CEdgeApp : CDistributedAppActor
 	void f_RemoveThroughCopy()
 	{
 		mp_Items.f_GetIterator().f_GetIterator().f_Remove();
-// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Items' is declared to lose entries only in StopApp, but is changed here in 'f_RemoveThroughCopy'; change it in a function of that phase (DMibActorPhase) [malterlib-actor-phase]
+// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Items' is declared to lose entries only in StopApp, but it loses or moves entries by 'f_Remove' here without the authority of those phases on its own object (names rule N1a)
 	}
 	void f_ResetFlag()
 	{
@@ -988,14 +990,13 @@ struct CEdgeApp : CDistributedAppActor
 	void f_ClearThroughAlias()
 	{
 		CEdgeMapAlias Alias(mp_Items);
-// CHECK-MESSAGES: :[[@LINE-1]]:23: warning: 'mp_Items' is put here in a member of the local 'Alias', whi{{.*}}
-		Alias.m_Items.f_Clear();
-// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Items' is declared to lose entries only in StopApp, but is changed here in '{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:23: warning: 'mp_Items' is declared to lose entries only in StopApp, but it is stored here into the member 'm_Items', which doesn't declare it DMibActorEntries; declare it, or hand it on explicitly by a function declared DMibDropsAnnotation (fg_Unannotated) (names rule N1d)
+		Alias.m_Items.f_Clear(); // C [switch R2: reported where the rule puts it]
 	}
 	void f_ReplaceArray()
 	{
 		mp_State38 = {};
-// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'm_Items' is declared to lose entries only in Destroy, but i{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'm_Items' is declared to lose entries only in Destroy, but what holds it is assigned here without the authority of those phases on its own object (names rule N2)
 	}
 };
 
@@ -1009,7 +1010,7 @@ extern CDefaultInitActor *g_pDefaultInitActor;
 struct CResetInInitializer
 {
 	int m_Dummy = (g_pDefaultInitActor->mp_Items.f_Clear(), 0);
-// CHECK-MESSAGES: :[[@LINE-1]]:17: warning: 'mp_Items' is declared to lose entries only in Destroy, but is changed here in 'm_Dummy'; change it in a function of that phase (DMibActorPhase) [malterlib-actor-phase]
+// CHECK-MESSAGES: :[[@LINE-1]]:17: warning: 'mp_Items' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the authority of those phases on its own object (names rule N1a)
 };
 
 // An iterator chosen by a conditional, and one whose removal is called
@@ -1023,14 +1024,14 @@ struct CConditionalIterators : CDistributedAppActor
 		auto Iterator = _bChooseA ? mp_Items.f_GetIterator("a") : mp_Items.f_GetIterator("b");
 		if (Iterator)
 			Iterator.f_Remove();
-// CHECK-MESSAGES: :[[@LINE-1]]:4: warning: 'mp_Items' is declared to lose entries only in Destroy and StopApp, but is changed here in 'f_RemoveChosen'; change it in a function of those phases (DMibActorPhase) [malterlib-actor-phase]
+// CHECK-MESSAGES: :[[@LINE-1]]:4: warning: 'mp_Items' is declared to lose entries only in Destroy and StopApp, but it loses or moves entries by 'f_Remove' here without the authority of those phases on its own object (names rule N1a)
 	}
 
 	void f_RemoveThroughPointer()
 	{
 		auto Iterator = mp_Items.f_GetIterator();
 		(Iterator.*&decltype(Iterator)::f_Remove)();
-// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Items' is declared to lose entries only in Destroy and S{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Items' is declared to lose entries only in Destroy and StopApp, but it loses or moves entries by 'f_Remove' here without the authority of those phases on its own object (names rule N1a)
 	}
 };
 
@@ -1051,14 +1052,14 @@ struct CIndirectRemovals : CActor
 	{
 		auto fClear = &TCMap<CStr, int>::f_Clear;
 		(mp_Kept.*fClear)();
-// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Kept' is given here by non-const reference or pointer to{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:4: warning: 'mp_Kept' is declared to never lose entries, but it is given here to code that can't be named (names rule N1d)
 	}
 
 	void f_KeepIterator()
 	{
-		CHolder Holder(mp_Items.f_GetIterator());
-		Holder.m_Iterator.f_Remove();
-// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Items' is declared to lose entries only in Destroy, but is changed here in '{{.*}}
+		CHolder Holder(mp_Items.f_GetIterator()); // W [switch R3 section 2]
+// CHECK-MESSAGES: :[[@LINE-1]]:18: warning: 'mp_Items' is declared to lose entries only in Destroy, but it is copied here, an iterator or view of it, into 'm_Iterator', which doesn't declare it DMibActorEntries; declare it, or hand it on explicitly by a function declared DMibDropsAnnotation (fg_Unannotated) (names rule N1d)
+		Holder.m_Iterator.f_Remove(); // STOPPED (the switch): the earlier implementation reported it; the local rule does not
 	}
 
 	bool f_TestAddress()
@@ -1083,7 +1084,7 @@ struct CAliasEdges : CDistributedAppActor
 		auto Iterator = mp_Items.f_GetIterator();
 		auto *pIterator = std::addressof(Iterator);
 		pIterator->f_Remove();
-// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Items' is declared to lose entries only in StopApp, but is changed here in 'f_RemoveThroughAddress'; change it in a function of that phase (DMibActorPhase) [malterlib-actor-phase]
+// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Items' is declared to lose entries only in StopApp, but it loses or moves entries by 'f_Remove' here without the authority of those phases on its own object (names rule N1a)
 	}
 
 	void f_ClearCopy()
@@ -1101,7 +1102,8 @@ struct CAliasEdges : CDistributedAppActor
 		TCMap<CStr, int> Local;
 		auto *pItems = &mp_Items;
 		pItems = &Local;
-		pItems->f_Clear();
+		pItems->f_Clear(); // W [switch R3 D5]
+// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Items' is declared to lose entries only in StopApp, but it loses or moves entries by 'f_Clear' here without the authority of those phases on its own object (names rule N1a)
 	}
 
 	void f_ClearMaybeElsewhere(bool _bElsewhere)
@@ -1111,14 +1113,14 @@ struct CAliasEdges : CDistributedAppActor
 		if (_bElsewhere)
 			pItems = &Local;
 		pItems->f_Clear();
-// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Items' is declared to lose entries only in StopApp, but is changed here in 'f_ClearMaybeElsewhere'; change it in a function of that phase (DMibActorPhase) [malterlib-actor-phase]
+// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Items' is declared to lose entries only in StopApp, but it loses or moves entries by 'f_Clear' here without the authority of those phases on its own object (names rule N1a)
 	}
 
 	void f_ClearBeforeElsewhere()
 	{
 		auto *pItems = &mp_Items;
 		pItems->f_Clear();
-// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Items' is declared to lose entries only in StopApp, but is changed here in 'f_ClearBeforeElsewhere'; change it in a function of that phase (DMibActorPhase) [malterlib-actor-phase]
+// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Items' is declared to lose entries only in StopApp, but it loses or moves entries by 'f_Clear' here without the authority of those phases on its own object (names rule N1a)
 		pItems = nullptr;
 	}
 
@@ -1128,7 +1130,7 @@ struct CAliasEdges : CDistributedAppActor
 		[pItems]
 			{
 				pItems->f_Clear();
-// CHECK-MESSAGES: :[[@LINE-1]]:5: warning: 'mp_Items' is declared to lose entries only in StopApp, but is changed here in 'f_ClearThroughCopiedPointer'; change it in a function of that phase (DMibActorPhase) [malterlib-actor-phase]
+// CHECK-MESSAGES: :[[@LINE-1]]:5: warning: 'mp_Items' is declared to lose entries only in StopApp, but it loses or moves entries by 'f_Clear' here without the authority of those phases on its own object (names rule N1a)
 			}
 		();
 	}
@@ -1139,7 +1141,7 @@ struct CAliasEdges : CDistributedAppActor
 		TCMap<CStr, int> *pItems = nullptr;
 		pItems = pAlias;
 		pItems->f_Clear();
-// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Items' is declared to lose entries only in StopApp, but is changed here in 'f_ClearThroughAssignedPointer'; change it in a function of that phase (DMibActorPhase) [malterlib-actor-phase]
+// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Items' is declared to lose entries only in StopApp, but it loses or moves entries by 'f_Clear' here without the authority of those phases on its own object (names rule N1a)
 	}
 };
 
@@ -1153,7 +1155,8 @@ struct CReassignedIterator : CDistributedAppActor
 	{
 		auto iEntry = mp_Items.f_GetIterator();
 		iEntry = mp_Other.f_GetIterator();
-		iEntry.f_Remove();
+		iEntry.f_Remove(); // W [switch R3 D5]
+// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Items' is declared to lose entries only in StopApp, but it loses or moves entries by 'f_Remove' here without the authority of those phases on its own object (names rule N1a)
 	}
 };
 
@@ -1175,9 +1178,9 @@ struct CStandardList : CDistributedAppActor
 	void f_Remove()
 	{
 		mp_Items.remove(1);
-// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Items' is declared to lose entries only in StopApp, but is changed here in 'f_Remove'; change it in a function of that phase (DMibActorPhase) [malterlib-actor-phase]
+// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Items' is declared to lose entries only in StopApp, but it loses or moves entries by 'remove' here without the authority of those phases on its own object (names rule N1a)
 		mp_Items.assign(0, 0);
-// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Items' is declared to lose entries only in StopApp, but is changed here in 'f_Remove'; change it in a function of that phase (DMibActorPhase) [malterlib-actor-phase]
+// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Items' is declared to lose entries only in StopApp, but it loses or moves entries by 'assign' here without the authority of those phases on its own object (names rule N1a)
 	}
 };
 
@@ -1194,14 +1197,14 @@ struct CMovedHolder : CDistributedAppActor
 	void f_MoveOut()
 	{
 		CHolderState Old = static_cast<CHolderState &&>(mp_Data);
-// CHECK-MESSAGES: :[[@LINE-1]]:22: warning: 'm_Items' is declared to lose entries only in StopApp, but i{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:22: warning: 'm_Items' is declared to lose entries only in StopApp, but what holds it is moved out here without the authority of those phases on its own object (names rule N2)
 	}
 
 	void f_MoveOutThroughReference()
 	{
 		auto &Data = mp_Data;
 		CHolderState Old = static_cast<CHolderState &&>(Data);
-// CHECK-MESSAGES: :[[@LINE-1]]:22: warning: 'm_Items' is declared to lose entries only in StopApp, but i{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:22: warning: 'm_Items' is declared to lose entries only in StopApp, but what holds it is moved out here without the authority of those phases on its own object (names rule N2)
 	}
 
 	void f_RemoveThroughCopy()
@@ -1209,7 +1212,7 @@ struct CMovedHolder : CDistributedAppActor
 		auto iEntry = mp_Data.m_Items.f_GetIterator();
 		auto iCopy = iEntry.f_GetIterator();
 		iCopy.f_Remove();
-// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'm_Items' is declared to lose entries only in StopApp, but is changed here in 'f_RemoveThroughCopy'; change it in a function of that phase (DMibActorPhase) [malterlib-actor-phase]
+// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'm_Items' is declared to lose entries only in StopApp, but it loses or moves entries by 'f_Remove' here without the authority of those phases on its own object (names rule N1a)
 	}
 
 	void f_ClearCopiedBinding()
@@ -1231,11 +1234,9 @@ struct CIteratorToLambda : CDistributedAppActor
 				_iEntry.f_Remove();
 			}
 		;
-		fRemove(mp_Items.f_GetIterator());
-// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Items' is given here by non-const reference or pointer t{{.*}}
+		fRemove(mp_Items.f_GetIterator()); // STOPPED (the switch): the earlier implementation reported it; the local rule does not
 		auto iEntry = mp_Items.f_GetIterator();
-		fRemove(iEntry);
-// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Items' is given here by non-const reference or pointer t{{.*}}
+		fRemove(iEntry); // STOPPED (the switch): the earlier implementation reported it; the local rule does not
 	}
 };
 
@@ -1255,7 +1256,7 @@ struct CSwappedIterator : CDistributedAppActor
 		decltype(iEntry) iOther;
 		std::swap(iEntry, iOther);
 		iOther.f_Remove();
-// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Items' is declared to lose entries only in StopApp, but is changed here in 'f_Erase'; change it in a function of that phase (DMibActorPhase) [malterlib-actor-phase]
+// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Items' is declared to lose entries only in StopApp, but it loses or moves entries by 'f_Remove' here without the authority of those phases on its own object (names rule N1a)
 	}
 };
 
@@ -1275,7 +1276,7 @@ struct CRound51 : CDistributedAppActor
 	void f_Reset()
 	{
 		mp_pState = nullptr;
-// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'm_Items' is declared to lose entries only in StopApp, {{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'm_Items' is declared to lose entries only in StopApp, but what holds it is ended by its owner's reset here without the authority of those phases on its own object (names rule N2)
 		mp_Other = TCActor<CRound51>();
 	}
 
@@ -1285,7 +1286,7 @@ struct CRound51 : CDistributedAppActor
 		auto *pItems = &mp_Items;
 		pItems = _bChoose ? pItems : &Local;
 		pItems->f_Clear();
-// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Items' is declared to lose entries only in StopApp, {{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Items' is declared to lose entries only in StopApp, but it loses or moves entries by 'f_Clear' here without the authority of those phases on its own object (names rule N1a)
 	}
 
 	void f_Jump(bool _bSkip)
@@ -1297,7 +1298,7 @@ struct CRound51 : CDistributedAppActor
 		pItems = &Local;
 	ClearNow:
 		pItems->f_Clear();
-// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Items' is declared to lose entries only in StopApp, {{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Items' is declared to lose entries only in StopApp, but it loses or moves entries by 'f_Clear' here without the authority of those phases on its own object (names rule N1a)
 	}
 
 	void f_Repointed()
@@ -1305,7 +1306,8 @@ struct CRound51 : CDistributedAppActor
 		TCMap<CStr, CDownload> Local;
 		auto *pItems = &mp_Items;
 		pItems = &Local;
-		pItems->f_Clear();
+		pItems->f_Clear(); // W [switch R3 D5]
+// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Items' is declared to lose entries only in StopApp, but it loses or moves entries by 'f_Clear' here without the authority of those phases on its own object (names rule N1a)
 	}
 };
 
@@ -1327,7 +1329,7 @@ struct CRound53 : CDistributedAppActor
 		auto *pSaved = pItems;
 		pItems = _bChoose ? pSaved : &Local;
 		pItems->f_Clear();
-// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Items' is declared to lose entries only in StopApp, {{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Items' is declared to lose entries only in StopApp, but it loses or moves entries by 'f_Clear' here without the authority of those phases on its own object (names rule N1a)
 	}
 
 	DMibActorPhase(StopApp) void f_ClearArray()
@@ -1363,20 +1365,21 @@ struct CRound54 : CPhaseActor
 	void f_ReplaceFlags()
 	{
 		mp_pFlags = nullptr;
-// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: assigning the object overwrites 'm_bStopping', {{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'm_bStopping', the flag of a phase, which is only ever set to true, is held by what is ended by its owner's reset here (names rule N2, the flags)
+// CHECK-MESSAGES: :[[@LINE-2]]:3: warning: assigning the object overwrites 'm_bStopping', {{.*}}
 	}
 
 	void f_RemoveAsync()
 	{
 		std::async([](TCMap<CStr, CDownload>::CIterator _iEntry) { _iEntry.f_Remove(); }, mp_Items.f_GetIterator());
-// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Items' is given here by non-const reference or pointer t{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:85: warning: 'mp_Items' is declared to lose entries only in Destroy, but it is copied here, an iterator or view of it, into '_Argument', which doesn't declare it DMibActorEntries; declare it, or hand it on explicitly by a function declared DMibDropsAnnotation (fg_Unannotated) (names rule N1d)
 	}
 
 	void f_Swap()
 	{
 		CRound54State Empty;
 		std::swap(mp_State, Empty);
-// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'm_Items' is declared to lose entries only in Destroy, {{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'm_Items' is declared to lose entries only in Destroy, but what holds it is swapped here without the authority of those phases on its own object (names rule N2)
 	}
 };
 
@@ -1390,7 +1393,7 @@ struct CRound56Iterator : CPhaseActor
 		auto iEntry = mp_Items.f_GetIterator();
 		iEntry = iEntry;
 		iEntry.f_Remove();
-// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Items' is declared to lose entries only in Destroy, {{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Items' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Remove' here without the authority of those phases on its own object (names rule N1a)
 	}
 };
 
@@ -1431,15 +1434,15 @@ struct CRound57Actor : CPhaseActor
 	void f_Kept()
 	{
 		auto iEntry = mp_Items.f_GetIterator();
-		CRound57Holder Holder(iEntry);
-		Holder.m_Iterator.f_Remove();
-// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Items' is declared to lose entries only in Destroy, but is changed here in '{{.*}}
+		CRound57Holder Holder(iEntry); // W [switch R3 section 2]
+// CHECK-MESSAGES: :[[@LINE-1]]:25: warning: 'mp_Items' is declared to lose entries only in Destroy, but it is copied here, an iterator or view of it, into '_Iterator', which doesn't declare it DMibActorEntries; declare it, or hand it on explicitly by a function declared DMibDropsAnnotation (fg_Unannotated) (names rule N1d)
+		Holder.m_Iterator.f_Remove(); // STOPPED (the switch): the earlier implementation reported it; the local rule does not
 	}
 
 	void f_Reset()
 	{
 		mp_pState.f_Clear();
-// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Items' is declared to lose entries only in Destroy, {{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Items' is declared to lose entries only in Destroy, but what holds it is ended by its owner's reset here without the authority of those phases on its own object (names rule N2)
 	}
 };
 
@@ -1466,7 +1469,7 @@ struct CRound61Actor : CPhaseActor
 	void f_Reset()
 	{
 		auto Old = fg_Exchange(mp_State, CRound61State{});
-// CHECK-MESSAGES: :[[@LINE-1]]:14: warning: 'm_Items' is declared to lose entries only in Destroy, {{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:14: warning: 'm_Items' is declared to lose entries only in Destroy, but what holds it is exchanged here without the authority of those phases on its own object (names rule N2)
 	}
 
 	void f_ForgetObserver()
@@ -1506,7 +1509,7 @@ struct CRound62Actor : CActor
 	void f_Take()
 	{
 		auto Taken = fg_Move(mp_pState);
-// CHECK-MESSAGES: :[[@LINE-1]]:16: warning: moving the object out takes 'm_bStopping', the flag of a phase, which is only ever set to true, so that what runs in the phase can rely on it staying set [malterlib-actor-phase]
+// CHECK-MESSAGES: :[[@LINE-1]]:16: warning: 'm_bStopping', the flag of a phase, which is only ever set to true, is held by what is moved out with its owner here (names rule N2, the flags)
 	}
 };
 
@@ -1523,7 +1526,7 @@ struct CRound63Actor : CActor
 		CStr Spare;
 		(_bChoose ? Key : Spare) = _Existing;
 		mp_Items.f_Remove(Key);
-// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Items' is declared to lose entries only by the calls that added them, but is changed here in 'f_RemoveOther'; remove only the entry this call added, by its fresh key [malterlib-actor-phase]
+// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Items' is declared to never lose entries and by the calls that added them, but it loses or moves entries by 'f_Remove' here by a key that isn't proven the fresh key this call added the entry by; declare the key where it crosses a boundary DMibActorEntryKey(mp_Items) (names rule N5)
 	}
 };
 
@@ -1563,14 +1566,15 @@ struct CRound66Actor : CPhaseActor
 		auto iOther = Local.f_GetIterator();
 		iEntry = _bChoose ? iEntry : iOther;
 		iEntry.f_Remove();
-// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Items' is declared to lose entries only in Destroy, but is changed here in 'f_Conditional'; change it in a function of that phase (DMibActorPhase) [malterlib-actor-phase]
+// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Items' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Remove' here without the authority of those phases on its own object (names rule N1a)
 	}
 
 	auto f_Replaced()
 	{
 		auto iEntry = mp_Items.f_GetIterator();
 		iEntry = mp_Other.f_GetIterator();
-		return iEntry;
+		return iEntry; // W [switch R3 D9]
+// CHECK-MESSAGES: :[[@LINE-1]]:10: warning: 'mp_Items' is declared to lose entries only in Destroy, but it is returned here by 'f_Replaced', which doesn't declare it DMibActorEntries; declare it, or hand it on explicitly by a function declared DMibDropsAnnotation (fg_Unannotated) (names rule N1d)
 	}
 
 	void f_NeverRun()
@@ -1604,7 +1608,7 @@ struct CRound67Actor : CPhaseActor
 		auto iEntry = mp_Items.f_GetIterator();
 		auto iSaved = std::exchange(iEntry, decltype(iEntry){});
 		iSaved.f_Remove();
-// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Items' is declared to lose entries only in Destroy, but is changed here in 'f_Exchanged'; change it in a function of that phase (DMibActorPhase) [malterlib-actor-phase]
+// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Items' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Remove' here without the authority of those phases on its own object (names rule N1a)
 	}
 
 	int f_Address()
@@ -1625,14 +1629,14 @@ struct CRound68Actor : CPhaseActor
 		TCMap<int, int> Local;
 		auto *pAlias = _bMember ? pItems : &Local;
 		pAlias->f_Clear();
-// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Items' is declared to lose entries only in Destroy, but is changed here in 'f_Conditional'; change it in a function of that phase (DMibActorPhase) [malterlib-actor-phase]
+// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Items' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the authority of those phases on its own object (names rule N1a)
 	}
 
 	void f_Cast()
 	{
 		auto *pItems = &mp_Items;
 		static_cast<decltype(pItems)>(pItems)->f_Clear();
-// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Items' is declared to lose entries only in Destroy, but is changed here in 'f_Cast'; change it in a function of that phase (DMibActorPhase) [malterlib-actor-phase]
+// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Items' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the authority of those phases on its own object (names rule N1a)
 	}
 };
 
@@ -1645,7 +1649,7 @@ struct CRound69Actor : CPhaseActor
 	NFunction::TCFunction<void ()> m_fMemberClear = [this]
 		{
 			mp_Items.f_Clear();
-// CHECK-MESSAGES: :[[@LINE-1]]:4: warning: 'mp_Items' is declared to lose entries only in Destroy, but is changed here in 'm_fMemberClear'; change it in a function of that phase (DMibActorPhase) [malterlib-actor-phase]
+// CHECK-MESSAGES: :[[@LINE-1]]:4: warning: 'mp_Items' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the authority of those phases on its own object (names rule N1a)
 		}
 	;
 
@@ -1655,7 +1659,7 @@ struct CRound69Actor : CPhaseActor
 			[this]
 			{
 				mp_Items.f_Clear();
-// CHECK-MESSAGES: :[[@LINE-1]]:5: warning: 'mp_Items' is declared to lose entries only in Destroy, but is changed here in 'CRound69Actor'; change it in a function of that phase (DMibActorPhase) [malterlib-actor-phase]
+// CHECK-MESSAGES: :[[@LINE-1]]:5: warning: 'mp_Items' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the authority of those phases on its own object (names rule N1a)
 			}
 		)
 	{
@@ -1690,14 +1694,14 @@ struct CRound70Actor : CDistributedAppActor
 	void f_MoveOut()
 	{
 		auto Old = fg_Move(*mp_pState);
-// CHECK-MESSAGES: :[[@LINE-1]]:14: warning: 'm_Items' is declared to lose entries only in StopApp, but i{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:14: warning: 'm_Items' is declared to lose entries only in StopApp, but what holds it is moved out here without the authority of those phases on its own object (names rule N2)
 	}
 
 	void f_Detach()
 	{
 		delete mp_pState.f_Detach();
-// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'm_Items' is declared to lose entries only in StopApp, but i{{.*}}
-// CHECK-MESSAGES: :[[@LINE-2]]:10: warning: 'm_Items' is declared to lose entries only in StopApp, but i{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'm_Items' is declared to lose entries only in StopApp, but what holds it is ended by delete here without the authority of those phases on its own object (names rule N2)
+// CHECK-MESSAGES: :[[@LINE-2]]:10: warning: 'm_Items' is declared to lose entries only in StopApp, but what holds it is ended by its owner's reset here without the authority of those phases on its own object (names rule N2)
 	}
 
 	void f_Copy()
@@ -1748,7 +1752,7 @@ struct CRound72Actor : CPhaseActor
 	void f_Clear()
 	{
 		mp_State = {};
-// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'm_Items' is declared to lose entries only in Destroy, but i{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'm_Items' is declared to lose entries only in Destroy, but what holds it is assigned here without the authority of those phases on its own object (names rule N2)
 	}
 };
 
@@ -1810,7 +1814,7 @@ struct CRound75Aliases : CActor
 		p3 = p0; p3 = p1; p3 = p2; p3 = p4;
 		p4 = p0; p4 = p1; p4 = p2; p4 = p3;
 		p0->f_Clear();
-// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Items' is declared to lose entries only in Destroy, but is changed here in 'f_Cycle'; change it in a function of that phase (DMibActorPhase) [malterlib-actor-phase]
+// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Items' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the authority of those phases on its own object (names rule N1a)
 	}
 };
 
@@ -1827,7 +1831,7 @@ struct CRound77Conditional : CDistributedAppActor
 		if (_bActor)
 			pItems = &mp_Items;
 		pItems->f_Clear();
-// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Items' is declared to lose entries only in StopApp, but is changed here in 'f_Clear'; change it in a function of that phase (DMibActorPhase) [malterlib-actor-phase]
+// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Items' is declared to lose entries only in StopApp, but it loses or moves entries by 'f_Clear' here without the authority of those phases on its own object (names rule N1a)
 	}
 };
 
@@ -1845,7 +1849,7 @@ struct CRound77Copies : CDistributedAppActor
 		auto Iterator4 = Iterator3;
 		auto Iterator5 = Iterator4;
 		Iterator5.f_Remove();
-// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Items' is declared to lose entries only in StopApp, but is changed here in 'f_Remove'; change it in a function of that phase (DMibActorPhase) [malterlib-actor-phase]
+// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Items' is declared to lose entries only in StopApp, but it loses or moves entries by 'f_Remove' here without the authority of those phases on its own object (names rule N1a)
 	}
 };
 
@@ -1862,7 +1866,7 @@ struct CRound78Array : CDistributedAppActor
 	{
 		CRound78State Empty[2];
 		std::swap(mp_States, Empty);
-// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'm_Items' is declared to lose entries only in StopApp, but i{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'm_Items' is declared to lose entries only in StopApp, but what holds it is swapped here without the authority of those phases on its own object (names rule N2)
 	}
 };
 
@@ -1882,13 +1886,13 @@ struct CRound79Destroy : CPhaseActor
 	void f_DestroyItems()
 	{
 		mp_Items.~TCMap();
-// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Items' is declared to lose entries only in Destroy, but is changed here in 'f_DestroyItems'; change it in a function of that phase (DMibActorPhase) [malterlib-actor-phase]
+// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Items' is declared to lose entries only in Destroy, but it is ended here without the authority of those phases on its own object (names rule N1e)
 	}
 
 	void f_DestroyHolder()
 	{
 		mp_Holder.~CRound79Holder();
-// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'm_Items' is declared to lose entries only in Destroy, but i{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'm_Items' is declared to lose entries only in Destroy, but what holds it is ended here without the authority of those phases on its own object (names rule N2)
 	}
 
 	void f_Discarded()
@@ -1918,7 +1922,7 @@ struct CRound81Owner
 	~CRound81Owner()
 	{
 		delete m_pState;
-// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'm_Items' is declared to lose entries only in Destroy, but is changed here in '~{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'm_Items' is declared to lose entries only in Destroy, but what holds it is ended by delete here without the authority of those phases on its own object (names rule N2)
 	}
 	CRound81State *operator->() const
 	{
@@ -1929,7 +1933,8 @@ struct CRound81DerivedOwner : CRound81Owner
 {
 	void reset()
 	{
-		delete m_pState;
+		delete m_pState; // W [switch R3 section 6 / D7]
+// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'm_Items' is declared to lose entries only in Destroy, but what holds it is ended by delete here without the authority of those phases on its own object (names rule N2)
 // (Assignment 76, D3) A listed owner's own code is never walked: the owner facts decide at the user's call (f_Erase above / below: reported); C here.
 		m_pState = nullptr;
 	}
@@ -1941,7 +1946,7 @@ struct CRound81Inherited : CPhaseActor
 	void f_Erase()
 	{
 		mp_Owner.reset();
-// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'm_Items' is declared to lose entries only in Destroy, but i{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'm_Items' is declared to lose entries only in Destroy, but what holds it is ended by its owner's reset here without the authority of those phases on its own object (names rule N2)
 	}
 };
 
@@ -1971,7 +1976,8 @@ struct CRound82Parts : CPhaseActor
 	{
 		fg_Round82Clear(&m_State);
 		fg_Round82Clear(&m_pOther->m_State);
-// CHECK-MESSAGES: :[[@LINE-1]]:19: warning: 'fg_Round82Clear' runs only in the Destroy phase of its actor, but is given another object here, which may not be in that phase [malterlib-actor-phase]
+// CHECK-MESSAGES: :[[@LINE-1]]:19: warning: '_pThis' of the phase function 'fg_Round82Clear', which may act on what it is given in that phase, is given here what isn't shown to be this actor's own (it holds 'mp_Items') (names rule D6)
+// CHECK-MESSAGES: :[[@LINE-2]]:19: warning: 'fg_Round82Clear' runs only in the Destroy phase of its actor, but is given another object here, which may not be in that phase [malterlib-actor-phase]
 		co_return 0;
 	}
 };
@@ -1987,14 +1993,15 @@ struct CRound83Remade : CDistributedAppActor
 	void f_Reset()
 	{
 		new (&mp_State) CState{};
-// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: assigning the object overwrites 'm_bStoppingApp', the flag of a phase, which is only ever set to true, so that what runs in the phase can rely on it staying set [malterlib-actor-phase]
+// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'm_bStoppingApp', the flag of a phase, which is only ever set to true, is held by what is made again by a placement new here (names rule N2, the flags)
+// CHECK-MESSAGES: :[[@LINE-2]]:8: warning: 'm_bStoppingApp', the flag of a phase, which is only ever set to true, is held by what is converted to an address of no class here (names rule N2, the flags)
 	}
 
 	void f_Clear()
 	{
 		auto const &Items = mp_Items;
 		const_cast<TCMap<int, int> &>(Items).f_Clear();
-// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Items' is declared to lose entries only in Destroy, but is changed here in 'f_Clear'; change it in a function of that phase (DMibActorPhase) [malterlib-actor-phase]
+// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Items' is declared to lose entries only in Destroy, but the const of a view of it is cast away here (names rule N1f)
 	}
 
 	void f_Unstop()
@@ -2093,7 +2100,7 @@ struct CRound86Pointers : CDistributedAppActor
 	{
 		auto const *pItems = &mp_Items;
 		const_cast<TCMap<int, int> *>(pItems)->f_Clear();
-// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Items' is declared to lose entries only in Destroy, but is changed here in 'f_Clear'; change it in a function of that phase (DMibActorPhase) [malterlib-actor-phase]
+// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Items' is declared to lose entries only in Destroy, but the const of a view of it is cast away here (names rule N1f)
 	}
 
 	void f_Unstop()
@@ -2132,7 +2139,7 @@ struct CRound86Key : CPhaseActor
 		mp_Items[Key] = 1;
 		static_cast<CStr &>(Key) = _OtherKey;
 		mp_Items.f_Remove(Key);
-// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Items' is declared to lose entries only by the calls that added them, but is changed here in 'f_Add'; remove only the entry this call added, by its fresh key [malterlib-actor-phase]
+// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Items' is declared to never lose entries and by the calls that added them, but it loses or moves entries by 'f_Remove' here by a key that isn't proven the fresh key this call added the entry by; declare the key where it crosses a boundary DMibActorEntryKey(mp_Items) (names rule N5)
 	}
 };
 
@@ -2175,7 +2182,7 @@ struct CRound88Actor : CPhaseActor
 	{
 		auto *pState = &m_State;
 		auto Old = fg_Move(*pState);
-// CHECK-MESSAGES: :[[@LINE-1]]:14: warning: 'mp_Items' is declared to lose entries only in Destroy, but {{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:14: warning: 'mp_Items' is declared to lose entries only in Destroy, but what holds it is moved out here without the authority of those phases on its own object (names rule N2)
 	}
 
 	void f_Alias()
@@ -2183,7 +2190,7 @@ struct CRound88Actor : CPhaseActor
 		auto const &First = mp_Items;
 		auto const &Second = First;
 		const_cast<TCMap<int, int> &>(Second).f_Clear();
-// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Items' is declared to lose entries only in Destroy, but is changed here in 'f_Alias'; change it in a function of that phase (DMibActorPhase) [malterlib-actor-phase]
+// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Items' is declared to lose entries only in Destroy, but the const of a view of it is cast away here (names rule N1f)
 	}
 
 	void f_Reference()
@@ -2232,7 +2239,7 @@ struct CRound89Chain : CActor
 		DRound89Links64(Items, mp_Items)
 		DRound89Link(Last, Itemsbbbbbb)
 		const_cast<TCMap<int, int> &>(Last).f_Clear();
-// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Items' is declared to lose entries only in Destroy, but is changed here in 'f_Chain'; change it in a function of that phase (DMibActorPhase) [malterlib-actor-phase]
+// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Items' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the authority of those phases on its own object (names rule N1a)
 	}
 };
 
@@ -2268,7 +2275,7 @@ struct CRound92Const : CActor
 	void f_Clear()
 	{
 		const_cast<TCMap<int, int> &>(fg_Round92Const(mp_Items)).f_Clear();
-// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Items' is declared to never lose entries, but is changed here in 'f_Clear'; remove its entries only in its constructor or destructor [malterlib-actor-phase]
+// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: the const of a collection is cast away here, through a view the names rule can't follow to its name (names rule N1f)
 	}
 };
 
@@ -2297,7 +2304,7 @@ struct CRound93IteratorCopies : public CActor
 		DRound93Copy(56,55) DRound93Copy(57,56) DRound93Copy(58,57) DRound93Copy(59,58) DRound93Copy(60,59)
 		DRound93Copy(61,60) DRound93Copy(62,61) DRound93Copy(63,62) DRound93Copy(64,63) DRound93Copy(65,64)
 		i65.f_Remove();
-// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Items' is declared to lose entries only in Destroy, but is changed here in 'f_Remove'; change it in a function of that phase (DMibActorPhase) [malterlib-actor-phase]
+// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Items' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Remove' here without the authority of those phases on its own object (names rule N1a)
 	}
 };
 
@@ -2313,7 +2320,7 @@ struct CRound93MemsetFlag : public CActor
 	void f_Reset()
 	{
 		__builtin_memset(&mp_State, 0, sizeof(mp_State));
-// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: assigning the object overwrites 'm_bStopping', the flag of a phase, which is only ever set to true, so that what runs in the phase can rely on it staying set [malterlib-actor-phase]
+// CHECK-MESSAGES: :[[@LINE-1]]:20: warning: 'm_bStopping', the flag of a phase, which is only ever set to true, is held by what is converted to an address of no class here (names rule N2, the flags)
 	}
 };
 
@@ -2351,7 +2358,8 @@ struct CRound95Observer : CPhaseActor
 	void f_ResetPointer()
 	{
 		auto *pItems = &mp_Items;
-		auto **ppItems = &pItems;
+		auto **ppItems = &pItems; // W [switch R3 section 10]
+// CHECK-MESSAGES: :[[@LINE-1]]:20: warning: 'mp_Items' is declared to lose entries only in Destroy, but it is used here, through the variable that holds a pointer to it, in a way the names rule doesn't list (names rule N1f)
 		*ppItems = nullptr;
 	}
 };
@@ -2380,7 +2388,7 @@ struct CRound96App : CActor
 	{
 		CRound96State Empty;
 		std::ranges::swap(m_State, Empty);
-// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'm_Items' is declared to lose entries only in Destroy, but i{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'm_bDestroyed', the flag of a phase, which is only ever set to true, is held by what is swapped here (names rule N2, the flags)
 // CHECK-MESSAGES: :[[@LINE-2]]:3: warning: assigning the object overwrites 'm_bDestroyed', the flag of a phase, which is only ever set to true, so that what runs in the phase can rely on it staying set [malterlib-actor-phase]
 	}
 };
@@ -2458,7 +2466,8 @@ struct CRound101Other : CPhaseActor
 	DMibActorPhase(Destroy) void f_Destroy(CRound101Other *_pOther, bool _bOwn)
 	{
 		fg_Round101Clear(_bOwn ? &m_State : &_pOther->m_State);
-// CHECK-MESSAGES: :[[@LINE-1]]:20: warning: 'fg_Round101Clear' runs only in the Destroy phase of its actor, but is given another object here, which may not be in that phase [malterlib-actor-phase]
+// CHECK-MESSAGES: :[[@LINE-1]]:20: warning: '_pThis' of the phase function 'fg_Round101Clear', which may act on what it is given in that phase, is given here what isn't shown to be this actor's own (it holds 'm_Items') (names rule D6)
+// CHECK-MESSAGES: :[[@LINE-2]]:20: warning: 'fg_Round101Clear' runs only in the Destroy phase of its actor, but is given another object here, which may not be in that phase [malterlib-actor-phase]
 		fg_Round101Clear(static_cast<CRound101State *>(&_pOther->m_State));
 // CHECK-MESSAGES: :[[@LINE-1]]:20: warning: 'fg_Round101Clear' runs only in the Destroy phase of its actor, but is given another object here, which may not be in that phase [malterlib-actor-phase]
 	}
@@ -2478,7 +2487,7 @@ struct CRound101Memset : CPhaseActor
 	{
 		auto *pState = &m_State;
 		__builtin_memset(pState, 0, sizeof(CRound101FlagState));
-// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: assigning the object overwrites 'm_bStopping', the flag of a phase, which is only ever set to true, so that what runs in the phase can rely on it staying set [malterlib-actor-phase]
+// CHECK-MESSAGES: :[[@LINE-1]]:20: warning: 'm_bStopping', the flag of a phase, which is only ever set to true, is held by what is converted to an address of no class here (names rule N2, the flags)
 	}
 };
 
@@ -2492,7 +2501,7 @@ struct CRound101ConstCopy : CActor
 		auto const *pFirst = &mp_Items;
 		auto const *pSecond = pFirst;
 		const_cast<TCMap<int, int> *>(pSecond)->f_Clear();
-// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Items' is declared to lose entries only in Destroy, but is changed here in 'f_Run'; change it in a function of that phase (DMibActorPhase) [malterlib-actor-phase]
+// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Items' is declared to lose entries only in Destroy, but the const of a view of it is cast away here (names rule N1f)
 	}
 };
 
@@ -2546,7 +2555,7 @@ struct CRound103Pointer : CPhaseActor
 		*const_cast<bool *>(fg_Round103Pointer(m_bStopping)) = false;
 // CHECK-MESSAGES: :[[@LINE-1]]:4: warning: 'm_bStopping' is the flag of a phase, which is only ever set to true, so that what runs in the phase can rely on it staying set [malterlib-actor-phase]
 		const_cast<TCMap<int, int> *>(fg_Round103Pointer(mp_Items))->f_Clear();
-// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Items' is declared to lose entries only in Destroy, but is changed here in 'f_Run'; change it in a function of that phase (DMibActorPhase) [malterlib-actor-phase]
+// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: the const of a collection is cast away here, through a view the names rule can't follow to its name (names rule N1f)
 	}
 };
 
@@ -2590,7 +2599,8 @@ struct CRound104Repointed : CPhaseActor
 		TCMap<int, int> Local;
 		auto const *pItems = &mp_Items;
 		pItems = &Local;
-		const_cast<TCMap<int, int> *>(pItems)->f_Clear();
+		const_cast<TCMap<int, int> *>(pItems)->f_Clear(); // W [switch R3 section 10]
+// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Items' is declared to lose entries only in Destroy, but the const of a view of it is cast away here (names rule N1f)
 	}
 };
 
@@ -2626,7 +2636,7 @@ struct CRound105AssignedConstPointer : CPhaseActor
 		decltype(pItems) pCopy = nullptr;
 		pCopy = pItems;
 		const_cast<TCMap<int, int> *>(pCopy)->f_Clear();
-// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Items' is declared to lose entries only in Destroy, but is changed here in 'f_Clear'; change it in a function of that phase (DMibActorPhase) [malterlib-actor-phase]
+// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Items' is declared to lose entries only in Destroy, but the const of a view of it is cast away here (names rule N1f)
 	}
 };
 
@@ -2651,7 +2661,7 @@ struct CRound105ConstGetters : CPhaseActor
 		const_cast<bool &>(f_Status()) = false;
 // CHECK-MESSAGES: :[[@LINE-1]]:34: warning: 'm_bStopping' is the flag of a phase, which is only ever set to true, so that what runs in the phase can rely on it staying set [malterlib-actor-phase]
 		const_cast<TCMap<int, int> &>(f_Items()).f_Clear();
-// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Items' is declared to lose entries only in StopApp, but is changed here in 'f_Reset'; change it in a function of that phase (DMibActorPhase) [malterlib-actor-phase]
+// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: the const of a collection is cast away here, through a view the names rule can't follow to its name (names rule N1f)
 	}
 };
 
@@ -2694,14 +2704,14 @@ struct CRound108Conditional : CPhaseActor
 	{
 		auto const &Alias = mp_Items;
 		const_cast<TCMap<int, int> &>(_bChoose ? Alias : Alias).f_Clear();
-// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Items' is declared to lose entries only in Destroy, but is changed here in 'f_Clear'; change it in a function of that phase (DMibActorPhase) [malterlib-actor-phase]
+// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Items' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the authority of those phases on its own object (names rule N1a)
 	}
 
 	void f_Remove(bool _bChoose)
 	{
 		auto iItem = mp_Items.f_GetIterator();
 		(_bChoose ? iItem : iItem).f_Remove();
-// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Items' is declared to lose entries only in Destroy, but is changed here in 'f_Remove'; change it in a function of that phase (DMibActorPhase) [malterlib-actor-phase]
+// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Items' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Remove' here without the authority of those phases on its own object (names rule N1a)
 	}
 };
 
@@ -2741,7 +2751,8 @@ struct CRound109Other : CPhaseActor
 		if (_bOther)
 			pState = &_pOther->m_State;
 		fg_Round109Clear(pState);
-// CHECK-MESSAGES: :[[@LINE-1]]:20: warning: 'fg_Round109Clear' runs only in the Destroy phase of its actor, but is given another object here, which may not be in that phase [malterlib-actor-phase]
+// CHECK-MESSAGES: :[[@LINE-1]]:20: warning: '_pThis' of the phase function 'fg_Round109Clear', which may act on what it is given in that phase, is given here what isn't shown to be this actor's own (it holds 'mp_Items') (names rule D6)
+// CHECK-MESSAGES: :[[@LINE-2]]:20: warning: 'fg_Round109Clear' runs only in the Destroy phase of its actor, but is given another object here, which may not be in that phase [malterlib-actor-phase]
 	}
 };
 
@@ -2771,9 +2782,9 @@ struct CRound112Indexed : CPhaseActor
 	{
 		auto *p = &mp_Items;
 		p[0].f_Clear();
-// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Items' is declared to lose entries only in Destroy, but is changed here in 'f_Remove'; change it in a function of that phase (DMibActorPhase) [malterlib-actor-phase]
+// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Items' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the authority of those phases on its own object (names rule N1a)
 		(p + 0)->f_Clear();
-// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Items' is declared to lose entries only in Destroy, but is changed here in 'f_Remove'; change it in a function of that phase (DMibActorPhase) [malterlib-actor-phase]
+// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Items' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the authority of those phases on its own object (names rule N1a)
 	}
 };
 
@@ -2801,7 +2812,7 @@ struct A : CActor {
   void reset() { const_cast<bool &>(status()) = false; }
 // CHECK-MESSAGES: :[[@LINE-1]]:47: warning: 'stopped' is the flag of a phase, which is only ever set to true, so that what runs in the phase can rely on it staying set [malterlib-actor-phase]
   void clear() { const_cast<TCMap<int, int> &>(entries()).f_Clear(); }
-// CHECK-MESSAGES: :[[@LINE-1]]:18: warning: 'items' is declared to lose entries only in Destroy, but is changed here in 'clear'; change it in a function of that phase (DMibActorPhase) [malterlib-actor-phase]
+// CHECK-MESSAGES: :[[@LINE-1]]:18: warning: the const of a collection is cast away here, through a view the names rule can't follow to its name (names rule N1f)
 };
 }
 
@@ -2821,7 +2832,7 @@ struct State {
 };
 void mutate(State &s) {
   State stolen(fg_Move(s));
-// CHECK-MESSAGES: :[[@LINE-1]]:9: warning: 'items' is declared to lose entries only in Destroy, but is changed here in 'mutate'; change it in a function of that phase (DMibActorPhase) [malterlib-actor-phase]
+// CHECK-MESSAGES: :[[@LINE-1]]:16: warning: 'items' is declared to lose entries only in Destroy, but what holds it is moved out here without the authority of those phases on its own object (names rule N2)
 }
 struct App : CPhaseActor {
   State state;
@@ -2868,10 +2879,9 @@ struct App : CDistributedAppActor {
   void bad() {
     Alias a{.flag = mp_State.m_bStoppingApp, .map = items};
 // CHECK-MESSAGES: :[[@LINE-1]]:21: warning: 'm_bStoppingApp' is the flag of a phase, which is only ever set to true, so that what runs in the phase can rely on it staying set [malterlib-actor-phase]
-// CHECK-MESSAGES: :[[@LINE-2]]:53: warning: 'items' is put here in a member of the local 'a', which the {{.*}}
+// CHECK-MESSAGES: :[[@LINE-2]]:53: warning: 'items' is declared to lose entries only in StopApp, but it is stored here into the member 'map', which doesn't declare it DMibActorEntries; declare it, or hand it on explicitly by a function declared DMibDropsAnnotation (fg_Unannotated) (names rule N1d)
     a.flag = false;
-    a.map.f_Clear();
-// CHECK-MESSAGES: :[[@LINE-1]]:5: warning: 'items' is declared to lose entries only in StopApp, but is changed here in 'bad{{.*}}
+    a.map.f_Clear(); // STOPPED (the switch): the earlier implementation reported it; the local rule does not
   }
 };
 }
@@ -2887,7 +2897,7 @@ struct App : CDistributedAppActor {
     (bool &)status() = false;
 // CHECK-MESSAGES: :[[@LINE-1]]:22: warning: 'flag' is the flag of a phase, which is only ever set to true, so that what runs in the phase can rely on it staying set [malterlib-actor-phase]
     ((TCMap<int, int> &)data()).f_Clear();
-// CHECK-MESSAGES: :[[@LINE-1]]:5: warning: 'items' is declared to lose entries only in StopApp, but is changed here in 'bad'; change it in a function of that phase (DMibActorPhase) [malterlib-actor-phase]
+// CHECK-MESSAGES: :[[@LINE-1]]:6: warning: the const of a collection is cast away here, through a view the names rule can't follow to its name (names rule N1f)
   }
 };
 }
@@ -2902,7 +2912,7 @@ struct CApp : CPhaseActor {
   void f_Bad() {
     auto *p = &mp_Items;
     CClear Clear(p);
-// CHECK-MESSAGES: :[[@LINE-1]]:12: warning: 'mp_Items' is kept here by the 'CClear' constructed from it,{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:18: warning: 'mp_Items' is declared to lose entries only in Destroy, but it is given here by non-const reference or pointer to 'CClear', whose parameter 'p', which doesn't declare it DMibActorEntries; declare it, or hand it on explicitly by a function declared DMibDropsAnnotation (fg_Unannotated) (names rule N1d)
   }
 };
 }
@@ -2958,13 +2968,13 @@ void fg_Clear(CData *_pThis) {
 
 struct CApp : CDistributedAppActor {
   CData m_Data;
-  CData *f_GetData() { return &m_Data; }
-// CHECK-MESSAGES: :[[@LINE-1]]:24: warning: 'm_Items' is returned here by non-const reference or pointer{{.*}}
+  CData *f_GetData() { return &m_Data; } // C [switch R1: a holder handed on keeps its annotation]
 
   DMibActorPhase(StopApp)
   void f_StopOther(CApp *_pOther) {
     fg_Clear(_pOther->f_GetData());
-// CHECK-MESSAGES: :[[@LINE-1]]:14: warning: 'fg_Clear' runs only in the StopApp phase of its actor, but is given another object here, which may not be in that phase [malterlib-actor-phase]
+// CHECK-MESSAGES: :[[@LINE-1]]:14: warning: '_pThis' of the phase function 'fg_Clear', which may act on what it is given in that phase, is given here what isn't shown to be this actor's own (it holds 'm_Items') (names rule D6)
+// CHECK-MESSAGES: :[[@LINE-2]]:14: warning: 'fg_Clear' runs only in the StopApp phase of its actor, but is given another object here, which may not be in that phase [malterlib-actor-phase]
   }
 };
 }
@@ -3001,7 +3011,7 @@ struct CApp : CPhaseActor {
     int &Value = m_Items[0];
     auto const *pItems = &m_Items;
     const_cast<decltype(m_Items) &>(*pItems).f_Clear();
-// CHECK-MESSAGES: :[[@LINE-1]]:5: warning: 'm_Items' is declared to lose entries only in Destroy, but is changed here in 'f_Run'; change it in a function of that phase (DMibActorPhase) [malterlib-actor-phase]
+// CHECK-MESSAGES: :[[@LINE-1]]:5: warning: 'm_Items' is declared to lose entries only in Destroy, but the const of a view of it is cast away here (names rule N1f)
     co_await fg_Work();
     co_return Value;
   }
@@ -3028,7 +3038,7 @@ struct CApp : CPhaseActor {
   void f_Clear() {
     auto const &Alias = f_Items();
     const_cast<TCMap<int, int> &>(Alias).f_Clear();
-// CHECK-MESSAGES: :[[@LINE-1]]:5: warning: 'm_Items' is declared to lose entries only in Destroy, but is changed here in 'f_Clear'; change it in a function of that phase (DMibActorPhase) [malterlib-actor-phase]
+// CHECK-MESSAGES: :[[@LINE-1]]:5: warning: the const of a collection is cast away here, through a view the names rule can't follow to its name (names rule N1f)
   }
 
   void f_Reset(bool _bChoose) {
@@ -3113,13 +3123,13 @@ struct CApp : CPhaseActor {
 
   void f_Conditional(bool _bChoose) {
     CState Stolen(fg_Move(_bChoose ? mp_First : mp_Second));
-// CHECK-MESSAGES: :[[@LINE-1]]:12: warning: 'm_Items' is declared to lose entries only in Destroy, but i{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:19: warning: 'm_Items' is declared to lose entries only in Destroy, but what holds it is moved out here without the authority of those phases on its own object (names rule N2)
   }
 
   void f_Aliases() {
     CState &a = mp_First, &b = a, &c = b, &d = c, &e = d, &f = e;
     CState Stolen(fg_Move(f));
-// CHECK-MESSAGES: :[[@LINE-1]]:12: warning: 'm_Items' is declared to lose entries only in Destroy, but i{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:19: warning: 'm_Items' is declared to lose entries only in Destroy, but what holds it is moved out here without the authority of those phases on its own object (names rule N2)
   }
 };
 }
@@ -3135,12 +3145,12 @@ struct CApp : CActor {
   TCMap<int, int> const *f_Get() const { return &mp_Items; }
 
   void f_Clear() { const_cast<TCMap<int, int> &>(*f_Get()).f_Clear(); }
-// CHECK-MESSAGES: :[[@LINE-1]]:20: warning: 'mp_Items' is declared to lose entries only in Destroy, but is changed here in 'f_Clear'; change it in a function of that phase (DMibActorPhase) [malterlib-actor-phase]
+// CHECK-MESSAGES: :[[@LINE-1]]:20: warning: the const of a collection is cast away here, through a view the names rule can't follow to its name (names rule N1f)
 
   void f_ClearLocal() {
     auto pItems = f_Get();
     const_cast<TCMap<int, int> *>(pItems)->f_Clear();
-// CHECK-MESSAGES: :[[@LINE-1]]:5: warning: 'mp_Items' is declared to lose entries only in Destroy, but is changed here in 'f_ClearLocal'; change it in a function of that phase (DMibActorPhase) [malterlib-actor-phase]
+// CHECK-MESSAGES: :[[@LINE-1]]:5: warning: the const of a collection is cast away here, through a view the names rule can't follow to its name (names rule N1f)
   }
 
   void f_Reset() {
@@ -3316,7 +3326,7 @@ struct CMove : CActor {
     auto &r39 = _bChoose ? r38 : r38;
     auto &r40 = _bChoose ? r39 : r39;
     CState Moved = fg_Move(r40);
-// CHECK-MESSAGES: :[[@LINE-1]]:20: warning: 'mp_Entries' is declared to lose entries only in Destroy, bu{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:20: warning: 'mp_Entries' is declared to lose entries only in Destroy, but what holds it is moved out here without the authority of those phases on its own object (names rule N2)
   }
 };
 }
@@ -3360,7 +3370,8 @@ struct CRound149Owner
 	CState *m_pState = nullptr;
 	~CRound149Owner()
 	{
-		delete m_pState;
+		delete m_pState; // W [switch R3 section 6 / D7]
+// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'm_Items' is declared to lose entries only in Destroy, but what holds it is ended by delete here without the authority of those phases on its own object (names rule N2)
 // (Assignment 76, D3) A listed owner's own code is never walked: the owner facts decide at the user's call (f_Erase above / below: reported); C here.
 	}
 	template <typename t_CType = void>
@@ -3370,7 +3381,8 @@ struct CRound149Owner
 	}
 	void f_Reset()
 	{
-		delete m_pState;
+		delete m_pState; // W [switch R3 section 6 / D7]
+// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'm_Items' is declared to lose entries only in Destroy, but what holds it is ended by delete here without the authority of those phases on its own object (names rule N2)
 // (Assignment 76, D3) A listed owner's own code is never walked: the owner facts decide at the user's call (f_Erase above / below: reported); C here.
 		m_pState = nullptr;
 	}
@@ -3383,7 +3395,7 @@ struct CApp : CActor
 	{
 		(void)m_Owner->m_Items;
 		m_Owner.f_Reset();
-// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'm_Items' is declared to lose entries only in Destroy, but i{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'm_Items' is declared to lose entries only in Destroy, but what holds it is ended by its owner's reset here without the authority of those phases on its own object (names rule N2)
 	}
 };
 // One that isn't listed owns nothing that can be told.
@@ -3393,7 +3405,7 @@ struct CRound149Plain
 	~CRound149Plain()
 	{
 		delete m_pState;
-// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'm_Items' is declared to lose entries only in Destroy, but is changed here in '~{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'm_Items' is declared to lose entries only in Destroy, but what holds it is ended by delete here without the authority of those phases on its own object (names rule N2)
 	}
 	template <typename t_CType = void>
 	CState *operator->() const
@@ -3403,7 +3415,7 @@ struct CRound149Plain
 	void f_Reset()
 	{
 		delete m_pState;
-// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'm_Items' is declared to lose entries only in Destroy, but is changed here in 'f{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'm_Items' is declared to lose entries only in Destroy, but what holds it is ended by delete here without the authority of those phases on its own object (names rule N2)
 		m_pState = nullptr;
 	}
 };
@@ -3506,7 +3518,7 @@ struct CApp : CActor
 			{
 				co_await fg_Suspend();
 				_pThis->mp_Items.f_Clear();
-// CHECK-MESSAGES: :[[@LINE-1]]:5: warning: 'mp_Items' is declared to never lose entries, but is changed here in 'CApp'; remove its entries only in its constructor or destructor [malterlib-actor-phase]
+// CHECK-MESSAGES: :[[@LINE-1]]:5: warning: 'mp_Items' is declared to never lose entries, but it loses or moves entries by 'f_Clear' here without the authority of those phases on its own object (names rule N1a)
 				co_return 0;
 			}
 		(this);
@@ -3602,7 +3614,7 @@ struct CApp : CActor {
 // CHECK-MESSAGES: :[[@LINE-1]]:51: warning: 'm_bStopped' is the flag of a phase, which is only ever set to true, so that what runs in the phase can rely on it staying set [malterlib-actor-phase]
     using CItems = decltype(m_Items);
     const_cast<CItems *>(static_cast<CItems const *>(&m_Items))->f_Clear();
-// CHECK-MESSAGES: :[[@LINE-1]]:5: warning: 'm_Items' is declared to lose entries only in Destroy, but i{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:5: warning: 'm_Items' is declared to lose entries only in Destroy, but the const of a view of it is cast away here (names rule N1f)
   }
   // Through many parentheses.
   void f_Parenthesized() {
@@ -3702,7 +3714,7 @@ struct CApp : CActor {
   DMibActorEntries(Destroy) TCVector<int> mp_Items;
   void f_Compact() {
     mp_Items.f_UniqueIfSorted();
-// CHECK-MESSAGES: :[[@LINE-1]]:5: warning: 'mp_Items' is declared to lose entries only in Destroy, but is changed here in 'f_Compact'; change it in a function of that phase (DMibActorPhase) [malterlib-actor-phase]
+// CHECK-MESSAGES: :[[@LINE-1]]:5: warning: 'mp_Items' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_UniqueIfSorted' here without the authority of those phases on its own object (names rule N1a)
   }
 };
 }
@@ -3740,9 +3752,11 @@ struct CState {
 };
 struct CApp : CActor {
   CState mp_State;
-  void f_Stop() { mp_State = CState{true, 3}; }
+  void f_Stop() { mp_State = CState{true, 3}; } // W [switch R3 section 6]
+// CHECK-MESSAGES: :[[@LINE-1]]:19: warning: 'm_bStoppingApp', the flag of a phase, which is only ever set to true, is held by what is assigned here (names rule N2, the flags)
   void f_Reset() { mp_State = CState{false, 3}; }
-// CHECK-MESSAGES: :[[@LINE-1]]:20: warning: assigning the object overwrites 'm_bStoppingApp', the flag of a phase, which is only ever set to true, so that what runs in the phase can rely on it staying set [malterlib-actor-phase]
+// CHECK-MESSAGES: :[[@LINE-1]]:20: warning: 'm_bStoppingApp', the flag of a phase, which is only ever set to true, is held by what is assigned here (names rule N2, the flags)
+// CHECK-MESSAGES: :[[@LINE-2]]:20: warning: assigning the object overwrites 'm_bStoppingApp', the flag of a phase, which is only ever set to true, so that what runs in the phase can rely on it staying set [malterlib-actor-phase]
 };
 }
 
@@ -3774,8 +3788,10 @@ struct CApp : CActor {
   };
   CState mp_State;
   void f_Reset() { mp_State = CState{true, false}; }
-// CHECK-MESSAGES: :[[@LINE-1]]:20: warning: assigning the object overwrites 'm_bStoppingApp', the flag of a phase, which is only ever set to true, so that what runs in the phase can rely on it staying set [malterlib-actor-phase]
-  void f_Set() { mp_State = CState{true, true}; }
+// CHECK-MESSAGES: :[[@LINE-1]]:20: warning: 'm_bDestroyed', the flag of a phase, which is only ever set to true, is held by what is assigned here (names rule N2, the flags)
+// CHECK-MESSAGES: :[[@LINE-2]]:20: warning: assigning the object overwrites 'm_bStoppingApp', the flag of a phase, which is only ever set to true, so that what runs in the phase can rely on it staying set [malterlib-actor-phase]
+  void f_Set() { mp_State = CState{true, true}; } // W [switch R3 section 6]
+// CHECK-MESSAGES: :[[@LINE-1]]:18: warning: 'm_bDestroyed', the flag of a phase, which is only ever set to true, is held by what is assigned here (names rule N2, the flags)
 };
 }
 
@@ -3810,11 +3826,9 @@ struct CApp : CActor {
     mp_Pointing.f_CreateNew();
   }
   void f_Reset() {
-    mp_State->m_bStopping = true;
-// CHECK-MESSAGES: :[[@LINE-1]]:5: warning: 'm_Items' is given here by non-const reference or pointer to{{.*}}
+    mp_State->m_bStopping = true; // C [switch R1: a holder handed on keeps its annotation]
     mp_State.f_CreateNew();
-// CHECK-MESSAGES: :[[@LINE-1]]:5: warning: 'm_Items' is declared to lose entries only in Destroy, but i{{.*}}
-// CHECK-MESSAGES: :[[@LINE-2]]:5: warning: assigning the object overwrites 'm_bStopping', the flag of a phase, which is only ever set to true, so that what runs in the phase can rely on it staying set [malterlib-actor-phase]
+// CHECK-MESSAGES: :[[@LINE-1]]:5: warning: assigning the object overwrites 'm_bStopping', the flag of a phase, which is only ever set to true, so that what runs in the phase can rely on it staying set [malterlib-actor-phase]
   }
 };
 }
@@ -3833,7 +3847,7 @@ struct TCVector {
 struct CApp : CActor {
   DMibActorEntries(Destroy) TCVector<int> mp_Values;
   void f_Reset() { mp_Values.f_GetArray(0); }
-// CHECK-MESSAGES: :[[@LINE-1]]:20: warning: 'mp_Values' is declared to lose entries only in Destroy, but is changed here in 'f_Reset'; change it in a function of that phase (DMibActorPhase) [malterlib-actor-phase]
+// CHECK-MESSAGES: :[[@LINE-1]]:20: warning: 'mp_Values' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_GetArray' here without the authority of those phases on its own object (names rule N1a)
   int *f_Read() { return mp_Values.f_GetArray(); }
 };
 }
@@ -3874,7 +3888,7 @@ namespace NRound218Template
 		TCFuture<int> f_Reset(t_CKey _Key)
 		{
 			mp_Items.f_Remove(_Key);
-// CHECK-MESSAGES: :[[@LINE-1]]:4: warning: 'mp_Items' is declared to lose entries only in Destroy, but is changed here in 'f_Reset'; change it in a function of that phase (DMibActorPhase) [malterlib-actor-phase]
+// CHECK-MESSAGES: :[[@LINE-1]]:4: warning: 'mp_Items' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Remove' here without the authority of those phases on its own object (names rule N1a)
 			m_bStopping = false;
 // CHECK-MESSAGES: :[[@LINE-1]]:16: warning: 'm_bStopping' is the flag of a phase, which is only ever set to true, so that what runs in the phase can rely on it staying set [malterlib-actor-phase]
 			co_return 0;
@@ -3942,29 +3956,41 @@ namespace NRound226
 
 		void f_Stop()
 		{
-			m_State = CState{{true}};
-			m_Twice = CTwice{{true}, {true}};
-			m_Derived = CDerived{{true}, 3};
-			m_Array = CArray{{{true}, {true}}};
-			m_Bits = CBits{true};
+			m_State = CState{{true}}; // W [switch R3 section 6]
+// CHECK-MESSAGES: :[[@LINE-1]]:4: warning: 'm_bStopped', the flag of a phase, which is only ever set to true, is held by what is assigned here (names rule N2, the flags)
+			m_Twice = CTwice{{true}, {true}}; // W [switch R3 section 6]
+// CHECK-MESSAGES: :[[@LINE-1]]:4: warning: 'm_bStopped', the flag of a phase, which is only ever set to true, is held by what is assigned here (names rule N2, the flags)
+			m_Derived = CDerived{{true}, 3}; // W [switch R3 section 6]
+// CHECK-MESSAGES: :[[@LINE-1]]:4: warning: 'm_bStopped', the flag of a phase, which is only ever set to true, is held by what is assigned here (names rule N2, the flags)
+			m_Array = CArray{{{true}, {true}}}; // W [switch R3 section 6]
+// CHECK-MESSAGES: :[[@LINE-1]]:4: warning: 'm_bStopped', the flag of a phase, which is only ever set to true, is held by what is assigned here (names rule N2, the flags)
+			m_Bits = CBits{true}; // W [switch R3 section 6]
+// CHECK-MESSAGES: :[[@LINE-1]]:4: warning: 'm_bStopped', the flag of a phase, which is only ever set to true, is held by what is assigned here (names rule N2, the flags)
 		}
 
 		void f_Reset()
 		{
 			m_State = CState{{false}};
-// CHECK-MESSAGES: :[[@LINE-1]]:4: warning: assigning the object overwrites 'm_bStopped', the flag of a phase, which is only ever set to true, so that what runs in the phase can rely on it staying set [malterlib-actor-phase]
+// CHECK-MESSAGES: :[[@LINE-1]]:4: warning: 'm_bStopped', the flag of a phase, which is only ever set to true, is held by what is assigned here (names rule N2, the flags)
+// CHECK-MESSAGES: :[[@LINE-2]]:4: warning: assigning the object overwrites 'm_bStopped', the flag of a phase, which is only ever set to true, so that what runs in the phase can rely on it staying set [malterlib-actor-phase]
 			m_State = CState{};
-// CHECK-MESSAGES: :[[@LINE-1]]:4: warning: assigning the object overwrites 'm_bStopped', the flag of a phase, which is only ever set to true, so that what runs in the phase can rely on it staying set [malterlib-actor-phase]
+// CHECK-MESSAGES: :[[@LINE-1]]:4: warning: 'm_bStopped', the flag of a phase, which is only ever set to true, is held by what is assigned here (names rule N2, the flags)
+// CHECK-MESSAGES: :[[@LINE-2]]:4: warning: assigning the object overwrites 'm_bStopped', the flag of a phase, which is only ever set to true, so that what runs in the phase can rely on it staying set [malterlib-actor-phase]
 			m_Twice = CTwice{{true}, {false}};
-// CHECK-MESSAGES: :[[@LINE-1]]:4: warning: assigning the object overwrites 'm_bStopped', the flag of a phase, which is only ever set to true, so that what runs in the phase can rely on it staying set [malterlib-actor-phase]
+// CHECK-MESSAGES: :[[@LINE-1]]:4: warning: 'm_bStopped', the flag of a phase, which is only ever set to true, is held by what is assigned here (names rule N2, the flags)
+// CHECK-MESSAGES: :[[@LINE-2]]:4: warning: assigning the object overwrites 'm_bStopped', the flag of a phase, which is only ever set to true, so that what runs in the phase can rely on it staying set [malterlib-actor-phase]
 			m_Twice = CTwice{{true}};
-// CHECK-MESSAGES: :[[@LINE-1]]:4: warning: assigning the object overwrites 'm_bStopped', the flag of a phase, which is only ever set to true, so that what runs in the phase can rely on it staying set [malterlib-actor-phase]
+// CHECK-MESSAGES: :[[@LINE-1]]:4: warning: 'm_bStopped', the flag of a phase, which is only ever set to true, is held by what is assigned here (names rule N2, the flags)
+// CHECK-MESSAGES: :[[@LINE-2]]:4: warning: assigning the object overwrites 'm_bStopped', the flag of a phase, which is only ever set to true, so that what runs in the phase can rely on it staying set [malterlib-actor-phase]
 			m_Derived = CDerived{{false}, 3};
-// CHECK-MESSAGES: :[[@LINE-1]]:4: warning: assigning the object overwrites 'm_bStopped', the flag of a phase, which is only ever set to true, so that what runs in the phase can rely on it staying set [malterlib-actor-phase]
+// CHECK-MESSAGES: :[[@LINE-1]]:4: warning: 'm_bStopped', the flag of a phase, which is only ever set to true, is held by what is assigned here (names rule N2, the flags)
+// CHECK-MESSAGES: :[[@LINE-2]]:4: warning: assigning the object overwrites 'm_bStopped', the flag of a phase, which is only ever set to true, so that what runs in the phase can rely on it staying set [malterlib-actor-phase]
 			m_Array = CArray{{{true}}};
-// CHECK-MESSAGES: :[[@LINE-1]]:4: warning: assigning the object overwrites 'm_bStopped', the flag of a phase, which is only ever set to true, so that what runs in the phase can rely on it staying set [malterlib-actor-phase]
+// CHECK-MESSAGES: :[[@LINE-1]]:4: warning: 'm_bStopped', the flag of a phase, which is only ever set to true, is held by what is assigned here (names rule N2, the flags)
+// CHECK-MESSAGES: :[[@LINE-2]]:4: warning: assigning the object overwrites 'm_bStopped', the flag of a phase, which is only ever set to true, so that what runs in the phase can rely on it staying set [malterlib-actor-phase]
 			m_Bits = CBits{false};
-// CHECK-MESSAGES: :[[@LINE-1]]:4: warning: assigning the object overwrites 'm_bStopped', the flag of a phase, which is only ever set to true, so that what runs in the phase can rely on it staying set [malterlib-actor-phase]
+// CHECK-MESSAGES: :[[@LINE-1]]:4: warning: 'm_bStopped', the flag of a phase, which is only ever set to true, is held by what is assigned here (names rule N2, the flags)
+// CHECK-MESSAGES: :[[@LINE-2]]:4: warning: assigning the object overwrites 'm_bStopped', the flag of a phase, which is only ever set to true, so that what runs in the phase can rely on it staying set [malterlib-actor-phase]
 		}
 	};
 }
@@ -3992,7 +4018,7 @@ namespace NRound229
 			auto Cleanup = g_OnScopeExitShared / [this]
 				{
 					mp_Items.f_Clear();
-// CHECK-MESSAGES: :[[@LINE-1]]:6: warning: 'mp_Items' is declared to never lose entries, but is changed here in 'CApp'; remove its entries only in its constructor or destructor [malterlib-actor-phase]
+// CHECK-MESSAGES: :[[@LINE-1]]:6: warning: 'mp_Items' is declared to never lose entries, but it loses or moves entries by 'f_Clear' here without the authority of those phases on its own object (names rule N1a)
 				}
 			;
 			mp_Items[1] = _Value;
@@ -4012,7 +4038,7 @@ namespace NRound215Guards
 		TCFunction<void ()> mp_fLater = [this]
 			{
 				mp_Items.f_Clear();
-// CHECK-MESSAGES: :[[@LINE-1]]:5: warning: 'mp_Items' is declared to never lose entries, but is changed here in 'mp_fLater'; remove its entries only in its constructor or destructor [malterlib-actor-phase]
+// CHECK-MESSAGES: :[[@LINE-1]]:5: warning: 'mp_Items' is declared to never lose entries, but it loses or moves entries by 'f_Clear' here without the authority of those phases on its own object (names rule N1a)
 			}
 		;
 
@@ -4030,7 +4056,7 @@ namespace NRound215Guards
 			auto Cleanup = g_OnScopeExit / [this]
 				{
 					mp_Items.f_Clear();
-// CHECK-MESSAGES: :[[@LINE-1]]:6: warning: 'mp_Items' is declared to never lose entries, but is changed here in 'CApp'; remove its entries only in its constructor or destructor [malterlib-actor-phase]
+// CHECK-MESSAGES: :[[@LINE-1]]:6: warning: 'mp_Items' is declared to never lose entries, but it loses or moves entries by 'f_Clear' here without the authority of those phases on its own object (names rule N1a)
 				}
 			;
 			mp_Cleanup = fg_Move(Cleanup);
@@ -4074,7 +4100,7 @@ namespace NRound236
 		DMibActorPhase(Destroy) void f_Clear()
 		{
 			(t_bUseOwn ? this : m_pOther)->mp_Values.f_Clear();
-// CHECK-MESSAGES: :[[@LINE-1]]:4: warning: 'mp_Values' is declared to lose entries only in Destroy, but{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:4: warning: 'mp_Values' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the authority of those phases on its own object (names rule N1a)
 		}
 		DMibActorPhase(Destroy) void f_Destroy()
 		{
@@ -4147,7 +4173,7 @@ struct CApp : CActor
 	void f_Release()
 	{
 		mp_pOwned = nullptr;
-// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'm_Items' is declared to lose entries only in Destroy, {{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'm_Items' is declared to lose entries only in Destroy, but what holds it is ended by its owner's reset here without the authority of those phases on its own object (names rule N2)
 	}
 };
 }
@@ -4170,47 +4196,47 @@ struct CApp : CDistributedAppActor
 	void f_InArray()
 	{
 		auto *pItems = &mp_Items;
-		decltype(pItems) Aliases[] = {pItems};
-		Aliases[0]->f_Clear();
-// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Items' is declared to lose entries only in Destroy, but is changed here in 'f_InArray'; change it in a function of that phase (DMibActorPhase) [malterlib-actor-phase]
+		decltype(pItems) Aliases[] = {pItems}; // W [switch R3 section 2]
+// CHECK-MESSAGES: :[[@LINE-1]]:33: warning: 'mp_Items' is declared to lose entries only in Destroy, but it is bound here to 'Aliases', which doesn't declare it DMibActorEntries; declare it, or hand it on explicitly by a function declared DMibDropsAnnotation (fg_Unannotated) (names rule N1d)
+		Aliases[0]->f_Clear(); // C [switch R2: reported where the rule puts it]
 	}
 	void f_Given()
 	{
 		auto *pItems = &mp_Items;
 		decltype(pItems) Aliases[] = {pItems};
-// CHECK-MESSAGES: :[[@LINE-1]]:33: warning: 'mp_Items' is put here in a member of the local 'Aliases', w{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:33: warning: 'mp_Items' is declared to lose entries only in Destroy, but it is bound here to 'Aliases', which doesn't declare it DMibActorEntries; declare it, or hand it on explicitly by a function declared DMibDropsAnnotation (fg_Unannotated) (names rule N1d)
 		fg_ClearAll(Aliases);
 	}
 	void f_Loop()
 	{
 		auto *pItems = &mp_Items;
 		decltype(pItems) Aliases[] = {pItems};
-// CHECK-MESSAGES: :[[@LINE-1]]:33: warning: 'mp_Items' is put here in a member of the local 'Aliases', w{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:33: warning: 'mp_Items' is declared to lose entries only in Destroy, but it is bound here to 'Aliases', which doesn't declare it DMibActorEntries; declare it, or hand it on explicitly by a function declared DMibDropsAnnotation (fg_Unannotated) (names rule N1d)
 		for (auto *pEach : Aliases)
-			pEach->f_Clear();
-// CHECK-MESSAGES: :[[@LINE-1]]:4: warning: 'mp_Items' is declared to lose entries only in Destroy, but is changed here in '{{.*}}
+			pEach->f_Clear(); // C [switch R2: reported where the rule puts it]
 	}
 	void f_InRecord()
 	{
 		auto *pItems = &mp_Items;
 		CHolder Holder{pItems};
-// CHECK-MESSAGES: :[[@LINE-1]]:18: warning: 'mp_Items' is put here in a member of the local 'Holder', wh{{.*}}
-		Holder.m_pItems->f_Clear();
-// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Items' is declared to lose entries only in Destroy, but is changed here in '{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:18: warning: 'mp_Items' is declared to lose entries only in Destroy, but it is stored here into the member 'm_pItems', which doesn't declare it DMibActorEntries; declare it, or hand it on explicitly by a function declared DMibDropsAnnotation (fg_Unannotated) (names rule N1d)
+		Holder.m_pItems->f_Clear(); // C [switch R2: reported where the rule puts it]
 	}
 	// Clean: another element, by its constant index.
 	void f_OtherElement()
 	{
 		TCMap<CStr, CDownload> Local;
 		auto *pItems = &mp_Items;
-		decltype(pItems) Aliases[] = {pItems, &Local};
+		decltype(pItems) Aliases[] = {pItems, &Local}; // W [switch R3 section 2]
+// CHECK-MESSAGES: :[[@LINE-1]]:33: warning: 'mp_Items' is declared to lose entries only in Destroy, but it is bound here to 'Aliases', which doesn't declare it DMibActorEntries; declare it, or hand it on explicitly by a function declared DMibDropsAnnotation (fg_Unannotated) (names rule N1d)
 		Aliases[1]->f_Clear();
 	}
 	// Clean: the element is only read.
 	void f_ReadOnly()
 	{
 		auto *pItems = &mp_Items;
-		decltype(pItems) Aliases[] = {pItems};
+		decltype(pItems) Aliases[] = {pItems}; // W [switch R3 section 2]
+// CHECK-MESSAGES: :[[@LINE-1]]:33: warning: 'mp_Items' is declared to lose entries only in Destroy, but it is bound here to 'Aliases', which doesn't declare it DMibActorEntries; declare it, or hand it on explicitly by a function declared DMibDropsAnnotation (fg_Unannotated) (names rule N1d)
 		(void)Aliases[0];
 	}
 	// Clean: the member is only read.
@@ -4218,7 +4244,7 @@ struct CApp : CDistributedAppActor
 	{
 		auto *pItems = &mp_Items;
 		CHolder Holder{pItems};
-// CHECK-MESSAGES: :[[@LINE-1]]:18: warning: 'mp_Items' is put here in a member of the local 'Holder', wh{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:18: warning: 'mp_Items' is declared to lose entries only in Destroy, but it is stored here into the member 'm_pItems', which doesn't declare it DMibActorEntries; declare it, or hand it on explicitly by a function declared DMibDropsAnnotation (fg_Unannotated) (names rule N1d)
 		(void)Holder.m_pItems;
 	}
 };
@@ -4253,7 +4279,7 @@ namespace NRound215Reach
 				break;
 			}
 			mp_Items.f_Clear();
-// CHECK-MESSAGES: :[[@LINE-1]]:4: warning: 'mp_Items' is declared to lose entries only in Destroy, but is changed here in 'f_AfterSwitchOn'; change it in a function of that phase (DMibActorPhase) [malterlib-actor-phase]
+// CHECK-MESSAGES: :[[@LINE-1]]:4: warning: 'mp_Items' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the authority of those phases on its own object (names rule N1a)
 		}
 		void f_WhileFalse()
 		{
@@ -4278,7 +4304,7 @@ namespace NRound215Reach
 				return;
 			}
 			mp_Items.f_Clear();
-// CHECK-MESSAGES: :[[@LINE-1]]:4: warning: 'mp_Items' is declared to lose entries only in Destroy, but is changed here in 'f_AfterEnumSwitch'; change it in a function of that phase (DMibActorPhase) [malterlib-actor-phase]
+// CHECK-MESSAGES: :[[@LINE-1]]:4: warning: 'mp_Items' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the authority of those phases on its own object (names rule N1a)
 		}
 		void f_EnumSwitchDefault(EKind _Kind)
 		{
@@ -4290,7 +4316,7 @@ namespace NRound215Reach
 				return;
 			default:
 				mp_Items.f_Clear();
-// CHECK-MESSAGES: :[[@LINE-1]]:5: warning: 'mp_Items' is declared to lose entries only in Destroy, but is changed here in 'f_EnumSwitchDefault'; change it in a function of that phase (DMibActorPhase) [malterlib-actor-phase]
+// CHECK-MESSAGES: :[[@LINE-1]]:5: warning: 'mp_Items' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the authority of those phases on its own object (names rule N1a)
 				return;
 			}
 		}
@@ -4379,7 +4405,7 @@ struct CApp : CDistributedAppActor
 		m_States[0x0ull].m_Items[Key2];
 		m_States[00].m_Items.f_Remove(Key2);
 		m_States[1].m_Items.f_Remove(Key);
-// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'm_Items' is declared to lose entries only by the calls that added them, {{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'm_Items' is declared to never lose entries and by the calls that added them, but it loses or moves entries by 'f_Remove' here by a key that isn't proven the fresh key this call added the entry by; declare the key where it crosses a boundary DMibActorEntryKey(m_Items) (names rule N5)
 	}
 };
 } // namespace NLandingIndexWidths

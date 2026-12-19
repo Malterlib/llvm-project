@@ -1,4 +1,27 @@
 #pragma once
+// The declarations of a container's entries and of the collection rule's boundaries: what a
+// member function of a container does to the entries, the element of a container class, an entry a parameter unlinks
+// from its list, the owned key of an Owner collection. The one explicit way to hand a collection on without its
+// annotation (DMibDropsAnnotation, fg_Unannotated) is declared in malterlib-concurrency.h.
+#define DMibRemovesEntries [[clang::annotate("malterlib-removes-entries")]]
+#define DMibGivesEntry [[clang::annotate("malterlib-gives-entry")]]
+#define DMibGivesEntryKey [[clang::annotate("malterlib-gives-entry-key")]]
+#define DMibGivesView [[clang::annotate("malterlib-gives-view")]]
+#define DMibAddsEntry [[clang::annotate("malterlib-adds-entry")]]
+#define DMibKeepsEntries [[clang::annotate("malterlib-keeps-entries")]]
+#define DMibUnlinksEntry [[clang::annotate("malterlib-unlinks-entry")]]
+#define DMibEntryContainer(d_Parameter) [[clang::annotate("malterlib-entry-container", #d_Parameter)]]
+#define DMibEntryIterator [[clang::annotate("malterlib-entry-iterator")]]
+#define DMibActorEntryKey(d_Member) [[clang::annotate("malterlib-actor-entry-key", #d_Member)]]
+// What a helper does to what a parameter (or, on a member function, its object) designates: ends it, moves from it,
+// makes an object in that storage; and a function whose result is storage that holds no object yet.
+#define DMibEndsArgument [[clang::annotate("malterlib-ends-argument")]]
+#define DMibMovesFromArgument [[clang::annotate("malterlib-moves-from-argument")]]
+#define DMibConstructsInPlace [[clang::annotate("malterlib-constructs-in-place")]]
+#define DMibFreshStorage [[clang::annotate("malterlib-fresh-storage")]]
+// A parameter whose argument the function gives back: its result designates what the argument designates (the
+// definition's D15; DMibForwardsArgument, in malterlib-concurrency.h).
+
 
 #include "malterlib-concurrency.h"
 // A model collection's lookup or insertion: a part of the collection, read by its const view.
@@ -20,7 +43,7 @@ template <typename t_CResult, typename t_CObject> t_CResult fg_ModelResult(DMibR
 namespace NMib::NContainer
 {
 	template <typename t_CKey, typename t_CValue>
-	struct TCMap
+	struct DMibEntryContainer(t_CValue) TCMap
 	{
 		// As Malterlib_Container_Map.h declares them.
 		using CKey = t_CKey;
@@ -31,32 +54,32 @@ namespace NMib::NContainer
 			explicit operator bool () const;
 			t_CValue &operator * () const;
 			t_CValue *operator -> () const;
-			CIterator &operator ++ ();
-			void f_Remove();
-			CIterator f_GetIterator() const;
-			void f_Next();
-			void f_Prev();
+			DMibKeepsEntries CIterator &operator ++ ();
+			DMibRemovesEntries void f_Remove();
+			DMibGivesEntry CIterator f_GetIterator() const;
+			DMibKeepsEntries void f_Next();
+			DMibKeepsEntries void f_Prev();
 		};
 
-		t_CValue &operator [] (t_CKey const &_Key);
-		t_CKey *f_FindSmallestKey();
+		DMibAddsEntry t_CValue &operator [] (t_CKey const &_Key);
+		DMibGivesEntryKey t_CKey *f_FindSmallestKey();
 		t_CKey const *f_FindSmallestKey() const;
-		t_CValue *f_FindEqual(t_CKey const &_Key) { return fg_ModelResult<t_CValue *>(*this); }
+		DMibGivesEntry t_CValue *f_FindEqual(t_CKey const &_Key) { return fg_ModelResult<t_CValue *>(*this); }
 		t_CValue const *f_FindEqual(t_CKey const &_Key) const;
-		bool f_Remove(t_CKey const &_Key);
+		DMibRemovesEntries bool f_Remove(t_CKey const &_Key);
 		// By the entry, as TCMap (the documentation's DMibActorEntryCleared example, docex.py).
-		void f_Remove(t_CValue *_pValue);
+		DMibRemovesEntries void f_Remove(t_CValue *_pValue);
 		// Takes the key by a forwarding reference, like TCMap.
 		template <typename tf_CKey>
-		bool f_RemoveKey(tf_CKey &&_Key);
-		void f_Clear();
-		bool f_TryRemovePointerBasedComparison(t_CValue *_pValue);
+		DMibRemovesEntries bool f_RemoveKey(tf_CKey &&_Key);
+		DMibRemovesEntries void f_Clear();
+		DMibRemovesEntries bool f_TryRemovePointerBasedComparison(t_CValue *_pValue);
 		template <typename tf_CStream>
-		void f_Consume(tf_CStream &_Stream);
-		CIterator f_GetIterator();
-		CIterator f_GetIterator(t_CKey const &_Key);
-		t_CValue *begin();
-		t_CValue *end();
+		DMibRemovesEntries void f_Consume(tf_CStream &_Stream);
+		DMibGivesEntry CIterator f_GetIterator();
+		DMibGivesEntry CIterator f_GetIterator(t_CKey const &_Key);
+		DMibGivesEntry t_CValue *begin();
+		DMibGivesEntry t_CValue *end();
 		t_CValue const *begin() const;
 		t_CValue const *end() const;
 
@@ -65,7 +88,7 @@ namespace NMib::NContainer
 		struct CEntries
 		{
 			CEntries(TCMap &_Map) : mp_Map(_Map) {}
-			CIterator f_GetIterator() { return mp_Map.f_GetIterator(); }
+			DMibGivesEntry CIterator f_GetIterator() { return mp_Map.f_GetIterator(); }
 
 		protected:
 			TCMap &mp_Map;
@@ -73,7 +96,7 @@ namespace NMib::NContainer
 		struct CKeys
 		{
 			CKeys(TCMap &_Map) : mp_Map(_Map) {}
-			CIterator f_GetIterator() { return mp_Map.f_GetIterator(); }
+			DMibGivesEntry CIterator f_GetIterator() { return mp_Map.f_GetIterator(); }
 
 		protected:
 			TCMap &mp_Map;
@@ -85,9 +108,9 @@ namespace NMib::NContainer
 		private:
 			TCMap const &mp_Map;
 		};
-		CEntries f_Entries() & { return *this; }
+		DMibGivesView CEntries f_Entries() & { return *this; }
 		CEntriesConst f_Entries() const & { return *this; }
-		CKeys f_Keys() & { return *this; }
+		DMibGivesView CKeys f_Keys() & { return *this; }
 	};
 
 	// A container a loop goes over through free functions, like Malterlib's.
@@ -104,24 +127,24 @@ namespace NMib::NContainer
 	auto end(tf_CContainer &&_Container) -> decltype(_Container.f_GetFirst());
 
 	template <typename t_CValue>
-	struct TCLinkedList
+	struct DMibEntryContainer(t_CValue) TCLinkedList
 	{
 		// As Malterlib_Container_LinkedList.h declares its iterator: another
 		// iterator at the same place from a const member function.
 		struct CIterator
 		{
-			CIterator f_GetIterator() const;
-			void f_Next();
-			void f_Remove();
+			DMibGivesEntry CIterator f_GetIterator() const;
+			DMibKeepsEntries void f_Next();
+			DMibRemovesEntries void f_Remove();
 			t_CValue *f_GetCurrent() const;
 			operator t_CValue * () const;
 			t_CValue *operator -> () const;
-			void operator ++ ();
+			DMibKeepsEntries void operator ++ ();
 		};
 
-		t_CValue *f_GetFirst() { return fg_ModelResult<t_CValue *>(*this); }
-		void f_Clear();
-		CIterator f_GetIterator();
+		DMibGivesEntry t_CValue *f_GetFirst() { return fg_ModelResult<t_CValue *>(*this); }
+		DMibRemovesEntries void f_Clear();
+		DMibGivesEntry CIterator f_GetIterator();
 	};
 
 	template <typename t_CValue>
@@ -256,3 +279,4 @@ namespace NMib::NConcurrency
 using namespace NMib::NContainer;
 using namespace NMib::NStr;
 using namespace NMib::NCryptography;
+

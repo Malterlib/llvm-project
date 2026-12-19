@@ -189,7 +189,7 @@ headers that each one sees, so together they verify the whole program:
   the translation unit derived from its class holds a flag), wherever the
   check follows the object to: an accessor's result (one that can't be told,
   of a bodiless accessor, is a holder of the type it is taken as; of a class
-  made with the holder's class whose layout can hold one, T8, it may be one),
+  made with the holder's class whose layout can hold one, it may be one),
   a local alias, a pointer, also one that can point to anything (``void *``,
   a pointer to a character or byte type, a pointer to any type that isn't
   the holder's class, a base or a derived class of it, ``int *``, and one
@@ -369,7 +369,7 @@ dereferenced.
   A coroutine lambda, which can outlive the call that starts it, and a generic
   lambda, whose body is another instantiation, are never called in place:
   both are closures that leave. The instantiated call operator of a generic
-  lambda is verified as a body of its own, except for what it does to a holder of a collection declared ``DMibActorEntries`` that entered it through a generic parameter, which is judged at the call (R4 of "Collections declared DMibActorEntries" below). An Objective-C block is a closure
+  lambda is verified as a body of its own, also for what it does to a holder of a collection declared ``DMibActorEntries`` (section 5 of "Collections declared DMibActorEntries" below). An Objective-C block is a closure
   that leaves, never called in place: its body is verified as part of the
   function, a return in it is the block's, and what it captures is judged
   like a capture by a lambda that leaves, by copy, or by reference for a
@@ -412,7 +412,7 @@ dereferenced.
   checks decide: code that isn't a template, and each instantiation, never an
   uninstantiated template, so a template nothing instantiates isn't
   verified. In an instantiation ``this`` isn't dependent, so the member bodies
-  of a class template are verified like any other, except for what they do to a holder of a collection declared ``DMibActorEntries`` that entered them generically, which is judged at the call (R4 of "Collections declared DMibActorEntries" below). A report is made once for
+  of a class template are verified like any other, also for what they do to a holder of a collection declared ``DMibActorEntries`` (section 5 of "Collections declared DMibActorEntries" below). A report is made once for
   each place and message, whatever number of instantiations make it. Code
   that can't run, a branch an ``if constexpr`` discards or a constant
   condition never takes, isn't verified. Nothing is verified in a translation
@@ -773,7 +773,7 @@ conversion to a constructor with an annotated parameter), of a
 parameter; what no user wrote (the awaiter's ready, suspend and resume
 calls, the promise's machinery) isn't read. The code of a lambda and of an
 Objective-C block is its own place for every check, also in a constructor
-or a member initializer; one made in a function of a collection's phases runs in those phases (T10 of "Collections declared DMibActorEntries" below). The object a member function is called on is a
+or a member initializer; one made in a function of a collection's phases runs in those phases (section 4 of "Collections declared DMibActorEntries" below). The object a member function is called on is a
 use like any argument: given to an explicit object parameter declared
 ``DMibKeepsArgument`` (also of an operator) it is kept. A direct call
 written with operator syntax, ``*this << e``, is a direct call, not a
@@ -937,7 +937,7 @@ const taken away there is :doc:`malterlib-cast-away-const
 constructor starts or gives ``this`` to isn't followed (its exemption covers
 its whole body); a pointer or owner member isn't taken to be pointed elsewhere
 within a body. That last limit isn't one of the ``Owner`` credit of
-``DMibActorEntries``, which follows a pointer member's changes (R5 of
+``DMibActorEntries``, which follows a pointer member's changes (section 6 of
 "Collections declared DMibActorEntries" below).
 
 Each rule is verified on its own: what a rule reports never depends on
@@ -987,59 +987,170 @@ stored, returned or captured), or given to a parameter declared
 Collections declared DMibActorEntries
 -------------------------------------
 
-1. What the annotation promises
-~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+1. The property
+~~~~~~~~~~~~~~~
 
 ``DMibActorEntries(Destroy, StopApp, Owner)`` on a collection member of an actor
-promises three things:
+(or of a class the actor holds) promises that the collection loses entries only
+in code that runs once one of the named phases has begun, on its own object, or
+while its object is made or ended. Losing entries is removing or moving them
+out, replacing the collection (an assignment, a swap, an exchange, a move out),
+ending it (ending what holds it), or unlinking one of its entries into another
+list. ``DMibActorEntries()`` names no phase: the collection loses entries only
+in its object's constructor and destructor. ``Owner`` adds the call that added
+an entry (section 6).
 
-1. The collection loses entries only in a function of the named phases, on its
-   own object, and while its object is made or ended.
-2. With ``Owner``, a call may also remove the entry that it added itself, by the
-   fresh key that it made for it.
-3. Nothing else removes entries. Every way to reach the collection that could
-   remove is either followed by the check or reported where it is made.
+The phases only begin, so code outside them can keep a pointer to an entry
+across a suspension: :doc:`malterlib-coroutine-actor-reference
+<coroutine-actor-reference>` credits that while a guard of the phases is alive.
 
-A phase, once it began, lasts until the actor is gone: the flags that tell it
-are only ever set. So code that runs outside the phases can keep a pointer or a
-reference to an entry across a suspension.
-:doc:`malterlib-coroutine-actor-reference <coroutine-actor-reference>` credits
-that, while a guard of the phases is alive. That credit is why this rule exists.
-
-The phases only begin. Nothing in the rule models a phase that ends. The
-annotations name phases and nothing names an end. Only a
-``DMibActorPhaseEntry`` function begins a phase, and whatever can clear a
-phase's flag is reported. A guard (``DMibActorPhaseGuard``,
-``f_CheckDestroyedOnResume``) is not read by this rule. When it goes out of
-scope, it ends only the protection that malterlib-coroutine-actor-reference
-takes from it: an entry used after a later suspension is reported again there.
-It never ends a phase. If a phase could end, three things would break: a
-callback kept by a function of the phase could run after the end and remove an
-entry that a pointer is credited for; a removal accepted in a function of the
-phase would no longer mean that the actor stays in it; and the credit, which
-promises nothing inside the phases, would cover a use after the end.
-
-The names in the annotation are ``Destroy``, ``StopApp`` and ``Owner``, in any
-case. ``Owner`` is not a phase. With no phase named, ``DMibActorEntries()`` or
-``DMibActorEntries(Owner)``, the collection loses entries only while its object
-is made or ended, and with ``Owner`` by the fresh key. This is how the
-framework's pools are declared:
+The rule is checked locally, like Rust's borrow checker: each function body is
+checked on its own, following values only within it. At every boundary only the
+declaration on the other side decides, never a body. A changeable reference or
+pointer to the collection that crosses into a declaration without
+``DMibActorEntries`` loses the annotation, which is reported there, unless it is
+dropped explicitly (section 8). What the rule can't tell from the body and the
+declarations is reported: the answer is a declaration, a ``const``, or plainer
+code.
 
 .. code-block:: c++
-
-  struct CPostgresDatabaseBackend : CActor
-  {
-    // Checkouts borrow pointers to entries, which remain until actor destruction.
-    DMibActorEntries() TCLinkedList<CPostgresConnectionPoolEntry> mp_ConnectionPool;
-  };
 
   struct CDebugManagerApp : CDistributedAppActor
   {
     DMibActorPhase(Destroy, StopApp) TCFuture<void> fp_DestroyAll();
     DMibActorEntries(Destroy, StopApp, Owner) TCMap<CStr, CDownload> mp_Downloads;
+    DMibActorEntries() TCLinkedList<CConnection> mp_ConnectionPool; // until the actor ends
   };
 
 .. example-headers malterlib-actor-phase.h malterlib-concurrency-void.h
+
+2. Names of the collection
+~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+A name of the collection is the member named on an object (``mp_Items``,
+``pThis->mp_Items``, ``State.m_Items``); a parameter, variable or function result
+declared ``DMibActorEntries``; and a local made from a name: a reference, a
+pointer (also stepped by pointer arithmetic), an iterator, a view, a structured
+binding, the loop variable over an array of collections, also through moves,
+swaps and exchanges. A lambda called where it is written, a local closure that
+is only called in the function, and a closure given to a parameter declared
+``DMibRunsGivenFunctionInPlace`` are part of the body: their captures and their
+undeclared parameters are names of what the maker gives them, and their results
+are the names they return. A capture by copy of the collection is the closure's
+own copy. Code that can't run (a constant false condition, a discarded
+``if constexpr`` branch, an unevaluated operand) isn't judged.
+
+Each use of a name is judged by one closed list; a use not on it is reported:
+a member function call by the container's declaration (section 7), a removal or
+an undeclared non-const function needing authority (section 4); a copy, lookup,
+addition, const function, element access or range-for allowed; an assignment,
+swap, exchange or move out (``fg_Move(x)`` alone moves nothing) needing
+authority; a boundary (section 3); and reported: a cast other than to a const
+view, const cast away, its bytes written or converted to an integer, a data
+member of the collection named, a pointer to the member formed.
+
+3. Boundaries
+~~~~~~~~~~~~~
+
+A changeable reference, pointer, iterator or view of the collection given to a
+parameter, returned (``return``, ``co_return``, ``co_yield``; also a lambda's
+result, unless the lambda runs in place), stored into a member, a global, a
+static local or an aggregate's member, or captured by reference or pointer by a
+closure that leaves (one passed, stored, returned, captured by another closure,
+or a coroutine lambda, also when it is called where it is written) is allowed
+only when the receiving declaration carries ``DMibActorEntries`` itself (the
+parameter, the function, the member, the variable, the captured local).
+Otherwise it is reported there, naming that declaration. A const reference to
+an iterator or view is a boundary too: a copy of it can remove. Giving the
+collection to a phase function's parameter that doesn't carry the annotation is
+a boundary as well (D12).
+
+4. Authority and the own object
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Code has the authority of the phases over a collection when it is a function
+declared ``DMibActorPhase`` of one of them, or a lambda made in one (also one
+that leaves: the phases only begin), and the collection's object is its own
+object:
+
+- ``this``, what it holds by value, what an owner member owns (the pimpl), the
+  result of a function declared ``DMibReturnsPart`` called on it, and a
+  reference or a never repointed pointer made from them (also captured by a
+  closure);
+- of a static or free phase function, its actor parameter.
+
+A phase function's parameter of collection or holder type may be acted on in
+its body; each call must give it the caller's own object, else it is reported
+there, as is a call from outside the phases.
+
+A constructor or destructor has authority over its own object and what that
+holds by value, except in a closure that can run later. The function's own
+storage is always allowed: its locals, temporaries and by-value parameters (an
+owner with what it owns), what it makes with ``new``, an object a call or a
+``co_await`` gives by value, what a non-const rvalue-reference parameter refers
+to, storage from a function declared ``DMibFreshStorage``.
+
+Anything else is any object: a call's result by reference or pointer, a global,
+a raw pointer member's pointee, a capture that isn't made from ``this``, a
+pointer parameter the body points elsewhere. A removal through it is reported,
+also in a phase function.
+
+.. example-before
+   struct CItems
+   {
+     DMibActorEntries(Destroy) TCMap<CStr, int> m_Items;
+   };
+   struct CApp : CDistributedAppActor
+   {
+     DMibActorEntries(Destroy) TCMap<CStr, int> mp_Items;
+     CItems mp_ByValue;
+     CItems *mp_pOther = nullptr;
+
+.. example-after
+   };
+
+.. code-block:: c++
+
+  DMibActorPhase(Destroy) TCFuture<void> fp_Clear()
+  {
+    mp_Items.f_Clear(); // fine: in Destroy, on its own object
+    mp_ByValue.m_Items.f_Clear(); // fine: held by value
+    mp_pOther->m_Items.f_Clear(); // warning: a pointer member's pointee can be any object
+    co_return {};
+  }
+  void f_Remove()
+  {
+    mp_Items.f_Clear(); // warning: not in a function of Destroy
+  }
+
+5. Holders
+~~~~~~~~~~
+
+A class that holds an annotated member (or a phase flag) by value, in a base,
+through an owner, or as a template argument of a class template made with it, is
+a holder. A holder replaced, moved out, swapped, exchanged, ended (an explicit
+destructor, ``delete``, an owner's reset or assignment, a removal from a
+container of holders), made again in place, reinterpreted as another class, or
+its address converted to no class needs authority, unless it is the function's
+own storage. Passing a holder by reference, returning it, keeping its address or
+capturing it by reference is free: it keeps its member's annotation, and what
+the receiver does is judged where it is written. A user-written constructor or
+assignment is judged in its own body; an implicit or defaulted one at the call,
+member by member. In generic code a whole-object operation is judged when its
+operand was given (reached from a parameter) or is neither given nor the code's
+own storage; a container's own code (a class declaring its element, section 7)
+is judged at the call of its declared function instead.
+
+6. Owner and its key
+~~~~~~~~~~~~~~~~~~~~
+
+With ``Owner``, a function may remove one entry by a key that it made fresh (a
+``FreshKeyFunctions`` call given the collection) and added the entry by, to the
+same collection of the same object, with nothing between the addition and the
+removal that can change the key or how the collection is reached, in its own
+body or a closure that runs in place. Where the key crosses a boundary (a
+closure that leaves, a member, a parameter), the receiving declaration must say
+it is that collection's key: ``DMibActorEntryKey(mp_Downloads)``.
 
 .. example-before
    struct CDownload
@@ -1047,7 +1158,6 @@ framework's pools are declared:
    };
    struct CApp : CDistributedAppActor
    {
-     DMibActorPhase(Destroy, StopApp) TCFuture<void> fp_DestroyAll();
      DMibActorEntries(Destroy, StopApp, Owner) TCMap<CStr, CDownload> mp_Downloads;
 
 .. example-after
@@ -1058,1247 +1168,98 @@ framework's pools are declared:
   TCFuture<void> f_Download()
   {
     auto DownloadID = fg_RandomID(mp_Downloads);
-    auto &Download = mp_Downloads[DownloadID];
-    auto Cleanup = g_OnScopeExit / [&]
-      {
-        mp_Downloads.f_Remove(DownloadID); // OK, the entry of this call
-      }
-    ;
+    mp_Downloads[DownloadID];
+    mp_Downloads.f_Remove(DownloadID); // fine: the entry this call added
     mp_Downloads.f_Clear(); // warning: not in Destroy or StopApp
-    co_await fp_DestroyAll(); // warning: not in Destroy or StopApp
-  }
-
-The rest of this part has six sections: the terms (2), the rules R1 to R7 (3),
-the lists that the rules read (4), the stated limits (5), what the check
-reports when it can't analyse a function (6), and the options (7).
-
-2. Terms
-~~~~~~~~
-
-Each term is defined once here. The rules use them as defined.
-
-**T1. The collection.** A non-static data member declared ``DMibActorEntries``
-whose type is a container that the options file lists: a class of
-``NodeStableContainers`` (``TCMap``, ``TCSet``, ``TCMapWithPool``,
-``TCSetWithPool``, ``TCLinkedList``) or a buffer owner of ``OwnerTypes``
-(``TCVector``). The class may be written as itself, as a specialization of a
-listed template, through an alias, or as an array of them.
-
-- A reference or pointer member declared ``DMibActorEntries`` that refers to a
-  listed container names what it refers to. A removal through it is a removal
-  from that collection. Binding the collection to it is not a hand-out.
-- These are misuses. Each is reported once, at the declaration, and the
-  annotation then credits nothing:
-
-  - a class derived from a listed container, a user's collection class (a
-    struct with maps and member functions of its own), and an intrusive list
-    (``DMibListLinkDS_List``). The message tells to annotate the container
-    members inside it, or to list the class if its functions keep the lists'
-    promises. The same message is given at a ``DMibActorEntryCleared(Member)``
-    or ``DMibActorEntriesOf(Member)`` whose ``Member`` is of such a class;
-  - ``DMibActorEntries`` on a static data member, a variable or a local. Only a
-    non-static data member belongs to the actor;
-  - a name that names no phase, like ``DMibActorEntries(Destory)``. The name
-    is ignored, so what it was meant to say is neither verified nor credited;
-  - the annotation written twice on one declaration with different phases.
-    Only the first is read.
-
-.. TODO(decision): D3's intrusive kind (an intrusive collection listed with a
-   kind of its own, its entries the nodes linked into it) has no decided
-   sentence; it would change the first misuse above. OPEN-2.md item 4.
-
-Listing a class is the owner's trust that its functions keep the lists'
-promises (section 4).
-
-**T2. An entry.** An element of the collection. The kind of the class's entry
-in ``NodeStableContainers`` says which template argument the element is: of a
-``map`` the mapped value, of a ``set`` the key, of a ``list`` the data. Of an
-entry without a kind, the element is inferred from the class's aliases or the
-names of its template parameters. Of a buffer owner it is the first template
-argument.
-
-What a function of the collection gives of an entry is an entry too, by the
-lists alone: a lookup of ``EntryGivingMethods`` (``f_FindEqual``), an adding
-function of ``EntryAddingMethods`` of the kind ``entry`` (``operator[]``), an
-iterator that ``IteratorMethods`` makes and what it gives, a buffer owner's
-element access. So is an element's value and anything inside it, and its key
-that an iterator or a node gives. A call that the lists say gives an entry of
-a listed container gives that entry, or null where it gives a pointer, and
-nothing else, of an annotated container or not. A function with a body that
-returns such an entry gives it to its callers.
-
-An entry's key that a function of ``EntryGivingMethods`` of the kind ``key``
-gives (``f_FindSmallestKey``) is not an entry: through a non-const pointer or
-reference it is a view of the collection's representation (T4), since changing
-a key in place breaks the collection's order. ``*mp_Subs.f_FindSmallestKey() =
-"x"`` changes the collection (R1.5); keeping that pointer or giving it by
-non-const reference is a hand-out. Through a const one it is read. So it is of
-a map whose values are collections, ``*mp_Nested.f_FindSmallestKey() = "x"``:
-a key is never inside an entry's value; the key of an inner collection,
-``*mp_Nested.f_FindEqual("a")->f_FindSmallestKey()``, is in an entry's value
-(L5).
-
-An entry designates its element wherever a type is read. In a container of
-owners the entry is the owner, and what that owns is reached through it:
-``*mp_SharedVec[0] = {}`` and ``fg_Reset(*mp_SharedVec[0])`` replace the actor's
-own holder.
-
-An entry is not a view of the collection (stated limit L7).
-
-**T3. The representation.** The collection itself and its data members, which
-are its implementation, and what is reached from them through its own pointer
-members, up to an entry.
-
-**T4. A view.** A pointer or a reference from which the representation is
-reached through pointers and references, at any depth: ``&mp_Items``, a
-pointer to a local pointer to it, a reference to such a pointer
-(``CMap *const &``, also a generic ``T const &`` given one), the address of a
-data member of the collection (``&mp_Pool.mp_pFirst``).
-
-A reference or a pointer that any function of the collection gives, other than
-an entry (T2), is a view of its representation, whatever its type. That
-includes a reference to its own count (``int &f_CountRef()``) and a pointer to
-its own pointer member.
-
-**T5. A handle.** An object that a function of the collection makes and that
-refers to it: an iterator (``IteratorMethods``, a free ``begin``), or a view
-object, a result of a class that holds a non-const reference or pointer to the
-collection (``f_Entries() &``, ``f_Keys() &``). A handle stands for its
-collection:
-
-- a copy of a handle, assigned, moved or chosen by a conditional, is a handle
-  of the same collection, however many copies there are;
-- an iterator made from an iterator, ``iEntry.f_GetIterator()``, is of the same
-  collection, and so is what ``std::exchange(iEntry, {})`` returns;
-- ``std::ref(It).get()`` is ``It``;
-- an iterator assigned another one on every path is of what that one is of.
-  One assigned a conditional that can keep it, ``iEntry = bKeep ? iEntry :
-  iOther``, is still of the collection;
-- an iterator that the lists make carries its collection's entry: its ``*``,
-  its ``->`` and its conversions to a pointer or a reference give that entry,
-  also the node of a ``TCMap`` reached through ``operator TCMapNode *``, whose
-  ``f_Key()`` is a read.
-
-**T6. Changeable.** A view or a handle can change the collection when nothing
-on the way from it to the collection is a pointer or reference to const.
-``TCMap<...> const *`` can't. A const pointer to the collection,
-``TCMap<...> *const &``, can: what it reaches isn't const.
-
-- Converted to a pointer to const, ``const void *`` included, the address of
-  the collection, of a holder or of the actor is only read.
-- A const view cast to a non-const one is changeable again: ``const_cast``, a
-  C-style cast that takes const away, ``(TCMap<int, int> &)Items``. That holds
-  also of what a pointer to const points to,
-  ``const_cast<TCMap<int, int> &>(*pItems)``, of what a getter gives,
-  ``*f_Items()``, also kept in a local, ``auto pItems = f_Items()``, and of what
-  a function given the collection by a reference to const gives back of it,
-  ``const_cast<TCMap<int, int> &>(fg_Const(mp_Items)).f_Clear()``. It holds
-  through every alias of the const view: a reference bound to what it points
-  to, a copy of it, a reference to it, a value of a conditional or the last of
-  a comma, another const alias made of one, while it still points there. A
-  const pointer cast to a non-const one and kept is reported where it is cast.
-- A pointer made back into a pointer to the collection's own class, a cast
-  back from ``void *``, designates the collection again. What is done through
-  it is judged where it is done.
-- The collection taken as a class derived from its own, or as a base of it,
-  ``static_cast<CMapDerived &>(mp_Items)``, is the same object. A class
-  unrelated to its own takes it only through a conversion of its address
-  (R2, H5).
-
-**T7. A copy.** A copy is not a view. It has collections of its own.
-
-- ``auto Copy = mp_Items`` and ``auto Copy = mp_State`` are the function's own.
-- A listed container's constructor or assignment given the collection as an
-  lvalue copies it: ``auto Copy = mp_Items``, ``Out = mp_Items``, a parameter by
-  value. This is the lists' trust.
-- A structured binding of a copy, ``auto [Items] = mp_State``, is of the copy.
-- An object of class type given by value is a copy. What it holds views
-  nothing further.
-
-**T8. A holder.** An object whose class holds collections declared
-``DMibActorEntries``:
-
-- by value, at any depth: a member, a member of a member, a base, an element
-  of an array member (``mp_State.m_Items``);
-- through an owner of ``OwnerTypes`` of the ``shared`` or ``unique`` kind:
-  what it owns, unless that is an actor;
-- as elements of a listed container, a container of holders
-  (``TCMap<int, CState>``);
-- of a class that no list names and that is made with the holder's class:
-  when its layout can hold one. That is a data member of the holder's class at
-  any depth (also of a base, of a member held by value, of an array's element),
-  one reached through a pointer or a reference at any depth (an owner's among
-  them), or storage that can hold anything: a pointer to ``void``, an array of
-  bytes, a class that is only declared. A layout too deep to walk is taken to
-  hold one.
-
-A pointer of the ``pointer`` kind of ``OwnerTypes`` (``TCAutoClearPtr``)
-refers to one object that it doesn't own. Ending or clearing it removes
-nothing. Its ``*``, ``->`` and listed accesses give the object it refers to,
-like a pointer member loaded, never the own object.
-
-The actor's pimpl, a struct deriving from ``CActorInternal`` owned by
-``mp_pInternal``, is the actor's own state, not another actor. Only a class
-derived from ``NMib::NConcurrency::CActor`` is an actor.
-
-**T9. The own object.** The object of the actor whose collection it is:
-
-- ``this`` of a member function, and the ``this`` a closure captures;
-- what the object holds by value, and what its owner members own;
-- the actor's pointer to itself as the function phases tell it, one predicate
-  for every rule: the member ``m_pThis`` of
-  ``DMibDelegatedActorImplementation``, a member or parameter declared
-  ``DMibOwnActor``, what keeps that status by its name until the code carries
-  the declaration (a ``CActorInternal``'s hand-written ``m_pThis``), and a
-  local or a capture initialized from one of them and never given another
-  value, ``auto pThis = m_pThis``; and an actor parameter of a static or free
-  function of the phases, whose calls are verified to give it the own object;
-- through a local owner, by its kind:
-
-  - a ``shared``, ``weak`` or ``pointer`` local made from an owner member,
-    ``auto pLocal = mp_pState``, also one assigned from another or a weak one
-    locked, refers to what that member refers to: the actor's own;
-  - a ``unique`` local, or one made in the function from a new object (a
-    ``new`` expression, a function of ``ConstructionFunctions``), owns its own.
-    That holds only where nothing else may have given it a value on a way from
-    its making to the use: a call given it by a changeable reference or
-    pointer, an assignment, its address kept where it isn't followed before
-    the use. What it is given to after the use doesn't matter;
-  - a ``shared``, ``weak`` or ``pointer`` local set any other way, by a call's
-    result, through an out-parameter, from a by-value parameter, refers to what
-    can't be told. It may be the actor's own state, so a removal through it is
-    reported in every function.
-
-A phase function on another object, ``_pOther->mp_State.m_Items.f_Clear()``, is
-not on its own object.
-
-**T10. A function of the phases.** A function may remove from a collection on
-its own object when its phases are all among the collection's:
-
-- a function whose first declaration says ``DMibActorPhase``, or the
-  framework's ``DMibActorPhaseEntry``. The annotation is read from the first
-  declaration, which every caller sees, for this rule and the function phases
-  alike. An override has the phases of what it overrides;
-- a lambda or an Objective-C block made in such a function, whether it is
-  called there, kept, dispatched or a coroutine lambda. The phases only begin,
-  so it runs in them;
-- a member function of a holder or a pimpl declared ``DMibActorPhase``, like
-  ``CInternal::fp_Destroy``. Calling it from code outside its phases is
-  reported by the function phase rule.
-
-A test of a flag, a guard or any other control flow never allows a removal. In
-a normal function, ``if (f_IsDestroyed()) mp_Items.f_Clear();`` is reported.
-
-**T11. Made or ended.** While its object is made or ended, a collection may
-lose entries:
-
-- in the constructor or destructor of the class that declares it, or of a class
-  derived from the class that declares it, acting on the object being constructed or destroyed, also on
-  what that object holds by value (``mp_State.m_Items``);
-- in a default member initializer of that class;
-- in a lambda that is only called there: held in a local that is only called,
-  given to what only calls it (``fg_CallSafe``), or given to a local scope guard,
-  ``g_OnScopeExit / [this] { ... }`` or ``fg_OnScopeExit([this] { ... })``.
-
-Not in a lambda made there that can run after it returns: one kept in a member,
-also by a default member initializer; a scope guard that is shared
-(``g_OnScopeExitShared``) or whose value is moved away; a coroutine lambda,
-which goes on after it suspends. A default member initializer of another class,
-and the initializer of a variable, run outside of any phase.
-
-**T12. Known code.** A call is of known code when the callee can be told:
-
-- a direct call, also one written with operator syntax;
-- a call through a pointer to a function or a member function that can only be
-  one function: a call of that function;
-- a final virtual call: a direct call to its body.
-
-Its body may be in the translation unit or not. Given the collection, it is
-judged by its declaration (R2, H1). Given a holder, by its body, where that is
-compiled (R3.2).
-
-**T13. Code that isn't known.** A virtual call that isn't final, a call through
-a pointer that can be more than one function, a type-erased callable
-(``TCFunction``, ``std::function``), and an Objective-C message send. Such code
-may keep what it is given. A type-erased callable's call is a call of a member
-of a class template's specialization that has no body in the unit and whose
-parameters are the class template's own parameter pack,
-``TCErased<void (CMap &)>::operator()``: what it calls is set at run time.
-
-An Objective-C message send is given its receiver and its arguments by their
-types: the collection or a holder given by a non-const reference or pointer is
-given away; given by a reference or pointer to const, or by value, it is read.
-What a message send returns can't be told: it is no view of what it was given.
-An out-parameter under ARC (``[Object f: &pError]`` for ``NSError **``) is
-given the variable's address. The Objective-C literals are message sends of
-code that isn't known too: an array literal (``@[A, B]``) is given its
-elements, a dictionary literal its keys and values, a boxed expression
-(``@(Value)``) its value, each by its type; a string, selector, protocol or
-boolean literal is given nothing.
-
-The Objective-C statements are the constructs they correspond to for this
-rule: ``@autoreleasepool`` is its body; ``@synchronized (Object)`` takes the
-lock by a call of code that isn't known given ``Object``, then runs its body;
-``for (id Element in Collection)`` is a loop whose element, an Objective-C
-object pointer, is no view, the collection given to the enumeration, code
-that isn't known; ``@throw`` is a throw; ``@try`` with ``@catch`` and
-``@finally`` is a block whose exceptions may reach each handler (``@catch
-(...)`` catches all), its ``@finally`` run on every way out of the block and
-the handlers. A jump out of an ``@finally`` block is refused (section 6,
-F6).
-
-A call through a function wrapper (``std::function``, ``TCFunction``) is such
-an indirect call: what the closure it holds returns isn't followed, and the
-closure is judged where it is given to the wrapper (stated limit L11).
-
-**T14. Generic code.** The code of a template: a function template, a member
-function of a class template, the call operator of a generic lambda or of a
-function object, a constructor. It is generic in a holder's class for what
-enters it by a parameter, or as its object, whose declared type depends on the
-template's parameters and is made of the holder's class: ``T &``, ``T *``,
-``TCVector<T> &``, the object of ``TCMyOptional<T>``, at any depth of template
-arguments, ``TCStorage<TCSharedPointer<T>>``, the storage of a future's
-result. A closure written in a template's instantiation is generic code of
-what that instantiation is made of (the enclosing function's and classes'
-template arguments, at any depth) for what enters it with a declared type
-that depends on the template's parameters: a capture of a variable so
-declared, a parameter; the user's call of the template is judged. A capture of
-any other type (``CApp *``, ``CApp &``) and the closure's ``this`` are judged
-in its body, in every instantiation. The future and promise templates' own
-closures (the framework's promise machinery: the namespace
-``NMib::NConcurrency::NPrivate`` and the class templates ``TCFuture``,
-``TCUnsafeFuture``, ``TCFutureWithFlags`` and ``TCPromise``) are generic code
-of the holder they were instantiated for, whatever they capture. What it reaches along such a type's own structure,
-the closure's captures among it, is reached generically.
-
-The code of the actor's own class and of the holder's own class, a class that
-itself declares an annotated collection, is never generic code. Neither is a
-closure written in it. So it is of a class template's instantiation for the
-members it or its bases declare, also of a type that depends on the template's
-parameters: a member function of each instantiation, explicit or implicit, a
-partial specialization's, a member function template's specialization, is
-judged as a non-template class's member function; generic code is about what
-enters through a template parameter or an argument, never about a class
-template's own functions on its own annotated members.
-
-**T15. Code that runs.** Only code that can run is judged:
-
-- not a branch that an ``if constexpr`` discards, nor one a constant condition
-  never takes, ``if (false)``, ``while (false)``;
-- not the value a constant condition doesn't select,
-  ``(false ? mp_Items : Local).f_Clear()``;
-- not what comes after a ``return``, or after a ``switch`` whose every case,
-  its ``default`` among them, returns;
-- not a lambda made where code can't run;
-- not what isn't evaluated, ``noexcept(Items.f_Clear())``, ``sizeof(...)``.
-
-The ``default`` of a ``switch`` over each enumerator of an enum runs, and so
-does what follows one without a ``default``: an enum can hold a value that no
-enumerator names. Templates are judged as clang instantiated them. A report is
-made once for each place and message, whatever number of instantiations make
-it. Nothing is reported in a translation unit with an error that stops it from
-compiling.
-
-3. The rules
-~~~~~~~~~~~~
-
-**R1. Removing.** An entry may be lost only in these places:
-
-- in a function of the collection's phases (T10), on its own object (T9);
-- while the object is made or ended (T11);
-- with ``Owner``, by the fresh key (R5).
-
-Anything else that loses an entry is reported where it happens.
-
-What loses an entry, a closed list:
-
-R1.1. A call on the collection whose list effect is a removal (section 4,
-table 4.2):
-
-- a function of ``RemovingMethods`` (``f_Remove*``, ``f_Clear*``, ``erase``,
-  ``clear``, ...), or one given only the constant 0 that the list says empties
-  the collection (``f_SetLen(0)``);
-- a function of the collection whose body calls a removing function on its
-  object, also in a lambda that body calls where it is made (also through
-  parentheses or as ``.operator()()``), at any depth of such calls and of the
-  functions it calls; in a lambda that captures ``*this`` its ``this`` is a
-  copy, another object;
-- its destructor, ``mp_Items.~TCMap()``;
-- an operator that isn't a lookup, an addition or a value operator:
-  ``mp_Map = {}``, ``mp_Map -= Other``, also called by name, ``operator=``;
-- a function that consumes the collection by its declaration (an explicit
-  object parameter of rvalue-reference type, or a ``&&`` ref-qualifier), given
-  an rvalue however it is made: ``fg_Move(mp_Map).f_Xor(Other)``,
-  ``static_cast<CMap &&>(mp_Items).f_Xor(Other)``, ``((CMap &&)mp_Items)``,
-  ``fg_Move(mp_State).m_Items.f_Difference(Other)``,
-  ``f_GetIteratorDestructive() &&``, ``f_Entries() &&``. Not a const one, and
-  not one whose explicit object is a reference to const or a copy,
-  ``operator&(this CSet const &, ...)``;
-- of a buffer owner that isn't node-stable (``TCVector``): every non-const
-  function of it or of a view of it, adding operators (``<<``, ``+=``) too,
-  except element access and iteration (section 4). Growing, shrinking,
-  reordering or reserving moves its elements, so a pointer to one dangles as
-  after a removal.
-
-R1.2. A call through a handle: a removing function called on an iterator of the
-collection, ``iEntry.f_Remove()``, also on a copy of it. A removing call
-through a handle whose collection can't be told, a handle of the handle class
-of an annotated member's type loaded from memory, is a removal from that
-member: reported outside the functions of the member's phases,
-``mp_iKept.f_Remove()`` in a normal function, also where the iterator was kept
-by a function of the phases. In a function of its phases it is allowed, like
-any removal.
-
-.. Decided 2026-12-12 (C2), to be measured on the real tree before it is
-   implemented. Not yet in the binary (NY5).
-
-R1.3. An entry unlinked by another list: a function of
-``EntryUnlinkingMethods`` given an entry of the collection removes it from the
-collection that the entry is obtained from, in the same expression or through
-unchanged locals: ``mp_Other.f_Remove(mp_Items.f_GetFirst())``,
-``mp_Other.f_InsertAfter(pEntry, ...)``. Where that can't be told, a parameter
-or a member, another list's function that unlinks the entry from whatever list
-holds it (``f_InsertAfter``, ``f_InsertBefore``) removes it from every
-collection of the receiving list's class but the receiving list itself when it
-is a member of the own object. The receiving list's own removing function
-(``f_Remove``, ``f_Extract``: a removal by its list fact on the list) removes it
-from that list only. An entry unlinked into the same list is moved within it,
-not removed.
-
-R1.4. Replacing the collection: assigning it, moving out of it, swapping it
-(``std::swap``, ``std::ranges::swap``, the collection's own swap), exchanging
-it (``std::exchange(mp_Items, {})``), destroying it, making it again where it
-is (placement ``new``, ``std::construct_at``). The same operations on a holder
-remove from each collection it holds (R3).
-
-R1.5. Writing the representation:
-
-- a data member of the collection named from outside its member functions and
-  written, ``mp_List.mp_pFirst = nullptr``. Only read, its value loaded or
-  discarded, bound to a reference to const, a const member function called on
-  it, or of a const type, it is a read;
-- a write through a view of the representation (T4), also one that is neither
-  given, kept nor returned, ``*mp_Map.f_Unlisted() = {}``, and through an
-  entry's key that a function of the kind ``key`` gives,
-  ``*mp_Subs.f_FindSmallestKey() = "x"`` (T2);
-- a pointer to the collection given to ``delete``.
-
-A pointer or reference member of the collection, only read, is followed to what
-it refers to. To the collection itself, it is the collection. To anything else,
-a node it links or another object, a change through it,
-``mp_Coll.m_pSelf->f_Clear()`` or ``delete mp_Coll.m_pFirst``, can't be
-followed and is reported as given away.
-
-R1.6. A pointer to the collection as a data member taken,
-``&CApp::mp_Items`` as a ``TCMap<...> CApp::*``: reported where it is formed,
-whatever is done with it. A pointer to it as a const member only reads.
-
-These don't lose entries: a lookup (``operator[]``, ``operator()``), an
-addition, a value operator, a const function (also of a class with ``mutable``
-members), making a handle (followed, R2), a function of ``FreshKeyFunctions``
-(it only reads the collection), the set operations that the lists name as
-reading their object, given an lvalue (``mp_Tags.f_Or(_Other)``), a standard
-algorithm that the lists name as not modifying (``std::any_of`` over
-``begin()`` and ``end()``), and every other function of a listed container
-(the lists' trust, section 4).
-
-Where it is reported: at the call, the operator or the write. The message
-names the collection, its phases and the function:
-"'mp_SyncVersionStates' is declared to lose entries only in Destroy, but is
-changed here in 'fp_SyncOnVersionRemoved'; change it in a function of that
-phase (DMibActorPhase)". ``Owner`` is no phase and isn't listed among them:
-with ``Owner`` the message adds "or remove only the entry this call added, by
-its fresh key". With no phase: "is declared to never lose entries ... remove
-its entries only in its constructor or destructor". A function or a lambda in a
-template argument is named by its line ("the lambda at line 61"), never by a
-path.
-
-.. example-before
-   struct CSyncVersionKey
-   {
-     bool operator<(CSyncVersionKey const &_Other) const;
-   };
-   struct CSyncVersionState
-   {
-   };
-   // (The model's actor with the phase flags.)
-   #define CActor CPhaseActor
-
-.. code-block:: c++
-
-  struct CServer : CActor
-  {
-    DMibActorPhase(Destroy) TCFuture<void> fp_SyncDestroy();
-    DMibActorPhase(Destroy) TCFuture<void> fp_SyncDestroyOther(CServer *_pOther);
-    void fp_SyncOnVersionRemoved(CSyncVersionKey const &_Key);
-    DMibActorEntries(Destroy) TCMap<CSyncVersionKey, CSyncVersionState> mp_SyncVersionStates;
-  };
-
-  void CServer::fp_SyncOnVersionRemoved(CSyncVersionKey const &_Key)
-  {
-    mp_SyncVersionStates.f_Remove(_Key); // warning: not in Destroy
-    if (f_IsDestroyed())
-      mp_SyncVersionStates.f_Clear(); // warning: a test of the flag allows nothing
-  }
-
-  TCFuture<void> CServer::fp_SyncDestroy()
-  {
-    mp_SyncVersionStates.f_Clear(); // fine: in Destroy, on its own object
-    g_Dispatch / [this] { mp_SyncVersionStates.f_Clear(); }; // fine: a lambda made in Destroy
     co_return {};
   }
 
-  TCFuture<void> CServer::fp_SyncDestroyOther(CServer *_pOther)
-  {
-    _pOther->mp_SyncVersionStates.f_Clear(); // warning: another object
-    co_return {};
-  }
+7. Containers and helpers are declared
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-**R2. Handing out.** Within a function the check follows every changeable view
-and handle of the collection: local pointers and references, also initialized
-or assigned by ``std::addressof`` or through a cast, iterators and their
-copies, a structured binding, the values of a conditional and the last of a
-comma, a copy of a pointer that a lambda captured, and a pointer assigned the
-collection on some paths (``if (bActor) pItems = &mp_Items;``). What a function
-with a body in the unit returns of its object and of what it is given is
-followed. A call of a closure held in a local is a call of its body: what it
-returns is what its body returns of what it captured (its ``this``, its copies,
-what it refers to by reference). What a function without a body in the unit
-returns, where it was given a changeable view of the collection, may be that
-view, and is judged as it: ``fg_IdBodiless(mp_Items).f_ForEach(...)``.
+A container class declares its element, ``DMibEntryContainer(Parameter)``
+naming the template parameter, an iterator class ``DMibEntryIterator``, and each
+member function what it does to the entries: ``DMibRemovesEntries`` (an entry
+may be destroyed or moved), ``DMibGivesEntry`` (its result refers to an entry),
+``DMibGivesEntryKey``, ``DMibGivesView``, ``DMibAddsEntry`` (adds, keeping every
+entry in place), ``DMibKeepsEntries``. A parameter given an entry of another list
+that the function unlinks: ``DMibUnlinksEntry``; a parameter given a collection
+that loses entries: ``DMibRemovesEntries``. A const member function keeps
+entries unless declared otherwise. A helper declares what it does to what a
+parameter (on a member function: its object) designates:
+``DMibEndsArgument``, ``DMibMovesFromArgument``, ``DMibConstructsInPlace``; its
+body isn't judged for that, each call is. ``DMibFreshStorage`` on a function: its
+result is storage that holds no object yet.
 
-A store that a closure called in the function makes into a local that it
-captured by reference is a store of the function into that local, followed as
-the function's own: what the closure stores there reaches the local at each
-call of it, as a function's stores through a reference parameter do. This
-holds while the closure, and each closure it is written in up to that
-function, is only called directly or captured into a closure that is so;
-a closure given, kept or copied stores into the local at a time the function
-doesn't follow, and its store is a keeping where the closure makes it.
+The options' lists (section 13, :doc:`/clang-tidy/MalterlibOptionsFile`:
+`RemovingMethods`, `IteratorMethods`, `EntryGivingMethods`, `EntryAddingMethods`,
+`FreshKeyFunctions`, `NodeStableContainers`, `OwnerTypes`) describe code that
+can't be annotated; a declaration and a list entry that disagree on removing are
+a configuration error, reported at the declaration.
 
-A local pointer pointed
-elsewhere on every path is of something else. It is still of the collection
-when it is pointed at what may be the collection, ``pItems = bChoose ? pItems
-: &Local``, also through a copy kept before, and when a jump can pass the
-assignment. Pointing a pointer to the collection elsewhere, also through a
-reference to the pointer or a pointer to it, ``*ppItems = nullptr``, changes
-nothing. A comparison of addresses is a read.
+8. Dropping the annotation
+~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-A changeable view or handle that leaves the function is a hand-out. A hand-out
-is judged in one of two ways:
-
-- **a change where it is made**: judged as a removal at that point. It is
-  allowed where R1 allows a removal, and reported elsewhere. The message says
-  how the view leaves, then the rule: "'mp_Items' is kept here in the member
-  'mp_pKept', through which it can lose entries after 'f_Keep' returns; it is
-  declared to lose entries only in Destroy, but is changed here in 'f_Keep' by
-  this; do this only in a function of that phase (DMibActorPhase), or use a
-  pointer or reference to const" (likewise "is kept here in memory that
-  outlives", "is kept here by the 'CWalker' constructed from it", "is put here
-  in 'p', which a lambda captures by reference", "is put here in 'p', whose
-  address is given to 'fg_KeepPtr', which can keep it", "is captured here by
-  the lambda at line 12" (by an Objective-C block: "by a block"), "is given
-  here by non-const reference or pointer to
-  'fg_Dump'", "is returned here by non-const reference or pointer", "has its
-  address converted here to 'void *'"). Where the removal that such a view
-  leads to is reported in the same function, the view put in the local the
-  removal loads, or the conversion the removal is given (also through a cast
-  back of the local it is put in), the hand-out is a note of the removal's
-  report: one defect, one report;
-- **given away**: reported in every function, with the message "is given away
-  here where the check can't follow it, so removals from it can't be checked"
-  (of a handle kept in a member: "is kept here in the member 'mp_iKept' by an
-  iterator or a view of it, and so is given away here").
-
-The closed list of the ways a changeable view or handle leaves a function:
-
-H1. Given to a known function's parameter by a non-const reference or pointer,
-also a constructor (``CRequestWalker Walker(mp_Requests)``), also past the
-parameters of a C-variadic function: a change where it is given. This is
-decided by the parameter's declaration, on purpose, whatever the body does,
-also when the body is in the unit, and also when it has no body there. A
-constructor or destructor may make this change: it is not given away there.
-A holder given so is judged differently (R3).
-
-Not a hand-out: a parameter by reference or pointer to const, a read; a
-parameter of a listed container by value, a copy; a function of the collection
-itself, whose list decides (section 4); a function of ``FreshKeyFunctions``; a
-function that gives back what it is given (``MoveFunctions``,
-``ForwardFunctions``, ``std::launder``, ``std::to_address``,
-``std::assume_aligned``), whose result is followed; a standard function that
-calls nothing it is given and gives back no reference or pointer; a standard
-algorithm, by its listed effect.
-
-The collection given to a move function, ``fg_Move(mp_Items)``, is passed on by
-a non-const reference: a change where it is given. What the move gives, bound
-to a parameter of rvalue-reference type, consumes it (R1.1).
-
-H2. Kept: stored into memory where it outlives the function. That is a member,
-also a member of a member held by value, an array element or a slot reached
-through a member; a global or a static; what a pointer points to; a member of a
-struct, also of a local struct, ``struct { CMap *m_p; } Kept{&mp_Items};``; an
-object made from it, ``CHolder Holder(iEntry)``; a reference member's
-initializer, ``mr_Items(mp_Items)``, also a default member initializer,
-``TCMap<...> &mr_Items = mp_Items;``; the braces of a class that holds a
-reference. A change where it is stored.
-
-- In a constructor, a destructor or a default member initializer it is given
-  away: what keeps it can use it after they end.
-- In a function of the collection's phases it is allowed: the phases only
-  begin.
-- Kept in a member declared ``DMibActorEntries`` with the same phases, of the
-  same object, it is allowed anywhere. Its uses are checked as the
-  collection's, in every unit. Keeping another object's collection in it is a
-  change of that collection where it is kept.
-- A pointer to the collection put in an element of a local array,
-  ``decltype(pItems) Aliases[] = {pItems}``, holds its value there. A read of
-  that element, ``Aliases[0]``, or of one whose index isn't a constant, is the
-  collection. The array given or kept whole is a change where the pointer was
-  put in it. Put in a member of a record, or in a list of another kind, the
-  pointer is a change where what holds it is written, given or kept, as
-  ``{&mp_Items}`` is.
-
-H3. Captured by a closure that leaves: a lambda that isn't called where it is
-made, a coroutine lambda, an Objective-C block. A view captured by a closure
-(the collection's or a holder's address, the object a member function was
-called on, its ``this`` under any name, what the own object owns through a
-unique owner or a pointer) is followed into the closure's body, never a
-hand-out by itself: what the body does with it is judged there, by the body's
-place (in the phases of the function that made the closure, T10; a removal
-outside them, or giving it to code that isn't known, is reported in the body).
-The capture is reported as a hand-out when the closure's body isn't analysed
-(refused, past the budget, or never instantiated). A pointer to a holder
-captured by copy is followed into the closure's body also when the closure
-can't name what it points to (a pointer an enclosing closure made of its own
-capture, a parameter's pointee): the body judges what it does with it by the
-members it names. A pointer to the collection itself that the closure can't
-name is judged at the capture. A handle captured by copy,
-and an init-capture by reference, are followed so too; a handle captured by
-reference is the function's own object when the closure doesn't leave (it is
-only called directly), and is reported at the capture otherwise. What a local
-pointer captured by reference holds is followed into the closure's body, but
-not into a coroutine lambda's, whose ``co_return`` of a capture isn't judged:
-there it is reported at the capture.
-
-A closure that captures a local by reference (also by an init-capture by
-reference bound to the local named whole, ``[&rp = p]``) leaves with what the
-stores that reach the capture put into the local, also into an element of a
-local array: a view of the collection there is kept where the closure is
-made. A view stored
-into a pointer local after the closure that captures it by reference captured
-it is followed into the closure's body too, as what the local holds: the
-closure's body is analysed with everything the maker stores into the local,
-and what it does with it is judged there. Such a store is a change where it is
-stored when the closure's body isn't analysed, when the closure is a coroutine
-lambda, when more than one closure captures the local, or when the closure
-can't name what is stored (another object's collection reached through a
-parameter); so is a store into an element of a local array after the capture,
-and a store into a member of a local struct always. A closure's captures are
-what its maker gave them: a by-copy pointer's value, what a captured reference
-designates, what a captured local holds anywhere in the maker. A local that a
-closure only reads stays the maker's. What a by-reference capture refers to
-after the frame of the function that made the closure ends isn't followed
-(stated limit L12).
-
-H4. Returned by a non-const reference or pointer, ``TCMap<...> &fp_Items() {
-return mp_Items; }``: a change at the ``return``. Its caller can remove
-anywhere. A ``co_return`` or ``co_yield`` is a return by the promise's value
-type: the parameter of the promise's ``return_value`` or ``yield_value`` the
-call is made to, or, of one that is a function template's (its parameter is
-deduced from what it is given), of the promise's own functions of that name
-that aren't templates and that the call could select for the operand's type
-(their parameter takes that type, by reference or by copy, a base of its
-class, a pointer to it, a number for a number). Of a reference (a future or
-generator of a reference) the promise keeps a reference to what the operand
-names, and of a pointer it takes by value the pointer: it is returned as by a
-``return`` from a function with that result type, ``TCFuture<TCMap<...> &>
-f_Items() { co_return mp_Items; }`` and ``co_yield &mp_Items`` into a
-generator of ``TCMap<...> *`` a change at the ``co_return`` or ``co_yield``,
-into one of a reference or a pointer to const a read, also of a holder given
-to a generic ``return_value`` (R4 isn't asked of it there). Otherwise the
-value is the promise's copy: what it refers or points to is returned, by the
-type the call takes it as (a pointer given to a generic ``return_value`` as a
-pointer to non-const is returned so, also into a future of a pointer to
-const); a holder given to a generic ``return_value`` of a promise of a value
-is given to that generic code (R4). When the value type can't be told (a
-promise with only generic functions, or ones that disagree), the reference
-the call takes decides. In a coroutine lambda
-made in a constructor or destructor it is the closure's, which leaves: a
-change there.
-
-H5. Converted to bytes: the collection's address converted to ``void *``, to
-another unrelated pointer, or to an integer is a view of its representation. A
-change where the conversion is formed, also when the result is only kept in a
-local and cast back. In a constructor, a destructor or a default member
-initializer it is given away, as a keeping is (H2), also of a holder's address
-(R3.1); in a function of the collection's phases it is allowed, as a keeping
-is. Which casts make such a view is one closed list of clang's
-cast kinds, whatever the cast is written as (implicit, C-style, functional,
-``static_cast``, ``reinterpret_cast``, ``const_cast``, ``dynamic_cast``, an
-address space cast, ``__builtin_bit_cast``):
-
-- they make a view: a bit cast of a pointer, of an object's value or of a
-  glvalue; a pointer to an integer; an address space conversion; to a union; to
-  an Objective-C or block pointer; ``dynamic_cast<void *>``;
-- they keep the address and are looked through: a no-op, to a base or derived
-  class, ``dynamic_cast`` to a class, a load, an array's decay, atomic, ARC;
-- they give no view: numbers, nulls, member pointers, tests, ``void``,
-  conversions by a function.
-
-``std::bit_cast`` is the builtin at its call. So is any function whose body
-makes such a view of what it is given, judged at the call, of the argument.
-
-H6. Given to code that isn't known (T13): given away, in every function, also
-in a function of the phases. Such code may keep what it is given. So is a
-member function of the collection, or of a handle, called through a pointer to
-a member function that can be more than one function.
-
-H7. Given to what the lists don't follow (section 4, table 4.2): a function of
-the collection given a callable, ``f_ForEach(Lambda)``; a function of the
-collection whose result is a pointer to a view, or a non-const reference or
-pointer to a part it holds by value; a virtual function of the collection. Given
-away.
-
-H8. A pointer to the collection given by a reference to the pointer, or a
-pointer to it, by which the callee can keep or re-point it (``T *&``, ``T *&&``,
-``T *const &``, ``T **``, a generic ``T const &`` given the pointer,
-``fg_Keep(T &&)`` given ``&mp_Items``): in a constructor or destructor, given
-away; elsewhere, as H1, said so ("is given here by non-const reference or
-pointer to 'fg_Keep'").
-
-H9. Handles. A handle (T5) leaves as a view does: returned, kept, captured, or
-given to code that isn't known. Given to a known function by value or by
-reference, other than the handle's own member functions, a listed function or
-a standard function that only reads it: a change where it is given. In a
-constructor or destructor, a handle given to a function by value, or to one
-whose body isn't in the unit, is given away: the function can keep it; given by
-reference to a function whose body is in the unit, it is used there while the
-object is made: a change where it is given. A standard function that calls what
-it is given, like ``std::async``, or an algorithm given a function object, uses
-the iterator it is given like that function object would; a standard algorithm
-that the lists name as not modifying only reads.
-
-.. TODO(decision): the head's narrowing of "hand-outs in constructors are
-   given away" for a handle given by reference to a function whose body is in
-   the unit (262285ade655); OPEN-2.md item 1.
-
-Not hand-outs:
-
-- a const view or handle;
-- the hidden iterators of a range-based ``for`` over the collection, which the
-  language only steps, compares and dereferences. Its loop variable is an
-  entry;
-- a copy (T7);
-- an entry, and a pointer to an entry or its value (stated limit L7), or to its
-  key that an iterator or a node gives (T2);
-- the object of a member function with a body in the unit: that body judges
-  its own ``this``;
-- the object a member function was called on, returned by it: it is its
-  caller's, judged at the caller;
-- a result of a function without a body that isn't the collection's, and that
-  wasn't given a changeable view of it (R2): it is judged at its ``return``, in
-  the unit that has its body.
-
-Where it is reported: where the view leaves, at the argument, the value
-stored, the capture, the ``return`` or what a cast converts (``&mp_Map`` of
-``mp_pKept = &mp_Map`` and of ``(char *)&mp_Map``).
+A function declared ``DMibDropsAnnotation`` (``fg_Unannotated``, an identity
+function) hands the collection on without its annotation: given to it as an
+argument, an initializer, a return or a capture, it isn't reported, and what is
+done through its result isn't judged. On a holder it means nothing.
 
 .. example-before
-   struct CSubscription
+   void fg_Take(TCMap<CStr, int> &_Items);
+   struct CApp : CDistributedAppActor
    {
+     DMibActorEntries(Destroy) TCMap<CStr, int> mp_Items;
+
+.. example-after
    };
 
 .. code-block:: c++
 
-  struct CSyncActor : CActor
+  void f_Give()
   {
-    DMibActorEntries(Destroy) TCMap<CStr, CSubscription> mp_Subscriptions;
-    void f_Dump();
-    TCMap<CStr, CSubscription> &fp_Subscriptions();
-  };
-
-  struct CTaker { virtual void f_Take(TCMap<CStr, CSubscription> &_Subscriptions); };
-  CTaker *g_pTaker;
-  void fg_DumpSubscriptions(TCMap<CStr, CSubscription> &_Subscriptions);
-  void fg_DumpSubscriptionsConst(TCMap<CStr, CSubscription> const &_Subscriptions);
-
-  void CSyncActor::f_Dump()
-  {
-    fg_DumpSubscriptions(mp_Subscriptions); // warning: given by a non-const reference
-    fg_DumpSubscriptionsConst(mp_Subscriptions); // fine: a const reference only reads
-    g_pTaker->f_Take(mp_Subscriptions); // warning: given away to a virtual function
+    fg_Take(mp_Items); // warning: '_Items' doesn't declare it DMibActorEntries
+    fg_Take(fg_Unannotated(mp_Items)); // fine: dropped explicitly
   }
 
-  TCMap<CStr, CSubscription> &CSyncActor::fp_Subscriptions()
-  {
-    return mp_Subscriptions; // warning: returned by a non-const reference
-  }
+9. DMibActorEntryCleared at each removal
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-**R3. Holders.** What is done to a holder (T8) is done to each collection it
-holds.
+``DMibActorEntryCleared(Member)`` on a pointer member says it holds null or an
+entry of ``Member``. Every removal from ``Member``, with or without
+``DMibActorEntries``, has the pointer of the same object set to null on every
+way to it with nothing between that can set it again, or on every way from it
+before anything can read it; a test of the pointer for null settles its way.
+Else the removal is reported. Between, any call but the collection's own
+functions and moves disturbs, and so do a suspension and a store into what
+isn't a local. The constructor and destructor on their own object are exempt.
 
-R3.1. Replacing or ending a holder is a removal from each collection it holds,
-judged by R1:
+10. DMibActorEntryCleared: stores, reads and the class
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-- assigning it, also by a defaulted assignment, ``mp_State = CState()``;
-- moving out of it: an rvalue of it bound to a parameter of rvalue-reference
-  type by the callee's declaration (a move constructor, a move assignment, any
-  function's ``&&`` parameter), ``CState Old = fg_Move(mp_State)``. That holds
-  also for either value of a conditional, ``fg_Move(bChoose ? mp_First :
-  mp_Second)``, through local references, an rvalue-reference local,
-  ``auto &&rState = fg_Move(mp_State)``, an accessor, ``fg_Move(fp_State())``,
-  an owning pointer, ``fg_Move(*mp_pState)``, ``fg_Move(*mp_pState.f_Get())``,
-  or a local pointer to it. What a function's own rvalue-reference parameter
-  refers to was given to be moved from: it is judged at the caller;
-- swapping it, ``std::swap(mp_State, Other)``, ``std::ranges::swap``, also of an
-  array of them, ``std::swap(mp_States, Empty)``;
-- exchanging it, ``std::exchange(mp_State, CState{})``;
-- destroying it, ``mp_State.~CState()``, ``std::destroy_at(&mp_State)``;
-- making it again where it is, ``new (&mp_State) CState{}`` or
-  ``std::construct_at(&mp_State)``. Their other arguments are given to the
-  construction they make, as those of a function of ``ConstructionFunctions``
-  are;
-- writing its bytes or making an object there: its address, or what may be its
-  address, reaching ``memset``, ``memcpy``, ``memmove``, ``bzero``,
-  ``fg_MemClear``, ``fg_MemCopy``, ``fg_MemMove``, ``std::construct_at``,
-  ``std::destroy_at``, placement ``new`` or ``delete``. It is reported at the
-  call, not at a cast given to it;
-- a view of its representation: a cast of its address to an unrelated object
-  pointer that isn't to const (``void *``, ``unsigned char *``, ``char *``,
-  ``std::byte *``, another class) or to an integer, or of the object to an
-  unrelated type that isn't const, ``reinterpret_cast<CBytes &>(mp_State)``, by
-  the cast kinds of H5;
-- replacing, clearing, detaching or moving an owner of the ``shared`` or
-  ``unique`` kind that owns a holder: ``mp_pState = nullptr``,
-  ``mp_pState.f_Clear()``, ``reset()``, ``f_Detach()``, ``release()``. A shared
-  owner may hold the last reference, so replacing it may destroy what it owns.
-  This is so also for the actor's pimpl, ``mp_pInternal.f_Clear()``;
-- a hand-written owner listed in ``OwnerTypes`` (``CRound149Owner=unique``):
-  what it owns, also through its ``operator->``, is removed by its
-  ``f_Reset()``. A class that isn't listed owns nothing that can be told;
-- a member function of a holder that isn't an owner, isn't const, has no body
-  in the unit and has one of the names ``f_Clear``, ``clear``, ``reset``,
-  ``f_Reset``, ``f_Detach``, ``release``, ``f_CreateNew`` and ``emplace``:
-  ``mp_State.f_CreateNew()`` of a ``TCOptional<CState>``. It can replace what
-  that class holds by value, so it removes from what that holds, and from
-  nothing that it only points to. One whose body is in the unit is judged by
-  what it does.
-
-.. TODO(decision 3): the owner's pending decision. Reading (b): any non-const
-   member function of a holder without a body in the unit is a change at the
-   call, whatever its name. Measured: widening to (b) adds 304 reports in 42
-   real units, mostly the actor's own bodiless functions. Until the owner
-   decides, the text is reading (a), these names only.
-
-The address of a holder, ``&E``, ``std::addressof(E)``, ``this``, or what an
-owning pointer gives of what it owns (``f_Get()``, ``*p``, ``p->``), is
-followed as the collection's own aliases are: through the conversions that
-keep it, a conditional, an offset (``p + 0``, the same object, also of the
-collection itself), a local, also one pointed elsewhere on some paths only, a
-pointer to that local, a local array's element, and a function given it that
-gives back a pointer of its class (``std::to_address``, ``std::launder``).
-
-Not a removal:
-
-- ending or clearing a pointer of the ``pointer`` kind (``TCAutoClearPtr``);
-- replacing a handle to an actor (``TCActor``);
-- copying from a holder: a copy's source isn't changed;
-- what the function's own copy or own owner holds (T7, T9). A local copy of a
-  shared owner, ended or replaced, leaves what it refers to with the member it
-  was copied from.
-
-An implicit or defaulted copy or move constructor or assignment has no body
-of its own here. What it does is judged at its call, as R3.1 says.
-
-Assigning or moving a holder also overwrites the phase flags it holds. That is
-the function phase rule's.
-
-R3.2. Handing out a holder is handing out each collection it holds. Every
-hand-out of R2 applies to a holder as to the collection, with these
-differences:
-
-- given to a known function by a non-const reference, H1 doesn't apply. The
-  holder is followed into the callee's body: a use there of an annotated
-  member through the parameter, ``_State.m_Items.f_Clear()``, is a removal from
-  that member, judged in the callee as in any function, whatever object the
-  holder is part of. The difference from H1 is deliberate;
-- the callee without a body in the unit, and not generic: judged in the unit
-  that has its body (stated limit L2);
-- given to generic code: R4;
-- a non-const member function called on a holder is judged in its own body.
-  Without a body: R3.1's names.
-
-These holders are handed out: the one the code names, its own; what a pointer
-parameter points to; what an owner of ``OwnerTypes`` owns; an element of a
-container of holders, ``mp_Plain[1]``, ``*mp_Plain.f_FindEqual(1)`` of a
-``TCMap<int, CState>``. An owner of any kind that is handed out whole, kept,
-given away or given to generic code, hands out what it refers to.
-
-These are not handed out, as decided:
-
-- a holder reached through a pointer loaded from memory (``mp_pOther->mp_H``,
-  ``*mp_pRawH``), kept or returned: its address was judged where it was kept.
-  Given to generic code, to code that isn't known or to other code, it is
-  judged at that call like a named one;
-- an entry of a collection the rule follows: an inner collection of a nested
-  annotated collection (stated limit L5);
-- the actor itself. A removal through a kept pointer to the actor names the
-  annotated member and is judged where it is done, also in generic code;
-- the object a member function was called on, returned by it: its caller's;
-- what the object of a virtual call that isn't final reaches through pointers.
-  The object itself is handed out as itself (H6). What it reaches through
-  pointers was put there by a store judged where it was made.
-
-.. example-before
-   struct CAddress
-   {
-     bool operator<(CAddress const &_Other) const;
-   };
-   struct CListenState
-   {
-   };
-   template <typename t_CType>
-   struct TCUniquePointer
-   {
-     t_CType *m_p = nullptr;
-     t_CType &operator*() const { return *m_p; }
-     t_CType *operator->() const { return m_p; }
-     void f_Clear();
-   };
-   // (The model's CActor has no virtual fp_Destroy.)
-   #define override
-
-.. code-block:: c++
-
-  struct CTrustManager : CActor
-  {
-    struct CInternal : CActorInternal
-    {
-      DMibActorEntries(Destroy) TCMap<CAddress, CListenState> m_Listen;
-    };
-    TCUniquePointer<CInternal> mp_pInternal;
-
-    void f_DropInternal()
-    {
-      mp_pInternal.f_Clear(); // warning: ending what mp_pInternal owns ends m_Listen
-    }
-    DMibActorPhase(Destroy) TCFuture<void> fp_Destroy() override
-    {
-      mp_pInternal.f_Clear(); // fine: in Destroy, the actor's own state
-      co_return {};
-    }
-    void f_Copy()
-    {
-      auto Listen = mp_pInternal->m_Listen; // fine: a copy of its own
-      Listen.f_Clear();
-    }
-  };
-
-**R4. Generic code.** Generic code (T14) is judged at the call, not in its
-body, for what it does to a holder or to the collection that entered it
-generically. This is one rule, for every kind of template code.
-
-- Each call of generic code given a changeable view of a holder by a generic
-  parameter, at any depth (the object it is called on, an argument, a pointer
-  to a pointer to the holder, an aggregate holding a pointer to it), with or
-  without a body in the unit, is a change of the holder's collections at the
-  call: ``mp_Optional.f_Emplace()``, ``std::ranges::destroy_at(&mp_State)``,
-  ``g_Reset(mp_State)``. It is allowed where R1 allows a removal: a local
-  generic lambda used on the own holder in a function of the phases,
-  ``auto fReset = [](auto &_V) { _V = {}; }; fReset(mp_H);``, is allowed.
-
-  .. decided 2026-12-12 (NY11), not yet in the binary: the local generic
-     lambda's body is still judged.
-
-  Outside the phases it is reported at the call. The collection itself given
-  to generic code by a non-const reference is H1, a change at the call too. A
-  holder in storage that can hold anything (T8), given so, is judged at the
-  call alike.
-
-  .. decided 2026-12-13, not yet in the binary: the eighth review's R3, a
-     holder in raw storage given to generic code (the log of 2026-12-13 07:11:
-     "the scoping uses layoutHolds").
-
-- The body of the generic code isn't judged for it: not the instantiated call
-  operator of a generic lambda, not a member function of a class template
-  instantiated with the holder's class.
-- A listed container's own function is what its list says (section 4).
-- What generic code reaches otherwise is judged in its body, like any code: a
-  global, a pointer stored in a type that isn't the template's,
-  ``_Registry.m_pState`` of a ``CRegistry &``, a parameter of a type that
-  doesn't depend on the template's parameters.
-- An actor given whole to generic code: at the call, the members of the classes
-  of its holders that the callee is generic in. A use of one of the actor's
-  annotated members in the generic body, ``_App.mp_Items.f_Clear()``, is judged
-  in its body, like in any function. What generic code does to the whole actor,
-  ending, destroying or deleting it, is a stated limit (L6).
-
-A local alias, iterator or view declared in a generic lambda is followed in
-each instantiation's call operator.
-
-.. example-before
-   struct CEntry
-   {
-   };
-   // (The model's CActor has no virtual fp_Destroy.)
-   #define override
-
-.. code-block:: c++
-
-  template <typename t_CState>
-  void g_Reset(t_CState &_State)
-  {
-    _State = {}; // not judged here: generic in CState
-  }
-
-  struct CApp : CActor
-  {
-    struct CState
-    {
-      DMibActorEntries(Destroy) TCMap<int, CEntry> m_Items;
-    };
-    CState mp_State;
-
-    void f_Reset()
-    {
-      g_Reset(mp_State); // warning: a change of m_Items at the call
-    }
-    DMibActorPhase(Destroy) TCFuture<void> fp_Destroy() override
-    {
-      g_Reset(mp_State); // fine: in Destroy, the own holder
-      co_return {};
-    }
-  };
-
-**R5. The Owner credit.** With ``Owner``, a function may remove an entry by a
-key that it made fresh for the entry. All of these must hold:
-
-1. Made. The key is the result of a function of ``FreshKeyFunctions``
-   (``fg_RandomID``, ``fg_FastRandomID``) given the same collection of the same
-   object as the removal.
-2. Added with. The function added the entry by that key, with a function of
-   ``EntryAddingMethods`` given the key for the key's parameter:
-   ``mp_Downloads[DownloadID]``. ``f_InsertWithHint(Key, 0)``, whose key
-   parameter is the second, isn't added with ``Key`` given first. A removal by
-   a fresh key that was never added is reported.
-3. Removed by it. The removal is a removing function given that key, of the
-   same collection of the same object.
-4. Unchanged. The key reaches the removal unchanged: itself, or a copy of it,
-   assigned, copy-initialized, captured by copy, or copied into a member of a
-   local struct the check follows (``CCleanupState State{fg_RandomID(...)}``
-   then ``f_Remove(State.m_ID)``). This is proven by writes. A key that is never
-   written after it is made, or that is const, stays unchanged through any
-   lambda, also one that captures it by reference, also one called in place.
-   A lambda that writes the key it captured by reference, or a ``mutable``
-   lambda that changes its own copy, ends it.
-5. In the call. The removal is in the function itself, or in a continuation or
-   a lambda that it made, also when that runs after the function returned: a
-   cleanup kept in a member, a continuation given to ``>``,
-   ``g_OnScopeExitActor``.
-6. The same object. The collection is reached the same way at the making and
-   at the removal:
-
-   - through ``this``, or the own object's pointer (T9) such as ``pThis``;
-   - through a pointer member, ``mp_pCur->m_Owned``, only when the pointer is
-     unchanged between the making and the removal. These may change it: a
-     write of it; where the unit takes its address other than to load or store
-     it, also in a default member initializer (``CState **mp_ppCur =
-     &mp_pCur;``), a store of its type through what isn't known to be
-     elsewhere, a non-const member function called on an object that can hold
-     its address, and a call given what can hold it; and a suspension
-     (``co_await``, ``co_yield``), where another call of the actor may run.
-     A listed container's own function called between doesn't change it: the
-     lists' trust. A suspension doesn't change a pointer member that is the
-     own object's pointer (T9: the member ``m_pThis`` of
-     ``DMibDelegatedActorImplementation``, a member declared ``DMibOwnActor``,
-     or one that keeps that status by its name), read on the own object, nor a
-     const one: a member that is the own actor read on the own object is the
-     same object across suspensions. A write of it whose code the check sees
-     ends that: a store, a call or a closure whose body writes it, a
-     destructor run at an object's end, a scope's end among them, whose body
-     writes it, and a function the lists say swaps or exchanges what it is
-     given (``std::swap(m_pThis, _pOther)``), given it. The suspension's own
-     machinery and a call of code whose body isn't seen, that the lists don't
-     describe, don't. The own object's unique owner of its pimpl, read on the own object,
-     ``mp_pInternal->m_Owned``, is the same object across suspensions alike;
-     an owner's own function that isn't const, called on it (an assignment,
-     a reset), is a write of it the check sees, whatever its body. A closure
-     made with the own object (``[this, Key]``) is no write of the member: it
-     reads the member when it runs, so the writes of the member on a way from
-     its making count, and its own body where it writes the member;
-
-
-   - in an element of a listed collection by a constant key,
-     ``mp_Nodes[1].m_Owned``: the same element only when the keys are equal
-     constants, compared as values whatever their written form, and the outer
-     collection isn't changed between (an addition, a removal, or a call that
-     may change it ends that);
-   - through a loop's node: only while the loop variable is unchanged;
-   - through an owner: what a function of ``OwnerAccessMethods``, or the
-     owner's ``*`` and ``->``, gives is the owned object, one object however
-     it is reached, with a body in the unit or not (an owner's own code is
-     never walked, section 4). Any other function of an owner
-     without a body gives what can't be told, ``f_GetFallback()``: no credit.
-
-The credit is proven by what flows into the key and into the object and by
-their writes, never by the form of a capture. These are the same key and the
-same object: a pointer to the object the key was made through (``pThis =
-&This`` of ``auto &This = *m_pThis``); a copy of the own actor pointer
-(``[=, pThis = m_pThis]``); the key and the own actor pointer captured by
-reference (``g_OnScopeExit / [&] { pThis->mp_Downloads.f_Remove(DeleteID);
-}``) by closures that never write them and that the function doesn't write
-after; and a removal in a lambda the call made that runs after it returned (a
-``g_ActorSubscription`` cleanup).
-
-The credit is decided for each removal. A removal that misses one condition is
-reported by R1, with the ``Owner`` text of the message.
-
-This rule follows the changes of a pointer member. The deliberate limit of the
-other annotations, that a pointer or owner member isn't taken to be pointed
-elsewhere within a body, isn't one of this rule.
-
-.. example-before
-   struct CDownload
-   {
-   };
-   struct CAssetDownload
-   {
-     struct CResult
-     {
-     };
-   };
-   struct CDebugManagerApp : CDistributedAppActor
-   {
-     struct CServer : CActor
-     {
-       DMibDelegatedActorImplementation(CDebugManagerApp);
-       TCFuture<CAssetDownload::CResult> f_DownloadAsset(CAssetDownload _Params);
-       TCFuture<void> fp_Transfer();
-     };
-     DMibActorPhase(Destroy, StopApp) TCFuture<void> fp_DestroyAll();
-     DMibActorEntries(Destroy, StopApp, Owner) TCMap<CStr, CDownload> mp_Downloads;
-     void f_Cancel(CStr const &_DownloadID);
-   };
-
-.. code-block:: c++
-
-  TCFuture<CAssetDownload::CResult> CDebugManagerApp::CServer::f_DownloadAsset(CAssetDownload _Params)
-  {
-    auto const pThis = m_pThis;
-    auto const DownloadID = fg_RandomID(pThis->mp_Downloads);
-    auto &Download = pThis->mp_Downloads[DownloadID];
-
-    auto Cleanup = co_await fg_AsyncDestroy
-      (
-        [pThis, DownloadID]() -> TCFuture<void>
-        {
-          if (pThis->mp_Downloads.f_FindEqual(DownloadID))
-            pThis->mp_Downloads.f_Remove(DownloadID); // fine: the entry of this call, in a lambda it made
-          co_return {};
-        }
-      )
-    ;
-    CDownload *pDownload = nullptr;
-    auto OnResume = co_await fg_OnResume
-      (
-        [&]() -> CExceptionPointer
-        {
-          pDownload = pThis->mp_Downloads.f_FindEqual(DownloadID); // reads the key: it stays unchanged
-          return {};
-        }
-      )
-    ;
-    co_await fp_Transfer();
-    pThis->mp_Downloads.f_Remove(DownloadID); // fine: the key and pThis are never written
-    co_return {};
-  }
-
-  void CDebugManagerApp::f_Cancel(CStr const &_DownloadID)
-  {
-    mp_Downloads.f_Remove(_DownloadID); // warning: a key this call didn't make
-  }
-
-**R6. DMibActorEntryCleared.** ``DMibActorEntryCleared(Member)`` on a pointer
-member says that it holds null or an entry of ``Member``. ``Member`` is a
-collection member of the same class that may lose entries at any time. Every
-removal from ``Member`` clears the pointer, in the same synchronous step, when
-it pointed to the removed entry. ``Member`` needs no ``DMibActorEntries``. If it
-has one, its phases still apply. The name is provisional.
-
-R6.1. At each removal. Every removal from ``Member`` that R1 and R2 find is
-checked: a removing function, a removal through an iterator, an assignment, a
-move out, a swap, a change of what holds it, a hand-out that is a change. That
-is so on any object, and in any function, lambda or coroutine, except the
-constructor and destructor of its class acting on their own object. A removal
-by a function that ``Member``'s class inherits is a removal of ``Member``
-(``TCSet`` and ``TCMapWithPool`` remove by ``TCMap``'s functions).
-
-The pointer of the same object must be set to null with nothing in between
-that can disturb it, either before the removal on every way to it, or after it
-on every way out of it. These disturb: what can suspend, call other code, write
-memory, or end an object whose destructor isn't trivial. These don't:
-
-- constructing or ending an object of ``Member``'s class, of a class it derives
-  from, or of its element type: the temporary of ``Member = {}``, an element
-  given to an insertion, ``m_Items.f_Insert(CEntry{})``;
-- a move or forward function, ``fg_Move(Local)``;
-- a function of ``Member``'s class called on the same object's ``Member`` that
-  no list names as removing and that is given no callable: a lookup,
-  ``operator[]``, ``operator()``, an insertion. Its code is the collection's,
-  trusted by the lists:
-  ``if (auto *p = I.m_Listen.f_FindEqual(Key)) I.m_Listen.f_Remove(p);``
-  after the clearing;
-- a store into a member of a number or enumeration type, also of an element
-  that a lookup gives, ``I.m_Listen[Key].m_Value = 1``. Not a member of a
-  union whose storage overlaps the pointer (a member of the union that holds
-  the pointer, also one beside the anonymous struct the pointer is in): that
-  writes the pointer's storage, so it disturbs and is reported; a member
-  beside the pointer in its own struct doesn't overlap it;
-- setting another pointer declared of the same ``Member``, on the same object,
-  to null: two pointers cleared one after the other around one removal are
-  each cleared.
-
-Where the object that holds both ends as a whole, destroyed, by
-``std::destroy_at``, made again by ``std::construct_at`` or placement ``new``,
-or by what an owning pointer of it does, there is no removal.
-
-A removal of one entry, given its pointer or a reference to it held in a local
-that isn't changed between, may instead come after a test that the pointer
-isn't that entry: ``==`` on the way where it is false, ``!=`` where it is true.
-After the removal, a test of the pointer for null that ends where it is read
-(``if (m_pPrimary)``, ``!= nullptr``) clears it on the way where it is null:
-``if (m_pPrimary) m_pPrimary = nullptr;`` clears it on every way.
-
-Anything else is reported at the removal: "'m_Listen' loses an entry here in
-'f_AddListen', but 'm_pPrimaryListen', declared to be cleared with the entry
-it points to (DMibActorEntryCleared), isn't cleared in the same synchronous
-step; ...". A removal that the rules find but that no call or construction of
-analysed code carries (a pointer to the member formed, code that isn't
-analysed) is reported as "can lose an entry here in a way that isn't followed".
-
-R6.2. At each store. What is put in the pointer is checked as for a pointer
-declared ``DMibActorEntriesOf(Member)`` (R7). It must also have been looked up
+10.1. At each store. What is put in the pointer is checked as for a pointer
+declared ``DMibActorEntriesOf(Member)`` (section 11). It must also have been looked up
 in the same synchronous step as the store: an entry looked up before a
 suspension may have been removed during it.
 
-R6.3. At each read. What is read from the pointer is an entry of ``Member``
+10.2. At each read. What is read from the pointer is an entry of ``Member``
 where it is read. Kept across a suspension, it is reported by
 malterlib-coroutine-actor-reference, as any pointer into the actor's data.
 
-R6.4. The class. A class that declares such a pointer has each copy and move
+10.3. The class. A class that declares such a pointer has each copy and move
 constructor and assignment deleted or written. A defaulted or implicit one is
 reported, at it or at the class: a copy's pointer would point into the
 source's member, which is cleared with the source's entries only.
 
-R6.5. Misuses, each reported at the declaration and crediting nothing: on
+10.4. Misuses, each reported at the declaration and crediting nothing: on
 anything but a non-static, non-``mutable`` pointer member; when the class
 itself declares no one non-static data member named so; when the pointer's
 type doesn't point to an element of it; together with ``DMibActorEntriesOf`` or
-``DMibStaticStorage``; on a ``Member`` that isn't a listed container (T1).
+``DMibStaticStorage``; on a ``Member`` that isn't a listed container.
 
 A pointer declared in an anonymous struct or union of the class names a member
 of the class around it, as a member of that class: it is credited, the class
-rule (R6.4) is the class's (the anonymous union's own implicit operations are
+rule (10.3) is the class's (the anonymous union's own implicit operations are
 no code of their own), and its clearing through the anonymous member is its
 clearing.
 
@@ -2378,7 +1339,10 @@ pointers is verified at each removal.
     co_return {};
   }
 
-**R7. DMibActorEntriesOf.** ``DMibActorEntriesOf(Member)`` says that a
+11. DMibActorEntriesOf
+~~~~~~~~~~~~~~~~~~~~~~
+
+``DMibActorEntriesOf(Member)`` says that a
 declaration holds entries of ``Member``, a ``DMibActorEntries`` member of the
 same object. It is written on a collection member that holds such entries,
 like an intrusive free list of the entries a pool owns; on a pointer member;
@@ -2447,7 +1411,7 @@ is an addition to that collection, not a change of the collection that owns the
 entry: what its code does to the bytes of what it is given, finding their links
 by their offset, only links them (the class's promise).
 
-R7.1. Where. On members, and on parameters and results of member functions.
+11.1. Where. On members, and on parameters and results of member functions.
 These are misuses, reported at the declaration and credited nowhere:
 
 - on a local;
@@ -2487,7 +1451,7 @@ each kind, deleted or user-provided: a copy's entries would be the source's
 member's. An implicit one is reported at the class, a defaulted one at its
 definition.
 
-R7.2. What may be put in it. Only these, besides what the shared section
+11.2. What may be put in it. Only these, besides what the shared section
 proves for both annotations (tracked locals, captures, conditionals, moves):
 
 - null;
@@ -2541,7 +1505,7 @@ declared to keep it is trusted.
   template <typename tf_CKey>
   CEntry *f_FindEqual(DMibNotGivenBack tf_CKey &&_Key); // fine where its body only compares _Key
 
-R7.3. Where it is asked: an assignment or initialization of an annotated
+11.3. Where it is asked: an assignment or initialization of an annotated
 declaration on an object path; member and default member initializers;
 aggregate initialization of a struct with an annotated member (a new object,
 on no path: only null); an argument given to an annotated parameter of a
@@ -2571,7 +1535,7 @@ arguments that are each a proven entry. Anything else, a number, a callable, a
 foreign pointer, a defaulted argument used, is reported. "Empty" is only of a
 construction of the annotated collection's own type.
 
-R7.4. Its member functions. A non-const member function of an annotated
+11.4. Its member functions. A non-const member function of an annotated
 collection must be:
 
 - an insertion: a parameter declared a pointer or reference to the element type
@@ -2595,17 +1559,17 @@ read, also of a class with ``mutable`` members. A range-for over an annotated
 collection is accepted only when its loop variable holds by value the stored
 ``T *``, or ``T`` of the intrusive form, not a proxy.
 
-R7.5. The credits. The entry credits, a lookup's result, an iterator or handle
+11.5. The credits. The entry credits, a lookup's result, an iterator or handle
 of ``Member``, a range-for element, and a lookup kept in a local that a closure
 given to a ``DMibRunsGivenFunctionInPlace`` parameter uses, have no condition
 on what is called between the lookup and the store. Every removal outside
-``Member``'s phases is reported by R1 where it is made, in whatever translation
+``Member``'s phases is reported by the collection rule where it is made, in whatever translation
 unit.
 
 The in-place credit, a declared owner's iterator or handle, and a range-for
 element require two more things of the function, with its in-place closures:
 
-- it is not one where R1 accepts a removal from ``Member``: a function of its
+- it is not one where the collection rule accepts a removal from ``Member``: a function of its
   phases, a constructor or destructor of its class, a function that removes
   from it by its own fresh key;
 - it gives no non-const view where the receiving declaration doesn't keep
@@ -2623,375 +1587,14 @@ construction completes, would need its own rule first, and the pointer forms of
 ``DMibActorEntriesOf`` of a collection that loses entries in it would be a
 misuse.
 
-4. The lists
-~~~~~~~~~~~~
-
-The rule never reads the body of a listed container's function to decide what
-it does to the container, with one exception: a body that calls a removing
-function on its own object removes. What a listed container's own code, and
-an owner's of ``OwnerTypes`` (their member functions, also static ones, and
-the closures written in them), does to its own object is never walked: the
-lists and the owner facts decide what its calls give, store and convert, and
-the rule doesn't judge it there. What the user's code gives it is
-judged at the user's call. Anything else such code is given, a holder or the actor by a
-non-const reference or pointer as an argument of a function that isn't
-generic, is given to code like any other: followed into its body (R3.2), and
-what the body does to it is judged there. So is the code of the classes
-related to a listed container: a class nested in it, one that a function of it
-the lists say makes an iterator or a view gives, the class an entry-giving
-function gives (its node), a class any function of such a class gives, and a
-base of one; each in the container's own namespace, never a class of its
-template arguments (the user's elements), and never a class that declares a
-collection declared ``DMibActorEntries`` or a flag declared
-``DMibActorPhaseFlag`` (also by a base or in a member it holds by value) or is
-an actor, whatever returns it. Whether a class is related is decided from the
-containers' templates, whatever the order of the code. An iterator's or a
-node's access to the entry, its key or its value gives the container's entry,
-no view of the collection and no handle; an iterator's removing function is
-the removal; what makes another iterator or view makes a handle; what gives
-the collection itself, is virtual or is given a callable is judged as the
-handle's; everything else of them reads.
-
-Everything else is the lists' data, in the
-options file (:doc:`/clang-tidy/MalterlibOptionsFile`) or in the options of
-section 7. An entry with a namespace, ``NMib::NContainer::TCMap``, names only
-the class of that qualified name. One without, ``TCMap``, names a class of
-that name in any namespace (stated limit L1). ``Class::Name`` names every
-overload, ``Class::Name/Arity`` only those with that many parameters before a
-trailing pack.
-
-4.1. What each list says, and what the rule does with it:
-
-==================================  ============================================  ==================================================
-Key                                 An entry says                                 What the rule does with it
-==================================  ============================================  ==================================================
-``NodeStableContainers``            ``Name[=kind[,index]]``: a container whose    T1: ``DMibActorEntries`` may be written on it.
-                                    entries stay where they are; the kind         T2: the kind tells the element.
-                                    (``map``, ``set``, ``list``) and index say
-                                    which template argument is the element
-``OwnerTypes``                      ``Type=kind``: ``shared``, ``weak``,          T1: a ``buffer`` owner may be declared
-                                    ``unique``, ``buffer``, ``sharedbuffer``,     ``DMibActorEntries`` (R1.1: it moves its
-                                    ``pointer``                                   elements). T8, T9: what an owner owns or
-                                                                                  refers to, by kind. R3.1: replacing it.
-``RemovingMethods``                 a member function that removes entries;       R1.1: a removal. R7.4: a removal.
-                                    ``*`` matches any end
-``IteratorMethods``                 a member function that gives an iterator      T5: a handle. R1.2: its removing functions
-                                                                                  remove.
-``FreshKeyFunctions``               a function that makes a key no entry has      R5 (1). Given the collection: a read.
-``EntryGivingMethods``              ``Class::Name[=key]``: a lookup whose         T2: its result is an entry, not a view;
-                                    result is an entry; ``key`` when it is the    of ``key``, through a non-const pointer
-                                    entry's key                                   or reference a view of the representation.
-``EntryAddingMethods``              ``Class::Name=kind[,index]``: an adding       R5 (2): "added with" the key at ``index``.
-                                    function; ``entry`` when it gives the         T2: of ``entry``, its result is an entry.
-                                    entry; ``index`` is the key's parameter       A const member function never adds.
-``EntryUnlinkingMethods``           ``Class::Name=Index,kind``: unlinks the       R1.3: a removal from the entry's
-                                    entry given at ``Index`` from whatever        collection.
-                                    list holds it
-``OwnerAccessMethods``              ``Class::Name``: gives the owned object       T9, R5 (6): without a body, the owned
-                                                                                  object. Any other bodiless function of an
-                                                                                  owner gives what can't be told.
-``ConstructionFunctions``           ``Name=kind[,skip]``: constructs a class      R3.1: placement functions' other
-                                    with the arguments                            arguments. R4: generic only where a
-                                                                                  constructor of the class is.
-``MoveFunctions``,                  functions that give back what they are        R2 H1: followed, not a hand-out by
-``ForwardFunctions``                given; matched as written                     themselves (but see H1 on the collection).
-``ExchangeFunctions``,              functions that exchange or swap               R1.4, R3.1: a replacement.
-``SwapFunctions``
-``ElementTypeAliases``,             the aliases a collection names its element    T2, R7.2: the element; a key that can't give
-``KeyTypeAliases``                  and key by                                    an element back.
-``StandardAlgorithms`` TODO(name)   standard algorithms, by effect                R1, H9: a non-modifying one only reads.
-``ReadingMethods`` TODO(name)       functions of a listed container that only     R1: a read, given an lvalue.
-                                    read their object
-==================================  ============================================  ==================================================
-
-.. TODO(name): ``StandardAlgorithms`` and ``ReadingMethods`` are placeholders;
-   the names of the two keys are the owner's.
-
-4.2. A call on the collection. What a call on (or only naming) a function of
-the collection does is decided by the lists and the callee's declaration
-alone. The first row that applies decides:
-
-========================  =============================================  ==================================================  ===================
-Effect                    Decided by                                     Examples (Malterlib's containers)                   The rule
-========================  =============================================  ==================================================  ===================
-Consumes                  the explicit object parameter of rvalue-       ``fg_Move(mp_Map).f_Xor(Other)``,                   R1.1: a removal
-                          reference type, or a ``&&`` qualifier, given   ``static_cast<CMap &&>(mp_Set).f_Difference(O)``,
-                          an rvalue                                      ``fg_Move(mp_Set).f_GetIteratorDestructive()``
-ConstObject               a const object                                 ``f_GetLen()``, ``f_FindEqual(Key) const``,         a read
-                                                                         ``operator&(this CSet const &, ...)``
-MovesElements             a buffer owner of OwnerTypes not of            ``TCVector::f_Insert``, ``f_SetLen``, ``+=``,       R1.1: a removal
-                          NodeStableContainers: a non-const function     ``f_Remove(Index)``
-                          but element access and iteration
-Removes                   an operator that isn't a lookup, addition or   ``mp_Map = {}``, ``mp_Map -= Other``,               R1.1: a removal
-                          value operator; the destructor; a function     ``mp_Map.~TCMap()``, ``f_Remove(Key)``,
-                          RemovingMethods names or whose body calls one  ``f_Clear()``, ``TCLinkedList::f_Pop*``
-                          on its object (given its key)
-Lookup                    ``operator[]``, ``operator()``                 ``mp_Map[Key]``, ``mp_Map(Key)``                    a read; may add
-Adds                      ``+=``, ``|=``                                 ``mp_Map += Other``                                 nothing
-MakesValue                a binary value operator                        ``mp_Map - Other``, ``mp_Set == Other``             a read
-MakesIterator             IteratorMethods                                ``f_GetIterator()``, ``begin()``                    a handle, followed
-IsCollection              a result that is a non-const reference or      a function returning ``TCMap &``                    the collection,
-                          pointer to the collection's class                                                                  followed
-MakesView                 a result of a class that holds a non-const     ``f_Entries() &``, ``f_Keys() &``                   a handle, followed
-                          reference or pointer to the collection's
-                          class
-GivesUnfollowed           a result that is a pointer to a view, or a     a function returning ``CEntries *`` or a            H7: given away
-                          non-const reference or pointer to a part it    reference to a member it holds by value
-                          holds by value; an undeduced result
-Virtual                   virtual and not final                          (none of Malterlib's containers)                    H7: given away
-GivenCallable             an argument that is a callable                 ``f_ForEach(Lambda)``                               H7: given away
-NotListed                 called on what a pointer or reference data     ``mp_Coll.m_pFirst->f_Clear()``                     R1.5: given away
-                          member of the collection refers to that
-                          isn't the collection
-ElementAccess             of a buffer owner, an element access name      ``TCVector::f_GetFirst``, ``f_GetArray``            gives an entry
-Harmless                  anything else: the lists' trust                ``f_FindEqual(Key)``, ``f_Insert(...)`` of a        nothing
-                                                                         ``TCMap``
-========================  =============================================  ==================================================  ===================
-
-Whether the result of a Lookup, ConstObject or Harmless function is an entry is
-list data too: of ``EntryGivingMethods``, of ``EntryAddingMethods`` of the kind
-``entry``, of ``IteratorMethods``, or a buffer owner's element access (its
-names and ``operator[]`` / ``operator()``). Otherwise a reference or pointer
-that it gives is a view of the representation (T4).
-
-Only made, not called, a handle or the collection that a function would give
-is given away: a pointer to the function formed.
-
-A buffer owner's element access and iteration, which don't move its elements:
-``operator[]``, ``operator()``, a value operator, the names of
-``IteratorMethods``, and the built-in names ``f_GetFirst``, ``f_GetLast``,
-``f_GetArray``, ``front``, ``back``, ``data`` and ``at``.
-
-4.3. A call on a handle. A view's member function
-(``mp_Map.f_Entries().f_GetIterator()``) is decided by MovesElements first,
-then by the rows of 4.2 from Removes on, of a named function (a removing name,
-or a body that calls one on its object). A view's destructor is Harmless. An
-iterator's member function (``It.f_Remove()``) is a removal by a removing name,
-another handle when it gives its own class by value, and Harmless otherwise.
-
-4.4. A function given the collection as an argument:
-
-- a function of ``EntryUnlinkingMethods`` given an entry: R1.3;
-- a function of ``FreshKeyFunctions``: a read;
-- a free ``begin(Container)``: a handle;
-- a listed container's constructor or assignment given it as an lvalue for an
-  lvalue reference, ``auto Copy = mp_Map``: a copy;
-- a known function by a non-const reference: H1, a change where it is given;
-- code that isn't known: H6, given away.
-
-The lists decide only what a listed container's function does to the
-container: its object, and a listed container that it is given. Anything else
-it is given, a holder, is given to code like any other: to a member template
-generic in it, a change at the call, ``mp_Pool.f_ResetOther(mp_State)`` (R4).
-
-5. Stated limits
-~~~~~~~~~~~~~~~~
-
-What the rule doesn't report, and what to do instead. Each is also said at its
-rule.
-
-**L1. The lists' trust.** A function of a listed container that removes by a
-name that ``RemovingMethods`` doesn't give isn't seen. A buffer owner's
-function on the element access list that moves its elements isn't seen. An
-unqualified entry, ``TCMap``, matches a user's ``NMine::TCMap`` too, which is
-then trusted as the framework's. The same holds for an unqualified entry of
-``MoveFunctions`` or ``ForwardFunctions``.
-
-.. example-skip a fragment; the example-check block after it is its compilable form
-
-.. code-block:: c++
-
-  namespace NMine { template <typename K, typename V> struct TCMap { void f_Wipe(); }; }
-  mp_Mine.f_Wipe(); // not reported: f_Wipe isn't a removing name
-
-.. example-check (the compilable form of the fragment above)
-
-  namespace NMine { template <typename K, typename V> struct TCMap { void f_Wipe(); }; }
-  struct CMineEntry
-  {
-  };
-  struct CApp : CDistributedAppActor
-  {
-    DMibActorEntries(Destroy) NMine::TCMap<CStr, CMineEntry> mp_Mine;
-    void f_Wipe()
-    {
-      mp_Mine.f_Wipe(); // not reported: f_Wipe isn't a removing name
-    }
-  };
-
-Instead: qualify the entries of the lists, and list each removing function.
-
-**L2. A body that the checks never compile.** A holder given by a non-const
-reference to a function that isn't generic and has no body in the unit is
-judged in the unit that has its body (R3.2). When no unit compiled with the
-checks has it, a removal there isn't seen. This is so for a body in a system
-header and for a library compiled without the checks. The entry credits of R7.5
-are given across such a removal.
-
-.. example-skip a fragment; the example-check block after it is its compilable form
-
-.. code-block:: c++
-
-  void fg_ResetState(CState &_State); // its body: _State.m_Items.f_Clear();
-  fg_ResetState(mp_State); // not reported here; reported where the body is compiled with the checks
-
-.. example-check (the compilable form of the fragment above)
-
-  struct CEntry
-  {
-  };
-  struct CDocState
-  {
-    DMibActorEntries(Destroy) TCMap<CStr, CEntry> m_Items;
-  };
-  void fg_ResetState(CDocState &_State); // its body: _State.m_Items.f_Clear();
-  struct CApp : CDistributedAppActor
-  {
-    CDocState mp_State;
-    void f_Reset()
-    {
-      fg_ResetState(mp_State); // not reported here; reported where the body is compiled with the checks
-    }
-  };
-
-Instead: compile the callee's unit with the checks, or give the holder by
-reference to const where the callee only reads.
-
-**L3. A generic lambda given to a template without a body.** Its call
-operator is never instantiated in the unit, so its body isn't checked. A
-generic lambda that nothing calls is never instantiated either, and never runs.
-
-Instead: give the template a body in the unit, or write the lambda's parameter
-type.
-
-**L4. Bytes.** The bytes of a pointer copied, ``memcpy(&Kept, &pSelf,
-sizeof pSelf)``, are no conversion of an address and aren't followed. A write
-of an object's representation in another way than the views and functions of
-H5 and R3.1 isn't followed. A conversion to a pointer to const only reads, so
-the copy of the bytes that it makes, as ``memcpy``'s source, is outside this
-rule.
-
-Instead: copy the object, not its bytes.
-
-**L5. An inner collection of a nested annotated collection.**
-``mp_Nested["a"].f_Clear()`` is a use of a value of an entry, not a view of the
-outer collection: its type can't refer to the outer class. It isn't followed,
-and nothing credits an entry of the inner collection.
-
-Instead: annotate the outer collection only, or hold the inner collections in
-a holder that is annotated itself.
-
-**L6. Generic code given a whole actor.** What generic code does to the whole
-actor, ending, destroying or deleting it, is judged on neither side. That is
-the framework's own lifetime of an actor, its deletion through the reference
-count. A use of one of its annotated members in the generic body is judged
-there (R4).
-
-**L7. A pointer to an entry or its value** is not a view of the collection,
-whatever is done with it (an entry's key that a function of the kind ``key``
-gives is one, T2). Only the collection's own functions and
-the lists can remove.
-
-**L8. DMibActorEntryCleared.** The constructor and destructor of the member's
-class, acting on their object, aren't checked: a pointer that the constructor
-sets and a removal after it in the same constructor leave it dangling unseen.
-These are reported though they are correct: a test kept in a local and checked
-after the removal; a test after the removal; a removal by key after a test of
-what the key finds; a clearing done by a function that the removing body calls;
-an iterator's ``f_Remove()``; a removal through a local reference or pointer
-alias of the holder whose clearing names the holder another way; a store from
-an iterator or a range-for element.
-
-A written copy constructor or assignment that looks the entry up again through
-the source's pointer, ``m_pCur(_Other.m_pCur ?
-m_Items.f_FindEqual(_Other.m_pCur->m_Key) : nullptr)``, is reported as a store
-of what may not be an entry looked up in its step. Instead, copy the key into a
-local first (``auto Key = _Other.m_pCur ? _Other.m_pCur->m_Key : ...;``, then
-look it up), which is accepted.
-
-**L9. DMibActorEntriesOf.**
-
-- Linking an object into an intrusive collection through a link member
-  directly, ``Other.m_Link.f_LinkAfter(&pEntry->m_Link)``, without naming the
-  collection, isn't followed. Neither is an entry carrying its links when it is
-  moved by its own move constructor.
-- A member function of the annotated collection that destroys its entries
-  isn't a removal from ``Member``.
-- A collection made by its default constructor is taken to be empty.
-- A flow into an annotated declaration through the body of a function in a
-  system header, ``std::make_unique<CHolder>(&Local)``, ``emplace``,
-  ``construct_at``, isn't verified. Malterlib's own helpers aren't system
-  headers and are verified as instantiations.
-
-**L10. EntryUnlinkingMethods by type.** Where the collection an unlinked entry
-is obtained from can't be told, another list's unlinking function is taken as a
-removal from every member of the receiving list's class, also when the entry is
-in fact of a list that isn't annotated, but the receiving list itself when it
-is a member of the own object (an entry unlinked into the same list is moved
-within it). The receiving list's own removing function removes from that list
-only. This reports more, never less.
-
-Instead: unlink an entry that is obtained in the same expression, or through
-unchanged locals.
-
-**L11. A function wrapper.** A call through ``std::function`` or
-``TCFunction`` is an indirect call: what the closure it holds returns isn't
-followed. The closure is judged where it is given to the wrapper.
-
-**L12. A by-reference capture after its maker's frame.** What a by-reference
-capture refers to after the frame of the function that made the closure ends
-isn't followed. A use of it then dangles, which is
-malterlib-coroutine-reference-capture's domain.
-
-**L13. A key used again after its entry is gone.** The Owner credit (R5) does
-not look at whether the entry the key named was already removed, by the call's
-own cleanup or directly: a key used again after its entry is gone is not
-reported. The cleanup that removes "if it is still there" beside the call's own
-removal, as in R5's example, is the idiom this allows.
-
-
-These are allowed by the rules, not limits: a holder reached through a loaded
-pointer, the actor, the object a member function was called on, and what the
-object of a virtual call reaches through pointers, are no holders handed out
-(R3.2). A pointer of the ``pointer`` kind owns nothing (T8). A local copy of an
-owner, ended, leaves what it refers to with its source (R3.1).
-
-6. When a function isn't analysed
-~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+12. When a function isn't analysed
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 Where the rule can't analyse a function, it says so, at the function: "'f' is
 not analysed by the malterlib checks because it uses <reason>; nothing in it is
 verified or credited (DMibActorEntries)". The parenthesis lists the annotations
-whose rules the function isn't analysed for, "(DMibActorEntriesOf,
-DMibActorEntries)" where it is so for several. No credit is given in it. The
-reasons that a programmer can meet:
-
-**F1. Work.** "code whose solve exceeds the phase rule's work budget (the
-option PhaseWorkBudget)". Instead: split the function, or raise the option.
-
-**F2. Places.** "code whose solve exceeds the phase rule's place budget (the
-option PhasePlaceBudget)". Instead: split the function, or raise the option.
-
-**F3. A callee.** "a call of a function whose summary exceeds the phase rule's
-budget (the options PhaseWorkBudget and PhasePlaceBudget)". Instead: split the
-callee, or raise the options.
-
-**F4. A long chain of pointers.** "a chain of pointers longer than the solver
-follows into an object holding a collection the phase rule follows". Instead:
-reach the holder through a local pointer, or through fewer pointers.
-
-**F5. A view kept in an unnamed place.** "an object made or set by code that
-keeps a view of a collection the phase rule follows in a form the solver
-doesn't name (a union, a virtual or repeated base, an anonymous member)": an
-object into which a constructor or a member function with a body in the unit
-stores a view of the collection, of a class whose places don't each have one
-name. Instead: give the place a name, a named member of a named class. "an
-object made or set by code that keeps a view of a collection the phase rule
-follows in an object too large for the solver's cells": a local object of a
-class too large to name (more members, at any depth, than the solver names,
-or nested deeper than it follows) into which such a constructor or
-assignment, or the function itself, stores one. Instead: keep the view in a
-smaller object.
+whose rules the function isn't analysed for. The reasons that a programmer can
+meet are the checks' general refusals:
 
 **F6. A construct no check analyses.** "the address of a label" (a computed
 ``goto``) and "a variably modified type" (a variable-length array). Instead:
@@ -3008,8 +1611,8 @@ refusal is of code clang doesn't give so). Instead: write the message send.
 The checks' other general refusals are documented with the checks. The other
 rules of the checks analyse such a function as they do without this rule.
 
-7. Options
-~~~~~~~~~~
+13. Options
+~~~~~~~~~~~
 
 .. option:: RemovingMethods
 
@@ -3025,21 +1628,6 @@ rules of the checks analyse such a function as they do without this rule.
 
    Semicolon-separated list of functions that make a key that no other entry
    of a collection has. None are built in; the Malterlib options file (:doc:`/clang-tidy/MalterlibOptionsFile`) adds `fg_RandomID` and `fg_FastRandomID`.
-
-.. option:: PhaseWorkBudget
-
-   The work the rule may do for one function, or for the summary of one
-   function it calls, its verification included, counted the same on every
-   platform. Past it, the function isn't analysed for the rule, and the check
-   says so (F1, F3). Default `250000000`, about ten times the most any
-   function of Malterlib needs; `0` means no budget.
-
-.. option:: PhasePlaceBudget
-
-   The places, the objects, members and elements that the analysis names, that
-   the rule may make for one function, as `PhaseWorkBudget` (F2, F3). Default
-   `300000`, about twenty times the most any function of Malterlib makes; `0`
-   means no budget.
 
 .. option:: KeptConstParameters
 
@@ -3062,36 +1650,23 @@ rules of the checks analyse such a function as they do without this rule.
 
 .. option:: DebugPhaseRows
 
-   A debug option of the rule's analysis, the phase rows, which follow every
-   place the collection is reached through.
+   A debug option of the collection rule.
 
-   - `on`, the default: the rows report.
-   - `dump`, for the checks' tests: as `on`, the lowering printed.
-   - `reasons`, for the checks' tests: as `on`.
-   - `ungated`, for the checks' tests: every gate in front of the rows open
-     (slow): the rule runs in every translation unit, and the rows look at
-     every function with a body. Its reports, and every other rule's, must be
-     those of `on`.
+   - `on`, the default: the rule reports.
+   - `dump`, for the checks' tests: as `on`, and the lowering of each function
+     of the main file printed.
 
-   Its values are a closed set: the values `off`, `union` and `both` are
-   reported as removed, any other value (also `on` in another case, `Off`)
-   as none of `on`, `dump`, `reasons` and `ungated`, each as a configuration error
-   naming the value and the option, and the check runs as with `on`. It is
-   read from the check options only: set in the Malterlib options file it is
-   an option no check reads there, reported as such. A misspelled option name
-   under the check's prefix in the check options isn't reported, as of every
-   Malterlib check (clang-tidy's ``--verify-config`` reports it).
-
-   `dump` and `reasons` also list why each judgement of the rows that ends
-   without a report ends so, one line each:
-   ``silent-reason FILE:LINE:COL REASON bBLOCK.INDEX FUNCTION``. The reason is
-   a name of the rows' closed list of silent outcomes, each with the proof its
-   silence needs. They also list each exit of a gate in front of the rows
-   (the rule not run in the translation unit, a function the rows don't look
-   at, an operation that is no sink of a phase flag's holder), one line each:
-   ``gate-reason FILE:LINE:COL END-LINE REASON FUNCTION`` (of the translation
-   unit ``-`` for the place and the function), the reason a name of the
-   gates' closed list.
+   Its values are a closed set: the values of the rule's earlier
+   implementations (`off`, `union`, `both`, `ungated`, `reasons`, `names`,
+   `names-nolists`, `local`, `local-nolists`) are reported as removed, any
+   other value (also `on` in another case, `Off`) as none of `on` and `dump`,
+   each as a configuration error naming the value and the option, and the
+   check runs as with `on`. It is read from the check options only: set in the
+   Malterlib options file it is an option no check reads there, reported as
+   such. The options `PhaseWorkBudget`, `PhasePlaceBudget` and
+   `DebugBodilessHolders` of the earlier implementation are removed: a
+   configuration that still sets one is reported as a configuration error
+   naming the option, and the check runs as it does without it.
 
 The options `Engine` and `NewEngineRules`, which chose between the
 annotation rules' old and new engines, were removed with the old engine: every
@@ -3192,13 +1767,6 @@ Examples checked by the documentation test
         pItems = &mp_Items;
       pItems->f_Clear();
     }
-    void f_Elsewhere() // fine: a pointer pointed elsewhere on every path
-    {
-      TCMap<CStr, CDownload> Local;
-      TCMap<CStr, CDownload> *pItems = &mp_Items;
-      pItems = &Local;
-      pItems->f_Clear();
-    }
     void f_Replace() // warning: replacing an owner destroys what it owns
     {
       mp_pState = nullptr;
@@ -3228,7 +1796,7 @@ Examples checked by the documentation test
       decltype(pItems) Aliases[] = {pItems};
       Aliases[0]->f_Clear();
     }
-    void f_InArrayRead() // fine: the element is only read
+    void f_InArrayRead() // warning: an element of a local array isn't followed: a boundary
     {
       auto *pItems = &mp_Items;
       decltype(pItems) Aliases[] = {pItems};

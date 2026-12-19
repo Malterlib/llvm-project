@@ -18,7 +18,7 @@ struct CApp : CPhaseActor
 {
 	DMibActorEntries(Destroy) CMap mp_Items;
 	void f_Body() { for (id Object in g_pArray) { (void)Object; mp_Items.f_Clear(); } } // W
-// CHECK-MESSAGES: :[[@LINE-1]]:62: warning: 'mp_Items' is declared to lose entries only in Destroy, but is{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:62: warning: 'mp_Items' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the authority of those phases on its own object (names rule N1a)
 	void f_Jumps()
 	{
 		for (id Object in g_pArray)
@@ -31,7 +31,7 @@ struct CApp : CPhaseActor
 				return;
 		}
 		mp_Items.f_Clear(); // W: after the loop
-// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Items' is declared to lose entries only in Destroy, but is{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Items' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the authority of those phases on its own object (names rule N1a)
 	}
 	void f_Nested()
 	{

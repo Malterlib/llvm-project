@@ -7,7 +7,7 @@
 //===----------------------------------------------------------------------===//
 //
 // The closed list of VERIFY-GRAMMAR.md A, one body at a time, and the body
-// facts and declaration helpers of lists B, C and E that the new engine and
+// facts and declaration helpers of lists B, C and E that the flow engine and
 // the crediting checks still ask. Each function of the verification answers
 // one question of the list and returns "accepted" only on a line of it; every
 // other path reports.
@@ -2272,7 +2272,7 @@ llvm::SmallVector<const Expr *, 2> replacedObjects(const Stmt *S) {
 }
 
 //===----------------------------------------------------------------------===//
-// Declaration helpers the new engine's rows and the credit ask (the proofs of
+// Declaration helpers the flow engine's rows and the credit ask (the proofs of
 // lists B and E that used them too were removed)
 //===----------------------------------------------------------------------===//
 
@@ -2358,7 +2358,7 @@ bool holdsCallableAnywhere(QualType Of, const ASTContext &Context) {
 }
 
 //===----------------------------------------------------------------------===//
-// What the new engine asks of the holder operations and the roots (the
+// What the flow engine asks of the holder operations and the roots (the
 // verification of the members that never change, list A, was removed)
 //===----------------------------------------------------------------------===//
 
@@ -2500,7 +2500,7 @@ bool isVerifiedRoot(const Decl *Root, const ASTContext &Context) {
 }
 
 //===----------------------------------------------------------------------===//
-// C. DMibKeepsGivenFunction: the declaration helpers the new engine's rows of
+// C. DMibKeepsGivenFunction: the declaration helpers the flow engine's rows of
 // it ask (the verification of the body, list C, was removed)
 //===----------------------------------------------------------------------===//
 
