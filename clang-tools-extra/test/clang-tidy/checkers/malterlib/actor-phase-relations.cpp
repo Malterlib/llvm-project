@@ -539,8 +539,7 @@ struct CParts : CPhaseActor {
 
   DMibActorPhase(Destroy) void f_OwnOrLocal() {
     CState Local;
-    fg_ClearState(m_bChoose ? &m_State : &Local); // W [switch R3 D6]
-// CHECK-MESSAGES: :[[@LINE-1]]:19: warning: '_pThis' of the phase function 'fg_ClearState', which may act on what it is given in that phase, is given here what isn't shown to be this actor's own (it holds 'mp_Items') (names rule D6)
+    fg_ClearState(m_bChoose ? &m_State : &Local); // C [impl85 R3 D6, section 10 (D6's own object at a call): each arm is the caller's own, this held by value or its own storage; the join of roots: own storage is the weakest; W before]
   }
 
   DMibActorPhase(Destroy) void f_OtherOrLocal() {
@@ -552,21 +551,18 @@ struct CParts : CPhaseActor {
 
   DMibActorPhase(Destroy) void f_OwnOrLocalCast() {
     CState Local;
-    fg_ClearState(static_cast<CState *>(m_bChoose ? &m_State : &Local)); // W [switch R3 D6]
-// CHECK-MESSAGES: :[[@LINE-1]]:19: warning: '_pThis' of the phase function 'fg_ClearState', which may act on what it is given in that phase, is given here what isn't shown to be this actor's own (it holds 'mp_Items') (names rule D6)
+    fg_ClearState(static_cast<CState *>(m_bChoose ? &m_State : &Local)); // C [impl85 R3 D6, section 10 (D6's own object at a call): each arm is the caller's own, this held by value or its own storage; the join of roots: own storage is the weakest; W before]
   }
 
   DMibActorPhase(Destroy) void f_OwnOrLocalComma() {
     CState Local;
-    fg_ClearState(((void)0, m_bChoose ? &m_State : &Local)); // W [switch R3 D6]
-// CHECK-MESSAGES: :[[@LINE-1]]:19: warning: '_pThis' of the phase function 'fg_ClearState', which may act on what it is given in that phase, is given here what isn't shown to be this actor's own (it holds 'mp_Items') (names rule D6)
+    fg_ClearState(((void)0, m_bChoose ? &m_State : &Local)); // C [impl85 R3 D6, section 10 (D6's own object at a call): each arm is the caller's own, this held by value or its own storage; the join of roots: own storage is the weakest; W before]
   }
 
   DMibActorPhase(Destroy) void f_OwnOrLocalAlias() {
     CState Local;
     CState *pState = m_bChoose ? &m_State : &Local;
-    fg_ClearState(pState); // W [switch R3 D6]
-// CHECK-MESSAGES: :[[@LINE-1]]:19: warning: '_pThis' of the phase function 'fg_ClearState', which may act on what it is given in that phase, is given here what isn't shown to be this actor's own (it holds 'mp_Items') (names rule D6)
+    fg_ClearState(pState); // C [impl85 R3 D6, section 10 (D6's own object at a call): each arm is the caller's own, this held by value or its own storage; the join of roots: own storage is the weakest; W before]
   }
 
   DMibActorPhase(Destroy) void f_OtherOrLocalAlias() {

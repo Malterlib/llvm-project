@@ -53,7 +53,7 @@ namespace NA2
 // CHECK-MESSAGES: :[[@LINE-1]]:17: warning: 'm_Items' is declared to lose entries only in Destroy, but what holds it is assigned here without the authority of those phases on its own object (names rule N2)
 		void f_E2() { fg_Reset(*mp_SharedVec[0]); } // C [switch R1: a holder handed on keeps its annotation]
 		void f_E3() { fg_Reset(**mp_SharedMap.f_FindEqual(1)); } // C [switch R1: a holder handed on keeps its annotation]
-		DMibActorPhase(Destroy) void f_E4() { *mp_SharedVec[0] = {}; } // C (the own holder, in its phase) // STOPPED (the switch): the local rule reports it; the mark says C
+		DMibActorPhase(Destroy) void f_E4() { *mp_SharedVec[0] = {}; } // W [impl85 R3 D5 / D13: operator []'s result by reference is any object, a shared pointer isn't a unique owner; C before]
 // CHECK-MESSAGES: :[[@LINE-1]]:41: warning: 'm_Items' is declared to lose entries only in Destroy, but what holds it is assigned here without the authority of those phases on its own object (names rule N2)
 		void f_E5() { (void)mp_SharedVec[0]->m_Items; } // C
 	};

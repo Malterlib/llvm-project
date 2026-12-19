@@ -60,7 +60,8 @@ inline TCFuture<int> CApp::CImpl::f_O3()
 	auto *pKey = &ID;
 	auto fChange = [pKey] { *pKey = "x"; };
 	fChange();
-	pThis->mp_Uploads.f_Remove(ID); // W // STOPPED (the switch): the earlier implementation reported it; the local rule does not
+	pThis->mp_Uploads.f_Remove(ID); // W [impl85 R3 section 5, Q-A: a closure called between whose captures reach the key]
+// CHECK-MESSAGES: :[[@LINE-1]]:2: warning: 'mp_Uploads' is declared to lose entries only in Destroy and by the calls that added them, but it loses or moves entries by 'f_Remove' here by a key that isn't proven the fresh key this call added the entry by; declare the key where it crosses a boundary DMibActorEntryKey(mp_Uploads) (names rule N5)
 	co_return 0;
 }
 // O4a: the key copied, the copy changed, the copy removed.
@@ -122,7 +123,8 @@ inline TCFuture<int> CApp::CImpl::f_O7(CApp *_pOther)
 	m_pThis->mp_Uploads[ID];
 	auto fSwitch = [this, _pOther] { m_pThis = _pOther; };
 	fSwitch();
-	m_pThis->mp_Uploads.f_Remove(ID); // W // STOPPED (the switch): the earlier implementation reported it; the local rule does not
+	m_pThis->mp_Uploads.f_Remove(ID); // W [impl85 R3 section 5, Q-A: a closure called between whose captures reach this]
+// CHECK-MESSAGES: :[[@LINE-1]]:2: warning: 'mp_Uploads' is declared to lose entries only in Destroy and by the calls that added them, but it loses or moves entries by 'f_Remove' here by a key that isn't proven the fresh key this call added the entry by; declare the key where it crosses a boundary DMibActorEntryKey(mp_Uploads) (names rule N5)
 	co_return 0;
 }
 // O8: the own-actor member written in a guard that runs at the scope's end, before the removal in a subscription that runs later.

@@ -42,11 +42,22 @@ struct C : CActor
 	NCleared::TCLinkedList<CEntry> mp_List;
 	DMibActorEntryCleared(mp_Items) CEntry *mp_pPrimary = nullptr;
 	DMibActorEntryCleared(mp_List) CEntry *mp_pLast = nullptr;
+	CEntry *mp_pOther = nullptr;
 	int m_n = 0;
 
 	// Losses (main reports, the branch at 2924b77d298b was silent): reported.
 	void f_PointerToMember() { auto pm = &C::mp_Items; (this->*pm).f_Clear(); } // W pointer-to-member|nothing|none|member
 // CHECK-MESSAGES: :[[@LINE-1]]:40: warning: a pointer to 'mp_Items', a member whose entries 'mp_pPrimary' is declared to be cleared with (DMibActorEntryCleared), is taken here, through which it can be changed anywhere; use the member directly, or take a pointer to const
+	void f_PointerToMemberNullAfter(bool _bFlag) { auto pm = &C::mp_Items; (this->*pm).f_Clear(); mp_pPrimary = nullptr; } // W pointer-to-member|nothing|null-after|member
+// CHECK-MESSAGES: :[[@LINE-1]]:60: warning: a pointer to 'mp_Items', a member whose entries 'mp_pPrimary' is declared to be cleared with (DMibActorEntryCleared), is taken here, through which it can be changed anywhere; use the member directly, or take a pointer to const
+	void f_PointerToMemberNullBefore(bool _bFlag) { mp_pPrimary = nullptr; auto pm = &C::mp_Items; (this->*pm).f_Clear(); } // W pointer-to-member|nothing|null-before|member
+// CHECK-MESSAGES: :[[@LINE-1]]:84: warning: a pointer to 'mp_Items', a member whose entries 'mp_pPrimary' is declared to be cleared with (DMibActorEntryCleared), is taken here, through which it can be changed anywhere; use the member directly, or take a pointer to const
+	void f_PointerToMemberOtherPointer(bool _bFlag) { mp_pOther = nullptr; auto pm = &C::mp_Items; (this->*pm).f_Clear(); } // W pointer-to-member|nothing|other-pointer|member
+// CHECK-MESSAGES: :[[@LINE-1]]:84: warning: a pointer to 'mp_Items', a member whose entries 'mp_pPrimary' is declared to be cleared with (DMibActorEntryCleared), is taken here, through which it can be changed anywhere; use the member directly, or take a pointer to const
+	void f_PointerToMemberUnrelatedCondition(bool _bFlag) { if (_bFlag) mp_pPrimary = nullptr; auto pm = &C::mp_Items; (this->*pm).f_Clear(); } // W pointer-to-member|nothing|unrelated-condition|member
+// CHECK-MESSAGES: :[[@LINE-1]]:104: warning: a pointer to 'mp_Items', a member whose entries 'mp_pPrimary' is declared to be cleared with (DMibActorEntryCleared), is taken here, through which it can be changed anywhere; use the member directly, or take a pointer to const
+	void f_PointerToMemberWrongEntry(bool _bFlag) { if (mp_pOther == mp_pPrimary) mp_pPrimary = nullptr; auto pm = &C::mp_Items; (this->*pm).f_Clear(); } // W pointer-to-member|nothing|wrong-entry|member
+// CHECK-MESSAGES: :[[@LINE-1]]:114: warning: a pointer to 'mp_Items', a member whose entries 'mp_pPrimary' is declared to be cleared with (DMibActorEntryCleared), is taken here, through which it can be changed anywhere; use the member directly, or take a pointer to const
 	void f_MoveOutFn() { auto Moved = fg_Move(mp_Items); (void)Moved; } // W move-out-fn|nothing|none|member
 // CHECK-MESSAGES: :[[@LINE-1]]:36: warning: 'mp_Items' loses an entry here, but 'mp_pPrimary', declared to be cleared with the entry it points to (DMibActorEntryCleared), isn't set to null on every way to it with nothing that can set it again between, or on every way from it before anything can read it (names rule N4)
 

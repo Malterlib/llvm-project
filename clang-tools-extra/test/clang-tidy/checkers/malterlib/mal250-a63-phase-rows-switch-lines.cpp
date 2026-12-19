@@ -166,8 +166,7 @@ struct CIterators : CDistributedAppActor
 	{
 		auto iEntry = mp_Items.f_GetIterator();
 		iEntry = mp_Other.f_GetIterator();
-		iEntry.f_Remove(); // C // STOPPED (the switch): the local rule reports it; the mark says C
-// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Items' is declared to lose entries only in StopApp, but it loses or moves entries by 'f_Remove' here without the authority of those phases on its own object (names rule N1a)
+		iEntry.f_Remove(); // C [impl85 R3 section 10 (a re-pointed local; localIteratorNameOf: never assigned a whole new value)]
 	}
 	void f_Swapped()
 	{

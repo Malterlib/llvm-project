@@ -1169,7 +1169,9 @@ object:
 
 A phase function's parameter of collection or holder type may be acted on in
 its body; each call must give it the caller's own object, else it is reported
-there, as is a call from outside the phases.
+there, as is a call from outside the phases. What may be either of two objects
+(a conditional's arms, a pointer given several values) is judged by the stricter:
+the function's own storage with another is that other.
 
 A constructor or destructor has authority over its own object and what that
 holds by value, except in a closure that can run later. The function's own
@@ -1248,7 +1250,15 @@ comes first on every way to the removal. An addition is a function declared
 ``DMibAddsEntry``, or, for one not declared, by the lists an addition,
 ``operator []`` or ``operator ()`` (which insert what they don't find), or one
 of ``EntryAddingMethods``. A lookup (``f_FindEqual``) or anything else that only
-gives an entry or a key adds nothing. Where the key crosses a boundary (a
+gives an entry or a key adds nothing. The key added by must be the one made
+fresh: nothing between may change it or how the collection is reached. By
+declarations only, a call given an object changeably (a non-const member
+function on it, a non-const reference or pointer or a copy of it, a closure
+called) or the end of such an object by a destructor that isn't trivial changes
+what the object's declared type reaches through its pointer and reference
+members: a helper holding a pointer to the actor, called between, breaks the
+proof. A const member function, or the object given by reference to const,
+doesn't. Where the key crosses a boundary (a
 closure that leaves, a member, a parameter), the receiving declaration must say
 it is that collection's key: ``DMibActorEntryKey(mp_Downloads)``.
 

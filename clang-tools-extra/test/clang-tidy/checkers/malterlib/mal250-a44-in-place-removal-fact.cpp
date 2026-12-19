@@ -48,7 +48,8 @@ namespace NB
 // CHECK-MESSAGES-DEF: :[[@LINE-3]]:100: warning: 'mp_List' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Remove' here without the authority of those phases on its own object (names rule N1a)
 		void fP02(int _Key) { CE *p = mp_List.f_Find(_Key); auto *pL = &mp_List; pL->f_Clear(); mp_pCurrent = p; } // W
 // CHECK-MESSAGES-DEF: :[[@LINE-1]]:76: warning: 'mp_List' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the authority of those phases on its own object (names rule N1a)
-		void fK02(int _Key) { CE *p = mp_List.f_Find(_Key); auto *pL = &mp_List; fg_Visit(_Key, [&](int) { pL->f_Clear(); mp_pCurrent = p; }); } // W // STOPPED (the switch): the earlier implementation reported it; the local rule does not
+		void fK02(int _Key) { CE *p = mp_List.f_Find(_Key); auto *pL = &mp_List; fg_Visit(_Key, [&](int) { pL->f_Clear(); mp_pCurrent = p; }); } // W [impl85 R3 D2: a never repointed pointer captured by reference by a closure in place is that name]
+// CHECK-MESSAGES-DEF: :[[@LINE-1]]:102: warning: 'mp_List' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the authority of those phases on its own object (names rule N1a)
 // (Assignment 79, the eighth review's F1: the pointer captured by reference is followed into the closure's body, as fK01's
 // reference; no hand-out at the capture (:92 before); the body's removal is the report.)
 		void fK02b(int _Key) { CE *p = mp_List.f_Find(_Key); auto *pL = &mp_List; pL->f_Clear(); fg_Visit(_Key, [&](int) { mp_pCurrent = p; }); } // W

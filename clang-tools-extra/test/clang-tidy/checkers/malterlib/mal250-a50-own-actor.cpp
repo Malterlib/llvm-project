@@ -92,9 +92,7 @@ namespace NOwnActor
 			CState Local;
 			fg_ClearStateDeclared(m_bChoose ? &m_State : &Local); // C: a local isn't the actor (the phase rule accepts it)
 // CHECK-MESSAGES: :[[@LINE-1]]:26: warning: '_pThis' is declared to be the actor its function works for (DMibOwnActor), but what is given{{.*}}
-// CHECK-MESSAGES: :[[@LINE-2]]:26: warning: '_pThis' of the phase function 'fg_ClearStateDeclared', which may act on what it is given in that phase, is given here what isn't shown to be this actor's own (it holds 'mp_Items') (names rule D6)
-			fg_ClearStateNamed(m_bChoose ? &m_State : &Local); // C // STOPPED (the switch): the local rule reports it; the mark says C
-// CHECK-MESSAGES: :[[@LINE-1]]:23: warning: '_pThis' of the phase function 'fg_ClearStateNamed', which may act on what it is given in that phase, is given here what isn't shown to be this actor's own (it holds 'mp_Items') (names rule D6)
+			fg_ClearStateNamed(m_bChoose ? &m_State : &Local); // C [impl85 R3 D6, section 10 (D6's own object at a call): each arm is the caller's own]
 			fg_ClearDeclared(this); // C
 			fg_ClearNamed(this); // C
 			CInternal Internal(this); // C

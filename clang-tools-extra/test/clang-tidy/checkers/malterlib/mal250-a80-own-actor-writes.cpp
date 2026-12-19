@@ -37,7 +37,8 @@ inline TCFuture<int> CApp::CImpl::f_D4(CApp *_pOther)
 	auto ID = fg_RandomID(m_pThis->mp_Uploads);
 	m_pThis->mp_Uploads[ID];
 	{ CSwitchAtEnd Switch{*this, _pOther}; }
-	m_pThis->mp_Uploads.f_Remove(ID); // W (the destructor re-pointed m_pThis) // STOPPED (the switch): the earlier implementation reported it; the local rule does not
+	m_pThis->mp_Uploads.f_Remove(ID); // W (the destructor re-pointed m_pThis) [impl85 R3 section 5, Q-A]
+// CHECK-MESSAGES: :[[@LINE-1]]:2: warning: 'mp_Uploads' is declared to lose entries only in Destroy and by the calls that added them, but it loses or moves entries by 'f_Remove' here by a key that isn't proven the fresh key this call added the entry by; declare the key where it crosses a boundary DMibActorEntryKey(mp_Uploads) (names rule N5)
 	co_return 0;
 }
 inline TCFuture<int> CApp::CImpl::f_D4Reads(CApp *_pOther)
@@ -45,7 +46,8 @@ inline TCFuture<int> CApp::CImpl::f_D4Reads(CApp *_pOther)
 	auto ID = fg_RandomID(m_pThis->mp_Uploads);
 	m_pThis->mp_Uploads[ID];
 	{ CReadAtEnd Read{*this, _pOther}; }
-	m_pThis->mp_Uploads.f_Remove(ID); // C (the destructor only reads it)
+	m_pThis->mp_Uploads.f_Remove(ID); // W [impl85 R3 section 5, Q-A: a destructor that isn't trivial of an object holding a reference that reaches m_pThis; by declaration it is f_D4's; C before]
+// CHECK-MESSAGES: :[[@LINE-1]]:2: warning: 'mp_Uploads' is declared to lose entries only in Destroy and by the calls that added them, but it loses or moves entries by 'f_Remove' here by a key that isn't proven the fresh key this call added the entry by; declare the key where it crosses a boundary DMibActorEntryKey(mp_Uploads) (names rule N5)
 	co_return 0;
 }
 inline TCFuture<int> CApp::CImpl::f_D5(CApp *_pOther)

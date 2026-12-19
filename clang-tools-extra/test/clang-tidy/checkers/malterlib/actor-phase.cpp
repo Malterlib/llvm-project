@@ -873,7 +873,8 @@ struct CRound35 : CDistributedAppActor
 		auto Key = fg_RandomID(mp_Owned);
 		CRound35KeyReplace Replace(Key, _Existing);
 		mp_Owned[Key];
-		mp_Owned.f_Remove(Key); // STOPPED (the switch): the earlier implementation reported it; the local rule does not
+		mp_Owned.f_Remove(Key); // W [impl85 R3 section 5: the key it adds by is changed after it is made fresh, by a constructor given it changeably]
+// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Owned' is declared to never lose entries and by the calls that added them, but it loses or moves entries by 'f_Remove' here by a key that isn't proven the fresh key this call added the entry by; declare the key where it crosses a boundary DMibActorEntryKey(mp_Owned) (names rule N5)
 	}
 
 	void f_OtherRemovals(CRound35Stream &_Stream)
@@ -1154,8 +1155,7 @@ struct CReassignedIterator : CDistributedAppActor
 	{
 		auto iEntry = mp_Items.f_GetIterator();
 		iEntry = mp_Other.f_GetIterator();
-		iEntry.f_Remove(); // W [switch R3 D5]
-// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Items' is declared to lose entries only in StopApp, but it loses or moves entries by 'f_Remove' here without the authority of those phases on its own object (names rule N1a)
+		iEntry.f_Remove(); // C [impl85 R3 section 10 (a re-pointed local; localIteratorNameOf: never assigned a whole new value): the iterator is assigned another collection's before; W before]
 	}
 };
 
@@ -1572,8 +1572,7 @@ struct CRound66Actor : CPhaseActor
 	{
 		auto iEntry = mp_Items.f_GetIterator();
 		iEntry = mp_Other.f_GetIterator();
-		return iEntry; // W [switch R3 D9]
-// CHECK-MESSAGES: :[[@LINE-1]]:10: warning: 'mp_Items' is declared to lose entries only in Destroy, but it is returned here by 'f_Replaced', which doesn't declare it DMibActorEntries; declare it, or hand it on explicitly by a function declared DMibDropsAnnotation (fg_Unannotated) (names rule N1d)
+		return iEntry; // C [impl85 R3 section 10 (a re-pointed local; localIteratorNameOf: never assigned a whole new value): the iterator is assigned another collection's before; W before]
 	}
 
 	void f_NeverRun()

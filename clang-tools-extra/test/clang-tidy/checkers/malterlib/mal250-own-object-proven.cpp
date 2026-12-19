@@ -27,10 +27,10 @@ namespace NOwn
 		{
 			CApp *pThis = this; pThis->mp_Map.f_Clear(); // C the own object in its constructor
 		}
-		DMibActorPhase(Destroy) void f_P13(CApp *_pOther) { CApp *pThis = _pOther; pThis->mp_Map.f_Clear(); } // W P13 // STOPPED (the switch): the earlier implementation reported it; the local rule does not
+		DMibActorPhase(Destroy) void f_P13(CApp *_pOther) { CApp *pThis = _pOther; pThis->mp_Map.f_Clear(); } // C P13 [impl85 R3 D6, section 10 (Decided not defects): a parameter of a phase function is acted on in its body, each call is judged; W before, the coordinator confirmed]
 		DMibActorPhase(Destroy) void f_P13C() { CApp *pThis = this; pThis->mp_Map.f_Clear(); } // C a real copy of this
 		DMibActorPhase(Destroy) void f_P13CC() { auto pThis = this; auto pSame = pThis; pSame->mp_Map.f_Clear(); } // C a copy of a copy
-		DMibActorPhase(Destroy) void f_P14(CApp *_pThis) { _pThis->mp_Map.f_Clear(); } // W P14 a parameter named _pThis // STOPPED (the switch): the earlier implementation reported it; the local rule does not
+		DMibActorPhase(Destroy) void f_P14(CApp *_pThis) { _pThis->mp_Map.f_Clear(); } // C P14 a parameter named _pThis [impl85 R3 D6, section 10 (Decided not defects): a parameter of a phase function is acted on in its body, each call is judged; W before, the coordinator confirmed]
 		DMibActorPhase(Destroy) void f_P14C() { auto pThis = this; [pThis] { pThis->mp_Map.f_Clear(); }(); } // C a capture of a copy
 		DMibActorPhase(Destroy) void f_P14CI() { [pThis = this] { pThis->mp_Map.f_Clear(); }(); } // C an init capture of this
 		DMibActorPhase(Destroy) void f_X04() { mp_pThis->mp_Map.f_Clear(); } // W X04 another object through a member named mp_pThis

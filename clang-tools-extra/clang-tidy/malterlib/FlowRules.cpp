@@ -1822,6 +1822,12 @@ private:
   /// (ELocalRoot), by the instructions that make it, a closed switch.
   ELocalRoot localRootOf(const COperand &Operand, const ValueDecl *&Through,
                          llvm::DenseSet<unsigned> &Seen) const;
+  /// The root of what may be either \p Merged (none yet: nothing) or
+  /// \p Each: the same one; the function's own storage, which is always
+  /// allowed, joined with another is that other (what the other needs, the
+  /// whole needs); two other roots are any object.
+  static ELocalRoot localJoinRoots(std::optional<ELocalRoot> Merged,
+                                   ELocalRoot Each);
   /// What \p Operand is reached from, through members (pointer members
   /// too), elements, every pointer cast but to and from an integer, moves
   /// and forwards: the parameter it designates or points into (a
@@ -1864,7 +1870,9 @@ private:
   /// suspension, what can't be told).
   bool localUnchangedBetween(unsigned FromBlock, unsigned FromIndex,
                              unsigned ToBlock, unsigned ToIndex,
-                             llvm::ArrayRef<unsigned> Places) const;
+                             llvm::ArrayRef<unsigned> Places,
+                             llvm::ArrayRef<const CInstruction *> Allowed = {},
+                             bool bFirstOnEveryWay = true) const;
   /// DMibActorEntryCleared (names rule N4): whether \p Pointer of the
   /// object \p Collection designates (\p Member of it) is set to null on
   /// every way to the removal at \p Block, \p Index with nothing between
@@ -13243,6 +13251,82 @@ localPolymorphicClasses(ASTContext &Context) {
   return *Classes;
 }
 
+/// Whether an object of type \p From can reach, by DECLARED TYPES only, an
+/// object of one of \p Holders through the pointers and references it holds:
+/// through its members held by value, its bases, its arrays' elements and a
+/// closure's captures, a pointer or reference member reaches what its
+/// pointee is (a class, one derived from it in the unit or a base of it) and
+/// on through what that holds. A pointer to `void`, to a function or to
+/// what isn't complete reaches everything (a type-erased callable keeps
+/// one). What isn't a pointer, a reference or a class reaches nothing.
+static bool localTypeReaches(QualType From,
+                             llvm::ArrayRef<QualType> Holders,
+                             ASTContext &Context) {
+  auto Matches = [&](const CXXRecordDecl *Class) {
+    return llvm::any_of(Holders, [&](QualType Target) {
+      const CXXRecordDecl *Each = Target->getAsCXXRecordDecl();
+      if (!Each)
+        return Context.hasSameUnqualifiedType(Context.getCanonicalTagType(Class),
+                                              Target);
+      Each = Each->getDefinition() ? Each->getDefinition() : Each;
+      return Each->getCanonicalDecl() == Class->getCanonicalDecl() ||
+             (Class->hasDefinition() && Each->hasDefinition() &&
+              (Class->isDerivedFrom(Each) || Each->isDerivedFrom(Class)));
+    });
+  };
+  llvm::SmallVector<std::pair<QualType, bool>, 16> Work{{From, false}};
+  llvm::DenseSet<std::pair<const clang::Type *, unsigned>> Seen;
+  while (!Work.empty()) {
+    QualType Type = Work.back().first;
+    const bool bPointee = Work.back().second;
+    Work.pop_back();
+    if (Type.isNull())
+      continue;
+    Type = Context.getBaseElementType(Type.getNonReferenceType())
+               .getCanonicalType();
+    if (!Seen.insert({Type.getTypePtr(), bPointee ? 1u : 0u}).second)
+      continue;
+    // A pointer member's pointee: what it is, and what that holds.
+    if (const clang::Type *Pointee = Type->getPointeeOrArrayElementType();
+        Type->isPointerType() || Type->isMemberPointerType()) {
+      if (Type->isMemberPointerType() || Pointee->isVoidType() ||
+          Pointee->isFunctionType() || Pointee->isIncompleteType())
+        return true;
+      Work.push_back({QualType(Pointee, 0), true});
+      continue;
+    }
+    if (bPointee && llvm::any_of(Holders, [&](QualType Target) {
+          return Context.hasSameUnqualifiedType(Target, Type);
+        }))
+      return true;
+    const CXXRecordDecl *Class = Type->getAsCXXRecordDecl();
+    if (!Class || !Class->hasDefinition())
+      continue;
+    Class = Class->getDefinition();
+    if (bPointee) {
+      if (Matches(Class))
+        return true;
+      // (What a pointer to a polymorphic class points to may be of a class
+      // derived from it.)
+      if (Class->isPolymorphic())
+        for (const CXXRecordDecl *Derived : localPolymorphicClasses(Context))
+          if (Derived->isDerivedFrom(Class))
+            Work.push_back({Context.getCanonicalTagType(Derived), true});
+    }
+    for (const CXXBaseSpecifier &Base : Class->bases())
+      Work.push_back({Base.getType(), bPointee});
+    for (const FieldDecl *Field : Class->fields()) {
+      const QualType Held = Field->getType();
+      // (A reference member refers to what its type is.)
+      if (Held->isReferenceType())
+        Work.push_back({Held.getNonReferenceType(), true});
+      else
+        Work.push_back({Held, bPointee});
+    }
+  }
+  return false;
+}
+
 /// Whether \p Class (or a base of it) has a data member that holds an
 /// annotated member or a phase flag BY VALUE (itself, an element of an array
 /// member, or what such a member holds by value): not through a pointer or
@@ -13563,7 +13647,8 @@ static bool localInPlaceArgumentIsThis(const ParmVarDecl *Parameter,
 
 /// Whether \p Local is a local pointer variable that is never pointed
 /// elsewhere: every use of it in \p Body reads its value (a load), or
-/// copies it into a closure.
+/// captures it into a closure (by copy, or by reference: what the closure
+/// does with it is in the walk, its body being in \p Body).
 static bool localNeverRepointed(const VarDecl *Local, const Stmt *Body,
                                 ASTContext &Context) {
   if (!Body)
@@ -13573,6 +13658,17 @@ static bool localNeverRepointed(const VarDecl *Local, const Stmt *Body,
     const Stmt *Each = Work.pop_back_val();
     if (!Each)
       continue;
+    if (const auto *Lambda = dyn_cast<LambdaExpr>(Each)) {
+      // (The captures' initializations, then the body.)
+      for (const auto &[Capture, Init] :
+           llvm::zip(Lambda->captures(), Lambda->capture_inits()))
+        if (!(Capture.capturesVariable() &&
+              Capture.getCapturedVar() == Local &&
+              Capture.getCaptureKind() == LCK_ByRef))
+          Work.push_back(Init);
+      Work.push_back(Lambda->getBody());
+      continue;
+    }
     if (const auto *Ref = dyn_cast<DeclRefExpr>(Each);
         Ref && Ref->getDecl() == Local) {
       const auto Parents = Context.getParents(*Ref);
@@ -13585,6 +13681,83 @@ static bool localNeverRepointed(const VarDecl *Local, const Stmt *Body,
       Work.push_back(Child);
   }
   return true;
+}
+
+/// Of a local pointer \p Local of \p Body that is only read, captured, or
+/// given a whole new value (its initializer and assignments): the annotated
+/// member every value it is given that isn't null is the address of, and
+/// whether each of them is of `this` (localDesignatesThis). Nothing when it
+/// is changed otherwise (a step, its address taken), given what isn't such
+/// an address, or the addresses of different members. (D2: a closure that
+/// runs in place capturing it by reference reads one of those values.)
+static std::optional<std::pair<const FieldDecl *, bool>>
+localStoredMemberOf(const VarDecl *Local, const Stmt *Body,
+                    ASTContext &Context) {
+  if (!Local || !Body || !Local->getType()->isPointerType())
+    return std::nullopt;
+  const FieldDecl *Member = nullptr;
+  bool bThis = true, bFailed = false;
+  // A value given to it: null, or the address of an annotated member.
+  auto Given = [&](const Expr *Value) {
+    if (!Value)
+      return;
+    Value = Value->IgnoreParenImpCasts();
+    if (Value->isNullPointerConstant(Context,
+                                     Expr::NPC_ValueDependentIsNotNull))
+      return;
+    const auto *Address = dyn_cast<UnaryOperator>(Value);
+    const auto *Named =
+        Address && Address->getOpcode() == UO_AddrOf
+            ? dyn_cast<MemberExpr>(Address->getSubExpr()->IgnoreParenImpCasts())
+            : nullptr;
+    const auto *Field =
+        Named ? dyn_cast<FieldDecl>(Named->getMemberDecl()) : nullptr;
+    if (!Field || !localEntriesPhases(Field) || (Member && Member != Field)) {
+      bFailed = true;
+      return;
+    }
+    Member = Field;
+    bThis &= localDesignatesThis(Named->getBase());
+  };
+  Given(Local->getInit());
+  llvm::SmallVector<const Stmt *, 32> Work{Body};
+  while (!Work.empty() && !bFailed) {
+    const Stmt *Each = Work.pop_back_val();
+    if (!Each)
+      continue;
+    if (const auto *Lambda = dyn_cast<LambdaExpr>(Each)) {
+      for (const auto &[Capture, Init] :
+           llvm::zip(Lambda->captures(), Lambda->capture_inits()))
+        if (!(Capture.capturesVariable() &&
+              Capture.getCapturedVar() == Local))
+          Work.push_back(Init);
+      Work.push_back(Lambda->getBody());
+      continue;
+    }
+    if (const auto *Assign = dyn_cast<BinaryOperator>(Each);
+        Assign && Assign->getOpcode() == BO_Assign) {
+      if (const auto *Ref =
+              dyn_cast<DeclRefExpr>(Assign->getLHS()->IgnoreParenImpCasts());
+          Ref && Ref->getDecl() == Local) {
+        Given(Assign->getRHS());
+        Work.push_back(Assign->getRHS());
+        continue;
+      }
+    }
+    if (const auto *Ref = dyn_cast<DeclRefExpr>(Each);
+        Ref && Ref->getDecl() == Local) {
+      const auto Parents = Context.getParents(*Ref);
+      const auto *Read =
+          Parents.empty() ? nullptr : Parents[0].get<ImplicitCastExpr>();
+      if (!Read || Read->getCastKind() != CK_LValueToRValue)
+        bFailed = true;
+    }
+    for (const Stmt *Child : Each->children())
+      Work.push_back(Child);
+  }
+  if (bFailed || !Member)
+    return std::nullopt;
+  return std::make_pair(Member, bThis);
 }
 
 /// Whether \p Local is a local reference, or a pointer that is never pointed
@@ -14597,7 +14770,42 @@ const char *CVerification::localOwnedKey(unsigned Block, unsigned Index,
       llvm::SmallVector<unsigned, 4> Places(Slots.begin(), Slots.end());
       Places.append(KeyChain.begin(), KeyChain.end());
       Places.append(AddChain.begin(), AddChain.end());
-      if (localUnchangedBetween(B, I, Block, Index, Places))
+      if (!localUnchangedBetween(B, I, Block, Index, Places))
+        continue;
+      // And from each fresh write of the key to the addition: the key it
+      // adds by is the one made fresh for that collection (the copies' own
+      // makings and the fresh writes aren't changes).
+      llvm::SmallVector<const CInstruction *, 8> Makings(KeyWrites.begin(),
+                                                         KeyWrites.end());
+      for (const unsigned Variable : Places)
+        for (const CInstruction *Each : Writes.lookup(Variable))
+          if (llvm::is_contained(KeyChain, Variable) ||
+              llvm::is_contained(AddChain, Variable))
+            Makings.push_back(Each);
+      // (The collection's own functions called on it, another addition by
+      // the key among them, act on the collection only.)
+      for (const CBlock &Each : IR.Blocks)
+        for (const CInstruction &Call : Each.Instructions) {
+          const auto *Own = dyn_cast_or_null<CXXMethodDecl>(Call.Declaration);
+          llvm::SmallVector<std::pair<unsigned, const void *>, 4> On;
+          llvm::SmallVector<unsigned, 2> OnSlots;
+          if (Call.Op == EOp::Call && Own &&
+              Own->isImplicitObjectMemberFunction() && !Call.Operands.empty() &&
+              Own->getParent()->getCanonicalDecl() ==
+                  Adder->getParent()->getCanonicalDecl() &&
+              localDesignation(Call.Operands[0], On, OnSlots) &&
+              On == Collection)
+            Makings.push_back(&Call);
+        }
+      const bool bFreshKept = llvm::all_of(KeyWrites, [&](const CInstruction *Write) {
+        for (unsigned WB = 0; WB < IR.Blocks.size(); ++WB)
+          for (unsigned WI = 0; WI < IR.Blocks[WB].Instructions.size(); ++WI)
+            if (&IR.Blocks[WB].Instructions[WI] == Write)
+              return localUnchangedBetween(WB, WI, B, I, Places, Makings,
+                                           /*bFirstOnEveryWay=*/false);
+        return false;
+      });
+      if (bFreshKept)
         return "owned-key";
     }
   return Fail(9);
@@ -14605,13 +14813,15 @@ const char *CVerification::localOwnedKey(unsigned Block, unsigned Index,
 
 bool CVerification::localUnchangedBetween(
     unsigned FromBlock, unsigned FromIndex, unsigned ToBlock,
-    unsigned ToIndex, llvm::ArrayRef<unsigned> Places) const {
+    unsigned ToIndex, llvm::ArrayRef<unsigned> Places,
+    llvm::ArrayRef<const CInstruction *> Allowed, bool bFirstOnEveryWay) const {
   // On every way to the removal, the addition first: the removal's block
-  // isn't reached from the entry without it.
+  // isn't reached from the entry without it. (\p bFirstOnEveryWay false:
+  // only what lies between on the ways from one to the other.)
   if (FromBlock == ToBlock) {
     if (FromIndex >= ToIndex)
       return false;
-  } else {
+  } else if (bFirstOnEveryWay) {
     llvm::SmallVector<unsigned, 16> Work{0};
     llvm::DenseSet<unsigned> Seen{0};
     while (!Work.empty()) {
@@ -14729,13 +14939,44 @@ bool CVerification::localUnchangedBetween(
       return true;
     });
   };
+  // Whether an object of type \p Held reaches, through the pointers and
+  // references it holds (by declared types: localTypeReaches), what holds a
+  // tracked variable that something but the function can reach (not a local
+  // whose address isn't taken): the variable's own type, its object's, and
+  // each between.
+  auto ReachesTracked = [&](QualType Held) {
+    llvm::SmallVector<QualType, 8> Holders;
+    for (const unsigned Place : Places) {
+      if (RootOf(Place) == ERoot::Local && !Escapes(Place))
+        continue;
+      for (int At = static_cast<int>(Place); At >= 0; At = Solver.parentOf(At))
+        if (const QualType Type = Solver.placeType(static_cast<unsigned>(At));
+            !Type.isNull())
+          Holders.push_back(Type);
+    }
+    return !Holders.empty() && !Held.isNull() &&
+           localTypeReaches(Held, Holders, Context);
+  };
   // THE CLOBBERS, by declarations: a store into it (or through a pointer);
   // a call that may change it (given it, or what holds it, by a changeable
   // reference or pointer, or a non-const member function of what holds it;
   // any call for a variable of static storage), an indirect call, a
-  // suspension, code that can't be told.
+  // suspension, code that can't be told; a call given an object that
+  // reaches it by the pointers and references the object's declared type
+  // holds (a non-const member function called on it, given by a changeable
+  // reference or pointer or by value, a closure called), and the end of such
+  // an object by a destructor that isn't trivial.
   auto Clobbers = [&](const CInstruction &Made) {
     switch (Made.Op) {
+    case EOp::Ends:
+      return llvm::any_of(Made.Ends, [&](const CEnd &Ended) {
+        const auto *Destructor =
+            dyn_cast_or_null<CXXDestructorDecl>(Ended.Destructor);
+        return Destructor && !Destructor->isTrivial() &&
+               (Ended.Object.Kind == EOperand::Place ||
+                Ended.Object.Kind == EOperand::Object) &&
+               ReachesTracked(Solver.placeType(Ended.Object.Id));
+      });
     case EOp::Store:
       if (Made.Target.Kind == EOperand::Place ||
           Made.Target.Kind == EOperand::Object)
@@ -14758,29 +14999,47 @@ bool CVerification::localUnchangedBetween(
                   !isa<CXXConstructorDecl>(Method)
               ? 1
               : 0;
+      // (A swap, an exchange, a move or a forward the lists name acts on what
+      // it is given only, not through it.)
+      const bool bOnlyGiven =
+          listedMoveOrForward(Callee) ||
+          (Callee->getIdentifier() && (isSwapFunction(Callee->getName()) ||
+                                       isExchangeFunction(Callee->getName())));
       for (unsigned k = 0; k < Made.Operands.size(); ++k) {
-        bool bChangeable = false;
-        if (k < Offset)
+        // (Changeable: it may be changed. Reaching: what it holds by pointer
+        // or reference may be changed through it: also given by value, and
+        // a closure's call, const or not.)
+        bool bChangeable = false, bReaching = false;
+        if (k < Offset) {
           bChangeable = !Method->isConst();
-        else if (k - Offset < Callee->getNumParams()) {
+          bReaching = bChangeable || Method->getParent()->isLambda();
+        } else if (k - Offset < Callee->getNumParams()) {
           const QualType Type = Callee->getParamDecl(k - Offset)->getType();
           bChangeable = (Type->isReferenceType() &&
                          !Type.getNonReferenceType().isConstQualified()) ||
                         (Type->isPointerType() &&
                          !Type->getPointeeType().isConstQualified());
+          bReaching = bChangeable || (!Type->isReferenceType() &&
+                                      !Type->isPointerType() &&
+                                      Type->getAsCXXRecordDecl());
         } else
-          bChangeable = true;
-        if (!bChangeable)
+          bChangeable = bReaching = true;
+        bReaching &= !bOnlyGiven;
+        if (!bChangeable && !bReaching)
           continue;
         const COperand &Given = Made.Operands[k];
         if (Given.Kind == EOperand::Place || Given.Kind == EOperand::Address ||
             Given.Kind == EOperand::Object) {
-          if (llvm::any_of(Places, [&](unsigned Place) {
+          if (bChangeable && llvm::any_of(Places, [&](unsigned Place) {
                 return Covers(Given.Id, Place);
               }))
             return true;
+          if (bReaching && ReachesTracked(Solver.placeType(Given.Id)))
+            return true;
           continue;
         }
+        if (!bChangeable)
+          continue;
         // Given what a register designates: of `this`, what `this` holds may
         // change; anything else may designate any object but the
         // function's locals that aren't taken.
@@ -14821,7 +15080,6 @@ bool CVerification::localUnchangedBetween(
     case EOp::Throw:
     case EOp::InitDone:
     case EOp::Decl:
-    case EOp::Ends:
     case EOp::Unwound:
     case EOp::EndLife:
     case EOp::Param:
@@ -14841,7 +15099,8 @@ bool CVerification::localUnchangedBetween(
     const unsigned Begin = bFrom ? FromIndex + 1 : 0;
     const unsigned End = bTo ? ToIndex : Instructions.size();
     for (unsigned I = Begin; I < End; ++I)
-      if (Clobbers(Instructions[I]))
+      if (!llvm::is_contained(Allowed, &Instructions[I]) &&
+          Clobbers(Instructions[I]))
         return false;
   }
   return true;
@@ -15357,6 +15616,16 @@ bool CVerification::localTaken(unsigned Place) const {
 }
 
 CVerification::ELocalRoot
+CVerification::localJoinRoots(std::optional<ELocalRoot> Merged,
+                              ELocalRoot Each) {
+  if (!Merged || *Merged == Each || *Merged == ELocalRoot::Own)
+    return Each;
+  if (Each == ELocalRoot::Own)
+    return *Merged;
+  return ELocalRoot::Other;
+}
+
+CVerification::ELocalRoot
 CVerification::localRootOf(const COperand &Operand, const ValueDecl *&Through,
                            llvm::DenseSet<unsigned> &Seen) const {
   switch (Operand.Kind) {
@@ -15427,7 +15696,7 @@ CVerification::localRootOf(const COperand &Operand, const ValueDecl *&Through,
       std::optional<ELocalRoot> Arms;
       for (const COperand &Arm : Made.Operands) {
         const ELocalRoot Each = localRootOf(Arm, Through, Seen);
-        Arms = !Arms || *Arms == Each ? Each : ELocalRoot::Other;
+        Arms = localJoinRoots(Arms, Each);
       }
       Root = Arms.value_or(ELocalRoot::Other);
       break;
@@ -15482,17 +15751,21 @@ CVerification::localRootOf(const COperand &Operand, const ValueDecl *&Through,
         } else if ((Slot.Root == ERoot::Local && Slot.Path.empty()) ||
                    Slot.Root == ERoot::Temporary) {
           // A local pointer of the body that nothing else takes (its address
-          // isn't used): what every store into it gives.
+          // isn't used): what every store into it gives (a null pointer
+          // designates no object).
           if (!Seen.insert(Made.Target.Id | 0x80000000u).second ||
               localTaken(Made.Target.Id))
             break;
           std::optional<ELocalRoot> Stored;
           for (const CInstruction *Write : Writes.lookup(Made.Target.Id)) {
+            if (Write->Op == EOp::Store && !Write->Operands.empty() &&
+                Write->Operands[0].Kind == EOperand::Null)
+              continue;
             const ELocalRoot Each =
                 Write->Op == EOp::Store && !Write->Operands.empty()
                     ? localRootOf(Write->Operands[0], Through, Seen)
                     : ELocalRoot::Other;
-            Stored = !Stored || *Stored == Each ? Each : ELocalRoot::Other;
+            Stored = localJoinRoots(Stored, Each);
           }
           Root = Stored.value_or(ELocalRoot::Other);
         } else if ((Slot.Root == ERoot::Local ||
@@ -15572,7 +15845,7 @@ CVerification::localRootOf(const COperand &Operand, const ValueDecl *&Through,
           if (returnsPartOfParameter(Part, i)) {
             const ELocalRoot Each =
                 localRootOf(Made.Operands[i + Offset], Through, Seen);
-            Of = !Of || *Of == Each ? Each : ELocalRoot::Other;
+            Of = localJoinRoots(Of, Each);
           }
         if (Of) {
           Root = *Of;
@@ -15645,7 +15918,7 @@ CVerification::localRootOf(const COperand &Operand, const ValueDecl *&Through,
     case EOp::Unknown:
       break;
     }
-    Found = !Found || *Found == Root ? Root : ELocalRoot::Other;
+    Found = localJoinRoots(Found, Root);
   }
   return Found.value_or(ELocalRoot::Other);
 }
@@ -16119,6 +16392,14 @@ static bool localRootWrittenOnce(ERootKind Kind, const Decl *Owner,
           if (const auto *Member = dyn_cast_or_null<MemberExpr>(Init);
               Member && Named(Member->getMemberDecl()))
             return true;
+          // (A local pointer the maker points only to null or to one member
+          // declared so, captured by reference: localUses.)
+          if (const auto *Maker =
+                  Local && Field && Field->getType()->isReferenceType()
+                      ? dyn_cast_or_null<FunctionDecl>(Local->getParentFunctionOrMethod())
+                      : nullptr;
+              Maker && localStoredMemberOf(Local, Maker->getBody(), Context))
+            return true;
         }
         // A parameter of a closure that runs in place given a name.
         llvm::SmallVector<
@@ -16360,6 +16641,14 @@ bool localRootJudged(const CFunctionIR &IR, ASTContext &Context,
         }
         if (const auto *Member = dyn_cast_or_null<MemberExpr>(Init);
             Member && Named(Member->getMemberDecl()))
+          return true;
+        // (A local pointer the maker points only to null or to one member
+        // declared so, captured by reference: localUses.)
+        if (const auto *Maker =
+                Local && Field && Field->getType()->isReferenceType()
+                    ? dyn_cast_or_null<FunctionDecl>(Local->getParentFunctionOrMethod())
+                    : nullptr;
+            Maker && localStoredMemberOf(Local, Maker->getBody(), Context))
           return true;
       }
       // A parameter of a closure that runs in place given a name.
@@ -16606,7 +16895,26 @@ void CVerification::localUses() {
       {
         CapturedNames[Field] = {Member, ELocalRoot::This};
         CapturedNames[Variable] = {Member, ELocalRoot::This};
+        continue;
       }
+      // A local pointer of the maker captured by reference that the maker
+      // points elsewhere, only ever to null or to the address of one
+      // annotated member: that member's name here (D2: the closure reads the
+      // value the maker's stores put there), of the own object when each is
+      // `this`'s, else of any object. (Stated limit: the store's order
+      // against the closure's calls isn't looked at.)
+      const auto *Maker =
+          Local ? dyn_cast_or_null<FunctionDecl>(
+                      Local->getParentFunctionOrMethod())
+                : nullptr;
+      if (Field->getType()->isReferenceType() && Maker)
+        if (const auto Stored =
+                localStoredMemberOf(Local, Maker->getBody(), Context)) {
+          const ELocalRoot Root =
+              Stored->second ? ELocalRoot::This : ELocalRoot::Other;
+          CapturedNames[Field] = {Stored->first, Root};
+          CapturedNames[Variable] = {Stored->first, Root};
+        }
     }
     // A parameter of a closure that runs in place is a local alias of what
     // each call gives it (D2): a name given at a call is that name here, of
@@ -16764,6 +17072,63 @@ void CVerification::localUses() {
       return Each.first == View && llvm::is_contained(Reaching, Each.second);
     });
   };
+  // Of a handle (an iterator, a view object, held by value): a whole
+  // assignment of it (its copy or move assignment operator called on it)
+  // replaces what it held, so a view of it reaches a use only on a way back
+  // from the use that meets no such assignment, or one that put that view
+  // there (localIteratorNameOf's "never assigned a whole new value", as a
+  // re-pointed pointer's stores). (The uses each view was given, once.)
+  llvm::DenseMap<unsigned, llvm::SmallVector<std::pair<CLocalView, CUse>, 4>>
+      HandleUsesGiven;
+  auto WholeAssignment = [&](const CInstruction &Made, unsigned Place) {
+    const auto *Method = dyn_cast_or_null<CXXMethodDecl>(Made.Declaration);
+    return Made.Op == EOp::Call && Method &&
+           (Method->isCopyAssignmentOperator() ||
+            Method->isMoveAssignmentOperator()) &&
+           !Made.Operands.empty() &&
+           (Made.Operands[0].Kind == EOperand::Place ||
+            Made.Operands[0].Kind == EOperand::Object) &&
+           Made.Operands[0].Id == Place;
+  };
+  auto HandleReaches = [&](unsigned Place, const CLocalView &View,
+                           const CUse &Use) {
+    // Back from the use: true when a way meets the entry, or an assignment
+    // that put the view, before any other assignment of the handle.
+    llvm::SmallVector<std::pair<unsigned, unsigned>, 8> Back{
+        {Use.Block, Use.Index}};
+    llvm::DenseSet<unsigned> Searched;
+    while (!Back.empty()) {
+      const auto [Block, Limit] = Back.pop_back_val();
+      bool bEnded = false;
+      for (unsigned I = Limit; I-- > 0;) {
+        const CInstruction &Made = IR.Blocks[Block].Instructions[I];
+        if (!WholeAssignment(Made, Place))
+          continue;
+        const auto &Stores = ViewStores.lookup(Place);
+        if (llvm::is_contained(Stores, std::make_pair(View, &Made)))
+          return true;
+        bEnded = true;
+        break;
+      }
+      if (bEnded)
+        continue;
+      if (Block == 0)
+        return true;
+      bool bPredecessor = false;
+      for (unsigned Other = 0; Other < IR.Blocks.size(); ++Other)
+        for (const CEdge &Edge : IR.Blocks[Other].Successors)
+          if (Edge.Block == Block) {
+            bPredecessor = true;
+            if (Searched.insert(Other).second)
+              Back.push_back(
+                  {Other, static_cast<unsigned>(
+                              IR.Blocks[Other].Instructions.size())});
+          }
+      if (!bPredecessor)
+        return true;
+    }
+    return false;
+  };
   auto AddPlace = [&](unsigned Place, const CLocalView &View,
                       const CInstruction *By = nullptr) {
     auto &Views = PlaceViews[Place];
@@ -16795,6 +17160,24 @@ void CVerification::localUses() {
       for (const auto &[LoadBlock, LoadIndex, Loaded] : LoadsAt.lookup(Place))
         if (StoredReaches(Place, View, LoadBlock, LoadIndex))
           AddRegister(Loaded, View);
+    // (A handle: each use the view reaches, once; a new assignment that
+    // puts it there can reach more.)
+    if (!bSlot) {
+      if (const auto Found = Uses.find(Place); Found != Uses.end())
+        for (const CUse &Use : Found->second) {
+          auto &Given = HandleUsesGiven[Place];
+          if (llvm::any_of(Given, [&](const auto &Each) {
+                return Each.first == View && Each.second.Block == Use.Block &&
+                       Each.second.Index == Use.Index &&
+                       Each.second.Operand == Use.Operand;
+              }) ||
+              !HandleReaches(Place, View, Use))
+            continue;
+          Given.push_back({View, Use});
+          Work.push_back({Use.Block, Use.Index, Use.Operand, View, bSlot});
+        }
+      return;
+    }
     if (!bNew)
       return;
     if (const auto Found = Uses.find(Place); Found != Uses.end())
@@ -18235,7 +18618,7 @@ void CVerification::localUses() {
         if (Method && Offset == 1 && Position == 1 &&
             (Method->isCopyAssignmentOperator() ||
              Method->isMoveAssignmentOperator())) {
-          StoreInto(Made.Operands[0], At, true);
+          StoreInto(Made.Operands[0], At, true, &Made);
           break;
         }
         // (Also by reference to const: a copy of it can be made there.)
@@ -18526,6 +18909,59 @@ void CVerification::localUses() {
   // object ended, made again or swapped as a whole takes its pointers with
   // its entries.)
   enum class EClearing : uint8_t { None, Stays, Assigned };
+  // What the pointer variable \p Variable designates (an address of it, a
+  // copy of that address, either of several) points to: of a local pointer
+  // nothing else takes, what every store into it gives (a null pointer
+  // designates no object); of a pointer member declared DMibOwnedPart, a
+  // part of its object; anything else, any object.
+  std::function<ELocalRoot(const COperand &, unsigned)> PointeeRoot =
+      [&](const COperand &Variable, unsigned Depth) -> ELocalRoot {
+    if (Depth >= 8)
+      return ELocalRoot::Other;
+    if (Variable.Kind == EOperand::Register) {
+      const auto Found = Definitions.find(Variable.Id);
+      if (Found == Definitions.end())
+        return ELocalRoot::Other;
+      std::optional<ELocalRoot> Each;
+      for (const auto &[Block, Index] : Found->second) {
+        const CInstruction &Made = IR.Blocks[Block].Instructions[Index];
+        const COperand *From =
+            Made.Op == EOp::Addr ? &Made.Target
+            : Made.Op == EOp::Move && Made.Operands.size() == 1
+                ? &Made.Operands[0]
+                : nullptr;
+        Each = localJoinRoots(Each, From ? PointeeRoot(*From, Depth + 1)
+                                         : ELocalRoot::Other);
+      }
+      return Each.value_or(ELocalRoot::Other);
+    }
+    if (Variable.Kind != EOperand::Place && Variable.Kind != EOperand::Address &&
+        Variable.Kind != EOperand::Object)
+      return ELocalRoot::Other;
+    const CPlace &Place = Solver.place(Variable.Id);
+    if (Place.Root == ERoot::Local && Place.Path.empty() &&
+        !localTaken(Variable.Id)) {
+      std::optional<ELocalRoot> Stored;
+      for (const CInstruction *Write : Writes.lookup(Variable.Id)) {
+        if (Write->Op == EOp::Store && !Write->Operands.empty() &&
+            Write->Operands[0].Kind == EOperand::Null)
+          continue;
+        const ValueDecl *Through = nullptr;
+        llvm::DenseSet<unsigned> Seen;
+        Stored = localJoinRoots(
+            Stored, Write->Op == EOp::Store && !Write->Operands.empty()
+                        ? localRootOf(Write->Operands[0], Through, Seen)
+                        : ELocalRoot::Other);
+      }
+      return Stored.value_or(ELocalRoot::Other);
+    }
+    if (!Place.Path.empty() && Place.Path.back().Kind == EStep::Field &&
+        localPartPointer(Place.Path.back().Declaration)) {
+      const ValueDecl *Through = nullptr;
+      return localPlaceRoot(Place, Place.Path.size() - 1, Through);
+    }
+    return ELocalRoot::Other;
+  };
   // A null pointer on every way to where it is read, which designates no
   // object, so an event on it acts on none: null (also converted), or a load
   // of a local pointer nothing else takes whose every store reaching the
@@ -18618,7 +19054,7 @@ void CVerification::localUses() {
             Write->Op == EOp::Store && !Write->Operands.empty()
                 ? localRootOf(Write->Operands[0], Through, Seen)
                 : ELocalRoot::Other;
-        Stored = !Stored || *Stored == Each ? Each : ELocalRoot::Other;
+        Stored = localJoinRoots(Stored, Each);
       }
       Root = Stored.value_or(ELocalRoot::Other);
     }
@@ -18946,7 +19382,19 @@ void CVerification::localUses() {
               continue;
             const ValueDecl *Through = nullptr;
             llvm::DenseSet<unsigned> Seen;
-            const ELocalRoot Root = localRootOf(Made.Operands[k], Through, Seen);
+            // (A pointer given by a reference or a pointer to const, which
+            // the function can't point elsewhere: it acts on what the pointer
+            // points to, which is judged.)
+            const QualType Given = Parameter->getType();
+            const QualType Referent =
+                Given->isReferenceType() ? Given.getNonReferenceType()
+                : Given->isPointerType() ? Given->getPointeeType()
+                                         : QualType();
+            const ELocalRoot Root =
+                !Referent.isNull() && Referent->isPointerType() &&
+                        Referent.isConstQualified()
+                    ? PointeeRoot(Made.Operands[k], 0)
+                    : localRootOf(Made.Operands[k], Through, Seen);
             if (OwnForPhaseCall(Root, Through))
               continue;
             const Stmt *At = Source(k) ? Source(k) : Made.Source;

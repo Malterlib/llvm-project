@@ -49,7 +49,7 @@ namespace NL
 			CMap const *pKept = &mp_A;
 			auto fG = [&pKept]() -> CMap const * { return pKept; };
 			const_cast<CMap *>(fG())->f_Clear(); // W (a by-reference capture: what the closure's member refers to)
-// CHECK-MESSAGES: :[[@LINE-1]]:4: warning: the const of a collection is cast away here, through a view the names rule can't follow to its name (names rule N1f)
+// CHECK-MESSAGES: :[[@LINE-1]]:4: warning: 'mp_A' is declared to lose entries only in Destroy, but the const of a view of it is cast away here (names rule N1f)
 		}
 		void f_L6()
 		{
