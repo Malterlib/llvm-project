@@ -15,7 +15,7 @@ void fg_TakeIterator(CMap::CIterator const &_It);
 void fg_TakeDeclared(DMibActorEntries(Destroy) CMap &_Items);
 struct CEntry { int m_Value = 0; };
 template <typename t_CData>
-struct DMibEntryContainer(t_CData) TCRing
+struct DMibEntryContainer(t_CData) DMibIntrusiveCollection TCRing
 {
 	DMibAddsEntry t_CData &f_InsertAfter(DMibUnlinksEntry t_CData *_pToInsert, t_CData *_pAfter);
 	DMibGivesEntry t_CData *f_GetFirst();

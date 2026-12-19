@@ -297,6 +297,22 @@ bool localUnlinksEntry(const FunctionDecl *Callee, unsigned iParameter,
          EListEffect::UnlinksEntry;
 }
 
+bool localIntrusiveCollection(const NamedDecl *Declared) {
+  QualType Type;
+  if (const auto *Function = dyn_cast_or_null<FunctionDecl>(Declared))
+    Type = Function->getReturnType();
+  else if (const auto *Value = dyn_cast_or_null<ValueDecl>(Declared))
+    Type = Value->getType();
+  if (Type.isNull())
+    return false;
+  Type = Type.getNonReferenceType();
+  if (Type->isPointerType())
+    Type = Type->getPointeeType();
+  while (const ArrayType *Array = Type->getAsArrayTypeUnsafe())
+    Type = Array->getElementType();
+  return intrusiveCollection(Type->getAsCXXRecordDecl());
+}
+
 bool localUnlinksAnyEntry(const FunctionDecl *Callee) {
   if (!Callee)
     return false;

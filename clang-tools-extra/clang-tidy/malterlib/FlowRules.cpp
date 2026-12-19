@@ -1803,6 +1803,8 @@ private:
   /// reached through (THE "NOT CHANGED SINCE" PASS's designations).
   bool localLinkedWithin(const CLocalView &View, const COperand &Receiving,
                          unsigned Block, unsigned Index) const;
+  /// The member a call's object \p Receiving is (past its bases), or null.
+  const FieldDecl *localReceivingMember(const COperand &Receiving) const;
   struct CLocalFinding {
     const Stmt *At = nullptr;
     SourceLocation Anchor;
@@ -14457,6 +14459,20 @@ bool CVerification::localTakenFrom(
   return false;
 }
 
+const FieldDecl *
+CVerification::localReceivingMember(const COperand &Receiving) const {
+  llvm::SmallVector<std::pair<unsigned, const void *>, 8> To;
+  llvm::SmallVector<unsigned, 4> Slots;
+  if (!localDesignation(Receiving, To, Slots))
+    return nullptr;
+  while (To.size() > 1 && To.back().first == 3)
+    To.pop_back();
+  return To.size() > 1 && To.back().first == 1
+             ? dyn_cast_or_null<FieldDecl>(
+                   static_cast<const Decl *>(To.back().second))
+             : nullptr;
+}
+
 bool CVerification::localLinkedWithin(const CLocalView &View,
                                       const COperand &Receiving,
                                       unsigned Block, unsigned Index) const {
@@ -14490,8 +14506,12 @@ bool CVerification::localLinkedWithin(const CLocalView &View,
         dyn_cast_or_null<FieldDecl>(static_cast<const Decl *>(To.back().second));
     const auto *Collection = dyn_cast_or_null<FieldDecl>(
         static_cast<const Decl *>(From.back().second));
+    // (An intrusive collection's entry linked elsewhere is unlinked from it,
+    // whatever the receiving member is declared: only an owning collection's
+    // entry stays in it.)
     bWithin = Holding && Collection &&
-              entriesOfDeclaration(Holding) == Collection;
+              entriesOfDeclaration(Holding) == Collection &&
+              !localIntrusiveCollection(Collection);
   }
   if (!bWithin)
     return false;
@@ -18469,13 +18489,34 @@ void CVerification::localUses() {
                      "they may remove (names rule N1a)");
           break;
         }
-        // Linked again into the collection it is an entry of (or into a
-        // member of the same object declared to hold that collection's
-        // entries): it stays in it.
-        if (!bActor && Offset == 1 && !Made.Operands.empty() &&
+        // Linked again into the collection it is an entry of (or, of an
+        // owning collection, into a member of the same object declared to
+        // hold that collection's entries): it stays in it.
+        const bool bLinking = !bActor && Offset == 1 && !Made.Operands.empty();
+        if (bLinking &&
             localLinkedWithin(View, Made.Operands[0], Block, Index)) {
           Trace(At, "N1a allowed linked-within");
           break;
+        }
+        // An owning collection (a map, a pool) keeps the entry whatever is
+        // linked: the list it is linked into holds a view of it, and must
+        // say so (DMibActorEntriesOf), else the annotation is lost there. An
+        // intrusive collection loses the entry: its removal, below.
+        if (bLinking && !localIntrusiveCollection(View.Declared)) {
+          if (const FieldDecl *Holding =
+                  localReceivingMember(Made.Operands[0])) {
+            if (!View.bClearedOnly)
+              Record(Block, Index, Made.Source, Holding,
+                     "'" + Holding->getNameAsString() +
+                         "' is given an entry of '" +
+                         View.Declared->getNameAsString() +
+                         "' but isn't declared DMibActorEntriesOf(" +
+                         View.Declared->getNameAsString() +
+                         "), so what it holds isn't verified when '" +
+                         View.Declared->getNameAsString() +
+                         "' loses it (names rule N1d)");
+            break;
+          }
         }
         NeedsAuthority(Made.Source,
                        "loses an entry to '" + Target->getNameAsString() +

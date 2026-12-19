@@ -13,8 +13,11 @@
 
 namespace NUnlinking
 {
+	// (An intrusive list: it links the entries it is given, which are then no longer in the list they were in; the
+	// refinement of impl88: an entry of an OWNING collection linked into a list stays in its collection, whose
+	// removal that isn't. See mal250-a83-intrusive-linking.cpp.)
 	template <typename t_CData>
-	struct TCLinkedList
+	struct DMibIntrusiveCollection TCLinkedList
 	{
 		struct CIterator
 		{

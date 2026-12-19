@@ -88,6 +88,13 @@ bool localUnlinksEntry(const FunctionDecl *Callee, unsigned iParameter,
                        const CLocalEntriesConfig &Config,
                        const ASTContext &Context);
 
+/// Whether the collection \p Declared (a member, a variable, a parameter or a
+/// function's result, by value, a reference or a pointer) is of a class
+/// declared `DMibIntrusiveCollection`: it links the objects it is given and
+/// never owns them, so an entry of it linked into another list is unlinked
+/// from it. Any other collection owns its entries.
+bool localIntrusiveCollection(const NamedDecl *Declared);
+
 /// Whether a parameter of \p Callee unlinks the entry it is given: declared
 /// `DMibUnlinksEntry`, or named by the lists' EntryUnlinkingMethods (of any
 /// argument: the roots the local rule judges).

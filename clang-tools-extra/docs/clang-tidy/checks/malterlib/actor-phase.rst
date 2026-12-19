@@ -1319,8 +1319,15 @@ new are events by their kind, with no declaration.
 Unlinking is declared too. A parameter declared ``DMibUnlinksEntry`` (an
 intrusive list's linking and removing functions; ``EntryUnlinkingMethods`` for
 lists that can't be annotated) unlinks what it is given from whatever list it is
-in. Given an entry of a ``DMibActorEntries`` collection, the call is that
-collection's removal, judged by the caller's authority. A parameter of the
+in. Given an entry of a ``DMibActorEntries`` collection that is an intrusive
+collection (its class is declared ``DMibIntrusiveCollection``), the call is that
+collection's removal, judged by the caller's authority: the example below. A
+collection that owns its entries (a map, a pool) keeps an entry that is linked
+into a list: that list then holds a view of the entry, and is reported when it
+isn't declared ``DMibActorEntriesOf`` of the collection (section 11): "'mp_Idle'
+is given an entry of 'mp_Pool' but isn't declared DMibActorEntriesOf(mp_Pool)".
+A list declared ``DMibActorEntriesOf`` an intrusive collection doesn't change
+that: an entry linked into it is out of the intrusive collection. A parameter of the
 function (by reference or pointer) given to it must be declared
 ``DMibUnlinksEntry`` itself, so that its callers are judged in turn; else it is
 reported there. A parameter declared ``DMibActorEntriesOf(Member)`` needs no
@@ -1334,7 +1341,7 @@ are the collection's), stays in it: no removal.
    namespace NDocLink
    {
      template <typename t_CValue>
-     struct TCLinkedList
+     struct DMibIntrusiveCollection TCLinkedList
      {
        t_CValue &f_GetFirst();
        t_CValue &f_GetLast();
