@@ -54,6 +54,9 @@
 #define DMibReturnsNew [[clang::annotate("malterlib-returns-new")]]
 #define DMibOwnedPart [[clang::annotate("malterlib-owned-part")]]
 #define DMibUnverified [[clang::annotate("malterlib-unverified")]]
+// An integer or pointer parameter of a conversion between integers and addresses whose origin the checks don't follow
+// (fg_UncheckedAddress, fg_UncheckedInteger).
+#define DMibUncheckedAddress [[clang::annotate("malterlib-unchecked-address")]]
 
 namespace std
 {

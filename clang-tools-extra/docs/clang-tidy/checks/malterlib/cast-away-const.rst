@@ -166,6 +166,23 @@ container_of, placement storage) whose declarations are taken as given (see
 :doc:`malterlib-actor-phase <actor-phase>`). Its callers are judged as
 anywhere else, and its constructor initializers are not its body.
 
+``DMibUncheckedAddress`` (``[[clang::annotate("malterlib-unchecked-address")]]``)
+on an integer or pointer parameter is the explicit opt-out of the platform
+layer's conversions between integers and addresses whose origin the check
+doesn't follow, ``fg_UncheckedAddress<T *>(umint _Value)`` and
+``fg_UncheckedInteger(T const volatile *_pValue)`` (beside ``fg_Unannotated``
+and ``DMibUnverified``). Callers give such a parameter any integer, or any
+pointer, also to const. In the declaring function's own body the cast of that
+parameter to a pointer is no site; an integer computed from it, or the
+parameter reached through a capture, is judged as anywhere. What such a
+function gives back keeps nothing of the opt-out: a pointer result is a
+mutable pointer of unknown origin, as an external function's, and an integer
+result is an integer that isn't declared, so a pointer to non-const made from
+it, or giving it to an integer declared ``DMibCastsAwayConst``, is reported.
+On anything but an integer or pointer parameter (a reference, a class, a
+``bool``, a function, a member) the annotation is a misuse, reported at the
+declaration, and credits nothing.
+
 Enabling the check
 ------------------
 

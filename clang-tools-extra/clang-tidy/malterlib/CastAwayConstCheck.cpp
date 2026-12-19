@@ -1102,6 +1102,9 @@ public:
            name(D) + " directly, or keep the view const";
   }
   void judgeMisuse(const Decl *D);
+  /// DMibUncheckedAddress where it isn't for: anything but an integer or
+  /// pointer parameter, reported once at the written declaration.
+  void judgeUncheckedAddressMisuse(const Decl *D);
   void judgeOverride(const CXXMethodDecl *Override);
   void judgeFunctionReference(const Expr *Ref, const FunctionDecl *Function);
   /// Whether naming \p Function other than as a call is reported: a
@@ -1811,8 +1814,10 @@ bool CCastAwayConstAnalysis::inPattern(StringRef *Reason) const {
 
 void CCastAwayConstAnalysis::judgeDeclaration(const Decl *D) {
   // A declaration with the annotation where it isn't for, or misused (2.1).
-  if (D->hasAttrs() && D->hasAttr<AnnotateAttr>())
+  if (D->hasAttrs() && D->hasAttr<AnnotateAttr>()) {
     judgeMisuse(D);
+    judgeUncheckedAddressMisuse(D);
+  }
   if (const auto *Record = dyn_cast<RecordDecl>(D);
       Record && Record->isUnion() && Record->isThisDeclarationADefinition())
     judgeUnion(Record);
@@ -2153,6 +2158,48 @@ void CCastAwayConstAnalysis::judgeMisuse(const Decl *D) {
   }
   if (const std::string Text = misuse(D); !Text.empty())
     Check->report(Loc, Text, SM);
+}
+
+void CCastAwayConstAnalysis::judgeUncheckedAddressMisuse(const Decl *D) {
+  const bool Written = llvm::any_of(
+      D->specific_attrs<AnnotateAttr>(), [](const AnnotateAttr *Attribute) {
+        return Attribute->getAnnotation() == AnnotationUncheckedAddress &&
+               !Attribute->isInherited();
+      });
+  if (!Written)
+    return;
+  const auto *Parameter = dyn_cast<ParmVarDecl>(D);
+  if (Parameter) {
+    const QualType Type = Parameter->getType();
+    // A type that names a template parameter: judged in each instantiation.
+    if (Type->isPointerType() || isIntegerType(Type) || Type->isDependentType())
+      return;
+  }
+  // Once, at the written declaration: an instantiation reports at the same
+  // location as what it is made from.
+  const SourceLocation Loc = reportAt(D->getLocation());
+  if (Loc.isInvalid())
+    return;
+  const auto *Named = dyn_cast<NamedDecl>(D);
+  const std::string Name = Named ? name(Named) : "''";
+  const StringRef For =
+      "the annotation is for an integer or pointer parameter of a conversion "
+      "between integers and addresses (fg_UncheckedAddress, "
+      "fg_UncheckedInteger), which is a misuse: it credits nothing";
+  if (Parameter)
+    Check->report(Loc,
+                  Name +
+                      " is declared DMibUncheckedAddress, but it is "
+                      "neither an integer nor a pointer; " +
+                      For.str(),
+                  SM);
+  else
+    Check->report(Loc,
+                  Name +
+                      " is declared DMibUncheckedAddress, but it isn't a "
+                      "parameter; " +
+                      For.str(),
+                  SM);
 }
 
 void CCastAwayConstAnalysis::judgeOverride(const CXXMethodDecl *Override) {
@@ -4607,6 +4654,21 @@ void CCastAwayConstAnalysis::judgeConversion(const CastExpr *Cast,
     // site.
     if (nonDefaultAddressSpace(Cast->getType()))
       return;
+    // The cast of an integer parameter declared DMibUncheckedAddress in its
+    // own function's body (`fg_UncheckedAddress`): the platform layer's
+    // explicit conversion of an address whose origin isn't followed, no site.
+    // Only the parameter itself, never through a capture.
+    if (const auto *Reference =
+            dyn_cast<DeclRefExpr>(Operand->IgnoreParenImpCasts());
+        Reference && !Reference->refersToEnclosingVariableOrCapture()) {
+      if (const auto *Parameter = dyn_cast<ParmVarDecl>(Reference->getDecl());
+          Parameter && isIntegerType(Parameter->getType()) &&
+          uncheckedAddressParameter(Parameter)) {
+        list(Cast, Loc, Operand, "integer-to-pointer", "not-a-site",
+             "unchecked-address");
+        return;
+      }
+    }
     break;
   case castaway::EConversion::BitCastLoad:
     if (Node.Syntax != castaway::ECastSyntax::BuiltinBitCast)

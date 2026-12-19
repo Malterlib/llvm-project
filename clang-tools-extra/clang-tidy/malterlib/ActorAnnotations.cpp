@@ -1111,6 +1111,13 @@ bool unverifiedFunction(const FunctionDecl *Function) {
          statedFact(Function->getCanonicalDecl(), AnnotationUnverified);
 }
 
+bool uncheckedAddressParameter(const ParmVarDecl *Parameter) {
+  const auto *Function =
+      Parameter ? dyn_cast<FunctionDecl>(Parameter->getDeclContext()) : nullptr;
+  return Function && parameterFact(Function, Parameter->getFunctionScopeIndex(),
+                                   AnnotationUncheckedAddress);
+}
+
 bool ownedPartMember(const FieldDecl *Field) {
   return Field && statedFact(Field, AnnotationOwnedPart) &&
          ownedPartCandidate(Field);

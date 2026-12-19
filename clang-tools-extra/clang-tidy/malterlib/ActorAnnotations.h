@@ -109,6 +109,13 @@ inline constexpr llvm::StringLiteral AnnotationDropsAnnotation =
 /// declarations as for any function.
 inline constexpr llvm::StringLiteral AnnotationUnverified =
     "malterlib-unverified";
+/// On an integer or pointer parameter: the function converts it between an
+/// integer and an address whose origin the checks don't follow
+/// (DMibUncheckedAddress; `fg_UncheckedAddress`, `fg_UncheckedInteger`):
+/// callers give it any integer (or pointer), and in the function's own body
+/// the cast of that parameter is no site of malterlib-cast-away-const.
+inline constexpr llvm::StringLiteral AnnotationUncheckedAddress =
+    "malterlib-unchecked-address";
 /// On a data member of pointer type (or an array of pointers): what it points
 /// to belongs to the object, living at least as long as the object holds it
 /// (unique or shared ownership), and is a part of it for every rule
@@ -258,6 +265,9 @@ bool dropsAnnotation(const FunctionDecl *Function);
 /// (the rows unverifiedSkips names, and malterlib-cast-away-const's sites in
 /// it); its callers are checked against them.
 bool unverifiedFunction(const FunctionDecl *Function);
+/// Whether \p Parameter, or the parameter of the template it is made from,
+/// is declared `DMibUncheckedAddress` (on any declaration of its function).
+bool uncheckedAddressParameter(const ParmVarDecl *Parameter);
 /// Whether \p Field, or the member it is instantiated from, is declared
 /// `DMibOwnedPart`.
 bool ownedPartMember(const FieldDecl *Field);
