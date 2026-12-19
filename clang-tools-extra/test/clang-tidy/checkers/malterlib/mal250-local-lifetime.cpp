@@ -219,3 +219,10 @@ namespace NMin
 // CHECK-MESSAGES-KEPT: :[[@LINE-1]]:58: warning: 'A' ends with its scope, but a view of it{{.*}}
 // CHECK-MESSAGES-KEPT: :[[@LINE-2]]:58: warning: 'B' ends with its scope, but a view of it{{.*}}
 }
+
+// What a pointer element of a local container points to isn't a part of it (Repository_List.cpp:124's values).
+NMib::NContainer::TCVector<CD const *> fg_Pointers();
+void r1() { auto Pointers = fg_Pointers(); for (auto *pD : Pointers) g_p = pD; } // C
+inline CD const *const *g_ppD = nullptr;
+void r2() { auto Pointers = fg_Pointers(); for (auto const &pD : Pointers) g_ppD = &pD; } // W the element itself
+// CHECK-MESSAGES-KEPT: :[[@LINE-1]]:84: warning: 'Pointers' ends with its scope{{.*}}

@@ -2029,7 +2029,9 @@ rules of the checks analyse such a function as they do without this rule.
    What is kept of a parameter is a part of it: the object itself, its
    subobjects held by value, and what an owner member of it owns (of a
    reference to a pointer, what the pointer points to); not what a raw
-   pointer or reference member of it points to. Stored into what can't carry
+   pointer or reference member of it points to, nor what a pointer element
+   of a container (a buffer owner) points to: the element is a part, what
+   it points to isn't. Stored into what can't carry
    a view (a number, a ``bool``, an enumeration, a class holding none: by the
    type an assignment's left side is written as, or of what it designates),
    a value read out of or computed from it is a copy and keeps nothing,

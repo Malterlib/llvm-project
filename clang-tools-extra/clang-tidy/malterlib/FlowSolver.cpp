@@ -13,6 +13,7 @@
 #include "FlowLowering.h"
 #include "FlowRules.h"
 #include "ListEffects.h"
+#include "StorageModel.h"
 #include "TypeSummary.h"
 #include "clang/AST/DeclCXX.h"
 #include "clang/Basic/SourceManager.h"
@@ -897,7 +898,16 @@ CValue CFlowSolver::CImpl::memoryValue(unsigned Id) {
       (Type->isArithmeticType() || Type->isEnumeralType() ||
        Type->isFunctionType() || Type->isVectorType()))
     return Value;
-  Value.add(placeTarget(stepPlace(Id, {EStep::Deref, nullptr, -1})));
+  // (KeptConstParameters: the place of a buffer owner stands for its
+  // elements, as a part a declaration gives designates its object: what a
+  // value loaded out of it points to is what an element points to, reached
+  // from it through a pointer, never its own buffer: a pointer element's
+  // pointee isn't a part of the container.)
+  const bool bElements = IR.bLentByDeclaration && !Type.isNull() &&
+                         ownsBuffer(ownerKindOf(Type, Context));
+  Value.add(
+      placeTarget(stepPlace(Id, bElements ? CStep{EStep::Any, nullptr, 1}
+                                          : CStep{EStep::Deref, nullptr, -1})));
   if (Type.isNull() ||
       (!Declared->isReferenceType() &&
        (Type->isAnyPointerType() || Type->isBlockPointerType() ||

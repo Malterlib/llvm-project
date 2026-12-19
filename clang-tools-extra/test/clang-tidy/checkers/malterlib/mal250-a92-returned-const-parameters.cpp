@@ -245,6 +245,13 @@ void j1(COperation const &_Operation) { g_Column.m_pName = _Operation.m_pNewName
 void j2(COperation const &_Operation) { g_Column.m_pD = _Operation.m_pShared.f_Get(); } // W what an owner member owns, without the ownership
 // CHECK-MESSAGES-KEPT: :[[@LINE-1]]:57: warning: '_Operation' is given by reference to const{{.*}}is kept here{{.*}}
 void j3(CD const &_x) { g_p = _x.m_pNext; } // C a raw pointer member's pointee
+// The same of a container's elements: a pointer element is a part of the container, what it points to isn't.
+inline char const *g_pElement = nullptr;
+inline char const *const *g_ppElement = nullptr;
+void j4(NMib::NContainer::TCVector<char const *> const &_Ptrs) { for (auto p : _Ptrs) g_pElement = p; } // C
+void j5(NMib::NContainer::TCVector<char const *> const &_Ptrs) { for (auto const &p : _Ptrs) g_pElement = p; } // C
+void j6(NMib::NContainer::TCVector<char const *> const &_Ptrs) { for (auto const &p : _Ptrs) g_ppElement = &p; } // W the element itself
+// CHECK-MESSAGES-KEPT: :[[@LINE-1]]:108: warning: '_Ptrs' is given by reference to const{{.*}}is kept here{{.*}}
 // A coroutine closure kept in a local whose every call is awaited there doesn't leave (l); stored, it does (a3).
 NMib::NConcurrency::TCFuture<int> c11(CS const &_p) { auto fGet = [&]() -> NMib::NConcurrency::TCFuture<int> { co_return _p.m_p ? 1 : 0; }; co_return co_await fGet(); } // C
 
