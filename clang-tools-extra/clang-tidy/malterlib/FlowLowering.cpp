@@ -8819,7 +8819,8 @@ void CLowering::markConstViews() {
                                 : 0;
     if (k < Offset || k - Offset >= Callee->getNumParams() ||
         !Callee->getParamDecl(k - Offset)->getType()->isReferenceType() ||
-        keepsArgument(Callee, k - Offset))
+        (Stats.bLentByDeclaration ? keepsArgumentItself(Callee, k - Offset)
+                                  : keepsArgument(Callee, k - Offset)))
       return false;
     const auto *Declared =
         dyn_cast<ValueDecl>(declaredAs(static_cast<const Decl *>(Variable)));
@@ -10795,6 +10796,45 @@ bool changedByOtherSpecialization(const FunctionDecl *Operator,
   return false;
 }
 
+bool runsAtScopeEnd(const LambdaExpr *Lambda, ASTContext &Context) {
+  if (!Lambda)
+    return false;
+  // Through what only makes or keeps the closure object, to the call it is
+  // given to.
+  TraversalKindScope AsIs(Context, TK_AsIs);
+  DynTypedNode Node = DynTypedNode::create(*Lambda);
+  const Expr *Given = Lambda;
+  for (int Depth = 0; Depth < 8; ++Depth) {
+    const auto Parents = Context.getParents(Node);
+    if (Parents.size() != 1)
+      return false;
+    Node = Parents[0];
+    const auto *Made = Node.get<Expr>();
+    if (const auto *Call = dyn_cast_or_null<CallExpr>(Made)) {
+      if (scopeExitOperand(Call) == Lambda) {
+        // (Not the actor's scope exit, which dispatches it.)
+        if (const auto *Operator = dyn_cast<CXXOperatorCallExpr>(Call))
+          return isScopeExitHelper(Operator->getArg(0), /*AlsoActor=*/false);
+        if (const CMemberCall Member = memberCallOf(Call))
+          return isScopeExitHelper(Member->getImplicitObjectArgument(),
+                                   /*AlsoActor=*/false);
+        return !calleeName(Call).contains("Actor");
+      }
+      const CAsyncDestroyFunction Destroy =
+          asyncDestroyOf(Call->getDirectCallee());
+      return Destroy.Function && Destroy.Cleanup &&
+             *Destroy.Cleanup < Call->getNumArgs() &&
+             Call->getArg(*Destroy.Cleanup) == Given;
+    }
+    if (!Made || !isa<MaterializeTemporaryExpr, CXXBindTemporaryExpr,
+                      ImplicitCastExpr, ParenExpr, ExprWithCleanups,
+                      CXXConstructExpr, CXXFunctionalCastExpr>(Made))
+      return false;
+    Given = Made;
+  }
+  return false;
+}
+
 bool calledOnlyInPlace(const LambdaExpr *Lambda, ASTContext &Context) {
   if (!Lambda)
     return false;
@@ -11055,6 +11095,7 @@ std::unique_ptr<CFunctionIR> lowerRoot(const CRoot &Root, ASTContext &Context,
   }
   auto IR = std::make_unique<CFunctionIR>();
   IR->Kind = Root.Kind;
+  IR->bLentByDeclaration = Stats.bLentByDeclaration;
   // What the debug accounting records is of the IR returned: the first
   // lowering's is kept aside until it is known to be that one.
   CExclusions *const Exclusions = Stats.Exclusions;
@@ -11075,6 +11116,7 @@ std::unique_ptr<CFunctionIR> lowerRoot(const CRoot &Root, ASTContext &Context,
   if (bBuilt && Lowering.hasRegistrations()) {
     auto Again = std::make_unique<CFunctionIR>();
     Again->Kind = Root.Kind;
+    Again->bLentByDeclaration = Stats.bLentByDeclaration;
     CLoweringStats Unused;
     Unused.ConstFacts = Stats.ConstFacts;
     Unused.bFixedFacts = Stats.bFixedFacts;

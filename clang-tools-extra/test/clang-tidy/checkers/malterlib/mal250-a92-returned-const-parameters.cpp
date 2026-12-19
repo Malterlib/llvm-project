@@ -1,0 +1,215 @@
+// RUN: %check_clang_tidy -std=c++23-or-later -check-suffixes=KEPT %s malterlib-actor-phase %t -- -config="{CheckOptions: {malterlib.OptionsFile: '%S/Inputs/ClangTidyOptions.yaml', malterlib-actor-phase.KeptConstParameters: true}}" -- -I %S/Inputs --embed-dir=%S/Inputs
+// RUN: %check_clang_tidy -std=c++23-or-later -check-suffixes=OFF %s malterlib-actor-phase %t -- -config="{CheckOptions: {malterlib.OptionsFile: '%S/Inputs/ClangTidyOptions.yaml'}}" -- -I %S/Inputs --embed-dir=%S/Inputs
+
+// The option KeptConstParameters and what a function returns of a parameter by reference or pointer to const.
+// (a) In the callee: a parameter returned (a reference or pointer to it or to a part of it) is given back as declared
+// when it is declared DMibReturnsPart(), or the function is a move or forward (MoveFunctions, ForwardFunctions);
+// without the declaration it is reported as returned. Stored (a member, a global, a closure that leaves) it still
+// needs DMibKeepsArgument. A copy returned by value returns nothing of it.
+// (b) At the caller: the result of a call whose parameter is declared DMibReturnsPart() (or a forward) designates the
+// argument, by the callee's declaration alone. Read through: free. Kept: the argument is kept: of the caller's own
+// parameter its own (a); of a local that ends with its scope, reported at the caller. Of any other parameter by
+// reference or pointer to const (declared DMibKeepsArgument: kept, not given back; not declared: the axiom) the result
+// is not the argument, whatever its type can refer to (b').
+// (d) A root with nothing the rule judges (no parameter by reference or pointer to const, no call that gives back what
+// it is given) is neither taken for the rule nor refused for it.
+// W: reported with the option; C: clean. With the option off (OFF) only DMibReturnsPart's own rule reports (fBranch, fNext).
+#include "malterlib-actor-phase.h"
+#include "malterlib-runs-in-place.h"
+struct CD { int m_V = 0; CD const *m_pNext = nullptr; };
+inline CD const *g_p = nullptr;
+inline int const *g_pInt = nullptr;
+inline CD g_D;
+
+// (a) the callee
+CD const &fPlain(CD const &_r) { return _r; } // W returned, not declared
+// CHECK-MESSAGES-KEPT: :[[@LINE-1]]:41: warning: '_r' is given by reference to const, which callers trust not{{.*}}is returned here; declare it DMibReturnsPart() if the result is meant to refer to the argument [malterlib-actor-phase]
+CD const &fPart(DMibReturnsPart() CD const &_r) { return _r; } // C given back as declared
+CD const &fKeeps(DMibKeepsArgument CD const &_r) { return _r; } // C declared to keep it
+int const &fMember(DMibReturnsPart() CD const &_r) { return _r.m_V; } // C a part of it, declared
+int const &fMemberPlain(CD const &_r) { return _r.m_V; } // W a part of it returned, not declared
+// CHECK-MESSAGES-KEPT: :[[@LINE-1]]:48: warning: '_r' is given by reference to const{{.*}}is returned here{{.*}}
+CD const *fPointer(DMibReturnsPart() CD const *_p) { return _p; } // C a pointer given back as declared
+CD const *fPointerPlain(CD const *_p) { return _p; } // W a pointer returned, not declared
+// CHECK-MESSAGES-KEPT: :[[@LINE-1]]:48: warning: '_p' is given by pointer to const{{.*}}is returned here{{.*}}
+CD const *fAddress(DMibReturnsPart() CD const &_r) { return &_r; } // C its address, declared
+CD fCopy(CD const &_r) { return _r; } // C a copy returned by value
+int fValue(CD const &_r) { return _r.m_V; } // C a value
+CD const &fStored(DMibReturnsPart() CD const &_r) { g_p = &_r; return _r; } // W stored: still needs DMibKeepsArgument
+// CHECK-MESSAGES-KEPT: :[[@LINE-1]]:59: warning: '_r' is given by reference to const{{.*}}is kept here (stored where{{.*}}
+CD const &fBranch(DMibReturnsPart() CD const &_r, CD const &_s, bool _b) { return _b ? _r : _s; } // W _s returned; W, also with the option off, by DMibReturnsPart's own rule
+// CHECK-MESSAGES-KEPT: :[[@LINE-1]]:83: warning: '_s' is given by reference to const{{.*}}is returned here{{.*}}
+// CHECK-MESSAGES-KEPT: :[[@LINE-2]]:83: warning: 'fBranch' is declared to return a part of what it is given (D{{.*}}
+// CHECK-MESSAGES-OFF: :[[@LINE-3]]:83: warning: 'fBranch' is declared to return a part of what it is given (D{{.*}}
+CD const *fNext(DMibReturnsPart() CD const &_r) { return _r.m_pNext; } // what it points to isn't a part of it: W, also with the option off, by DMibReturnsPart's own rule; C for this one
+// CHECK-MESSAGES-KEPT: :[[@LINE-1]]:58: warning: 'fNext' is declared to return a part of what it is given (DM{{.*}}
+// CHECK-MESSAGES-OFF: :[[@LINE-2]]:58: warning: 'fNext' is declared to return a part of what it is given (DM{{.*}}
+template <typename tf_CType> tf_CType &&fg_Forward(tf_CType &_Value) { return static_cast<tf_CType &&>(_Value); }
+CD const &fForwarded(CD const &_r) { return fg_Forward<CD const &>(_r); } // W the forward needs no declaration; its caller does
+// CHECK-MESSAGES-KEPT: :[[@LINE-1]]:45: warning: '_r' is given by reference to const{{.*}}is returned here{{.*}}
+
+// A bodiless declared callee: its declaration alone.
+CD const &fPartDeclared(DMibReturnsPart() CD const &_r);
+CD const &fKeepsDeclared(DMibKeepsArgument CD const &_r);
+
+// (b) the caller: what is given back designates the argument
+int g1() { CD Local; return fPart(Local).m_V; } // C read through the result
+int g2() { CD Local; return fKeeps(Local).m_V; } // C read while the local lives
+int g3(CD const &_x) { return fPart(_x).m_V; } // C read through the result
+int g4(CD const &_x) { return fKeeps(_x).m_V; } // W given to a parameter that keeps
+// CHECK-MESSAGES-KEPT: :[[@LINE-1]]:38: warning: '_x' is given by reference to const{{.*}}is kept here{{.*}}
+CD const &g5(CD const &_x) { return fPart(_x); } // W returns a part of _x, not declared
+// CHECK-MESSAGES-KEPT: :[[@LINE-1]]:37: warning: '_x' is given by reference to const{{.*}}is returned here{{.*}}
+CD const &g6(CD const &_x) { return fKeeps(_x); } // W given to one that keeps (the result isn't _x: b')
+// CHECK-MESSAGES-KEPT: :[[@LINE-1]]:44: warning: '_x' is given by reference to const{{.*}}is kept here{{.*}}
+void g7() { CD Local; g_p = &fKeeps(Local); } // C a keeping parameter keeps, it gives nothing back (b'); a local given to it is g2
+void g8() { CD Local; g_p = &fPart(Local); } // W the local kept through what is given back
+// CHECK-MESSAGES-KEPT: :[[@LINE-1]]:29: warning: 'Local' ends with its scope{{.*}}is kept here (stored where{{.*}}
+CD const &g9(DMibReturnsPart() CD const &_x) { return fPart(_x); } // C returned as declared, through a declared callee
+int g10(CD const &_x) { CD const &r = fPart(_x); return r.m_V; } // C a local view read
+void g11() { CD Local; CD const &r = fPart(Local); g_p = &r; } // W through a local reference
+// CHECK-MESSAGES-KEPT: :[[@LINE-1]]:58: warning: 'Local' ends with its scope{{.*}}is kept here (stored where{{.*}}
+void g12() { static CD s_D; g_p = &fPart(s_D); } // C a static argument outlives the result
+void g13() { g_p = &fPart(g_D); } // C a global argument
+void g14() { CD Local; g_pInt = &fMember(Local); } // W a part of the local
+// CHECK-MESSAGES-KEPT: :[[@LINE-1]]:33: warning: 'Local' ends with its scope{{.*}}is kept here (stored where{{.*}}
+CD const &g15() { CD Local; return fPart(Local); } // W the local returned through what is given back
+// CHECK-MESSAGES-KEPT: :[[@LINE-1]]:36: warning: 'Local' ends with its scope{{.*}}is returned here{{.*}}
+void g16() { CD Local; g_p = &fPart(fPart(Local)); } // W passed on through two declared callees
+// CHECK-MESSAGES-KEPT: :[[@LINE-1]]:30: warning: 'Local' ends with its scope{{.*}}is kept here (stored where{{.*}}
+CD const &g17(DMibReturnsPart() CD const &_x) { return fPart(fPart(_x)); } // C passed on, declared
+CD const &g18(CD const &_x) { return fPartDeclared(_x); } // W a bodiless declared callee, not declared here
+// CHECK-MESSAGES-KEPT: :[[@LINE-1]]:38: warning: '_x' is given by reference to const{{.*}}is returned here{{.*}}
+void g19() { CD Local; g_p = &fPartDeclared(Local); } // W a bodiless declared callee
+// CHECK-MESSAGES-KEPT: :[[@LINE-1]]:30: warning: 'Local' ends with its scope{{.*}}is kept here (stored where{{.*}}
+void g20() { CD Local; g_p = &fKeepsDeclared(Local); } // C a bodiless keeping callee gives nothing back (b')
+void g21() { CD Local; g_p = &fPlain(Local); } // C by fPlain's declaration it gives nothing back (fPlain is reported)
+void g22() { CD Local; g_p = fPointer(&Local); } // W a pointer to the local, given back
+// CHECK-MESSAGES-KEPT: :[[@LINE-1]]:30: warning: 'Local' ends with its scope{{.*}}is kept here (stored where{{.*}}
+void g23() { CD Local; g_p = &fg_Forward<CD const &>(Local); } // W a forward gives back its argument
+// CHECK-MESSAGES-KEPT: :[[@LINE-1]]:30: warning: 'Local' ends with its scope{{.*}}is kept here (stored where{{.*}}
+void g24(CD _Value) { g_p = &fPart(_Value); } // W a parameter by value ends with the call
+// CHECK-MESSAGES-KEPT: :[[@LINE-1]]:29: warning: '_Value' ends with its scope{{.*}}is kept here (stored where{{.*}}
+void g25() { CD Local; CD const *p = &fPart(Local); (void)p->m_V; } // C kept in a local only
+void g27() { CD Local; CD const *p = &Local; g_p = fPointer(p); } // W through a local pointer
+// CHECK-MESSAGES-KEPT: :[[@LINE-1]]:52: warning: 'Local' ends with its scope{{.*}}is kept here (stored where{{.*}}
+
+// A member function returning a part of its object isn't this rule's subject: `this` is no parameter, so neither the
+// member function nor a caller keeping what it gives of a local object is reported.
+struct CHolder { CD m_D; CD const &f_Get() const { return m_D; } };
+void g26() { CHolder Local; g_p = &Local.f_Get(); } // C not this rule's subject
+
+// (b') what a call gives is the argument only as declared: a pointer result of a callee given the parameter
+struct CR { int m_V = 0; };
+CR *fNew(CD const &_r);
+DMibReturnsNew CR *fDeclaredNew(CD const &_r);
+CR *fMade(CD const &_r) { return new CR{_r.m_V}; }
+void *fUntyped(CD const &_r);
+int fNumber(CD const &_r);
+CR *h1(CD const &_x) { return fNew(_x); } // C bodiless
+CR *h2(CD const &_x) { return fDeclaredNew(_x); } // C declared DMibReturnsNew
+CR *h3(CD const &_x) { return fMade(_x); } // C a body returning what it makes
+void *h4(CD const &_x) { return fUntyped(_x); } // C void *
+int h5(CD const &_x) { return fNumber(_x); } // C a value
+void h6() { CD Local; g_p = reinterpret_cast<CD const *>(fUntyped(Local)); } // C a local given to it
+
+// (d) #embed refuses its root: only one the rule judges is refused for it
+static constexpr char const gc_Script[] = {
+#embed <ClangTidyOptions.yaml> limit(4)
+, '\0' }; // C a variable's initializer
+int fEmbed() { static constexpr char const c_Script[] = {
+#embed <ClangTidyOptions.yaml> limit(4)
+, '\0' }; return c_Script[0]; } // C no parameter, no call giving back
+int fEmbedParameter(CD const &_x) { static constexpr char const c_Script[] = { // W refused: it has a parameter the rule judges
+#embed <ClangTidyOptions.yaml> limit(4)
+// CHECK-MESSAGES-KEPT: :[[@LINE-1]]:1: warning: 'fEmbedParameter' is not analysed by the malterlib checks because it uses #embed; nothing in it is verified or credited (DMibKeepsArgument) [malterlib-actor-phase]
+, '\0' }; return c_Script[0] + _x.m_V; }
+
+// (e) at the caller a parameter declared DMibKeepsArgument whose type names a template parameter keeps only what a
+// copy of its value can refer to, by the instantiated type (a pointer, a reference, a view, a class holding one): a
+// plain value is copied, nothing kept; one written without a template parameter keeps the object itself, as declared.
+// (f) a local's address (or the caller's own parameter's referent) carried by what is kept: reported at the caller.
+template <typename tf_CType> struct TCKeeper { tf_CType m_Value; void f_Insert(DMibKeepsArgument tf_CType const &_Value) { m_Value = _Value; } };
+template <typename tf_CType> struct TCSetter { tf_CType m_Value; void f_Set(tf_CType const &_Other) { m_Value = _Other; } }; // W only of TCSetter<CD const *> (s2)
+// CHECK-MESSAGES-KEPT: :[[@LINE-1]]:113: warning: '_Other' is given by reference to const{{.*}}is kept here (stored where{{.*}}
+struct CPlainValue { int m_V = 0; };
+void k1(TCKeeper<CPlainValue> &_Keeper, CPlainValue const &_x) { _Keeper.f_Insert(_x); } // C a plain value copied
+void k1b(TCKeeper<CD> &_Keeper, CD const &_x) { _Keeper.f_Insert(_x); } // C CD holds a raw pointer (m_pNext): what it points to isn't a part of _x (j)
+void k2(TCKeeper<CD const *> &_Keeper, CD const &_x) { _Keeper.f_Insert(&_x); } // W the caller's own parameter's address kept
+// CHECK-MESSAGES-KEPT: :[[@LINE-1]]:73: warning: '_x' is given by reference to const{{.*}}is kept here (stored where{{.*}}
+void k3(TCKeeper<CD const *> &_Keeper) { CD Local; _Keeper.f_Insert(&Local); } // W a local's address kept
+// CHECK-MESSAGES-KEPT: :[[@LINE-1]]:69: warning: 'Local' ends with its scope, but what is given here to a parameter declared DMibKeepsArgument refers to it, and is kept beyond the call; give the call what outlives what keeps it [malterlib-actor-phase]
+void k4(TCKeeper<CD const *> &_Keeper) { static CD s_D; _Keeper.f_Insert(&s_D); } // C a static's address
+void k5(TCKeeper<int> &_Keeper) { int Local = 1; _Keeper.f_Insert(Local); } // C a number copied
+void k6(TCKeeper<CD const *> &_Keeper, CD const *_p) { _Keeper.f_Insert(_p); } // W the caller's own pointer parameter kept
+// CHECK-MESSAGES-KEPT: :[[@LINE-1]]:73: warning: '_p' is given by pointer to const{{.*}}is kept here (stored where{{.*}}
+void s1(TCSetter<CPlainValue> &_Setter, CPlainValue const &_x) { _Setter.f_Set(_x); } // C the callee copies a plain value
+void s2(TCSetter<CD const *> &_Setter, CD const &_x) { _Setter.f_Set(&_x); } // C here: the callee's keeping is reported in the callee
+void fKeepsPointer(DMibKeepsArgument CD const *_p);
+void k7() { CD Local; fKeepsPointer(&Local); } // W a local's address given to a keeping pointer parameter
+// CHECK-MESSAGES-KEPT: :[[@LINE-1]]:37: warning: 'Local' ends with its scope{{.*}}
+void k8() { CD Local; fKeepsDeclared(Local); } // C a local given by reference to a keeping parameter written without a template parameter (as g2)
+void k9(CD const &_x) { fKeepsDeclared(_x); } // W the caller's own parameter, kept itself as declared
+// CHECK-MESSAGES-KEPT: :[[@LINE-1]]:40: warning: '_x' is given by reference to const{{.*}}is kept here{{.*}}
+void k10() { CD Local; CD const *p = &Local; fKeepsPointer(p); } // W through a local pointer
+// CHECK-MESSAGES-KEPT: :[[@LINE-1]]:60: warning: 'Local' ends with its scope{{.*}}
+void k11(CD const *_p) { CD const *p = _p; g_p = &fPart(*p); } // W what the caller's own pointer parameter points to, through a local pointer
+// CHECK-MESSAGES-KEPT: :[[@LINE-1]]:50: warning: '_p' is given by pointer to const{{.*}}is kept here{{.*}}
+void k12() { static CD s_D; CD const *p = &s_D; g_p = &fPart(*p); } // C what a local pointer points to isn't the local
+
+// (h) a closure that captures the parameter keeps it only when it leaves: called only in place (calledOnlyInPlace:
+// called where written, kept in a local and only called there, given to a parameter declared
+// DMibRunsGivenFunctionInPlace) or run when the scope ends (a scope exit) it doesn't. References and pointers alike.
+struct CS { char const *m_p = nullptr; };
+template <typename tf_FFunction> void fg_KeepFunction(tf_FFunction &&_fFunction) { static tf_FFunction s_fFunction = static_cast<tf_FFunction &&>(_fFunction); (void)s_fFunction; }
+template <typename tf_FFunction> void fg_RunHere(DMibRunsGivenFunctionInPlace tf_FFunction &&_fFunction) { _fFunction(); }
+int c1(CS const &_p) { auto fGet = [&]() -> int { return _p.m_p ? 1 : 0; }; return fGet(); } // C kept in a local and only called
+int c2(char const *_p) { auto fGet = [&]() -> int { return _p ? 1 : 0; }; return fGet(); } // C the same of a pointer
+int c3(CS const &_p) { auto const &r = _p; auto fGet = [&r]() -> int { return r.m_p ? 1 : 0; }; return fGet(); } // C through a local reference
+int c4(CS const &_p) { return [&]() -> int { return _p.m_p ? 1 : 0; }(); } // C called where written
+void c5(CS const &_p) { fg_KeepFunction([&] { (void)_p.m_p; }); } // W given to a function not declared to run it in place
+// CHECK-MESSAGES-KEPT: :[[@LINE-1]]:42: warning: '_p' is given by reference to const{{.*}}is kept here{{.*}}
+void c6(char const *_p) { fg_KeepFunction([&] { (void)_p; }); } // W the same of a pointer (its slot captured by reference)
+// CHECK-MESSAGES-KEPT: :[[@LINE-1]]:44: warning: '_p' is given by pointer to const{{.*}}is kept here{{.*}}
+void c7(CS const &_p) { fg_RunHere([&] { (void)_p.m_p; }); } // C given to a parameter declared DMibRunsGivenFunctionInPlace
+int c8(CS const &_p) { auto Guard = g_OnScopeExit / [&] { (void)_p.m_p; }; return 0; } // C a scope exit runs it before the function returns
+int c9(CS const &_p) { auto fGet = [&]() -> int { return _p.m_p ? 1 : 0; }; fg_KeepFunction(fGet); return fGet(); } // W kept in a local, called and passed on
+// CHECK-MESSAGES-KEPT: :[[@LINE-1]]:37: warning: '_p' is given by reference to const{{.*}}is kept here{{.*}}
+auto c10(CS const &_p) { return [&]() -> int { return _p.m_p ? 1 : 0; }; } // W returned
+// CHECK-MESSAGES-KEPT: :[[@LINE-1]]:34: warning: '_p' is given by reference to const{{.*}}is kept here{{.*}}
+
+// (i) what is stored keeps the parameter only when it can carry a view of it (the destination's type: a pointer, a
+// reference, a view, a class holding one); a number, a bool or an enumeration read out of or computed from it is a
+// copy; an address made an integer by a cast written there stays kept.
+enum class EKind { First, Second };
+struct CData { unsigned long long m_Number = 0; bool m_bFlag = false; EKind m_Kind = EKind::First; int m_Field = 0; unsigned long long f_ToInt(unsigned long long _Default) const; bool const &f_Boolean() const; };
+int const &fg_Field(DMibReturnsPart() CData const &_Data);
+unsigned long long fg_Number(CData const &_Data);
+struct CStats { unsigned long long m_Number = 0; bool m_bFlag = false; EKind m_Kind = EKind::First; int const *m_pField = nullptr; unsigned long m_Address = 0; };
+struct CRange { unsigned long m_iStart; unsigned long m_nLength; };
+inline CStats g_Stats;
+void v1(CData const &_Data) { g_Stats.m_Number = _Data.f_ToInt(0); } // C a 64-bit number by value
+void v2(CData const &_Data) { g_Stats.m_bFlag = _Data.f_Boolean(); } // C a bool read through a reference
+void v3(CData const &_Data) { g_Stats.m_Kind = _Data.m_Kind; } // C an enumeration
+void v4(CData const &_Data) { g_Stats.m_Number = fg_Number(_Data) + 1; } // C computed
+void v5(CData const &_Data, bool &o_bFlag) { o_bFlag = _Data.m_bFlag; } // C through an out parameter
+CRange v6(CData const &_Data) { return CRange{_Data.m_Number, _Data.m_Number + 1}; } // C a value made of numbers
+void v7(CData const &_Data) { g_Stats.m_pField = &_Data.m_Field; } // W an address of a part
+// CHECK-MESSAGES-KEPT: :[[@LINE-1]]:50: warning: '_Data' is given by reference to const{{.*}}is kept here{{.*}}
+void v8(CData const &_Data) { g_Stats.m_pField = &fg_Field(_Data); } // W through a declared accessor
+// CHECK-MESSAGES-KEPT: :[[@LINE-1]]:50: warning: '_Data' is given by reference to const{{.*}}is kept here{{.*}}
+void v9(CData const &_Data) { g_Stats.m_Address = reinterpret_cast<unsigned long>(&_Data); } // W an address made an integer
+// CHECK-MESSAGES-KEPT: :[[@LINE-1]]:51: warning: '_Data' is given by reference to const{{.*}}is kept here{{.*}}
+
+// (j) a part of the parameter: itself, its subobjects held by value, and what an owner member of it owns; not what a
+// raw pointer or reference member of it points to (its own lifetime): a copy of such a pointer keeps nothing of it.
+struct COperation { char const *m_pNewName = nullptr; NMib::NStorage::TCSharedPointer<CD> m_pShared; };
+struct CColumn { char const *m_pName = nullptr; CD const *m_pD = nullptr; };
+inline CColumn g_Column;
+void j1(COperation const &_Operation) { g_Column.m_pName = _Operation.m_pNewName; } // C a raw pointer member's pointee
+void j2(COperation const &_Operation) { g_Column.m_pD = _Operation.m_pShared.f_Get(); } // W what an owner member owns, without the ownership
+// CHECK-MESSAGES-KEPT: :[[@LINE-1]]:57: warning: '_Operation' is given by reference to const{{.*}}is kept here{{.*}}
+void j3(CD const &_x) { g_p = _x.m_pNext; } // C a raw pointer member's pointee
+// A coroutine closure leaves even when kept in a local and only called: its frame outlives the call.
+NMib::NConcurrency::TCFuture<int> c11(CS const &_p) { auto fGet = [&]() -> NMib::NConcurrency::TCFuture<int> { co_return _p.m_p ? 1 : 0; }; co_return co_await fGet(); } // W
+// CHECK-MESSAGES-KEPT: :[[@LINE-1]]:68: warning: '_p' is given by reference to const{{.*}}is kept here{{.*}}

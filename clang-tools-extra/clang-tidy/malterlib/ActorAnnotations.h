@@ -221,6 +221,13 @@ bool runsGivenFunction(const FunctionDecl *Function);
 /// keeps the pointer, reference or view it is given beyond the call, the
 /// object a constructor makes keeps it. Read once for each declaration.
 bool keepsArgument(const FunctionDecl *Function, unsigned iParameter);
+/// Of the parameter \p iParameter of \p Callee declared `DMibKeepsArgument`:
+/// whether it keeps the object its argument designates itself, as written: a
+/// parameter whose type in the template it is instantiated from doesn't name
+/// a template parameter (or of no template). A parameter whose type does
+/// (`T const &` of a generic container) keeps only what a copy of its value
+/// refers to, by the instantiated type (canReferBack): of `TC<CD>` nothing.
+bool keepsArgumentItself(const FunctionDecl *Callee, unsigned iParameter);
 /// Whether \p Function, or the template it is made from, is declared
 /// `DMibDropsAnnotation`: a non-const view of an annotated declaration given
 /// to it is not a lost annotation, by the user's explicit word.

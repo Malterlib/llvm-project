@@ -10,6 +10,7 @@
 #include "CoroutineUtils.h"
 #include "FlowCells.h"
 #include "FlowLowering.h"
+#include "FlowRules.h"
 #include "ListEffects.h"
 #include "TypeSummary.h"
 #include "clang/AST/DeclCXX.h"
@@ -17,6 +18,7 @@
 #include "llvm/ADT/BitVector.h"
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/ScopeExit.h"
+#include "llvm/ADT/SmallPtrSet.h"
 #include <algorithm>
 #include <deque>
 #include <functional>
@@ -286,6 +288,9 @@ public:
   /// through what it is given, calleeStores).
   bool bJoining = false;
   std::vector<CPointState> Points;
+  /// The locals given to a call that gives them back by its declaration
+  /// (CFlowSolver::givenBackLocal).
+  llvm::SmallPtrSet<const Decl *, 4> GivenBackLocals;
   bool bReplaying = false;
   unsigned CurrentSite = 0;
   /// The kept block the block being run was reached from.
@@ -1814,6 +1819,20 @@ void CFlowSolver::CImpl::call(CState &S, const FunctionDecl *Callee,
   // targets it was given that it can refer to.
   const CCallContract Contract =
       Contracts.contractOf(Callee, Arguments.size(), Form);
+  // A local given to a parameter that gives it back by its declaration
+  // (givesArgumentBack), of a call giving an lvalue reference or a pointer
+  // (not a move's rvalue reference): what the result designates may be it
+  // (KeptConstParameters' lent local).
+  if (Form == ECallForm::Call && Callee &&
+      (Callee->getReturnType()->isLValueReferenceType() ||
+       Callee->getReturnType()->isPointerType()))
+    for (unsigned iArgument = 0; iArgument < Arguments.size(); ++iArgument)
+      if (givesArgumentBack(Callee, iArgument))
+        for (const CTarget Target : Arguments[iArgument].Targets)
+          if (Target.kind() == ETarget::Place &&
+              Places[Target.id()].Place.Root == ERoot::Local)
+            if (const Decl *Local = Places[Target.id()].Place.anchorDecl())
+              GivenBackLocals.insert(Local);
   CValue Result;
   // What a callee's body converts of what it is given: this root's own
   // conversions too (a conversion summary is of every callee it calls).
@@ -1882,8 +1901,13 @@ void CFlowSolver::CImpl::call(CState &S, const FunctionDecl *Callee,
         if (Target.kind() == ETarget::Place &&
             !Places[Target.id()].Type.isNull())
           Objects.push_back(Places[Target.id()].Type);
+      // (KeptConstParameters: a parameter by reference or pointer to const
+      // gives back nothing of its argument unless declared to,
+      // givesNothingBack, whatever the result's type can refer to.)
       const bool bRefers =
           !(Instruction.bOwnerOther && iArgument == 0) &&
+          !(IR.bLentByDeclaration && Form == ECallForm::Call &&
+            givesNothingBack(Callee, iArgument)) &&
           resultMayReferToOperand(Contracts, Contract, Callee, Form,
                                   ResultType, iArgument, Objects, Context,
                                   Types);
@@ -3236,6 +3260,10 @@ QualType CFlowSolver::placeType(unsigned Place) const {
 
 int CFlowSolver::parentOf(unsigned Place) const {
   return Impl->Places[Place].Parent;
+}
+
+bool CFlowSolver::givenBackLocal(const Decl *Local) const {
+  return Impl->GivenBackLocals.contains(Local);
 }
 
 bool CFlowSolver::isExact(unsigned Place) const {

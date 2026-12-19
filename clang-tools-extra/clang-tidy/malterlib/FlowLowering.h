@@ -413,6 +413,13 @@ inline bool isCalledInPlace(const LambdaExpr *Lambda, ASTContext &Context) {
 /// lambda, whose frame outlives the call that starts it.
 bool calledOnlyInPlace(const LambdaExpr *Lambda, ASTContext &Context);
 
+/// Whether \p Lambda is given to what runs it when the scope that makes it
+/// ends, before its maker returns: a scope exit (`g_OnScopeExit / [...]`,
+/// its explicit forms, `fg_OnScopeExit`; not the actor's, which dispatches
+/// it), or the cleanup argument of an async destroy (asyncDestroyOf: a
+/// parameter declared DMibRunsAtScopeEnd, or the table's).
+bool runsAtScopeEnd(const LambdaExpr *Lambda, ASTContext &Context);
+
 /// Why \p Root is outside the supported subset, and where (LOWERING.md
 /// §0); a null reason when everything in it is supported.
 struct CRefusal {

@@ -111,9 +111,8 @@ void fS_ctor_k() { CD *p = &g_D; CC c(p, 0); fg_Other(); fg_Need(p); } // C (new
 void fS_op_call() { CD *p = &g_D; g_O(p); fg_Other(); fg_Need(p); } // C
 void fS_op_free() { CD *p = &g_D; CW{} << p; fg_Other(); fg_Need(p); } // C
 void fS_var_t() { CD *p = &g_D; fg_VarT(p); fg_Other(); fg_Need(p); } // C
-void fS_var_tk() { CD *p = &g_D; fg_VarK(p); fg_Other(); fg_Need(p); } // W
+void fS_var_tk() { CD *p = &g_D; fg_VarK(p); fg_Other(); fg_Need(p); } // W (KEPT: C, a parameter of a template's type keeps only a copy of p's value, Assignment 92 (e))
 // CHECK-MESSAGES-NEW: :[[@LINE-1]]:66: warning: '_p' is declared to point to what has static storage duratio{{.*}}
-// CHECK-MESSAGES-KEPT: :[[@LINE-2]]:66: warning: '_p' is declared to point to what has static storage duratio{{.*}}
 void fS_co() { CD *p = &g_D; fg_Co(p); fg_Other(); fg_Need(p); } // C
 void fS_co_k() { CD *p = &g_D; fg_CoK(p); fg_Other(); fg_Need(p); } // W
 // CHECK-MESSAGES-NEW: :[[@LINE-1]]:63: warning: '_p' is declared to point to what has static storage duratio{{.*}}
@@ -241,9 +240,8 @@ int *fP_ctor_k(DMibReturnsPart() CPlain *_p) { int *p = &_p->m_Value; CC c(p, 0)
 int *fP_op_call(DMibReturnsPart() CPlain *_p) { int *p = &_p->m_Value; g_O(p); fg_Other(); return p; } // C
 int *fP_op_free(DMibReturnsPart() CPlain *_p) { int *p = &_p->m_Value; CW{} << p; fg_Other(); return p; } // C
 int *fP_var_t(DMibReturnsPart() CPlain *_p) { int *p = &_p->m_Value; fg_VarT(p); fg_Other(); return p; } // C
-int *fP_var_tk(DMibReturnsPart() CPlain *_p) { int *p = &_p->m_Value; fg_VarK(p); fg_Other(); return p; } // W
+int *fP_var_tk(DMibReturnsPart() CPlain *_p) { int *p = &_p->m_Value; fg_VarK(p); fg_Other(); return p; } // W (KEPT: C, Assignment 92 (e))
 // CHECK-MESSAGES-NEW: :[[@LINE-1]]:102: warning: 'fP_var_tk' is declared to return a part of what it is given{{.*}}
-// CHECK-MESSAGES-KEPT: :[[@LINE-2]]:102: warning: 'fP_var_tk' is declared to return a part of what it is given{{.*}}
 int *fP_co(DMibReturnsPart() CPlain *_p) { int *p = &_p->m_Value; fg_Co(p); fg_Other(); return p; } // C
 int *fP_co_k(DMibReturnsPart() CPlain *_p) { int *p = &_p->m_Value; fg_CoK(p); fg_Other(); return p; } // W
 // CHECK-MESSAGES-NEW: :[[@LINE-1]]:99: warning: 'fP_co_k' is declared to return a part of what it is given ({{.*}}
@@ -488,9 +486,8 @@ struct CApp : CPhaseActor
 	void fE_op_call() { CEntry *p = mp_Pool.f_GetFirst(); g_O(p); fg_Other(); mp_pCur = p; } // C
 	void fE_op_free() { CEntry *p = mp_Pool.f_GetFirst(); CW{} << p; fg_Other(); mp_pCur = p; } // C
 	void fE_var_t() { CEntry *p = mp_Pool.f_GetFirst(); fg_VarT(p); fg_Other(); mp_pCur = p; } // C
-	void fE_var_tk() { CEntry *p = mp_Pool.f_GetFirst(); fg_VarK(p); fg_Other(); mp_pCur = p; } // W
+	void fE_var_tk() { CEntry *p = mp_Pool.f_GetFirst(); fg_VarK(p); fg_Other(); mp_pCur = p; } // W (KEPT: C, Assignment 92 (e))
 // CHECK-MESSAGES-NEW: :[[@LINE-1]]:89: warning: 'mp_pCur' is declared to point to an entry of 'mp_Pool' (DMi{{.*}}
-// CHECK-MESSAGES-KEPT: :[[@LINE-2]]:89: warning: 'mp_pCur' is declared to point to an entry of 'mp_Pool' (DMi{{.*}}
 	void fE_co() { CEntry *p = mp_Pool.f_GetFirst(); fg_Co(p); fg_Other(); mp_pCur = p; } // C
 	void fE_co_k() { CEntry *p = mp_Pool.f_GetFirst(); fg_CoK(p); fg_Other(); mp_pCur = p; } // W
 // CHECK-MESSAGES-NEW: :[[@LINE-1]]:86: warning: 'mp_pCur' is declared to point to an entry of 'mp_Pool' (DMi{{.*}}

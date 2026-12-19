@@ -2350,8 +2350,12 @@ void ActorPhaseCheck::runNewEngine(ASTContext &Context) {
         case flow::EAnnotation::NotGivenBack:
         case flow::EAnnotation::SetInConstructor:
         case flow::EAnnotation::ConstMember:
-        case flow::EAnnotation::KeepsArgument:
           return flow::carries(Finding.Declared, Finding.Annotation);
+        // A parameter the axiom is checked on, or a local lent to a call
+        // that gives it back.
+        case flow::EAnnotation::KeepsArgument:
+          return flow::carries(Finding.Declared, Finding.Annotation) ||
+                 flow::shortLivedLocal(Finding.Declared);
         // The local rule: its findings carry their own text.
         case flow::EAnnotation::LocalEntries:
           return true;
@@ -2744,16 +2748,39 @@ void ActorPhaseCheck::reportStatic(const CStaticFinding &Each,
     // or a call that can store what it is given).
     // The axiom (RULES §0) broken in the callee: what a parameter by
     // reference or pointer to const designates, kept.
+    // Returned (Unproven): the answer is DMibReturnsPart() on the parameter.
+    // A local lent to a call that gives it back (DMibReturnsPart(), a
+    // forward), what designates it kept by the
+    // caller: kept beyond its life.
     if (Each.Annotation == flow::EAnnotation::KeepsArgument) {
       const auto *Parameter = dyn_cast_or_null<ParmVarDecl>(Each.Declared);
-      diag(Each.At, "%0 is given by %select{reference|pointer}1 to const, "
-                    "which callers trust not to be kept beyond the call, but "
-                    "what it designates is kept here (stored where it can be "
-                    "read after the call, returned, or captured by a closure "
-                    "that leaves); keep it only in local variables, or "
-                    "declare the parameter DMibKeepsArgument")
-          << Each.Declared
-          << (Parameter && Parameter->getType()->isPointerType() ? 1 : 0);
+      if (!flow::carries(Each.Declared, flow::EAnnotation::KeepsArgument))
+        diag(Each.At, "%0 ends with its scope, but what a call gives back "
+                      "of it by its declaration (a parameter declared "
+                      "DMibReturnsPart(), a forward) is "
+                      "%select{returned here|kept here (stored where it can "
+                      "be read after %0 ends, or captured by a closure that "
+                      "leaves)}1; keep that result only in local variables, "
+                      "or give the call what outlives the result")
+            << Each.Declared << (Each.Kind == EStaticKind::Unfollowed ? 1 : 0);
+      else if (Each.Kind == EStaticKind::Unfollowed)
+        diag(Each.At, "%0 is given by %select{reference|pointer}1 to const, "
+                      "which callers trust not to be kept beyond the call, but "
+                      "what it designates is kept here (stored where it can be "
+                      "read after the call, given to a parameter declared "
+                      "DMibKeepsArgument, or captured by a closure that "
+                      "leaves); keep it only in local variables, or declare "
+                      "the parameter DMibKeepsArgument")
+            << Each.Declared
+            << (Parameter && Parameter->getType()->isPointerType() ? 1 : 0);
+      else
+        diag(Each.At, "%0 is given by %select{reference|pointer}1 to const, "
+                      "which callers trust not to be kept beyond the call, but "
+                      "what it designates is returned here; declare it "
+                      "DMibReturnsPart() if the result is meant to refer to "
+                      "the argument")
+            << Each.Declared
+            << (Parameter && Parameter->getType()->isPointerType() ? 1 : 0);
       return;
     }
     if (Each.Annotation == flow::EAnnotation::NotGivenBack) {
@@ -2833,6 +2860,17 @@ void ActorPhaseCheck::reportStatic(const CStaticFinding &Each,
         << flow::annotationName(Each.Annotation);
     return;
   case EStaticKind::NoValue: {
+    // KeptConstParameters: a local whose address or view a value given to a
+    // parameter declared DMibKeepsArgument carries (by the parameter's
+    // instantiated type).
+    if (Each.Annotation == flow::EAnnotation::KeepsArgument) {
+      diag(Each.At, "%0 ends with its scope, but what is given here to a "
+                    "parameter declared DMibKeepsArgument refers to it, and "
+                    "is kept beyond the call; give the call what outlives "
+                    "what keeps it")
+          << Each.Declared;
+      return;
+    }
     if (Each.Annotation == flow::EAnnotation::ActorEntriesOf) {
       const auto *Value = dyn_cast_or_null<ValueDecl>(Each.Declared);
       diag(Each.At, "%0 is declared to %select{hold entries|point to an "

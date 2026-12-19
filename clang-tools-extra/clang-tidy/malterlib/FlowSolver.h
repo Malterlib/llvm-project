@@ -297,6 +297,11 @@ public:
   QualType placeType(unsigned Place) const;
   /// The place that holds \p Place directly (-1 of a root).
   int parentOf(unsigned Place) const;
+  /// Whether the local \p Local (a place of it, or a part of it) was given
+  /// to a call that gives it back by its declaration (givesArgumentBack),
+  /// whose result is an lvalue reference or a pointer: what the result
+  /// designates may be it.
+  bool givenBackLocal(const Decl *Local) const;
   /// Whether \p Place names one EXACT cell (an object the pass decided is
   /// never taken).
   bool isExact(unsigned Place) const;

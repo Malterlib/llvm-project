@@ -761,6 +761,11 @@ struct CFunctionIR {
   /// whose enclosingPhaseFunction is that constructor or destructor), whose
   /// object it may then remove from by value as they do.
   const CXXRecordDecl *MadeIn = nullptr;
+  /// Lowered with CLoweringStats::bLentByDeclaration (malterlib-actor-phase's
+  /// KeptConstParameters): a call's result refers to an argument given to a
+  /// parameter by reference or pointer to const only as the callee declares
+  /// it (givesArgumentBack); the solver follows it so.
+  bool bLentByDeclaration = false;
   /// With bCollectionFacts: of each owner class an owner's access is of
   /// (CInstruction::bOwnerAccess; its canonical type without qualifiers),
   /// the type it owns: the type of its `Deref`.

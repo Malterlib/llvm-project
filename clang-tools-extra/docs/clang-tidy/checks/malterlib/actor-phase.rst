@@ -1642,6 +1642,50 @@ rules of the checks analyse such a function as they do without this rule.
    lent only when no function the call can run has a body in the translation
    unit, and nothing is checked in the callee.
 
+   With the option on, what a function RETURNS of such a parameter (a
+   reference or pointer to it or to a part of it, through any chain the body
+   follows) is given back as declared when the parameter is declared
+   ``DMibReturnsPart()``, or the function is a move or forward (the standard
+   ones, ``MoveFunctions``, ``ForwardFunctions``: those need no annotation);
+   without that it is reported as returned, the answer being
+   ``DMibReturnsPart()`` on the parameter. A copy returned by value returns
+   nothing of it. Stored, it still needs ``DMibKeepsArgument``.
+
+   At the caller the same declarations decide what a call gives back, no
+   body read: the result of a call refers to an argument given to a
+   parameter by reference or pointer to const only when that parameter is
+   declared ``DMibReturnsPart()`` (or the callee is a move or forward); then
+   the result is followed as the argument: reading through it is free,
+   keeping it keeps the argument (of the caller's own parameter its own case
+   above; of a local that ends with its scope, reported at the caller). Of
+   any other such parameter, declared ``DMibKeepsArgument`` or not, the
+   result is not the argument, whatever its type can refer to.
+
+   A parameter declared ``DMibKeepsArgument`` whose type names a template
+   parameter (``T const &`` of a generic container) keeps, at the caller,
+   only what a copy of its instantiated value can refer to (a pointer, a
+   reference, a view of ``ViewTypes``, an iterator, or a class holding one):
+   of ``TCContainer<CPlain>`` nothing; of ``TCContainer<CD const *>`` what
+   the pointer points to: the caller's own parameter or a local whose address
+   it is is then kept (reported at the caller). One written without a
+   template parameter keeps the object its argument designates itself.
+
+   What is kept of a parameter is a part of it: the object itself, its
+   subobjects held by value, and what an owner member of it owns (of a
+   reference to a pointer, what the pointer points to); not what a raw
+   pointer or reference member of it points to. Stored into what can't carry
+   a view (a number, a ``bool``, an enumeration, a class holding none), a
+   value read out of or computed from it is a copy and keeps nothing, unless
+   it is an address made an integer by a cast written there. A closure that
+   captures it keeps it only when it leaves: one called where it is written,
+   kept in a local and only called there, given to a parameter declared
+   ``DMibRunsGivenFunctionInPlace``, or run by a scope exit when the scope
+   ends doesn't; a coroutine closure always leaves.
+
+   The rule takes only a function or lambda with such a parameter, or one
+   that calls a function that gives back or keeps what it is given; any other
+   root (a variable's initializer) is neither judged nor refused for it.
+
    A boolean, like clang-tidy's (``true``, ``False``, ``1``...; another value
    is a configuration error, and the option stays off), set in the check
    options or in the Malterlib options file (:doc:`/clang-tidy/MalterlibOptionsFile`),

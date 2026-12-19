@@ -192,6 +192,45 @@ CFlowEngine::CFlowEngine(ASTContext &Context, llvm::ArrayRef<CRow> Rows,
 
 CFlowEngine::~CFlowEngine() = default;
 
+/// Whether the axiom of RULES §0 (EAnnotation::KeepsArgument) has \p Root:
+/// a function (or a lambda's call operator) with a parameter it is checked
+/// on, or whose body calls a function that gives back what it is given
+/// (givesArgumentBack), through which a local it lends can be kept. Anything
+/// else (a variable's initializer, a default argument) holds nothing the
+/// rule judges: it isn't taken for the rule, nor refused for it.
+static bool keptArgumentScoped(const CRoot &Root) {
+  if ((Root.Kind != ERootKind::Function && Root.Kind != ERootKind::Lambda) ||
+      !Root.Function || Root.Default)
+    return false;
+  if (llvm::any_of(Root.Function->parameters(),
+                   [](const ParmVarDecl *Parameter) {
+                     return carries(Parameter, EAnnotation::KeepsArgument);
+                   }))
+    return true;
+  const Stmt *Body = Root.Function->getBody();
+  llvm::SmallVector<const Stmt *, 32> Work;
+  if (Body)
+    Work.push_back(Body);
+  while (!Work.empty()) {
+    const Stmt *At = Work.pop_back_val();
+    if (!At)
+      continue;
+    const FunctionDecl *Callee = nullptr;
+    if (const auto *Call = dyn_cast<CallExpr>(At))
+      Callee = Call->getDirectCallee();
+    else if (const auto *Construct = dyn_cast<CXXConstructExpr>(At))
+      Callee = Construct->getConstructor();
+    if (Callee)
+      for (unsigned k = 0; k <= Callee->getNumParams(); ++k)
+        if (givesArgumentBack(Callee, k) ||
+            (k < Callee->getNumParams() && keepsArgument(Callee, k)))
+          return true;
+    for (const Stmt *Child : At->children())
+      Work.push_back(Child);
+  }
+  return false;
+}
+
 llvm::ArrayRef<CRow>
 CFlowEngine::rowsOf(const CRoot &Root,
                     llvm::SmallVectorImpl<EAnnotation> *Warns,
@@ -225,6 +264,13 @@ CFlowEngine::rowsOf(const CRoot &Root,
     if (Keys[i] == EAnnotation::LocalEntries &&
         !localRootWritten(Root.Kind, Owner, Root.Default, Context))
       continue;
+    // The axiom of RULES §0: only a root that holds what it judges (in the
+    // debug mode every root).
+    if (Keys[i] == EAnnotation::KeepsArgument && !keptArgumentScoped(Root)) {
+      if (Exclusions)
+        Set |= 1u << i;
+      continue;
+    }
     Set |= 1u << i;
     if (Bodies && bBody)
       Bodies->push_back(Keys[i]);
@@ -433,21 +479,108 @@ bool CFlowEngine::calleeCarrying(const FunctionDecl *Callee,
   return It->second;
 }
 
+/// Whether a local of the function of \p IR that ends with its scope can be
+/// kept beyond its life: given to a call that gives it back by its
+/// declaration (givesArgumentBack, a result that is an lvalue reference or a
+/// pointer), and the function has an instruction through which that result
+/// could be kept (a store not named a local's, a return of a reference or
+/// pointer, a closure that leaves); or the function calls or constructs with
+/// a parameter declared DMibKeepsArgument.
+static bool givenBackLocalCanBeKept(const CFunctionIR &IR, bool bGivesView) {
+  bool bGivenBack = false;
+  bool bKeeps = false;
+  // A register's defining instructions, for an argument converted from a
+  // local's address (`fg_Pointer(&Local)`) or loaded from a local pointer or
+  // reference (which the solve follows to what it designates).
+  llvm::DenseMap<unsigned, const CInstruction *> Defined;
+  for (const CBlock &Block : IR.Blocks)
+    for (const CInstruction &Made : Block.Instructions)
+      if (Made.Result && ((Made.Op == EOp::Pointer && !Made.Operands.empty()) ||
+                          Made.Op == EOp::Load))
+        Defined.try_emplace(Made.Result, &Made);
+  auto LocalPlace = [&](const COperand &Given) {
+    return Given.Id < IR.Places.size() &&
+           IR.Places[Given.Id].Root == ERoot::Local;
+  };
+  auto LocalAddress = [&](COperand Given) {
+    for (int Depth = 0; Depth < 8 && Given.Kind == EOperand::Register;
+         ++Depth) {
+      const auto Found = Defined.find(Given.Id);
+      if (Found == Defined.end())
+        return false;
+      const CInstruction &Made = *Found->second;
+      if (Made.Op == EOp::Load) {
+        const auto *View =
+            Made.Target.Kind == EOperand::Place && LocalPlace(Made.Target)
+                ? dyn_cast_or_null<VarDecl>(
+                      IR.Places[Made.Target.Id].anchorDecl())
+                : nullptr;
+        return View && View->hasLocalStorage() &&
+               (View->getType()->isReferenceType() ||
+                View->getType()->isPointerType());
+      }
+      Given = Made.Operands[0];
+    }
+    return Given.Kind == EOperand::Address && LocalPlace(Given) &&
+           shortLivedLocal(IR.Places[Given.Id].anchorDecl());
+  };
+  for (const CBlock &Block : IR.Blocks)
+    for (const CInstruction &Made : Block.Instructions) {
+      switch (Made.Op) {
+      case EOp::Ret:
+        bKeeps = bKeeps || bGivesView;
+        break;
+      case EOp::MkClosure:
+        bKeeps = bKeeps || static_cast<EClosure>(Made.Kind) == EClosure::Leaves;
+        break;
+      case EOp::Store:
+        bKeeps = bKeeps || Made.Target.Kind != EOperand::Place ||
+                 Made.Target.Id >= IR.Places.size() ||
+                 (IR.Places[Made.Target.Id].Root != ERoot::Local &&
+                  IR.Places[Made.Target.Id].Root != ERoot::Temporary);
+        break;
+      // Given to a parameter declared DMibKeepsArgument: kept there.
+      case EOp::Construct:
+      case EOp::Call: {
+        const auto *Callee = dyn_cast_or_null<FunctionDecl>(Made.Declaration);
+        if (Callee)
+          for (unsigned i = 0; i < Callee->getNumParams(); ++i)
+            if (keepsArgument(Callee, i))
+              return true;
+        if (Made.Op != EOp::Call || bGivenBack || !Callee ||
+            (!Callee->getReturnType()->isLValueReferenceType() &&
+             !Callee->getReturnType()->isPointerType()))
+          break;
+        for (unsigned k = 0; k < Made.Operands.size() && !bGivenBack; ++k)
+          bGivenBack =
+              LocalAddress(Made.Operands[k]) && givesArgumentBack(Callee, k);
+        break;
+      }
+      default:
+        break;
+      }
+      if (bGivenBack && bKeeps)
+        return true;
+    }
+  return false;
+}
+
 /// Whether the function of \p IR has a parameter the axiom of RULES §0 is
 /// checked on (EAnnotation::KeepsArgument), and an instruction through which
 /// what it designates could be kept: a store not named a local's, a return,
 /// a closure that leaves, a call or construction (a parameter declared
-/// DMibKeepsArgument), what can't be told.
+/// DMibKeepsArgument), what can't be told; or, without such a parameter, a
+/// local given back by a call that can be kept (givenBackLocalCanBeKept).
 static bool constParameterCanBeKept(const CFunctionIR &IR) {
   const auto *Function = dyn_cast_or_null<FunctionDecl>(IR.Owner);
-  if (!Function || llvm::none_of(Function->parameters(),
-                                 [](const ParmVarDecl *Parameter) {
-                                   return carries(Parameter,
-                                                  EAnnotation::KeepsArgument);
-                                 }))
+  if (!Function)
     return false;
   const QualType Result = Function->getReturnType();
   const bool bGivesView = Result->isReferenceType() || Result->isPointerType();
+  if (llvm::none_of(Function->parameters(), [](const ParmVarDecl *Parameter) {
+        return carries(Parameter, EAnnotation::KeepsArgument);
+      }))
+    return givenBackLocalCanBeKept(IR, bGivesView);
   for (const CBlock &Block : IR.Blocks)
     for (const CInstruction &Made : Block.Instructions)
       switch (Made.Op) {

@@ -361,6 +361,34 @@ bool localRootJudged(const CFunctionIR &IR, ASTContext &Context,
 /// only (CFlowEngine::rowsOf), and CVerification::localUses asks it first.
 bool localRootWritten(ERootKind Kind, const Decl *Owner, const Expr *Default,
                       ASTContext &Context);
+/// Whether a call of \p Callee gives back, by its declaration, what operand
+/// \p iOperand of the call (the object first, of a member function with an
+/// implicit object) designates or a part of it: a parameter declared
+/// `DMibReturnsPart()` or `DMibForwardsArgument` (resultRefersToParameter),
+/// or the one parameter of a move or forward (the
+/// standard ones clang knows, MoveFunctions, ForwardFunctions). Of
+/// KeptConstParameters: the call's result designates that argument at the
+/// caller. No body is read.
+bool givesArgumentBack(const FunctionDecl *Callee, unsigned iOperand);
+/// Whether a call of \p Callee gives back nothing of what operand
+/// \p iOperand designates, by its declaration (the axiom of RULES §0): a
+/// parameter by reference or pointer to const not declared to give it back
+/// (givesArgumentBack), or declared `DMibKeepsArgument` (kept, not given
+/// back). Of KeptConstParameters: the call's result doesn't refer to that
+/// argument.
+bool givesNothingBack(const FunctionDecl *Callee, unsigned iOperand);
+/// Whether the parameter \p Parameter, returned by its function \p Function
+/// (a reference or pointer to it or to a part of it), is given back as
+/// declared: declared `DMibReturnsPart()` or `DMibForwardsArgument`
+/// (resultRefersToParameter), or the function is a move or
+/// forward (the standard ones clang knows, MoveFunctions, ForwardFunctions).
+bool returnedAsDeclared(const FunctionDecl *Function,
+                        const ParmVarDecl *Parameter);
+/// Whether \p Declared is a variable whose object ends with its scope (an
+/// automatic local or a parameter by value, not a reference): of
+/// KeptConstParameters, kept beyond the call it is lent to when what a call
+/// gives back of it is kept.
+bool shortLivedLocal(const Decl *Declared);
 /// Whether \p Field is a reference or a pointer to a listed container itself
 /// declared DMibActorEntries: it names its referent (what is done through it
 /// is done to the collection; keeping the collection in it is no hand-out

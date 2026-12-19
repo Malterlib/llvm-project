@@ -1061,6 +1061,15 @@ bool keepsArgument(const FunctionDecl *Function, unsigned iParameter) {
   return parameterFact(Function, iParameter, AnnotationKeepsArgument);
 }
 
+bool keepsArgumentItself(const FunctionDecl *Callee, unsigned iParameter) {
+  if (!Callee || iParameter >= Callee->getNumParams() ||
+      !keepsArgument(Callee, iParameter))
+    return false;
+  const FunctionDecl *Pattern = Callee->getTemplateInstantiationPattern();
+  return !Pattern || iParameter >= Pattern->getNumParams() ||
+         !Pattern->getParamDecl(iParameter)->getType()->isDependentType();
+}
+
 bool keepsThis(const ParmVarDecl *Parameter) {
   const auto *Function =
       Parameter ? dyn_cast<FunctionDecl>(Parameter->getDeclContext()) : nullptr;
