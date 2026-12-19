@@ -401,12 +401,16 @@ inline bool isCalledInPlace(const LambdaExpr *Lambda, ASTContext &Context) {
 
 /// Whether \p Lambda is called in place, a part of the body it is written in
 /// (the value rules' capture credits and the collection rule's D2 / D3 ask
-/// it): called where it is written, in any spelling (inPlaceOperator); the
-/// initializer of a local variable of that body whose every name is the
-/// object of a call of its call operator, none in another closure (never
-/// passed, stored, returned or captured); or given to a parameter declared
-/// DMibRunsGivenFunctionInPlace: a fact of the one body. Never a coroutine
-/// lambda, whose frame outlives the call that starts it.
+/// it): called where it is written in any spelling (inPlaceOperator; one
+/// with an explicit object parameter: the object of a call of its call
+/// operator), given to a parameter declared DMibRunsGivenFunctionInPlace, or
+/// the initializer of a local variable of that body; and every name of what
+/// holds it (the local, its explicit object parameter) the object of a call
+/// of its call operator, or captured (not by an init capture) by a closure,
+/// in that body or in the body of a closure written there that is itself in
+/// place (never passed, stored or returned): a fact of the one function, the
+/// greatest fixpoint over its closures, so a cycle is in place when the whole
+/// cycle is. Never a coroutine lambda.
 bool calledOnlyInPlace(const LambdaExpr *Lambda, ASTContext &Context);
 
 /// Whether \p Lambda is given to what runs it when the scope that makes it

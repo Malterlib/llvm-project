@@ -22,6 +22,7 @@
 #include "clang/AST/ASTLambda.h"
 #include "clang/AST/DeclCXX.h"
 #include "clang/AST/DeclObjC.h"
+#include "clang/AST/RecursiveASTVisitor.h"
 #include "clang/Basic/Builtins.h"
 #include "llvm/ADT/DenseSet.h"
 #include "llvm/ADT/ScopeExit.h"
@@ -594,6 +595,29 @@ static const LambdaExpr *lambdaOfClosure(const CXXRecordDecl *Closure,
                                          ASTContext &Context) {
   const LambdaExpr *Lambda =
       lambdaOfCallOperator(Closure->getLambdaCallOperator(), Context);
+  // (Of a closure written in an instantiated template, that is the
+  // pattern's lambda expression: the one of this class is in the body of the
+  // function the class is declared in.)
+  if (Lambda && Lambda->getLambdaClass() != Closure) {
+    Lambda = nullptr;
+    if (const auto *Around =
+            dyn_cast_or_null<FunctionDecl>(Closure->getDeclContext());
+        Around && Around->getBody()) {
+      struct CFind : RecursiveASTVisitor<CFind> {
+        const CXXRecordDecl *Closure;
+        const LambdaExpr *Found = nullptr;
+        bool shouldVisitImplicitCode() const { return true; }
+        bool VisitLambdaExpr(LambdaExpr *E) {
+          if (E->getLambdaClass() == Closure)
+            Found = E;
+          return !Found;
+        }
+      } Find;
+      Find.Closure = Closure;
+      Find.TraverseStmt(const_cast<Stmt *>(Around->getBody()));
+      Lambda = Find.Found;
+    }
+  }
   // (Where that can't tell it, a lambda in a constructor's initializer: the
   // expression the class is the parent map's parent of.)
   if (!Lambda) {

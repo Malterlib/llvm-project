@@ -177,6 +177,28 @@ int c9(CS const &_p) { auto fGet = [&]() -> int { return _p.m_p ? 1 : 0; }; fg_K
 // CHECK-MESSAGES-KEPT: :[[@LINE-1]]:37: warning: '_p' is given by reference to const{{.*}}is kept here{{.*}}
 auto c10(CS const &_p) { return [&]() -> int { return _p.m_p ? 1 : 0; }; } // W returned
 // CHECK-MESSAGES-KEPT: :[[@LINE-1]]:34: warning: '_p' is given by reference to const{{.*}}is kept here{{.*}}
+// In place is transitive: a local closure is in place when every name of it is called (or captured) in the body or
+// in the body of a closure that is itself in place; a cycle is in place when the whole cycle is. A deducing-this
+// lambda is in place like any other, its explicit object parameter a name of it. A coroutine lambda never is.
+int c12(CS const &_p) { auto fLeft = [&](int _i) -> int { return _p.m_p ? _i : 0; }; auto fOuter = [&]() -> int { return fLeft(1) + fLeft(2); }; return fLeft(3) + fOuter(); } // C called from a closure that is only called
+int c13(CS const &_p) { auto fA = [&]() -> int { return _p.m_p ? 1 : 0; }; auto fB = [&]() -> int { return fA(); }; auto fC = [&]() -> int { return fB(); }; return fC(); } // C a chain
+void c14(CS const &_p) { auto fA = [&]() -> int { return _p.m_p ? 1 : 0; }; auto fB = [&]() -> int { return fA(); }; fg_KeepFunction(fB); } // W the closure calling it leaves
+// CHECK-MESSAGES-KEPT: :[[@LINE-1]]:37: warning: '_p' is given by reference to const{{.*}}is kept here{{.*}}
+int c15(CS const &_p) { auto fA = [&]() -> int { return _p.m_p ? 1 : 0; }; auto fB = [fA]() -> int { return fA(); }; return fB(); } // C copied into a closure that is only called
+int c16(CS const &_p) { auto fA = [&]() -> int { return _p.m_p ? 1 : 0; }; auto fB = [fC = fA]() -> int { return fC(); }; return fB(); } // W an init capture is a new variable, not followed
+// CHECK-MESSAGES-KEPT: :[[@LINE-1]]:36: warning: '_p' is given by reference to const{{.*}}is kept here{{.*}}
+int c17(CS const &_p) { auto fA = [&]() -> int { return _p.m_p ? 1 : 0; }; auto fB = [&](auto _x) -> int { return fA() + _x; }; return fB(1); } // C called from a generic closure's specialization
+int c18(CS const &_p) { auto fRec = [&](this auto &&_fSelf, CS const *_pC, int _n) -> int { auto fGet = [&]() -> int { return _pC->m_p ? 1 : 0; }; return _n ? _fSelf(_pC, _n - 1) : fGet(); }; return fRec(&_p, 3); } // C deducing this, held in a local and only called
+void c19(CS const &_p) { auto fRec = [&](this auto &&_fSelf, int _n) -> int { if (_n) fg_KeepFunction(_fSelf); return _p.m_p ? 1 : 0; }; fRec(3); } // W it gives itself away
+// CHECK-MESSAGES-KEPT: :[[@LINE-1]]:39: warning: '_p' is given by reference to const{{.*}}is kept here{{.*}}
+int c20(CS const &_p) { return [&](this auto &&_fSelf, int _n) -> int { return _n ? _fSelf(_n - 1) : (_p.m_p ? 1 : 0); }(3); } // C deducing this, called where written
+int c21(CS const &_p) { NMib::NFunction::TCFunction<int (int)> fRec = [&](int _n) -> int { return _n ? fRec(_n - 1) : (_p.m_p ? 1 : 0); }; return fRec(3); } // C a cycle through a local TCFunction
+void c22(CS const &_p) { NMib::NFunction::TCFunction<int (int)> fRec = [&](int _n) -> int { fg_KeepFunction(fRec); return _p.m_p ? 1 : 0; }; fRec(3); } // W it gives itself away
+// CHECK-MESSAGES-KEPT: :[[@LINE-1]]:73: warning: '_p' is given by reference to const{{.*}}is kept here{{.*}}
+template <typename tf_CType> int c23(CS const &_p, tf_CType _n) { auto fA = [&]() -> int { return _p.m_p ? 1 : 0; }; auto fB = [&]() -> int { return fA() + _n; }; return fB(); } // C in an instantiation
+int c23i(CS const &_p) { return c23(_p, 1); }
+NMib::NConcurrency::TCFuture<int> c24(CS const &_p) { auto fDo = [&]() -> NMib::NConcurrency::TCFuture<int> { co_return _p.m_p ? 1 : 0; }; auto fOuter = [&]() { (void)fDo(); }; fOuter(); co_return 0; } // W a coroutine lambda isn't in place
+// CHECK-MESSAGES-KEPT: :[[@LINE-1]]:67: warning: '_p' is given by reference to const{{.*}}is kept here{{.*}}
 
 // (i) what is stored keeps the parameter only when it can carry a view of it (the destination's type: a pointer, a
 // reference, a view, a class holding one); a number, a bool or an enumeration read out of or computed from it is a

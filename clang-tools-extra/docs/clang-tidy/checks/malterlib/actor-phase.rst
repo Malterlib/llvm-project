@@ -973,7 +973,7 @@ duration itself. (On a reference variable, a member or a result such a
 reference is still the misuse it was.)
 
 A closure that leaves (given to a call that can keep it, stored, returned,
-captured by another closure) is a boundary: what its body may rely on of what
+captured by another closure that leaves) is a boundary: what its body may rely on of what
 it captures by copy is what the captured variable is declared, or, of an init
 capture, what the declaration its initializer loads is declared
 (``[pEntry = _pEntry]`` of a parameter declared ``DMibActorEntriesOf``); a
@@ -984,9 +984,16 @@ closure's copy is its own variable, proven only with every store into it.
 Made while the object it captures is being initialized, it hands out every
 annotated member that has no value yet, whatever its body reads. A closure
 called in place is a part of the body it is written in: called where it is
-written, kept in a local of that body and only called there (never given,
-stored, returned or captured), or given to a parameter declared
-``DMibRunsGivenFunctionInPlace``.
+written, kept in a local of that body whose every name is called (never
+given, stored or returned), or given to a parameter declared
+``DMibRunsGivenFunctionInPlace``. In place is transitive: a name of the
+local may also be in the body of a closure written there that is itself in
+place, called there or captured by it (not by an init capture, which makes a
+new variable); a closure calling itself through the local that holds it (a
+local ``TCFunction``) is in place when the whole cycle is. A lambda with an
+explicit object parameter (``this auto &&_fSelf``) is in place like any
+other, that parameter one more name of it. A coroutine lambda never is: its
+frame outlives the call that starts it.
 
 Collections declared DMibActorEntries
 -------------------------------------
@@ -1685,7 +1692,8 @@ rules of the checks analyse such a function as they do without this rule.
    value read out of or computed from it is a copy and keeps nothing, unless
    it is an address made an integer by a cast written there. A closure that
    captures it keeps it only when it leaves: one called where it is written,
-   kept in a local and only called there, given to a parameter declared
+   kept in a local and only called there (also from a closure that is itself
+   in place), given to a parameter declared
    ``DMibRunsGivenFunctionInPlace``, or run by a scope exit when the scope
    ends doesn't; a coroutine closure leaves unless it is awaited to
    completion where it is called (called where written, or kept in a local

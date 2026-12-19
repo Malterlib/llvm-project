@@ -10984,20 +10984,80 @@ bool awaitedWhereCalled(const LambdaExpr *Lambda, ASTContext &Context) {
   return Names.bOnlyAwaited;
 }
 
-bool calledOnlyInPlace(const LambdaExpr *Lambda, ASTContext &Context) {
-  if (!Lambda)
+namespace {
+/// How the closure object of a lambda expression is held where it is made
+/// (calledOnlyInPlace).
+enum class EInPlaceHolder {
+  /// Nothing that keeps it in place: it leaves.
+  None,
+  /// Called where it is written.
+  Called,
+  /// Given to a parameter declared DMibRunsGivenFunctionInPlace.
+  GivenInPlace,
+  /// The initializer of a local variable of the body it is written in.
+  Local,
+};
+
+/// A name of what holds a closure: where it is, and whether it is used as
+/// a closure in place may be.
+struct CInPlaceUse {
+  /// The object of a call of its call operator, or captured (not by an init
+  /// capture) by a closure: the closures in Within decide.
+  bool bAccepted = false;
+  /// The closures written in the body the name is declared in whose body or
+  /// capture list the name is in, outermost first.
+  llvm::SmallVector<const LambdaExpr *, 2> Within;
+};
+
+/// Of each function that is no lambda's call operator, whether each closure
+/// written in it (in a closure written in it too) is called in place.
+struct CInPlaceOfFunction {
+  llvm::DenseMap<const LambdaExpr *, bool> InPlace;
+};
+
+/// The analyses of calledOnlyInPlace, by function and by whether a generic
+/// lambda's call operator is followed into the template's pattern instead of
+/// its specializations.
+struct CInPlaceAnalyses {
+  llvm::DenseMap<const FunctionDecl *, CInPlaceOfFunction> Of[2];
+};
+} // namespace
+
+/// Whether \p Lambda's call operator is a coroutine (of a generic lambda: the
+/// pattern or a specialization).
+static bool coroutineLambda(const LambdaExpr *Lambda) {
+  const CXXMethodDecl *Operator = Lambda->getCallOperator();
+  if (!Operator)
     return false;
-  // A coroutine lambda's frame outlives the call that starts it (D3).
-  if (const CXXMethodDecl *Pattern = Lambda->getCallOperator();
-      Pattern && isa_and_nonnull<CoroutineBodyStmt>(Pattern->getBody()))
-    return false;
-  // Called where it is written, in any spelling (also one whose body is a
-  // root of its own: inPlaceOperator, not only inlinedOperator).
-  if (inPlaceOperator(Lambda, Context))
+  if (isa_and_nonnull<CoroutineBodyStmt>(Operator->getBody()))
     return true;
+  if (const FunctionTemplateDecl *Generic = Lambda->getDependentCallOperator())
+    for (const FunctionDecl *Each : snapshotOf(Generic->specializations()))
+      if (isa_and_nonnull<CoroutineBodyStmt>(Each->getBody()))
+        return true;
+  return false;
+}
+
+/// How \p Lambda's closure object is held where it is made, and the local
+/// variable that holds it (EInPlaceHolder::Local).
+static std::pair<EInPlaceHolder, const VarDecl *>
+inPlaceHolder(const LambdaExpr *Lambda, ASTContext &Context) {
+  // (A coroutine's frame outlives the call that starts it.)
+  if (coroutineLambda(Lambda))
+    return {EInPlaceHolder::None, nullptr};
+  // Called where it is written, in any spelling (also one whose body is a
+  // root of its own, being annotated: inPlaceOperator, not only
+  // inlinedOperator).
+  if (inPlaceOperator(Lambda, Context))
+    return {EInPlaceHolder::Called, nullptr};
+  const CXXMethodDecl *Operator = Lambda->getCallOperator();
+  const bool bExplicitObject =
+      Operator && Operator->isExplicitObjectMemberFunction();
   // The initializer of a local variable, through what only makes or keeps
-  // the closure object; or an argument bound to a parameter declared
-  // DMibRunsGivenFunctionInPlace (the declaration says it runs there).
+  // the closure object; an argument bound to a parameter declared
+  // DMibRunsGivenFunctionInPlace (the declaration says it runs there); or,
+  // of one with an explicit object parameter (which inlinedOperator doesn't
+  // splice), the object of a call of its call operator.
   TraversalKindScope AsIs(Context, TK_AsIs);
   DynTypedNode Node = DynTypedNode::create(*Lambda);
   const Expr *Given = Lambda;
@@ -11005,96 +11065,293 @@ bool calledOnlyInPlace(const LambdaExpr *Lambda, ASTContext &Context) {
   for (int Depth = 0; Depth < 8 && !Local; ++Depth) {
     const auto Parents = Context.getParents(Node);
     if (Parents.empty())
-      return false;
+      return {EInPlaceHolder::None, nullptr};
     Node = Parents[0];
     if ((Local = Node.get<VarDecl>()))
       break;
     const auto *Made = Node.get<Expr>();
     if (const auto *Call = dyn_cast_or_null<CallExpr>(Made)) {
       const FunctionDecl *Callee = Call->getDirectCallee();
-      const unsigned Offset = isa<CXXOperatorCallExpr>(Call) &&
-                                      isa_and_nonnull<CXXMethodDecl>(Callee)
-                                  ? 1
-                                  : 0;
+      const bool bOperator = isa<CXXOperatorCallExpr>(Call) &&
+                             isa_and_nonnull<CXXMethodDecl>(Callee);
+      if (bExplicitObject && bOperator &&
+          cast<CXXOperatorCallExpr>(Call)->getOperator() == OO_Call &&
+          Call->getNumArgs() > 0 && Call->getArg(0) == Given)
+        return {EInPlaceHolder::Called, nullptr};
+      const unsigned Offset = bOperator ? 1 : 0;
       for (unsigned k = Offset; Callee && k < Call->getNumArgs(); ++k)
         if (Call->getArg(k) == Given)
-          return k - Offset < Callee->getNumParams() &&
-                 runsInPlaceParameter(Callee, k - Offset);
-      return false;
+          return {k - Offset < Callee->getNumParams() &&
+                          runsInPlaceParameter(Callee, k - Offset)
+                      ? EInPlaceHolder::GivenInPlace
+                      : EInPlaceHolder::None,
+                  nullptr};
+      return {EInPlaceHolder::None, nullptr};
     }
     if (Parents.size() != 1 || !Made ||
         !isa<MaterializeTemporaryExpr, CXXBindTemporaryExpr, ImplicitCastExpr,
              ParenExpr, ExprWithCleanups, CXXConstructExpr,
              CXXFunctionalCastExpr>(Made))
-      return false;
+      return {EInPlaceHolder::None, nullptr};
     Given = Made;
   }
   if (!Local || !Local->isLocalVarDecl() || Local->isStaticLocal() ||
       Local->getType()->isPointerType())
-    return false;
+    return {EInPlaceHolder::None, nullptr};
   const auto *Function = dyn_cast<FunctionDecl>(Local->getDeclContext());
   if (!Function || !Function->getBody())
+    return {EInPlaceHolder::None, nullptr};
+  return {EInPlaceHolder::Local, Local};
+}
+
+/// The function \p Lambda is written in that is no lambda's call operator
+/// (through the closures it is written in), or null: a lambda outside a
+/// function body.
+static const FunctionDecl *outermostFunction(const LambdaExpr *Lambda) {
+  const DeclContext *Around = Lambda->getLambdaClass()->getDeclContext();
+  while (const auto *Function = dyn_cast_or_null<FunctionDecl>(Around)) {
+    const auto *Method = dyn_cast<CXXMethodDecl>(Function);
+    if (!Method || !Method->getParent()->isLambda())
+      return Function;
+    Around = Method->getParent()->getDeclContext();
+  }
+  return nullptr;
+}
+
+/// Whether \p Name, a name of a closure object, is the object of a call of
+/// its call operator: through every parent (a generic lambda's
+/// specialization shares what doesn't depend on its parameters with the
+/// pattern).
+static bool calledName(const Expr *Name, ASTContext &Context,
+                       unsigned Depth = 0) {
+  if (Depth >= 8)
     return false;
-  // Every name of it: the object of a call of its call operator, in this
-  // body (not in a closure written in it).
-  struct CNames : RecursiveASTVisitor<CNames> {
-    const VarDecl *Local;
+  const auto Parents = Context.getParents(*Name);
+  if (Parents.empty())
+    return false;
+  for (const DynTypedNode &Each : Parents) {
+    const auto *Parent = Each.get<Expr>();
+    if (!Parent)
+      return false;
+    if (isa<ImplicitCastExpr, ParenExpr>(Parent)) {
+      if (!calledName(Parent, Context, Depth + 1))
+        return false;
+      continue;
+    }
+    if (const auto *Call = dyn_cast<CXXOperatorCallExpr>(Parent)) {
+      if (Call->getOperator() != OO_Call || Call->getNumArgs() == 0 ||
+          Call->getArg(0) != Name)
+        return false;
+      continue;
+    }
+    const auto *Member = dyn_cast<MemberExpr>(Parent);
+    const auto *Method =
+        Member ? dyn_cast<CXXMethodDecl>(Member->getMemberDecl()) : nullptr;
+    if (!Method || Method->getOverloadedOperator() != OO_Call)
+      return false;
+    const auto Above = Context.getParents(*Member);
+    if (Above.empty() || llvm::any_of(Above, [](const DynTypedNode &Call) {
+          return !Call.get<CXXMemberCallExpr>();
+        }))
+      return false;
+  }
+  return true;
+}
+
+/// Whether each closure written in \p Function is called in place: the
+/// greatest fixpoint of calledOnlyInPlace's rule over them all.
+static CInPlaceOfFunction inPlaceOf(const FunctionDecl *Function,
+                                    bool bPatterns, ASTContext &Context) {
+  TraversalKindScope AsIs(Context, TK_AsIs);
+  // Every lambda expression of the body, the closures' bodies included: of a
+  // generic lambda the specializations' bodies (the pattern's, dependent, has
+  // calls that name no call operator), or the pattern's when there is none
+  // or bPatterns. With each name, the closures it is in.
+  struct CWalk : RecursiveASTVisitor<CWalk> {
     ASTContext &Context;
-    unsigned InClosure = 0;
-    bool bOnlyCalled = true;
-    CNames(const VarDecl *Local, ASTContext &Context)
-        : Local(Local), Context(Context) {}
+    bool bPatterns;
+    /// The names to record (the second walk), by declaration.
+    const llvm::DenseMap<const ValueDecl *, const LambdaExpr *> *Names =
+        nullptr;
+    llvm::SmallVector<const LambdaExpr *, 8> Lambdas;
+    llvm::DenseMap<const ValueDecl *, llvm::SmallVector<CInPlaceUse, 4>> Uses;
+    /// The closures whose body is being walked, each with the function that
+    /// body is of.
+    llvm::SmallVector<std::pair<const LambdaExpr *, const FunctionDecl *>, 4>
+        Stack;
+    /// The closure whose capture's initializer is being walked.
+    const LambdaExpr *CaptureOf = nullptr;
+    const FunctionDecl *Outer;
+    CWalk(ASTContext &Context, bool bPatterns, const FunctionDecl *Outer)
+        : Context(Context), bPatterns(bPatterns), Outer(Outer) {}
     bool shouldVisitImplicitCode() const { return true; }
-    bool TraverseLambdaExpr(LambdaExpr *E) {
-      ++InClosure;
-      const bool bGoOn = RecursiveASTVisitor<CNames>::TraverseLambdaExpr(E);
-      --InClosure;
+    bool walkBody(const LambdaExpr *E, const FunctionDecl *Operator) {
+      if (!Operator || !Operator->getBody())
+        return true;
+      Stack.push_back({E, Operator});
+      const bool bGoOn = TraverseStmt(const_cast<Stmt *>(Operator->getBody()));
+      Stack.pop_back();
       return bGoOn;
     }
-    bool VisitDeclRefExpr(DeclRefExpr *E) {
-      if (E->getDecl() != Local)
-        return true;
-      if (InClosure || !called(E))
-        bOnlyCalled = false;
-      return bOnlyCalled;
-    }
-    bool called(const Expr *Name) {
-      const Expr *Object = Name;
-      DynTypedNode At = DynTypedNode::create(*Name);
-      for (int Depth = 0; Depth < 8; ++Depth) {
-        const auto Parents = Context.getParents(At);
-        if (Parents.size() != 1)
-          return false;
-        At = Parents[0];
-        const auto *Parent = At.get<Expr>();
-        if (!Parent)
-          return false;
-        if (isa<ImplicitCastExpr, ParenExpr>(Parent)) {
-          Object = Parent;
+    bool TraverseLambdaExpr(LambdaExpr *E) {
+      if (!Names)
+        Lambdas.push_back(E);
+      for (unsigned i = 0; i < E->capture_size(); ++i) {
+        const LambdaCapture *Capture = E->capture_begin() + i;
+        if (E->isInitCapture(Capture)) {
+          // (A new variable made of it: a name not called.)
+          if (!TraverseDecl(Capture->getCapturedVar()))
+            return false;
           continue;
         }
-        if (const auto *Call = dyn_cast<CXXOperatorCallExpr>(Parent))
-          return Call->getOperator() == OO_Call && Call->getNumArgs() > 0 &&
-                 Call->getArg(0) == Object;
-        if (const auto *Member = dyn_cast<MemberExpr>(Parent)) {
-          const auto *Method =
-              dyn_cast<CXXMethodDecl>(Member->getMemberDecl());
-          if (!Method || Method->getOverloadedOperator() != OO_Call)
+        if (Expr *Init = E->capture_init_begin()[i]) {
+          const LambdaExpr *Outside = CaptureOf;
+          CaptureOf = E;
+          const bool bGoOn = TraverseStmt(Init);
+          CaptureOf = Outside;
+          if (!bGoOn)
             return false;
-          const auto Above = Context.getParents(*Member);
-          return Above.size() == 1 && Above[0].get<CXXMemberCallExpr>();
         }
-        return false;
       }
-      return false;
+      const FunctionTemplateDecl *Generic = E->getDependentCallOperator();
+      bool bWalked = false;
+      if (Generic && !bPatterns)
+        for (const FunctionDecl *Each : snapshotOf(Generic->specializations()))
+          if (Each->getBody()) {
+            bWalked = true;
+            if (!walkBody(E, Each))
+              return false;
+          }
+      if (!bWalked)
+        return walkBody(E, E->getCallOperator());
+      return true;
     }
-  } Names(Local, Context);
-  Names.TraverseStmt(const_cast<Stmt *>(Function->getBody()));
-  // (A local of a statement expression in a constructor's initializer.)
-  if (const auto *Constructor = dyn_cast<CXXConstructorDecl>(Function))
-    for (const CXXCtorInitializer *Initializer : Constructor->inits())
-      Names.TraverseStmt(const_cast<Expr *>(Initializer->getInit()));
-  return Names.bOnlyCalled;
+    bool VisitDeclRefExpr(DeclRefExpr *E) {
+      if (!Names || !Names->contains(E->getDecl()))
+        return true;
+      const ValueDecl *Name = E->getDecl();
+      CInPlaceUse Use;
+      Use.bAccepted = CaptureOf || calledName(E, Context);
+      // The closures between the function the name is declared in and the
+      // name.
+      const DeclContext *Declared = Name->getDeclContext();
+      unsigned First = 0;
+      if (Declared != Outer) {
+        First = Stack.size() + 1;
+        for (unsigned i = 0; i < Stack.size(); ++i)
+          if (Stack[i].second == Declared)
+            First = i + 1;
+      }
+      if (First > Stack.size())
+        Use.bAccepted = false;
+      else
+        for (unsigned i = First; i < Stack.size(); ++i)
+          Use.Within.push_back(Stack[i].first);
+      if (CaptureOf)
+        Use.Within.push_back(CaptureOf);
+      Uses[Name].push_back(std::move(Use));
+      return true;
+    }
+    bool walk() {
+      if (!TraverseStmt(const_cast<Stmt *>(Outer->getBody())))
+        return false;
+      // (A local of a statement expression in a constructor's initializer.)
+      if (const auto *Constructor = dyn_cast<CXXConstructorDecl>(Outer))
+        for (const CXXCtorInitializer *Initializer : Constructor->inits())
+          if (!TraverseStmt(const_cast<Expr *>(Initializer->getInit())))
+            return false;
+      return true;
+    }
+  };
+  CInPlaceOfFunction Result;
+  if (!Function->getBody())
+    return Result;
+  CWalk Walk(Context, bPatterns, Function);
+  Walk.walk();
+  // How each is held, and the names of what holds it: the local, and its
+  // call operator's explicit object parameter (the closure itself, in its
+  // body).
+  llvm::DenseMap<const ValueDecl *, const LambdaExpr *> Names;
+  for (const LambdaExpr *Lambda : Walk.Lambdas) {
+    const auto [Holder, Local] = inPlaceHolder(Lambda, Context);
+    Result.InPlace[Lambda] = Holder != EInPlaceHolder::None;
+    if (Holder == EInPlaceHolder::None)
+      continue;
+    if (Local)
+      Names[Local] = Lambda;
+    const CXXMethodDecl *Operator = Lambda->getCallOperator();
+    if (!Operator || !Operator->isExplicitObjectMemberFunction())
+      continue;
+    Names[Operator->getParamDecl(0)] = Lambda;
+    if (const FunctionTemplateDecl *Generic =
+            Lambda->getDependentCallOperator())
+      for (const FunctionDecl *Each : snapshotOf(Generic->specializations()))
+        if (Each->getNumParams() > 0)
+          Names[Each->getParamDecl(0)] = Lambda;
+  }
+  if (Names.empty())
+    return Result;
+  CWalk Uses(Context, bPatterns, Function);
+  Uses.Names = &Names;
+  Uses.walk();
+  // Each name: called or captured, in this body or in closures that are
+  // themselves in place. Assumed in place until a use shows otherwise, so a
+  // cycle (a closure calling itself through what holds it) is in place when
+  // the whole cycle is.
+  for (bool bChanged = true; bChanged;) {
+    bChanged = false;
+    for (const auto &[Name, Lambda] : Names) {
+      bool &bInPlace = Result.InPlace[Lambda];
+      if (!bInPlace)
+        continue;
+      const auto It = Uses.Uses.find(Name);
+      if (It == Uses.Uses.end())
+        continue;
+      for (const CInPlaceUse &Use : It->second)
+        if (!Use.bAccepted ||
+            llvm::any_of(Use.Within, [&](const LambdaExpr *Within) {
+              return !Result.InPlace.lookup(Within);
+            })) {
+          bInPlace = false;
+          bChanged = true;
+          break;
+        }
+    }
+  }
+  return Result;
+}
+
+bool calledOnlyInPlace(const LambdaExpr *Lambda, ASTContext &Context) {
+  if (!Lambda)
+    return false;
+  // Called where it is written, given to a parameter that runs it in place,
+  // or kept in a local; and every name of what holds it (that local, its
+  // explicit object parameter) the object of a call of its call operator or
+  // captured (not by an init capture), in the body that names it or in the
+  // body of a closure written there that is itself in place.
+  const FunctionDecl *Outer = outermostFunction(Lambda);
+  if (!Outer) {
+    const auto [Holder, Local] = inPlaceHolder(Lambda, Context);
+    return Holder == EInPlaceHolder::Called ||
+           Holder == EInPlaceHolder::GivenInPlace;
+  }
+  // (A lambda of a generic lambda's pattern: the analysis that walks the
+  // patterns.)
+  for (const bool bPatterns : {false, true}) {
+    auto &Analyses = astCache<CInPlaceAnalyses>(Context).Of[bPatterns];
+    auto It = Analyses.find(Outer);
+    if (It == Analyses.end()) {
+      CInPlaceOfFunction Analysis = inPlaceOf(Outer, bPatterns, Context);
+      It = astCache<CInPlaceAnalyses>(Context)
+               .Of[bPatterns]
+               .try_emplace(Outer, std::move(Analysis))
+               .first;
+    }
+    if (const auto Found = It->second.InPlace.find(Lambda);
+        Found != It->second.InPlace.end())
+      return Found->second;
+  }
+  return false;
 }
 
 const CXXMethodDecl *inPlaceOperator(const LambdaExpr *Lambda,
