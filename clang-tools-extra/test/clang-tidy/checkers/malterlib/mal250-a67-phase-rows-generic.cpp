@@ -48,7 +48,8 @@ struct CApp : CPhaseActor
 	void f_P6() { fg_ResetPointer(&mp_State); } // C [switch R1: a holder handed on keeps its annotation]
 	void f_P7(bool _b) { void (*pDo)(CState &) = _b ? &fg_Plain : &fg_Reset<CState>; pDo(mp_State); } // W (not one function) // STOPPED (the switch): the earlier implementation reported it; the local rule does not
 	void f_P8() { void (*pDo)(CState &) = &fg_Plain; pDo(mp_State); } // C (resolved: a function with a body that changes nothing)
-	void f_O1() { mp_Optional.f_Reset(); } // C (the object of a class template made with the holder; what it holds by value is a holder's, not a container's element: one report, Assignment 70) [switch R1: a holder handed on keeps its annotation]
+	void f_O1() { mp_Optional.f_Reset(); } // W [impl80: the coordinator's decision, a replacement judged at the call by declaration (holderReplacingNames), its body not read]
+// CHECK-MESSAGES: :[[@LINE-1]]:16: warning: 'm_Items' is declared to lose entries only in Destroy, but what holds it is replaced by its own 'f_Reset' here without the authority of those phases on its own object (names rule N2)
 	void f_K1() { mp_pKept = &mp_State; } // C (a holder's address kept, as the collection's) [switch R1: a holder handed on keeps its annotation]
 	CState &fp_State() { return mp_State; } // C (returned changeable) [switch R1: a holder handed on keeps its annotation]
 	CState const &fp_StateConst() const { return mp_State; } // C

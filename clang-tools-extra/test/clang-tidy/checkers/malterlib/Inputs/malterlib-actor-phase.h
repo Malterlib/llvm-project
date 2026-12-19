@@ -13,6 +13,9 @@
 #define DMibEntryContainer(d_Parameter) [[clang::annotate("malterlib-entry-container", #d_Parameter)]]
 #define DMibEntryIterator [[clang::annotate("malterlib-entry-iterator")]]
 #define DMibActorEntryKey(d_Member) [[clang::annotate("malterlib-actor-entry-key", #d_Member)]]
+// A member function that ends or replaces a value its object holds by value (an optional's, an array's or a storage's
+// reset): a holder held so is ended at its call.
+#define DMibReplacesHeldValue [[clang::annotate("malterlib-replaces-held-value")]]
 // What a helper does to what a parameter (or, on a member function, its object) designates: ends it, moves from it,
 // makes an object in that storage; and a function whose result is storage that holds no object yet.
 #define DMibEndsArgument [[clang::annotate("malterlib-ends-argument")]]

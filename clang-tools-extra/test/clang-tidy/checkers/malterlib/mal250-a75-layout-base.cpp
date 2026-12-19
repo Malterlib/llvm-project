@@ -23,5 +23,6 @@ struct CA_L : CActor
 	TCDerived_L<CH_L> mp_D;
 	TCArray_L<CH_L> mp_A;
 	void f_Run() { mp_D.f_Reset(); } // W
-	void f_RunArray() { mp_A.f_Reset(); } // C [switch R1: a holder handed on keeps its annotation]
+	void f_RunArray() { mp_A.f_Reset(); } // W [impl80: the coordinator's decision, a replacement judged at the call by declaration (holderReplacingNames), its body not read]
+// CHECK-MESSAGES: :[[@LINE-1]]:22: warning: 'm_M' is declared to lose entries only in Destroy, but what holds it is replaced by its own 'f_Reset' here without the authority of those phases on its own object (names rule N2)
 };

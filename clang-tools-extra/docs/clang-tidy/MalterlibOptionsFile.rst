@@ -489,7 +489,9 @@ then rely on it.
   function; ``DMibUnlinksEntry`` and ``DMibRemovesEntries`` on a parameter;
   ``DMibEndsArgument``, ``DMibMovesFromArgument``, ``DMibConstructsInPlace``
   and ``DMibForwardsArgument`` on a parameter (or a member function, for its
-  object); ``DMibFreshStorage`` on a function; ``DMibActorEntryKey(Member)`` on
+  object); ``DMibFreshStorage`` on a function; ``DMibReplacesHeldValue`` on a
+  member function that ends or replaces a value its object holds by value;
+  ``DMibActorEntryKey(Member)`` on
   a variable, parameter or member holding an Owner collection's key; and
   ``DMibDropsAnnotation`` on an identity function (``fg_Unannotated``). Each
   says what the code does; the rule judges each call by it, never the body.

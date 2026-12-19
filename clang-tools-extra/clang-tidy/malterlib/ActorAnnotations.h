@@ -89,6 +89,11 @@ inline constexpr llvm::StringLiteral AnnotationReturnsPart =
 /// (`DMibForwardsArgument`).
 inline constexpr llvm::StringLiteral AnnotationForwardsArgument =
     "malterlib-forwards-argument";
+/// On a member function: it ends or replaces a value its object holds by
+/// value (`DMibReplacesHeldValue`: an optional's, an array's, a variant's
+/// or a storage's `f_Reset`, `f_Clear`, `f_CreateNew`).
+inline constexpr llvm::StringLiteral AnnotationReplacesHeldValue =
+    "malterlib-replaces-held-value";
 inline constexpr llvm::StringLiteral AnnotationNotGivenBack =
     "malterlib-not-given-back";
 /// On a function: what it is given loses every annotation of what it names,
@@ -348,6 +353,13 @@ bool returnsPartOfParameter(const FunctionDecl *Function, unsigned iParameter);
 /// it was instantiated from. The two spellings mean the same to every rule
 /// that asks it: the result designates what the argument designates.
 bool resultRefersToParameter(const FunctionDecl *Function, unsigned iParameter);
+
+/// Whether the member function \p Method ends or replaces a value its object
+/// holds by value, by its declaration: `DMibReplacesHeldValue` on any
+/// declaration of it or of what it was instantiated from, or, for a class
+/// that can't be annotated, its name among holderReplacingNames. Its body,
+/// here or not, isn't read.
+bool replacesHeldValue(const CXXMethodDecl *Method);
 
 /// Whether the parameter \p iParameter of \p Function is `DMibNotGivenBack`,
 /// as the declaration rules count it (statedAnnotation: on its first

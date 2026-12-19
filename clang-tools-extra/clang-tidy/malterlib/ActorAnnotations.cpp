@@ -917,6 +917,16 @@ bool returnsPartOfParameter(const FunctionDecl *Function, unsigned iParameter) {
          !coroutineResult(Function);
 }
 
+bool replacesHeldValue(const CXXMethodDecl *Method) {
+  if (!Method || Method->isConst() || Method->isStatic() ||
+      isa<CXXConstructorDecl, CXXDestructorDecl>(Method))
+    return false;
+  if (statedFact(Method->getCanonicalDecl(), AnnotationReplacesHeldValue))
+    return true;
+  return Method->getIdentifier() &&
+         llvm::is_contained(holderReplacingNames(), Method->getName());
+}
+
 bool resultRefersToParameter(const FunctionDecl *Function,
                              unsigned iParameter) {
   return Function &&

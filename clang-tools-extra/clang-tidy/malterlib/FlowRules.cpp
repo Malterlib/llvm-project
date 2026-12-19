@@ -17880,18 +17880,17 @@ void CVerification::localUses() {
                     "ended by its owner's reset");
           break;
         }
-        // A function that replaces or ends what its object holds, by its
-        // name (holderReplacingNames: `mp_State.f_CreateNew()` of an
-        // optional), not const, its body not here (one that is here is judged
-        // in it), of a class that holds a holder's members by value (not
-        // through a pointer): what it holds ends (a container's are its
-        // declared functions).
+        // A function declared to replace or end what its object holds by
+        // value (replacesHeldValue: DMibReplacesHeldValue, or by its name for
+        // a class that can't be annotated: `mp_State.f_CreateNew()` of an
+        // optional), with its body here or not, of a class that holds a
+        // holder's members by value (not through a pointer): what it holds
+        // ends (a container's are its declared functions). An undeclared one
+        // isn't seen: its body, here or not, isn't read.
         const auto [Container, Element] =
             localAnnotatedContainer(Method->getParent());
         if (!Container && !isListedContainer(Object, Context) &&
-            !Method->isConst() && !Method->hasBody() &&
-            Method->getIdentifier() &&
-            llvm::is_contained(holderReplacingNames(), Method->getName()) &&
+            replacesHeldValue(Method) &&
             localHoldsHolderByValue(Method->getParent(), Context)) {
           HolderEvent(Block, Index, Made.Source, Made.Operands[0], Object,
                       false,

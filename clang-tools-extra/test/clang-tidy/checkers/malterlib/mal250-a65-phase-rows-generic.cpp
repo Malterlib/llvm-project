@@ -76,7 +76,8 @@ struct CApp : CPhaseActor
 	TCKeyedState<int> mp_Keyed;
 
 	void f_G1() { mp_Optional.f_Emplace(); } // C: a class template's member function given its object [switch R1: a holder handed on keeps its annotation]
-	void f_G2() { mp_Box.f_Reset(); } // C (what it holds by value is a holder's, not a container's element: one report, Assignment 70) [switch R1: a holder handed on keeps its annotation]
+	void f_G2() { mp_Box.f_Reset(); } // W [impl80: the coordinator's decision, a replacement judged at the call by declaration (holderReplacingNames), its body not read]
+// CHECK-MESSAGES: :[[@LINE-1]]:16: warning: 'm_Items' is declared to lose entries only in Destroy, but what holds it is replaced by its own 'f_Reset' here without the authority of those phases on its own object (names rule N2)
 	void f_G3() { TCRef<CState> Ref{&mp_State}; fg_ResetRef(Ref); } // C: through an aggregate holding a pointer (and the holder's address kept in the aggregate, Assignment 67 A2) [switch R1: a holder handed on keeps its annotation]
 	void f_G4() { CState *pState = &mp_State; fg_ResetPointer(&pState); } // C: through a pointer to a pointer (and the holder's address kept in a local whose address is given, Assignment 67 A2) [switch R1: a holder handed on keeps its annotation]
 	void f_G5() { std::ranges::destroy_at(&mp_State); } // C: a function object's call operator [switch R1: a holder handed on keeps its annotation]

@@ -1200,7 +1200,17 @@ entries unless declared otherwise. A helper declares what it does to what a
 parameter (on a member function: its object) designates:
 ``DMibEndsArgument``, ``DMibMovesFromArgument``, ``DMibConstructsInPlace``; its
 body isn't judged for that, each call is. ``DMibFreshStorage`` on a function: its
-result is storage that holds no object yet.
+result is storage that holds no object yet. ``DMibReplacesHeldValue`` on a member
+function: it ends or replaces a value its object holds by value (an optional's,
+an array's or a storage's reset); called on a class that is no container and
+holds a holder by value (not through a pointer), it ends that holder at the call,
+with its body here or not. For a class that can't be annotated the names
+``f_Reset``, ``f_Clear``, ``f_CreateNew``, ``reset``, ``clear``, ``f_Detach``,
+``release`` and ``emplace`` say the same. The replacement is seen only by
+declaration: an undeclared member function that replaces what its object holds
+isn't reported, at its call or in its body (a class template's own body acts on
+its own storage). An assignment, an explicit destructor call and a placement
+new are events by their kind, with no declaration.
 
 The options' lists (section 13, :doc:`/clang-tidy/MalterlibOptionsFile`:
 `RemovingMethods`, `IteratorMethods`, `EntryGivingMethods`, `EntryAddingMethods`,
