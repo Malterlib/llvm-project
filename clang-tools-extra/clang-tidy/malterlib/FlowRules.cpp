@@ -5261,8 +5261,10 @@ void CVerification::ret(const CInstruction &Instruction, CState &S) {
     return;
   const auto *Function = dyn_cast_or_null<FunctionDecl>(IR.Owner);
   // `DMibReturnsPart` (§2.9 (2)) beside whatever the result is annotated
-  // with: the function's own body, each return.
-  if (Function && IR.Kind == ERootKind::Function &&
+  // with: the function's own body, each return (of a lambda's call operator
+  // too, its parameters declared like any function's).
+  if (Function &&
+      (IR.Kind == ERootKind::Function || IR.Kind == ERootKind::Lambda) &&
       hasRow(Rows, EAnnotation::ReturnsPart, ECell::Sink, ESite::Return) &&
       carries(Function, EAnnotation::ReturnsPart)) {
     PartFunction = Function;

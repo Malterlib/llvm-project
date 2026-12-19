@@ -911,7 +911,9 @@ bool returnsPartOfParameter(const FunctionDecl *Function, unsigned iParameter) {
   // The stated fact first: whether the result is a coroutine's is the
   // costly question. Declared DMibNotGivenBack too: a misuse, neither is
   // credited (CONTRACTS.md §4).
-  return Function && !isLambdaFunction(Function) &&
+  // (Of a lambda's parameter too: a declaration like any other, its body
+  // verified against it.)
+  return Function &&
          firstDeclarationParameterFact(Function, iParameter,
                                        AnnotationReturnsPart) &&
          !firstDeclarationParameterFact(Function, iParameter,

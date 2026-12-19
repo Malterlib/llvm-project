@@ -156,12 +156,16 @@ struct CEntries : CPhaseActor
 	DMibSetInConstructor int m_Fixed = 0;
 };
 
-// DMibReturnsPart on a lambda is a misuse; a parameter declared so only later.
+// DMibReturnsPart on a lambda's call operator is a misuse (its object is the closure); on its parameter it is a
+// declaration like any function's, the body verified against it; a parameter declared so only later.
 void fg_Lambda()
 {
-	auto fGet = [](DMibReturnsPart() CHolder &_Holder) -> int * { return &_Holder.m_Array[0]; }; // W
-// CHECK-MESSAGES: :[[@LINE-1]]:14: warning: a lambda or one of its parameters is declared to return a par{{.*}}
-	(void)fGet;
+	auto fGet = [](DMibReturnsPart() CHolder &_Holder) -> int * { return &_Holder.m_Array[0]; }; // C
+	auto fOther = [](DMibReturnsPart() CHolder const &_Holder) -> int const * { for (int const &Value : _Holder.m_View) return &Value; return nullptr; }; // W a view's elements aren't a part of it
+// CHECK-MESSAGES: :[[@LINE-1]]:125: warning: 'operator()' is declared to return a part of what it is given (DMibReturnsPart), but what it returns here may not be{{.*}}
+	auto fObject = [] DMibReturnsPart() (CHolder &_Holder) -> int * { return &_Holder.m_Array[0]; }; // W
+// CHECK-MESSAGES: :[[@LINE-1]]:17: warning: a lambda is declared to return a part of the object it is called on (DMibReturnsPart), which on a lambda is a misuse{{.*}}
+	(void)fGet; (void)fOther; (void)fObject;
 }
 int *fg_LaterPart(CHolder &_Holder);
 int *fg_LaterPart(DMibReturnsPart() CHolder &_Holder) { return &_Holder.m_Array[0]; } // W

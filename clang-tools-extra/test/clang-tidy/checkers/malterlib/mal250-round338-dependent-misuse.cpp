@@ -10,8 +10,7 @@
 // The parameter form.
 template <typename T> T fg_Slot(DMibReturnsPart() T const &_p) { return _p; } // W (not reported by 4ee9b306f758); of T a pointer, since round 344 not a misuse but the value the slot holds, accepted since round 345
 // CHECK-MESSAGES: :[[@LINE-1]]:60: warning: '_p' is declared to be what 'fg_Slot' returns a part of (DMibReturnsPart), but 'fg_Slot' r{{.*}}
-template <typename T> int const *fg_ByValue(DMibReturnsPart() T _Value) { return nullptr; } // W (not reported by 4ee9b306f758)
-// CHECK-MESSAGES: :[[@LINE-1]]:65: warning: '_Value' is declared to be what 'fg_ByValue' returns a part of (DMibReturnsPart), but it i{{.*}}
+template <typename T> int const *fg_ByValue(DMibReturnsPart() T _Value) { return nullptr; } // C since MAL-250 item 4: by value of a template parameter, the declaration is of every instantiation (a closure moved into the result); an instantiation of a type that carries nothing gives nothing back
 template <typename R> R fg_Result(DMibReturnsPart() int const *_p) { return R(); } // W (not reported by 4ee9b306f758)
 // CHECK-MESSAGES: :[[@LINE-1]]:64: warning: '_p' is declared to be what 'fg_Result' returns a part of (DMibReturnsPart), but 'fg_Resul{{.*}}
 // CHECK-MESSAGES: :[[@LINE-2]]:77: warning: 'fg_Result' is declared to return a part of what it is given (DMibReturnsPart), but what i{{.*}}

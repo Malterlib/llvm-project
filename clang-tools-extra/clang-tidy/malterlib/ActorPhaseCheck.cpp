@@ -947,12 +947,19 @@ void ActorPhaseCheck::check(const MatchFinder::MatchResult &Result) {
   if (checkOwnActor(Result))
     return;
   if (const auto *Lambda = Result.Nodes.getNodeAs<LambdaExpr>("annotatedLambda")) {
-    if (annotatedLambda(Lambda, AnnotationReturnsPart))
+    // (On a parameter it is a declaration like any other; on the call
+    // operator its object is the closure, which no caller names.)
+    if (const CXXMethodDecl *Operator = Lambda->getCallOperator();
+        Operator && llvm::any_of(Operator->specific_attrs<AnnotateAttr>(),
+                                 [](const AnnotateAttr *Attribute) {
+                                   return Attribute->getAnnotation() ==
+                                          AnnotationReturnsPart;
+                                 }))
       diag(Lambda->getBeginLoc(),
-           "a lambda or one of its parameters is declared to return a part of "
-           "what it is given (DMibReturnsPart), which on a lambda is a misuse: "
-           "its body isn't verified as a function's, so nothing is credited; "
-           "declare a named function so instead");
+           "a lambda is declared to return a part of the object it is called "
+           "on (DMibReturnsPart), which on a lambda is a misuse: its object is "
+           "the closure, which its callers don't give, so nothing is "
+           "credited; declare the parameter whose part it returns instead");
     if (annotatedLambda(Lambda, AnnotationNotGivenBack))
       diag(Lambda->getBeginLoc(),
            "a parameter of a lambda is declared not to be given back "
@@ -1591,8 +1598,7 @@ void ActorPhaseCheck::check(const MatchFinder::MatchResult &Result) {
           Result.Nodes.getNodeAs<ParmVarDecl>("annotatedParameter");
       Parameter && writtenAnnotation(Parameter, AnnotationReturnsPart))
     if (const auto *Function =
-            dyn_cast<FunctionDecl>(Parameter->getDeclContext());
-        Function && !isLambdaFunction(Function)) {
+            dyn_cast<FunctionDecl>(Parameter->getDeclContext())) {
       // The written declaration: on an instantiation the rules its types
       // decide, reported once at the written parameter (round 338).
       const FunctionDecl *Written = Function->getTemplateInstantiationPattern();
@@ -1613,6 +1619,19 @@ void ActorPhaseCheck::check(const MatchFinder::MatchResult &Result) {
       }
       if (Written) {
         const QualType Type = Parameter->getType();
+        // (A parameter by value whose written type names a template
+        // parameter: the declaration is of every instantiation, a closure
+        // moved into the result, `fg_GetLambdaExpression(DMibReturnsPart()
+        // tf_CType _Type)`, is as declared, and an instantiation of a type
+        // that carries nothing gives nothing back: no misuse of either kind
+        // in any instantiation. Every other parameter's are decided on each
+        // instantiation, round 338.)
+        const QualType WrittenType = WrittenParameter->getType();
+        const bool bByValueOfTemplate = WrittenType->isDependentType() &&
+                                        !WrittenType->isPointerType() &&
+                                        !WrittenType->isReferenceType();
+        if (bByValueOfTemplate)
+          return;
         if (!Type->isPointerType() && !Type->isReferenceType() &&
             !Type->isDependentType() && !canReferBack(Type, Context)) {
           if (Once(WrittenParameter, 3))

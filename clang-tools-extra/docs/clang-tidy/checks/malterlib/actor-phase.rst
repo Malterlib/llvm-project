@@ -377,9 +377,13 @@ dereferenced.
   temporary's lifetime is a local of the temporary's type made with its
   value, in every list: what is assigned to it reaches its uses, and its
   address or a non-const reference to it untracks it.
-- ``DMibKeepsGivenFunction``, ``DMibReturnsPart``, ``DMibReturnsThreadLocal``
-  and ``DMibReturnsGivenThreadLocal`` on a lambda or a lambda's parameter are
-  a misuse, reported at the lambda and credited nowhere. Whether a
+- ``DMibKeepsGivenFunction``, ``DMibReturnsThreadLocal`` and
+  ``DMibReturnsGivenThreadLocal`` on a lambda or a lambda's parameter, and
+  ``DMibReturnsPart`` on a lambda's call operator (its object is the closure,
+  which no caller gives), are a misuse, reported at the lambda and credited
+  nowhere. ``DMibReturnsPart()`` on a lambda's parameter is a declaration like
+  a function's: the lambda's body is verified against it, and its callers'
+  results designate the argument. Whether a
   declaration comes from a specialization the user wrote is one test for
   every annotation and every kind of declaration: it does when it, or
   anything it was instantiated from, is an explicit specialization (a class,
@@ -396,7 +400,12 @@ dereferenced.
   be a part or an owner by value; of ``DMibStaticStorage`` a reference to a
   pointer or another value) is decided on each instantiation when the
   written declaration is a template's, and reported once at the written
-  declaration.
+  declaration; but a ``DMibReturnsPart()`` parameter by value whose written
+  type names a template parameter is no misuse of either kind (by value, its
+  function's result) in any instantiation: the declaration is of every
+  instantiation (a closure moved into the result it returns,
+  ``fg_GetLambdaExpression(DMibReturnsPart() tf_CType _Type)``), and an
+  instantiation of a type that carries nothing gives nothing back.
 - The same object is told by an object path: ``this`` (also ``this->`` and
   ``(*this).``), a by-value member of a path, a pointer or owner member of a
   path dereferenced (``mp_pInternal->``, the pimpl form, on the stated

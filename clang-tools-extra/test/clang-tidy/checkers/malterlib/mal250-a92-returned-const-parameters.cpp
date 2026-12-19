@@ -379,3 +379,18 @@ inline CTypeNode const *g_pTypeNode = nullptr;
 void p10(CTypeRegistry const &_Registry) { CTypeNode Local; g_pTypeNode = _Registry.f_Canonical(&Local); } // W both arguments kept
 // CHECK-MESSAGES-KEPT: :[[@LINE-1]]:75: warning: 'Local' ends with its scope{{.*}}
 // CHECK-MESSAGES-KEPT: :[[@LINE-2]]:75: warning: '_Registry' is given by reference to const{{.*}}is kept here{{.*}}
+// A by-value parameter whose type names a template parameter, declared so: of every instantiation, also one whose
+// closure captures nothing (nothing to give back, no misuse); a by-value parameter of a type that carries nothing,
+// written so, is a misuse (both runs).
+bool p11() { return fg_Hold([&]() { return 1 + 1 == 2; }).f_Eval(); } // C
+bool p12() { int Local = 1; return fg_Hold([=]() { return Local == 1; }).f_Eval(); } // C
+int p13(DMibReturnsPart() int _Value) { return _Value; } // W
+// CHECK-MESSAGES-KEPT: :[[@LINE-1]]:31: warning: '_Value' is declared to be what 'p13' returns a part of (DMibReturnsPart), but it is 'int' by value, which what is returned can't be part of; take it by pointer or reference [malterlib-actor-phase]
+// CHECK-MESSAGES-OFF: :[[@LINE-2]]:31: warning: '_Value' is declared to be what 'p13' returns a part of (DMibReturnsPart), but it is 'int' by value{{.*}}
+// A lambda's parameter declared so is a declaration like any function's: its callers' results designate the argument.
+char const *p14(CS const &_p) { auto fGet = [](DMibReturnsPart() CS const &_Source) -> char const * const * { return &_Source.m_p; }; return *fGet(_p); } // C a pointer value read out
+char const *const *p15(CS const &_p) { auto fGet = [](DMibReturnsPart() CS const &_Source) -> char const * const * { return &_Source.m_p; }; return fGet(_p); } // W returned, not declared
+// CHECK-MESSAGES-KEPT: :[[@LINE-1]]:149: warning: '_p' is given by reference to const{{.*}}is returned here{{.*}}
+inline char const *const *g_ppChar = nullptr;
+void p16() { CS Local; auto fGet = [](DMibReturnsPart() CS const &_Source) -> char const * const * { return &_Source.m_p; }; g_ppChar = fGet(Local); } // W a local kept through it
+// CHECK-MESSAGES-KEPT: :[[@LINE-1]]:137: warning: 'Local' ends with its scope{{.*}}
