@@ -79,15 +79,6 @@ CListEffect localEffectOf(const CListUse &Use, const CLocalEntriesConfig &Config
 /// by the lists.
 bool localGivesKey(const FunctionDecl *Method, const CLocalEntriesConfig &Config);
 
-/// Whether parameter \p iParameter of \p Callee is given an entry of another
-/// list, which it unlinks: declared `DMibUnlinksEntry`, else by the lists'
-/// EntryUnlinkingMethods (\p Call and \p Given, the call and the argument as
-/// written).
-bool localUnlinksEntry(const FunctionDecl *Callee, unsigned iParameter,
-                       const CMemberCall &Call, const Expr *Given,
-                       const CLocalEntriesConfig &Config,
-                       const ASTContext &Context);
-
 /// Whether the collection \p Declared (a member, a variable, a parameter or a
 /// function's result, by value, a reference or a pointer) is of the class
 /// \p Function is a member of, a specialization of its class template, or a

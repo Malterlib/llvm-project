@@ -42,6 +42,8 @@ template <typename t_CResult, typename t_CObject> t_CResult fg_ModelResult(DMibR
 #define DMibActorPhaseEntry(...) [[clang::annotate("malterlib-actor-phase-entry", #__VA_ARGS__)]]
 #define DMibActorPhaseFlag(...) [[clang::annotate("malterlib-actor-phase-flag", #__VA_ARGS__)]]
 #define DMibActorPhaseGuard(...) [[clang::annotate("malterlib-actor-phase-guard", #__VA_ARGS__)]]
+// A parameter given an entry the function unlinks from whatever list holds it (and links into its own).
+#define DMibUnlinksEntry [[clang::annotate("malterlib-unlinks-entry")]]
 
 namespace NMib::NContainer
 {

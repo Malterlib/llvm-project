@@ -1027,7 +1027,9 @@ m_Fixed))`` and ``g_ppPlain = &fg_Unannotated(m_pStatic)`` are not reported,
 and what the call gives isn't followed.
 
 The opt-outs, each explicit: ``fg_Unannotated`` (a function declared
-``DMibDropsAnnotation``) above; ``DMibUnverified`` on a function, below; and
+``DMibDropsAnnotation``) above, also at a ``return`` of a function declared
+``DMibReturnsPart()``, ``return fg_Unannotated(s_SafeWrite);`` (an
+out-of-range write sink), which says that path is outside its declaration; ``DMibUnverified`` on a function, below; and
 ``DMibUncheckedAddress`` on a parameter (:doc:`malterlib-cast-away-const
 <cast-away-const>`).
 
@@ -1094,8 +1096,19 @@ parameter of ``EntryUnlinkingMethods``, which unlinks the entry from whatever
 list holds it and links it there) is a part from that call on, of the
 returns the call runs before on every way, after every store into the local
 that holds it (``mp_Data.m_List.f_Insert(pData); return pData->mp_Object;``;
-the same return before the insert is reported). Without the declaration the
-accessor's result is only reachable.
+the same return before the insert is reported). A linking parameter is one
+declared ``DMibUnlinksEntry`` (``[[clang::annotate("malterlib-unlinks-entry")]]``,
+the framework's own declaration) or named by ``EntryUnlinkingMethods`` (an
+external library's). Without the declaration the accessor's result is only
+reachable.
+
+``DMibReturnsPart()`` on a member function of a VIEW type (``ViewTypes``,
+``TCStr<CStrTraitsPtr_*>``) gives what the view designates, as a copy of the
+view does: a return through the view's own pointer member, reached by value
+from the object, is as declared, so one template accessor's declaration is
+true of owning and viewing instantiations alike; at the caller
+(:option:`KeptConstParameters`) the result designates what the view keeps,
+not the view object.
 
 A parameter that is a reference to a
 pointer declared ``DMibStaticStorage``, ``void fg_Set(DMibStaticStorage

@@ -136,6 +136,12 @@ inline constexpr llvm::StringLiteral AnnotationOwnedPart =
 /// one from the link on.
 inline constexpr llvm::StringLiteral AnnotationOwnsLinked =
     "malterlib-owns-linked";
+/// On a parameter: the function unlinks the entry it is given from whatever
+/// list holds it (and links it into its own) (DMibUnlinksEntry): the
+/// framework's declaration of what EntryUnlinkingMethods names of external
+/// libraries.
+inline constexpr llvm::StringLiteral AnnotationUnlinksEntry =
+    "malterlib-unlinks-entry";
 inline constexpr llvm::StringLiteral AnnotationKeepsThis =
     "malterlib-keeps-this";
 inline constexpr llvm::StringLiteral AnnotationDistinct =
@@ -295,6 +301,9 @@ bool ownsLinkedMember(const FieldDecl *Field);
 /// on: of a class type held by value (not a reference, a pointer, an array
 /// or a scalar).
 bool ownsLinkedCandidate(const FieldDecl *Field);
+/// Whether the parameter \p iParameter of \p Function, or of the template
+/// it is made from, is declared `DMibUnlinksEntry` (on any declaration).
+bool declaredUnlinksEntry(const FunctionDecl *Function, unsigned iParameter);
 /// THE predicate of "what this member points to is a part of its object",
 /// for every rule: \p Field declared `DMibOwnedPart` (a pointer member, or an
 /// array of pointers), or \p Type, the member's type, an owner of OwnerTypes

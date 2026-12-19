@@ -275,28 +275,6 @@ bool localGivesKey(const FunctionDecl *Method,
   return entryListingOf(Method).bGivesKey;
 }
 
-bool localUnlinksEntry(const FunctionDecl *Callee, unsigned iParameter,
-                       const CMemberCall &Call, const Expr *Given,
-                       const CLocalEntriesConfig &Config,
-                       const ASTContext &Context) {
-  if (!Callee || iParameter >= Callee->getNumParams())
-    return false;
-  if (localAnnotation(Callee->getParamDecl(iParameter),
-                      "malterlib-unlinks-entry"))
-    return true;
-  if (!Config.Lists)
-    return false;
-  CListUse Use;
-  Use.Callee = Callee;
-  Use.Call = Call;
-  Use.Given = Given;
-  Use.Operand = EListOperand::Argument;
-  Use.iParameter = iParameter;
-  Use.Receiver = EListReceiver::Collection;
-  return listEffectOf(Use, *Config.Lists, Context).Effect ==
-         EListEffect::UnlinksEntry;
-}
-
 /// Whether \p A and \p B are one class or specializations of one class
 /// template.
 static bool localSameKind(const CXXRecordDecl *A, const CXXRecordDecl *B) {

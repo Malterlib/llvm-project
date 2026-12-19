@@ -17,15 +17,23 @@ namespace NOwnsLinked
 		void f_Insert(t_CData *_pData);
 		t_CData *m_pFirst = nullptr;
 	};
+	// The framework's own intrusive list declares its linking parameter.
+	template <typename t_CData>
+	struct TCDeclaredList
+	{
+		void f_Link(DMibUnlinksEntry t_CData *_pData);
+	};
 }
 struct CMember { int m_Object = 0; CMember *m_pNext = nullptr; };
 CMember *fg_Create();
 struct CData { DMibOwnsLinked NOwnsLinked::TCIntrusiveList<CMember> m_List; };
 struct CDataNot { NOwnsLinked::TCIntrusiveList<CMember> m_List; };
+struct CDeclared { DMibOwnsLinked NOwnsLinked::TCDeclaredList<CMember> m_List; };
 struct COwning
 {
 	CData mp_Data;
 	CDataNot mp_DataNot;
+	CDeclared mp_Declared;
 	DMibReturnsPart() CMember *f_First() const { return mp_Data.m_List.f_GetFirst(); } // C what the member owns
 	DMibReturnsPart() CMember *f_FirstNot() const { return mp_DataNot.m_List.f_GetFirst(); } // W only reachable
 // CHECK-MESSAGES-KEPT: :[[@LINE-1]]:57: warning: 'f_FirstNot' is declared to return a part of what it is given (DMibReturnsPart), but what it returns here may not be{{.*}}
@@ -38,6 +46,7 @@ struct COwning
 	DMibReturnsPart() int &f_InsertEarly(bool _b) { CMember *pData = fg_Create(); if (_b) return pData->m_Object; mp_Data.m_List.f_Insert(pData); return pData->m_Object; } // W the first return only
 // CHECK-MESSAGES-KEPT: :[[@LINE-1]]:95: warning: 'f_InsertEarly' is declared to return a part of what it is given (DMibReturnsPart), but what it returns here may not be{{.*}}
 // CHECK-MESSAGES-OFF: :[[@LINE-2]]:95: warning: 'f_InsertEarly' is declared to return a part of what it is given (DMibReturnsPart), but what it returns here may not be{{.*}}
+	DMibReturnsPart() int &f_LinkDeclared() { CMember *pData = fg_Create(); mp_Declared.m_List.f_Link(pData); return pData->m_Object; } // C linked by a parameter declared DMibUnlinksEntry
 	DMibReturnsPart() int &f_InsertReassigned() { CMember *pData = fg_Create(); mp_Data.m_List.f_Insert(pData); pData = fg_Create(); return pData->m_Object; } // W another value after the link
 // CHECK-MESSAGES-KEPT: :[[@LINE-1]]:138: warning: 'f_InsertReassigned' is declared to return a part of what it is given (DMibReturnsPart), but what it returns here may not be{{.*}}
 // CHECK-MESSAGES-OFF: :[[@LINE-2]]:138: warning: 'f_InsertReassigned' is declared to return a part of what it is given (DMibReturnsPart), but what it returns here may not be{{.*}}

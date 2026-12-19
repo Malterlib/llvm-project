@@ -1164,6 +1164,10 @@ bool ownedPartMember(const FieldDecl *Field) {
          ownedPartCandidate(Field);
 }
 
+bool declaredUnlinksEntry(const FunctionDecl *Function, unsigned iParameter) {
+  return parameterFact(Function, iParameter, AnnotationUnlinksEntry);
+}
+
 bool ownsLinkedMember(const FieldDecl *Field) {
   return Field && statedFact(Field, AnnotationOwnsLinked) &&
          ownsLinkedCandidate(Field);

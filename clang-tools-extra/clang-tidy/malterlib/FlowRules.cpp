@@ -376,6 +376,16 @@ bool declaresResultSources(const FunctionDecl *Callee) {
   return false;
 }
 
+bool unlinksEntryParameter(const FunctionDecl *Callee, unsigned iParameter) {
+  if (!Callee || iParameter >= Callee->getNumParams())
+    return false;
+  if (declaredUnlinksEntry(Callee, iParameter))
+    return true;
+  const ParmVarDecl *Listed =
+      unlinkedParameterOf(dyn_cast<CXXMethodDecl>(Callee));
+  return Listed && Listed->getFunctionScopeIndex() == iParameter;
+}
+
 bool givesNothingBack(const FunctionDecl *Callee, unsigned iOperand) {
   if (!Callee || givesArgumentBack(Callee, iOperand))
     return false;
@@ -6663,6 +6673,37 @@ bool CVerification::partReachedPlace(unsigned Place, CProofs &Seen) {
 
 bool CVerification::partLoaded(const COperand &Designated, CProofs &Seen) {
   storesByPlace();
+  // The object form of a view type (ViewTypes): its own pointer member,
+  // reached by value from the object, holds what the view designates, which
+  // is what such an accessor gives (`return m_pData;` of
+  // `TCStr<CStrTraitsPtr_*>`): one declaration true of owning and viewing
+  // instantiations alike.
+  if (Designated.Kind == EOperand::Place ||
+      Designated.Kind == EOperand::Address) {
+    const auto *Method = dyn_cast_or_null<CXXMethodDecl>(PartFunction);
+    const CPlace &Slot = Solver.place(Designated.Id);
+    const std::optional<StringRef> Name =
+        Method ? returnsPartName(Method) : std::nullopt;
+    if (Method && !Method->isStatic() && returnsPartOfObject(Method) &&
+        (!Name || Name->empty()) && Slot.Root == ERoot::This &&
+        !Slot.Path.empty() && Slot.Path.back().Kind == EStep::Field &&
+        llvm::all_of(Slot.Path,
+                     [](const CStep &Step) {
+                       if (Step.Kind == EStep::Base)
+                         return true;
+                       const auto *Field =
+                           Step.Kind == EStep::Field
+                               ? dyn_cast_or_null<FieldDecl>(Step.Declaration)
+                               : nullptr;
+                       return Field && !Field->getType()->isReferenceType();
+                     }) &&
+        isDefaultViewType(Context.getCanonicalTagType(Method->getParent()),
+                          Context))
+      if (const auto *Field =
+              dyn_cast_or_null<FieldDecl>(Slot.Path.back().Declaration);
+          Field && Field->getType()->isPointerType())
+        return true;
+  }
   // (Of DMibReturnsReachable(): what a pointer held anywhere reachable points
   // to is reachable, through any member.)
   if (bReachableMode &&
@@ -6841,15 +6882,14 @@ bool CVerification::partBecame(unsigned Place, CProofs &Seen) {
       if (Made.Op == EOp::Call) {
         // Linked into a member declared DMibOwnsLinked that is a part.
         const auto *Method = dyn_cast_or_null<CXXMethodDecl>(Made.Declaration);
-        const ParmVarDecl *Linking =
-            Method && Method->isImplicitObjectMemberFunction()
-                ? unlinkedParameterOf(Method)
-                : nullptr;
-        const unsigned iOperand =
-            Linking ? Linking->getFunctionScopeIndex() + 1 : 0;
-        bBecomes = Linking && iOperand < Made.Operands.size() &&
-                   LoadOf(Made.Operands[iOperand]) &&
-                   partOwnsLinked(Made.Operands[0], Seen);
+        if (Method && Method->isImplicitObjectMemberFunction() &&
+            !Made.Operands.empty())
+          for (unsigned iParameter = 0;
+               iParameter < Method->getNumParams() && !bBecomes; ++iParameter)
+            bBecomes = iParameter + 1 < Made.Operands.size() &&
+                       unlinksEntryParameter(Method, iParameter) &&
+                       LoadOf(Made.Operands[iParameter + 1]) &&
+                       partOwnsLinked(Made.Operands[0], Seen);
       } else if (Made.Op == EOp::Store && !Made.Operands.empty() &&
                  LoadOf(Made.Operands[0])) {
         // Stored into a member whose pointee is a part, of a part.
@@ -7221,6 +7261,12 @@ bool CVerification::partObject(const COperand &Operand,
 
 bool CVerification::partCall(const CInstruction &Made, const COperand &Operand,
                              CProofs &Seen) {
+  // The explicit drop (DMibDropsAnnotation, `return fg_Unannotated(
+  // s_SafeWrite);`): the function says this path is outside its
+  // declaration.
+  if (Made.Op == EOp::Call &&
+      dropsAnnotation(dyn_cast_or_null<FunctionDecl>(Made.Declaration)))
+    return true;
   // A recognised move or forward gives its argument.
   if (const COperand *Moved = movedArgument(Operand))
     return partProven(*Moved, Seen);
@@ -18873,8 +18919,7 @@ void CVerification::localUses() {
         // where it is the receiver, never an unlinking from an unknown
         // collection; of the collection the entry was taken from, only when
         // that is of the function's own kind.
-        const bool bLinks =
-            localUnlinksEntry(Target, iParameter, Call, Given, Config, Context);
+        const bool bLinks = unlinksEntryParameter(Target, iParameter);
         const bool bRemoves =
             !bLinks && localRemovesFromReceiver(Target, Call, Config, Context);
         if (!bLinks && !(bRemoves && localOwnKind(View.Declared, Target)))

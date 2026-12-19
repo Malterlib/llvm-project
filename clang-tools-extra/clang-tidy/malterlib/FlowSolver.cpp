@@ -2000,9 +2000,36 @@ void CFlowSolver::CImpl::call(CState &S, const FunctionDecl *Callee,
                     iArgument - Offset < Callee->getNumParams()
                 ? Callee->getParamDecl(iArgument - Offset)->getType()
                 : QualType();
-        if (!Parameter.isNull() &&
-            (Parameter->isReferenceType() || Parameter->isPointerType()) &&
-            Parameter->getPointeeType().isConstQualified()) {
+        if (IR.bLentByDeclaration && Form == ECallForm::Call &&
+            iArgument == 0 && Offset == 1 && returnsPartOfObject(Callee) &&
+            isDefaultViewType(Context.getCanonicalTagType(Method->getParent()),
+                              Context)) {
+          // (KeptConstParameters: the object form of a view type (ViewTypes)
+          // gives what the view designates, as a copy of the view does: what
+          // it keeps (KeptBy of it and what holds it), never the view
+          // object.)
+          for (const CTarget Target : Arguments[iArgument].Targets) {
+            if (Target.kind() != ETarget::Place)
+              continue;
+            for (int At = static_cast<int>(Target.id()); At >= 0;
+                 At = Places[static_cast<unsigned>(At)].Parent)
+              if (const auto Found = KeptBy.find(static_cast<unsigned>(At));
+                  Found != KeptBy.end()) {
+                Result.join(Found->second);
+                // (A local it designates is given back by this call, as by
+                // a parameter declared so: lent, judged where it is kept.)
+                for (const CTarget Kept : Found->second.Targets)
+                  if (Kept.kind() == ETarget::Place &&
+                      Places[Kept.id()].Place.Root == ERoot::Local)
+                    if (const Decl *Local =
+                            Places[Kept.id()].Place.anchorDecl())
+                      GivenBackLocals.insert(Local);
+              }
+          }
+        } else if (!Parameter.isNull() &&
+                   (Parameter->isReferenceType() ||
+                    Parameter->isPointerType()) &&
+                   Parameter->getPointeeType().isConstQualified()) {
           CValue Const = Arguments[iArgument];
           for (CTarget &Target : Const.Targets)
             Target = Target.withMut(false);
