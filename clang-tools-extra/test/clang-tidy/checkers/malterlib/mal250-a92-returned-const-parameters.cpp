@@ -299,6 +299,18 @@ NMib::NConcurrency::TCFuture<int> a5(CS const &_p) { auto Future = fg_ForEach([&
 // CHECK-MESSAGES-KEPT: :[[@LINE-1]]:80: warning: '_p' is given by reference to const{{.*}}is kept here{{.*}}
 void a6(CS const &_p) { (void)fg_ForEach([&]() { (void)_p.m_p; }); } // W the result dropped
 // CHECK-MESSAGES-KEPT: :[[@LINE-1]]:43: warning: '_p' is given by reference to const{{.*}}is kept here{{.*}}
+// Decided over the local closures as one fixpoint: a closure called and awaited inside the body of another that doesn't
+// leave doesn't leave either (a call from inside one that leaves makes it leave).
+template <typename tf_FFunction> void fg_Leaves(tf_FFunction &&_fFunction) {}
+NMib::NConcurrency::TCFuture<int> a7(CS const &_p) { auto fInner = [&]() -> NMib::NConcurrency::TCFuture<int> { co_return _p.m_p ? 1 : 0; }; auto fOuter = [&]() -> NMib::NConcurrency::TCFuture<int> { co_return co_await fInner(); }; co_return co_await fOuter() + co_await fInner(); } // C
+NMib::NConcurrency::TCFuture<int> a8(CS const &_p) { int Local = 0; auto fA = [&]() -> NMib::NConcurrency::TCFuture<int> { co_return Local + (_p.m_p ? 1 : 0); }; auto fB = [&]() -> NMib::NConcurrency::TCFuture<int> { co_return co_await fA() + Local; }; auto fC = [&]() -> NMib::NConcurrency::TCFuture<int> { co_return co_await fB() + co_await fA(); }; co_return co_await fC(); } // C three levels
+NMib::NConcurrency::TCFuture<int> a9(CS const &_p) { auto fInner = [&]() -> NMib::NConcurrency::TCFuture<int> { co_return _p.m_p ? 1 : 0; }; auto fOuter = [&]() -> NMib::NConcurrency::TCFuture<int> { co_return co_await fInner(); }; fg_Leaves(fOuter); co_return co_await fOuter(); } // W the outer one leaves, so the inner one does
+// CHECK-MESSAGES-KEPT: :[[@LINE-1]]:69: warning: '_p' is given by reference to const{{.*}}is kept here{{.*}}
+// CHECK-MESSAGES-KEPT: :[[@LINE-2]]:157: warning: 'fInner' ends with its scope{{.*}}
+NMib::NConcurrency::TCFuture<int> a10(CS const &_p) { auto fInner = [&]() -> NMib::NConcurrency::TCFuture<int> { co_return _p.m_p ? 1 : 0; }; auto fOuter = [&]() -> NMib::NConcurrency::TCFuture<int> { auto Future = fInner(); co_return co_await static_cast<NMib::NConcurrency::TCFuture<int> &&>(Future); }; co_return co_await fOuter(); } // W the inner result isn't awaited where it is called
+// CHECK-MESSAGES-KEPT: :[[@LINE-1]]:70: warning: '_p' is given by reference to const{{.*}}is kept here{{.*}}
+NMib::NConcurrency::TCFuture<int> a11(CS const &_p) { auto fInner = [&]() -> NMib::NConcurrency::TCFuture<int> { co_return _p.m_p ? 1 : 0; }; auto fOuter = [&]() -> NMib::NConcurrency::TCFuture<int> { fg_Leaves(fInner); co_return 0; }; co_return co_await fOuter(); } // W the inner one is given away from inside the outer
+// CHECK-MESSAGES-KEPT: :[[@LINE-1]]:70: warning: '_p' is given by reference to const{{.*}}is kept here{{.*}}
 
 // (m) DMibReturnsPart's own verification: a cast that keeps the object (removing const, to a base or a derived class,
 // to its own bytes) is what the parameter names; whether const may be removed is malterlib-cast-away-const's question.

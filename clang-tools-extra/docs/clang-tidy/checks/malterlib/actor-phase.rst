@@ -2099,7 +2099,10 @@ rules of the checks analyse such a function as they do without this rule.
    ``DMibRunsGivenFunctionInPlace``, or run by a scope exit when the scope
    ends doesn't; a coroutine closure leaves unless it is awaited to
    completion where it is called (called where written, or kept in a local
-   whose every call's result is the operand of a ``co_await`` there). A
+   whose every call's result is the operand of a ``co_await`` there, the
+   calls from inside the body of another such closure included, which is
+   decided over the function's local closures as one fixpoint: a closure
+   called from inside one that leaves leaves too). A
    closure given to a parameter declared
    ``DMibRunsGivenFunctionBeforeCompletion`` (the function uses it only until
    the future it returns has completed) doesn't leave when the call's result

@@ -11044,9 +11044,37 @@ bool awaitedAtScopeEnd(const LambdaExpr *Lambda, ASTContext &Context) {
   return awaitedResult(Destroy, Context);
 }
 
+static bool awaitedWhereCalledOnce(const LambdaExpr *Lambda,
+                                   ASTContext &Context);
+
+/// The closures awaitedWhereCalled is deciding, assumed to be (the greatest
+/// fixpoint over the local closures that call each other), and those it found
+/// aren't.
+static thread_local llvm::SmallPtrSet<const LambdaExpr *, 16> s_AwaitedAssumed;
+static thread_local llvm::SmallPtrSet<const LambdaExpr *, 16> s_AwaitedNot;
+
 bool awaitedWhereCalled(const LambdaExpr *Lambda, ASTContext &Context) {
   if (!Lambda)
     return false;
+  if (s_AwaitedAssumed.contains(Lambda))
+    return true;
+  // (Only a definite answer is kept: that it isn't doesn't rest on what was
+  // assumed.)
+  if (s_AwaitedNot.contains(Lambda))
+    return false;
+  const bool bTop = s_AwaitedAssumed.empty();
+  s_AwaitedAssumed.insert(Lambda);
+  const bool bAwaited = awaitedWhereCalledOnce(Lambda, Context);
+  s_AwaitedAssumed.erase(Lambda);
+  if (!bAwaited)
+    s_AwaitedNot.insert(Lambda);
+  if (bTop)
+    s_AwaitedNot.clear();
+  return bAwaited;
+}
+
+static bool awaitedWhereCalledOnce(const LambdaExpr *Lambda,
+                                   ASTContext &Context) {
   TraversalKindScope AsIs(Context, TK_AsIs);
   // The call of its call operator on \p Object, a name of it or the lambda.
   auto CalledAndAwaited = [&](const Expr *Object) {
@@ -11107,27 +11135,55 @@ bool awaitedWhereCalled(const LambdaExpr *Lambda, ASTContext &Context) {
   const auto *Function = dyn_cast<FunctionDecl>(Local->getDeclContext());
   if (!Function || !Function->getBody())
     return false;
-  // Every name of it: called, and the result awaited, in this body (not in
-  // a closure written in it).
+  // Every name of it: called, and the result awaited, in this body or in the
+  // body of a closure written in it that doesn't leave either (called and
+  // awaited where it is called, or called in place): a call from inside a
+  // closure that leaves makes it leave. Decided over the local closures that
+  // call each other as one fixpoint (s_AwaitedAssumed).
   struct CNames : TCVisitOnce<CNames> {
     const VarDecl *Local;
+    ASTContext *Context;
     llvm::function_ref<bool(const Expr *)> Called;
-    unsigned InClosure = 0;
+    llvm::SmallVector<const LambdaExpr *, 4> Enclosing;
     bool bOnlyAwaited = true;
     bool shouldVisitImplicitCode() const { return true; }
+    /// \p E is the initializer of a capture by reference of a closure
+    /// written in the body (`[&]` naming it): the closure refers to it, and
+    /// is judged where it stays (Enclosing), as the calls it makes are.
+    bool capturedByReference(const DeclRefExpr *E) const {
+      const auto Parents = Context->getParents(*E);
+      const auto *Closure =
+          Parents.size() == 1 ? Parents[0].template get<LambdaExpr>() : nullptr;
+      if (!Closure)
+        return false;
+      auto Init = Closure->capture_init_begin();
+      for (const LambdaCapture &Capture : Closure->captures()) {
+        if (*Init == E)
+          return Capture.getCaptureKind() == LCK_ByRef &&
+                 !Capture.capturesThis();
+        ++Init;
+      }
+      return false;
+    }
     bool TraverseLambdaExpr(LambdaExpr *E) {
-      ++InClosure;
+      Enclosing.push_back(E);
       const bool bGoOn = RecursiveASTVisitor<CNames>::TraverseLambdaExpr(E);
-      --InClosure;
+      Enclosing.pop_back();
       return bGoOn;
     }
     bool VisitDeclRefExpr(DeclRefExpr *E) {
-      if (E->getDecl() == Local && (InClosure || !Called(E)))
+      if (E->getDecl() == Local &&
+          (!(Called(E) || capturedByReference(E)) ||
+           !llvm::all_of(Enclosing, [&](const LambdaExpr *Each) {
+             return awaitedWhereCalled(Each, *Context) ||
+                    calledOnlyInPlace(Each, *Context);
+           })))
         bOnlyAwaited = false;
       return bOnlyAwaited;
     }
   } Names;
   Names.Local = Local;
+  Names.Context = &Context;
   Names.Called = CalledAndAwaited;
   Names.TraverseStmt(const_cast<Stmt *>(Function->getBody()));
   return Names.bOnlyAwaited;
