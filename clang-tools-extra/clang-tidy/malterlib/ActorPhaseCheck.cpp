@@ -138,6 +138,9 @@ static bool misplacedKind(const Decl *D, StringRef Kind) {
     return Variable || Field;
   if (Kind == AnnotationNotGivenBack || Kind == AnnotationAdvancesWithin)
     return Variable || Field || Function;
+  // A function's result.
+  if (Kind == AnnotationFreshStorage)
+    return Parameter || Variable || Field;
   if (Kind == AnnotationReturnsThreadLocal ||
       Kind == AnnotationReturnsGivenThreadLocal)
     return Parameter || Variable || Field;
@@ -2473,8 +2476,9 @@ void ActorPhaseCheck::runNewEngine(ASTContext &Context) {
   const llvm::ArrayRef<flow::CRow> Rules[] = {
       flow::staticStorageRows(),  flow::actorEntriesOfRows(),
       flow::returnsPartRows(),    flow::notGivenBackRows(),
-      flow::advancesWithinRows(), flow::fixedMemberRows(),
-      flow::localEntriesRows(),   flow::keptArgumentRows()};
+      flow::advancesWithinRows(), flow::freshStorageRows(),
+      flow::fixedMemberRows(),    flow::localEntriesRows(),
+      flow::keptArgumentRows()};
   // (The axiom's row only with its option.)
   const size_t nRules = KeptConstParameters ? std::size(Rules)
                                             : std::size(Rules) - 1;
@@ -2491,6 +2495,7 @@ void ActorPhaseCheck::runNewEngine(ASTContext &Context) {
         case flow::EAnnotation::ReturnsPart:
         case flow::EAnnotation::NotGivenBack:
         case flow::EAnnotation::AdvancesWithin:
+        case flow::EAnnotation::FreshStorage:
         case flow::EAnnotation::SetInConstructor:
         case flow::EAnnotation::ConstMember:
           return flow::carries(Finding.Declared, Finding.Annotation);
@@ -2970,6 +2975,14 @@ void ActorPhaseCheck::reportStatic(const CStaticFinding &Each,
             << (Function ? static_cast<const NamedDecl *>(Function)
                          : Each.Declared)
             << Each.Declared;
+      return;
+    }
+    if (Each.Annotation == flow::EAnnotation::FreshStorage) {
+      diag(Each.At, "%0 is declared to give new storage (DMibFreshStorage), "
+                    "but what it returns here may be a part of what it is "
+                    "given or of the object it is called on; return only what "
+                    "it obtains itself")
+          << Each.Declared;
       return;
     }
     if (Each.Annotation == flow::EAnnotation::AdvancesWithin) {

@@ -97,6 +97,10 @@ enum class EAnnotation : uint8_t {
   /// annotated body, is a part of the value it held when the function was
   /// called (a step of it, a part of it by a declared call).
   AdvancesWithin,
+  /// `DMibFreshStorage` on a function: its result designates nothing of any
+  /// argument or of the object; a return that provably is a part of one is
+  /// reported.
+  FreshStorage,
 };
 
 /// The cell of the table a row is in (CONTRACTS.md §2).
@@ -271,6 +275,10 @@ enum class EProof : uint8_t {
   /// write into memory judged where it is made; the solver makes nothing of
   /// these rows.
   NotGivenBack,
+  /// Of a function declared `DMibFreshStorage`: no return is a part of a
+  /// parameter or of the object, by the part rule's own forms (it reports what
+  /// provably is); the solver makes nothing of these rows.
+  FreshStorage,
   /// Of each parameter declared `DMibAdvancesWithin`: each store into the
   /// pointer it refers to, or points to, is within what that pointer held on
   /// entry, and it is given only to what is declared so; the solver makes
@@ -342,6 +350,8 @@ llvm::ArrayRef<CRow> notGivenBackRows();
 /// The rows of `DMibAdvancesWithin`: the verification of the function's own
 /// body at each write into the pointer a parameter declared so refers to.
 llvm::ArrayRef<CRow> advancesWithinRows();
+/// The rows of `DMibFreshStorage`: at each return of the function's own body.
+llvm::ArrayRef<CRow> freshStorageRows();
 /// The rows of `DMibKeepsGivenFunction`, as CONTRACTS.md §2.6 states them:
 /// the verification of the function's own body (verified by
 /// malterlib-coroutine-lambda-call; the credit side is the crediting checks').

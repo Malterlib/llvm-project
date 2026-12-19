@@ -419,12 +419,6 @@ int localForwardedParameter(const FunctionDecl *Callee) {
   return -1;
 }
 
-bool localFreshStorage(const FunctionDecl *Function) {
-  return localOfFunction(Function, [](const FunctionDecl *Each) {
-    return localAnnotation(Each, "malterlib-fresh-storage") != nullptr;
-  });
-}
-
 void localElementTypes(QualType Type, const CLocalEntriesConfig &Config,
                        const ASTContext &Context,
                        llvm::SmallVectorImpl<QualType> &Out) {

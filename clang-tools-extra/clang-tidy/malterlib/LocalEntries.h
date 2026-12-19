@@ -132,12 +132,6 @@ ELocalContract localArgumentContract(const FunctionDecl *Callee,
 /// or `DMibReturnsPart`; D15), -1 when none is.
 int localForwardedParameter(const FunctionDecl *Callee);
 
-/// Whether \p Function is declared `DMibFreshStorage`: its result is storage
-/// that holds no object yet (or an object that holds such storage: what its
-/// pointer members and member functions give designate it), so making an
-/// object there replaces nothing.
-bool localFreshStorage(const FunctionDecl *Function);
-
 /// The element types of the container \p Type: by its declaration, else by
 /// the lists.
 void localElementTypes(QualType Type, const CLocalEntriesConfig &Config,

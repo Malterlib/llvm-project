@@ -1209,6 +1209,12 @@ bool uncheckedAddressParameter(const ParmVarDecl *Parameter) {
                                    AnnotationUncheckedAddress);
 }
 
+bool freshStorageFunction(const FunctionDecl *Function) {
+  return Function && !isLambdaFunction(Function) &&
+         statedAnnotation(Function, std::nullopt, AnnotationFreshStorage) &&
+         !mayBeCoroutine(Function);
+}
+
 bool advancesWithinType(QualType Type) {
   if (Type.isNull())
     return false;

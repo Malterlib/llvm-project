@@ -122,6 +122,15 @@ llvm::ArrayRef<CRow> notGivenBackRows() {
   return Rows;
 }
 
+llvm::ArrayRef<CRow> freshStorageRows() {
+  // Each return of the function's own body.
+  static const CRow Rows[] = {
+      {EAnnotation::FreshStorage, ECell::Sink, ESite::Return,
+       ESynthetic::Static, EProof::FreshStorage},
+  };
+  return Rows;
+}
+
 llvm::ArrayRef<CRow> advancesWithinRows() {
   // Each write into the pointer a parameter declared so refers to, in the
   // function's own body; (1), (3) and (4) are n/a for the verification.
@@ -217,6 +226,8 @@ llvm::StringRef annotationName(EAnnotation Annotation) {
     return "DMibNotGivenBack";
   case EAnnotation::AdvancesWithin:
     return "DMibAdvancesWithin";
+  case EAnnotation::FreshStorage:
+    return "DMibFreshStorage";
   case EAnnotation::KeepsGivenFunction:
     return "DMibKeepsGivenFunction";
   case EAnnotation::RunsGivenFunctionInPlace:
@@ -246,6 +257,7 @@ llvm::ArrayRef<EAnnotation> ruleAnnotations(EAnnotation Annotation) {
   static const EAnnotation Part[] = {EAnnotation::ReturnsPart};
   static const EAnnotation NotGivenBack[] = {EAnnotation::NotGivenBack};
   static const EAnnotation Advances[] = {EAnnotation::AdvancesWithin};
+  static const EAnnotation Fresh[] = {EAnnotation::FreshStorage};
   static const EAnnotation Keeps[] = {EAnnotation::KeepsGivenFunction};
   static const EAnnotation InPlace[] = {EAnnotation::RunsGivenFunctionInPlace};
   static const EAnnotation Fixed[] = {EAnnotation::SetInConstructor,
@@ -268,6 +280,8 @@ llvm::ArrayRef<EAnnotation> ruleAnnotations(EAnnotation Annotation) {
     return NotGivenBack;
   case EAnnotation::AdvancesWithin:
     return Advances;
+  case EAnnotation::FreshStorage:
+    return Fresh;
   case EAnnotation::KeepsGivenFunction:
     return Keeps;
   case EAnnotation::RunsGivenFunctionInPlace:
@@ -404,6 +418,10 @@ bool unlinksEntryParameter(const FunctionDecl *Callee, unsigned iParameter) {
 bool givesNothingBack(const FunctionDecl *Callee, unsigned iOperand) {
   if (!Callee || givesArgumentBack(Callee, iOperand))
     return false;
+  // A function declared DMibFreshStorage: its result is new storage, never a
+  // designation of an argument or of the object.
+  if (freshStorageFunction(Callee))
+    return true;
   const auto *Method = dyn_cast<CXXMethodDecl>(Callee);
   const unsigned Offset = Method && Method->isImplicitObjectMemberFunction() &&
                                   !isa<CXXConstructorDecl>(Method)
@@ -529,6 +547,10 @@ bool carries(const Decl *Declared, EAnnotation Annotation) {
         if (advancesWithinParameter(Function, i))
           return true;
     return false;
+  // A function declared so.
+  case EAnnotation::FreshStorage:
+    return isa_and_nonnull<FunctionDecl>(Declared) &&
+           freshStorageFunction(cast<FunctionDecl>(Declared));
   case EAnnotation::NotGivenBack:
     if (const auto *Parameter = dyn_cast<ParmVarDecl>(Declared))
       return isa_and_nonnull<FunctionDecl>(Parameter->getDeclContext()) &&
@@ -631,6 +653,9 @@ bool declaredWith(const Decl *Declared, EAnnotation Annotation) {
   case EAnnotation::AdvancesWithin:
     return isa_and_nonnull<ParmVarDecl>(Declared) &&
            writtenWith(Declared, AnnotationAdvancesWithin);
+  case EAnnotation::FreshStorage:
+    return isa_and_nonnull<FunctionDecl>(Declared) &&
+           writtenWith(Declared, AnnotationFreshStorage);
   // What the axiom is checked on.
   case EAnnotation::KeepsArgument:
     return keptArgumentSubject(Declared);
@@ -1514,6 +1539,10 @@ private:
   /// reachable from the view's own subobjects, so the object is a source
   /// reached from like one declared DMibReturnsReachable().
   bool bObjectSource = false;
+  /// The probe of `DMibFreshStorage`'s verification: every parameter and the
+  /// object of PartFunction (declared DMibFreshStorage) are sources of the
+  /// part rule, to ask whether a return provably is a part of one.
+  bool bFreshProbe = false;
   /// The `return` being judged: a value linked into a member declared
   /// DMibOwnsLinked, or stored into one declared DMibOwnedPart, is a part
   /// from there on, of the returns it runs before (partBecame).
@@ -1609,7 +1638,7 @@ private:
   /// The local \p Place is proven by all its stores, by partProven.
   bool partLocal(unsigned Place);
   /// Of each mode (bReachableMode).
-  std::optional<llvm::DenseSet<unsigned>> PartLocals[8];
+  std::optional<llvm::DenseSet<unsigned>> PartLocals[16];
   const llvm::DenseSet<unsigned> *AssumedPartLocals = nullptr;
   /// \p Operand may point to a whole object, not into an array (through
   /// every spelling the lowering normalizes): `this`, the address of a
@@ -5858,6 +5887,23 @@ void CVerification::ret(const CInstruction &Instruction, CState &S) {
     PartReturn = nullptr;
     prove(EAnnotation::ReturnsPart, bProven, Instruction, 0, Function);
   }
+  // `DMibFreshStorage`: the result is new storage, so a return that provably
+  // is a part of a parameter or of the object contradicts it; what can't be
+  // told is trusted.
+  if (Function && IR.Kind == ERootKind::Function &&
+      hasRow(Rows, EAnnotation::FreshStorage, ECell::Sink, ESite::Return) &&
+      freshStorageFunction(Function) &&
+      Instruction.Operands[0].Kind != EOperand::Null) {
+    PartFunction = Function;
+    PartReturn = &Instruction;
+    bFreshProbe = true;
+    const bool bPart = partReturned(Instruction.Operands[0]);
+    bFreshProbe = false;
+    PartReturn = nullptr;
+    if (bPart)
+      report(CRowFinding::EKind::Unproven, Instruction, 0, Function,
+             EAnnotation::FreshStorage);
+  }
   // `DMibNotGivenBack` (CONTRACTS.md §2.3 "Usability on real actors",
   // SOLVER.md §9g) beside whatever else: the function's own body, each
   // return, for each parameter declared so; of a result that can't refer
@@ -5875,6 +5921,7 @@ void CVerification::ret(const CInstruction &Instruction, CState &S) {
     }
   if (!Function || !sinkOf(Function, ESite::Return, Annotation) ||
       Annotation == EAnnotation::ReturnsPart ||
+      Annotation == EAnnotation::FreshStorage ||
       Annotation == EAnnotation::NotGivenBack)
     return;
   if (Annotation == EAnnotation::ActorEntriesOf) {
@@ -6597,11 +6644,12 @@ bool CVerification::partRootParameter(const Decl *Declared) const {
   const auto *Parameter = dyn_cast_or_null<ParmVarDecl>(Declared);
   return Parameter && PartFunction &&
          Parameter->getDeclContext() == PartFunction &&
-         (bReachableMode
-              ? resultReachableFromParameter(PartFunction,
-                                             Parameter->getFunctionScopeIndex())
-              : returnsPartOfParameter(PartFunction,
-                                       Parameter->getFunctionScopeIndex()));
+         (bFreshProbe ||
+          (bReachableMode
+               ? resultReachableFromParameter(
+                     PartFunction, Parameter->getFunctionScopeIndex())
+               : returnsPartOfParameter(PartFunction,
+                                        Parameter->getFunctionScopeIndex())));
 }
 
 bool CVerification::partExplicitObject(const Decl *Declared) const {
@@ -6629,8 +6677,9 @@ bool CVerification::partPlace(unsigned Place) const {
   const std::optional<StringRef> Name =
       bReachableMode ? std::nullopt : returnsPartName(PartFunction);
   const bool bObject =
-      bReachableMode ? returnsReachableOfObject(PartFunction) || bObjectSource
-                     : returnsPartOfObject(PartFunction);
+      bFreshProbe ||
+      (bReachableMode ? returnsReachableOfObject(PartFunction) || bObjectSource
+                      : returnsPartOfObject(PartFunction));
   size_t i = 0;
   const Decl *Declared = rootDeclaration(Root);
   // An explicit object declared so itself is the parameter form (the IR
@@ -7655,7 +7704,7 @@ bool CVerification::partLocal(unsigned Place) {
     return Place != InitializedNow && AssumedPartLocals->contains(Place);
   std::optional<llvm::DenseSet<unsigned>> &PartLocals =
       this->PartLocals[(bReachableMode ? 1 : 0) + (bNoStatic ? 2 : 0) +
-                       (bObjectSource ? 4 : 0)];
+                       (bObjectSource ? 4 : 0) + (bFreshProbe ? 8 : 0)];
   if (!PartLocals) {
     // The greatest set: every candidate assumed, those with a store not
     // proven under the assumption dropped, until nothing changes.
@@ -17241,11 +17290,11 @@ CVerification::localRootOf(const COperand &Operand, const ValueDecl *&Through,
       // DMibFreshStorage, and what a member function of the function's own
       // object made so gives.
       if (const auto *Fresh = dyn_cast_or_null<FunctionDecl>(Made.Declaration);
-          Fresh && (localFreshStorage(Fresh) ||
-                    (isa<CXXMethodDecl>(Fresh) &&
-                     cast<CXXMethodDecl>(Fresh)->isImplicitObjectMemberFunction() &&
-                     !Made.Operands.empty() &&
-                     localFreshObject(Made.Operands[0])))) {
+          Fresh &&
+          (freshStorageFunction(Fresh) ||
+           (isa<CXXMethodDecl>(Fresh) &&
+            cast<CXXMethodDecl>(Fresh)->isImplicitObjectMemberFunction() &&
+            !Made.Operands.empty() && localFreshObject(Made.Operands[0])))) {
         Root = ELocalRoot::Own;
         break;
       }
@@ -17594,7 +17643,8 @@ bool CVerification::localFreshLocal(unsigned Local) const {
     if (!bMakes)
       continue;
     if (Write->Op != EOp::Call ||
-        !localFreshStorage(dyn_cast_or_null<FunctionDecl>(Write->Declaration)))
+        !freshStorageFunction(
+            dyn_cast_or_null<FunctionDecl>(Write->Declaration)))
       return false;
     bMade = true;
   }

@@ -135,6 +135,11 @@ inline constexpr llvm::StringLiteral AnnotationUncheckedAddress =
 /// function's body is verified against it.
 inline constexpr llvm::StringLiteral AnnotationAdvancesWithin =
     "malterlib-advances-within";
+/// On a function: its result is newly obtained storage that designates nothing
+/// of any argument or of the object it is called on (`DMibFreshStorage`; an
+/// allocator that takes a size in and out by reference).
+inline constexpr llvm::StringLiteral AnnotationFreshStorage =
+    "malterlib-fresh-storage";
 /// On a data member of pointer type (or an array of pointers): what it points
 /// to belongs to the object, living at least as long as the object holds it
 /// (unique or shared ownership), and is a part of it for every rule
@@ -311,6 +316,13 @@ bool unverifiedFunction(const FunctionDecl *Function);
 /// Whether \p Parameter, or the parameter of the template it is made from,
 /// is declared `DMibUncheckedAddress` (on any declaration of its function).
 bool uncheckedAddressParameter(const ParmVarDecl *Parameter);
+/// Whether \p Function is declared `DMibFreshStorage` (on its first
+/// declaration or what it was instantiated from), not a lambda's call operator
+/// or a coroutine: its result designates nothing of any argument or of the
+/// object. At the caller (KeptConstParameters) a call of it gives back nothing
+/// of what it is given; in its body (malterlib-actor-phase) a return that
+/// provably is a part of a parameter or of the object is reported.
+bool freshStorageFunction(const FunctionDecl *Function);
 /// Whether the parameter \p iParameter of \p Function is declared
 /// `DMibAdvancesWithin` (on any declaration of it or what it was
 /// instantiated from) and not a misuse: a reference, or a pointer, to a

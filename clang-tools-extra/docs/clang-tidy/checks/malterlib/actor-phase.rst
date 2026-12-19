@@ -1171,6 +1171,21 @@ capture, a return): reported too. On a parameter that is another type, in a
 coroutine, on a lambda's parameter, or on a variable, a member or a function,
 it is a misuse and credits nothing.
 
+**DMibFreshStorage** (``[[clang::annotate("malterlib-fresh-storage")]]``; on a
+function that isn't a coroutine or a lambda's call operator): its result is
+newly obtained storage (an allocator that takes a size in and out by
+reference) and designates nothing of any argument or of the object it is
+called on. At the caller (:option:`KeptConstParameters`) a call of it gives
+back nothing of what it is given, so a local passed as the size, by reference
+or by address, isn't a view the result keeps; without it the result may
+designate it. In the function each return that provably is a part of a
+parameter or of the object (a parameter itself, a step of it, a member of the
+object) is reported: "is declared to give new storage (DMibFreshStorage), but
+what it returns here may be a part of what it is given or of the object"; what
+it loads through them, or finds, can't be told and is trusted, and null and
+what has static storage are fine. On a parameter, a variable or a member it is
+a misuse and credits nothing.
+
 A parameter that is a reference to a
 pointer declared ``DMibStaticStorage``, ``void fg_Set(DMibStaticStorage
 CPlain const *&_rp)``, refers to a pointer declared so: it is bound only to
