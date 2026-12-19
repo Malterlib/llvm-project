@@ -309,3 +309,64 @@ void n4() { CD Local; g_p = &n1(Local); } // W a local kept through what is give
 struct CEntity { int m_V = 0; };
 int o1(CEntity &_Root) { NMib::NContainer::TCVector<int> Dependencies; NMib::NFunction::TCFunction<void (CEntity &_Entity)> fFindDependencies = [&](CEntity &_Entity) { (void)Dependencies; if (_Entity.m_V) fFindDependencies(_Entity); }; fFindDependencies(_Root); int R = 0; for (auto &Value : Dependencies) R += Value; return R; } // C
 int o2(bool _b) { NMib::NContainer::TCVector<int> Lines; int nReplace = 0; auto fInitHash = [&](CS &o_Hash, bool _bX) { o_Hash.m_p = nullptr; (void)Lines; (void)nReplace; (void)_bX; }; CS Hash; fInitHash(Hash, _b); int R = 0; for (auto &Value : Lines) R += Value; return R; } // C
+
+// (p) DMibReturnsPart() / DMibForwardsArgument mean the result is a part of, CONTAINS or HOLDS A VIEW OF what was
+// given. In the callee: a class result by value made by a constructor keeping (DMibKeepsArgument) only parts or views
+// of the declared sources, or the by-value parameter declared so moved into it, is as declared (both runs). At the
+// caller: the result object keeps the argument; a temporary used in the full expression keeps it no longer, a local
+// holder is judged by what is done with it, a closure given so doesn't leave by that alone.
+template <typename tf_CLeft, typename tf_CRight> struct TCNode
+{
+	TCNode(DMibKeepsArgument tf_CLeft const &_Left, DMibKeepsArgument tf_CRight const &_Right) : m_Left(_Left), m_Right(_Right) {}
+	DMibReturnsPart() TCNode<TCNode, TCNode> operator * () const { return TCNode<TCNode, TCNode>(*this, *this); } // C a node viewing the object itself (also a "handle": it has `*`)
+	tf_CLeft const &m_Left;
+	tf_CRight const &m_Right;
+};
+struct CExpr
+{
+	DMibReturnsPart() TCNode<CExpr, CExpr> operator == (DMibReturnsPart() CExpr const &_Other) const { return TCNode<CExpr, CExpr>(*this, _Other); } // C two sources, each viewed
+	DMibReturnsPart() TCNode<CExpr, CExpr> operator * () const { return TCNode<CExpr, CExpr>(*this, *this); } // C
+	DMibReturnsPart() TCNode<CExpr, CExpr> f_Other(CExpr const &_Other) const { return TCNode<CExpr, CExpr>(*this, _Other); } // W _Other isn't declared (the kept rule: TCNode's keeping parameters name template parameters, so by (e) they keep a copy of a CExpr, nothing)
+// CHECK-MESSAGES-KEPT: :[[@LINE-1]]:85: warning: 'f_Other' is declared to return a part of what it is given (DMibReturnsPart), but what it returns here may not be{{.*}}
+// CHECK-MESSAGES-OFF: :[[@LINE-2]]:85: warning: 'f_Other' is declared to return a part of what it is given (DMibReturnsPart), but what it returns here may not be{{.*}}
+	DMibReturnsPart() TCNode<CExpr, CExpr> f_Static() const { static CExpr s_Expr; return TCNode<CExpr, CExpr>(*this, s_Expr); } // C what has static storage
+	int m_V = 0;
+};
+struct CPosition { int const *m_p = nullptr; int operator * () const { return *m_p; } DMibReturnsPart() CPosition f_Next() const { return CPosition{m_p + 1}; } }; // W a position, neither the object nor a view of it
+// CHECK-MESSAGES-KEPT: :[[@LINE-1]]:139: warning: 'f_Next' is declared to return a part of what it is given (DMibReturnsPart), but what it returns here may not be{{.*}}
+// CHECK-MESSAGES-OFF: :[[@LINE-2]]:139: warning: 'f_Next' is declared to return a part of what it is given (DMibReturnsPart), but what it returns here may not be{{.*}}
+template <typename tf_CType> struct TCHolds { TCHolds(DMibKeepsArgument tf_CType _Lambda) : m_Lambda(_Lambda) {} bool f_Eval() const { return m_Lambda(); } tf_CType m_Lambda; };
+template <typename tf_CType> TCHolds<tf_CType> fg_Hold(DMibReturnsPart() tf_CType _Value) { return TCHolds<tf_CType>(_Value); } // C the parameter moved into the result
+template <typename tf_CType> TCHolds<tf_CType> fg_HoldUndeclared(tf_CType _Value) { return TCHolds<tf_CType>(_Value); }
+template <typename tf_CType> void fg_KeepHolder(DMibKeepsArgument tf_CType const &_Holder);
+bool p1(CS const &_p) { return fg_Hold([&]() { return _p.m_p != nullptr; }).f_Eval(); } // C used in the full expression
+bool p2(CS const &_p) { auto Holder = fg_Hold([&]() { return _p.m_p != nullptr; }); return Holder.f_Eval(); } // C a local holder, only read
+void p3(CS const &_p) { auto Holder = fg_Hold([&]() { return _p.m_p != nullptr; }); fg_KeepHolder(Holder); } // W the holder given to a keeping parameter
+// CHECK-MESSAGES-KEPT: :[[@LINE-1]]:99: warning: '_p' is given by reference to const{{.*}}is kept here{{.*}}
+auto p4(CS const &_p) { return fg_Hold([&]() { return _p.m_p != nullptr; }); } // W returned
+// CHECK-MESSAGES-KEPT: :[[@LINE-1]]:40: warning: '_p' is given by reference to const{{.*}}is returned here{{.*}}
+void p5(CS const &_p) { static auto s_Holder = fg_Hold([&]() { return _p.m_p != nullptr; }); (void)s_Holder; } // W kept in a static
+// CHECK-MESSAGES-KEPT: :[[@LINE-1]]:56: warning: '_p' is given by reference to const{{.*}}is kept here{{.*}}
+bool p6(CS const &_p) { return fg_HoldUndeclared([&]() { return _p.m_p != nullptr; }).f_Eval(); } // W not declared: the closure leaves
+// CHECK-MESSAGES-KEPT: :[[@LINE-1]]:51: warning: '_p' is given by reference to const{{.*}}is kept here{{.*}}
+bool p7() { CS Local; static auto s_Holder = fg_Hold([&]() { return Local.m_p != nullptr; }); return s_Holder.f_Eval(); } // W a local kept in a static
+// CHECK-MESSAGES-KEPT: :[[@LINE-1]]:54: warning: 'Local' ends with its scope, but what is kept here refers to it{{.*}}
+bool p8(CExpr const &_x) { CExpr Local; return (Local == _x).m_Left.m_V == 0; } // C a temporary node read in the full expression
+TCNode<CExpr, CExpr> p9(CExpr const &_x) { CExpr Local; return Local == _x; } // W a node viewing a local and the parameter, returned
+// CHECK-MESSAGES-KEPT: :[[@LINE-1]]:64: warning: 'Local' ends with its scope{{.*}}
+// CHECK-MESSAGES-KEPT: :[[@LINE-2]]:73: warning: '_x' is given by reference to const{{.*}}is returned here{{.*}}
+// Several sources: each return a part of one of them; the caller's result designates every argument so declared.
+struct CTypeNode { CTypeNode const *m_pUser = nullptr; int m_V = 0; };
+struct CTypeRegistry
+{
+	DMibReturnsPart() CTypeNode const *f_Lookup(CTypeNode const *_pType) const { return &m_Types[_pType->m_V & 3]; }
+	DMibReturnsPart() CTypeNode const *f_Canonical(DMibReturnsPart() CTypeNode const *_pType) const { auto pType = _pType; while (pType->m_pUser) pType = f_Lookup(pType); return pType; } // C the parameter or a lookup in the object
+	CTypeNode const *f_OneSource(DMibReturnsPart() CTypeNode const *_pType) const { if (_pType->m_V) return &m_Types[0]; return _pType; } // W the object isn't declared
+// CHECK-MESSAGES-KEPT: :[[@LINE-1]]:106: warning: 'f_OneSource' is declared to return a part of what it is given (DMibReturnsPart), but what it returns here may not be{{.*}}
+// CHECK-MESSAGES-OFF: :[[@LINE-2]]:106: warning: 'f_OneSource' is declared to return a part of what it is given (DMibReturnsPart), but what it returns here may not be{{.*}}
+	CTypeNode m_Types[4];
+};
+inline CTypeNode const *g_pTypeNode = nullptr;
+void p10(CTypeRegistry const &_Registry) { CTypeNode Local; g_pTypeNode = _Registry.f_Canonical(&Local); } // W both arguments kept
+// CHECK-MESSAGES-KEPT: :[[@LINE-1]]:75: warning: 'Local' ends with its scope{{.*}}
+// CHECK-MESSAGES-KEPT: :[[@LINE-2]]:75: warning: '_Registry' is given by reference to const{{.*}}is kept here{{.*}}

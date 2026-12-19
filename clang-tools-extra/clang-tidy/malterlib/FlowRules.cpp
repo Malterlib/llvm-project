@@ -865,7 +865,8 @@ public:
               !(Operator && !bCoroutine &&
                 (closureInPlace(Class, Context) ||
                  runsAtScopeEnd(lambdaOfClosure(Class, Context), Context) ||
-                 keptByLocalObject(lambdaOfClosure(Class, Context), Context))))
+                 keptByLocalObject(lambdaOfClosure(Class, Context), Context) ||
+                 givenIntoResult(lambdaOfClosure(Class, Context), Context))))
             KeptLeavingClosures.insert(Each.Target.Id);
         }
         // The uses of each temporary, for the kept bound calls.
@@ -1377,6 +1378,22 @@ private:
   /// reading holds (partSlotValue), or a part (partProven), or of a class
   /// result by value a handle (partHandle).
   bool partReturned(const COperand &Operand);
+  /// Of a class result by value: the result object \p Place (the return
+  /// slot, or a temporary) CONTAINS or HOLDS A VIEW OF the declared source:
+  /// every write of it is a construction whose every parameter declared
+  /// DMibKeepsArgument is given a part or a view of a declared source
+  /// (partContained), at least one; or a copy or move of a by-value
+  /// parameter declared so (the parameter moved into the result).
+  bool partResultObject(unsigned Place, CProofs &Seen);
+  /// \p Given, an argument of a constructor of a result object, is a part or
+  /// a view of a declared source (partProven), a by-value parameter declared
+  /// so (partByValueSource), what has static storage, or a temporary copied
+  /// or moved from one of these.
+  bool partContained(const COperand &Given, CProofs &Seen);
+  /// \p Given is the by-value parameter declared so itself, or its value,
+  /// never changed (partByValueUnchanged).
+  bool partByValueSource(const COperand &Given);
+  bool partByValueUnchanged(unsigned Place);
   /// \p Operand designates, or points to, the root or a part of it by
   /// containment: null; a place rooted at a root reference parameter, `This`
   /// of the object form (the explicit object too) or `This.Member` of the
@@ -3799,6 +3816,9 @@ void CVerification::constParameterKept(const CInstruction &Instruction,
   // its value refers to.
   bool bGiven = false;
   bool bKeptItself = true;
+  // Held by the result object of a call (bIntoResult): a local given so is
+  // kept where the result is.
+  bool bHeldByResult = false;
   CValue Carried;
   // What objects in it designate by what they keep (the solver's keptBy, of
   // each place and what holds it), and of a value read out of such an
@@ -3816,6 +3836,10 @@ void CVerification::constParameterKept(const CInstruction &Instruction,
            At = Solver.parentOf(static_cast<unsigned>(At))) {
         if (!Seen.insert(static_cast<unsigned>(At)).second)
           break;
+        // (A closure that leaves: its captures are judged where they are
+        // stored into it.)
+        if (KeptLeavingClosures.contains(static_cast<unsigned>(At)))
+          continue;
         if (const CValue *Kept = Solver.keptBy(static_cast<unsigned>(At)))
           for (const CTarget Target : Kept->Targets) {
             Out.add(Target);
@@ -3898,12 +3922,28 @@ void CVerification::constParameterKept(const CInstruction &Instruction,
                 !isa<CXXConstructorDecl>(Method)
             ? 1
             : 0;
-    if (iOperand < Offset || iOperand - Offset >= Callee->getNumParams())
+    // Given to a parameter declared DMibReturnsPart() or DMibForwardsArgument
+    // (or, of the object form, the object) of a call whose result is a class
+    // by value: the result object contains it, or holds a view of it.
+    const bool bObjectOperand = iOperand == 0 && Offset == 1;
+    const bool bByValueResult = Instruction.Op == EOp::Call &&
+                                (Instruction.Target.Kind == EOperand::Place ||
+                                 Instruction.Target.Kind == EOperand::Object) &&
+                                !Callee->getReturnType()->isReferenceType() &&
+                                !Callee->getReturnType()->isPointerType();
+    if (bObjectOperand
+            ? !(bByValueResult && returnsPartOfObject(Callee))
+            : iOperand < Offset || iOperand - Offset >= Callee->getNumParams())
       return;
+    const bool bIntoResult =
+        bByValueResult &&
+        (bObjectOperand || resultRefersToParameter(Callee, iOperand - Offset));
     // A copy or move the compiler makes (not user-provided) copies what the
     // object it copies designates (the solver's keptBy), nothing else.
-    const bool bCopy = copiesDesignations(Callee);
-    if (!bCopy && !keepsArgument(Callee, iOperand - Offset))
+    const bool bCopy = !bObjectOperand && copiesDesignations(Callee);
+    const bool bKeeps =
+        !bObjectOperand && keepsArgument(Callee, iOperand - Offset);
+    if (!bCopy && !bIntoResult && !bKeeps)
       return;
     // What the parameter keeps: the object its argument designates
     // (keepsArgumentItself), and what a copy of its value can refer to, by
@@ -3915,11 +3955,13 @@ void CVerification::constParameterKept(const CInstruction &Instruction,
     // local, a temporary) keeps nothing beyond the function: what is done
     // with that object is judged as done with the argument; the function's
     // result object: returned; anywhere else: kept there.
-    const bool bObjectKeeps = Instruction.Op == EOp::Construct || Offset == 1;
+    const bool bObjectKeeps =
+        Instruction.Op == EOp::Construct || Offset == 1 || bIntoResult;
     if (bObjectKeeps) {
-      const CValue Object = Solver.valueOf(S, Instruction.Op == EOp::Construct
-                                                  ? Instruction.Target
-                                                  : Instruction.Operands[0]);
+      const CValue Object =
+          Solver.valueOf(S, Instruction.Op == EOp::Construct || bIntoResult
+                                ? Instruction.Target
+                                : Instruction.Operands[0]);
       bool bOwnStorage = !Object.Targets.empty();
       bool bResult = false;
       for (const CTarget Target : Object.Targets) {
@@ -3940,6 +3982,20 @@ void CVerification::constParameterKept(const CInstruction &Instruction,
       if (bOwnStorage && !bResult)
         return;
       bReturned = bOwnStorage && bResult;
+    }
+    // (Of the result: the object, and what a reference or pointer argument
+    // designates itself; of an object by value, what it designates.)
+    if (bIntoResult && !bKeeps) {
+      const ParmVarDecl *Parameter =
+          bObjectOperand ? nullptr : Callee->getParamDecl(iOperand - Offset);
+      bKeptItself = !Parameter || Parameter->getType()->isReferenceType() ||
+                    Parameter->getType()->isPointerType();
+      Carried = Designated(Own);
+      if (!bKeptItself && Carried.Targets.empty())
+        return;
+      bGiven = !bReturned;
+      bHeldByResult = bKeptItself;
+      break;
     }
     const ParmVarDecl *Parameter = Callee->getParamDecl(iOperand - Offset);
     bKeptItself = !bCopy && keepsArgumentItself(Callee, iOperand - Offset);
@@ -4099,7 +4155,9 @@ void CVerification::constParameterKept(const CInstruction &Instruction,
   // DMibKeepsArgument refers to (its address, a view of it).
   if (!bStored && !bReturned && !bGiven)
     return;
-  CValue LocalsKept = bGiven ? Carried : Own;
+  CValue LocalsKept = bGiven && !bHeldByResult ? Carried : Own;
+  if (bHeldByResult)
+    LocalsKept.join(Carried);
   LocalsKept.join(Designations);
   for (const CTarget Target : LocalsKept.Targets) {
     if (Target.kind() != ETarget::Place)
@@ -4111,7 +4169,7 @@ void CVerification::constParameterKept(const CInstruction &Instruction,
                             : nullptr;
     if (shortLivedLocal(Local) &&
         dyn_cast<Decl>(Local->getDeclContext()) == IR.Owner &&
-        (bGiven || Solver.givenBackLocal(Local) ||
+        (bGiven || bHeldByResult || Solver.givenBackLocal(Local) ||
          llvm::any_of(Designations.Targets, [&](const CTarget Each) {
            return Each.kind() == ETarget::Place && Each.id() == Target.id();
          })))
@@ -5936,7 +5994,7 @@ bool CVerification::partReturned(const COperand &Operand) {
     return true;
   CProofs Seen;
   if (Operand.Kind == EOperand::Object)
-    return partHandle(Operand, Seen);
+    return partHandle(Operand, Seen) || partResultObject(Operand.Id, Seen);
   // A result by value that isn't a pointer: the root parameter itself, as a
   // handle is (what isn't a glvalue or a pointer is judged as a handle).
   const QualType Result = PartFunction->getReturnType();
@@ -5950,6 +6008,139 @@ bool CVerification::partReturned(const COperand &Operand) {
         return true;
     }
   return partProven(Operand, Seen);
+}
+
+bool CVerification::partResultObject(unsigned Place, CProofs &Seen) {
+  // The result object itself, or a temporary: written once, by what makes
+  // it (a named local can be changed after it is made: not followed).
+  const CPlace &Made = Solver.place(Place);
+  if (!Made.Path.empty() ||
+      (Made.Root != ERoot::ReturnSlot && Made.Root != ERoot::Temporary))
+    return false;
+  const auto It = Writes.find(Place);
+  if (It == Writes.end() || It->second.empty())
+    return false;
+  for (const CInstruction *Write : It->second) {
+    const auto *Constructor =
+        dyn_cast_or_null<CXXConstructorDecl>(Write->Declaration);
+    if (Write->Op != EOp::Construct || !Constructor ||
+        Write->Target.Kind == EOperand::Register || Write->Target.Id != Place)
+      return false;
+    // A copy or move of what is contained: the result is it.
+    if (Constructor->isCopyOrMoveConstructor() &&
+        !keepsArgument(Constructor, 0)) {
+      if (Write->Operands.empty())
+        return false;
+      const COperand &From = Write->Operands[0];
+      if (partByValueSource(From))
+        continue;
+      if ((From.Kind == EOperand::Object || From.Kind == EOperand::Place ||
+           From.Kind == EOperand::Address) &&
+          From.Id != Place && partResultObject(From.Id, Seen))
+        continue;
+      return false;
+    }
+    // What the object keeps by its constructor's declaration, every one a
+    // part or view of a declared source.
+    bool bAny = false;
+    for (unsigned i = 0;
+         i < Constructor->getNumParams() && i < Write->Operands.size(); ++i) {
+      if (!keepsArgument(Constructor, i))
+        continue;
+      if (!partContained(Write->Operands[i], Seen))
+        return false;
+      bAny = true;
+    }
+    if (!bAny)
+      return false;
+  }
+  return true;
+}
+
+bool CVerification::partContained(const COperand &Given, CProofs &Seen) {
+  if (partByValueSource(Given))
+    return true;
+  // What has static storage outlives any result.
+  if ((Given.Kind == EOperand::Object || Given.Kind == EOperand::Place ||
+       Given.Kind == EOperand::Address) &&
+      (Solver.place(Given.Id).Root == ERoot::Global ||
+       Solver.place(Given.Id).Root == ERoot::StaticLiteral))
+    return true;
+  if (const COperand *Moved = movedArgument(Given))
+    return partContained(*Moved, Seen);
+  if ((Given.Kind == EOperand::Object || Given.Kind == EOperand::Place ||
+       Given.Kind == EOperand::Address) &&
+      Solver.place(Given.Id).Root == ERoot::Temporary &&
+      Solver.place(Given.Id).Path.empty())
+    if (const auto It = Writes.find(Given.Id);
+        It != Writes.end() && It->second.size() == 1 &&
+        It->second.front()->Op == EOp::Construct &&
+        !It->second.front()->Operands.empty())
+      if (const auto *Copy = dyn_cast_or_null<CXXConstructorDecl>(
+              It->second.front()->Declaration);
+          Copy && Copy->isCopyOrMoveConstructor())
+        return partContained(It->second.front()->Operands[0], Seen);
+  return partProven(Given, Seen);
+}
+
+bool CVerification::partByValueSource(const COperand &Given) {
+  COperand At = Given;
+  // Its value: a load of it.
+  if (At.Kind == EOperand::Register) {
+    const CInstruction *Made = definition(At);
+    if (!Made || Made->Op != EOp::Load)
+      return false;
+    At = Made->Target;
+  }
+  if (At.Kind != EOperand::Object && At.Kind != EOperand::Place &&
+      At.Kind != EOperand::Address)
+    return false;
+  const CPlace &Made = Solver.place(At.Id);
+  const auto *Parameter = dyn_cast_or_null<ParmVarDecl>(declarationNamed(Made));
+  return Made.Root == ERoot::Local && Made.Path.empty() &&
+         partRootParameter(Parameter) &&
+         !Parameter->getType()->isReferenceType() &&
+         !Parameter->getType()->isPointerType() && partByValueUnchanged(At.Id);
+}
+
+bool CVerification::partByValueUnchanged(unsigned Place) {
+  // Nothing stored into it, and named otherwise only to be read: loaded,
+  // copied or moved from (into the result), or the object of a const member
+  // function.
+  storesByPlace();
+  if (StoresInto.contains(Place))
+    return false;
+  for (const CBlock &Block : IR.Blocks)
+    for (const CInstruction &Each : Block.Instructions) {
+      if (Each.Op == EOp::Load || Each.Op == EOp::Decl ||
+          Each.Op == EOp::Ends || Each.Op == EOp::Unwound ||
+          Each.Op == EOp::Param)
+        continue;
+      const auto *Callee = dyn_cast_or_null<FunctionDecl>(Each.Declaration);
+      const auto *Copy = dyn_cast_or_null<CXXConstructorDecl>(Callee);
+      const auto *Method = dyn_cast_or_null<CXXMethodDecl>(Callee);
+      for (unsigned i = 0; i < Each.Operands.size(); ++i) {
+        const COperand &Operand = Each.Operands[i];
+        if ((Operand.Kind != EOperand::Place &&
+             Operand.Kind != EOperand::Address &&
+             Operand.Kind != EOperand::Object) ||
+            Operand.Id != Place)
+          continue;
+        const bool bRead =
+            (Each.Op == EOp::Construct && Copy &&
+             Copy->isCopyOrMoveConstructor() && i == 0) ||
+            (Each.Op == EOp::Call && Method && i == 0 &&
+             Method->isImplicitObjectMemberFunction() && Method->isConst() &&
+             !isa<CXXConstructorDecl>(Method));
+        if (!bRead)
+          return false;
+      }
+      if ((Each.Target.Kind == EOperand::Place ||
+           Each.Target.Kind == EOperand::Address) &&
+          Each.Target.Id == Place)
+        return false;
+    }
+  return true;
 }
 
 bool CVerification::partSlotValue(const COperand &Operand) {

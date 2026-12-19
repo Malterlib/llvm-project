@@ -818,11 +818,12 @@ bool returnsPartSlotMisuse(QualType Slot, const FunctionDecl *Function) {
   const QualType Result = Function->getReturnType();
   if (Result->isDependentType())
     return false;
-  // A slot-typed value, an iterator or a handle returned by value: a copy of
-  // the position the slot holds, which is what is loaded from it, as of a
-  // pointer member (round 343).
+  // A result by value can contain or hold a view of the slot itself (a new
+  // node that refers to the object): no misuse; what it returns is verified
+  // in the body (partResultObject), and a copy of the position the slot
+  // holds is what is loaded from it (round 343).
   if (!Result->isReferenceType() && !Result->isPointerType())
-    return slotPartType(Result, Function->getASTContext());
+    return false;
   // A reference or pointer result: of a raw pointer slot, unless the slot
   // itself, what is loaded from it; of a slot of class type, both readings
   // (partResultKind, round 347), no misuse.

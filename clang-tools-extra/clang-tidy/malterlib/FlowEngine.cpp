@@ -489,6 +489,22 @@ bool CFlowEngine::calleeCarrying(const FunctionDecl *Callee,
   return It->second;
 }
 
+/// Whether \p Callee's result is a class by value that contains or holds a
+/// view of what it is given at a parameter declared DMibReturnsPart() or
+/// DMibForwardsArgument, or of the object form the object.
+static bool resultHoldsArgument(const FunctionDecl *Callee) {
+  if (!Callee || Callee->getReturnType()->isReferenceType() ||
+      Callee->getReturnType()->isPointerType() ||
+      Callee->getReturnType()->isVoidType())
+    return false;
+  if (returnsPartOfObject(Callee))
+    return true;
+  for (unsigned i = 0; i < Callee->getNumParams(); ++i)
+    if (resultRefersToParameter(Callee, i))
+      return true;
+  return false;
+}
+
 /// Whether a local of the function of \p IR that ends with its scope can be
 /// kept beyond its life: given to a call that gives it back by its
 /// declaration (givesArgumentBack, a result that is an lvalue reference or a
@@ -557,6 +573,13 @@ static bool givenBackLocalCanBeKept(const CFunctionIR &IR, bool bGivesView) {
           for (unsigned i = 0; i < Callee->getNumParams(); ++i)
             if (keepsArgument(Callee, i))
               return true;
+        // A result object holding a view of a local.
+        if (Made.Op == EOp::Call && resultHoldsArgument(Callee))
+          for (unsigned k = 0; k < Made.Operands.size() && !bGivenBack; ++k)
+            bGivenBack = LocalAddress(Made.Operands[k]) ||
+                         ((Made.Operands[k].Kind == EOperand::Object ||
+                           Made.Operands[k].Kind == EOperand::Place) &&
+                          LocalPlace(Made.Operands[k]));
         if (Made.Op != EOp::Call || bGivenBack || !Callee ||
             (!Callee->getReturnType()->isLValueReferenceType() &&
              !Callee->getReturnType()->isPointerType()))
@@ -590,7 +613,11 @@ static bool constParameterCanBeKept(const CFunctionIR &IR) {
   if (llvm::none_of(Function->parameters(), [](const ParmVarDecl *Parameter) {
         return carries(Parameter, EAnnotation::KeepsArgument);
       }))
-    return givenBackLocalCanBeKept(IR, bGivesView);
+    // (A class by value can hold a view of a local: of a call whose result
+    // holds what it is given.)
+    return givenBackLocalCanBeKept(
+        IR, bGivesView || (Result->isRecordType() &&
+                           canReferBack(Result, Function->getASTContext())));
   for (const CBlock &Block : IR.Blocks)
     for (const CInstruction &Made : Block.Instructions)
       switch (Made.Op) {
@@ -604,10 +631,13 @@ static bool constParameterCanBeKept(const CFunctionIR &IR) {
       case EOp::Call:
       case EOp::Construct:
         if (const auto *Callee =
-                dyn_cast_or_null<FunctionDecl>(Made.Declaration))
+                dyn_cast_or_null<FunctionDecl>(Made.Declaration)) {
           for (unsigned i = 0; i < Callee->getNumParams(); ++i)
             if (keepsArgument(Callee, i))
               return true;
+          if (Made.Op == EOp::Call && resultHoldsArgument(Callee))
+            return true;
+        }
         break;
       case EOp::MkClosure:
         if (static_cast<EClosure>(Made.Kind) == EClosure::Leaves)

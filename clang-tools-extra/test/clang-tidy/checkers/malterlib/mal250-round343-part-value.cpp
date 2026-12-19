@@ -34,15 +34,14 @@ CIt fg_Copy(DMibReturnsPart() CIt const &_It) { return _It; } // C
 CIt fg_Plain(CIt const &_It) { return _It; }
 struct CSelf
 {
-	DMibReturnsPart() CIt f_Self() const; // W (not reported by cc714de033be)
-// CHECK-MESSAGES-PHASE: :[[@LINE-1]]:24: warning: 'f_Self' is declared to return a part of the object it is called on (DMibReturnsPart), whi{{.*}}
+	DMibReturnsPart() CIt f_Self() const; // C since item 2: a result by value can hold a view of the object itself, so no misuse; verified where its body is
 	CIt operator * () const;
 };
 struct CApp : CPhaseActor
 {
 	CApp() : m_It(m_Vec.begin()), m_ItConst(m_Vec.begin()) {}
-	DMibReturnsPart(m_It) CIt f_It() const { return fg_Copy(m_It); } // W (not reported by cc714de033be)
-// CHECK-MESSAGES-PHASE: :[[@LINE-1]]:28: warning: 'f_It' is declared to return a part of its member 'm_It' (DMibReturnsPart), which is a poi{{.*}}
+	DMibReturnsPart(m_It) CIt f_It() const { return fg_Copy(m_It); } // W a copy of the position m_It holds, neither m_It nor a view of it: verified in the body since item 2
+// CHECK-MESSAGES-PHASE: :[[@LINE-1]]:50: warning: 'f_It' is declared to return a part of what it is given (DMibReturnsPart), but what it returns here may not be{{.*}}
 	TCFuture<int> f_Use()
 	{
 		CIt It = fg_Copy(m_It);

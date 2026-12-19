@@ -391,9 +391,9 @@ bool runsBeforeCompletionParameter(const FunctionDecl *Function,
 /// type \p Slot, a slot (a pointer, an iterator, a view or a handle; not an
 /// owner), is a misuse on \p Function: its result's referent is neither the
 /// slot type nor something the slot holds by value, only what is loaded from
-/// it (round 336), or it is a slot-typed value returned by value, a copy of
-/// the position it holds (round 343). The parameter form has no such misuse:
-/// returnsLoadedPart tells what its result is (round 344).
+/// it (round 336). A result by value is none: it can contain or hold a view
+/// of the slot itself, verified in the body. The parameter form has no such
+/// misuse: returnsLoadedPart tells what its result is (round 344).
 bool returnsPartSlotMisuse(QualType Slot, const FunctionDecl *Function);
 
 /// Of the object form, or the member form naming a member, the same misuse

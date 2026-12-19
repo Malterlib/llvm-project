@@ -10865,6 +10865,43 @@ bool keptByLocalObject(const LambdaExpr *Lambda, ASTContext &Context) {
   return false;
 }
 
+bool givenIntoResult(const LambdaExpr *Lambda, ASTContext &Context) {
+  if (!Lambda)
+    return false;
+  // Through what only makes or keeps the closure object (a copy or move into
+  // a parameter by value too), to the call it is given to.
+  TraversalKindScope AsIs(Context, TK_AsIs);
+  DynTypedNode Node = DynTypedNode::create(*Lambda);
+  const Expr *Given = Lambda;
+  for (int Depth = 0; Depth < 8; ++Depth) {
+    const auto Parents = Context.getParents(Node);
+    if (Parents.size() != 1)
+      return false;
+    Node = Parents[0];
+    const auto *Made = Node.get<Expr>();
+    if (const auto *Call = dyn_cast_or_null<CallExpr>(Made)) {
+      const FunctionDecl *Callee = Call->getDirectCallee();
+      const auto *Method = dyn_cast_or_null<CXXMethodDecl>(Callee);
+      const unsigned Offset = isa<CXXOperatorCallExpr>(Call) && Method &&
+                                      Method->isImplicitObjectMemberFunction()
+                                  ? 1
+                                  : 0;
+      for (unsigned k = Offset; Callee && k < Call->getNumArgs(); ++k)
+        if (Call->getArg(k) == Given)
+          return k - Offset < Callee->getNumParams() &&
+                 resultRefersToParameter(Callee, k - Offset) &&
+                 !Callee->getReturnType()->isReferenceType() &&
+                 !Callee->getReturnType()->isPointerType();
+      return false;
+    }
+    if (!Made || !isa<MaterializeTemporaryExpr, CXXBindTemporaryExpr,
+                      ImplicitCastExpr, ParenExpr, CXXConstructExpr>(Made))
+      return false;
+    Given = Made;
+  }
+  return false;
+}
+
 /// Whether \p Made, through what only makes or keeps its result (a
 /// temporary, a conversion, parentheses), is the operand of a `co_await`.
 static bool awaitedResult(const Expr *Made, ASTContext &Context) {

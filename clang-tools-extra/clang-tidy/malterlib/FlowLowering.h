@@ -426,6 +426,14 @@ bool runsAtScopeEnd(const LambdaExpr *Lambda, ASTContext &Context);
 /// function (KeptConstParameters).
 bool keptByLocalObject(const LambdaExpr *Lambda, ASTContext &Context);
 
+/// Whether \p Lambda is given (as it is, or copied or moved into a parameter
+/// by value) to a parameter declared DMibReturnsPart() or
+/// DMibForwardsArgument (resultRefersToParameter) of a call whose result is
+/// a class by value: the result contains it, and what is done with the
+/// result is done with it (KeptConstParameters); it doesn't leave by that
+/// alone.
+bool givenIntoResult(const LambdaExpr *Lambda, ASTContext &Context);
+
 /// Whether the coroutine closure \p Lambda runs to completion where it is
 /// used (KeptConstParameters): called where it is written, or kept in a
 /// local of that body whose every name is the object of a call, the result

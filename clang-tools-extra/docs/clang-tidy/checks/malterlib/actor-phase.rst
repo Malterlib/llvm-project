@@ -871,7 +871,7 @@ function.
 **DMibReturnsPart** (on a parameter, or on a non-static member function for
 the object it is called on: what the function returns, by pointer, reference,
 view or iterator, is that argument or object or a part of it by containment,
-or null; of a coroutine, what its future gives; ``DMibReturnsPart(Member)`` on
+or null; a result by value CONTAINS or HOLDS A VIEW OF it; of a coroutine, what its future gives; ``DMibReturnsPart(Member)`` on
 a member function: a part of that member of the object, which must resolve to
 one non-static data member that isn't a reference or ``mutable`` (else it is
 reported at the declaration and credits nothing); a part of it is never an
@@ -901,7 +901,16 @@ a conditional, the conversions above; a copy or a move is looked through only
 of an iterator or a handle, never of an owner, a new object; the root
 parameter itself, an iterator or a handle by value or by reference to const
 that the body neither changes nor gives where it can be, returned as it is or
-copied.
+copied; of a class result by value, an object the function makes for its
+result (the result object itself, or a temporary copied or moved into it)
+whose constructor keeps, by its parameters declared ``DMibKeepsArgument``,
+only such parts or views, what has static storage, or the parameter declared
+so taken by value (unchanged in the body, copied or moved into it), at least
+one; or a copy or move of that by-value parameter itself (a new node that
+refers to ``*this``: ``return TCOp<...>(*this, _Other);`` with ``_Other``
+declared so too). Several roots may be declared (parameters and the object):
+each ``return`` gives a part or view of one of them, and the caller's result
+designates every argument so declared.
 A call of a function so declared is judged exactly as the same expression
 written on the argument itself, never more leniently. What such a result
 IS is one classification every consumer uses (this credit, list D, the
@@ -922,11 +931,14 @@ as of a pointer slot (const, ``int *const &``, ``int *const *``): ``return
 _Slot;``, ``return *_Slot;``, ``return *_pSlot;``. A nested call of the value kind is the root's
 own value only, ``return fg_Deref(_It);``, never a part of what holds a
 slot, ``return fg_Deref(_h.m_It);``. In the member and object forms naming
-a raw pointer slot while the result's referent isn't the slot type, or a
-slot whose iterator or handle is returned by value, ``DMibReturnsPart(m_It)
-CIt f_It() const``, is a misuse at the declaration, credited nowhere: what a
-slot points to is never a part of it; owners are not slots (a slot of class
-type given back by reference is of both readings, no misuse, round 347).
+a raw pointer slot while the result's referent isn't the slot type is a
+misuse at the declaration, credited nowhere: what a slot points to is never a
+part of it; owners are not slots (a slot of class type given back by
+reference is of both readings, no misuse, round 347). A slot's iterator or
+handle returned by value is no misuse, since a result by value can hold a
+view of the slot itself; it is verified in the body, where a copy of the
+position the slot holds, ``DMibReturnsPart(m_It) CIt f_It() const { return
+m_It; }``, is no part, view or container of it and is reported.
 Whether a call is an accessor of a declared owner that gives one of its
 elements is one test for this verification, list B and the credit: the
 result is a pointer or reference to one of its element types or its
@@ -1737,6 +1749,17 @@ rules of the checks analyse such a function as they do without this rule.
    without that it is reported as returned, the answer being
    ``DMibReturnsPart()`` on the parameter. A copy returned by value returns
    nothing of it. Stored, it still needs ``DMibKeepsArgument``.
+
+   A result by value of a call given an argument at a parameter declared
+   ``DMibReturnsPart()`` or ``DMibForwardsArgument`` (or of the object form,
+   the object) contains it or holds a view of it: the result object keeps
+   the argument (of a reference or pointer, what it designates; of an object
+   by value, what that object designates, a closure what it captures). A
+   temporary result used within the full expression keeps it no longer; a
+   local holder is judged by what is done with it; stored, returned or given
+   to a keeping parameter, the argument is kept there. A closure given so
+   doesn't leave by that alone: ``fg_GetLambdaExpression([&] { ... })`` used
+   in the assertion's full expression keeps nothing.
 
    At the caller the same declarations decide what a call gives back, no
    body read: the result of a call refers to an argument given to a

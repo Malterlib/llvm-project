@@ -1879,6 +1879,31 @@ void CFlowSolver::CImpl::call(CState &S, const FunctionDecl *Callee,
     // A copy or move the compiler makes: what the copied object designates.
     if (Object && copiesDesignations(Callee) && Offset < Arguments.size())
       copyKeptBy(*Object, Arguments[Offset]);
+    // A result by value that contains or holds a view of what a parameter
+    // declared so is given (resultRefersToParameter): it keeps the argument
+    // (of an object given by value, the object, whose designations it
+    // keeps).
+    const unsigned First = Method && Method->isImplicitObjectMemberFunction() &&
+                                   !isa<CXXConstructorDecl>(Method)
+                               ? 1
+                               : 0;
+    if (Form == ECallForm::Call && ResultObject &&
+        !Callee->getReturnType()->isReferenceType() &&
+        !Callee->getReturnType()->isPointerType())
+      for (unsigned i = 0;
+           i < Callee->getNumParams() && i + First < Arguments.size(); ++i)
+        if (resultRefersToParameter(Callee, i))
+          for (const CTarget Target : ResultObject->Targets)
+            if (Target.kind() == ETarget::Place)
+              KeptBy[Target.id()].join(Arguments[i + First]);
+    // Of the object form, the object it is called on.
+    if (Form == ECallForm::Call && ResultObject && First == 1 &&
+        !Arguments.empty() && returnsPartOfObject(Callee) &&
+        !Callee->getReturnType()->isReferenceType() &&
+        !Callee->getReturnType()->isPointerType())
+      for (const CTarget Target : ResultObject->Targets)
+        if (Target.kind() == ETarget::Place)
+          KeptBy[Target.id()].join(Arguments[0]);
   }
   CValue Result;
   // What a callee's body converts of what it is given: this root's own
@@ -2469,6 +2494,22 @@ void CFlowSolver::CImpl::transfer(CState &S, unsigned Block, unsigned Index) {
           StoredToThis.join(Value);
     store(S, Destination, Value, Instruction.Type);
     bInitializing = false;
+    // A closure keeps what its captures hold (KeptConstParameters): of a
+    // capture by reference the captured object, of one by copy what the copy
+    // designates.
+    if (IR.bLentByDeclaration)
+      for (const CTarget Target : Destination.Targets) {
+        if (Target.kind() != ETarget::Place)
+          continue;
+        const int Closure = Places[Target.id()].Parent;
+        if (Closure < 0)
+          continue;
+        const QualType Type = Places[static_cast<unsigned>(Closure)].Type;
+        if (const CXXRecordDecl *Class =
+                Type.isNull() ? nullptr : Type->getAsCXXRecordDecl();
+            Class && Class->isLambda())
+          KeptBy[static_cast<unsigned>(Closure)].join(Value);
+      }
     break;
   }
   case EOp::Call: {

@@ -19,8 +19,7 @@ namespace NF1
 		CIterator m_It;
 		CIterator m_Other;
 		DMibReturnsPart() CIterator f_It() const;
-		DMibReturnsPart(m_It) CIterator f_MemberIt() const; // T:W a misuse of both engines: a slot whose iterator is returned by value
-// CHECK-MESSAGES-NEW: :[[@LINE-1]]:35: warning: 'f_MemberIt' is declared to return a part of its member 'm_It' (DMibReturnsPart), which is a pointer{{.*}}
+		DMibReturnsPart(m_It) CIterator f_MemberIt() const; // C since item 2: a result by value can hold a view of the member itself, verified where its body is
 	};
 
 	CIterator fg_W1(DMibReturnsPart() CIterator const &_It, CIterator const &_Other) { return fg_CopyIt(_Other); } // T:W another parameter
