@@ -1234,12 +1234,6 @@ private:
   // FRESH KEY"): of a member declared to lose entries by the calls that added
   // them (Owner), a removal by a key the root made fresh for that collection
   // of that object, unchanged since, judged per removal.
-  /// (constants are values the
-  /// rows compare.) The value of the integer constant \p Operand of the
-  /// instruction at \p At is: a number with a constant (IR.Constants), or
-  /// the address of a place whose one store reaching \p At stores one.
-  std::optional<llvm::APSInt> constantAt(const COperand &Operand,
-                                         std::pair<unsigned, unsigned> At);
   /// Of each insertion by a key the replay met: the one place of the
   /// collection, -1 where it isn't one.
   llvm::DenseMap<const CInstruction *, int> AddedCollections;
@@ -10616,28 +10610,6 @@ bool CVerification::constantCapture(unsigned Place) {
           return bConstant = false;
     }
   return bConstant = true;
-}
-
-std::optional<llvm::APSInt>
-CVerification::constantAt(const COperand &Operand,
-                          std::pair<unsigned, unsigned> At) {
-  if (Operand.Kind == EOperand::Number) {
-    if (Operand.Id == 0 || Operand.Id > IR.Constants.size())
-      return std::nullopt;
-    return IR.Constants[Operand.Id - 1];
-  }
-  if (Operand.Kind != EOperand::Address && Operand.Kind != EOperand::Place)
-    return std::nullopt;
-  llvm::SmallVector<const CInstruction *, 2> Stores;
-  reachingStores(Operand.Id, At, Stores);
-  if (Stores.size() != 1 || Stores.front() == ReachingEntry ||
-      Stores.front() == ReachingAll ||
-      Stores.front()->Target.Kind != EOperand::Place ||
-      Stores.front()->Target.Id != Operand.Id ||
-      Stores.front()->Operands.empty() ||
-      Stores.front()->Operands[0].Kind != EOperand::Number)
-    return std::nullopt;
-  return constantAt(Stores.front()->Operands[0], At);
 }
 
 bool CVerification::fixedThis(const COperand &Operand,

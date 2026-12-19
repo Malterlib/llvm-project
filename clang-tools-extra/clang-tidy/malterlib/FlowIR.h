@@ -315,21 +315,6 @@ enum class ESuspend : uint8_t { Initial, Await, Yield, Final };
 /// Of a construction.
 enum class EConstruct : uint8_t { Plain, Delegating, Inherited };
 
-/// With the lists (the phase rows): what a call or construction does to the
-/// value of an owner that refers to what another one does (an owner of
-/// OwnerTypes of the `shared`, `weak` or `pointer` kind: a copy refers to the
-/// same object). None: nothing of that.
-/// Copy: a construction of one given another (copy, move or converting): the
-/// object made refers to what operand 0 refers to. Assign: an assignment of
-/// one given another: operand 0 refers to what operand 1 refers to, too.
-/// Share: a const member function of one giving one by value that refers to
-/// the same type (a lock of a weak owner, a share as const): the result
-/// refers to what its object refers to. Made: a construction of one given
-/// anything else (a pointer, or nothing): the object made refers to its own
-/// (its place stepped `Deref`: the object it was given, or what it is given
-/// later by what the solver doesn't follow), so that an assignment later
-/// adds to what it refers to.
-enum class EOwnerValue : uint8_t { None, Copy, Assign, Share, Made };
 /// Of a computation, what the branch refinement of the solver reads: a
 /// comparison of pointers (`==`, `!=`), a negation, a pointer's truth.
 enum class ECompute : uint8_t { Other, Equal, NotEqual, Not, Truth };
@@ -386,27 +371,20 @@ struct CInstruction {
   /// destructor called explicitly): with the lists (the phase rows), a holder
   /// of a phase flag ended there is reported.
   bool bDeleted = false;
-  /// Of a call, with the lists (the phase rows): an owner's access (ListEffects
+  /// Of a call, when the collection rule runs (CLoweringStats::
+  /// bCollectionFacts): an owner's access by its declaration (ListEffects
   /// ownerAccessOf: `operator*`, `operator->` or a function OwnerAccessMethods
   /// names, of an owner of OwnerTypes, const, taking nothing and returning a
-  /// reference or pointer to what it owns) whose
-  /// body isn't in the unit: what it gives is what its object owns, the
-  /// solver's places of its object stepped `Deref` (CFunctionIR::OwnedTypes).
+  /// reference or pointer to what it owns), with its body here or not: what
+  /// it gives is what its object owns, the solver's places of its object
+  /// stepped `Deref` (CFunctionIR::OwnedTypes).
   bool bOwnerAccess = false;
-  /// Of a const member function of an owner of OwnerTypes without a body here
-  /// that isn't one of its accesses (ownerAccessOf; with the lists): what it gives
+  /// Of a const member function of an owner of OwnerTypes that isn't one of
+  /// its accesses (ownerAccessOf; bCollectionFacts): what it gives
   /// doesn't refer to the owner's object, whose places the solver steps
   /// through to what it owns (a
   /// `f_GetFallback()` may give another object).
   bool bOwnerOther = false;
-  /// Of a call or construct, with the lists: EOwnerValue.
-  EOwnerValue OwnerValue = EOwnerValue::None;
-  /// Of EOwnerValue::Made: the owner
-  /// is made from a new object, the positive proof that it owns its own: its
-  /// construction's first argument is a `new` expression or a call of
-  /// ConstructionFunctions, or it is the result of such a call. Any other
-  /// owner made refers to what can't be told.
-  bool bOwnerNew = false;
   /// The register it defines, 0 of none.
   unsigned Result = 0;
   /// Of each evaluation whose operands the language doesn't sequence that it
@@ -493,7 +471,7 @@ struct CInstruction {
   /// malterlib-cast-away-const's peeling (castAwayConstTrace, CONTRACTS.md
   /// §2.12 phase 2): the view the cast forms is of these.
   llvm::SmallVector<const ValueDecl *, 0> Traced;
-  /// Of a `ptr unconst`, with the lists (the phase rows): a whole object of a
+  /// Of a `ptr unconst`, with bCollectionFacts: a whole object of a
   /// class that is neither the one the cast gives (Type) nor related to it is
   /// a view somewhere inside it (the solver's `Any`): a getter's result the
   /// solver can't summarize, `{This, unknown}`, made changeable.
@@ -777,18 +755,13 @@ struct CFunctionIR {
   /// held in one is followed through it (CONTRACTS.md §2.2 A5, design (b);
   /// LOWERING.md §19).
   llvm::DenseSet<unsigned> PeeledLocals;
-  /// Of a closure root (with the lists): the class whose constructor or
+  /// Of a closure root (with bCollectionFacts): the class whose constructor or
   /// destructor makes the closure and runs it before it ends (a scope guard
   /// of it, a local only called there: not inDeferredLambda of its body,
   /// whose enclosingPhaseFunction is that constructor or destructor), whose
   /// object it may then remove from by value as they do.
   const CXXRecordDecl *MadeIn = nullptr;
-  /// With the lists: the values of the integer constants the code computes
-  /// (constants are values the phase rows compare): a number
-  /// operand whose expression is an integer constant expression has Id k + 1
-  /// for Constants[k] (else Id 0, as without the lists).
-  std::vector<llvm::APSInt> Constants;
-  /// With the lists: of each owner class an owner's access is of
+  /// With bCollectionFacts: of each owner class an owner's access is of
   /// (CInstruction::bOwnerAccess; its canonical type without qualifiers),
   /// the type it owns: the type of its `Deref`.
   llvm::DenseMap<const clang::Type *, QualType> OwnedTypes;

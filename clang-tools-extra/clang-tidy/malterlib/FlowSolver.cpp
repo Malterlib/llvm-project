@@ -303,26 +303,10 @@ public:
   /// one afterwards is cut too (storePlace).
   llvm::DenseSet<unsigned> CappedOpen;
   llvm::DenseMap<unsigned, llvm::SmallVector<unsigned, 2>> OpenLoaders;
-  /// With the lists: of an owner's
-  /// place whose value a copy, an assignment or a share made from another
-  /// owner (CInstruction::OwnerValue), what it refers to: what that one
-  /// referred to (flow-insensitive, joined; an assigned one also what it
-  /// referred to before), and the kept blocks whose runs read each. An
-  /// owner's place with none refers to its own place stepped `Deref`.
-  llvm::DenseMap<unsigned, CValue> OwnerRefers;
-  llvm::DenseMap<unsigned, llvm::SmallVector<unsigned, 2>> OwnerReaders;
-  /// What the owners \p Owner designates refer to (OwnerRefers), each read
-  /// registered.
+  /// What the owners \p Owner designates refer to: each one's own place
+  /// stepped `Deref`.
   CValue ownerReferent(const CValue &Owner);
-  /// The frame owners made from a new object (CInstruction::bOwnerNew).
-  llvm::DenseSet<unsigned> OwnerNew;
   llvm::DenseMap<const void *, bool> OwnerLocalsClosed;
-  /// An owner that refers to what another refers to (CInstruction::
-  /// OwnerValue, with the lists): the object made or assigned, or the
-  /// result, refers to what the owner it was given refers to; a trivial copy
-  /// or assignment too.
-  void ownerValue(const CInstruction &Instruction, ECallForm Form,
-                  llvm::ArrayRef<CValue> Arguments, const CValue *ResultObject);
   std::set<unsigned> *Work = nullptr;
   /// The pointer locals of a coroutine loaded after a suspension.
   llvm::DenseSet<unsigned> AfterSuspension;
@@ -1868,10 +1852,9 @@ void CFlowSolver::CImpl::call(CState &S, const FunctionDecl *Callee,
     }
   } else if (Form == ECallForm::Call && Instruction.bOwnerAccess &&
              !Arguments.empty()) {
-    // An owner's access (the lists' fact): what its object owns or refers to,
-    // of each place of its object (shallow: changeable unless given as
-    // const): its own place stepped `Deref`, or what the owner it was copied
-    // from referred to (OwnerRefers).
+    // An owner's access (by its declaration): what its object owns or refers
+    // to, of each place of its object (shallow: changeable unless given as
+    // const): its own place stepped `Deref`.
     const QualType Given = Callee->getReturnType()->getPointeeType();
     for (const CTarget Target : ownerReferent(Arguments[0]).Targets)
       Result.add(Target.kind() == ETarget::Place
@@ -1938,41 +1921,8 @@ void CFlowSolver::CImpl::call(CState &S, const FunctionDecl *Callee,
     store(S, *ResultObject, Result);
   else
     setRegister(S, Instruction.Result, std::move(Result));
-  ownerValue(Instruction, Form, Arguments, ResultObject);
   // What a summarized callee writes through what it is given; of a
   // constructor, also into the object it makes.
-}
-
-void CFlowSolver::CImpl::ownerValue(const CInstruction &Instruction,
-                                    ECallForm Form,
-                                    llvm::ArrayRef<CValue> Arguments,
-                                    const CValue *ResultObject) {
-  const CValue *Into = nullptr;
-  const CValue *From = nullptr;
-  bool bAssigned = false;
-  switch (Instruction.OwnerValue) {
-  case EOwnerValue::None:
-    break;
-  case EOwnerValue::Copy:
-    if (Form == ECallForm::Construct && !Arguments.empty())
-      Into = ResultObject, From = &Arguments[0];
-    break;
-  case EOwnerValue::Assign:
-    if (Form == ECallForm::Call && Arguments.size() >= 2)
-      Into = &Arguments[0], From = &Arguments[1], bAssigned = true;
-    break;
-  case EOwnerValue::Share:
-    if (Form == ECallForm::Call && !Arguments.empty())
-      Into = ResultObject, From = &Arguments[0];
-    break;
-  case EOwnerValue::Made:
-    // (Its own place stepped `Deref`: one object, the same at each access;
-    // whether it is the root's own is the positive proof the rows ask for
-    // (ownerOwnsOwn): made from a new object (bOwnerNew). A default local
-    // nothing else can give a value to
-    // (ownerLocalClosed): nothing, null until it is assigned.)
-    break;
-  }
 }
 
 CValue CFlowSolver::CImpl::ownerReferent(const CValue &Owner) {
@@ -1983,16 +1933,8 @@ CValue CFlowSolver::CImpl::ownerReferent(const CValue &Owner) {
         Referred.add(unknownTarget(CurrentSite));
       continue;
     }
-    if (!bReplaying && Work) {
-      auto &Readers = OwnerReaders[Target.id()];
-      if (!llvm::is_contained(Readers, ChainStart))
-        Readers.push_back(ChainStart);
-    }
-    if (const auto It = OwnerRefers.find(Target.id()); It != OwnerRefers.end())
-      Referred.join(It->second);
-    else
-      Referred.add(
-          placeTarget(stepPlace(Target.id(), {EStep::Deref, nullptr, -1})));
+    Referred.add(
+        placeTarget(stepPlace(Target.id(), {EStep::Deref, nullptr, -1})));
   }
   return Referred;
 }
@@ -2516,7 +2458,6 @@ void CFlowSolver::CImpl::transfer(CState &S, unsigned Block, unsigned Index) {
         // source holds. The result is the object.
         if (!copyCells(S, Arguments[0], Arguments[1]))
           store(S, Arguments[0], load(S, Arguments[1]));
-        ownerValue(Instruction, ECallForm::Call, Arguments, Into);
         if (Into)
           store(S, *Into, Arguments[0]);
         else
@@ -2566,7 +2507,6 @@ void CFlowSolver::CImpl::transfer(CState &S, unsigned Block, unsigned Index) {
     // or a trusted handle's own, is a cell copy.
     if (Constructor && Constructor->isTrivial() &&
         Constructor->isDefaultConstructor()) {
-      ownerValue(Instruction, ECallForm::Construct, Arguments, &Made);
       break;
     }
     if (Constructor && Constructor->isCopyOrMoveConstructor() &&
@@ -2574,7 +2514,6 @@ void CFlowSolver::CImpl::transfer(CState &S, unsigned Block, unsigned Index) {
         Arguments.size() == 1) {
       if (!copyCells(S, Made, Arguments[0]))
         store(S, Made, load(S, Arguments[0]));
-      ownerValue(Instruction, ECallForm::Construct, Arguments, &Made);
       break;
     }
     call(S,

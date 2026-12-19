@@ -244,6 +244,15 @@ struct CLoweringStats {
   /// has the row ConstParameterKept); else, as before Assignment 91 item 3,
   /// only when no function the call can run has a body in the unit.
   bool bLentByDeclaration = false;
+  /// Whether the collection rule runs (the rows LocalEntries): the lowering
+  /// then records the facts it and the solver read of the unit's code
+  /// (markCollectionFacts): an owner's access by its declaration
+  /// (CInstruction::bOwnerAccess, bOwnerOther, CFunctionIR::OwnedTypes), the
+  /// integer constants (CFunctionIR::Constants), a subscript's constant
+  /// offset (CInstruction::Offset), what a cast taking const away gives of a
+  /// whole object of an unrelated class (bUnconstInside), the constructor or
+  /// destructor that runs a closure (CFunctionIR::MadeIn).
+  bool bCollectionFacts = false;
   unsigned SuspensionsInParts = 0;
   unsigned SuspensionsInPartsWithDestructor = 0;
   std::vector<SourceLocation> SuspensionsInPartsAt;

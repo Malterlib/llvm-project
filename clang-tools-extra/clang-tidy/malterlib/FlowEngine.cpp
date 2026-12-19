@@ -749,6 +749,9 @@ void CFlowEngine::run(std::function<void(const CRowFinding &)> Report,
   Lowering.bLentByDeclaration = llvm::any_of(Rows, [](const CRow &Row) {
     return Row.Site == ESite::ConstParameterKept;
   });
+  Lowering.bCollectionFacts = llvm::any_of(Rows, [](const CRow &Row) {
+    return Row.Annotation == EAnnotation::LocalEntries;
+  });
   const SourceManager &SM = Context.getSourceManager();
   // The declarations carrying an annotation of this work, met by the root
   // finder's walk (the translation unit with instantiations).
@@ -856,6 +859,7 @@ void CFlowEngine::run(std::function<void(const CRowFinding &)> Report,
         Unused.ConstFacts = Lowering.ConstFacts;
         Unused.bFixedFacts = Lowering.bFixedFacts;
         Unused.bLentByDeclaration = Lowering.bLentByDeclaration;
+        Unused.bCollectionFacts = Lowering.bCollectionFacts;
         std::unique_ptr<CFunctionIR> IR = lowerRoot(*Root, Context, Unused);
         // A root that isn't analysed asks everything (CVerification::askedOf):
         // what it reads can't be told.
