@@ -1237,7 +1237,12 @@ With ``Owner``, a function may remove one entry by a key that it made fresh (a
 ``FreshKeyFunctions`` call given the collection) and added the entry by, to the
 same collection of the same object, with nothing between the addition and the
 removal that can change the key or how the collection is reached, in its own
-body or a closure that runs in place. Where the key crosses a boundary (a
+body or a closure that runs in place. The addition
+comes first on every way to the removal. An addition is a function declared
+``DMibAddsEntry``, or, for one not declared, by the lists an addition,
+``operator []`` or ``operator ()`` (which insert what they don't find), or one
+of ``EntryAddingMethods``. A lookup (``f_FindEqual``) or anything else that only
+gives an entry or a key adds nothing. Where the key crosses a boundary (a
 closure that leaves, a member, a parameter), the receiving declaration must say
 it is that collection's key: ``DMibActorEntryKey(mp_Downloads)``.
 
@@ -1259,6 +1264,9 @@ it is that collection's key: ``DMibActorEntryKey(mp_Downloads)``.
     auto DownloadID = fg_RandomID(mp_Downloads);
     mp_Downloads[DownloadID];
     mp_Downloads.f_Remove(DownloadID); // fine: the entry this call added
+    auto LookedUpID = fg_RandomID(mp_Downloads);
+    (void)mp_Downloads.f_FindEqual(LookedUpID);
+    mp_Downloads.f_Remove(LookedUpID); // warning: a lookup adds nothing
     mp_Downloads.f_Clear(); // warning: not in Destroy or StopApp
     co_return {};
   }

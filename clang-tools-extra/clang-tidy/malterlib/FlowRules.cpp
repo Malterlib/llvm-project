@@ -14452,13 +14452,23 @@ const char *CVerification::localOwnedKey(unsigned Block, unsigned Index,
       Use.Callee = Adder;
       Use.Call = memberCallOf(Add.Source, true);
       Use.Collection = Context.getCanonicalTagType(Adder->getParent());
-      // (Adding by its declaration or the lists' effect, or one of the lists'
-      // EntryAddingMethods, which name the key it adds by.)
+      // (Adding: by its declaration, DMibAddsEntry; for a function that
+      // isn't declared, by the lists' effect: an addition, or one of the
+      // lists' lookup operators, `operator []` and `operator ()`, which insert
+      // what they don't find; or one of the lists' EntryAddingMethods, which
+      // name the key it adds by. What only gives an entry or a key, a lookup
+      // (`f_FindEqual`), an element access, adds nothing.)
       const EListEffect Effect =
           localEffectOf(Use, Config, Context, nullptr, nullptr).Effect;
       const Expr *Inserted = Use.Call ? insertedKeyOf(Use.Call, true) : nullptr;
-      if (Effect != EListEffect::Adds && Effect != EListEffect::ElementAccess &&
-          Effect != EListEffect::Lookup && !Inserted)
+      const std::optional<CLocalDeclared> Declared =
+          localDeclaredEntries(Adder);
+      const bool bAdds =
+          Declared ? Declared->Kind == "adds"
+                   : Effect == EListEffect::Adds ||
+                         (Effect == EListEffect::Lookup &&
+                          isLookupOperator(Adder->getOverloadedOperator()));
+      if (!bAdds && !Inserted)
         continue;
       int AddKey = -1;
       const NamedDecl *Unused = nullptr;
