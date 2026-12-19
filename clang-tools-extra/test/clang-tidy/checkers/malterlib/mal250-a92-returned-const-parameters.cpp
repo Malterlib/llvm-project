@@ -418,3 +418,45 @@ struct CMeasure
 	void f_Undeclared(char const *_pName) { mp_pActive = &mp_Stats[_pName]; } // W a subscript that doesn't declare its result's sources may give back what its key refers to; declared as f_Get is, C
 // CHECK-MESSAGES-KEPT: :[[@LINE-1]]:55: warning: '_pName' is given by pointer to const{{.*}}is kept here{{.*}}
 };
+// Only what can carry a view keeps, on the parameter's and the local's path alike: a number copied by a by-value
+// range-for out of a parameter's container, or a count a call gives of a local, stored where it outlives them.
+struct CPiece { unsigned long m_iOffset = 0; };
+void r1(NMib::NContainer::TCVector<unsigned long> const &_Cuts, NMib::NContainer::TCVector<CPiece> &o_Pieces) { unsigned long iStart = 0; for (auto iCut : _Cuts) { CPiece Piece; Piece.m_iOffset = iStart; o_Pieces.f_Insert(Piece); iStart = iCut; } CPiece Piece; Piece.m_iOffset = iStart; o_Pieces.f_Insert(Piece); } // C
+struct CBatch { unsigned long f_GetLen() const; };
+struct CBatchIt { DMibReturnsPart() CBatch &operator * () const; };
+CBatchIt fg_GetBatch();
+void r2(NMib::NContainer::TCMap<int, unsigned long> &o_Remaining) { auto iBatch = fg_GetBatch(); unsigned long nBatch = (*iBatch).f_GetLen(); o_Remaining[1] = nBatch; } // C a count stored through a subscript
+inline unsigned long const *g_pLen = nullptr;
+struct CLen { unsigned long m_Len = 0; DMibReturnsPart() unsigned long const &f_Len() const { return m_Len; } };
+void r3() { CLen Local; g_pLen = &Local.f_Len(); } // W its address kept
+// CHECK-MESSAGES-KEPT: :[[@LINE-1]]:34: warning: 'Local' ends with its scope{{.*}}
+inline unsigned long g_Len = 0;
+void r4() { CLen Local; g_Len = Local.f_Len(); } // C its value
+// A pointer to a part of an object stored into a part of that same object keeps nothing beyond it, also through
+// declared accessors (a callee that declares where its result comes from gives that or null, nothing else); and the
+// element of another local moved into it is its own then.
+template <typename t_CValue> struct TCSVec { TCSVec(); TCSVec(TCSVec &&_Other); TCSVec &operator = (TCSVec &&_Other); DMibReturnsPart() t_CValue &operator [] (int _i); DMibOwnedPart t_CValue *m_pData = nullptr; };
+template <typename t_CType> t_CType *begin(DMibReturnsPart() TCSVec<t_CType> &_Vec);
+template <typename t_CType> t_CType *end(DMibReturnsPart() TCSVec<t_CType> &_Vec);
+template <typename t_CKey, typename t_CValue> struct TCSMap { DMibReturnsPart() t_CValue &operator [] (t_CKey const &_Key); };
+template <typename t_CType> struct TCSShared { DMibReturnsPart() t_CType *operator -> () const; DMibReturnsPart() t_CType &operator * () const; t_CType *m_p = nullptr; };
+struct CSAsset { int m_V = 0; };
+struct CSRelease { TCSVec<CSAsset> m_Assets; };
+struct CSReleaseAsset { CSAsset const *m_pSource = nullptr; };
+struct CSOutRelease { CSRelease m_Release; TCSMap<int, CSReleaseAsset> m_ReleaseAssets; };
+struct CSCached { TCSMap<int, CSOutRelease> m_Releases; };
+TCSShared<CSCached> fg_GetCache();
+TCSVec<CSRelease> fg_GetReleases();
+void s1() { auto pOut = fg_GetCache(); auto Releases = fg_GetReleases(); auto &OutReleases = pOut->m_Releases; for (auto &Release : Releases) { auto &OutRelease = OutReleases[1]; OutRelease.m_Release = static_cast<CSRelease &&>(Release); for (auto &Asset : OutRelease.m_Release.m_Assets) OutRelease.m_ReleaseAssets[Asset.m_V].m_pSource = &Asset; } } // C
+void s2() { CSOutRelease Out; Out.m_ReleaseAssets[0].m_pSource = &Out.m_Release.m_Assets[0]; } // C the same object
+inline CSAsset const *g_pAsset = nullptr;
+void s3() { auto pOut = fg_GetCache(); g_pAsset = &(*pOut).m_Releases[0].m_Release.m_Assets[0]; } // W kept beyond the local owner
+// CHECK-MESSAGES-KEPT: :[[@LINE-1]]:51: warning: 'pOut' ends with its scope{{.*}}
+// What a slot holds, returned through a conversion to another pointer to the same address (Hash_BoringSSL.hpp:17): as
+// declared (both runs); the slot itself reinterpreted as another type's is not.
+struct CDigest { int m_V = 0; };
+CDigest const *t1(DMibReturnsPart() void * const &_pContext) { return static_cast<CDigest const *>(_pContext); } // C
+CDigest const *t2(DMibReturnsPart() CDigest * const &_pContext) { return _pContext; } // C a pointer to const of it
+CDigest *&t3(DMibReturnsPart() void *&_pContext) { return reinterpret_cast<CDigest *&>(_pContext); } // W the slot as another type's
+// CHECK-MESSAGES-KEPT: :[[@LINE-1]]:59: warning: 't3' is declared to return a part of what it is given (DMibReturnsPart), but what it returns here may not be{{.*}}
+// CHECK-MESSAGES-OFF: :[[@LINE-2]]:59: warning: 't3' is declared to return a part of what it is given (DMibReturnsPart), but what it returns here may not be{{.*}}

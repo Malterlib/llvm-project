@@ -1947,7 +1947,18 @@ void CFlowSolver::CImpl::call(CState &S, const FunctionDecl *Callee,
     // `unknown` beside it (the coordinator's decision on the second audit's
     // F6; an accessor returning such an entry keeps its summary).)
     // (A pointer it gives may be null: a lookup that finds nothing.)
-    Result.add(unknownTarget(CurrentSite));
+    // (KeptConstParameters: a callee that declares where its result comes
+    // from, its body verified against that, gives a part or view of those
+    // sources or null, nothing else: no `unknown` beside them, so a store
+    // through it into a local's part is the local's.)
+    const bool bDeclaredSources = IR.bLentByDeclaration &&
+                                  Form == ECallForm::Call && Callee &&
+                                  declaresResultSources(Callee);
+    if (bDeclaredSources) {
+      if (!Callee->getReturnType()->isReferenceType())
+        Result.add(CTarget::make(ETarget::Null, 0, false));
+    } else
+      Result.add(unknownTarget(CurrentSite));
     QualType ResultType;
     if (Form == ECallForm::Construct && ResultObject &&
         ResultObject->Targets.size() == 1 &&

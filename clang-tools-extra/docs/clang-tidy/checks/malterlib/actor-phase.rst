@@ -764,7 +764,11 @@ indexed or offset names nothing in the member and object forms of
 cast that keeps the object: to a base or a derived class, adding or
 removing const (this verification doesn't judge const: a removal is
 reported by :doc:`cast-away-const` where it is written), or to its own bytes (a pointer to a
-character type, ``std::byte`` or ``void``); not to another type's bytes. A
+character type, ``std::byte`` or ``void``); not to another type's bytes.
+The value a reference-to-pointer slot declared so holds (``void * const
+&_pContext``) may be returned as any pointer to the same address
+(``static_cast<CCtx const *>(_pContext)``): what it designates doesn't
+change with the type it is read as. A
 by-reference init capture is a local reference made where the lambda is
 made, judged by its initializer there; an init capture is a local declared
 with its initializer for every list and every kind of view: by copy a new
@@ -1914,9 +1918,15 @@ rules of the checks analyse such a function as they do without this rule.
    subobjects held by value, and what an owner member of it owns (of a
    reference to a pointer, what the pointer points to); not what a raw
    pointer or reference member of it points to. Stored into what can't carry
-   a view (a number, a ``bool``, an enumeration, a class holding none), a
-   value read out of or computed from it is a copy and keeps nothing, unless
-   it is an address made an integer by a cast written there. A closure that
+   a view (a number, a ``bool``, an enumeration, a class holding none: by the
+   type an assignment's left side is written as, or of what it designates),
+   a value read out of or computed from it is a copy and keeps nothing,
+   unless it is an address made an integer by a cast written there; the same
+   of a local that ends with its scope (``o_Map[i] = nBatch;``, a count a
+   call gives of it). A store into a part of a local of what designates a
+   part of that local (through accessors that declare where their result
+   comes from, which give that or null and nothing else) keeps nothing
+   beyond it. A closure that
    captures it keeps it only when it leaves: one called where it is written,
    kept in a local and only called there (also from a closure that is itself
    in place, also through its call operator named, ``f.operator ()(...)``;

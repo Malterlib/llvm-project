@@ -367,12 +367,7 @@ bool givesArgumentBack(const FunctionDecl *Callee, unsigned iOperand) {
 
 static bool keptArgumentSubject(const Decl *Declared);
 
-/// Whether \p Callee's declarations name where its result comes from: the
-/// object form, or a parameter declared `DMibReturnsPart()` or
-/// `DMibForwardsArgument`. Its body is verified against them (each return
-/// null, static storage, or a part or view of one of them), so what it is
-/// given otherwise doesn't come back.
-static bool declaresResultSources(const FunctionDecl *Callee) {
+bool declaresResultSources(const FunctionDecl *Callee) {
   if (returnsPartOfObject(Callee))
     return true;
   for (unsigned i = 0; i < Callee->getNumParams(); ++i)
@@ -3977,8 +3972,14 @@ void CVerification::constParameterKept(const CInstruction &Instruction,
       return;
     bStored = true;
     const CValue Destination = Solver.valueOf(S, Instruction.Target);
-    if (!Destination.Targets.empty() &&
+    // (Null, of a pointer a declared accessor may give, is no destination.)
+    if (llvm::any_of(Destination.Targets,
+                     [](const CTarget Target) {
+                       return Target.kind() == ETarget::Place;
+                     }) &&
         llvm::all_of(Destination.Targets, [&](const CTarget Target) {
+          if (Target.kind() == ETarget::Null)
+            return true;
           if (Target.kind() != ETarget::Place)
             return false;
           const ERoot Root = Solver.place(Target.id()).Root;
@@ -4001,15 +4002,23 @@ void CVerification::constParameterKept(const CInstruction &Instruction,
     // Stored into what can't carry a view (canReferBack of the destination's
     // type: an arithmetic, enumeration or other view-free value): a copy of
     // a value read out of or computed from it keeps nothing, unless the
-    // value is an address made an integer by a cast written here.
-    if (!Destination.Targets.empty() &&
-        llvm::all_of(Destination.Targets,
-                     [&](const CTarget Target) {
-                       if (Target.kind() != ETarget::Place)
-                         return false;
-                       const QualType Type = Solver.placeType(Target.id());
-                       return !Type.isNull() && !canReferBack(Type, Context);
-                     }) &&
+    // value is an address made an integer by a cast written here. The
+    // destination's type is the type an assignment's left side is written
+    // as, or of each place it designates (one predicate for a parameter's
+    // and a local's path: `o_Map[i] = nBatch;` through a subscript whose
+    // element can't be told).
+    const bool bViewFreeWritten =
+        !Instruction.Type.isNull() &&
+        !canReferBack(Instruction.Type.getNonReferenceType(), Context);
+    if ((bViewFreeWritten ||
+         (!Destination.Targets.empty() &&
+          llvm::all_of(Destination.Targets,
+                       [&](const CTarget Target) {
+                         if (Target.kind() != ETarget::Place)
+                           return false;
+                         const QualType Type = Solver.placeType(Target.id());
+                         return !Type.isNull() && !canReferBack(Type, Context);
+                       }))) &&
         !addressMadeInteger(Instruction.OperandSources.empty()
                                 ? nullptr
                                 : Instruction.OperandSources[0]))
@@ -6296,6 +6305,30 @@ bool CVerification::partSlotValue(const COperand &Operand) {
     if (const CInstruction *Star = OneDefinition(Address->Target);
         Star && Star->Op == EOp::Deref && Star->Target.Kind == EOperand::Register)
       return partSlotValue(Star->Target);
+  // Of the value it holds converted to another pointer to the same address
+  // (`static_cast<CCtx const *>(_pContext)` of a `void * const &` slot, a
+  // pointer to const of it, to a base or a derived class): what it
+  // designates is the same, whatever type it is read as. Not through an
+  // integer, nor dynamic or checked.
+  if (const CInstruction *Converted = OneDefinition(Operand);
+      Converted && Converted->Op == EOp::Pointer) {
+    switch (static_cast<EPointer>(Converted->Kind)) {
+    case EPointer::Bits:
+    case EPointer::Base:
+    case EPointer::Const:
+    case EPointer::Derived:
+    case EPointer::Unconst:
+      return partSlotValue(Converted->Operands.empty()
+                               ? Converted->Target
+                               : Converted->Operands[0]);
+    case EPointer::Dynamic:
+    case EPointer::OrNull:
+    case EPointer::FromInt:
+    case EPointer::ToInt:
+      return false;
+    }
+    return false;
+  }
   const auto It = Definitions.find(Operand.Id);
   if (It == Definitions.end() || It->second.size() != 1)
     return false;

@@ -390,6 +390,11 @@ bool givesArgumentBack(const FunctionDecl *Callee, unsigned iOperand);
 /// `DMibReturnsPart()` or `DMibForwardsArgument`) doesn't name. Of
 /// KeptConstParameters: the call's result doesn't refer to that argument.
 bool givesNothingBack(const FunctionDecl *Callee, unsigned iOperand);
+/// Whether \p Callee's declarations name where its result comes from: the
+/// object form, or a parameter declared `DMibReturnsPart()` or
+/// `DMibForwardsArgument`. Its body is verified against them (each return
+/// null or a part or view of one of them), so its result is nothing else.
+bool declaresResultSources(const FunctionDecl *Callee);
 /// Whether the parameter \p Parameter, returned by its function \p Function
 /// (a reference or pointer to it or to a part of it), is given back as
 /// declared: declared `DMibReturnsPart()` or `DMibForwardsArgument`
