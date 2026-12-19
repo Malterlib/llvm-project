@@ -403,6 +403,22 @@ bool integerReference(QualType Type) {
   return isIntegerType(Referent) && !Referent.isConstQualified();
 }
 
+/// Whether \p Written, the type of a parameter as written in a template,
+/// names (through references and pointers) a type that depends on a template
+/// parameter below one of them that isn't const itself: an instantiation can
+/// make it const, so another one may have const to take away.
+bool writtenCanGainConst(QualType Written) {
+  for (int Depth = 0; Depth < 8 && !Written.isNull(); ++Depth) {
+    if (!Written->isReferenceType() && !Written->isPointerType())
+      return false;
+    const QualType Pointee = Written->getPointeeType();
+    if (Pointee->isDependentType() && !Pointee.isConstQualified())
+      return true;
+    Written = Pointee;
+  }
+  return false;
+}
+
 /// The misuse of the annotation on an integer reference (integerReference).
 std::string integerReferenceMisuse(const std::string &Is) {
   return Is + "it is a reference to an integer that isn't const, which has "
@@ -1996,17 +2012,19 @@ std::string CCastAwayConstAnalysis::misuse(const Decl *D) const {
     if (Type->isReferenceType() || isPointerLike(Type, Context)) {
       if (constLevels(Type, /*Glvalue=*/false, Context))
         return "";
-      // A forwarding reference whose instantiation has no const has nothing
-      // to take away, and is no misuse; also one of a pack, `T &&..._Args`,
-      // whose instantiated parameters follow the pattern's by the pack's size.
+      // An instantiation whose type has no const has nothing to take away,
+      // and is no misuse when the type as WRITTEN can have const at that
+      // level in another instantiation (`CUserData *` of a template used
+      // with a const and a non-const element type, a forwarding reference
+      // `T &&`, also one of a pack, `T &&..._Args`, whose instantiated
+      // parameters follow the pattern's by the pack's size). A misuse is
+      // only a type that can never have const there.
       if (const ParmVarDecl *Patterned = patternParameterOf(
               Function, Parameter->getFunctionScopeIndex())) {
         QualType WrittenType = Patterned->getType();
         if (const auto *Expansion = WrittenType->getAs<PackExpansionType>())
           WrittenType = Expansion->getPattern();
-        if (const auto *Written = WrittenType->getAs<RValueReferenceType>();
-            Written && Written->getPointeeType()->getAs<TemplateTypeParmType>() &&
-            !Written->getPointeeType().hasQualifiers())
+        if (writtenCanGainConst(WrittenType))
           return "";
       }
       if (integerReference(Type))

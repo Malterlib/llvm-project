@@ -769,9 +769,44 @@ bool returnsGivenThreadLocal(const FunctionDecl *Function) {
 
 static const AnnotateAttr *returnsPartAnnotation(const FunctionDecl *Function);
 
+/// Whether \p Function, a member function of an instantiation of a class
+/// template, is written to return `T`, `T &` or `T *` of a template parameter
+/// of the class that this instantiation binds to a reference type
+/// (`TCMapNode<int const &>`): the result is what a reference member refers
+/// to, which is reachable from the object, not a part of it.
+static bool resultThroughReferenceArgument(const FunctionDecl *Function) {
+  const auto *Method = dyn_cast_or_null<CXXMethodDecl>(Function);
+  const auto *Specialization =
+      Method ? dyn_cast<ClassTemplateSpecializationDecl>(Method->getParent())
+             : nullptr;
+  const FunctionDecl *Pattern =
+      Specialization ? Function->getTemplateInstantiationPattern() : nullptr;
+  if (!Pattern)
+    return false;
+  QualType Written = Pattern->getReturnType();
+  while (Written->isReferenceType() || Written->isPointerType())
+    Written = Written->getPointeeType();
+  const auto *Parameter = Written->getAs<TemplateTypeParmType>();
+  const llvm::ArrayRef<TemplateArgument> Arguments =
+      Specialization->getTemplateArgs().asArray();
+  if (!Parameter ||
+      Parameter->getDepth() != Specialization->getSpecializedTemplate()
+                                   ->getTemplateParameters()
+                                   ->getDepth() ||
+      Parameter->getIndex() >= Arguments.size())
+    return false;
+  const TemplateArgument &Argument = Arguments[Parameter->getIndex()];
+  return Argument.getKind() == TemplateArgument::Type &&
+         Argument.getAsType()->isReferenceType();
+}
+
 bool returnsPartOfObject(const FunctionDecl *Function) {
   const auto *Method = dyn_cast_or_null<CXXMethodDecl>(Function);
   if (!Method || Method->isStatic() || !returnsPartAnnotation(Function))
+    return false;
+  // Of such an instantiation the declaration means what the reference member
+  // refers to: reachable from the object (returnsReachableOfObject).
+  if (resultThroughReferenceArgument(Function))
     return false;
   // Not of an object or member that is a slot whose referent is returned
   // (returnsPartOfObjectSlotMisuse, round 336).
@@ -1021,7 +1056,10 @@ const FieldDecl *returnsPartMember(const FunctionDecl *Function) {
 bool returnsReachableOfObject(const FunctionDecl *Function) {
   const auto *Method = dyn_cast_or_null<CXXMethodDecl>(Function);
   return Method && !Method->isStatic() && !isLambdaFunction(Function) &&
-         statedAnnotation(Function, std::nullopt, AnnotationReturnsReachable) &&
+         (statedAnnotation(Function, std::nullopt,
+                           AnnotationReturnsReachable) ||
+          (returnsPartAnnotation(Function) &&
+           resultThroughReferenceArgument(Function))) &&
          !mayBeCoroutine(Function);
 }
 

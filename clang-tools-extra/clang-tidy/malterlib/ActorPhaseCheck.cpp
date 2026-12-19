@@ -593,6 +593,14 @@ static bool resultCanBePart(const FunctionDecl *Function) {
   if (Result->isDependentType() || Result->isUndeducedType() ||
       Result->isPointerType() || Result->isReferenceType())
     return true;
+  // An instantiation of a template written with a dependent result that
+  // makes it void: the declaration means nothing there, no misuse (written
+  // void, it is one).
+  if (Result->isVoidType())
+    if (const FunctionDecl *Pattern =
+            Function->getTemplateInstantiationPattern();
+        Pattern && Pattern->getReturnType()->isDependentType())
+      return true;
   if (isDeclaredOwnerType(Result, Context))
     return false;
   if (const auto *Future = dyn_cast_or_null<ClassTemplateSpecializationDecl>(

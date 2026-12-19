@@ -70,6 +70,12 @@ template named there are formed all the same. ``DMibCastsAwayConst`` on a
 parameter of an Objective-C method or of a block is a misuse and credits
 nothing: a message or a block's call isn't judged at what it gives.
 
+A parameter declared ``DMibCastsAwayConst`` whose type has no const to take
+away is a misuse only when the type as WRITTEN can never have const at that
+level; in an instantiation of a template whose written type can (``CUserData *``
+of a class used with a const and a non-const element type, ``T *..._p``), a
+type without const is nothing to remove, as for a forwarding reference.
+
 Every node of the translation unit is classified once, by its class of
 clang's list, its cast kind and its operator, as a wrapper, a conversion, an
 initialization, a call, an unevaluated operand, a leaf, an operation, a

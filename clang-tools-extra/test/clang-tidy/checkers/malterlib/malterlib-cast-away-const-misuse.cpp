@@ -54,11 +54,26 @@ void fg_ForwardingPackAfter(int _i, DMibCastsAwayConst tfp_CType &&..._Values) /
 	((void)_Values, ...);
 }
 template <typename... tfp_CType>
-void fg_PointerPack(DMibCastsAwayConst tfp_CType *..._pValues) // W: an instantiation without const
-// CHECK-MESSAGES: :[[@LINE-1]]:54: warning: '_pValues' is declared DMibCastsAwayConst, but its type has no const to take away; remove the annotation{{.*}}
+void fg_PointerPack(DMibCastsAwayConst tfp_CType *..._pValues) // C: as written it can have const in another instantiation
 {
 	((void)_pValues, ...);
 }
+// A type as written that can never have const at that level is a misuse in
+// any instantiation; one that can have it in another instantiation isn't, in
+// one that has none (a template used with a const and a non-const element
+// type).
+template <typename t_CData>
+struct TCElements
+{
+	using CUserData = t_CData;
+	void f_Alias(DMibCastsAwayConst CUserData *_pData) { (void)_pData; } // C
+	void f_Reference(DMibCastsAwayConst t_CData &_Data) { (void)_Data; } // C
+	void f_PointerToPointer(DMibCastsAwayConst t_CData **_ppData) { (void)_ppData; } // C
+	void f_Never(DMibCastsAwayConst int *_pData) { (void)_pData; } // W written without const
+// CHECK-MESSAGES: :[[@LINE-1]]:39: warning: '_pData' is declared DMibCastsAwayConst, but its type has no const to take away; remove the annotation{{.*}}
+};
+template struct TCElements<int>;
+template struct TCElements<int const>;
 void fg_InstantiatePack()
 {
 	int Value = 0;

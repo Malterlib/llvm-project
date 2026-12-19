@@ -1120,7 +1120,33 @@ view does: a return through the view's own pointer member, reached by value
 from the object, is as declared, so one template accessor's declaration is
 true of owning and viewing instantiations alike; at the caller
 (:option:`KeptConstParameters`) the result designates what the view keeps,
-not the view object.
+not the view object. What is reachable from the view's own subobjects is
+what it designates too: a view's part accessor may return what its base's
+``DMibReturnsReachable()`` accessor gives (``return CImp::f_GetStr();``),
+which an owning type's may not.
+
+More shapes of a ``DMibReturnsPart()`` or ``DMibReturnsReachable()`` result
+are verified by their declarations. Of ``DMibReturnsReachable()``: the value a
+reference-to-pointer parameter declared so holds is reachable from it (the
+incoming value, or any store into it that reaches the load, proven in turn),
+and a value stored into a place reached from a source (the slot itself, a
+member of what it points to) is reachable from the store on, of the returns
+it runs before on every way, after every store into the local that holds it:
+a find-or-insert returns the node it walked to or the new node it linked into
+the slot, and a store into static storage names no source. Of
+``DMibReturnsPart()``: a braced AGGREGATE result (also through a named local
+that nothing else names or changes after) holds parts or views of parts when
+every member that can refer is bound to one (``return {m_pKeys[i],
+m_pValues[i], true};`` of a struct of references into owned arrays); a call
+of the object's own, a base's or a by-value member's accessor declared in the
+object form, on ``this``, gives a part of the object by its declaration
+alone; and of an instantiation of a class template whose accessor is written
+to return ``T``, ``T &`` or ``T *`` of a parameter the instantiation binds to
+a reference (``TCMapNode<int const &>``), the declaration means what the
+member refers to there: it is verified as ``DMibReturnsReachable()`` and its
+callers get that, never a part. On a template member whose result is ``void``
+in an instantiation either declaration means nothing there and is no misuse;
+written ``void``, it is one.
 
 A parameter that is a reference to a
 pointer declared ``DMibStaticStorage``, ``void fg_Set(DMibStaticStorage
