@@ -31,8 +31,7 @@ void fg_TakeConst(CObj *const *_p);
 template <typename tf_CType> tf_CType &fg_RemoveQualifiers(DMibReturnsPart() tf_CType const &_In)
 {
 	return const_cast<tf_CType &>(_In);
-// CHECK-MESSAGES: :[[@LINE-1]]:9: warning: 'fg_RemoveQualifiers' is declared to return a part of what it is given (DMibReturnsPart), {{.*}}
-// CHECK-MESSAGES-BOTH: :[[@LINE-2]]:9: warning: 'fg_RemoveQualifiers' is declared to return a part of what it is given (DMibReturnsPart), {{.*}}
+// (Assignment 92: a const_cast keeps the object: what the parameter names; clean.)
 }
 
 // F-A, the first rule.

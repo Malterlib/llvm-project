@@ -135,16 +135,13 @@ int *fg_P_Comma2(DMibReturnsPart() CPart *_p) { return (&_p->m_Value, &g_Shared)
 int *fg_P_Paren(DMibReturnsPart() CPart *_p) { return ((&(_p->m_Value))); } // T:C
 int const *fg_P_Conv1(DMibReturnsPart() CPart *_p) { return static_cast<int const *>(&_p->m_Value); } // T:C adds const
 void *fg_P_Conv2(DMibReturnsPart() CPart *_p) { return &_p->m_Value; } // T:C to void
-// CHECK-MESSAGES-NEW: :[[@LINE-1]]:56: warning: 'fg_P_Conv2' is declared to return a part of what it is given (DMibReturnsPart), but what it returns{{.*}}
+// (Assignment 92: to void, its own bytes: clean, as the target said.)
 char *fg_P_Conv3(DMibReturnsPart() CPart *_p) { return reinterpret_cast<char *>(&_p->m_Value); } // T:C other bytes (edge)
-// CHECK-MESSAGES-NEW: :[[@LINE-1]]:56: warning: 'fg_P_Conv3' is declared to return a part of what it is given (DMibReturnsPart), but what it returns{{.*}}
-int *fg_P_Conv4(DMibReturnsPart() CPart const *_p) { return const_cast<int *>(&_p->m_Value); } // T:W removes const
-// CHECK-MESSAGES-NEW: :[[@LINE-1]]:61: warning: 'fg_P_Conv4' is declared to return a part of what it is given (DMibReturnsPart), but what it returns{{.*}}
+int *fg_P_Conv4(DMibReturnsPart() CPart const *_p) { return const_cast<int *>(&_p->m_Value); } // C removes const (Assignment 92: the same object; the const is malterlib-cast-away-const's question)
 int *fg_P_Conv5(DMibReturnsPart() CPart *_p) { return (int *)(long)&_p->m_Value; } // T:W through an integer
 // CHECK-MESSAGES-NEW: :[[@LINE-1]]:55: warning: 'fg_P_Conv5' is declared to return a part of what it is given (DMibReturnsPart), but what it returns{{.*}}
 int *fg_P_Conv6(DMibReturnsPart() CPart *_p) { return (int *)&_p->m_Value; } // T:C a C cast keeping the type (edge)
-CDerived *fg_P_Conv7(DMibReturnsPart() CBase *_p) { return static_cast<CDerived *>(_p); } // T:C to a derived class (edge)
-// CHECK-MESSAGES-NEW: :[[@LINE-1]]:60: warning: 'fg_P_Conv7' is declared to return a part of what it is given (DMibReturnsPart), but what it returns{{.*}}
+CDerived *fg_P_Conv7(DMibReturnsPart() CBase *_p) { return static_cast<CDerived *>(_p); } // C to a derived class (Assignment 92: the same object)
 CDerived *fg_P_Conv8(DMibReturnsPart() CBase *_p) { return static_cast<CDerived *>((CBase *)nullptr); } // T:C null cast down (edge)
 // locals
 int *fg_P_Local1(DMibReturnsPart() CPart *_p) { int *x = &_p->m_Value; return x; } // T:C
@@ -209,8 +206,7 @@ CIterator fg_V_It7(DMibReturnsPart() CIterator const &_It) { return fg_Move(cons
 
 // ---- B, parameter form: a class slot given back by reference (both readings) ----
 int &fg_B_It1(DMibReturnsPart() CIterator const &_It) { return *_It; } // T:C what it points to
-int &fg_B_It2(DMibReturnsPart() CIterator const &_It) { return const_cast<int &>(_It.m_Pos); } // T:W const removed
-// CHECK-MESSAGES-NEW: :[[@LINE-1]]:64: warning: 'fg_B_It2' is declared to return a part of what it is given (DMibReturnsPart), but what it returns h{{.*}}
+int &fg_B_It2(DMibReturnsPart() CIterator const &_It) { return const_cast<int &>(_It.m_Pos); } // C const removed (Assignment 92: the same object; the const is malterlib-cast-away-const's question)
 int const &fg_B_It3(DMibReturnsPart() CIterator const &_It) { return _It.m_Pos; } // T:C a member of it
 int &fg_B_It4(DMibReturnsPart() CIterator const &_It) { return g_Shared; } // T:W
 // CHECK-MESSAGES-NEW: :[[@LINE-1]]:64: warning: 'fg_B_It4' is declared to return a part of what it is given (DMibReturnsPart), but what it returns h{{.*}}
@@ -249,8 +245,7 @@ struct CObj
 // CHECK-MESSAGES-NEW: :[[@LINE-1]]:54: warning: 'f_O16' is declared to return a part of what it is given (DMibReturnsPart), but what it returns here{{.*}}
 	DMibReturnsPart() int *f_O17() { return &m_Inner.m_Value; } // T:C
 	DMibReturnsPart() int const *f_O18() const { return &m_Value; } // T:C const member function
-	DMibReturnsPart() int *f_O19() const { return const_cast<int *>(&m_Value); } // T:W const removed
-// CHECK-MESSAGES-NEW: :[[@LINE-1]]:48: warning: 'f_O19' is declared to return a part of what it is given (DMibReturnsPart), but what it returns here{{.*}}
+	DMibReturnsPart() int *f_O19() const { return const_cast<int *>(&m_Value); } // C const removed (Assignment 92: the same object)
 	DMibReturnsPart() int *f_O20() { return &(*this).m_Value; } // T:C
 	DMibReturnsPart() int *f_O21() { return m_Array; } // T:C decayed
 	DMibReturnsPart() int *f_O22() { CObj &r = *this; return &r.m_Value; } // T:C a local reference to the object
@@ -276,8 +271,7 @@ struct CDerivedObj : CObj
 	DMibReturnsPart() int *f_D1() { return &m_Value; } // T:C an inherited member
 	DMibReturnsPart() CObj *f_D2() { return this; } // T:C this as its base
 	DMibReturnsPart() int *f_D3() { return &static_cast<CObj *>(this)->m_Value; } // T:C a written cast to the base
-	DMibReturnsPart() int *f_D4() const { return const_cast<int *>(&static_cast<CObj const *>(this)->m_Value); } // T:W
-// CHECK-MESSAGES-NEW: :[[@LINE-1]]:47: warning: 'f_D4' is declared to return a part of what it is given (DMibReturnsPart), but what it returns here {{.*}}
+	DMibReturnsPart() int *f_D4() const { return const_cast<int *>(&static_cast<CObj const *>(this)->m_Value); } // C (Assignment 92: const removed from the same object)
 };
 // object form of both readings: a slot class giving what it holds by value
 struct CItObj

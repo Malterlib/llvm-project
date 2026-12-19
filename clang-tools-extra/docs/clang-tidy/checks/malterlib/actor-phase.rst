@@ -740,7 +740,11 @@ on a ``DMibSetInConstructor`` member through a pointer to member in a
 constructor is followed by what it gives, as a direct call. A local pointer
 or reference that names the object (``this``, a path) and is then stepped,
 indexed or offset names nothing in the member and object forms of
-``DMibReturnsPart``. A
+``DMibReturnsPart``. What ``DMibReturnsPart`` returns may be converted by a
+cast that keeps the object: to a base or a derived class, adding or
+removing const (whether const may be removed is
+:doc:`cast-away-const`'s question), or to its own bytes (a pointer to a
+character type, ``std::byte`` or ``void``); not to another type's bytes. A
 by-reference init capture is a local reference made where the lambda is
 made, judged by its initializer there; an init capture is a local declared
 with its initializer for every list and every kind of view: by copy a new

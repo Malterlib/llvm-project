@@ -71,8 +71,7 @@ int *fg_Repointed(DMibReturnsPart() int *_pValue, int *_pOther)
 	return _pValue; // W the parameter pointed elsewhere
 // CHECK-MESSAGES: :[[@LINE-1]]:9: warning: 'fg_Repointed' is declared to return a part of what it is given{{.*}}
 }
-int *fg_ConstRemoved(DMibReturnsPart() CPart const &_Part) { return const_cast<int *>(&_Part.m_Value); } // W a cast that removes const
-// CHECK-MESSAGES: :[[@LINE-1]]:69: warning: 'fg_ConstRemoved' is declared to return a part of what it is g{{.*}}
+int *fg_ConstRemoved(DMibReturnsPart() CPart const &_Part) { return const_cast<int *>(&_Part.m_Value); } // C a cast that removes const keeps the object (Assignment 92; the const is malterlib-cast-away-const's question)
 struct CObjectOther
 {
 	DMibReturnsPart() int *f_Value() { return &g_Shared; } // W

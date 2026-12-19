@@ -5934,6 +5934,23 @@ bool CVerification::partSlotValue(const COperand &Operand) {
   return Held->isPointerType() && Held.isConstQualified();
 }
 
+/// Whether the conversion written as \p Source gives a view of an object's
+/// own bytes: a pointer or reference to a character type, `std::byte` or
+/// `void`.
+static bool ownBytes(const Stmt *Source) {
+  const auto *Cast = dyn_cast_or_null<Expr>(Source);
+  if (!Cast)
+    return false;
+  QualType To = Cast->getType();
+  To = To->isPointerType() ? To->getPointeeType() : To.getNonReferenceType();
+  if (To.isNull())
+    return false;
+  To = To.getCanonicalType().getUnqualifiedType();
+  if (To->isVoidType() || To->isCharType() || To->isStdByteType())
+    return true;
+  return false;
+}
+
 bool CVerification::partProven(const COperand &Operand, CProofs &Seen) {
   switch (Operand.Kind) {
   case EOperand::Null:
@@ -6008,19 +6025,23 @@ bool CVerification::partProven(const COperand &Operand, CProofs &Seen) {
                 });
       break;
     case EOp::Pointer:
-      // The same object: to a base or adding const (an
-      // implicit no-op or derived-to-base conversion, an explicit cast that
-      // keeps or adds const). Not to a derived class, other bytes, `void *`,
-      // through an integer, dynamic, or removing const (disagreement E-D1).
+      // The same object (the object is unchanged; whether const may be
+      // removed is malterlib-cast-away-const's question): to a base or a
+      // derived class, adding or removing const, and to its own bytes (a
+      // pointer to a character type, `std::byte` or `void`). Not to other
+      // bytes, through an integer, or dynamic.
       switch (static_cast<EPointer>(Made.Kind)) {
+      case EPointer::Bits:
+        if (!ownBytes(Made.Source))
+          break;
+        [[fallthrough]];
       case EPointer::Base:
       case EPointer::Const:
+      case EPointer::Derived:
+      case EPointer::Unconst:
         bProven = partProven(
             Made.Operands.empty() ? Made.Target : Made.Operands[0], Seen);
         break;
-      case EPointer::Derived:
-      case EPointer::Bits:
-      case EPointer::Unconst:
       case EPointer::Dynamic:
       case EPointer::OrNull:
       case EPointer::FromInt:

@@ -257,3 +257,18 @@ NMib::NConcurrency::TCFuture<int> a5(CS const &_p) { auto Future = fg_ForEach([&
 // CHECK-MESSAGES-KEPT: :[[@LINE-1]]:80: warning: '_p' is given by reference to const{{.*}}is kept here{{.*}}
 void a6(CS const &_p) { (void)fg_ForEach([&]() { (void)_p.m_p; }); } // W the result dropped
 // CHECK-MESSAGES-KEPT: :[[@LINE-1]]:43: warning: '_p' is given by reference to const{{.*}}is kept here{{.*}}
+
+// (m) DMibReturnsPart's own verification: a cast that keeps the object (removing const, to a base or a derived class,
+// to its own bytes) is what the parameter names; whether const may be removed is malterlib-cast-away-const's question.
+#define DMibCastsAwayConstHere [[clang::annotate("malterlib-casts-away-const")]]
+struct CPartBase { int m_B = 0; };
+struct CPartDerived : CPartBase { int m_V = 0; };
+struct COtherPart { int m_O = 0; };
+template <typename tf_CType> tf_CType &fg_RemoveQualifiers(DMibReturnsPart() DMibCastsAwayConstHere tf_CType const &_In) { return const_cast<tf_CType &>(_In); } // C
+CPartDerived &m1(DMibReturnsPart() CPartDerived const &_x) { return fg_RemoveQualifiers(_x); } // C
+CPartDerived const &m2(DMibReturnsPart() CPartBase const &_r) { return static_cast<CPartDerived const &>(_r); } // C
+char const *m3(DMibReturnsPart() CPartDerived const &_r) { return reinterpret_cast<char const *>(&_r); } // C its own bytes
+CPartDerived *m4(DMibReturnsPart() CPartDerived const *_p) { return const_cast<CPartDerived *>(_p); } // C
+COtherPart const *m5(DMibReturnsPart() CPartDerived const &_r) { return reinterpret_cast<COtherPart const *>(&_r); } // W another object's bytes, also with the option off
+// CHECK-MESSAGES-KEPT: :[[@LINE-1]]:73: warning: 'm5' is declared to return a part of what it is given (D{{.*}}
+// CHECK-MESSAGES-OFF: :[[@LINE-2]]:73: warning: 'm5' is declared to return a part of what it is given (D{{.*}}
