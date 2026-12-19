@@ -1,12 +1,12 @@
 // UNSUPPORTED: system-windows
-// RUN: sh -c "ulimit -t 20 && clang-tidy %s '-checks=-*,malterlib-thread-local-storage' -config=\"{CheckOptions: {malterlib.OptionsFile: '%S/Inputs/ClangTidyOptions.yaml', malterlib-thread-local-storage.DebugLowering: dump}}\" -- -std=c++23 -I %S/Inputs" 2>/dev/null | FileCheck %s
-// RUN: sh -c "ulimit -t 20 && clang-tidy %s '-checks=-*,malterlib-thread-local-storage' -config=\"{CheckOptions: {malterlib.OptionsFile: '%S/Inputs/ClangTidyOptions.yaml', malterlib-thread-local-storage.DebugLowering: count}}\" -- -std=c++23 -I %S/Inputs" 2>/dev/null | FileCheck %s --check-prefix=COUNT
+// RUN: sh -c "%python %S/Inputs/run-with-time-limit.py 20 clang-tidy %s '-checks=-*,malterlib-thread-local-storage' -config=\"{CheckOptions: {malterlib.OptionsFile: '%S/Inputs/ClangTidyOptions.yaml', malterlib-thread-local-storage.DebugLowering: dump}}\" -- -std=c++23 -I %S/Inputs" 2>/dev/null | FileCheck %s
+// RUN: sh -c "%python %S/Inputs/run-with-time-limit.py 20 clang-tidy %s '-checks=-*,malterlib-thread-local-storage' -config=\"{CheckOptions: {malterlib.OptionsFile: '%S/Inputs/ClangTidyOptions.yaml', malterlib-thread-local-storage.DebugLowering: count}}\" -- -std=c++23 -I %S/Inputs" 2>/dev/null | FileCheck %s --check-prefix=COUNT
 
 // Assignment 52 item 2 (the third lowering review's D): a namespace-scope `thread_local`'s dynamic initializer was
 // spliced at EVERY access, nested ones included, so a chain of them each using the one before twice made 2^n splices
 // (14 deep: 1.2 s CPU, 3.6 GB; 20 deep: past any limit). It runs at most once in a thread: a root splices it ONCE, at the
 // access lowered first, in the same run-once (`once`) form a static local's has; a later access is a plain access,
-// after which, as through the `once` join, it may have run. 20 deep now takes no time (the CPU limit above).
+// after which, as through the `once` join, it may have run. 20 deep now takes no time (the wall-time limit above).
 int fg_Make();
 thread_local int t0 = fg_Make();
 thread_local int t1 = t0 + t0;

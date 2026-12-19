@@ -1,6 +1,6 @@
 // UNSUPPORTED: system-windows
 // RUN: %python %S/Inputs/copy-chains.py 200 > %t.cpp
-// RUN: sh -c "ulimit -t 20 && clang-tidy %t.cpp '-checks=-*,malterlib-coroutine-reference-capture' -config=\"{CheckOptions: {malterlib.OptionsFile: '%S/Inputs/ClangTidyOptions.yaml'}}\" -- -std=c++20 -I %S/Inputs; echo status \$?" 2>&1 | FileCheck %s --implicit-check-not="warning:"
+// RUN: sh -c "%python %S/Inputs/run-with-time-limit.py 20 clang-tidy %t.cpp '-checks=-*,malterlib-coroutine-reference-capture' -config=\"{CheckOptions: {malterlib.OptionsFile: '%S/Inputs/ClangTidyOptions.yaml'}}\" -- -std=c++20 -I %S/Inputs; echo status \$?" 2>&1 | FileCheck %s --implicit-check-not="warning:"
 
 // A pointer captured by a dispatched coroutine lambda, pointed at a local
 // through 200 copied conditionals, 200 diamonds of copies, or a conditional of

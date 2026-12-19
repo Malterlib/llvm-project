@@ -1,6 +1,6 @@
 // UNSUPPORTED: system-windows
 // RUN: %python %S/Inputs/nested-conversions.py 30 > %t.cpp
-// RUN: sh -c "ulimit -t 20 && clang-tidy %t.cpp '-checks=-*,malterlib-no-zero-bit-scan' -config=\"{CheckOptions: {malterlib.OptionsFile: '%S/Inputs/ClangTidyOptions.yaml'}}\" -- -std=c++20" 2>&1 | FileCheck %s --implicit-check-not=warning:
+// RUN: sh -c "%python %S/Inputs/run-with-time-limit.py 20 clang-tidy %t.cpp '-checks=-*,malterlib-no-zero-bit-scan' -config=\"{CheckOptions: {malterlib.OptionsFile: '%S/Inputs/ClangTidyOptions.yaml'}}\" -- -std=c++20" 2>&1 | FileCheck %s --implicit-check-not=warning:
 
 // Integer wrappers nested thirty deep, each converting the one it holds at two
 // returns: the members a conversion gives are told once for each conversion

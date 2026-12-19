@@ -1,5 +1,5 @@
 // UNSUPPORTED: system-windows
-// RUN: sh -c "ulimit -t 20 && clang-tidy %s '-checks=-*,malterlib-no-zero-bit-scan' -config=\"{CheckOptions: {malterlib.OptionsFile: '%S/Inputs/ClangTidyOptions.yaml'}}\" -- -std=c++20 -I %S/Inputs" 2>&1 | FileCheck %s
+// RUN: sh -c "%python %S/Inputs/run-with-time-limit.py 20 clang-tidy %s '-checks=-*,malterlib-no-zero-bit-scan' -config=\"{CheckOptions: {malterlib.OptionsFile: '%S/Inputs/ClangTidyOptions.yaml'}}\" -- -std=c++20 -I %S/Inputs" 2>&1 | FileCheck %s
 
 // Whether a scanned value suspends is told of all its syntax, also of an arm
 // a constant condition leaves out, before its profile goes through it: nested
