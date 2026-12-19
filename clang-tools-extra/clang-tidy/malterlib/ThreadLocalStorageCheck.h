@@ -166,8 +166,9 @@ private:
   /// The new engine of the translation unit for list D.
   void runNewEngine(ASTContext &Context);
   /// The definitions in which a pointer is formed to a function declared
-  /// to return thread-local data, not as a direct call's callee: the engine
-  /// judges where it leaves (Assignment 91 item 2).
+  /// to return thread-local data, not as a direct call's callee (found in
+  /// the bodies checkRoot indexes): the engine judges where it leaves
+  /// (Assignment 91 item 2).
   std::vector<const Decl *> FormingDefinitions;
   /// \p Formed names a function: of one declared to return thread-local
   /// data, not a direct call's callee, its definition is recorded, or, in

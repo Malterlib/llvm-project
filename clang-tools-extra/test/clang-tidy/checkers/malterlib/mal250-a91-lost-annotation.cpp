@@ -118,6 +118,10 @@ namespace NA91L
 	inline int t6() { FHidden *pLocal = &fg_Hidden; return pLocal().m_X; } // C a local, called
 	inline void t7() { fg_TakeFunction(&fg_Unannotated(fg_Hidden)); } // C the opt-out
 	DMibReturnsThreadLocal inline CPlain &t8() { FHidden *pLocal = &fg_Hidden; return pLocal(); } // C
+	// A direct call forms no pointer: the function is no root of the thread-local rule (refused, it isn't warned by it;
+	// the value rules of the PHASE run warn it).
+	inline int t9(int _i) { void *pLabel = &&Done; goto *pLabel; Done: return fg_Hidden().m_X + _i; } // C
+// CHECK-MESSAGES-PHASE: :[[@LINE-1]]:41: warning: 't9' is not analysed by the malterlib checks because it uses{{.*}}
 }
 
 // The same annotation on a reference parameter to a pointer means "refers to a pointer declared so" (the coordinator's

@@ -1933,11 +1933,6 @@ void ThreadLocalStorageCheck::registerMatchers(MatchFinder *Finder) {
   Finder->addMatcher(functionDecl(hasAttr(attr::Annotate)).bind("annotated"),
                      this);
   Finder->addMatcher(cxxMethodDecl(isOverride()).bind("override"), this);
-  // A function declared to return thread-local data, named: where a pointer
-  // to it is formed (formedPointer).
-  Finder->addMatcher(
-      declRefExpr(to(functionDecl(hasAttr(attr::Annotate)))).bind("formed"),
-      this);
   // The overrides in the instantiated classes clang made, which this check's
   // traversal doesn't visit: told once for the translation unit.
   Finder->addMatcher(translationUnitDecl().bind("unit"), this);
@@ -2488,7 +2483,12 @@ void ThreadLocalStorageCheck::checkRoot(const Stmt *Root,
     const CBody Body = Bodies[iBody];
     const CEffectIndex &Index = Cache.indexOf(Body.Root, Context);
     for (const Stmt *S : Index.statements())
-      if (Index.effectsOf(S)->Statement == EStatement::Lambda) {
+      // A name of a function declared to return thread-local data: where a
+      // pointer to it is formed (formedPointer), found by the body's own
+      // index (Assignment 91 item 3: no matcher of every name).
+      if (Index.effectsOf(S)->Statement == EStatement::Name)
+        formedPointer(Context, cast<DeclRefExpr>(S));
+      else if (Index.effectsOf(S)->Statement == EStatement::Lambda) {
         const auto *Lambda = cast<LambdaExpr>(S);
         Policy.place(Lambda, {Body.Function, &Index, Body.Running, Body.Root});
         // Not the body of a generic lambda, whose instantiations are checked
@@ -3245,10 +3245,6 @@ void ThreadLocalStorageCheck::check(const MatchFinder::MatchResult &Result) {
   // can't be relied on.
   if (hasUncompilableErrors(*Result.Context))
     return;
-  if (const auto *Formed = Result.Nodes.getNodeAs<DeclRefExpr>("formed")) {
-    formedPointer(*Result.Context, Formed);
-    return;
-  }
   if (Repeated.repeated(Result))
     return;
   ASTContext &Context = *Result.Context;
@@ -3543,7 +3539,10 @@ void ThreadLocalStorageCheck::formedPointer(ASTContext &Context,
         Below = Paren;
         continue;
       }
-      if (const auto *Call = Node.get<CallExpr>(); Call && Call->getCallee() == Below)
+      // (Through what the parent map shows: with or without the implicit
+      // conversion between, the callee is the name.)
+      if (const auto *Call = Node.get<CallExpr>();
+          Call && Call->getCallee()->IgnoreParenImpCasts() == Formed)
         return;
       bCallee = false;
     }

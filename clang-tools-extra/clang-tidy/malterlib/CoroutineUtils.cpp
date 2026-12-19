@@ -304,15 +304,12 @@ bool coroutineResult(const FunctionDecl *Function) {
       astCache<CCoroutineResults>(Context).Of.try_emplace(Function, false);
   if (!Inserted)
     return It->second;
-  // The one routine of what a coroutine is (VERIFY-GRAMMAR, round 329): a
-  // definition whose body is a coroutine; from a declaration, a result type
-  // for which the language finds a promise: a future of Malterlib, a class
-  // that declares or inherits `promise_type`, or one a specialization of
-  // `std::coroutine_traits` is declared for.
+  // The one routine of what a coroutine is (VERIFY-GRAMMAR, round 329), by
+  // the declaration alone, whether a body is seen or not (Assignment 91 item
+  // 3): a result type for which the language finds a promise: a future of
+  // Malterlib, a class that declares or inherits `promise_type`, or one a
+  // specialization of `std::coroutine_traits` is declared for.
   bool Coroutine = false;
-  if (const FunctionDecl *Definition = Function->getDefinition();
-      Definition && isa_and_nonnull<CoroutineBodyStmt>(Definition->getBody()))
-    Coroutine = true;
   const QualType Result = Function->getReturnType();
   if (!Coroutine && !Result.isNull() && !Result->isDependentType()) {
     if (isMalterlibFutureType(Result))

@@ -8768,16 +8768,13 @@ void CLowering::markListEffects() {
           }
       if (const auto *Called = dyn_cast<CallExpr>(cast<Expr>(Made.Source)))
         Made.bStandardInert = standardCallsNothing(Called);
-      // An owner's access whose body isn't here (its body, where it is, is
-      // summarized instead).
+      // An owner's access, by its declaration (the owner's list entry and
+      // what it is declared to give), whether its body is here or not
+      // (Assignment 91 item 3).
       // (Of a `pointer`-kind owner, referredAccessOf: what it refers to, the
       // same step, which the rows' own-object predicate takes as a
       // pointer's.)
-      // (With the phase rows' lists an owner's own code is never lowered,
-      // FlowEngine listedOwnCode: its access is the owner fact whatever its
-      // body.)
-      if (Made.Op == EOp::Call && Method &&
-          (!Callee->isDefined() || Stats.Lists))
+      if (Made.Op == EOp::Call && Method)
         if (QualType Owned = ownerAccessOf(Callee);
             !Owned.isNull() ||
             !(Owned = referredAccessOf(Callee)).isNull()) {
