@@ -11,6 +11,9 @@
 // it, no body here, a result that can't refer to it. W: the old engine reports; C: it doesn't. Where the new engine
 // still reports a C (a visible body, a constructor declared to keep it, a result that can refer to it, a
 // conditional), the cell says so.
+// With malterlib-actor-phase's option KeptConstParameters (Assignment 91 item 3, design B; KEPT): the local is lent by the
+// callee's declaration, a body or not, and what the callee keeps is reported in the callee; a const it takes away is
+// malterlib-cast-away-const's (CAST).
 #include "malterlib-actor-phase.h"
 // A model collection's lookup or insertion: a part of the collection, read by its const view.
 template <typename t_CResult, typename t_CObject> t_CResult fg_ModelResult(DMibReturnsPart() t_CObject const &_Object);
@@ -92,9 +95,12 @@ void fS_view_aggregate() { CD *p = &g_D; fg_UView(CView{p}); fg_Other(); fg_Need
 void fS_view_ctor() { CD *p = &g_D; fg_UViewC(CViewC(p)); fg_Other(); fg_Need(p); } // C (new: taken, the object constructed can hold it)
 // CHECK-MESSAGES-NEW: :[[@LINE-1]]:79: warning: '_p' is declared to point to what has static storage duratio{{.*}}
 // CHECK-MESSAGES-KEPT: :[[@LINE-2]]:79: warning: '_p' is declared to point to what has static storage duratio{{.*}}
-void fS_vis_no() { CD *p = &g_D; fg_VisNo(p); fg_Other(); fg_Need(p); } // C (new: taken, a body here) (Assignment 91 item 3: lent by the declaration; what the callee keeps is reported in the callee: KEPT)
-void fS_vis_keep() { CD *p = &g_D; fg_VisKeep(p); fg_Other(); fg_Need(p); } // W (Assignment 91 item 3: lent by the declaration; what the callee keeps is reported in the callee: KEPT)
-void fS_vis_passk() { CD *p = &g_D; fg_VisPassK(p); fg_Other(); fg_Need(p); } // W (Assignment 91 item 3: lent by the declaration; what the callee keeps is reported in the callee: KEPT)
+void fS_vis_no() { CD *p = &g_D; fg_VisNo(p); fg_Other(); fg_Need(p); } // C (new: taken, a body here)
+// CHECK-MESSAGES-NEW: :[[@LINE-1]]:67: warning: '_p' is declared to point to what has static storage duratio{{.*}}
+void fS_vis_keep() { CD *p = &g_D; fg_VisKeep(p); fg_Other(); fg_Need(p); } // W
+// CHECK-MESSAGES-NEW: :[[@LINE-1]]:71: warning: '_p' is declared to point to what has static storage duratio{{.*}}
+void fS_vis_passk() { CD *p = &g_D; fg_VisPassK(p); fg_Other(); fg_Need(p); } // W
+// CHECK-MESSAGES-NEW: :[[@LINE-1]]:73: warning: '_p' is declared to point to what has static storage duratio{{.*}}
 void fS_ctor() { CD *p = &g_D; CC c(p); fg_Other(); fg_Need(p); } // C
 void fS_ctor_k() { CD *p = &g_D; CC c(p, 0); fg_Other(); fg_Need(p); } // C (new: taken, declared to keep it; the old engine ignores the declaration on a constructor)
 // CHECK-MESSAGES-NEW: :[[@LINE-1]]:66: warning: '_p' is declared to point to what has static storage duratio{{.*}}
@@ -219,9 +225,12 @@ int *fP_view_aggregate(DMibReturnsPart() CPlain *_p) { int *p = &_p->m_Value; fg
 int *fP_view_ctor(DMibReturnsPart() CPlain *_p) { int *p = &_p->m_Value; fg_UViewC(CViewC(p)); fg_Other(); return p; } // C (new: taken, the object constructed can hold it)
 // CHECK-MESSAGES-NEW: :[[@LINE-1]]:115: warning: 'fP_view_ctor' is declared to return a part of what it is gi{{.*}}
 // CHECK-MESSAGES-KEPT: :[[@LINE-2]]:115: warning: 'fP_view_ctor' is declared to return a part of what it is gi{{.*}}
-int *fP_vis_no(DMibReturnsPart() CPlain *_p) { int *p = &_p->m_Value; fg_VisNo(p); fg_Other(); return p; } // C (new: taken, a body here) (Assignment 91 item 3: lent by the declaration; what the callee keeps is reported in the callee: KEPT)
-int *fP_vis_keep(DMibReturnsPart() CPlain *_p) { int *p = &_p->m_Value; fg_VisKeep(p); fg_Other(); return p; } // W (Assignment 91 item 3: lent by the declaration; what the callee keeps is reported in the callee: KEPT)
-int *fP_vis_passk(DMibReturnsPart() CPlain *_p) { int *p = &_p->m_Value; fg_VisPassK(p); fg_Other(); return p; } // W (Assignment 91 item 3: lent by the declaration; what the callee keeps is reported in the callee: KEPT)
+int *fP_vis_no(DMibReturnsPart() CPlain *_p) { int *p = &_p->m_Value; fg_VisNo(p); fg_Other(); return p; } // C (new: taken, a body here)
+// CHECK-MESSAGES-NEW: :[[@LINE-1]]:103: warning: 'fP_vis_no' is declared to return a part of what it is given{{.*}}
+int *fP_vis_keep(DMibReturnsPart() CPlain *_p) { int *p = &_p->m_Value; fg_VisKeep(p); fg_Other(); return p; } // W
+// CHECK-MESSAGES-NEW: :[[@LINE-1]]:107: warning: 'fP_vis_keep' is declared to return a part of what it is giv{{.*}}
+int *fP_vis_passk(DMibReturnsPart() CPlain *_p) { int *p = &_p->m_Value; fg_VisPassK(p); fg_Other(); return p; } // W
+// CHECK-MESSAGES-NEW: :[[@LINE-1]]:109: warning: 'fP_vis_passk' is declared to return a part of what it is gi{{.*}}
 int *fP_ctor(DMibReturnsPart() CPlain *_p) { int *p = &_p->m_Value; CC c(p); fg_Other(); return p; } // C
 int *fP_ctor_k(DMibReturnsPart() CPlain *_p) { int *p = &_p->m_Value; CC c(p, 0); fg_Other(); return p; } // C (new: taken, declared to keep it; the old engine ignores the declaration on a constructor)
 // CHECK-MESSAGES-NEW: :[[@LINE-1]]:102: warning: 'fP_ctor_k' is declared to return a part of what it is given{{.*}}
@@ -341,9 +350,12 @@ DMibReturnsThreadLocal CPlain *fT_view_aggregate() { CPlain *p = &t_X; fg_UView(
 // CHECK-MESSAGES-TLNEW: :[[@LINE-1]]:111: warning: 'fT_view_aggregate' is declared to return thread-local data {{.*}}
 DMibReturnsThreadLocal CPlain *fT_view_ctor() { CPlain *p = &t_X; fg_UViewC(CViewC(p)); fg_Other(); return p; } // C (new: taken, the object constructed can hold it)
 // CHECK-MESSAGES-TLNEW: :[[@LINE-1]]:108: warning: 'fT_view_ctor' is declared to return thread-local data of th{{.*}}
-DMibReturnsThreadLocal CPlain *fT_vis_no() { CPlain *p = &t_X; fg_VisNo(p); fg_Other(); return p; } // C (new: taken, a body here) (Assignment 91 item 3: lent by the declaration; what the callee keeps is reported in the callee: KEPT)
-DMibReturnsThreadLocal CPlain *fT_vis_keep() { CPlain *p = &t_X; fg_VisKeep(p); fg_Other(); return p; } // W (Assignment 91 item 3: lent by the declaration; what the callee keeps is reported in the callee: KEPT)
-DMibReturnsThreadLocal CPlain *fT_vis_passk() { CPlain *p = &t_X; fg_VisPassK(p); fg_Other(); return p; } // W (Assignment 91 item 3: lent by the declaration; what the callee keeps is reported in the callee: KEPT)
+DMibReturnsThreadLocal CPlain *fT_vis_no() { CPlain *p = &t_X; fg_VisNo(p); fg_Other(); return p; } // C (new: taken, a body here)
+// CHECK-MESSAGES-TLNEW: :[[@LINE-1]]:96: warning: 'fT_vis_no' is declared to return thread-local data of the t{{.*}}
+DMibReturnsThreadLocal CPlain *fT_vis_keep() { CPlain *p = &t_X; fg_VisKeep(p); fg_Other(); return p; } // W
+// CHECK-MESSAGES-TLNEW: :[[@LINE-1]]:100: warning: 'fT_vis_keep' is declared to return thread-local data of the{{.*}}
+DMibReturnsThreadLocal CPlain *fT_vis_passk() { CPlain *p = &t_X; fg_VisPassK(p); fg_Other(); return p; } // W
+// CHECK-MESSAGES-TLNEW: :[[@LINE-1]]:102: warning: 'fT_vis_passk' is declared to return thread-local data of th{{.*}}
 DMibReturnsThreadLocal CPlain *fT_ctor() { CPlain *p = &t_X; CC c(p); fg_Other(); return p; } // C
 DMibReturnsThreadLocal CPlain *fT_ctor_k() { CPlain *p = &t_X; CC c(p, 0); fg_Other(); return p; } // C (new: taken, declared to keep it; the old engine ignores the declaration on a constructor)
 // CHECK-MESSAGES-TLNEW: :[[@LINE-1]]:95: warning: 'fT_ctor_k' is declared to return thread-local data of the t{{.*}}
@@ -460,9 +472,12 @@ struct CApp : CPhaseActor
 	void fE_view_ctor() { CEntry *p = mp_Pool.f_GetFirst(); fg_UViewC(CViewC(p)); fg_Other(); mp_pCur = p; } // C (new: taken, the object constructed can hold it)
 // CHECK-MESSAGES-NEW: :[[@LINE-1]]:102: warning: 'mp_pCur' is declared to point to an entry of 'mp_Pool' (DMi{{.*}}
 // CHECK-MESSAGES-KEPT: :[[@LINE-2]]:102: warning: 'mp_pCur' is declared to point to an entry of 'mp_Pool' (DMi{{.*}}
-	void fE_vis_no() { CEntry *p = mp_Pool.f_GetFirst(); fg_VisNo(p); fg_Other(); mp_pCur = p; } // C (new: taken, a body here) (Assignment 91 item 3: lent by the declaration; what the callee keeps is reported in the callee: KEPT)
-	void fE_vis_keep() { CEntry *p = mp_Pool.f_GetFirst(); fg_VisKeep(p); fg_Other(); mp_pCur = p; } // W (Assignment 91 item 3: lent by the declaration; what the callee keeps is reported in the callee: KEPT)
-	void fE_vis_passk() { CEntry *p = mp_Pool.f_GetFirst(); fg_VisPassK(p); fg_Other(); mp_pCur = p; } // W (Assignment 91 item 3: lent by the declaration; what the callee keeps is reported in the callee: KEPT)
+	void fE_vis_no() { CEntry *p = mp_Pool.f_GetFirst(); fg_VisNo(p); fg_Other(); mp_pCur = p; } // C (new: taken, a body here)
+// CHECK-MESSAGES-NEW: :[[@LINE-1]]:90: warning: 'mp_pCur' is declared to point to an entry of 'mp_Pool' (DMi{{.*}}
+	void fE_vis_keep() { CEntry *p = mp_Pool.f_GetFirst(); fg_VisKeep(p); fg_Other(); mp_pCur = p; } // W
+// CHECK-MESSAGES-NEW: :[[@LINE-1]]:94: warning: 'mp_pCur' is declared to point to an entry of 'mp_Pool' (DMi{{.*}}
+	void fE_vis_passk() { CEntry *p = mp_Pool.f_GetFirst(); fg_VisPassK(p); fg_Other(); mp_pCur = p; } // W
+// CHECK-MESSAGES-NEW: :[[@LINE-1]]:96: warning: 'mp_pCur' is declared to point to an entry of 'mp_Pool' (DMi{{.*}}
 	void fE_ctor() { CEntry *p = mp_Pool.f_GetFirst(); CC c(p); fg_Other(); mp_pCur = p; } // C
 	void fE_ctor_k() { CEntry *p = mp_Pool.f_GetFirst(); CC c(p, 0); fg_Other(); mp_pCur = p; } // C (new: taken, declared to keep it; the old engine ignores the declaration on a constructor)
 // CHECK-MESSAGES-NEW: :[[@LINE-1]]:89: warning: 'mp_pCur' is declared to point to an entry of 'mp_Pool' (DMi{{.*}}

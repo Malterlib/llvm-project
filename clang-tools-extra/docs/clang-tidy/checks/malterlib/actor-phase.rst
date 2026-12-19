@@ -930,9 +930,9 @@ Deliberate limits: a const member function is a read, also of a class with
 ``mutable`` members, unless it is a handle's giving a view that isn't const; a
 cast that removes const is followed only from a member that is const itself; a
 callee not declared ``DMibKeepsArgument`` keeps nothing it is given by
-reference or pointer to const, whether its body is seen or not (with the
-option :option:`KeptConstParameters` that is checked in the callee's own body;
-a const taken away there is :doc:`malterlib-cast-away-const
+reference or pointer to const (with the option :option:`KeptConstParameters`
+whether its body is seen or not, and checked in the callee's own body; a
+const taken away there is :doc:`malterlib-cast-away-const
 <cast-away-const>`'s report); what a
 constructor starts or gives ``this`` to isn't followed (its exemption covers
 its whole body); a pointer or owner member isn't taken to be pointed elsewhere
@@ -3043,14 +3043,16 @@ rules of the checks analyse such a function as they do without this rule.
 
 .. option:: KeptConstParameters
 
-   Whether the axiom that a parameter by reference or pointer to const not
-   declared ``DMibKeepsArgument`` keeps nothing of what it is given is checked
-   in each function's own body: what it designates, stored where it can be
-   read after the call (a member, a global, a capture of a closure that
-   leaves), returned by reference or pointer, or given to a parameter declared
-   ``DMibKeepsArgument``, is reported there. Default is `false` (the callers
-   rely on the axiom either way: a local given by reference to const is lent
-   for the call by the callee's declaration).
+   Whether parameters by reference or pointer to const are trusted by their
+   declaration and checked in the callee. On: a local given to one is lent
+   for the call by the callee's declaration alone (with a body or not), and
+   in each function's own body what such a parameter not declared
+   ``DMibKeepsArgument`` designates, stored where it can be read after the
+   call (a member, a global, a capture of a closure that leaves), returned by
+   reference or pointer, or given to a parameter declared
+   ``DMibKeepsArgument``, is reported there. Off (the default): a local is
+   lent only when no function the call can run has a body in the translation
+   unit, and nothing is checked in the callee.
 
 .. option:: DebugPhaseRows
 

@@ -493,6 +493,7 @@ public:
       CLoweringStats Facts;
       Facts.ConstFacts = Engine.Lowering.ConstFacts;
       Facts.bFixedFacts = Engine.Lowering.bFixedFacts;
+      Facts.bLentByDeclaration = Engine.Lowering.bLentByDeclaration;
       Facts.Lists = Engine.Lists;
       Made.Entry->IR = lowerRoot(Root, Engine.Context, Facts);
       if (!Made.Entry->IR) {
@@ -690,6 +691,7 @@ private:
       CLoweringStats Facts;
       Facts.ConstFacts = Engine.Lowering.ConstFacts;
       Facts.bFixedFacts = Engine.Lowering.bFixedFacts;
+      Facts.bLentByDeclaration = Engine.Lowering.bLentByDeclaration;
       Facts.Lists = Engine.Lists;
       std::unique_ptr<CFunctionIR> IR = lowerRoot(Root, Engine.Context, Facts);
       ClosureIRs[Root.Function] = std::move(IR);
@@ -1683,6 +1685,9 @@ void CFlowEngine::run(std::function<void(const CRowFinding &)> Report,
     return Row.Annotation == EAnnotation::SetInConstructor ||
            Row.Annotation == EAnnotation::ConstMember;
   });
+  Lowering.bLentByDeclaration = llvm::any_of(Rows, [](const CRow &Row) {
+    return Row.Site == ESite::ConstParameterKept;
+  });
   const SourceManager &SM = Context.getSourceManager();
   // The declarations carrying an annotation of this work, met by the root
   // finder's walk (the translation unit with instantiations).
@@ -1808,6 +1813,7 @@ void CFlowEngine::run(std::function<void(const CRowFinding &)> Report,
         CLoweringStats Unused;
         Unused.ConstFacts = Lowering.ConstFacts;
         Unused.bFixedFacts = Lowering.bFixedFacts;
+        Unused.bLentByDeclaration = Lowering.bLentByDeclaration;
         Unused.Lists = listsFor(Had);
         std::unique_ptr<CFunctionIR> IR = lowerRoot(*Root, Context, Unused);
         // A root that isn't analysed asks everything (CVerification::askedOf):

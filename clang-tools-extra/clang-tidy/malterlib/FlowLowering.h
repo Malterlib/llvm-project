@@ -238,6 +238,12 @@ struct CLoweringStats {
   /// (CFunctionIR::PeeledLocals, CInstruction::ConstTwins and
   /// HolderChanged).
   bool bFixedFacts = false;
+  /// Whether a local given by reference or pointer to const is lent for the
+  /// call by the callee's declaration alone, a body or not (the axiom checked
+  /// in the callee: malterlib-actor-phase's KeptConstParameters, which then
+  /// has the row ConstParameterKept); else, as before Assignment 91 item 3,
+  /// only when no function the call can run has a body in the unit.
+  bool bLentByDeclaration = false;
   /// The phase rule's lists, when a rule that reads what a call does to a
   /// listed container runs (the phase rows): the lowering then records it
   /// (CInstruction::ListEffects and RvalueBound, by listEffectOf); unset:
