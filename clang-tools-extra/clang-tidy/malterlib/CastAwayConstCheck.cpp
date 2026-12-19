@@ -942,6 +942,9 @@ public:
     /// Of an argument or an object: the parameter and the function.
     const ParmVarDecl *Parameter = nullptr;
     const FunctionDecl *Callee = nullptr;
+    /// Of C variable arguments given through a field that holds the
+    /// function's pointer: the field (calledField).
+    const FieldDecl *CalleeField = nullptr;
     /// Of a store: the declaration stored into.
     const ValueDecl *Stored = nullptr;
     /// Whether a use may consume it.
@@ -1201,6 +1204,10 @@ private:
   bool listedReadOnlyParameter(const FunctionDecl *Function,
                                unsigned Index) const;
   bool listedReadOnlyField(const FieldDecl *Field) const;
+  /// Whether ReadOnlyDeclarations lists the field \p Field, holding a
+  /// function's pointer, by its qualified name, at \p Index or every index.
+  bool listedReadOnlyFieldParameter(const FieldDecl *Field,
+                                    unsigned Index) const;
   /// Whether the option entry \p Name names \p D: by its qualified name or
   /// its own name, or with a qualifier that names its record through a
   /// typedef or an alias (`z_stream::next_in`).
@@ -4049,6 +4056,34 @@ bool CCastAwayConstAnalysis::listedReadOnlyParameter(
   return false;
 }
 
+bool CCastAwayConstAnalysis::listedReadOnlyFieldParameter(
+    const FieldDecl *Field, unsigned Index) const {
+  for (const auto &Entry : Facts.ReadOnlyDeclarations)
+    if ((Entry.Index < 0 || static_cast<unsigned>(Entry.Index) == Index) &&
+        StringRef(Entry.Name).contains("::") && entryNames(Field, Entry.Name))
+      return true;
+  return false;
+}
+
+/// The field a call goes through, \p Call's callee being a member that holds
+/// the function's pointer (`_L.m_fLookup(...)`, `(*_L.m_fLookup)(...)`), or
+/// null.
+static const FieldDecl *calledField(const Expr *Call) {
+  const auto *Made = dyn_cast_or_null<CallExpr>(Call);
+  const Expr *Callee = Made ? Made->getCallee() : nullptr;
+  for (int Depth = 0; Callee && Depth < 4; ++Depth) {
+    Callee = Callee->IgnoreParenImpCasts();
+    if (const auto *Star = dyn_cast<UnaryOperator>(Callee);
+        Star && Star->getOpcode() == UO_Deref) {
+      Callee = Star->getSubExpr();
+      continue;
+    }
+    break;
+  }
+  const auto *Member = dyn_cast_or_null<MemberExpr>(Callee);
+  return Member ? dyn_cast<FieldDecl>(Member->getMemberDecl()) : nullptr;
+}
+
 bool CCastAwayConstAnalysis::listedReadOnlyField(const FieldDecl *Field) const {
   for (const auto &Entry : Facts.ReadOnlyDeclarations)
     if (Entry.Index < 0 && StringRef(Entry.Name).contains("::") &&
@@ -4331,7 +4366,11 @@ std::string CCastAwayConstAnalysis::reportText(const CRoot &Root,
            "reference to const, which can't be changed; give a variable";
   if (Site.Kind == ESite::VariableArguments)
     return "a pointer to const is given here to the C variable arguments of " +
-           name(Site.Callee) +
+           (Site.Callee || !Site.CalleeField
+                ? name(Site.Callee)
+                : "the function '" +
+                      Site.CalleeField->getQualifiedNameAsString() +
+                      "' points to") +
            ", which read it back without const; give a pointer to non-const, "
            "or declare a parameter";
   if (Site.Kind == ESite::MemoryCopy || Site.Kind == ESite::BitCast)
@@ -5025,6 +5064,35 @@ void CCastAwayConstAnalysis::judgeMemoryCopy(const Expr *Call,
                                                   : "same-type-or-bytes");
 }
 
+/// Whether \p Callee is one of the builtins of C variable arguments
+/// themselves (`va_start`, `va_end`, `va_copy` in every spelling; `va_arg` is
+/// no call): what they are given is the list and the last named parameter,
+/// never an argument a variadic callee reads back.
+static bool vaListBuiltin(const FunctionDecl *Callee) {
+  if (!Callee)
+    return false;
+  switch (Callee->getBuiltinID()) {
+  case Builtin::BI__builtin_va_start:
+  case Builtin::BI__builtin_c23_va_start:
+  case Builtin::BI__builtin_stdarg_start:
+  case Builtin::BI__va_start:
+  case Builtin::BIva_start:
+  case Builtin::BIva_end:
+  case Builtin::BI__builtin_va_end:
+  case Builtin::BIva_copy:
+  case Builtin::BI__builtin_va_copy:
+  case Builtin::BI__builtin_ms_va_start:
+  case Builtin::BI__builtin_ms_va_end:
+  case Builtin::BI__builtin_ms_va_copy:
+  case Builtin::BI__builtin_zos_va_start:
+  case Builtin::BI__builtin_zos_va_end:
+  case Builtin::BI__builtin_zos_va_copy:
+    return true;
+  default:
+    return false;
+  }
+}
+
 void CCastAwayConstAnalysis::initialize(const CDestination &Into,
                                         const Expr *Value,
                                         const Stmt *Anchor) {
@@ -5089,14 +5157,23 @@ void CCastAwayConstAnalysis::initialize(const CDestination &Into,
       return;
     }
     // Site 6: what holds a pointer to const given to C `...` without a
-    // format attribute, of any callee whose type is variadic.
+    // format attribute, of any callee whose type is variadic; never of the
+    // variable arguments' own builtins (`va_start`'s last named parameter is
+    // no argument read back: vaListBuiltin).
     if (!Into.Variadic || Into.Formatted ||
-        !holdsPointerToConst(Value->getType(), Context))
+        !holdsPointerToConst(Value->getType(), Context) ||
+        vaListBuiltin(Callee))
       return;
     if (Callee && listedReadOnlyParameter(Callee, Into.Index))
       return;
+    // A call through a field holding the function's pointer: the field's
+    // qualified name in ReadOnlyDeclarations (`CLib::m_fLookup[:i]`).
+    const FieldDecl *Field = Callee ? nullptr : calledField(Into.Call);
+    if (Field && listedReadOnlyFieldParameter(Field, Into.Index))
+      return;
     CSite Site;
     Site.Kind = ESite::VariableArguments;
+    Site.CalleeField = Field;
     Site.E = Value;
     Site.Loc = reportAt(Value->getBeginLoc(), &Site.Note);
     Site.Operand = Value;

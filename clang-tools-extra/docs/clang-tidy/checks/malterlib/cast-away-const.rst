@@ -43,7 +43,10 @@ cast or a typed ``memcpy`` of a pointer to const into a pointer to non-const
 reported), a pointer to const given to the C variable arguments of any callee
 whose type is variadic (a function, a member, a constructor, a call operator, a
 lambda, through a pointer or a member pointer) without a format attribute, or
-of a C function without a prototype (from its first argument), a union of a pointer to
+of a C function without a prototype (from its first argument; never the
+builtins of the variable arguments themselves, ``va_start``, ``va_end`` and
+``va_copy`` in every spelling, whose operands are the list and the last named
+parameter), a union of a pointer to
 const with another member, an argument given to a parameter declared
 ``DMibCastsAwayConst`` and the object of a const member function declared so,
 for every kind of call (also the coroutine promise's ``return_value``,
@@ -213,7 +216,11 @@ Options
 .. option:: ReadOnlyDeclarations
 
    Parameters (``Name:Index``) and fields (``Class::Name``) declared without
-   const that only read: giving them the result of a site consumes it. The
+   const that only read: giving them the result of a site consumes it. A
+   field that holds a function's pointer, ``Class::m_fLookup`` or
+   ``Class::m_fLookup:Index``, names the C variable arguments of the calls
+   through it that only read (at that index, or every one); such a report
+   names the field. The
    class may be named through a typedef or an alias (``z_stream::next_in`` for
    ``z_stream_s``'s field). By default ``execve``'s and ``execv``'s argument vectors and
    ``iovec::iov_base``; third-party ones belong in the options file.
