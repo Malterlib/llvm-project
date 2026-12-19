@@ -1313,9 +1313,12 @@ object:
 - ``this``, what it holds by value, what an owner member owns (the pimpl), what
   a pointer member declared ``DMibOwnedPart`` (or an element of an array of
   such pointers) points to, and on through such members of what was reached,
-  the result of a function declared ``DMibReturnsPart`` called on it, and a
-  reference or a never repointed pointer made from them (also captured by a
-  closure);
+  the result of a function declared ``DMibReturnsPart`` called on it, what a
+  ``DMibReturnsReachable()`` accessor (the object form) called on a member
+  declared ``DMibOwnsLinked`` gives (an intrusive collection whose linked
+  entries belong to the object; any other ``DMibReturnsReachable()`` result is
+  no part), and a reference or a never repointed pointer made from them (also
+  captured by a closure);
 - of a static or free phase function, its actor parameter.
 
 A phase function's parameter of collection or holder type may be acted on in
