@@ -1164,6 +1164,19 @@ bool staticStorageMisuse(const Decl *D) {
   return !Type->isPointerType() && !Type->isDependentType();
 }
 
+bool staticStorageSlotReference(const Decl *D) {
+  if (!isa_and_nonnull<ParmVarDecl>(D) || !staticStorageStated(D) ||
+      staticStorageOnActorReference(D))
+    return false;
+  const QualType Type = cast<ValueDecl>(D)->getType();
+  // A reference to a pointer it can change: one to a const pointer can be
+  // bound to a temporary and changes nothing (still the misuse it was).
+  return Type->isLValueReferenceType() &&
+         Type.getNonReferenceType()->isPointerType() &&
+         !Type.getNonReferenceType().isConstQualified() &&
+         !Type.getNonReferenceType()->getPointeeType()->isFunctionType();
+}
+
 bool staticStorageOfDeclaration(const Decl *D) {
   return staticStorageStated(D) && !staticStorageMisuse(D);
 }

@@ -119,3 +119,35 @@ namespace NA91L
 	inline void t7() { fg_TakeFunction(&fg_Unannotated(fg_Hidden)); } // C the opt-out
 	DMibReturnsThreadLocal inline CPlain &t8() { FHidden *pLocal = &fg_Hidden; return pLocal(); } // C
 }
+
+// The same annotation on a reference parameter to a pointer means "refers to a pointer declared so" (the coordinator's
+// form, Assignment 91 item 2): bound only to such a pointer, judged in the callee as its own annotated variable.
+namespace NA91S
+{
+	struct CPlain { int m_X = 0; };
+	inline CPlain g_Plain;
+	void fg_Callee(DMibStaticStorage CPlain const *&_rp, CPlain const *_pOther)
+	{
+		_rp = &g_Plain; // C
+		_rp = _pOther; // W stored through it: not static
+// CHECK-MESSAGES-PHASE: :[[@LINE-1]]:9: warning: '_rp' is declared to refer to a pointer that points to what {{.*}}
+		DMibStaticStorage CPlain const *pS = _rp; (void)pS; // C what it holds is static
+	}
+	void fg_Plain(CPlain const *&_rp);
+	inline void fg_PassOn(DMibStaticStorage CPlain const *&_rp) { fg_Callee(_rp, nullptr); } // C given on to one declared so
+	inline void fg_PassPlain(DMibStaticStorage CPlain const *&_rp) { fg_Plain(_rp); } // W lost
+// CHECK-MESSAGES-PHASE: :[[@LINE-1]]:76: warning: '_rp' is declared to refer to a pointer that points to what {{.*}}
+	DMibStaticStorage inline CPlain const *g_pS = nullptr;
+	struct CHolder
+	{
+		DMibStaticStorage CPlain const *m_pS = nullptr;
+		void f_Call() { fg_Callee(m_pS, nullptr); } // C
+	};
+	inline void fg_Caller()
+	{
+		fg_Callee(g_pS, nullptr); // C
+		CPlain const *pPlain = nullptr;
+		fg_Callee(pPlain, nullptr); // W a pointer not declared so
+// CHECK-MESSAGES-PHASE: :[[@LINE-1]]:13: warning: '_rp' is declared to refer to a pointer that points to what {{.*}}
+	}
+}

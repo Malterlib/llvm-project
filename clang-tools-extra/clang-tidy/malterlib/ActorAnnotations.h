@@ -519,6 +519,17 @@ bool staticStorageOnActorReference(const Decl *D);
 /// actor (staticStorageOnActorReference).
 bool staticStorageMisuse(const Decl *D);
 
+/// Whether \p D, a parameter declared `DMibStaticStorage`, is a reference to
+/// a (non-const) pointer: it refers to a SLOT that
+/// carries the annotation (Assignment 91 item 2, the coordinator's form): it
+/// is bound only to such a slot, and what is stored through it or loaded
+/// from it is judged as of its own annotated variable. Not credited by the
+/// checks that credit static data (staticStorageOfDeclaration stays false):
+/// the slot itself needn't have static storage duration. Not on a reference
+/// parameter of a member function of an actor (an actor call binds it to the
+/// copy it makes).
+bool staticStorageSlotReference(const Decl *D);
+
 /// The name of the member that \p D is declared `DMibActorEntriesOf(Member)`
 /// of, also on another declaration of it or what it was instantiated from:
 /// a collection member that holds entries another member owns, a pointer

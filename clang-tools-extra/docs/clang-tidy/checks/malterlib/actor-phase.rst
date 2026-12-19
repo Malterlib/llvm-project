@@ -954,7 +954,15 @@ loses nothing, and the object that holds an annotated member keeps the
 annotation in its type. The explicit opt-out is a call of a function declared
 ``DMibDropsAnnotation``, ``fg_Unannotated``: ``fg_TakeIntRef(fg_Unannotated(
 m_Fixed))`` and ``g_ppPlain = &fg_Unannotated(m_pStatic)`` are not reported,
-and what the call gives isn't followed.
+and what the call gives isn't followed. A parameter that is a reference to a
+pointer declared ``DMibStaticStorage``, ``void fg_Set(DMibStaticStorage
+CPlain const *&_rp)``, refers to a pointer declared so: it is bound only to
+one (``fg_Set(m_pStatic)``; ``fg_Set(pPlain)`` is reported at the call), and
+in the callee what is stored through it is judged, and what is loaded from it
+credited, as of its own annotated pointer. It credits nothing to the checks
+that credit static data: the pointer it refers to needn't have static storage
+duration itself. (On a reference variable, a member or a result such a
+reference is still the misuse it was.)
 
 Collections declared DMibActorEntries
 -------------------------------------

@@ -7,6 +7,7 @@
 //===----------------------------------------------------------------------===//
 
 #include "FlowIR.h"
+#include "ActorAnnotations.h"
 #include "clang/AST/CXXInheritance.h"
 #include "clang/AST/DeclCXX.h"
 #include "clang/AST/DeclTemplate.h"
@@ -257,7 +258,12 @@ const Decl *declarationNamed(const CPlace &Place) {
     case ERoot::ThreadLocal:
     case ERoot::Captured:
       return Place.anchorDecl();
+    // What a reference to an annotated slot refers to: that slot, named by
+    // the parameter (staticStorageSlotReference).
     case ERoot::ParamReferent:
+      return staticStorageSlotReference(Place.anchorDecl())
+                 ? Place.anchorDecl()
+                 : nullptr;
     case ERoot::This:
     case ERoot::StaticLiteral:
     case ERoot::Temporary:

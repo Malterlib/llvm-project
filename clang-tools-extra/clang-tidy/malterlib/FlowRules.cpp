@@ -300,8 +300,9 @@ bool carries(const Decl *Declared, EAnnotation Annotation) {
     return false;
   switch (Annotation) {
   case EAnnotation::StaticStorage:
-    return staticStorageOfDeclaration(Declared) &&
-           !staticStorageMisuse(Declared);
+    return (staticStorageOfDeclaration(Declared) &&
+            !staticStorageMisuse(Declared)) ||
+           staticStorageSlotReference(Declared);
   case EAnnotation::ActorEntriesOf:
     // Declared so, Member resolved, and not a misuse (§4); also a pointer
     // declared DMibActorEntryCleared, whose stores and loads these rows
@@ -2697,6 +2698,14 @@ public:
   /// is its use, a recognised move gives it back.
   void functionLeaves(const CInstruction &Instruction, unsigned iOperand,
                       CState &S, const CValue &Own);
+  /// Whether every declaration the place operand \p Operand names carries
+  /// \p Annotation (a slot a reference to an annotated slot may be bound to).
+  bool slotsCarry(const COperand &Operand, EAnnotation Annotation) const;
+  /// Whether operand \p iOperand of \p Instruction is bound to a reference
+  /// to a slot carrying \p Annotation (a parameter, or the declaration a
+  /// binding store names): the view isn't lost there.
+  bool boundToSlotReference(const CInstruction &Instruction, unsigned iOperand,
+                            EAnnotation Annotation) const;
 };
 
 } // namespace
@@ -3226,6 +3235,14 @@ void CVerification::store(const CInstruction &Instruction, CState &S) {
             Instruction, 0, dyn_cast<NamedDecl>(Declared));
       continue;
     }
+    // A reference to an annotated slot, bound: only to such a slot.
+    if (Annotation == EAnnotation::StaticStorage &&
+        static_cast<EStore>(Instruction.Kind) == EStore::Bind &&
+        staticStorageSlotReference(declaredAs(Declared))) {
+      prove(Annotation, slotsCarry(Instruction.Operands[0], Annotation),
+            Instruction, 0, dyn_cast<NamedDecl>(Declared));
+      continue;
+    }
     prove(Annotation, proven(Instruction.Operands[0], S), Instruction, 0,
           dyn_cast<NamedDecl>(Declared));
   }
@@ -3655,9 +3672,26 @@ void CVerification::call(const CInstruction &Instruction, CState &S) {
             Instruction, iOperand, Parameter);
       continue;
     }
+    // A reference to an annotated slot: bound only to a slot carrying the
+    // annotation.
+    if (Annotation == EAnnotation::StaticStorage &&
+        staticStorageSlotReference(Parameter)) {
+      prove(Annotation, slotsCarry(Operand, Annotation), Instruction, iOperand,
+            Parameter);
+      continue;
+    }
     prove(Annotation, proven(Operand, S), Instruction, iOperand,
           Parameter);
   }
+}
+
+bool CVerification::slotsCarry(const COperand &Operand,
+                               EAnnotation Annotation) const {
+  llvm::SmallVector<const Decl *, 2> Named;
+  Solver.namedDeclarations(Operand, Named);
+  return !Named.empty() && llvm::all_of(Named, [&](const Decl *Declared) {
+    return Declared && carries(Declared, Annotation);
+  });
 }
 
 void CVerification::formViews(const COperand &Operand,
@@ -3773,6 +3807,39 @@ bool CVerification::ownerConstTwinArgument(const CInstruction &Instruction,
                                            : Object.getNonReferenceType(),
                    KindOwner) &&
          parameterConstTwin(Method, iOperand - objectShift(Method), Context);
+}
+
+bool CVerification::boundToSlotReference(const CInstruction &Instruction,
+                                         unsigned iOperand,
+                                         EAnnotation Annotation) const {
+  if (Annotation != EAnnotation::StaticStorage)
+    return false;
+  if (Instruction.Op == EOp::Store) {
+    if (iOperand != 0 ||
+        static_cast<EStore>(Instruction.Kind) != EStore::Bind)
+      return false;
+    const llvm::SmallVector<const Decl *, 2> Sinks = named(Instruction.Target);
+    return !Sinks.empty() && llvm::all_of(Sinks, [](const Decl *Declared) {
+      return staticStorageSlotReference(declaredAs(Declared));
+    });
+  }
+  if (Instruction.Op != EOp::Call && Instruction.Op != EOp::Construct)
+    return false;
+  const auto *Callee = dyn_cast_or_null<FunctionDecl>(Instruction.Declaration);
+  if (!Callee || iOperand >= Instruction.Operands.size() ||
+      boundCallOf(Instruction))
+    return false;
+  const auto *Method = dyn_cast<CXXMethodDecl>(Callee);
+  const unsigned Offset =
+      Instruction.Op == EOp::Call && Method &&
+              Method->isImplicitObjectMemberFunction() &&
+              !isa<CXXConstructorDecl>(Method)
+          ? 1
+          : 0;
+  if (iOperand < Offset || iOperand - Offset >= Callee->getNumParams())
+    return false;
+  return staticStorageSlotReference(
+      Callee->getParamDecl(iOperand - Offset));
 }
 
 void CVerification::functionLeaves(const CInstruction &Instruction,
@@ -4075,6 +4142,7 @@ void CVerification::leavesAt(unsigned Block, unsigned Index,
     for (const CRow &Row : Rows)
       if (Row.Cell == ECell::Leaving && Row.Site == ESite::MutableViewEscapes &&
           carries(Declared, Row.Annotation) &&
+          !boundToSlotReference(Instruction, iOperand, Row.Annotation) &&
           !(Row.Annotation == EAnnotation::ActorEntriesOf &&
             (entriesExcluded(IR.Owner) || bOwnerConstTwin)))
         report(CRowFinding::EKind::Unfollowed, Instruction,

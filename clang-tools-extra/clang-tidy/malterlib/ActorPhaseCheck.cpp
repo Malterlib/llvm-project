@@ -1270,6 +1270,7 @@ void ActorPhaseCheck::check(const MatchFinder::MatchResult &Result) {
   auto ReportStaticMisuse = [&](const DeclaratorDecl *Declared,
                                 const DeclaratorDecl *Written) {
     if (!staticStorageStated(Declared) || !staticStorageMisuse(Declared) ||
+        staticStorageSlotReference(Declared) ||
         llvm::none_of(Declared->specific_attrs<AnnotateAttr>(),
                       [](const AnnotateAttr *Attribute) {
                         return Attribute->getAnnotation() ==
@@ -1723,8 +1724,10 @@ void ActorPhaseCheck::check(const MatchFinder::MatchResult &Result) {
           cast<FunctionDecl>(Declared->getDeclContext())->isImplicit())) {
       if (isa<FieldDecl>(Declared))
         ReportNotGiven(Declared);
-      // DMibStaticStorage where it is a misuse, credited nowhere.
-      if (staticStorageStated(Declared) && staticStorageMisuse(Declared)) {
+      // DMibStaticStorage where it is a misuse, credited nowhere (a
+      // reference to an annotated slot is no misuse).
+      if (staticStorageStated(Declared) && staticStorageMisuse(Declared) &&
+          !staticStorageSlotReference(Declared)) {
         if (staticStorageOnActorReference(Declared))
           diag(Declared->getLocation(),
                "%0 is declared to point to what has static storage duration "
@@ -2235,6 +2238,23 @@ void ActorPhaseCheck::reportVerificationAt(const CVerifyFinding &Finding,
   const auto *Function = dyn_cast<FunctionDecl>(Declared);
   const QualType Type = Function ? Function->getReturnType()
                                  : cast<ValueDecl>(Declared)->getType();
+  // A reference to an annotated slot (staticStorageSlotReference): bound only
+  // to such a slot, given only what is static.
+  if (staticStorageSlotReference(Declared)) {
+    if (Unproven)
+      diag(Loc, "%0 is declared to refer to a pointer that points to what "
+                "has static storage duration (DMibStaticStorage), but what is "
+                "given to it here may not be one; bind it only to a pointer "
+                "declared so, and store in it only what a variable of static "
+                "storage duration is, or null")
+          << Declared;
+    else
+      diag(Loc, "%0 is declared to refer to a pointer that points to what "
+                "has static storage duration (DMibStaticStorage), but is "
+                "changed or given here where what it is set to can't be told")
+          << Declared;
+    return;
+  }
   if (staticStorageOfDeclaration(Declared)) {
     if (Function)
       diag(Loc, "%0 is declared to give what has static storage duration "
@@ -2541,7 +2561,8 @@ void ActorPhaseCheck::runNewEngine(ASTContext &Context) {
                      ? flow::phaseFlagMember(Finding.Declared)
                      : flow::entriesFollowed(Finding.Declared);
         default:
-          return staticStorageOfDeclaration(Finding.Declared);
+          return staticStorageOfDeclaration(Finding.Declared) ||
+                 staticStorageSlotReference(Finding.Declared);
         }
       },
       // The phase rule's own test, asked by the entries rule (CONTRACTS.md
