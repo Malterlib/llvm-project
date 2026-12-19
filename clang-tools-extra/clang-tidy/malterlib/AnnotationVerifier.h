@@ -253,8 +253,8 @@ bool ownerAccessorGivesElement(const CallExpr *Call,
 bool isRecognisedMoveOrForward(const CallExpr *Call);
 
 /// Whether \p Function is a move or a forward of the MoveFunctions or
-/// ForwardFunctions options: a free function of the standard library or of
-/// Malterlib's namespace, NMib, of a name they list.
+/// ForwardFunctions options: a free function, each entry matched as written
+/// (listedMoveOrForward), of any namespace the lists name or leave open.
 bool isListedMoveOrForward(const FunctionDecl *Function);
 
 /// The class whose constructors and destructor make and end \p Field: the

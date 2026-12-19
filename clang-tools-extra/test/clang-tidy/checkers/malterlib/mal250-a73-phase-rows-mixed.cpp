@@ -78,8 +78,9 @@ namespace NA73MixedCleared
 		TCMap(TCMap &&);
 		~TCMap();
 	};
-	// The framework's move function (MoveFunctions; a free function of NMib).
-	using NMib::fg_Move;
+	// A project's own move function: listed by the options file (MoveFunctions: fg_Move) like the framework's.
+	template <typename t_CType>
+	t_CType &&fg_Move(t_CType &_Value);
 	struct CEntry
 	{
 		int m_Value = 0;

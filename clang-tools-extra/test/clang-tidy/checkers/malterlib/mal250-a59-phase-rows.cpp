@@ -209,10 +209,10 @@ struct CA : NMib::NConcurrency::CActor
 		mp_pOther->mp_M.f_Clear(); // W
 // CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_M' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the authority of those phases on its own object (names rule N1a)
 		auto Taken = fg_Move(mp_M); // W
-// CHECK-MESSAGES: :[[@LINE-1]]:24: warning: 'mp_M' is declared to lose entries only in Destroy, but it is given here by non-const reference or pointer to 'fg_Move', whose parameter '_Value', which doesn't declare it DMibActorEntries; declare it, or hand it on explicitly by a function declared DMibDropsAnnotation (fg_Unannotated) (names rule N1d)
+// CHECK-MESSAGES: :[[@LINE-1]]:16: warning: 'mp_M' is declared to lose entries only in Destroy, but it is moved from here without the authority of those phases on its own object (names rule N1e)
 		(void)Taken;
 		(void)fg_Move(mp_M).f_GetIteratorDestructive(); // W
-// CHECK-MESSAGES: :[[@LINE-1]]:17: warning: 'mp_M' is declared to lose entries only in Destroy, but it is given here by non-const reference or pointer to 'fg_Move', whose parameter '_Value', which doesn't declare it DMibActorEntries; declare it, or hand it on explicitly by a function declared DMibDropsAnnotation (fg_Unannotated) (names rule N1d)
+// CHECK-MESSAGES: :[[@LINE-1]]:9: warning: 'mp_M' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_GetIteratorDestructive' here without the authority of those phases on its own object (names rule N1a)
 		(void)static_cast<CMap &&>(mp_M).f_Xor(CMap()); // W
 // CHECK-MESSAGES: :[[@LINE-1]]:9: warning: 'mp_M' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Xor' here without the authority of those phases on its own object (names rule N1a)
 		mp_M.~TCMap(); // W

@@ -19,6 +19,7 @@
 #include "ActorAnnotations.h"
 #include "CheckedAccess.h"
 #include "CoroutineUtils.h"
+#include "ListEffects.h"
 #include "MalterlibOptions.h"
 #include "NamingUtils.h"
 #include "StorageModel.h"
@@ -63,21 +64,14 @@ candidatesOf(const Expr *Callee) {
 }
 
 /// Whether \p Function is a move or a forward of the MoveFunctions or
-/// ForwardFunctions options: a free function of the standard library or of
-/// Malterlib's namespace, NMib, of a name they list.
+/// ForwardFunctions options: a free function, each entry matched as written
+/// (listedMoveOrForward: a qualified entry names that function, a bare one any
+/// function of that name). The one predicate, of the configured lists, for
+/// every rule: a project that lists its own `fg_Move` gets what
+/// `::NMib::fg_Move` gets.
 bool isListedMoveOrForward(const FunctionDecl *Function) {
-  if (isa<CXXMethodDecl>(Function) || !Function->getIdentifier() ||
-      !isMoveOrForwardFunction(identifierTextOf(Function)))
-    return false;
-  if (Function->isInStdNamespace())
-    return true;
-  for (const DeclContext *Context = Function->getDeclContext(); Context;
-       Context = Context->getParent())
-    if (const auto *Namespace = dyn_cast<NamespaceDecl>(Context);
-        Namespace && Namespace->getIdentifier() &&
-        Namespace->getName() == "NMib")
-      return true;
-  return false;
+  return Function && !isa<CXXMethodDecl>(Function) &&
+         listedMoveOrForward(Function);
 }
 
 bool isRecognisedMoveOrForward(const CallExpr *Call) {

@@ -64,10 +64,10 @@ void CActorA::f_Calls()
 // CHECK: :[[@LINE-1]]:2: warning: 'mp_M' is declared to lose entries only in Destroy, but 'f_ForEach' is called on it here, which the lists don't say keeps its entries (names rule N1a)
 	(void)mp_M.f_Xor(CMap());
 	(void)NL::fg_Move(mp_M).f_Xor(CMap());
-// CHECK: :[[@LINE-1]]:20: warning: 'mp_M' is declared to lose entries only in Destroy, but it is given here by non-const reference or pointer to 'fg_Move', whose parameter '_Value', which doesn't declare it DMibActorEntries; declare it, or hand it on explicitly by a function declared DMibDropsAnnotation (fg_Unannotated) (names rule N1d)
+// CHECK: :[[@LINE-1]]:8: warning: 'mp_M' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Xor' here without the authority of those phases on its own object (names rule N1a)
 	auto Copy = mp_M;
 	auto Taken = NL::fg_Move(mp_M);
-// CHECK: :[[@LINE-1]]:27: warning: 'mp_M' is declared to lose entries only in Destroy, but it is given here by non-const reference or pointer to 'fg_Move', whose parameter '_Value', which doesn't declare it DMibActorEntries; declare it, or hand it on explicitly by a function declared DMibDropsAnnotation (fg_Unannotated) (names rule N1d)
+// CHECK: :[[@LINE-1]]:15: warning: 'mp_M' is declared to lose entries only in Destroy, but it is moved from here without the authority of those phases on its own object (names rule N1e)
 	NL::fg_TakeRef(mp_M);
 // CHECK: :[[@LINE-1]]:17: warning: 'mp_M' is declared to lose entries only in Destroy, but it is given here by non-const reference or pointer to 'fg_TakeRef', whose parameter '_Value', which doesn't declare it DMibActorEntries; declare it, or hand it on explicitly by a function declared DMibDropsAnnotation (fg_Unannotated) (names rule N1d)
 	NL::fg_TakeConst(mp_M);
