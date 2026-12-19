@@ -361,9 +361,6 @@ public:
   /// each call (ConstTwins), the members a holder operation changes
   /// (HolderChanged).
   void markFixedFacts();
-  /// Puts on the IR the facts the collection rule and the solver read of the
-  /// unit's code when that rule runs (CLoweringStats::bCollectionFacts).
-  void markCollectionFacts();
   /// Of each instruction a constructor runs for a member's default member
   /// initializer: that member (CInstruction::DefaultMember), for the members
   /// that never change and the phase rows.
@@ -5738,9 +5735,6 @@ COperand CLowering::unconsted(unsigned Ctx, const Expr *E,
   Made.Traced.assign(Trace.Declarations.begin(), Trace.Declarations.end());
   Made.bUntraced = Trace.bUntraced;
   Made.bUntracedPlace = Trace.bUntracedPlace;
-  // (For the collection rule: what it gives of a whole object of another
-  // class is somewhere inside it.)
-  Made.bUnconstInside = Stats.bCollectionFacts;
   return {EOperand::Register, Register};
 }
 
@@ -8593,40 +8587,7 @@ bool CLowering::run() {
     markDefaultMembers();
   if (Stats.bFixedFacts)
     markFixedFacts();
-  if (Stats.bCollectionFacts)
-    markCollectionFacts();
   return !bGraphFailed;
-}
-
-void CLowering::markCollectionFacts() {
-  // Of a closure: the constructor or destructor that makes it and runs it
-  // before it ends.
-  if (Root.Kind == ERootKind::Lambda && Root.Lambda && Root.Lambda->getBody() &&
-      !inDeferredLambda(Root.Lambda->getBody(), Context))
-    if (const auto *Making = dyn_cast_or_null<CXXMethodDecl>(
-            enclosingPhaseFunction(Root.Lambda->getBody(), Context));
-        Making && isa<CXXConstructorDecl, CXXDestructorDecl>(Making))
-      IR.MadeIn = Making->getParent();
-  // Of each call of a member function lowered from an expression: an
-  // owner's access, by its declaration (the owner's list entry and what it
-  // is declared to give), whether its body is here or not; of a
-  // `pointer`-kind owner, what it refers to (referredAccessOf). A const
-  // function of an owner that gives no access gives nothing it owns.
-  for (CBlock &Block : IR.Blocks)
-    for (CInstruction &Made : Block.Instructions) {
-      if (Made.Op != EOp::Call || !isa_and_nonnull<Expr>(Made.Source))
-        continue;
-      const auto *Method = dyn_cast_or_null<CXXMethodDecl>(Made.Declaration);
-      if (!Method)
-        continue;
-      if (QualType Owned = ownerAccessOf(Method);
-          !Owned.isNull() || !(Owned = referredAccessOf(Method)).isNull()) {
-        Made.bOwnerAccess = true;
-        IR.OwnedTypes[Context.getCanonicalTagType(Method->getParent())
-                          .getTypePtr()] = Owned;
-      } else if (Method->isConst() && !ownedType(Method->getParent()).isNull())
-        Made.bOwnerOther = true;
-    }
 }
 
 

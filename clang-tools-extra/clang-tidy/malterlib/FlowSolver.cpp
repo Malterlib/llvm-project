@@ -330,9 +330,6 @@ public:
   /// one afterwards is cut too (storePlace).
   llvm::DenseSet<unsigned> CappedOpen;
   llvm::DenseMap<unsigned, llvm::SmallVector<unsigned, 2>> OpenLoaders;
-  /// What the owners \p Owner designates refer to: each one's own place
-  /// stepped `Deref`.
-  CValue ownerReferent(const CValue &Owner);
   llvm::DenseMap<const void *, bool> OwnerLocalsClosed;
   std::set<unsigned> *Work = nullptr;
   /// The pointer locals of a coroutine loaded after a suspension.
@@ -700,11 +697,6 @@ QualType CFlowSolver::CImpl::stepType(QualType Parent,
     if (Parent->isReferenceType() || Parent->isAnyPointerType() ||
         Parent->isBlockPointerType())
       return Parent->getPointeeType();
-    // (What an owner owns, of an owner's access: CInstruction::bOwnerAccess.)
-    if (const auto It = IR.OwnedTypes.find(
-            Parent.getCanonicalType().getUnqualifiedType().getTypePtr());
-        It != IR.OwnedTypes.end())
-      return It->second;
     return {};
   case EStep::Any:
     return {};
@@ -1924,17 +1916,6 @@ void CFlowSolver::CImpl::call(CState &S, const FunctionDecl *Callee,
         Const.add(Target.withMut(false));
       Result = std::move(Const);
     }
-  } else if (Form == ECallForm::Call && Instruction.bOwnerAccess &&
-             !Arguments.empty()) {
-    // An owner's access (by its declaration): what its object owns or refers
-    // to, of each place of its object (shallow: changeable unless given as
-    // const): its own place stepped `Deref`.
-    const QualType Given = Callee->getReturnType()->getPointeeType();
-    for (const CTarget Target : ownerReferent(Arguments[0]).Targets)
-      Result.add(Target.kind() == ETarget::Place
-                     ? Target.withMut(!Given.isConstQualified())
-                     : Target);
-    Result.bStale = derivedStale({&Arguments[0]});
   } else {
     // (A call the lists say gives an entry of a listed collection gives that
     // entry and nothing else, of an annotated collection or not: no
@@ -1960,7 +1941,6 @@ void CFlowSolver::CImpl::call(CState &S, const FunctionDecl *Callee,
       // gives back nothing of its argument unless declared to,
       // givesNothingBack, whatever the result's type can refer to.)
       const bool bRefers =
-          !(Instruction.bOwnerOther && iArgument == 0) &&
           !(IR.bLentByDeclaration && Form == ECallForm::Call &&
             givesNothingBack(Callee, iArgument)) &&
           resultMayReferToOperand(Contracts, Contract, Callee, Form,
@@ -2002,20 +1982,6 @@ void CFlowSolver::CImpl::call(CState &S, const FunctionDecl *Callee,
     setRegister(S, Instruction.Result, std::move(Result));
   // What a summarized callee writes through what it is given; of a
   // constructor, also into the object it makes.
-}
-
-CValue CFlowSolver::CImpl::ownerReferent(const CValue &Owner) {
-  CValue Referred;
-  for (const CTarget Target : Owner.Targets) {
-    if (Target.kind() != ETarget::Place) {
-      if (Target.kind() != ETarget::Null)
-        Referred.add(unknownTarget(CurrentSite));
-      continue;
-    }
-    Referred.add(
-        placeTarget(stepPlace(Target.id(), {EStep::Deref, nullptr, -1})));
-  }
-  return Referred;
 }
 
 bool CFlowSolver::CImpl::trustedCall(CState &S, const FunctionDecl *Callee,
@@ -2361,19 +2327,6 @@ CValue CFlowSolver::CImpl::translated(
   return valueIn(Value);
 }
 
-/// Whether \p Object and \p Given are both classes, neither the other nor
-/// derived from it.
-static bool unrelatedClasses(QualType Object, QualType Given) {
-  if (Object.isNull() || Given.isNull())
-    return false;
-  const auto *Of = Object.getNonReferenceType()->getAsCXXRecordDecl();
-  const auto *To = Given.getNonReferenceType()->getAsCXXRecordDecl();
-  if (!Of || !To || !Of->hasDefinition() || !To->hasDefinition())
-    return false;
-  return Of->getCanonicalDecl() != To->getCanonicalDecl() &&
-         !Of->isDerivedFrom(To) && !To->isDerivedFrom(Of);
-}
-
 void CFlowSolver::CImpl::applyDefault(CState &S,
                                       const CInstruction &Instruction) {
   // The default's root applied at its use (SOLVER.md §6): its result (of a
@@ -2662,14 +2615,6 @@ void CFlowSolver::CImpl::transfer(CState &S, unsigned Block, unsigned Index) {
         Result.add(Target.withMut(false));
         break;
       case EPointer::Unconst:
-        // (With the lists: of a whole object of a class unrelated to the one
-        // it gives, somewhere inside it, bUnconstInside.)
-        if (Instruction.bUnconstInside && Target.kind() == ETarget::Place &&
-            unrelatedClasses(Places[Target.id()].Type, Instruction.Type)) {
-          Result.add(placeTarget(stepPlace(Target.id(), {EStep::Any, nullptr, 0}))
-                         .withMut(true));
-          break;
-        }
         Result.add(Target.withMut(true));
         break;
       }
@@ -3334,12 +3279,6 @@ bool CFlowSolver::isExact(unsigned Place) const {
 
 bool CFlowSolver::ownerOwnsOwn(unsigned Place) const {
   return true;
-}
-
-CValue CFlowSolver::ownerReferent(unsigned Place) {
-  CValue Owner;
-  Owner.add(Impl->placeTarget(Place));
-  return Impl->ownerReferent(Owner);
 }
 
 const CCellObject *CFlowSolver::cellObject(unsigned Place) const {

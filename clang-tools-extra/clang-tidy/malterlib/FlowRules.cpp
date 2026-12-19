@@ -10634,9 +10634,6 @@ const CXXRecordDecl *CVerification::madeClass() const {
   if (const auto *Field = dyn_cast_or_null<FieldDecl>(IR.Owner);
       Field && IR.Kind == ERootKind::DefaultInitializer)
     return madeClassOf(Field);
-  // A closure a constructor or destructor runs before it ends.
-  if (IR.Kind == ERootKind::Lambda && IR.MadeIn)
-    return IR.MadeIn->getCanonicalDecl();
   return nullptr;
 }
 

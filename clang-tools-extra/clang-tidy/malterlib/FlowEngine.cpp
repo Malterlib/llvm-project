@@ -20,6 +20,15 @@
 
 namespace clang::tidy::malterlib::flow {
 
+/// Whether the rows \p Had of a root are the collection rule's: its lowering
+/// then records what that rule reads of the root's code
+/// (CLoweringStats::bCollectionFacts).
+static bool collectionRows(llvm::ArrayRef<CRow> Had) {
+  return llvm::any_of(Had, [](const CRow &Row) {
+    return Row.Annotation == EAnnotation::LocalEntries;
+  });
+}
+
 bool bodyRule(llvm::ArrayRef<CRow> Rule) {
   return !Rule.empty() && llvm::all_of(Rule, [](const CRow &Row) {
     switch (Row.Cell) {
@@ -142,6 +151,7 @@ public:
       return Entry.Solved;
     Entry.bStarted = true;
     const llvm::ArrayRef<CRow> Had = Engine.rowsOf(Entry.Root);
+    Engine.Lowering.bCollectionFacts = collectionRows(Had);
     Entry.IR = lowerRoot(Entry.Root, Engine.Context, Engine.Lowering);
     if (!Entry.IR)
       return nullptr;
@@ -882,9 +892,6 @@ void CFlowEngine::run(std::function<void(const CRowFinding &)> Report,
   Lowering.bLentByDeclaration = llvm::any_of(Rows, [](const CRow &Row) {
     return Row.Site == ESite::ConstParameterKept;
   });
-  Lowering.bCollectionFacts = llvm::any_of(Rows, [](const CRow &Row) {
-    return Row.Annotation == EAnnotation::LocalEntries;
-  });
   const SourceManager &SM = Context.getSourceManager();
   // The declarations carrying an annotation of this work, met by the root
   // finder's walk (the translation unit with instantiations).
@@ -992,7 +999,7 @@ void CFlowEngine::run(std::function<void(const CRowFinding &)> Report,
         Unused.ConstFacts = Lowering.ConstFacts;
         Unused.bFixedFacts = Lowering.bFixedFacts;
         Unused.bLentByDeclaration = Lowering.bLentByDeclaration;
-        Unused.bCollectionFacts = Lowering.bCollectionFacts;
+        Unused.bCollectionFacts = collectionRows(Had);
         std::unique_ptr<CFunctionIR> IR = lowerRoot(*Root, Context, Unused);
         // A root that isn't analysed asks everything (CVerification::askedOf):
         // what it reads can't be told.
@@ -1171,6 +1178,7 @@ void CFlowEngine::run(std::function<void(const CRowFinding &)> Report,
       CNeedQuestion Need;
       Need.Needed = Needed;
       Need.bSkipUnneeded = !Exclusions;
+      Lowering.bCollectionFacts = collectionRows(Had);
       std::unique_ptr<CFunctionIR> IR =
           lowerRoot(Root, Context, Lowering, &Need);
       if (IR)
