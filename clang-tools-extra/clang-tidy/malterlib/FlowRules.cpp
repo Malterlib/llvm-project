@@ -1467,6 +1467,15 @@ private:
   /// \p Object designates a member declared DMibOwnsLinked (through bases)
   /// that is a part of a declared source.
   bool partOwnsLinked(const COperand &Object, CProofs &Seen);
+  /// The member \p Object designates (through bases) that is declared
+  /// DMibOwnsLinked, or null.
+  const FieldDecl *ownsLinkedMemberOf(const COperand &Object) const;
+  /// Whether the call \p Made is a DMibReturnsReachable() accessor (the object
+  /// form) called on a member of the own object declared DMibOwnsLinked: what
+  /// it gives is linked in a collection the object owns, a part of the
+  /// object, as DMibReturnsPart's verification (partCall) counts it. The own
+  /// object of the collection rule credits it by the same predicate (D13).
+  bool localOwnsLinkedAccessor(const CInstruction &Made) const;
   /// The local pointer \p Place's value is a part of a declared source from
   /// a point that runs before PartReturn on every way, after every store
   /// into the local: given to the linking parameter (EntryUnlinkingMethods)
@@ -6752,7 +6761,8 @@ bool CVerification::partLoaded(const COperand &Designated, CProofs &Seen) {
   return false;
 }
 
-bool CVerification::partOwnsLinked(const COperand &Object, CProofs &Seen) {
+const FieldDecl *
+CVerification::ownsLinkedMemberOf(const COperand &Object) const {
   const FieldDecl *Member = nullptr;
   COperand At = Object;
   for (int Depth = 0; Depth < 8 && !Member; ++Depth) {
@@ -6771,7 +6781,7 @@ bool CVerification::partOwnsLinked(const COperand &Object, CProofs &Seen) {
     }
     const CInstruction *Made = definition(At);
     if (!Made)
-      return false;
+      return nullptr;
     if (Made->Op == EOp::Addr || Made->Op == EOp::Base) {
       At = Made->Target;
       continue;
@@ -6780,7 +6790,19 @@ bool CVerification::partOwnsLinked(const COperand &Object, CProofs &Seen) {
       Member = dyn_cast_or_null<FieldDecl>(Made->Declaration);
     break;
   }
-  return Member && ownsLinkedMember(Member) && partProven(Object, Seen);
+  return Member && ownsLinkedMember(Member) ? Member : nullptr;
+}
+
+bool CVerification::partOwnsLinked(const COperand &Object, CProofs &Seen) {
+  return ownsLinkedMemberOf(Object) && partProven(Object, Seen);
+}
+
+bool CVerification::localOwnsLinkedAccessor(const CInstruction &Made) const {
+  const auto *Method = dyn_cast_or_null<CXXMethodDecl>(Made.Declaration);
+  return Made.Op == EOp::Call && Method &&
+         Method->isImplicitObjectMemberFunction() && !Made.Operands.empty() &&
+         returnsReachableOfObject(Method) &&
+         ownsLinkedMemberOf(Made.Operands[0]);
 }
 
 bool CVerification::partBecame(unsigned Place, CProofs &Seen) {
@@ -16168,7 +16190,8 @@ CVerification::localRootOf(const COperand &Operand, const ValueDecl *&Through,
         const auto *Method = dyn_cast<CXXMethodDecl>(Part);
         const unsigned Offset =
             Method && Method->isImplicitObjectMemberFunction() ? 1 : 0;
-        if (Offset && !Made.Operands.empty() && returnsPartOfObject(Part)) {
+        if (Offset && !Made.Operands.empty() &&
+            (returnsPartOfObject(Part) || localOwnsLinkedAccessor(Made))) {
           Root = localRootOf(Made.Operands[0], Through, Seen);
           break;
         }
@@ -16434,7 +16457,8 @@ CVerification::localReachedFrom(const COperand &Operand, bool &bThis,
         Each = localReachedFrom(Made.Operands[0], bEachThis, Seen, bBits);
         break;
       }
-      if (Offset && !Made.Operands.empty() && returnsPartOfObject(Callee)) {
+      if (Offset && !Made.Operands.empty() &&
+          (returnsPartOfObject(Callee) || localOwnsLinkedAccessor(Made))) {
         Each = localReachedFrom(Made.Operands[0], bEachThis, Seen, bBits);
         break;
       }
@@ -17936,7 +17960,8 @@ void CVerification::localUses() {
           // on, D5.)
           if (const auto *Method = dyn_cast<CXXMethodDecl>(Callee);
               Method && Method->isImplicitObjectMemberFunction() &&
-              !Made.Operands.empty() && returnsPartOfObject(Method)) {
+              !Made.Operands.empty() &&
+              (returnsPartOfObject(Method) || localOwnsLinkedAccessor(Made))) {
             llvm::DenseSet<unsigned> Seen;
             View.Root = localRootOf(Made.Operands[0], View.Through, Seen);
           }
