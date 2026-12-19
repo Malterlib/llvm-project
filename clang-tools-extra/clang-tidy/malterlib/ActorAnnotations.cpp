@@ -933,6 +933,13 @@ bool notGivenBackParameter(const FunctionDecl *Function, unsigned iParameter) {
          !coroutineResult(Function);
 }
 
+bool runsBeforeCompletionParameter(const FunctionDecl *Function,
+                                   unsigned iParameter) {
+  return Function && !isLambdaFunction(Function) &&
+         parameterFact(Function, iParameter,
+                       AnnotationRunsGivenFunctionBeforeCompletion);
+}
+
 bool runsInPlaceParameter(const FunctionDecl *Function, unsigned iParameter) {
   if (!Function || isLambdaFunction(Function) ||
       !firstDeclarationParameterFact(Function, iParameter,

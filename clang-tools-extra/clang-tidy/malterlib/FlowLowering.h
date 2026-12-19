@@ -426,6 +426,15 @@ bool runsAtScopeEnd(const LambdaExpr *Lambda, ASTContext &Context);
 /// function (KeptConstParameters).
 bool keptByLocalObject(const LambdaExpr *Lambda, ASTContext &Context);
 
+/// Whether the coroutine closure \p Lambda runs to completion where it is
+/// used (KeptConstParameters): called where it is written, or kept in a
+/// local of that body whose every name is the object of a call, the result
+/// of each the operand of a `co_await` there; or given to a parameter
+/// declared DMibRunsGivenFunctionBeforeCompletion of a call whose result is
+/// the operand of a `co_await` there. Its frame ends before the function
+/// goes on.
+bool awaitedWhereCalled(const LambdaExpr *Lambda, ASTContext &Context);
+
 /// Why \p Root is outside the supported subset, and where (LOWERING.md
 /// §0); a null reason when everything in it is supported.
 struct CRefusal {

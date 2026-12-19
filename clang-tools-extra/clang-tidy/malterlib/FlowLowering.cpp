@@ -10904,6 +10904,125 @@ bool keptByLocalObject(const LambdaExpr *Lambda, ASTContext &Context) {
   return false;
 }
 
+/// Whether \p Made, through what only makes or keeps its result (a
+/// temporary, a conversion, parentheses), is the operand of a `co_await`.
+static bool awaitedResult(const Expr *Made, ASTContext &Context) {
+  DynTypedNode Node = DynTypedNode::create(*Made);
+  for (int Depth = 0; Depth < 12; ++Depth) {
+    const auto Parents = Context.getParents(Node);
+    if (Parents.empty())
+      return false;
+    if (llvm::any_of(Parents, [](const DynTypedNode &Parent) {
+          return Parent.get<CoawaitExpr>() != nullptr;
+        }))
+      return true;
+    if (Parents.size() != 1)
+      return false;
+    Node = Parents[0];
+    const auto *Holder = Node.get<Expr>();
+    // (The result's own `operator co_await`, which the `co_await` calls.)
+    if (const auto *Member = dyn_cast_or_null<CXXMemberCallExpr>(Holder);
+        Member && Member->getMethodDecl() &&
+        Member->getMethodDecl()->getOverloadedOperator() == OO_Coawait)
+      continue;
+    if (!Holder ||
+        !isa<MaterializeTemporaryExpr, CXXBindTemporaryExpr, ImplicitCastExpr,
+             ParenExpr, ExprWithCleanups, CXXConstructExpr,
+             CXXFunctionalCastExpr, OpaqueValueExpr>(Holder))
+      return false;
+  }
+  return false;
+}
+
+bool awaitedWhereCalled(const LambdaExpr *Lambda, ASTContext &Context) {
+  if (!Lambda)
+    return false;
+  TraversalKindScope AsIs(Context, TK_AsIs);
+  // The call of its call operator on \p Object, a name of it or the lambda.
+  auto CalledAndAwaited = [&](const Expr *Object) {
+    DynTypedNode Node = DynTypedNode::create(*Object);
+    const Expr *Given = Object;
+    for (int Depth = 0; Depth < 8; ++Depth) {
+      const auto Parents = Context.getParents(Node);
+      if (Parents.size() != 1)
+        return false;
+      Node = Parents[0];
+      if (const auto *Call = Node.get<CXXOperatorCallExpr>())
+        return Call->getOperator() == OO_Call && Call->getNumArgs() > 0 &&
+               Call->getArg(0) == Given && awaitedResult(Call, Context);
+      const auto *Holder = Node.get<Expr>();
+      if (!Holder || !isa<MaterializeTemporaryExpr, CXXBindTemporaryExpr,
+                          ImplicitCastExpr, ParenExpr>(Holder))
+        return false;
+      Given = Holder;
+    }
+    return false;
+  };
+  if (CalledAndAwaited(Lambda))
+    return true;
+  // Given to a parameter declared DMibRunsGivenFunctionBeforeCompletion of a
+  // call whose result is awaited; or the initializer of a local.
+  DynTypedNode Node = DynTypedNode::create(*Lambda);
+  const Expr *Given = Lambda;
+  const VarDecl *Local = nullptr;
+  for (int Depth = 0; Depth < 8 && !Local; ++Depth) {
+    const auto Parents = Context.getParents(Node);
+    if (Parents.size() != 1)
+      return false;
+    Node = Parents[0];
+    if ((Local = Node.get<VarDecl>()))
+      break;
+    const auto *Made = Node.get<Expr>();
+    if (const auto *Call = dyn_cast_or_null<CallExpr>(Made)) {
+      const FunctionDecl *Callee = Call->getDirectCallee();
+      const unsigned Offset = isa<CXXOperatorCallExpr>(Call) &&
+                                      isa_and_nonnull<CXXMethodDecl>(Callee)
+                                  ? 1
+                                  : 0;
+      for (unsigned k = Offset; Callee && k < Call->getNumArgs(); ++k)
+        if (Call->getArg(k) == Given)
+          return runsBeforeCompletionParameter(Callee, k - Offset) &&
+                 awaitedResult(Call, Context);
+      return false;
+    }
+    if (!Made || !isa<MaterializeTemporaryExpr, CXXBindTemporaryExpr,
+                      ImplicitCastExpr, ParenExpr, ExprWithCleanups,
+                      CXXConstructExpr, CXXFunctionalCastExpr>(Made))
+      return false;
+    Given = Made;
+  }
+  if (!Local || !Local->isLocalVarDecl() || Local->isStaticLocal() ||
+      Local->getType()->isReferenceType())
+    return false;
+  const auto *Function = dyn_cast<FunctionDecl>(Local->getDeclContext());
+  if (!Function || !Function->getBody())
+    return false;
+  // Every name of it: called, and the result awaited, in this body (not in
+  // a closure written in it).
+  struct CNames : RecursiveASTVisitor<CNames> {
+    const VarDecl *Local;
+    llvm::function_ref<bool(const Expr *)> Called;
+    unsigned InClosure = 0;
+    bool bOnlyAwaited = true;
+    bool shouldVisitImplicitCode() const { return true; }
+    bool TraverseLambdaExpr(LambdaExpr *E) {
+      ++InClosure;
+      const bool bGoOn = RecursiveASTVisitor<CNames>::TraverseLambdaExpr(E);
+      --InClosure;
+      return bGoOn;
+    }
+    bool VisitDeclRefExpr(DeclRefExpr *E) {
+      if (E->getDecl() == Local && (InClosure || !Called(E)))
+        bOnlyAwaited = false;
+      return bOnlyAwaited;
+    }
+  } Names;
+  Names.Local = Local;
+  Names.Called = CalledAndAwaited;
+  Names.TraverseStmt(const_cast<Stmt *>(Function->getBody()));
+  return Names.bOnlyAwaited;
+}
+
 bool calledOnlyInPlace(const LambdaExpr *Lambda, ASTContext &Context) {
   if (!Lambda)
     return false;

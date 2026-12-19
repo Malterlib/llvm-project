@@ -210,9 +210,8 @@ void j1(COperation const &_Operation) { g_Column.m_pName = _Operation.m_pNewName
 void j2(COperation const &_Operation) { g_Column.m_pD = _Operation.m_pShared.f_Get(); } // W what an owner member owns, without the ownership
 // CHECK-MESSAGES-KEPT: :[[@LINE-1]]:57: warning: '_Operation' is given by reference to const{{.*}}is kept here{{.*}}
 void j3(CD const &_x) { g_p = _x.m_pNext; } // C a raw pointer member's pointee
-// A coroutine closure leaves even when kept in a local and only called: its frame outlives the call.
-NMib::NConcurrency::TCFuture<int> c11(CS const &_p) { auto fGet = [&]() -> NMib::NConcurrency::TCFuture<int> { co_return _p.m_p ? 1 : 0; }; co_return co_await fGet(); } // W
-// CHECK-MESSAGES-KEPT: :[[@LINE-1]]:68: warning: '_p' is given by reference to const{{.*}}is kept here{{.*}}
+// A coroutine closure kept in a local whose every call is awaited there doesn't leave (l); stored, it does (a3).
+NMib::NConcurrency::TCFuture<int> c11(CS const &_p) { auto fGet = [&]() -> NMib::NConcurrency::TCFuture<int> { co_return _p.m_p ? 1 : 0; }; co_return co_await fGet(); } // C
 
 // (g) DMibKeepsArgument on a parameter of a constructor or a non-static member function: the object keeps the
 // argument as long as it lives. The object in the function's own storage (a local, a temporary) keeps nothing beyond
@@ -243,3 +242,18 @@ void w8() { int Local = 1; CView View(Local); fg_KeepView(View); } // W a local 
 // (g1') a local object that keeps a closure and runs it before the function returns: nothing leaves.
 struct CSortedPerform { void f_Add(int _Key, DMibKeepsArgument NMib::NFunction::TCFunction<void ()> const &_fFunction); void f_Perform(); };
 void w9(CS const &_p) { CSortedPerform Sorted; Sorted.f_Add(1, [&] { (void)_p.m_p; }); Sorted.f_Perform(); } // C
+
+// (l) a coroutine closure awaited to completion where it is called doesn't leave: called where written and awaited,
+// or kept in a local whose every call's result is awaited there; or given to a parameter declared
+// DMibRunsGivenFunctionBeforeCompletion of a call whose result is awaited there (the callee side of that declaration
+// is trusted, not verified).
+template <typename tf_FFunction> NMib::NConcurrency::TCFuture<int> fg_ForEach(DMibRunsGivenFunctionBeforeCompletion tf_FFunction &&_fFunction) { _fFunction(); co_return 0; }
+NMib::NConcurrency::TCFuture<int> a1(CS const &_p) { co_return co_await [&]() -> NMib::NConcurrency::TCFuture<int> { co_return _p.m_p ? 1 : 0; }(); } // C
+NMib::NConcurrency::TCFuture<int> a2(CS const &_p) { auto fDo = [&]() -> NMib::NConcurrency::TCFuture<int> { co_return _p.m_p ? 1 : 0; }; int R = co_await fDo(); co_return R + co_await fDo(); } // C every call awaited
+NMib::NConcurrency::TCFuture<int> a3(CS const &_p) { auto fDo = [&]() -> NMib::NConcurrency::TCFuture<int> { co_return _p.m_p ? 1 : 0; }; auto Future = fDo(); co_return co_await static_cast<NMib::NConcurrency::TCFuture<int> &&>(Future); } // W the result stored, awaited later
+// CHECK-MESSAGES-KEPT: :[[@LINE-1]]:66: warning: '_p' is given by reference to const{{.*}}is kept here{{.*}}
+NMib::NConcurrency::TCFuture<int> a4(CS const &_p) { co_return co_await fg_ForEach([&]() { (void)_p.m_p; }); } // C before completion, awaited
+NMib::NConcurrency::TCFuture<int> a5(CS const &_p) { auto Future = fg_ForEach([&]() { (void)_p.m_p; }); co_return co_await static_cast<NMib::NConcurrency::TCFuture<int> &&>(Future); } // W the result stored
+// CHECK-MESSAGES-KEPT: :[[@LINE-1]]:80: warning: '_p' is given by reference to const{{.*}}is kept here{{.*}}
+void a6(CS const &_p) { (void)fg_ForEach([&]() { (void)_p.m_p; }); } // W the result dropped
+// CHECK-MESSAGES-KEPT: :[[@LINE-1]]:43: warning: '_p' is given by reference to const{{.*}}is kept here{{.*}}

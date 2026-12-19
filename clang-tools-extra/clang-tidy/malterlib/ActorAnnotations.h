@@ -66,6 +66,9 @@ inline constexpr llvm::StringLiteral AnnotationKeepsGivenFunction =
     "malterlib-keeps-given-function";
 inline constexpr llvm::StringLiteral AnnotationRunsGivenFunctionInPlace =
     "malterlib-runs-given-function-in-place";
+inline constexpr llvm::StringLiteral
+    AnnotationRunsGivenFunctionBeforeCompletion =
+        "malterlib-runs-given-function-before-completion";
 inline constexpr llvm::StringLiteral AnnotationSetByOwnClass =
     "malterlib-set-by-own-class";
 inline constexpr llvm::StringLiteral AnnotationSetInConstructor =
@@ -363,6 +366,14 @@ bool notGivenBackParameter(const FunctionDecl *Function, unsigned iParameter);
 /// coroutine, of a function declared `DMibKeepsGivenFunction` or
 /// `DMibRunsGivenFunction`).
 bool runsInPlaceParameter(const FunctionDecl *Function, unsigned iParameter);
+/// Whether the parameter \p iParameter of \p Function is declared
+/// `DMibRunsGivenFunctionBeforeCompletion`: the function uses what it is
+/// given only until the future it returns has completed (it may run it
+/// later and elsewhere: not in place). Read only by KeptConstParameters,
+/// where the call's result is awaited where it is made; the callee side is
+/// trusted (not verified).
+bool runsBeforeCompletionParameter(const FunctionDecl *Function,
+                                   unsigned iParameter);
 
 /// Whether DMibReturnsPart of the member or the object form naming a part of
 /// type \p Slot, a slot (a pointer, an iterator, a view or a handle; not an

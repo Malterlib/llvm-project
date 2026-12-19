@@ -1680,7 +1680,15 @@ rules of the checks analyse such a function as they do without this rule.
    captures it keeps it only when it leaves: one called where it is written,
    kept in a local and only called there, given to a parameter declared
    ``DMibRunsGivenFunctionInPlace``, or run by a scope exit when the scope
-   ends doesn't; a coroutine closure always leaves.
+   ends doesn't; a coroutine closure leaves unless it is awaited to
+   completion where it is called (called where written, or kept in a local
+   whose every call's result is the operand of a ``co_await`` there). A
+   closure given to a parameter declared
+   ``DMibRunsGivenFunctionBeforeCompletion`` (the function uses it only until
+   the future it returns has completed) doesn't leave when the call's result
+   is the operand of a ``co_await`` where it is made; stored, returned or
+   dropped, it leaves. Only this rule reads that declaration, and the callee
+   side of it is trusted, not verified.
 
    ``DMibKeepsArgument`` on a parameter of a constructor or a non-static
    member function means the object (the one constructed, the one it is

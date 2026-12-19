@@ -824,12 +824,21 @@ public:
           // (runsAtScopeEnd) or kept by a local object (keptByLocalObject)
           // keeps nothing beyond the call.
           const auto *Class = dyn_cast_or_null<CXXRecordDecl>(Each.Declaration);
-          // (A coroutine's frame outlives the call: it leaves.)
+          // (A coroutine's frame outlives the call: it leaves, unless it
+          // is awaited to completion where it is called; a closure given to
+          // a parameter declared DMibRunsGivenFunctionBeforeCompletion of a
+          // call awaited there doesn't leave: awaitedWhereCalled.)
           const CXXMethodDecl *Operator = Class && Class->isLambda()
                                               ? Class->getLambdaCallOperator()
                                               : nullptr;
-          if (!(Operator &&
-                !isa_and_nonnull<CoroutineBodyStmt>(Operator->getBody()) &&
+          const bool bCoroutine =
+              Operator &&
+              isa_and_nonnull<CoroutineBodyStmt>(Operator->getBody());
+          const bool bAwaited =
+              Operator &&
+              awaitedWhereCalled(lambdaOfClosure(Class, Context), Context);
+          if (!bAwaited &&
+              !(Operator && !bCoroutine &&
                 (closureInPlace(Class, Context) ||
                  runsAtScopeEnd(lambdaOfClosure(Class, Context), Context) ||
                  keptByLocalObject(lambdaOfClosure(Class, Context), Context))))
