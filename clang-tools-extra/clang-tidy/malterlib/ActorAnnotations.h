@@ -142,6 +142,13 @@ inline constexpr llvm::StringLiteral AnnotationOwnsLinked =
 /// libraries.
 inline constexpr llvm::StringLiteral AnnotationUnlinksEntry =
     "malterlib-unlinks-entry";
+/// On a non-static member function of an owner (a shared, unique or buffer
+/// owner of OwnerTypes): it gives up what the object owns, which the object
+/// no longer owns after it (DMibReleasesOwned; `f_Detach`, `release`): what
+/// a local owner owned doesn't end with that local once it is released
+/// (KeptConstParameters' local lifetime).
+inline constexpr llvm::StringLiteral AnnotationReleasesOwned =
+    "malterlib-releases-owned";
 inline constexpr llvm::StringLiteral AnnotationKeepsThis =
     "malterlib-keeps-this";
 inline constexpr llvm::StringLiteral AnnotationDistinct =
@@ -280,6 +287,10 @@ bool keepsArgumentItself(const FunctionDecl *Callee, unsigned iParameter);
 /// `DMibDropsAnnotation`: a non-const view of an annotated declaration given
 /// to it is not a lost annotation, by the user's explicit word.
 bool dropsAnnotation(const FunctionDecl *Function);
+/// Whether \p Function, or the template it is made from, is declared
+/// `DMibReleasesOwned`: the object it is called on owns nothing it owned
+/// before after the call.
+bool releasesOwned(const FunctionDecl *Function);
 /// Whether \p Function, or the template it is made from, is declared
 /// `DMibUnverified`: its body is not verified against its own declarations
 /// (the rows unverifiedSkips names, and malterlib-cast-away-const's sites in

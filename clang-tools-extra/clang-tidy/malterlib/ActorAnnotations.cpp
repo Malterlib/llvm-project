@@ -1147,6 +1147,11 @@ bool dropsAnnotation(const FunctionDecl *Function) {
                                 AnnotationDropsAnnotation);
 }
 
+bool releasesOwned(const FunctionDecl *Function) {
+  return Function && isa<CXXMethodDecl>(Function) &&
+         statedFact(Function->getCanonicalDecl(), AnnotationReleasesOwned);
+}
+
 bool unverifiedFunction(const FunctionDecl *Function) {
   return Function &&
          statedFact(Function->getCanonicalDecl(), AnnotationUnverified);

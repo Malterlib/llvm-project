@@ -1082,6 +1082,18 @@ holding a new buffer, ``mp_pData = pArray; return pArray + PrevLen;``) is a
 part from the store on: of the returns the store runs before on every way,
 after every store into the local; a return before it is still reported.
 
+**DMibReleasesOwned** (``[[clang::annotate("malterlib-releases-owned")]]``;
+on a member function of an owner, a shared, unique or buffer owner of
+``OwnerTypes``; on a parameter, a variable or a data member a misuse,
+credited nowhere): the object gives up what it owns, which it no longer
+owns after the call (``f_Detach``; a standard unique owner's ``release`` is
+known without it). With :option:`KeptConstParameters`, what a local owner
+owns ends with the local only if the local still owns it when its scope
+ends: not when, on some way of the function, a function declared so is
+called on it, it is moved from, or, of a shared owner, it is copied into
+what leaves the function (a member, a global, what is returned); then a view
+of what it owns kept beyond it is not reported.
+
 **DMibOwnsLinked** (``[[clang::annotate("malterlib-owns-linked")]]``; on a
 data member of a class type held by value that is an intrusive collection,
 one that links objects and doesn't own them; on anything else a misuse,
@@ -1924,6 +1936,36 @@ rules of the checks analyse such a function as they do without this rule.
    lent only when no function the call can run has a body in the translation
    unit, and nothing is checked in the callee.
 
+   With the option on, a local of the function (a variable that ends with
+   its scope, a parameter by value) is checked by the same rule in its own
+   body (local lifetime): what refers to it (its address, a reference to it
+   or to a part of it, what a call gives back of it by its declaration, a
+   closure that captures it by reference, an object that keeps it) is
+   reported where it is held so that it can be read after the local ended.
+   That is outside the function's own storage (a member, a global, what a
+   parameter refers to or a pointer points to, what a shared, weak or
+   unique owner owns, which may outlive the owner, a capture of a closure
+   that leaves), returned, or a local of the function declared in a scope
+   that encloses the viewed local's (``p = &Local;`` with ``p`` declared
+   outside the block of ``Local``). A local declared in the same scope,
+   before or after it, or in an inner one ends no later: only its
+   destructor runs after a local declared after it ends. A pointer to a part
+   of an object stored into a part of that same object keeps nothing beyond
+   it. The result of a member function that doesn't declare where it comes
+   from designates its object (``&Local.f_Get()`` refers to ``Local``; a
+   store through ``Map[Key]`` is a store into ``Map``). A copy of a holder
+   (an object copied or moved whole) carries what it holds. A closure of a
+   coroutine given to the cleanup of an async destroy whose awaiter is
+   awaited is run and awaited when the scope ends: it doesn't leave. A
+   call's result by value that can't carry a view (a number, an
+   enumeration, a class holding none, by the type the call is instantiated
+   with) designates nothing, whatever the callee declares of its parameters
+   (``fg_Min(NewLen, CurrentLength)``), and an argument of such a type given
+   by value is never given back; a pointer by value given of a reference to
+   a pointer of that type (``fg_Min(pA, pB)``) is what that pointer points
+   to. A local owner whose ownership leaves before its scope ends
+   (``DMibReleasesOwned``) doesn't end what it owned.
+
    With the option on, what a function RETURNS of such a parameter (a
    reference or pointer to it or to a part of it, through any chain the body
    follows, or an object that holds it) is given back as declared when the
@@ -1945,7 +1987,15 @@ rules of the checks analyse such a function as they do without this rule.
    local holder is judged by what is done with it; stored, returned or given
    to a keeping parameter, the argument is kept there. A closure given so
    doesn't leave by that alone: ``fg_GetLambdaExpression([&] { ... })`` used
-   in the assertion's full expression keeps nothing.
+   in the assertion's full expression keeps nothing. A result awaited
+   (``auto Scope = co_await fg_OnResume([&] { ... });``) is followed into
+   the value the ``co_await`` gives by declarations only: the promise's
+   ``await_transform`` declared ``DMibForwardsArgument`` (or
+   ``DMibReturnsPart()``), an ``operator co_await`` and the awaiter's
+   ``await_resume`` declared ``DMibReturnsPart()`` in the object form (an
+   ``await_resume`` giving ``void`` gives nothing); the awaited value then
+   holds the closure, and is judged as any holder. Otherwise the closure
+   leaves.
 
    At the caller the same declarations decide what a call gives back, no
    body read: the result of a call refers to an argument given to a

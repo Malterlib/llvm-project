@@ -609,10 +609,16 @@ struct CRowFinding {
   const NamedDecl *HandOutVia = nullptr;
   bool bLocalEscapes = false;
   /// Of a change: what else its text says, and of
-  /// EChangeDetail::Holder the holder's member.
+  /// EChangeDetail::Holder the holder's member. Of KeptConstParameters'
+  /// local lifetime (a local of the function, Declared): the local of it
+  /// that holds what refers to it and outlives it.
   EChangeDetail Detail = EChangeDetail::None;
   const NamedDecl *Holder = nullptr;
   bool bHolderOwner = false;
+  /// Of KeptConstParameters' local lifetime: what is kept refers to the
+  /// local (Declared) by a view of it the function forms (its address, a
+  /// reference, a closure's capture), not by what a call gives back of it.
+  bool bLocalView = false;
   /// One defect, one report (the ninth review's message 7): of a removal,
   /// the local the removed object is reached through (its pointer loaded),
   /// and the expression giving the removed operand; of a hand-out, the local

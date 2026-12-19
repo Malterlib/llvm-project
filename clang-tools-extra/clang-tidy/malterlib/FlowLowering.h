@@ -434,6 +434,18 @@ bool keptByLocalObject(const LambdaExpr *Lambda, ASTContext &Context);
 /// alone.
 bool givenIntoResult(const LambdaExpr *Lambda, ASTContext &Context);
 
+/// The local variables that keep \p Lambda's closure object, of a closure
+/// that doesn't leave (KeptConstParameters' local lifetime): the local it
+/// initializes or is assigned to, through what only makes or keeps it (a
+/// `TCFunction` made of it), and each local a name of it is assigned to
+/// (calledOnlyInPlace's names); the local object that keeps it
+/// (keptByLocalObject); the local the result it is given into initializes
+/// (givenIntoResult). Empty when nothing named keeps it (called where it is
+/// written, given to a parameter that runs it in place or when the scope
+/// ends): it ends with the full expression or the scope that makes it.
+llvm::SmallVector<const VarDecl *, 2> closureHolders(const LambdaExpr *Lambda,
+                                                     ASTContext &Context);
+
 /// Whether the coroutine closure \p Lambda runs to completion where it is
 /// used (KeptConstParameters): called where it is written, or kept in a
 /// local of that body whose every name is the object of a call, the result
@@ -442,6 +454,12 @@ bool givenIntoResult(const LambdaExpr *Lambda, ASTContext &Context);
 /// the operand of a `co_await` there. Its frame ends before the function
 /// goes on.
 bool awaitedWhereCalled(const LambdaExpr *Lambda, ASTContext &Context);
+
+/// Whether the coroutine closure \p Lambda is the cleanup argument of an
+/// async destroy (runsAtScopeEnd) whose awaiter is the operand of a
+/// `co_await` (KeptConstParameters): the guard that gives runs it when the
+/// scope ends and awaits it there, so its frame ends before that scope does.
+bool awaitedAtScopeEnd(const LambdaExpr *Lambda, ASTContext &Context);
 
 /// Why \p Root is outside the supported subset, and where (LOWERING.md
 /// §0); a null reason when everything in it is supported.

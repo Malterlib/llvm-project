@@ -1837,11 +1837,27 @@ void CFlowSolver::CImpl::call(CState &S, const FunctionDecl *Callee,
   // (givesArgumentBack), of a call giving an lvalue reference or a pointer
   // (not a move's rvalue reference): what the result designates may be it
   // (KeptConstParameters' lent local).
+  // (An argument of a type that can't carry a view given by value is never
+  // given back.)
+  const auto *Member = dyn_cast_or_null<CXXMethodDecl>(Callee);
+  const unsigned Shift = Form == ECallForm::Call && Member &&
+                                 Member->isImplicitObjectMemberFunction()
+                             ? 1
+                             : 0;
+  auto ByValueViewFree = [&](unsigned iArgument) {
+    if (iArgument < Shift || iArgument - Shift >= Callee->getNumParams())
+      return false;
+    const QualType Parameter =
+        Callee->getParamDecl(iArgument - Shift)->getType();
+    return !Parameter->isReferenceType() && !Parameter->isPointerType() &&
+           !Parameter->isDependentType() && !canReferBack(Parameter, Context);
+  };
   if (Form == ECallForm::Call && Callee &&
       (Callee->getReturnType()->isLValueReferenceType() ||
        Callee->getReturnType()->isPointerType()))
     for (unsigned iArgument = 0; iArgument < Arguments.size(); ++iArgument)
-      if (givesArgumentBack(Callee, iArgument))
+      if (givesArgumentBack(Callee, iArgument) &&
+          !(IR.bLentByDeclaration && ByValueViewFree(iArgument)))
         for (const CTarget Target : Arguments[iArgument].Targets)
           if (Target.kind() == ETarget::Place &&
               Places[Target.id()].Place.Root == ERoot::Local)
@@ -2026,6 +2042,18 @@ void CFlowSolver::CImpl::call(CState &S, const FunctionDecl *Callee,
                       GivenBackLocals.insert(Local);
               }
           }
+        } else if (IR.bLentByDeclaration && !Parameter.isNull() &&
+                   !ResultType.isNull() && Parameter->isReferenceType() &&
+                   !ResultType->isReferenceType() &&
+                   Parameter.getNonReferenceType()->isPointerType() &&
+                   Parameter.getNonReferenceType()
+                           .getCanonicalType()
+                           .getUnqualifiedType() ==
+                       ResultType.getCanonicalType().getUnqualifiedType()) {
+          // (KeptConstParameters: a pointer by value given of a reference to
+          // a pointer of its type is that pointer's value, what it points
+          // to, not the pointer: `fg_Min(pA, pB)`.)
+          Result.join(load(S, Arguments[iArgument]));
         } else if (!Parameter.isNull() &&
                    (Parameter->isReferenceType() ||
                     Parameter->isPointerType()) &&
@@ -2042,6 +2070,28 @@ void CFlowSolver::CImpl::call(CState &S, const FunctionDecl *Callee,
     // A result that may refer to a Stale argument is Stale (an identity-like
     // callee doesn't launder it; reviews/solver-5 S1).
     Result.bStale = derivedStale(Referred);
+  }
+  // (KeptConstParameters: a result by value that can't carry a view, by its
+  // instantiated type (an arithmetic or enumeration value, a class holding
+  // no view), designates nothing, whatever the callee's declarations or a
+  // forward in its body say of what it is given.)
+  if (IR.bLentByDeclaration && Form == ECallForm::Call && Callee) {
+    // (Of the call as written where it is instantiated: the callee's
+    // declared result may name its template's parameters.)
+    const auto *Made = dyn_cast_or_null<CallExpr>(Instruction.Source);
+    const QualType Given = Made ? Made->getType() : Callee->getReturnType();
+    const bool bByValue =
+        Made ? Made->isPRValue() : !Callee->getReturnType()->isReferenceType();
+    if (bByValue && !Given.isNull() && !Given->isPointerType() &&
+        !Given->isVoidType() && !Given->isDependentType() &&
+        !canReferBack(Given, Context)) {
+      CValue Plain;
+      Plain.bStale = Result.bStale;
+      for (const CTarget Target : Result.Targets)
+        if (Target.kind() != ETarget::Place)
+          Plain.add(Target);
+      Result = std::move(Plain);
+    }
   }
   if (ResultObject)
     store(S, *ResultObject, Result);
@@ -3354,6 +3404,14 @@ bool CFlowSolver::givenBackLocal(const Decl *Local) const {
 const CValue *CFlowSolver::keptBy(unsigned Place) const {
   const auto Found = Impl->KeptBy.find(Place);
   return Found == Impl->KeptBy.end() ? nullptr : &Found->second;
+}
+
+const CInstruction *CFlowSolver::siteInstruction(unsigned Site) const {
+  if (!Site || Site >= Impl->Sites.size())
+    return nullptr;
+  const auto [Block, Index] = Impl->Sites[Site];
+  const CBlock &Made = Impl->IR.Blocks[Block];
+  return Index < Made.Instructions.size() ? &Made.Instructions[Index] : nullptr;
 }
 
 bool CFlowSolver::isExact(unsigned Place) const {

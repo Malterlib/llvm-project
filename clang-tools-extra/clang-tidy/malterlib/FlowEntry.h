@@ -85,6 +85,7 @@ struct CEngineFinding {
   flow::EChangeDetail Detail = flow::EChangeDetail::None;
   const NamedDecl *Holder = nullptr;
   bool bHolderOwner = false;
+  bool bLocalView = false;
   const VarDecl *ThroughLocal = nullptr;
   const Stmt *ThroughValue = nullptr;
   /// Of PhaseFlag: moved out (else made again or ended).

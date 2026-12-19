@@ -94,10 +94,12 @@ void g25() { CD Local; CD const *p = &fPart(Local); (void)p->m_V; } // C kept in
 void g27() { CD Local; CD const *p = &Local; g_p = fPointer(p); } // W through a local pointer
 // CHECK-MESSAGES-KEPT: :[[@LINE-1]]:52: warning: 'Local' ends with its scope{{.*}}is kept here (stored where{{.*}}
 
-// A member function returning a part of its object isn't this rule's subject: `this` is no parameter, so neither the
-// member function nor a caller keeping what it gives of a local object is reported.
+// A member function returning a part of its object isn't this rule's subject: `this` is no parameter. A caller keeping
+// what it gives of a local object is (local lifetime): a result that doesn't declare where it comes from designates
+// its object.
 struct CHolder { CD m_D; CD const &f_Get() const { return m_D; } };
-void g26() { CHolder Local; g_p = &Local.f_Get(); } // C not this rule's subject
+void g26() { CHolder Local; g_p = &Local.f_Get(); } // W
+// CHECK-MESSAGES-KEPT: :[[@LINE-1]]:35: warning: 'Local' ends with its scope, but a view of it{{.*}}
 
 // (b') what a call gives is the argument only as declared: a pointer result of a callee given the parameter
 struct CR { int m_V = 0; };
@@ -182,8 +184,9 @@ auto c10(CS const &_p) { return [&]() -> int { return _p.m_p ? 1 : 0; }; } // W 
 // lambda is in place like any other, its explicit object parameter a name of it. A coroutine lambda never is.
 int c12(CS const &_p) { auto fLeft = [&](int _i) -> int { return _p.m_p ? _i : 0; }; auto fOuter = [&]() -> int { return fLeft(1) + fLeft(2); }; return fLeft(3) + fOuter(); } // C called from a closure that is only called
 int c13(CS const &_p) { auto fA = [&]() -> int { return _p.m_p ? 1 : 0; }; auto fB = [&]() -> int { return fA(); }; auto fC = [&]() -> int { return fB(); }; return fC(); } // C a chain
-void c14(CS const &_p) { auto fA = [&]() -> int { return _p.m_p ? 1 : 0; }; auto fB = [&]() -> int { return fA(); }; fg_KeepFunction(fB); } // W the closure calling it leaves
+void c14(CS const &_p) { auto fA = [&]() -> int { return _p.m_p ? 1 : 0; }; auto fB = [&]() -> int { return fA(); }; fg_KeepFunction(fB); } // W the closure calling it leaves; W the local fA it captures
 // CHECK-MESSAGES-KEPT: :[[@LINE-1]]:37: warning: '_p' is given by reference to const{{.*}}is kept here{{.*}}
+// CHECK-MESSAGES-KEPT: :[[@LINE-2]]:88: warning: 'fA' ends with its scope, but a view of it{{.*}}
 int c15(CS const &_p) { auto fA = [&]() -> int { return _p.m_p ? 1 : 0; }; auto fB = [fA]() -> int { return fA(); }; return fB(); } // C copied into a closure that is only called
 int c16(CS const &_p) { auto fA = [&]() -> int { return _p.m_p ? 1 : 0; }; auto fB = [fC = fA]() -> int { return fC(); }; return fB(); } // W an init capture is a new variable, not followed
 // CHECK-MESSAGES-KEPT: :[[@LINE-1]]:36: warning: '_p' is given by reference to const{{.*}}is kept here{{.*}}
@@ -193,8 +196,9 @@ void c19(CS const &_p) { auto fRec = [&](this auto &&_fSelf, int _n) -> int { if
 // CHECK-MESSAGES-KEPT: :[[@LINE-1]]:39: warning: '_p' is given by reference to const{{.*}}is kept here{{.*}}
 int c20(CS const &_p) { return [&](this auto &&_fSelf, int _n) -> int { return _n ? _fSelf(_n - 1) : (_p.m_p ? 1 : 0); }(3); } // C deducing this, called where written
 int c21(CS const &_p) { NMib::NFunction::TCFunction<int (int)> fRec = [&](int _n) -> int { return _n ? fRec(_n - 1) : (_p.m_p ? 1 : 0); }; return fRec(3); } // C a cycle through a local TCFunction
-void c22(CS const &_p) { NMib::NFunction::TCFunction<int (int)> fRec = [&](int _n) -> int { fg_KeepFunction(fRec); return _p.m_p ? 1 : 0; }; fRec(3); } // W it gives itself away
+void c22(CS const &_p) { NMib::NFunction::TCFunction<int (int)> fRec = [&](int _n) -> int { fg_KeepFunction(fRec); return _p.m_p ? 1 : 0; }; fRec(3); } // W it gives itself away; W the local fRec it captures
 // CHECK-MESSAGES-KEPT: :[[@LINE-1]]:73: warning: '_p' is given by reference to const{{.*}}is kept here{{.*}}
+// CHECK-MESSAGES-KEPT: :[[@LINE-2]]:73: warning: 'fRec' ends with its scope, but a view of it{{.*}}
 int c22a(CS const &_p) { auto fRec = [&](this auto &&_fSelf, int _n) -> int { return _p.m_p ? _n : 0; }; return fRec.operator ()(3); } // C deducing this, called by naming its call operator
 int c22b(CS const &_p) { auto fRec = [&](this auto &&_fSelf, int _n) -> int { return _n ? _fSelf.operator ()(_n - 1) : (_p.m_p ? 1 : 0); }; return fRec(3); } // C the same through its explicit object
 int c22c(CS const &_p) { NMib::NFunction::TCFunction<int (int)> fRec; auto fFind = [&](int _n) -> int { return _n ? fRec(_n - 1) : (_p.m_p ? 1 : 0); }; fRec = fFind; return fFind(3); } // C a cycle through a local TCFunction assigned the closure's local

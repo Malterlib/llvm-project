@@ -60,6 +60,8 @@
 // On an intrusive collection held by value: what is linked in it belongs to the object.
 #define DMibOwnsLinked [[clang::annotate("malterlib-owns-linked")]]
 #define DMibUnverified [[clang::annotate("malterlib-unverified")]]
+// On an owner's member function that gives up what the object owns (f_Detach).
+#define DMibReleasesOwned [[clang::annotate("malterlib-releases-owned")]]
 // An integer or pointer parameter of a conversion between integers and addresses whose origin the checks don't follow
 // (fg_UncheckedAddress, fg_UncheckedInteger).
 #define DMibUncheckedAddress [[clang::annotate("malterlib-unchecked-address")]]

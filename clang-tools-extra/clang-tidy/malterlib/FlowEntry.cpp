@@ -499,6 +499,7 @@ CEngineRun runFlowEngine(
         Found.back().Detail = Finding.Detail;
         Found.back().Holder = Finding.Holder;
         Found.back().bHolderOwner = Finding.bHolderOwner;
+        Found.back().bLocalView = Finding.bLocalView;
         Found.back().ThroughLocal = Finding.ThroughLocal;
         Found.back().ThroughValue = Finding.ThroughValue;
         Found.back().bFlagMovedOut = Finding.bFlagMovedOut;

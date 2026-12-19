@@ -309,6 +309,9 @@ public:
   /// the argument itself, or of a parameter whose type names a template
   /// parameter what a copy of its value refers to); null when nothing.
   const CValue *keptBy(unsigned Place) const;
+  /// The instruction of the site \p Site an `unknown` target names (its id),
+  /// or null.
+  const CInstruction *siteInstruction(unsigned Site) const;
   /// Whether \p Place names one EXACT cell (an object the pass decided is
   /// never taken).
   bool isExact(unsigned Place) const;

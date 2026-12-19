@@ -156,7 +156,7 @@ static bool misplacedKind(const Decl *D, StringRef Kind) {
   // (unverifiedFunction).
   if (Kind == AnnotationOwnedPart || Kind == AnnotationOwnsLinked)
     return Parameter || Variable || Function;
-  if (Kind == AnnotationUnverified)
+  if (Kind == AnnotationUnverified || Kind == AnnotationReleasesOwned)
     return Parameter || Variable || Field;
   return false;
 }
@@ -2852,7 +2852,26 @@ void ActorPhaseCheck::reportStatic(const CStaticFinding &Each,
     // caller: kept beyond its life.
     if (Each.Annotation == flow::EAnnotation::KeepsArgument) {
       const auto *Parameter = dyn_cast_or_null<ParmVarDecl>(Each.Declared);
-      if (!flow::carries(Each.Declared, flow::EAnnotation::KeepsArgument))
+      // A local of the function: held by a local that outlives it, or a
+      // view of it the function forms kept.
+      if (!flow::carries(Each.Declared, flow::EAnnotation::KeepsArgument) &&
+          Each.Holder)
+        diag(Each.At, "%0 ends with its scope, but what refers to it is "
+                      "kept here in %1, which is declared in a scope "
+                      "enclosing %0's and can be read after %0 ends; keep "
+                      "it only in what ends no later than %0")
+            << Each.Declared << Each.Holder;
+      else if (!flow::carries(Each.Declared,
+                              flow::EAnnotation::KeepsArgument) &&
+               Each.bLocalView)
+        diag(Each.At, "%0 ends with its scope, but a view of it (its "
+                      "address, a reference to it or to a part of it, a "
+                      "closure that captures it) is %select{returned "
+                      "here|kept here (stored where it can be read after %0 "
+                      "ends, or captured by a closure that leaves)}1; keep "
+                      "it only in what ends no later than %0")
+            << Each.Declared << (Each.Kind == EStaticKind::Unfollowed ? 1 : 0);
+      else if (!flow::carries(Each.Declared, flow::EAnnotation::KeepsArgument))
         diag(Each.At, "%0 ends with its scope, but what a call gives back "
                       "of it by its declaration (a parameter declared "
                       "DMibReturnsPart() or DMibForwardsArgument, a forward) "
@@ -2963,11 +2982,18 @@ void ActorPhaseCheck::reportStatic(const CStaticFinding &Each,
     // parameter declared DMibKeepsArgument carries (by the parameter's
     // instantiated type).
     if (Each.Annotation == flow::EAnnotation::KeepsArgument) {
-      diag(Each.At, "%0 ends with its scope, but what is kept here refers "
-                    "to it (given to a parameter declared DMibKeepsArgument, "
-                    "or an object that keeps it); keep there only what "
-                    "outlives what keeps it")
-          << Each.Declared;
+      if (Each.Holder)
+        diag(Each.At, "%0 ends with its scope, but what refers to it is "
+                      "kept here in %1, which is declared in a scope "
+                      "enclosing %0's and can be read after %0 ends; keep "
+                      "it only in what ends no later than %0")
+            << Each.Declared << Each.Holder;
+      else
+        diag(Each.At, "%0 ends with its scope, but what is kept here refers "
+                      "to it (given to a parameter declared "
+                      "DMibKeepsArgument, or an object that keeps it); keep "
+                      "there only what outlives what keeps it")
+            << Each.Declared;
       return;
     }
     if (Each.Annotation == flow::EAnnotation::ActorEntriesOf) {
