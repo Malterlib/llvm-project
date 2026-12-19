@@ -272,3 +272,12 @@ CPartDerived *m4(DMibReturnsPart() CPartDerived const *_p) { return const_cast<C
 COtherPart const *m5(DMibReturnsPart() CPartDerived const &_r) { return reinterpret_cast<COtherPart const *>(&_r); } // W another object's bytes, also with the option off
 // CHECK-MESSAGES-KEPT: :[[@LINE-1]]:73: warning: 'm5' is declared to return a part of what it is given (D{{.*}}
 // CHECK-MESSAGES-OFF: :[[@LINE-2]]:73: warning: 'm5' is declared to return a part of what it is given (D{{.*}}
+
+// (n) DMibForwardsArgument on a parameter means for this rule what DMibReturnsPart() does (resultRefersToParameter):
+// the result designates the argument (itself, a part of it, or what holds it).
+CD const &n1(DMibForwardsArgument CD const &_r) { return _r; } // C given back as declared
+CD const &n2(DMibForwardsArgument CD const &_x) { return n1(_x); } // C
+CD const &n3(CD const &_x) { return n1(_x); } // W returns what n1 gives back of _x, not declared
+// CHECK-MESSAGES-KEPT: :[[@LINE-1]]:37: warning: '_x' is given by reference to const{{.*}}is returned here{{.*}}
+void n4() { CD Local; g_p = &n1(Local); } // W a local kept through what is given back
+// CHECK-MESSAGES-KEPT: :[[@LINE-1]]:29: warning: 'Local' ends with its scope{{.*}}

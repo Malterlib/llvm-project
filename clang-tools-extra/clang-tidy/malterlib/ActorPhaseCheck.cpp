@@ -2757,7 +2757,8 @@ void ActorPhaseCheck::reportStatic(const CStaticFinding &Each,
       if (!flow::carries(Each.Declared, flow::EAnnotation::KeepsArgument))
         diag(Each.At, "%0 ends with its scope, but what a call gives back "
                       "of it by its declaration (a parameter declared "
-                      "DMibReturnsPart(), a forward) is "
+                      "DMibReturnsPart() or DMibForwardsArgument, a forward) "
+                      "is "
                       "%select{returned here|kept here (stored where it can "
                       "be read after %0 ends, or captured by a closure that "
                       "leaves)}1; keep that result only in local variables, "

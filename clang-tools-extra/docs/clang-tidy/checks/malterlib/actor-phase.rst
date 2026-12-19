@@ -742,8 +742,8 @@ or reference that names the object (``this``, a path) and is then stepped,
 indexed or offset names nothing in the member and object forms of
 ``DMibReturnsPart``. What ``DMibReturnsPart`` returns may be converted by a
 cast that keeps the object: to a base or a derived class, adding or
-removing const (whether const may be removed is
-:doc:`cast-away-const`'s question), or to its own bytes (a pointer to a
+removing const (this verification doesn't judge const: a removal is
+reported by :doc:`cast-away-const` where it is written), or to its own bytes (a pointer to a
 character type, ``std::byte`` or ``void``); not to another type's bytes. A
 by-reference init capture is a local reference made where the lambda is
 made, judged by its initializer there; an init capture is a local declared
@@ -1648,8 +1648,11 @@ rules of the checks analyse such a function as they do without this rule.
 
    With the option on, what a function RETURNS of such a parameter (a
    reference or pointer to it or to a part of it, through any chain the body
-   follows) is given back as declared when the parameter is declared
-   ``DMibReturnsPart()``, or the function is a move or forward (the standard
+   follows, or an object that holds it) is given back as declared when the
+   parameter is declared ``DMibReturnsPart()`` or ``DMibForwardsArgument``
+   (the same for this rule: the result designates what the argument does,
+   whether it is a part of the argument or contains it), or the function is
+   a move or forward (the standard
    ones, ``MoveFunctions``, ``ForwardFunctions``: those need no annotation);
    without that it is reported as returned, the answer being
    ``DMibReturnsPart()`` on the parameter. A copy returned by value returns
