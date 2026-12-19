@@ -1148,6 +1148,29 @@ callers get that, never a part. On a template member whose result is ``void``
 in an instantiation either declaration means nothing there and is no misuse;
 written ``void``, it is one.
 
+**DMibAdvancesWithin** (``[[clang::annotate("malterlib-advances-within")]]``;
+on a parameter that is a reference, or a pointer, to a pointer that isn't
+const, of a function that isn't a coroutine or a lambda): what the function
+leaves in that pointer is a part of what it held when the function was
+called, a parse step advancing a cursor. At the caller the pointer variable
+designates after the call what it designated before, so a cursor made from a
+parameter declared ``DMibReturnsPart()`` and advanced by such a call is still
+a part of it when returned, and is still kept as the argument when stored
+(:option:`KeptConstParameters`); given to a call that isn't declared so, the
+variable holds what can't be told, as for any call. In the function every
+store into the pointer is verified, where ``DMibReturnsPart()``'s is: null,
+the value it held (a load of it), a step of one (pointer arithmetic), the
+address of a part of what one points to, a conversion of one to a base or
+adding const, the arms of a conditional of such, a local pointer all of whose
+stores are, or the result of a function declared to give a part of what it is
+given, given one. Otherwise it is reported: "what is stored into it here may
+not be within what it held". It may be given on only to a parameter declared
+``DMibAdvancesWithin`` or to one that only reads it (a pointer to const
+pointer), and nothing may keep its address (a store of it, a closure's
+capture, a return): reported too. On a parameter that is another type, in a
+coroutine, on a lambda's parameter, or on a variable, a member or a function,
+it is a misuse and credits nothing.
+
 A parameter that is a reference to a
 pointer declared ``DMibStaticStorage``, ``void fg_Set(DMibStaticStorage
 CPlain const *&_rp)``, refers to a pointer declared so: it is bound only to

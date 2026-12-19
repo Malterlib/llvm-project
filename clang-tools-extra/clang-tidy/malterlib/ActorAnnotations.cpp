@@ -1202,6 +1202,26 @@ bool uncheckedAddressParameter(const ParmVarDecl *Parameter) {
                                    AnnotationUncheckedAddress);
 }
 
+bool advancesWithinType(QualType Type) {
+  if (Type.isNull())
+    return false;
+  if (Type->isDependentType())
+    return true;
+  if (!Type->isReferenceType() && !Type->isPointerType())
+    return false;
+  const QualType Held = Type->getPointeeType();
+  return Held->isPointerType() && !Held.isConstQualified();
+}
+
+bool advancesWithinParameter(const FunctionDecl *Function,
+                             unsigned iParameter) {
+  return Function && iParameter < Function->getNumParams() &&
+         !isLambdaFunction(Function) &&
+         advancesWithinType(Function->getParamDecl(iParameter)->getType()) &&
+         parameterFact(Function, iParameter, AnnotationAdvancesWithin) &&
+         !mayBeCoroutine(Function);
+}
+
 bool ownedPartMember(const FieldDecl *Field) {
   return Field && statedFact(Field, AnnotationOwnedPart) &&
          ownedPartCandidate(Field);

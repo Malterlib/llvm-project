@@ -65,6 +65,9 @@
 // An integer or pointer parameter of a conversion between integers and addresses whose origin the checks don't follow
 // (fg_UncheckedAddress, fg_UncheckedInteger).
 #define DMibUncheckedAddress [[clang::annotate("malterlib-unchecked-address")]]
+// A parameter that is a reference or a pointer to a pointer that isn't const: what the function leaves in that pointer is
+// a part of what it held when called (a parse step advancing a cursor).
+#define DMibAdvancesWithin [[clang::annotate("malterlib-advances-within")]]
 
 namespace std
 {

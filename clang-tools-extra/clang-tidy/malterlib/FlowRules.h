@@ -92,6 +92,11 @@ enum class EAnnotation : uint8_t {
   /// is done with it; at every boundary the receiving declaration decides
   /// (CVerification::localUses).
   LocalEntries,
+  /// `DMibAdvancesWithin` on a parameter that is a reference or a pointer to
+  /// a pointer that isn't const: every store into that pointer, in the
+  /// annotated body, is a part of the value it held when the function was
+  /// called (a step of it, a part of it by a declared call).
+  AdvancesWithin,
 };
 
 /// The cell of the table a row is in (CONTRACTS.md §2).
@@ -266,6 +271,11 @@ enum class EProof : uint8_t {
   /// write into memory judged where it is made; the solver makes nothing of
   /// these rows.
   NotGivenBack,
+  /// Of each parameter declared `DMibAdvancesWithin`: each store into the
+  /// pointer it refers to, or points to, is within what that pointer held on
+  /// entry, and it is given only to what is declared so; the solver makes
+  /// nothing of these rows.
+  AdvancesWithin,
   /// Every use of Kept(f) in the annotated body consumed by a vouching callee
   /// or an awaited call (SOLVER.md §9h): its copies, moves and forwards
   /// followed on the IR's def-use alone; the solver makes nothing of these
@@ -329,6 +339,9 @@ llvm::ArrayRef<CRow> returnsPartRows();
 /// body at each return and at each write where the caller can read it after
 /// the call (its credit is the entries rule's, not built here).
 llvm::ArrayRef<CRow> notGivenBackRows();
+/// The rows of `DMibAdvancesWithin`: the verification of the function's own
+/// body at each write into the pointer a parameter declared so refers to.
+llvm::ArrayRef<CRow> advancesWithinRows();
 /// The rows of `DMibKeepsGivenFunction`, as CONTRACTS.md §2.6 states them:
 /// the verification of the function's own body (verified by
 /// malterlib-coroutine-lambda-call; the credit side is the crediting checks').

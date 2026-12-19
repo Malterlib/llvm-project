@@ -136,7 +136,7 @@ static bool misplacedKind(const Decl *D, StringRef Kind) {
   if (Kind == AnnotationReturnsPart || Kind == AnnotationKeepsGivenFunction ||
       Kind == AnnotationReturnsReachable)
     return Variable || Field;
-  if (Kind == AnnotationNotGivenBack)
+  if (Kind == AnnotationNotGivenBack || Kind == AnnotationAdvancesWithin)
     return Variable || Field || Function;
   if (Kind == AnnotationReturnsThreadLocal ||
       Kind == AnnotationReturnsGivenThreadLocal)
@@ -981,6 +981,11 @@ void ActorPhaseCheck::check(const MatchFinder::MatchResult &Result) {
            "misuse: its object is the closure, which its callers don't give, "
            "so nothing is credited; declare the parameter it is reached from "
            "instead");
+    if (annotatedLambda(Lambda, AnnotationAdvancesWithin))
+      diag(Lambda->getBeginLoc(),
+           "a parameter of a lambda is declared DMibAdvancesWithin, which on "
+           "a lambda is a misuse: its body isn't verified as a function's, so "
+           "nothing is credited; declare a named function so instead");
     if (annotatedLambda(Lambda, AnnotationNotGivenBack))
       diag(Lambda->getBeginLoc(),
            "a parameter of a lambda is declared not to be given back "
@@ -1776,6 +1781,37 @@ void ActorPhaseCheck::check(const MatchFinder::MatchResult &Result) {
              "it so there")
             << Function;
     }
+  // DMibAdvancesWithin on a parameter (§4): only a reference or a pointer to
+  // a pointer that isn't const, of a function that isn't a coroutine. Decided
+  // on what clang made, reported once at the written parameter.
+  if (const auto *Parameter =
+          Result.Nodes.getNodeAs<ParmVarDecl>("annotatedParameter");
+      Parameter && writtenAnnotation(Parameter, AnnotationAdvancesWithin))
+    if (const auto *Function =
+            dyn_cast<FunctionDecl>(Parameter->getDeclContext());
+        Function && !isLambdaFunction(Function)) {
+      const FunctionDecl *Written = Function->getTemplateInstantiationPattern();
+      const unsigned Index = Parameter->getFunctionScopeIndex();
+      const ParmVarDecl *WrittenParameter =
+          Written && Index < Written->getNumParams()
+              ? Written->getParamDecl(Index)
+              : Parameter;
+      if (const FunctionDecl *Misused = coroutineMisuseAt(Function)) {
+        if (Once(WrittenParameter, 22))
+          diag(WrittenParameter->getLocation(),
+               "%0 is declared DMibAdvancesWithin, but %1 is a coroutine, on "
+               "which that is a misuse: what it does to the pointer crosses a "
+               "suspension before the caller sees it, so nothing is credited")
+              << WrittenParameter << Misused;
+      } else if (!advancesWithinType(Parameter->getType())) {
+        if (Once(WrittenParameter, 23))
+          diag(WrittenParameter->getLocation(),
+               "%0 is declared DMibAdvancesWithin, but it is %1, not a "
+               "reference or a pointer to a pointer that isn't const, which "
+               "the annotation is for: it credits nothing")
+              << WrittenParameter << Parameter->getType();
+      }
+    }
   for (const char *Bound : {"annotatedField", "annotatedParameter"})
     if (const auto *Declared = Result.Nodes.getNodeAs<DeclaratorDecl>(Bound);
         Declared &&
@@ -2435,10 +2471,10 @@ void ActorPhaseCheck::runNewEngine(ASTContext &Context) {
   flow::CLocalEntriesConfig LocalEntries;
   LocalEntries.Lists = &PhaseLists;
   const llvm::ArrayRef<flow::CRow> Rules[] = {
-      flow::staticStorageRows(), flow::actorEntriesOfRows(),
-      flow::returnsPartRows(),   flow::notGivenBackRows(),
-      flow::fixedMemberRows(),   flow::localEntriesRows(),
-      flow::keptArgumentRows()};
+      flow::staticStorageRows(),  flow::actorEntriesOfRows(),
+      flow::returnsPartRows(),    flow::notGivenBackRows(),
+      flow::advancesWithinRows(), flow::fixedMemberRows(),
+      flow::localEntriesRows(),   flow::keptArgumentRows()};
   // (The axiom's row only with its option.)
   const size_t nRules = KeptConstParameters ? std::size(Rules)
                                             : std::size(Rules) - 1;
@@ -2454,6 +2490,7 @@ void ActorPhaseCheck::runNewEngine(ASTContext &Context) {
           return creditedEntryCleared(Finding.Declared) != nullptr;
         case flow::EAnnotation::ReturnsPart:
         case flow::EAnnotation::NotGivenBack:
+        case flow::EAnnotation::AdvancesWithin:
         case flow::EAnnotation::SetInConstructor:
         case flow::EAnnotation::ConstMember:
           return flow::carries(Finding.Declared, Finding.Annotation);
@@ -2933,6 +2970,31 @@ void ActorPhaseCheck::reportStatic(const CStaticFinding &Each,
             << (Function ? static_cast<const NamedDecl *>(Function)
                          : Each.Declared)
             << Each.Declared;
+      return;
+    }
+    if (Each.Annotation == flow::EAnnotation::AdvancesWithin) {
+      const auto *Parameter = dyn_cast_or_null<ParmVarDecl>(Each.Declared);
+      const auto *Function =
+          Parameter ? dyn_cast<FunctionDecl>(Parameter->getDeclContext())
+                    : nullptr;
+      if (Each.Kind == EStaticKind::Unfollowed)
+        diag(Each.At, "%0 is declared to be advanced within what it held "
+                      "(DMibAdvancesWithin) by %1, but here it is given to "
+                      "what isn't declared so, or kept where it can be "
+                      "written through; give it only to parameters declared "
+                      "DMibAdvancesWithin or by reference to const")
+            << Each.Declared
+            << (Function ? static_cast<const NamedDecl *>(Function)
+                         : Each.Declared);
+      else
+        diag(Each.At, "%0 is declared DMibAdvancesWithin, but what is stored "
+                      "into it here may not be within what it held when %1 "
+                      "was called; store only null, a step of it (pointer "
+                      "arithmetic), or a part of it by a function declared "
+                      "to give one")
+            << Each.Declared
+            << (Function ? static_cast<const NamedDecl *>(Function)
+                         : Each.Declared);
       return;
     }
     CVerifyFinding Finding;

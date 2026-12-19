@@ -122,6 +122,16 @@ llvm::ArrayRef<CRow> notGivenBackRows() {
   return Rows;
 }
 
+llvm::ArrayRef<CRow> advancesWithinRows() {
+  // Each write into the pointer a parameter declared so refers to, in the
+  // function's own body; (1), (3) and (4) are n/a for the verification.
+  static const CRow Rows[] = {
+      {EAnnotation::AdvancesWithin, ECell::Sink, ESite::Kept,
+       ESynthetic::Static, EProof::AdvancesWithin},
+  };
+  return Rows;
+}
+
 llvm::ArrayRef<CRow> keepsGivenFunctionRows() {
   // CONTRACTS.md §2.6: (1) the kept parameter's value carries Kept(f) in the
   // annotated body (a coroutine's taken by value); (2) it may only be given
@@ -205,6 +215,8 @@ llvm::StringRef annotationName(EAnnotation Annotation) {
     return "DMibReturnsPart";
   case EAnnotation::NotGivenBack:
     return "DMibNotGivenBack";
+  case EAnnotation::AdvancesWithin:
+    return "DMibAdvancesWithin";
   case EAnnotation::KeepsGivenFunction:
     return "DMibKeepsGivenFunction";
   case EAnnotation::RunsGivenFunctionInPlace:
@@ -233,6 +245,7 @@ llvm::ArrayRef<EAnnotation> ruleAnnotations(EAnnotation Annotation) {
       EAnnotation::ReturnsThreadLocal, EAnnotation::ReturnsGivenThreadLocal};
   static const EAnnotation Part[] = {EAnnotation::ReturnsPart};
   static const EAnnotation NotGivenBack[] = {EAnnotation::NotGivenBack};
+  static const EAnnotation Advances[] = {EAnnotation::AdvancesWithin};
   static const EAnnotation Keeps[] = {EAnnotation::KeepsGivenFunction};
   static const EAnnotation InPlace[] = {EAnnotation::RunsGivenFunctionInPlace};
   static const EAnnotation Fixed[] = {EAnnotation::SetInConstructor,
@@ -253,6 +266,8 @@ llvm::ArrayRef<EAnnotation> ruleAnnotations(EAnnotation Annotation) {
     return Part;
   case EAnnotation::NotGivenBack:
     return NotGivenBack;
+  case EAnnotation::AdvancesWithin:
+    return Advances;
   case EAnnotation::KeepsGivenFunction:
     return Keeps;
   case EAnnotation::RunsGivenFunctionInPlace:
@@ -502,6 +517,18 @@ bool carries(const Decl *Declared, EAnnotation Annotation) {
   case EAnnotation::KeepsArgument:
     return keptArgumentSubject(Declared);
   // A parameter declared so, not a misuse (§4); a function with one.
+  // A parameter declared so, not a misuse (§4); a function with one.
+  case EAnnotation::AdvancesWithin:
+    if (const auto *Parameter = dyn_cast<ParmVarDecl>(Declared))
+      return isa_and_nonnull<FunctionDecl>(Parameter->getDeclContext()) &&
+             advancesWithinParameter(
+                 cast<FunctionDecl>(Parameter->getDeclContext()),
+                 Parameter->getFunctionScopeIndex());
+    if (const auto *Function = dyn_cast<FunctionDecl>(Declared))
+      for (unsigned i = 0; i < Function->getNumParams(); ++i)
+        if (advancesWithinParameter(Function, i))
+          return true;
+    return false;
   case EAnnotation::NotGivenBack:
     if (const auto *Parameter = dyn_cast<ParmVarDecl>(Declared))
       return isa_and_nonnull<FunctionDecl>(Parameter->getDeclContext()) &&
@@ -601,6 +628,9 @@ bool declaredWith(const Decl *Declared, EAnnotation Annotation) {
   case EAnnotation::NotGivenBack:
     return isa_and_nonnull<ParmVarDecl>(Declared) &&
            writtenWith(Declared, AnnotationNotGivenBack);
+  case EAnnotation::AdvancesWithin:
+    return isa_and_nonnull<ParmVarDecl>(Declared) &&
+           writtenWith(Declared, AnnotationAdvancesWithin);
   // What the axiom is checked on.
   case EAnnotation::KeepsArgument:
     return keptArgumentSubject(Declared);
@@ -1690,6 +1720,26 @@ private:
   /// unknown code is given), each judged own (the Kept row): reported at
   /// the write otherwise.
   void kept(const CInstruction &Instruction);
+  /// `DMibAdvancesWithin`: what \p Instruction (a store, a call or another
+  /// use of the pointer) does to the pointer that each parameter of the
+  /// function declared so refers to, or points to: every store is within what
+  /// the pointer held on entry (advancedProven), it is given only to a
+  /// parameter declared so or one that only reads it, and nothing else names
+  /// it.
+  void advances(const CInstruction &Instruction);
+  /// \p Operand names the pointer \p Slot (a reference to a pointer, or a
+  /// pointer to one) refers to or points to: as the place itself (a store's
+  /// target), or by its address (an argument).
+  bool advancesSlot(const COperand &Operand, const ParmVarDecl *Slot,
+                    bool bAddress);
+  /// \p Operand's value is null, or within what the pointer \p Slot held on
+  /// entry: a load of it, a step of one (pointer arithmetic), the address of
+  /// a part of what one points to, a conversion to a base or adding const of
+  /// one, a conditional's arms, a call declared to give a part of what it is
+  /// given that is, a local pointer all of whose stores are (\p Locals: the
+  /// ones being judged, assumed).
+  bool advancedProven(const COperand &Operand, const ParmVarDecl *Slot,
+                      CProofs &Seen, llvm::DenseSet<unsigned> &Locals);
   /// Whether the write \p Write is own; of one that isn't, the operand
   /// reported (\p iOperand, ~0u: the instruction).
   struct COwnWrite;
@@ -8816,6 +8866,303 @@ void CVerification::kept(const CInstruction &Instruction) {
       if (!ownWrite(Write, iOperand))
         report(CRowFinding::EKind::Unfollowed, Instruction, iOperand,
                Parameter, EAnnotation::NotGivenBack);
+    }
+  }
+}
+
+// `DMibAdvancesWithin`.
+
+bool CVerification::advancesSlot(const COperand &Operand,
+                                 const ParmVarDecl *Slot, bool bAddress) {
+  const bool bReference = Slot->getType()->isReferenceType();
+  auto IsPlace = [&](const COperand &Of) {
+    return (Of.Kind == EOperand::Place || Of.Kind == EOperand::Address ||
+            Of.Kind == EOperand::Object) &&
+           Solver.place(Of.Id).Root == ERoot::ParamReferent &&
+           Solver.place(Of.Id).Path.empty() &&
+           rootDeclaration(Solver.place(Of.Id)) == Slot;
+  };
+  // The pointer parameter's own value (a load of it): the slot's address.
+  auto IsPointer = [&](const COperand &Of) {
+    const CInstruction *Made = definition(Of);
+    return Made && Made->Op == EOp::Load &&
+           (Made->Target.Kind == EOperand::Place ||
+            Made->Target.Kind == EOperand::Address) &&
+           Solver.place(Made->Target.Id).Root == ERoot::Local &&
+           Solver.place(Made->Target.Id).Path.empty() &&
+           declarationNamed(Solver.place(Made->Target.Id)) == Slot;
+  };
+  auto IsLvalue = [&](const COperand &Of) {
+    if (bReference)
+      return IsPlace(Of);
+    const CInstruction *Made = definition(Of);
+    return Made && Made->Op == EOp::Deref && IsPointer(Made->Target);
+  };
+  if (!bAddress)
+    return IsLvalue(Operand);
+  if (bReference ? IsPlace(Operand) : IsPointer(Operand))
+    return true;
+  const CInstruction *Made = definition(Operand);
+  return Made && Made->Op == EOp::Addr && IsLvalue(Made->Target);
+}
+
+bool CVerification::advancedProven(const COperand &Operand,
+                                   const ParmVarDecl *Slot, CProofs &Seen,
+                                   llvm::DenseSet<unsigned> &Locals) {
+  switch (Operand.Kind) {
+  case EOperand::Null:
+    return true;
+  case EOperand::Place:
+  case EOperand::Address:
+  case EOperand::Object:
+  case EOperand::None:
+  case EOperand::Function:
+  case EOperand::Number:
+  case EOperand::Unknown:
+    return false;
+  case EOperand::Register:
+    break;
+  }
+  if (const auto Asked = Seen.find(Operand.Id); Asked != Seen.end())
+    return Asked->second;
+  Seen[Operand.Id] = false;
+  const auto It = Definitions.find(Operand.Id);
+  if (It == Definitions.end())
+    return false;
+  storesByPlace();
+  for (const auto &[Block, Index] : It->second) {
+    const CInstruction &Made = IR.Blocks[Block].Instructions[Index];
+    bool bProven = false;
+    switch (Made.Op) {
+    case EOp::Load:
+      if (advancesSlot(Made.Target, Slot, false)) {
+        bProven = true;
+        break;
+      }
+      // A local pointer, all of whose stores are within.
+      if ((Made.Target.Kind == EOperand::Place ||
+           Made.Target.Kind == EOperand::Address) &&
+          localCandidate(Made.Target.Id)) {
+        const unsigned Place = Made.Target.Id;
+        if (Locals.contains(Place)) {
+          bProven = true;
+          break;
+        }
+        Locals.insert(Place);
+        bProven = true;
+        for (const COperand &Stored : StoresInto.lookup(Place))
+          bProven = bProven && advancedProven(Stored, Slot, Seen, Locals);
+        for (const COperand &Stored : Initializers.lookup(Place))
+          bProven = bProven && advancedProven(Stored, Slot, Seen, Locals);
+        Locals.erase(Place);
+      }
+      break;
+    case EOp::PtrAdd:
+      bProven = !Made.Operands.empty() &&
+                advancedProven(Made.Operands[0], Slot, Seen, Locals);
+      break;
+    case EOp::Pointer:
+      switch (static_cast<EPointer>(Made.Kind)) {
+      case EPointer::Base:
+      case EPointer::Const:
+      case EPointer::Derived:
+      case EPointer::Unconst:
+        bProven = advancedProven(Made.Operands.empty() ? Made.Target
+                                                       : Made.Operands[0],
+                                 Slot, Seen, Locals);
+        break;
+      case EPointer::Bits:
+      case EPointer::Dynamic:
+      case EPointer::OrNull:
+      case EPointer::FromInt:
+      case EPointer::ToInt:
+        break;
+      }
+      break;
+    case EOp::Addr: {
+      // `&*p`, `&p[i]`, `&p->m_Member`: the address of a part of what a value
+      // within points to.
+      COperand At = Made.Target;
+      for (int Depth = 0; Depth < 16 && At.Kind == EOperand::Register;
+           ++Depth) {
+        const CInstruction *Step = definition(At);
+        if (!Step)
+          break;
+        if (Step->Op == EOp::Deref || Step->Op == EOp::Base ||
+            Step->Op == EOp::Element) {
+          At = Step->Target;
+          continue;
+        }
+        if (Step->Op == EOp::Field) {
+          const auto *Field = dyn_cast_or_null<FieldDecl>(Step->Declaration);
+          if (!Field || Field->getType()->isReferenceType())
+            break;
+          At = Step->Target;
+          continue;
+        }
+        break;
+      }
+      // (Not an `&` of a bare place, nor of a step that wasn't made of a
+      // value.)
+      bProven = At.Kind == EOperand::Register && At.Id != Made.Target.Id &&
+                advancedProven(At, Slot, Seen, Locals);
+      break;
+    }
+    case EOp::Move:
+      bProven = !Made.Operands.empty() &&
+                llvm::all_of(Made.Operands, [&](const COperand &Arm) {
+                  return (Arm.Kind == EOperand::Register &&
+                          !Definitions.contains(Arm.Id)) ||
+                         advancedProven(Arm, Slot, Seen, Locals);
+                });
+      break;
+    case EOp::Call: {
+      // A function declared to give a part of what it is given, given a
+      // value within (composition by declaration).
+      const auto *Callee = dyn_cast_or_null<FunctionDecl>(Made.Declaration);
+      if (!Callee || callNotNamed(static_cast<ECall>(Made.Kind)))
+        break;
+      if (const COperand *Moved = movedArgument(Operand)) {
+        bProven = advancedProven(*Moved, Slot, Seen, Locals);
+        break;
+      }
+      const auto *Method = dyn_cast<CXXMethodDecl>(Callee);
+      const unsigned Offset =
+          Method && Method->isImplicitObjectMemberFunction() ? 1 : 0;
+      bool bAny = false;
+      bool bAll = true;
+      if (returnsPartOfObject(Callee)) {
+        bAny = true;
+        bAll = !Made.Operands.empty() &&
+               advancedProven(Made.Operands[0], Slot, Seen, Locals);
+      }
+      for (unsigned i = 0; bAll && i < Callee->getNumParams(); ++i)
+        if (returnsPartOfParameter(Callee, i)) {
+          bAny = true;
+          bAll = i + Offset < Made.Operands.size() &&
+                 advancedProven(Made.Operands[i + Offset], Slot, Seen, Locals);
+        }
+      bProven = bAny && bAll;
+      break;
+    }
+    case EOp::Field:
+    case EOp::Base:
+    case EOp::Element:
+    case EOp::Deref:
+    case EOp::Construct:
+    case EOp::Store:
+    case EOp::Compute:
+    case EOp::MkClosure:
+    case EOp::Suspend:
+    case EOp::Ret:
+    case EOp::Coret:
+    case EOp::RampRet:
+    case EOp::Throw:
+    case EOp::InitDone:
+    case EOp::Decl:
+    case EOp::Ends:
+    case EOp::Unwound:
+    case EOp::EndLife:
+    case EOp::Param:
+    case EOp::CatchParam:
+    case EOp::Default:
+    case EOp::FormFn:
+    case EOp::Point:
+    case EOp::Unknown:
+      break;
+    }
+    if (!bProven)
+      return false;
+  }
+  Seen[Operand.Id] = true;
+  return true;
+}
+
+void CVerification::advances(const CInstruction &Instruction) {
+  if (!hasRow(Rows, EAnnotation::AdvancesWithin, ECell::Sink, ESite::Kept))
+    return;
+  const auto *Function = dyn_cast_or_null<FunctionDecl>(IR.Owner);
+  if (!Function || IR.Kind != ERootKind::Function)
+    return;
+  for (unsigned iSlot = 0; iSlot < Function->getNumParams(); ++iSlot) {
+    if (!advancesWithinParameter(Function, iSlot))
+      continue;
+    const ParmVarDecl *Slot = Function->getParamDecl(iSlot);
+    // A pointer parameter that is itself reassigned names another pointer:
+    // not followed.
+    if (!Slot->getType()->isReferenceType()) {
+      storesByPlace();
+      bool bKept = true;
+      for (const auto &[Place, Stored] : StoresInto)
+        if (Solver.place(Place).Root == ERoot::Local &&
+            Solver.place(Place).Path.empty() &&
+            declarationNamed(Solver.place(Place)) == Slot)
+          bKept = false;
+      if (!bKept) {
+        report(CRowFinding::EKind::Unfollowed, Instruction, 0, Slot,
+               EAnnotation::AdvancesWithin);
+        continue;
+      }
+    }
+    switch (Instruction.Op) {
+    case EOp::Store: {
+      if (Instruction.Operands.empty())
+        break;
+      if (advancesSlot(Instruction.Target, Slot, false)) {
+        CProofs Seen;
+        llvm::DenseSet<unsigned> Locals;
+        if (!advancedProven(Instruction.Operands[0], Slot, Seen, Locals))
+          report(CRowFinding::EKind::Unproven, Instruction, 0, Slot,
+                 EAnnotation::AdvancesWithin);
+      }
+      // Its address stored somewhere: written through there, not followed.
+      if (advancesSlot(Instruction.Operands[0], Slot, true))
+        report(CRowFinding::EKind::Unfollowed, Instruction, 0, Slot,
+               EAnnotation::AdvancesWithin);
+      break;
+    }
+    case EOp::Call:
+    case EOp::Construct: {
+      const auto *Callee =
+          dyn_cast_or_null<FunctionDecl>(Instruction.Declaration);
+      const auto *Method = dyn_cast_or_null<CXXMethodDecl>(Callee);
+      const unsigned Offset =
+          Method && Method->isImplicitObjectMemberFunction() &&
+                  !isa<CXXConstructorDecl>(Method)
+              ? 1
+              : 0;
+      for (unsigned k = 0; k < Instruction.Operands.size(); ++k) {
+        if (!advancesSlot(Instruction.Operands[k], Slot, true))
+          continue;
+        // Given to a parameter declared so, or one that only reads it (a
+        // reference or a pointer to a pointer to const, by value).
+        bool bAllowed = false;
+        if (Callee && !callNotNamed(static_cast<ECall>(Instruction.Kind)) &&
+            k >= Offset && k - Offset < Callee->getNumParams()) {
+          const unsigned iParameter = k - Offset;
+          const QualType Type = Callee->getParamDecl(iParameter)->getType();
+          bAllowed = advancesWithinParameter(Callee, iParameter) ||
+                     ((Type->isReferenceType() || Type->isPointerType()) &&
+                      Type->getPointeeType().isConstQualified());
+        }
+        if (!bAllowed)
+          report(CRowFinding::EKind::Unfollowed, Instruction, k, Slot,
+                 EAnnotation::AdvancesWithin);
+      }
+      break;
+    }
+    case EOp::MkClosure:
+    case EOp::Ret:
+    case EOp::Coret:
+    case EOp::RampRet:
+    case EOp::Throw:
+      for (unsigned k = 0; k < Instruction.Operands.size(); ++k)
+        if (advancesSlot(Instruction.Operands[k], Slot, true))
+          report(CRowFinding::EKind::Unfollowed, Instruction, k, Slot,
+                 EAnnotation::AdvancesWithin);
+      break;
+    default:
+      break;
     }
   }
 }
@@ -20963,6 +21310,9 @@ void CVerification::visit(unsigned Block, unsigned Index, CState &S) {
   default:
     break;
   }
+  // `DMibAdvancesWithin`: what this instruction does to the pointer a
+  // parameter declared so refers to.
+  advances(Instruction);
   switch (Instruction.Op) {
   case EOp::Store:
     store(Instruction, S);

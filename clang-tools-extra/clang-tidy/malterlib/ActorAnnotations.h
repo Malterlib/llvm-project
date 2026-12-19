@@ -123,6 +123,13 @@ inline constexpr llvm::StringLiteral AnnotationUnverified =
 /// the cast of that parameter is no site of malterlib-cast-away-const.
 inline constexpr llvm::StringLiteral AnnotationUncheckedAddress =
     "malterlib-unchecked-address";
+/// On a parameter that is a reference or a pointer to a pointer that isn't
+/// const (DMibAdvancesWithin): what the function leaves in that pointer is a
+/// part of what it held when the function was called. A caller's pointer
+/// variable designates after the call what it designated before; the
+/// function's body is verified against it.
+inline constexpr llvm::StringLiteral AnnotationAdvancesWithin =
+    "malterlib-advances-within";
 /// On a data member of pointer type (or an array of pointers): what it points
 /// to belongs to the object, living at least as long as the object holds it
 /// (unique or shared ownership), and is a part of it for every rule
@@ -299,6 +306,16 @@ bool unverifiedFunction(const FunctionDecl *Function);
 /// Whether \p Parameter, or the parameter of the template it is made from,
 /// is declared `DMibUncheckedAddress` (on any declaration of its function).
 bool uncheckedAddressParameter(const ParmVarDecl *Parameter);
+/// Whether the parameter \p iParameter of \p Function is declared
+/// `DMibAdvancesWithin` (on any declaration of it or what it was
+/// instantiated from) and not a misuse: a reference, or a pointer, to a
+/// pointer that isn't const (advancesWithinType), of a function that isn't a
+/// lambda's call operator or a coroutine.
+bool advancesWithinParameter(const FunctionDecl *Function, unsigned iParameter);
+/// Whether \p Type, the type of a parameter, is a reference or a pointer to a
+/// pointer that isn't const (or depends on a template parameter): what
+/// `DMibAdvancesWithin` is for.
+bool advancesWithinType(QualType Type);
 /// Whether \p Field, or the member it is instantiated from, is declared
 /// `DMibOwnedPart`.
 bool ownedPartMember(const FieldDecl *Field);

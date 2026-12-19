@@ -7,6 +7,7 @@
 //===----------------------------------------------------------------------===//
 
 #include "FlowCells.h"
+#include "ActorAnnotations.h"
 #include "CheckedAccess.h"
 #include "FlowLowering.h"
 #include "FlowSolver.h"
@@ -629,7 +630,35 @@ private:
   bool lentForTheCall(const CInstruction &Made, unsigned iOperand,
                       unsigned Object, const FunctionDecl *Callee,
                       ECallForm Form) const;
+  /// Whether the whole pointer local \p Object is given by its address to a
+  /// parameter declared `DMibAdvancesWithin` of the direct call \p Made, whose
+  /// result can't refer to it: what the callee leaves in it is a part of what
+  /// it held, so it keeps its designations and stays EXACT.
+  bool advancedByTheCall(const CInstruction &Made, unsigned iOperand,
+                         unsigned Object, const FunctionDecl *Callee) const;
 };
+
+bool CCellPass::advancedByTheCall(const CInstruction &Made, unsigned iOperand,
+                                  unsigned Object,
+                                  const FunctionDecl *Callee) const {
+  const unsigned Place = Plan.Objects[Object].Place;
+  if (!Callee || iOperand >= DiscardedResultBit || Place >= IR.Places.size() ||
+      Made.Operands[iOperand].Kind != EOperand::Address ||
+      Made.Operands[iOperand].Id != Place ||
+      Plan.Objects[Object].Type.isNull() ||
+      !Plan.Objects[Object].Type->isPointerType())
+    return false;
+  const auto *Method = dyn_cast<CXXMethodDecl>(Callee);
+  const unsigned Offset =
+      Method && Method->isImplicitObjectMemberFunction() ? 1 : 0;
+  if (iOperand < Offset || !advancesWithinParameter(Callee, iOperand - Offset))
+    return false;
+  const CCallContract Contract =
+      Contracts.contractOf(Callee, Made.Operands.size(), ECallForm::Call);
+  return !resultMayReferToOperand(Contracts, Contract, Callee, ECallForm::Call,
+                                  Callee->getReturnType(), iOperand,
+                                  {Plan.Objects[Object].Type}, Context, Types);
+}
 
 bool CCellPass::lentForTheCall(const CInstruction &Made, unsigned iOperand,
                                unsigned Object, const FunctionDecl *Callee,
@@ -1223,6 +1252,10 @@ void CCellPass::classify(unsigned Block, unsigned Index) {
         // (f) a local lent for the call alone, by reference to const to a
         // callee that doesn't keep it (keptBeyondCall).
         if (lentForTheCall(Made, iOperand, Object, Callee, ECallForm::Call))
+          continue;
+        // (g) a pointer local given to a parameter declared
+        // DMibAdvancesWithin: what is left in it is a part of what it held.
+        if (advancedByTheCall(Made, iOperand, Object, Callee))
           continue;
         take(Object, "8 call argument", Block, Index);
       }
