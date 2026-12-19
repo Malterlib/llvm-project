@@ -123,7 +123,7 @@ bool subtreeCanThrow(const Stmt *S) {
   } else if (isa<BlockExpr>(S) || isa<UnaryExprOrTypeTraitExpr>(S) ||
              isa<CXXNoexceptExpr>(S) || isa<RequiresExpr>(S))
     return false;
-  for (const Stmt *Child : S->children())
+  for (const Stmt *Child : childrenOnce(S))
     if (subtreeCanThrow(Child))
       return true;
   return false;

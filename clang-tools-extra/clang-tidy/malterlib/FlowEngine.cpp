@@ -235,7 +235,7 @@ static bool keptArgumentScoped(const CRoot &Root) {
         if (givesArgumentBack(Callee, k) ||
             (k < Callee->getNumParams() && keepsArgument(Callee, k)))
           return true;
-    for (const Stmt *Child : At->children())
+    for (const Stmt *Child : childrenOnce(At))
       Work.push_back(Child);
   }
   return false;

@@ -3631,7 +3631,7 @@ bool CCastAwayConstAnalysis::writtenOnce(const VarDecl *Variable) {
           Node.Kind == castaway::EKind::Paren ? Parent : Node;
       const Stmt *ChildParentStmt =
           Node.Kind == castaway::EKind::Paren ? ParentStmt : S;
-      for (const Stmt *Child : S->children())
+      for (const Stmt *Child : childrenOnce(S))
         Work.push_back({Child, ChildParent, ChildParentStmt});
       // The initializers of the declarations of a statement.
       if (Node.Kind == castaway::EKind::DeclarationStatement)
@@ -5792,7 +5792,7 @@ const Expr *CCastAwayConstAnalysis::referenceTo(const Expr *Written,
     if (Node.Kind == castaway::EKind::Dependent && !Node.WrittenName.isEmpty() &&
         Node.WrittenName == D->getDeclName())
       return cast<Expr>(S);
-    for (const Stmt *Child : S->children())
+    for (const Stmt *Child : childrenOnce(S))
       Work.push_back(Child);
   }
   return nullptr;

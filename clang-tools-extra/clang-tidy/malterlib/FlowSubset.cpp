@@ -9,6 +9,7 @@
 #include "ActorAnnotations.h"
 #include "CoroutineUtils.h"
 #include "FlowLowering.h"
+#include "OncePerTypeVisitor.h"
 #include "clang/AST/ASTContext.h"
 #include "clang/AST/Attr.h"
 #include "clang/AST/DeclCXX.h"
@@ -861,7 +862,7 @@ void CSubsetWalk::walk(const Stmt *Top) {
         Work.push_back({Semantic, false});
       continue;
     }
-    for (const Stmt *Child : S->children())
+    for (const Stmt *Child : childrenOnce(S))
       Work.push_back({Child, false});
   }
 }
@@ -1023,7 +1024,7 @@ CRefusal refusalOf(const CRoot &Root, ASTContext &Context,
 namespace {
 
 /// The traversal of namedReferences.
-class CNamingVisitor : public RecursiveASTVisitor<CNamingVisitor> {
+class CNamingVisitor : public TCVisitOnce<CNamingVisitor> {
   using CBase = RecursiveASTVisitor<CNamingVisitor>;
 
 public:
@@ -1356,7 +1357,7 @@ void namedReferences(ASTContext &Context, llvm::ArrayRef<CRoot> Roots,
 namespace {
 
 /// The traversal of declaresAnnotated.
-class CAnnotatedVisitor : public RecursiveASTVisitor<CAnnotatedVisitor> {
+class CAnnotatedVisitor : public TCVisitOnce<CAnnotatedVisitor> {
 public:
   CAnnotatedVisitor(llvm::function_ref<bool(const Decl *)> Wanted,
                     bool bConstMembers)

@@ -13,6 +13,7 @@
 #include "CoroutineUtils.h"
 #include "LibraryFunctions.h"
 #include "MalterlibOptions.h"
+#include "OncePerTypeVisitor.h"
 #include "StorageModel.h"
 #include "clang/AST/ASTContext.h"
 #include "clang/AST/RecursiveASTVisitor.h"
@@ -839,8 +840,7 @@ struct CAddressTaken {
   llvm::DenseSet<const FieldDecl *> Fields;
 };
 
-class CAddressTakenFinder
-    : public RecursiveASTVisitor<CAddressTakenFinder> {
+class CAddressTakenFinder : public TCVisitOnce<CAddressTakenFinder> {
 public:
   explicit CAddressTakenFinder(llvm::DenseSet<const FieldDecl *> &Fields)
       : Fields(Fields) {}

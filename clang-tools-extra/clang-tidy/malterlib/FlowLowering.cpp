@@ -15,6 +15,7 @@
 #include "FlowCells.h"
 #include "ListEffects.h"
 #include "NamingUtils.h"
+#include "OncePerTypeVisitor.h"
 #include "StackSegments.h"
 #include "ValueFlow.h"
 #include "clang/AST/Attr.h"
@@ -2346,7 +2347,7 @@ void CLowering::lowerGraph(const CFG &Graph, unsigned Ctx, unsigned ExitTo,
                 const Stmt *S = Work.pop_back_val();
                 if (!S || !skip(S, Ctx))
                   continue;
-                for (const Stmt *Child : S->children())
+                for (const Stmt *Child : childrenOnce(S))
                   Work.push_back(Child);
                 if (const auto *Default = dyn_cast<CXXDefaultArgExpr>(S))
                   Work.push_back(Default->getExpr());
@@ -3861,7 +3862,7 @@ void CLowering::findRegistrations(const CoroutineBodyStmt *Body) {
           Found.push_back(Made);
       }
     }
-    for (const Stmt *Child : At->children())
+    for (const Stmt *Child : childrenOnce(At))
       Work.push_back(Child);
   }
   if (bReturnsTwice)
@@ -4082,7 +4083,7 @@ bool CLowering::goesToUnhandled(const CChainSite &Site) const {
       continue;
     if (S == Site.Source)
       return true;
-    for (const Stmt *Child : S->children())
+    for (const Stmt *Child : childrenOnce(S))
       Work.push_back(Child);
   }
   return false;
@@ -4931,7 +4932,7 @@ void CLowering::suspensionRoles(const Stmt *Subtree) {
     if (const auto *Call = dyn_cast<CallExpr>(S);
         Call && Call->getDirectCallee() &&
         Call->getDirectCallee()->isImmediateFunction())
-      for (const Stmt *Child : Call->children())
+      for (const Stmt *Child : childrenOnce(Call))
         SkipBelow(Child);
     if (const auto *Declared = dyn_cast<DeclStmt>(S))
       for (const Decl *Each : Declared->decls())
@@ -4947,7 +4948,7 @@ void CLowering::suspensionRoles(const Stmt *Subtree) {
             const Stmt *Inner = Assumed.pop_back_val();
             if (!Inner || !skip(Inner, ~0u))
               continue;
-            for (const Stmt *Child : Inner->children())
+            for (const Stmt *Child : childrenOnce(Inner))
               Assumed.push_back(Child);
           }
         }
@@ -8648,7 +8649,7 @@ void CLowering::markDefaultMembers() {
         const Stmt *S = Work.pop_back_val();
         if (!S || !DefaultOf.try_emplace(S, Default->getField()).second)
           continue;
-        for (const Stmt *Child : S->children())
+        for (const Stmt *Child : childrenOnce(S))
           Work.push_back(Child);
       }
     }
@@ -8716,7 +8717,7 @@ void CLowering::markConstViews() {
       }
       if (isa<BlockExpr>(At))
         continue;
-      for (const Stmt *Child : At->children())
+      for (const Stmt *Child : childrenOnce(At))
         Work.push_back(Child);
     }
     return Found;
@@ -9408,7 +9409,7 @@ bool rootMayChangeFixed(const CRoot &Root, ASTContext &Context,
     Code.push_back(Root.Method ? Root.Method->getBody() : nullptr);
     break;
   }
-  struct CScan : RecursiveASTVisitor<CScan> {
+  struct CScan : TCVisitOnce<CScan> {
     ASTContext &Context;
     CCastAwayConstFacts &Facts;
     llvm::function_ref<bool(const FieldDecl *)> Set, Const;
@@ -9567,8 +9568,7 @@ bool rootMayChangeFixed(const CRoot &Root, ASTContext &Context,
         TraverseStmt(Operator->getBody());
       return true;
     }
-  } Scan(Context, Facts, Set, Const, Calls, Holds, CastTo, FlagSink,
-         FlagNamed);
+  } Scan(Context, Facts, Set, Const, Calls, Holds, CastTo, FlagSink, FlagNamed);
   for (const Stmt *Each : Code)
     if (Each)
       Scan.TraverseStmt(const_cast<Stmt *>(Each));
@@ -9579,7 +9579,7 @@ bool rootNamesFixedPlainly(const CRoot &Root, ASTContext &Context,
                            CCastAwayConstFacts &Facts,
                            llvm::function_ref<bool(const FieldDecl *)> Set,
                            llvm::function_ref<bool(const FieldDecl *)> Const) {
-  struct CPlain : RecursiveASTVisitor<CPlain> {
+  struct CPlain : TCVisitOnce<CPlain> {
     ASTContext &Context;
     CCastAwayConstFacts &Facts;
     llvm::function_ref<bool(const FieldDecl *)> Set, Const;
@@ -10537,7 +10537,7 @@ std::vector<CForeignView> foreignViews(const Decl *Outer, ASTContext &Context) {
     Actor = Method->getParent()->getCanonicalDecl();
   else if (const auto *Field = dyn_cast_or_null<FieldDecl>(Outer))
     Actor = cast<CXXRecordDecl>(Field->getParent())->getCanonicalDecl();
-  struct CViews : RecursiveASTVisitor<CViews> {
+  struct CViews : TCVisitOnce<CViews> {
     ASTContext &Context;
     const CXXRecordDecl *Actor;
     std::vector<CForeignView> Views;
@@ -10714,7 +10714,7 @@ bool changedByOtherSpecialization(const FunctionDecl *Operator,
     return false;
   // Each name of it, and whether one is stored into (an assignment, a step):
   // the left side of an assignment is a store, not a view.
-  struct CNames : RecursiveASTVisitor<CNames> {
+  struct CNames : TCVisitOnce<CNames> {
     const VarDecl *Captured;
     llvm::SmallVector<const DeclRefExpr *, 4> Found;
     bool bStored = false;
@@ -10997,7 +10997,7 @@ bool awaitedWhereCalled(const LambdaExpr *Lambda, ASTContext &Context) {
     return false;
   // Every name of it: called, and the result awaited, in this body (not in
   // a closure written in it).
-  struct CNames : RecursiveASTVisitor<CNames> {
+  struct CNames : TCVisitOnce<CNames> {
     const VarDecl *Local;
     llvm::function_ref<bool(const Expr *)> Called;
     unsigned InClosure = 0;
@@ -11216,7 +11216,7 @@ static CInPlaceOfFunction inPlaceOf(const FunctionDecl *Function,
   // generic lambda the specializations' bodies (the pattern's, dependent, has
   // calls that name no call operator), or the pattern's when there is none
   // or bPatterns. With each name, the closures it is in.
-  struct CWalk : RecursiveASTVisitor<CWalk> {
+  struct CWalk : TCVisitOnce<CWalk> {
     ASTContext &Context;
     bool bPatterns;
     /// The names to record (the second walk), by declaration.

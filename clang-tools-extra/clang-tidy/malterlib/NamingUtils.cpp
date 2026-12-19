@@ -6289,7 +6289,7 @@ keptArms(const AbstractConditionalOperator *Conditional,
     if (const auto *Named = dyn_cast_or_null<DeclRefExpr>(Each))
       Context = &Named->getDecl()->getASTContext();
     else if (Each)
-      llvm::append_range(Work, Each->children());
+      llvm::append_range(Work, childrenOnce(Each));
   }
   if (bool Taken = false; Written && Context &&
                           !Written->getCond()->isValueDependent() &&

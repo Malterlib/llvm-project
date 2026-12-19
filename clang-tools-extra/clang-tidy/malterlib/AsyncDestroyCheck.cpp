@@ -2932,7 +2932,7 @@ void AsyncDestroyCheck::verifyAsyncDestroyBody(const FunctionDecl *Function,
       Returns.push_back({Return, Return->getRetValue()});
     else if (const auto *Return = dyn_cast<CoreturnStmt>(S))
       Returns.push_back({Return, Return->getOperand()});
-    for (const Stmt *Child : S->children())
+    for (const Stmt *Child : childrenOnce(S))
       Work.push_back(Child);
   }
   const SourceManager &SM = Context.getSourceManager();

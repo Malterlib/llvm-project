@@ -485,7 +485,7 @@ void CBody::add(const Stmt *S, CNode Parent) {
       Child(*Kept);
       return;
     }
-  for (const Stmt *Each : S->children())
+  for (const Stmt *Each : childrenOnce(S))
     Child(Each);
 }
 

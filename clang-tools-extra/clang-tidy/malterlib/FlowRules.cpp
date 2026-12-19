@@ -16,6 +16,7 @@
 #include "ListEffects.h"
 #include "MalterlibOptions.h"
 #include "NamingUtils.h"
+#include "OncePerTypeVisitor.h"
 #include "StackSegments.h"
 #include "StorageModel.h"
 #include "TypeSummary.h"
@@ -658,7 +659,7 @@ static const LambdaExpr *lambdaOfClosure(const CXXRecordDecl *Closure,
     if (const auto *Around =
             dyn_cast_or_null<FunctionDecl>(Closure->getDeclContext());
         Around && Around->getBody()) {
-      struct CFind : RecursiveASTVisitor<CFind> {
+      struct CFind : TCVisitOnce<CFind> {
         const CXXRecordDecl *Closure;
         const LambdaExpr *Found = nullptr;
         bool shouldVisitImplicitCode() const { return true; }
@@ -3885,7 +3886,7 @@ static bool addressMadeInteger(const Stmt *Written) {
     if (const auto *Cast = dyn_cast<ExplicitCastExpr>(At))
       if (Cast->getCastKind() == CK_PointerToIntegral)
         return true;
-    for (const Stmt *Child : At->children())
+    for (const Stmt *Child : childrenOnce(At))
       Work.push_back(Child);
   }
   return false;
@@ -13520,7 +13521,7 @@ static void localClosureCalls(
         Calls.push_back({Plain->getArg(0),
                          llvm::ArrayRef(Plain->getArgs() + 1,
                                         Plain->getNumArgs() - 1)});
-    for (const Stmt *Child : Each->children())
+    for (const Stmt *Child : childrenOnce(Each))
       Work.push_back(Child);
   }
 }
@@ -13560,7 +13561,7 @@ static const LambdaExpr *localLambdaOf(const CXXRecordDecl *Closure,
     if (const auto *Made = dyn_cast<LambdaExpr>(Each);
         Made && Made->getLambdaClass() == Closure)
       return Made;
-    for (const Stmt *Child : Each->children())
+    for (const Stmt *Child : childrenOnce(Each))
       Work.push_back(Child);
   }
   return nullptr;
@@ -13680,7 +13681,7 @@ static bool localNeverRepointed(const VarDecl *Local, const Stmt *Body,
       if (!Read || Read->getCastKind() != CK_LValueToRValue)
         return false;
     }
-    for (const Stmt *Child : Each->children())
+    for (const Stmt *Child : childrenOnce(Each))
       Work.push_back(Child);
   }
   return true;
@@ -13755,7 +13756,7 @@ localStoredMemberOf(const VarDecl *Local, const Stmt *Body,
       if (!Read || Read->getCastKind() != CK_LValueToRValue)
         bFailed = true;
     }
-    for (const Stmt *Child : Each->children())
+    for (const Stmt *Child : childrenOnce(Each))
       Work.push_back(Child);
   }
   if (bFailed || !Member)
@@ -13876,7 +13877,7 @@ static bool localClosureGivesBack(const CXXMethodDecl *Operator,
         return false;
       ++nReturns;
     }
-    for (const Stmt *Child : Each->children())
+    for (const Stmt *Child : childrenOnce(Each))
       Work.push_back(Child);
   }
   return nReturns && closureInPlace(Operator->getParent(), Context);
@@ -13908,7 +13909,7 @@ localClosureResultName(const CXXMethodDecl *Operator, ASTContext &Context) {
       if (Given && !Name)
         Name = Given;
     }
-    for (const Stmt *Child : Each->children())
+    for (const Stmt *Child : childrenOnce(Each))
       Returns.push_back(Child);
   }
   if (!Name || !closureInPlace(Operator->getParent(), Context))
@@ -13941,7 +13942,7 @@ static bool localAssignedWhole(const VarDecl *Variable) {
         Operator && Operator->getOperator() == OO_Equal &&
         Operator->getNumArgs() >= 1 && Names(Operator->getArg(0)))
       return true;
-    for (const Stmt *Child : Each->children())
+    for (const Stmt *Child : childrenOnce(Each))
       Work.push_back(Child);
   }
   return false;
@@ -16509,6 +16510,7 @@ static bool localRootWrittenOnce(ERootKind Kind, const Decl *Owner,
   // Every expression and declaration the root's code is written with,
   // implicit ones included (what a default argument or a default member
   // initializer gives where it is used, the source of an opaque value).
+  llvm::SmallPtrSet<const Stmt *, 16> Sources;
   while (!Work.empty()) {
     const Stmt *Each = Work.pop_back_val();
     if (!Each)
@@ -16531,11 +16533,17 @@ static bool localRootWrittenOnce(ERootKind Kind, const Decl *Owner,
       if (const auto *Ivar = dyn_cast<ObjCIvarRefExpr>(E);
           Ivar && Named(Ivar->getDecl()))
         return true;
-      if (const auto *Argument = dyn_cast<CXXDefaultArgExpr>(E))
+      // (What an opaque value stands for is reached from each of its uses: a
+      // co_await's has three; each expression once.)
+      if (const auto *Argument = dyn_cast<CXXDefaultArgExpr>(E);
+          Argument && Sources.insert(Argument->getExpr()).second)
         Work.push_back(Argument->getExpr());
-      if (const auto *Initializer = dyn_cast<CXXDefaultInitExpr>(E))
+      if (const auto *Initializer = dyn_cast<CXXDefaultInitExpr>(E);
+          Initializer && Sources.insert(Initializer->getExpr()).second)
         Work.push_back(Initializer->getExpr());
-      if (const auto *Opaque = dyn_cast<OpaqueValueExpr>(E))
+      if (const auto *Opaque = dyn_cast<OpaqueValueExpr>(E);
+          Opaque && Opaque->getSourceExpr() &&
+          Sources.insert(Opaque->getSourceExpr()).second)
         Work.push_back(Opaque->getSourceExpr());
       if (const auto *New = dyn_cast<CXXNewExpr>(E);
           New && Holder(New->getAllocatedType(), true))
@@ -16620,7 +16628,7 @@ static bool localRootWrittenOnce(ERootKind Kind, const Decl *Owner,
             }
       }
     }
-    for (const Stmt *Child : Each->children())
+    for (const Stmt *Child : childrenOnce(Each))
       Work.push_back(Child);
   }
   return false;

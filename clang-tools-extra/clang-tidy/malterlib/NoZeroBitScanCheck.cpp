@@ -597,7 +597,7 @@ public:
         return false;
       if (isa<CoroutineSuspendExpr>(S))
         return true;
-      for (const Stmt *Child : S->children())
+      for (const Stmt *Child : childrenOnce(S))
         if (Suspends(Child))
           return true;
       return false;

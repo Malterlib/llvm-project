@@ -7682,7 +7682,7 @@ objectRelationStep(const Expr *E,
   // Of what can be any of what it is made of: unknown when it is made of the
   // object, unrelated otherwise.
   auto Generic = [&]() -> CObjectRelation {
-    for (const Stmt *Child : E->children())
+    for (const Stmt *Child : childrenOnce(E))
       if (const auto *Part = dyn_cast_or_null<Expr>(Child);
           Part && Related(Relation(Part)))
         return Unknown();
@@ -17879,7 +17879,7 @@ bool constMember(const Decl *D) {
 /// stop.
 void eachAnnotatedOrConst(const ASTContext &Context,
                           llvm::function_ref<bool(const Decl *)> Each) {
-  struct CVisitor : RecursiveASTVisitor<CVisitor> {
+  struct CVisitor : TCVisitOnce<CVisitor> {
     llvm::function_ref<bool(const Decl *)> Each;
     bool shouldVisitImplicitCode() const { return true; }
     // Also the members of what is instantiated, whose types the credits by
