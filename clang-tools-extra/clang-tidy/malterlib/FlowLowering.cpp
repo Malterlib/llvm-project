@@ -11119,8 +11119,9 @@ static bool awaitedWhereCalledOnce(const LambdaExpr *Lambda,
                                   : 0;
       for (unsigned k = Offset; Callee && k < Call->getNumArgs(); ++k)
         if (Call->getArg(k) == Given)
-          return runsBeforeCompletionParameter(Callee, k - Offset) &&
-                 awaitedResult(Call, Context);
+          return runsToCompletionParameter(Callee, k - Offset) ||
+                 (runsBeforeCompletionParameter(Callee, k - Offset) &&
+                  awaitedResult(Call, Context));
       return false;
     }
     if (!Made || !isa<MaterializeTemporaryExpr, CXXBindTemporaryExpr,
@@ -11197,7 +11198,8 @@ enum class EInPlaceHolder {
   None,
   /// Called where it is written.
   Called,
-  /// Given to a parameter declared DMibRunsGivenFunctionInPlace.
+  /// Given to a parameter declared DMibRunsGivenFunctionInPlace or
+  /// DMibRunsGivenFunctionToCompletion.
   GivenInPlace,
   /// The initializer of a local variable of the body it is written in, or
   /// what is assigned to one (assignedHolder).
@@ -11357,7 +11359,8 @@ inPlaceHolder(const LambdaExpr *Lambda, ASTContext &Context) {
       for (unsigned k = Offset; Callee && k < Call->getNumArgs(); ++k)
         if (Call->getArg(k) == Given)
           return {k - Offset < Callee->getNumParams() &&
-                          runsInPlaceParameter(Callee, k - Offset)
+                          (runsInPlaceParameter(Callee, k - Offset) ||
+                           runsToCompletionParameter(Callee, k - Offset))
                       ? EInPlaceHolder::GivenInPlace
                       : EInPlaceHolder::None,
                   nullptr};

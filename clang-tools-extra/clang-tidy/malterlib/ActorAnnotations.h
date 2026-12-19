@@ -69,6 +69,11 @@ inline constexpr llvm::StringLiteral AnnotationRunsGivenFunctionInPlace =
 inline constexpr llvm::StringLiteral
     AnnotationRunsGivenFunctionBeforeCompletion =
         "malterlib-runs-given-function-before-completion";
+/// On a parameter: the function calls what it is given and, when that is a
+/// coroutine or gives a future, waits for it to finish before it returns
+/// (`DMibRunsGivenFunctionToCompletion`).
+inline constexpr llvm::StringLiteral AnnotationRunsGivenFunctionToCompletion =
+    "malterlib-runs-given-function-to-completion";
 inline constexpr llvm::StringLiteral AnnotationSetByOwnClass =
     "malterlib-set-by-own-class";
 inline constexpr llvm::StringLiteral AnnotationSetInConstructor =
@@ -485,6 +490,17 @@ bool runsInPlaceParameter(const FunctionDecl *Function, unsigned iParameter);
 /// trusted (not verified).
 bool runsBeforeCompletionParameter(const FunctionDecl *Function,
                                    unsigned iParameter);
+
+/// Whether the parameter \p iParameter of \p Function is declared
+/// `DMibRunsGivenFunctionToCompletion`: the function calls what it is given
+/// and, when that is a coroutine or gives a future, waits for it to finish
+/// before it returns. An ordinary closure given to it is in place; a
+/// coroutine closure doesn't leave (its frame is gone when the function has
+/// returned), which `DMibRunsGivenFunctionInPlace` doesn't say. Read only by
+/// KeptConstParameters (through where a closure leaves); the callee side is
+/// trusted (not verified).
+bool runsToCompletionParameter(const FunctionDecl *Function,
+                               unsigned iParameter);
 
 /// Whether DMibReturnsPart of the member or the object form naming a part of
 /// type \p Slot, a slot (a pointer, an iterator, a view or a handle; not an

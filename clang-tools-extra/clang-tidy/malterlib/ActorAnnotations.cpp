@@ -989,6 +989,13 @@ bool runsBeforeCompletionParameter(const FunctionDecl *Function,
                        AnnotationRunsGivenFunctionBeforeCompletion);
 }
 
+bool runsToCompletionParameter(const FunctionDecl *Function,
+                               unsigned iParameter) {
+  return Function && !isLambdaFunction(Function) &&
+         parameterFact(Function, iParameter,
+                       AnnotationRunsGivenFunctionToCompletion);
+}
+
 bool runsInPlaceParameter(const FunctionDecl *Function, unsigned iParameter) {
   if (!Function || isLambdaFunction(Function) ||
       !firstDeclarationParameterFact(Function, iParameter,

@@ -3675,9 +3675,12 @@ bool CVerification::kept(const COperand &Object,
         const bool bConstView =
             (Type->isReferenceType() || Type->isPointerType()) &&
             Type->getPointeeType().isConstQualified();
-        if (bConstView ? keepsArgument(Callee, Use.Operand)
-                       : !hasAnnotation(Parameter,
-                                        AnnotationRunsGivenFunctionInPlace))
+        if (bConstView
+                ? keepsArgument(Callee, Use.Operand)
+                : !hasAnnotation(Parameter,
+                                 AnnotationRunsGivenFunctionInPlace) &&
+                      !hasAnnotation(Parameter,
+                                     AnnotationRunsGivenFunctionToCompletion))
           return true;
         if (holds(Callee->getReturnType(), Made.Type) &&
             kept(User.Target, Seen))

@@ -2108,7 +2108,18 @@ rules of the checks analyse such a function as they do without this rule.
    the future it returns has completed) doesn't leave when the call's result
    is the operand of a ``co_await`` where it is made; stored, returned or
    dropped, it leaves. Only this rule reads that declaration, and the callee
-   side of it is trusted, not verified.
+   side of it is trusted, not verified. A closure given to a parameter
+   declared ``DMibRunsGivenFunctionToCompletion`` (the function calls what it
+   is given and, when that is a coroutine or gives a future, waits for it to
+   finish before it returns: the test framework's ``f_ProcessAsyncCategory``)
+   doesn't leave, whatever is done with the call's result: an ordinary
+   closure is in place, a coroutine closure is finished when the function
+   returns. That differs from ``DMibRunsGivenFunctionInPlace``, where a
+   coroutine closure still leaves (its frame outlives the call), and from
+   ``DMibRunsGivenFunctionBeforeCompletion``, which has a result to await; a
+   parameter may carry this declaration beside ``DMibRunsGivenFunctionInPlace``. Every rule that asks whether a
+   closure leaves reads these declarations in one place. The callee side is
+   trusted too.
 
    ``DMibKeepsArgument`` on a parameter of a constructor or a non-static
    member function means the object (the one constructed, the one it is
