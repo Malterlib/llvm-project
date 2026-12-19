@@ -4217,14 +4217,22 @@ void CVerification::holderOfPlace(unsigned Id, CHolders &Into) {
     const CPlace &Each = Solver.place(static_cast<unsigned>(At));
     const int Up = Solver.parentOf(static_cast<unsigned>(At));
     // What an owner (shared, weak, unique) owns, below its place (an owner
-    // access's result designates the owner): it may outlive the owner.
+    // access's result designates the owner): it may outlive the owner;
+    // except what a local unique owner owns that keeps it to its scope's
+    // end (ownershipLeaves): it ends with that local, which holds it.
     if (static_cast<unsigned>(At) != Id) {
       switch (
           ownerKindOf(Solver.placeType(static_cast<unsigned>(At)), Context)) {
+      case EOwnerKind::Unique:
+        if (Each.Root == ERoot::Local && Each.Path.empty())
+          if (const auto *Owner = dyn_cast_or_null<VarDecl>(Each.anchorDecl());
+              Owner && shortLivedLocal(Owner) &&
+              !ownershipLeaves(Owner, Context))
+            break;
+        [[fallthrough]];
       case EOwnerKind::Shared:
       case EOwnerKind::SharedBuffer:
       case EOwnerKind::Weak:
-      case EOwnerKind::Unique:
         Into.Within.push_back({At, true});
         return;
       case EOwnerKind::Buffer:

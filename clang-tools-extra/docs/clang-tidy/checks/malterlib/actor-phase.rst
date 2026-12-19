@@ -1943,9 +1943,11 @@ rules of the checks analyse such a function as they do without this rule.
    closure that captures it by reference, an object that keeps it) is
    reported where it is held so that it can be read after the local ended.
    That is outside the function's own storage (a member, a global, what a
-   parameter refers to or a pointer points to, what a shared, weak or
-   unique owner owns, which may outlive the owner, a capture of a closure
-   that leaves), returned, or a local of the function declared in a scope
+   parameter refers to or a pointer points to, what a shared or weak owner
+   owns, which others may own too, what a unique owner reached through a
+   member or a parameter owns, a capture of a closure that leaves; what a
+   local unique owner owns that it keeps to its scope's end is the local's),
+   returned, or a local of the function declared in a scope
    that encloses the viewed local's (``p = &Local;`` with ``p`` declared
    outside the block of ``Local``). A local declared in the same scope,
    before or after it, or in an inner one ends no later: only its

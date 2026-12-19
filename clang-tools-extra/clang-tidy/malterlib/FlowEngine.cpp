@@ -222,11 +222,14 @@ static bool keptArgumentScoped(const CRoot &Root) {
     return true;
   const Stmt *Body = Root.Function->getBody();
   llvm::SmallVector<const Stmt *, 32> Work;
+  // (Each statement once: a `co_await`'s operand is a child of each of the
+  // expressions it makes, so nested ones would be walked exponentially.)
+  llvm::SmallPtrSet<const Stmt *, 32> Seen;
   if (Body)
     Work.push_back(Body);
   while (!Work.empty()) {
     const Stmt *At = Work.pop_back_val();
-    if (!At)
+    if (!At || !Seen.insert(At).second)
       continue;
     const FunctionDecl *Callee = nullptr;
     if (const auto *Call = dyn_cast<CallExpr>(At))

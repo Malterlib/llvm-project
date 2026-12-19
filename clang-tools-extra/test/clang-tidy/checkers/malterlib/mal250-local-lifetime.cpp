@@ -125,9 +125,11 @@ CTask j10() { CD Local; auto Scope = co_await fg_OnResumeAwaiterUndeclared([&]()
 CTask j11(CD const &_D) { auto Scope = co_await fg_OnResumeAwaiterUndeclared([&]() { return _D.m_V; }); co_return 0; } // W
 // CHECK-MESSAGES-KEPT: :[[@LINE-1]]:79: warning: '_D' is given by reference to const{{.*}}is kept here{{.*}}
 
-// (iii) A local's address stored into what a shared or unique owner owns (it may outlive the owner), local or
-// reached through a parameter; a pointer to a part of what the owner owns stored into that same object keeps nothing
-// beyond it (A's N2).
+// (iii) A local's address stored into what a shared or weak owner owns (it may outlive the owner: others may own it
+// too), local or reached through a parameter, or what a unique owner reached through a member or a parameter owns; a
+// pointer to a part of what the owner owns stored into that same object keeps nothing beyond it (A's N2). What a
+// LOCAL unique owner owns that it keeps to its scope's end (not released, moved from) ends with it: the local holds
+// it, judged by its scope.
 struct CAsset { int m_V = 0; };
 struct CReleaseAsset { CAsset const *m_pSource = nullptr; };
 struct CCached { CReleaseAsset m_Asset; CAsset m_Own; };
@@ -140,8 +142,17 @@ void k2() { auto pOut = fg_GetCache(); CAsset Local; (*pOut).m_Asset.m_pSource =
 // CHECK-MESSAGES-KEPT: :[[@LINE-1]]:82: warning: 'Local' ends with its scope, but a view of it{{.*}}
 void k3(NMib::NStorage::TCSharedPointer<CCached> const &_pOut) { CAsset Local; _pOut->m_Asset.m_pSource = &Local; } // W
 // CHECK-MESSAGES-KEPT: :[[@LINE-1]]:107: warning: 'Local' ends with its scope, but a view of it{{.*}}
-void k4() { auto pOut = fg_MakeUnique(); CAsset Local; pOut->m_Asset.m_pSource = &Local; } // W
-// CHECK-MESSAGES-KEPT: :[[@LINE-1]]:82: warning: 'Local' ends with its scope, but a view of it{{.*}}
+void k4() { auto pOut = fg_MakeUnique(); CAsset Local; pOut->m_Asset.m_pSource = &Local; } // C a local unique owner, the same scope
+inline TCUniquePointer<CCached> g_pMoved;
+void k4b() { auto pOut = fg_MakeUnique(); CAsset Local; pOut->m_Asset.m_pSource = &Local; g_pMoved = static_cast<TCUniquePointer<CCached> &&>(pOut); } // W moved out
+// CHECK-MESSAGES-KEPT: :[[@LINE-1]]:83: warning: 'Local' ends with its scope, but a view of it{{.*}}
+void k4c() { auto pOut = fg_MakeUnique(); { CAsset Local; pOut->m_Asset.m_pSource = &Local; } } // W the owner outlives it
+// CHECK-MESSAGES-KEPT: :[[@LINE-1]]:85: warning: 'Local' ends with its scope, but what refers to it is kept here in 'pOut'{{.*}}
+struct CRef { CD const *m_pRef = nullptr; };
+TCUniquePointer<CRef> fg_MakeRef();
+void k4d(CD const &_D) { auto p = fg_MakeRef(); p->m_pRef = &_D; } // C a parameter's referent in a local unique owner's object
+struct CUniqueHolder { TCUniquePointer<CCached> mp_pOut; void f_Set() { CAsset Local; mp_pOut->m_Asset.m_pSource = &Local; } }; // W through a member
+// CHECK-MESSAGES-KEPT: :[[@LINE-1]]:116: warning: 'Local' ends with its scope, but a view of it{{.*}}
 void k5() { auto pOut = fg_GetCache(); pOut->m_Asset.m_pSource = &pOut->m_Own; } // C the same object
 struct CKeep { CD const *m_p = nullptr; };
 NMib::NStorage::TCSharedPointer<CKeep> fg_MakeKeep();
