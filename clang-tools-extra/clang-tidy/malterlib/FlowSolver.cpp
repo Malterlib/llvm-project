@@ -1892,13 +1892,13 @@ void CFlowSolver::CImpl::call(CState &S, const FunctionDecl *Callee,
         !Callee->getReturnType()->isPointerType())
       for (unsigned i = 0;
            i < Callee->getNumParams() && i + First < Arguments.size(); ++i)
-        if (resultRefersToParameter(Callee, i))
+        if (resultDesignatesParameter(Callee, i))
           for (const CTarget Target : ResultObject->Targets)
             if (Target.kind() == ETarget::Place)
               KeptBy[Target.id()].join(Arguments[i + First]);
     // Of the object form, the object it is called on.
     if (Form == ECallForm::Call && ResultObject && First == 1 &&
-        !Arguments.empty() && returnsPartOfObject(Callee) &&
+        !Arguments.empty() && resultDesignatesObject(Callee) &&
         !Callee->getReturnType()->isReferenceType() &&
         !Callee->getReturnType()->isPointerType())
       for (const CTarget Target : ResultObject->Targets)
@@ -1979,9 +1979,13 @@ void CFlowSolver::CImpl::call(CState &S, const FunctionDecl *Callee,
       const bool bRefers =
           !(IR.bLentByDeclaration && Form == ECallForm::Call &&
             givesNothingBack(Callee, iArgument)) &&
-          resultMayReferToOperand(Contracts, Contract, Callee, Form,
-                                  ResultType, iArgument, Objects, Context,
-                                  Types);
+          // (Declared to give it back, by DMibReturnsReachable() reached
+          // through what its type can't tell: the declaration decides.)
+          ((IR.bLentByDeclaration && Form == ECallForm::Call &&
+            givesArgumentBack(Callee, iArgument)) ||
+           resultMayReferToOperand(Contracts, Contract, Callee, Form,
+                                   ResultType, iArgument, Objects, Context,
+                                   Types));
       if (bRefers) {
         // Given through a reference or pointer to const, it comes back a
         // view that can't change it (converting to const clears Mut).

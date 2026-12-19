@@ -357,21 +357,21 @@ bool givesArgumentBack(const FunctionDecl *Callee, unsigned iOperand) {
   // (The implicit object, of the object form: one path for it and the
   // parameters.)
   if (iOperand < Offset)
-    return returnsPartOfObject(Callee);
+    return resultDesignatesObject(Callee);
   if (iOperand - Offset >= Callee->getNumParams())
     return false;
   const unsigned iParameter = iOperand - Offset;
-  return resultRefersToParameter(Callee, iParameter) ||
+  return resultDesignatesParameter(Callee, iParameter) ||
          (Offset == 0 && givesItsArgumentBack(Callee));
 }
 
 static bool keptArgumentSubject(const Decl *Declared);
 
 bool declaresResultSources(const FunctionDecl *Callee) {
-  if (returnsPartOfObject(Callee))
+  if (resultDesignatesObject(Callee))
     return true;
   for (unsigned i = 0; i < Callee->getNumParams(); ++i)
-    if (resultRefersToParameter(Callee, i))
+    if (resultDesignatesParameter(Callee, i))
       return true;
   return false;
 }
@@ -400,8 +400,8 @@ bool givesNothingBack(const FunctionDecl *Callee, unsigned iOperand) {
 bool returnedAsDeclared(const FunctionDecl *Function,
                         const ParmVarDecl *Parameter) {
   return Function && Parameter &&
-         (resultRefersToParameter(Function,
-                                  Parameter->getFunctionScopeIndex()) ||
+         (resultDesignatesParameter(Function,
+                                    Parameter->getFunctionScopeIndex()) ||
           givesItsArgumentBack(Function));
 }
 
@@ -480,10 +480,13 @@ bool carries(const Decl *Declared, EAnnotation Annotation) {
     return isa<FunctionDecl>(Declared) &&
            returnsGivenThreadLocal(cast<FunctionDecl>(Declared));
   // The function itself or a parameter of it (its misuses are reported at
-  // the declaration, §4).
+  // the declaration, §4); the row verifies the result's declared sources,
+  // DMibReturnsReachable() too (for lifetime: no part notion reads this
+  // row's credit).
   case EAnnotation::ReturnsPart:
     return isa<FunctionDecl>(Declared) &&
-           returnsPart(cast<FunctionDecl>(Declared));
+           (returnsPart(cast<FunctionDecl>(Declared)) ||
+            returnsReachable(cast<FunctionDecl>(Declared)));
   // A parameter by reference or pointer to const not declared
   // DMibKeepsArgument: the axiom is checked on it.
   case EAnnotation::KeepsArgument:
@@ -582,7 +585,8 @@ bool declaredWith(const Decl *Declared, EAnnotation Annotation) {
   // A function or a parameter written so.
   case EAnnotation::ReturnsPart:
     return isa_and_nonnull<FunctionDecl, ParmVarDecl>(Declared) &&
-           writtenWith(Declared, AnnotationReturnsPart);
+           (writtenWith(Declared, AnnotationReturnsPart) ||
+            writtenWith(Declared, AnnotationReturnsReachable));
   // A parameter written so.
   case EAnnotation::NotGivenBack:
     return isa_and_nonnull<ParmVarDecl>(Declared) &&
@@ -1449,6 +1453,12 @@ private:
   // alone, form by form.
   /// The function whose returns are judged.
   const FunctionDecl *PartFunction = nullptr;
+  /// The verification of DMibReturnsReachable(): the declared sources are
+  /// the parameters (and the object form) declared so; any member (a raw
+  /// pointer, a reference, mutable), any dereference and any step reach on
+  /// from a source, static storage is accepted, and a call gives what its
+  /// declaration says is a part of or reachable from what it is given.
+  bool bReachableMode = false;
   /// What a `return` gives: the value a root slot parameter of the VALUE
   /// reading holds (partSlotValue), or a part (partProven), or of a class
   /// result by value a handle (partHandle).
@@ -1482,6 +1492,9 @@ private:
   /// conditional's arms (not a lambda's result), a conversion to a base or
   /// adding const, a call that gives a part (partCall).
   bool partProven(const COperand &Operand, CProofs &Seen);
+  /// Of bReachableMode: \p Operand is proven a part of a source declared
+  /// DMibReturnsPart() by that verification (partProven out of the mode).
+  bool partStrictly(const COperand &Operand);
   bool partPlace(unsigned Place) const;
   bool partLoaded(const COperand &Designated, CProofs &Seen);
   /// \p Place is a part of a declared source: partPlace, or contained in a
@@ -1490,7 +1503,8 @@ private:
   bool partReachedPlace(unsigned Place, CProofs &Seen);
   /// The local \p Place is proven by all its stores, by partProven.
   bool partLocal(unsigned Place);
-  std::optional<llvm::DenseSet<unsigned>> PartLocals;
+  /// Of each mode (bReachableMode).
+  std::optional<llvm::DenseSet<unsigned>> PartLocals[2];
   const llvm::DenseSet<unsigned> *AssumedPartLocals = nullptr;
   /// \p Operand may point to a whole object, not into an array (through
   /// every spelling the lowering normalizes): `this`, the address of a
@@ -4059,12 +4073,12 @@ void CVerification::constParameterKept(const CInstruction &Instruction,
                                 !Callee->getReturnType()->isReferenceType() &&
                                 !Callee->getReturnType()->isPointerType();
     if (bObjectOperand
-            ? !(bByValueResult && returnsPartOfObject(Callee))
+            ? !(bByValueResult && resultDesignatesObject(Callee))
             : iOperand < Offset || iOperand - Offset >= Callee->getNumParams())
       return;
     const bool bIntoResult =
-        bByValueResult &&
-        (bObjectOperand || resultRefersToParameter(Callee, iOperand - Offset));
+        bByValueResult && (bObjectOperand || resultDesignatesParameter(
+                                                 Callee, iOperand - Offset));
     // A copy or move the compiler makes (not user-provided) copies what the
     // object it copies designates (the solver's keptBy), nothing else.
     const bool bCopy = !bObjectOperand && copiesDesignations(Callee);
@@ -5301,8 +5315,17 @@ void CVerification::ret(const CInstruction &Instruction, CState &S) {
       hasRow(Rows, EAnnotation::ReturnsPart, ECell::Sink, ESite::Return) &&
       carries(Function, EAnnotation::ReturnsPart)) {
     PartFunction = Function;
-    prove(EAnnotation::ReturnsPart, partReturned(Instruction.Operands[0]),
-          Instruction, 0, Function);
+    // Each return a part of a source declared DMibReturnsPart(), or reached
+    // from one declared DMibReturnsReachable() (any chain of members and
+    // dereferences, static storage, null): one of them answers it.
+    bool bProven =
+        returnsPart(Function) && partReturned(Instruction.Operands[0]);
+    if (!bProven && returnsReachable(Function)) {
+      bReachableMode = true;
+      bProven = partReturned(Instruction.Operands[0]);
+      bReachableMode = false;
+    }
+    prove(EAnnotation::ReturnsPart, bProven, Instruction, 0, Function);
   }
   // `DMibNotGivenBack` (CONTRACTS.md §2.3 "Usability on real actors",
   // SOLVER.md §9g) beside whatever else: the function's own body, each
@@ -6043,8 +6066,11 @@ bool CVerification::partRootParameter(const Decl *Declared) const {
   const auto *Parameter = dyn_cast_or_null<ParmVarDecl>(Declared);
   return Parameter && PartFunction &&
          Parameter->getDeclContext() == PartFunction &&
-         returnsPartOfParameter(PartFunction,
-                                Parameter->getFunctionScopeIndex());
+         (bReachableMode
+              ? resultReachableFromParameter(PartFunction,
+                                             Parameter->getFunctionScopeIndex())
+              : returnsPartOfParameter(PartFunction,
+                                       Parameter->getFunctionScopeIndex()));
 }
 
 bool CVerification::partExplicitObject(const Decl *Declared) const {
@@ -6063,9 +6089,16 @@ bool CVerification::partPlace(unsigned Place) const {
     Steps.push_back(Solver.place(At).Path.back());
   std::reverse(Steps.begin(), Steps.end());
   const CPlace &Root = Solver.place(At);
-  const FieldDecl *Member = returnsPartMember(PartFunction);
-  const std::optional<StringRef> Name = returnsPartName(PartFunction);
-  const bool bObject = returnsPartOfObject(PartFunction);
+  // (Of DMibReturnsReachable(), what has static storage too.)
+  if (bReachableMode &&
+      (Root.Root == ERoot::Global || Root.Root == ERoot::StaticLiteral))
+    return true;
+  const FieldDecl *Member =
+      bReachableMode ? nullptr : returnsPartMember(PartFunction);
+  const std::optional<StringRef> Name =
+      bReachableMode ? std::nullopt : returnsPartName(PartFunction);
+  const bool bObject = bReachableMode ? returnsReachableOfObject(PartFunction)
+                                      : returnsPartOfObject(PartFunction);
   size_t i = 0;
   const Decl *Declared = rootDeclaration(Root);
   // An explicit object declared so itself is the parameter form (the IR
@@ -6102,6 +6135,9 @@ bool CVerification::partPlace(unsigned Place) const {
       return false;
   } else
     return false;
+  // (Reached from a source declared DMibReturnsReachable(): by any steps.)
+  if (bReachableMode)
+    return true;
   // Containment: a member that isn't `mutable` or a reference, a base, an
   // element; through a pointer only of a member whose pointee is a part
   // (memberPointeeIsPart: declared DMibOwnedPart); never somewhere the path
@@ -6370,9 +6406,12 @@ bool CVerification::partSlotValue(const COperand &Operand) {
       return false;
   } else
     return false;
-  // Of the VALUE reading, a slot that is a pointer to const.
+  // Of the VALUE reading, a slot that is a pointer to const (of
+  // DMibReturnsReachable(), what such a slot holds is reached from it by
+  // its declaration alone).
   if (!partRootParameter(Parameter) ||
-      !returnsLoadedPart(PartFunction, Parameter->getFunctionScopeIndex()))
+      (!bReachableMode &&
+       !returnsLoadedPart(PartFunction, Parameter->getFunctionScopeIndex())))
     return false;
   const QualType Held = Parameter->getType()->getPointeeType();
   return Held->isPointerType() && Held.isConstQualified();
@@ -6396,6 +6435,11 @@ static bool ownBytes(const Stmt *Source) {
 }
 
 bool CVerification::partProven(const COperand &Operand, CProofs &Seen) {
+  // (Of DMibReturnsReachable(), a part of a source declared DMibReturnsPart()
+  // answers too, as that declaration's verification proves it: each return,
+  // and each value merged into one, by one of the declarations.)
+  if (bReachableMode && partStrictly(Operand))
+    return true;
   switch (Operand.Kind) {
   case EOperand::Null:
     return true;
@@ -6434,8 +6478,9 @@ bool CVerification::partProven(const COperand &Operand, CProofs &Seen) {
           Field->getCanonicalDecl() == Member->getCanonicalDecl())
         bProven = partObject(Made.Target, ObjectSeen);
       else
-        bProven = Field && !Field->isMutable() &&
-                  !Field->getType()->isReferenceType() &&
+        bProven = Field &&
+                  (bReachableMode || (!Field->isMutable() &&
+                                      !Field->getType()->isReferenceType())) &&
                   partProven(Made.Target, Seen);
       break;
     }
@@ -6476,7 +6521,8 @@ bool CVerification::partProven(const COperand &Operand, CProofs &Seen) {
       // bytes, through an integer, or dynamic.
       switch (static_cast<EPointer>(Made.Kind)) {
       case EPointer::Bits:
-        if (!ownBytes(Made.Source))
+        // (Reachable is of lifetime: any type the address is read as.)
+        if (!bReachableMode && !ownBytes(Made.Source))
           break;
         [[fallthrough]];
       case EPointer::Base:
@@ -6525,9 +6571,39 @@ bool CVerification::partProven(const COperand &Operand, CProofs &Seen) {
   return true;
 }
 
+bool CVerification::partStrictly(const COperand &Operand) {
+  if (!returnsPart(PartFunction))
+    return false;
+  const bool bWas = bReachableMode;
+  bReachableMode = false;
+  CProofs Strict;
+  const bool bProven = partProven(Operand, Strict);
+  bReachableMode = bWas;
+  return bProven;
+}
+
 bool CVerification::partReachedPlace(unsigned Place, CProofs &Seen) {
+  if (bReachableMode && partStrictly({EOperand::Place, Place}))
+    return true;
   if (partPlace(Place))
     return true;
+  // (Of DMibReturnsReachable(): reached by any step from a place that is,
+  // or from what a pointer a local or a parameter holds points to.)
+  if (bReachableMode) {
+    for (int Depth = 0; Depth < 32; ++Depth) {
+      const CPlace &Made = Solver.place(Place);
+      const int Parent = Solver.parentOf(Place);
+      if (Made.Path.empty() || Parent < 0)
+        return false;
+      if (Made.Path.back().Kind == EStep::Deref &&
+          partLoaded({EOperand::Place, static_cast<unsigned>(Parent)}, Seen))
+        return true;
+      Place = static_cast<unsigned>(Parent);
+      if (partPlace(Place))
+        return true;
+    }
+    return false;
+  }
   // Up through what contains: a member that isn't `mutable` or a reference,
   // a base, an element; at a dereference, the pointer: a load of it that
   // points to a part (partLoaded: a member whose pointee is a part, a local
@@ -6561,6 +6637,14 @@ bool CVerification::partReachedPlace(unsigned Place, CProofs &Seen) {
 
 bool CVerification::partLoaded(const COperand &Designated, CProofs &Seen) {
   storesByPlace();
+  // (Of DMibReturnsReachable(): what a pointer held anywhere reachable points
+  // to is reachable, through any member.)
+  if (bReachableMode &&
+      (Designated.Kind == EOperand::Place ||
+       Designated.Kind == EOperand::Address) &&
+      !Solver.place(Designated.Id).Path.empty() &&
+      partReachedPlace(Designated.Id, Seen))
+    return true;
   // A member whose pointee is a part (memberPointeeIsPart: declared
   // DMibOwnedPart) of a part: what it points to is a part, reached on
   // through such members of what was reached.
@@ -6601,8 +6685,10 @@ bool CVerification::partLoaded(const COperand &Designated, CProofs &Seen) {
                 Made.Op == EOp::Field
                     ? dyn_cast_or_null<FieldDecl>(Made.Declaration)
                     : nullptr;
-            if (!Field || Field->isMutable() ||
-                !memberPointeeIsPart(Field, Field->getType(), Context) ||
+            if (!Field ||
+                (!bReachableMode &&
+                 (Field->isMutable() ||
+                  !memberPointeeIsPart(Field, Field->getType(), Context))) ||
                 !partProven(Made.Target, Seen))
               return false;
           }
@@ -6644,6 +6730,8 @@ bool CVerification::partLoaded(const COperand &Designated, CProofs &Seen) {
 bool CVerification::partLocal(unsigned Place) {
   if (AssumedPartLocals)
     return Place != InitializedNow && AssumedPartLocals->contains(Place);
+  std::optional<llvm::DenseSet<unsigned>> &PartLocals =
+      this->PartLocals[bReachableMode ? 1 : 0];
   if (!PartLocals) {
     // The greatest set: every candidate assumed, those with a store not
     // proven under the assumption dropped, until nothing changes.
@@ -6987,6 +7075,30 @@ bool CVerification::partCall(const CInstruction &Made, const COperand &Operand,
   const auto *Method = dyn_cast<CXXMethodDecl>(Callee);
   const unsigned Offset =
       Method && Method->isImplicitObjectMemberFunction() ? 1 : 0;
+  // (Of DMibReturnsReachable(): a callee declared to give a part of, or what
+  // is reachable from, what it is given, given what is reachable: by
+  // composition of the declarations, never a body. Each source it names is
+  // given what is reachable.)
+  if (bReachableMode && (returnsPart(Callee) || returnsReachable(Callee))) {
+    bool bAny = false;
+    if (resultDesignatesObject(Callee)) {
+      if (!Method || Made.Operands.empty() ||
+          !partProven(Made.Operands[0], Seen))
+        return false;
+      bAny = true;
+    }
+    for (unsigned iParameter = 0; iParameter < Callee->getNumParams();
+         ++iParameter) {
+      if (!returnsPartOfParameter(Callee, iParameter) &&
+          !resultReachableFromParameter(Callee, iParameter))
+        continue;
+      if (iParameter + Offset >= Made.Operands.size() ||
+          !partProven(Made.Operands[iParameter + Offset], Seen))
+        return false;
+      bAny = true;
+    }
+    return bAny;
+  }
   // A callee declared so given parts (§2.9 (3), the one classification): of
   // the PLACE class the part itself, of the VALUE class the root's own
   // handle (never a part of what holds the slot), of both readings both.

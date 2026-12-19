@@ -46,8 +46,12 @@
 // A test can make it nothing (-DMAL_UNANNOTATED, the twins of round 348).
 #if defined(MAL_UNANNOTATED) || defined(MAL250_ANNOTATIONS_OFF)
 #define DMibReturnsPart(...)
+#define DMibReturnsReachable()
 #else
 #define DMibReturnsPart(...) [[clang::annotate("malterlib-returns-part", #__VA_ARGS__)]]
+// What the function returns is reachable from what was given (through any members, raw pointers and references
+// included): for lifetime only, never a part.
+#define DMibReturnsReachable() [[clang::annotate("malterlib-returns-reachable")]]
 #endif
 #define DMibKeepsThis [[clang::annotate("malterlib-keeps-this")]]
 #define DMibDistinct [[clang::annotate("malterlib-distinct")]]

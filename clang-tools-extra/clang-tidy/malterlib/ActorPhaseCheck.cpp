@@ -133,7 +133,8 @@ static bool misplacedKind(const Decl *D, StringRef Kind) {
   const bool Function = isa<FunctionDecl>(D);
   if (Kind == AnnotationSetInConstructor)
     return Parameter || Variable || Function;
-  if (Kind == AnnotationReturnsPart || Kind == AnnotationKeepsGivenFunction)
+  if (Kind == AnnotationReturnsPart || Kind == AnnotationKeepsGivenFunction ||
+      Kind == AnnotationReturnsReachable)
     return Variable || Field;
   if (Kind == AnnotationNotGivenBack)
     return Variable || Field || Function;
@@ -960,6 +961,18 @@ void ActorPhaseCheck::check(const MatchFinder::MatchResult &Result) {
            "on (DMibReturnsPart), which on a lambda is a misuse: its object is "
            "the closure, which its callers don't give, so nothing is "
            "credited; declare the parameter whose part it returns instead");
+    if (const CXXMethodDecl *Operator = Lambda->getCallOperator();
+        Operator && llvm::any_of(Operator->specific_attrs<AnnotateAttr>(),
+                                 [](const AnnotateAttr *Attribute) {
+                                   return Attribute->getAnnotation() ==
+                                          AnnotationReturnsReachable;
+                                 }))
+      diag(Lambda->getBeginLoc(),
+           "a lambda is declared to return what is reachable from the object "
+           "it is called on (DMibReturnsReachable), which on a lambda is a "
+           "misuse: its object is the closure, which its callers don't give, "
+           "so nothing is credited; declare the parameter it is reached from "
+           "instead");
     if (annotatedLambda(Lambda, AnnotationNotGivenBack))
       diag(Lambda->getBeginLoc(),
            "a parameter of a lambda is declared not to be given back "
@@ -1462,6 +1475,16 @@ void ActorPhaseCheck::check(const MatchFinder::MatchResult &Result) {
            "declared, so the calls that see only that declaration don't know "
            "it; declare it so there")
           << Function;
+    // DMibReturnsReachable() on a function names the object it is called
+    // on: only of a non-static member function.
+    if (!isLambdaFunction(Function) &&
+        writtenAnnotation(Written, AnnotationReturnsReachable) &&
+        (!Method || Method->isStatic()) && Once(Written, 42))
+      diag(Written->getLocation(),
+           "%0 is declared to return what is reachable from the object it is "
+           "called on (DMibReturnsReachable), but it is called on no object; "
+           "declare the parameter it is reached from so instead")
+          << Written;
     // DMibReturnsPart on a function names the object it is called on: only
     // of a non-static member function, whose result can refer to it. ONE
     // set of rules for a plain declaration and an instantiation, decided on
@@ -2236,13 +2259,30 @@ void ActorPhaseCheck::reportVerificationAt(const CVerifyFinding &Finding,
         << Field << Finding.WhereKind << Where;
     return;
   }
-  case EVerifyFinding::NotPart:
+  case EVerifyFinding::NotPart: {
+    const auto *Function = cast<FunctionDecl>(Declared);
+    // (Of DMibReturnsReachable(), alone or beside DMibReturnsPart().)
+    if (returnsReachable(Function)) {
+      diag(Loc,
+           "%0 is declared to return %select{what is reachable from|a "
+           "part of, or what is reachable from,}1 what it is given "
+           "(%select{|DMibReturnsPart, }1DMibReturnsReachable), but what "
+           "it returns here may not be; "
+           "return only null, %select{|a part by containment of a source "
+           "declared DMibReturnsPart(), }1what has static storage, or what "
+           "is reached through members and pointers from a source "
+           "declared DMibReturnsReachable() (a parameter, or the object "
+           "it is called on)")
+          << diagnosticDecl(Function) << returnsPart(Function);
+      return;
+    }
     diag(Loc, "%0 is declared to return a part of what it is given "
               "(DMibReturnsPart), but what it returns here may not be; return "
               "only null, what it names (the parameter declared so, or the "
               "object it is called on) or a part of that by containment")
-        << diagnosticDecl(cast<FunctionDecl>(Declared));
+        << diagnosticDecl(Function);
     return;
+  }
   case EVerifyFinding::Unproven:
   case EVerifyFinding::Unfollowed:
     break;

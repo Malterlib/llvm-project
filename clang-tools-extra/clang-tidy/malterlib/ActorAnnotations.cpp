@@ -1018,6 +1018,45 @@ const FieldDecl *returnsPartMember(const FunctionDecl *Function) {
   return Field->getCanonicalDecl();
 }
 
+bool returnsReachableOfObject(const FunctionDecl *Function) {
+  const auto *Method = dyn_cast_or_null<CXXMethodDecl>(Function);
+  return Method && !Method->isStatic() && !isLambdaFunction(Function) &&
+         statedAnnotation(Function, std::nullopt, AnnotationReturnsReachable) &&
+         !mayBeCoroutine(Function);
+}
+
+bool resultReachableFromParameter(const FunctionDecl *Function,
+                                  unsigned iParameter) {
+  return Function &&
+         firstDeclarationParameterFact(Function, iParameter,
+                                       AnnotationReturnsReachable) &&
+         !firstDeclarationParameterFact(Function, iParameter,
+                                        AnnotationNotGivenBack) &&
+         !mayBeCoroutine(Function);
+}
+
+bool returnsReachable(const FunctionDecl *Function) {
+  if (!Function)
+    return false;
+  if (returnsReachableOfObject(Function))
+    return true;
+  for (unsigned iParameter = 0; iParameter < Function->getNumParams();
+       ++iParameter)
+    if (resultReachableFromParameter(Function, iParameter))
+      return true;
+  return false;
+}
+
+bool resultDesignatesParameter(const FunctionDecl *Function,
+                               unsigned iParameter) {
+  return resultRefersToParameter(Function, iParameter) ||
+         resultReachableFromParameter(Function, iParameter);
+}
+
+bool resultDesignatesObject(const FunctionDecl *Function) {
+  return returnsPartOfObject(Function) || returnsReachableOfObject(Function);
+}
+
 bool returnsPart(const FunctionDecl *Function) {
   if (!Function)
     return false;

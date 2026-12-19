@@ -10889,7 +10889,7 @@ bool givenIntoResult(const LambdaExpr *Lambda, ASTContext &Context) {
       for (unsigned k = Offset; Callee && k < Call->getNumArgs(); ++k)
         if (Call->getArg(k) == Given)
           return k - Offset < Callee->getNumParams() &&
-                 resultRefersToParameter(Callee, k - Offset) &&
+                 resultDesignatesParameter(Callee, k - Offset) &&
                  !Callee->getReturnType()->isReferenceType() &&
                  !Callee->getReturnType()->isPointerType();
       return false;

@@ -966,6 +966,32 @@ result can't refer to anything or is a declared owner by value, or, for the obje
 non-static member function, is reported at the declaration, and an override
 must be declared as what it overrides.
 
+**DMibReturnsReachable()** (``[[clang::annotate("malterlib-returns-reachable")]]``;
+on a parameter, or on a non-static member function for the object it is
+called on): what the function returns is REACHABLE from what it is given,
+through any members, raw pointers and references included, and is valid
+while the argument is. Which to use: ``DMibReturnsPart()`` when the result
+belongs to the argument; ``DMibReturnsReachable()`` when the argument only
+leads to it (a lookup through a context's reference member and the parent
+links of a tree it doesn't own). It is for lifetime only, never a part: in
+the function each return is null, has static storage, or is reached from a
+source declared so by any chain of member loads and dereferences, also
+through the result of a call whose declaration says its result is a part of,
+or reachable from, an argument that is itself reached so (composition by
+declaration, never a callee's body); a function may declare both kinds on
+different sources, and each return is then answered by one of them (a value
+merged from both, a local stored from each, too). At the caller
+(:option:`KeptConstParameters`) the result designates the argument exactly
+as a ``DMibReturnsPart()`` result does: used in the full expression it keeps
+nothing, stored past the argument it keeps it, returned it needs the
+caller's own declaration, where ``DMibReturnsReachable()`` suffices. No part
+notion reads it: a ``DMibReturnsPart()`` function returning what is only
+reachable is reported, the own object of a phase function is never credited
+through it, and ``DMibReturnsPart``'s verification, the collection rule and
+the const rules don't read it. On a variable, a member, a function called on
+no object or a lambda's call operator it is a misuse; on a coroutine it
+credits nothing.
+
 Deliberate limits: a const member function is a read, also of a class with
 ``mutable`` members, unless it is a handle's giving a view that isn't const; a
 cast that removes const is followed only from a member that is const itself; a

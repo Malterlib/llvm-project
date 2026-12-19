@@ -85,6 +85,13 @@ inline constexpr llvm::StringLiteral AnnotationReturnsGivenThreadLocal =
     "malterlib-returns-given-thread-local";
 inline constexpr llvm::StringLiteral AnnotationReturnsPart =
     "malterlib-returns-part";
+/// On a parameter, or on a member function for the object it is called on:
+/// what the function returns is REACHABLE from that argument, through any
+/// members, raw pointers and references included, and valid while the
+/// argument is (`DMibReturnsReachable()`): for lifetime only, never a part
+/// (no rule's part reads it).
+inline constexpr llvm::StringLiteral AnnotationReturnsReachable =
+    "malterlib-returns-reachable";
 /// On a parameter: the function gives back what that argument designates
 /// (`DMibForwardsArgument`).
 inline constexpr llvm::StringLiteral AnnotationForwardsArgument =
@@ -461,6 +468,31 @@ EPartResult partResultKind(const FunctionDecl *Function,
 
 /// Whether \p Function is `DMibReturnsPart` on itself or a parameter.
 bool returnsPart(const FunctionDecl *Function);
+
+/// Whether \p Function, a non-static member function and no lambda's, is
+/// declared `DMibReturnsReachable()` itself (the object form), on its first
+/// declaration or what it was instantiated from: what it returns is null,
+/// has static storage, or is reachable from the object it is called on
+/// (through any members, raw pointers and references included).
+bool returnsReachableOfObject(const FunctionDecl *Function);
+/// Whether the parameter \p iParameter of \p Function is declared
+/// `DMibReturnsReachable()`: what the function returns is null, has static
+/// storage, or is reachable from that argument. For lifetime only: the
+/// kept rule's result designation asks it beside resultRefersToParameter;
+/// no part notion reads it.
+bool resultReachableFromParameter(const FunctionDecl *Function,
+                                  unsigned iParameter);
+/// Whether \p Function is `DMibReturnsReachable()` on itself or a parameter.
+bool returnsReachable(const FunctionDecl *Function);
+/// The kept rule's result designation (KeptConstParameters), for lifetime:
+/// whether what \p Function returns designates the argument of its
+/// parameter \p iParameter (resultRefersToParameter, or
+/// resultReachableFromParameter).
+bool resultDesignatesParameter(const FunctionDecl *Function,
+                               unsigned iParameter);
+/// The same of the object it is called on (returnsPartOfObject, or
+/// returnsReachableOfObject).
+bool resultDesignatesObject(const FunctionDecl *Function);
 
 /// The function whose code runs for \p Function (round 347): of a
 /// constructor reached through `using Base::Base`, the base's constructor;

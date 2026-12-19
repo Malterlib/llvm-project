@@ -507,10 +507,10 @@ static bool resultHoldsArgument(const FunctionDecl *Callee) {
       Callee->getReturnType()->isPointerType() ||
       Callee->getReturnType()->isVoidType())
     return false;
-  if (returnsPartOfObject(Callee))
+  if (resultDesignatesObject(Callee))
     return true;
   for (unsigned i = 0; i < Callee->getNumParams(); ++i)
-    if (resultRefersToParameter(Callee, i))
+    if (resultDesignatesParameter(Callee, i))
       return true;
   return false;
 }
