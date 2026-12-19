@@ -1899,8 +1899,8 @@ void ActorPhaseCheck::check(const MatchFinder::MatchResult &Result) {
         (entriesOfDeclaration(Field) || staticStorageOfDeclaration(Field));
     // Of a member a pointer is declared to be cleared with the entries of
     // (DMibActorEntryCleared): through a pointer to it that isn't to const,
-    // entries can be removed where nothing sees it; a removal no verified
-    // code carries, reported where it is formed (CRemovals).
+    // entries can be removed where nothing sees it; a removal whose clearing
+    // nothing verifies, reported where it is formed.
     const bool Cleared = !entryClearedPointers(Field).empty();
     if ((!Flag && !Entries && !Fixed && !EntriesOfField && !Cleared) ||
         Unevaluated(Ref))
@@ -1914,8 +1914,6 @@ void ActorPhaseCheck::check(const MatchFinder::MatchResult &Result) {
     const DynTypedNode Held = parentOf(Address, Context, Converted);
     const auto *Pointer = Converted->getType()->getAs<MemberPointerType>();
     if (!Pointer)
-      return;
-    if (!Flag && !Entries && !Fixed && !EntriesOfField)
       return;
     // Also to const: a pointer to an annotated member formed (B), which the
     // flow engine's rows report.
@@ -2016,10 +2014,12 @@ void ActorPhaseCheck::check(const MatchFinder::MatchResult &Result) {
   CastAway:
     diag(Ref->getBeginLoc(),
          "a pointer to %0, %select{the flag of a phase|a collection declared "
-         "with DMibActorEntries}1, is taken here, through which it can be "
-         "changed anywhere; use the member directly, or take a pointer to "
-         "const")
-        << Field << (Flag ? 0 : 1);
+         "with DMibActorEntries|a member whose entries %2 is declared to be "
+         "cleared with (DMibActorEntryCleared)}1, is taken here, through which "
+         "it can be changed anywhere; use the member directly, or take a "
+         "pointer to const")
+        << Field << (Flag ? 0 : Entries ? 1 : 2)
+        << (Cleared ? entryClearedPointers(Field).front() : Field);
     return;
   }
   if (const auto *Ref = Result.Nodes.getNodeAs<DeclRefExpr>("bindingRef")) {

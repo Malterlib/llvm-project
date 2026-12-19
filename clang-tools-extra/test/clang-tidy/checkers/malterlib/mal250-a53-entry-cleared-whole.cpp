@@ -115,11 +115,14 @@ namespace NHolder
 		}
 
 		// The member ends or is replaced while the pointer stays: destroyed
-		// alone (through `std::destroy_at`, given its address, which isn't
-		// followed), moved out, the holder assigned.
+		// alone (by its destructor, or given to `std::destroy_at`, which the
+		// lists declare to end what it is given), what holds both moved out
+		// (the pointer stays in the source), the holder assigned memberwise
+		// (the pointer is given the source's value, not null).
 		void f_MemberDestroyAt() // W
 		{
-			std::destroy_at(&mp_pInternal->m_Listen); // STOPPED (the switch): the earlier implementation reported it; the local rule does not
+			std::destroy_at(&mp_pInternal->m_Listen);
+// CHECK-MESSAGES: :[[@LINE-1]]:4: warning: 'm_Listen' loses an entry here, but 'm_pPrimaryListen', declared to be cleared with the entry it points to (DMibActorEntryCleared), isn't set to null on every way to it with nothing that can set it again between, or on every way from it before anything can read it (names rule N4)
 		}
 		void f_MemberDestroy() // W
 		{
@@ -128,12 +131,14 @@ namespace NHolder
 		}
 		void f_MovedOut() // W
 		{
-			CInternal Taken = static_cast<CInternal &&>(*mp_pInternal); // STOPPED (the switch): the earlier implementation reported it; the local rule does not
+			CInternal Taken = static_cast<CInternal &&>(*mp_pInternal);
+// CHECK-MESSAGES: :[[@LINE-1]]:22: warning: 'm_Listen' loses its entries here, its object moved out, but 'm_pPrimaryListen', declared to be cleared with the entry it points to (DMibActorEntryCleared), isn't set to null on every way to it with nothing that can set it again between, or on every way from it before anything can read it (names rule N4)
 			(void)Taken;
 		}
 		void f_Assigned() // W
 		{
-			*mp_pInternal = CInternal(); // STOPPED (the switch): the earlier implementation reported it; the local rule does not
+			*mp_pInternal = CInternal();
+// CHECK-MESSAGES: :[[@LINE-1]]:4: warning: 'm_Listen' loses its entries here, its object assigned, but 'm_pPrimaryListen', declared to be cleared with the entry it points to (DMibActorEntryCleared), isn't set to null on every way to it with nothing that can set it again between, or on every way from it before anything can read it (names rule N4)
 		}
 	};
 

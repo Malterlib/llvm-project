@@ -113,7 +113,8 @@ namespace NViews
 		void f_RemoveThroughLoopVariable()
 		{
 			for (auto &Entry : m_Self.f_Entries())
-				Entry.f_Remove(); // W // STOPPED (the switch): the earlier implementation reported it; the local rule does not
+				Entry.f_Remove(); // W
+// CHECK-MESSAGES: :[[@LINE-1]]:5: warning: 'm_Self' loses an entry here, but 'm_pPrimarySelf', declared to be cleared with the entry it points to (DMibActorEntryCleared), isn't set to null on every way to it with nothing that can set it again between, or on every way from it before anything can read it (names rule N4)
 		}
 		void f_RemoveInLoop()
 		{
@@ -123,7 +124,8 @@ namespace NViews
 		}
 		void f_GiveView()
 		{
-			fg_Give(m_Listen.f_Entries()); // W // STOPPED (the switch): the earlier implementation reported it; the local rule does not
+			fg_Give(m_Listen.f_Entries()); // W
+// CHECK-MESSAGES: :[[@LINE-1]]:12: warning: 'm_Listen' loses an entry here, but 'm_pPrimaryListen', declared to be cleared with the entry it points to (DMibActorEntryCleared), isn't set to null on every way to it with nothing that can set it again between, or on every way from it before anything can read it (names rule N4)
 		}
 	};
 }

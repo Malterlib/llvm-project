@@ -1388,10 +1388,32 @@ done through its result isn't judged. On a holder it means nothing.
 entry of ``Member``. Every removal from ``Member``, with or without
 ``DMibActorEntries``, has the pointer of the same object set to null on every
 way to it with nothing between that can set it again, or on every way from it
-before anything can read it; a test of the pointer for null settles its way.
-Else the removal is reported. Between, any call but the collection's own
-functions and moves disturbs, and so do a suspension and a store into what
-isn't a local. The constructor and destructor on their own object are exempt.
+before anything can read it. A test of the pointer for null or against the
+removed entry settles its way, and so does the end of the object that holds
+the pointer. Else the removal is reported, naming the pointer. Between, any
+call but the collection's own functions and moves disturbs, and so do a
+suspension, a default member initializer that has side effects, and a store
+into what isn't a local (a number member outside a union doesn't). The
+constructor and destructor on their own object are exempt.
+
+A removal is also:
+
+- ``Member`` ended, moved out, assigned, exchanged or made again, also given
+  to a parameter declared to end it, move from it or make an object in it
+  (``std::destroy_at``);
+- what holds both ``Member`` and the pointer moved out (the source's pointer
+  stays), or assigned or exchanged memberwise (the pointer is given another
+  value, so only a clearing after it counts);
+- every place where a changeable reference, pointer, iterator or view of
+  ``Member`` leaves the body's sight. That is: given to a parameter (also one
+  declared ``DMibActorEntries`` or of a phase function), stored, returned,
+  captured by a closure that leaves, given to a function the container
+  doesn't declare or the lists don't name, or a pointer to the member formed.
+
+What holds both ended, made again, or swapped as a whole takes the pointer
+along with the entries, so it isn't a removal. A swap of the two ``Member``
+collections alone is a removal on both sides. A closure called in place and
+``fg_Unannotated`` are no boundary.
 
 10. DMibActorEntryCleared: stores, reads and the class
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~

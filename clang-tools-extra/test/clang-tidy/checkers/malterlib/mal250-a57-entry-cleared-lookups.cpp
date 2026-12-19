@@ -59,8 +59,7 @@ namespace NClearedLookups
 
 		void f_Subscript(int _Key, int _New) { auto &I = *mp_pInternal; I.m_pEntry = nullptr; I.m_Map[_New]; I.m_Map.f_Remove(_Key); } // C: Q2
 		void f_Call(int _Key, int _New) { auto &I = *mp_pInternal; I.m_pEntry = nullptr; (void)I.m_Map(_New); I.m_Map.f_Remove(_Key); } // C: Q2
-		void f_SubscriptStore(int _Key, int _New) { auto &I = *mp_pInternal; I.m_pEntry = nullptr; I.m_Map[_New].m_Value = 1; I.m_Map.f_Remove(_Key); } // C: Q2 // STOPPED (the switch): the local rule reports it; the mark says C
-// CHECK-MESSAGES: :[[@LINE-1]]:121: warning: 'm_Map' loses an entry here, but 'm_pEntry', declared to be cleared with the entry it points to (DMibActorEntryCleared), isn't set to null on every way to it with nothing that can set it again between, or on every way from it before anything can read it (names rule N4)
+		void f_SubscriptStore(int _Key, int _New) { auto &I = *mp_pInternal; I.m_pEntry = nullptr; I.m_Map[_New].m_Value = 1; I.m_Map.f_Remove(_Key); } // C: Q2
 		void f_OtherSubscript(int _Key, int _New) { auto &I = *mp_pInternal; I.m_pEntry = nullptr; I.m_Other[_New]; I.m_Map.f_Remove(_Key); } // W: another member's code
 // CHECK-MESSAGES: :[[@LINE-1]]:111: warning: 'm_Map' loses an entry here, but 'm_pEntry', declared to be cleared with the entry it points to (DMibActorEntryCleared), isn't set to null on every way to it with nothing that can set it again between, or on every way from it before anything can read it (names rule N4)
 

@@ -166,9 +166,12 @@ namespace NConv
 	{
 		TCUniquePointer<CInternal> mp_pInternal;
 		CInternal mp_Own;
-		void f_D01() { auto &I = *mp_pInternal; I.m_List.f_Sort([](CL const &_L, CL const &_R) { return _L.m_V < _R.m_V; }); } // C [switch R1: a holder handed on keeps its annotation]
-		void f_D02() { mp_pInternal->m_List.f_Sort([](CL const &_L, CL const &_R) { return _L.m_V < _R.m_V; }); } // C [switch R1: a holder handed on keeps its annotation]
-		void f_D03() { mp_Own.m_List.f_Sort([](CL const &_L, CL const &_R) { return _L.m_V < _R.m_V; }); } // C [switch R1: a holder handed on keeps its annotation]
+		void f_D01() { auto &I = *mp_pInternal; I.m_List.f_Sort([](CL const &_L, CL const &_R) { return _L.m_V < _R.m_V; }); } // W [impl84, the coordinator's Q2: a callable given to a function the lists don't say keeps the entries is a possible removal, whose clearing is checked]
+// CHECK-MESSAGES: :[[@LINE-1]]:43: warning: 'm_List' loses an entry here, but 'm_pList', declared to be cleared with the entry it points to (DMibActorEntryCleared), isn't set to null on every way to it with nothing that can set it again between, or on every way from it before anything can read it (names rule N4)
+		void f_D02() { mp_pInternal->m_List.f_Sort([](CL const &_L, CL const &_R) { return _L.m_V < _R.m_V; }); } // W [impl84, the coordinator's Q2: a callable given to a function the lists don't say keeps the entries is a possible removal, whose clearing is checked]
+// CHECK-MESSAGES: :[[@LINE-1]]:18: warning: 'm_List' loses an entry here, but 'm_pList', declared to be cleared with the entry it points to (DMibActorEntryCleared), isn't set to null on every way to it with nothing that can set it again between, or on every way from it before anything can read it (names rule N4)
+		void f_D03() { mp_Own.m_List.f_Sort([](CL const &_L, CL const &_R) { return _L.m_V < _R.m_V; }); } // W [impl84, the coordinator's Q2: a callable given to a function the lists don't say keeps the entries is a possible removal, whose clearing is checked]
+// CHECK-MESSAGES: :[[@LINE-1]]:18: warning: 'm_List' loses an entry here, but 'm_pList', declared to be cleared with the entry it points to (DMibActorEntryCleared), isn't set to null on every way to it with nothing that can set it again between, or on every way from it before anything can read it (names rule N4)
 		void f_D04() { auto &I = *mp_pInternal; I.m_pList = nullptr; I.m_List.f_Clear(); } // C
 	};
 }

@@ -67,8 +67,7 @@ namespace NClearedContainers
 		void f_PooledBefore(int _Key) { auto &I = *mp_pInternal; I.m_pPooled = nullptr; I.m_Pooled.f_Remove(_Key); } // C
 		void f_PooledNot(int _Key) { auto &I = *mp_pInternal; I.m_Pooled.f_Remove(_Key); } // W
 // CHECK-MESSAGES: :[[@LINE-1]]:57: warning: 'm_Pooled' loses an entry here, but 'm_pPooled', declared to be cleared with the entry it points to (DMibActorEntryCleared), isn't set to null on every way to it with nothing that can set it again between, or on every way from it before anything can read it (names rule N4)
-		void f_VectorBefore() { auto &I = *mp_pInternal; I.m_pLast = nullptr; I.m_Vector.f_Insert(CEntry{}); } // C // STOPPED (the switch): the local rule reports it; the mark says C
-// CHECK-MESSAGES: :[[@LINE-1]]:73: warning: 'm_Vector' loses an entry here, but 'm_pLast', declared to be cleared with the entry it points to (DMibActorEntryCleared), isn't set to null on every way to it with nothing that can set it again between, or on every way from it before anything can read it (names rule N4)
+		void f_VectorBefore() { auto &I = *mp_pInternal; I.m_pLast = nullptr; I.m_Vector.f_Insert(CEntry{}); } // C
 		void f_VectorAfter() { auto &I = *mp_pInternal; I.m_Vector.f_Insert(CEntry{}); I.m_pLast = nullptr; } // C
 		void f_VectorMoved() { auto &I = *mp_pInternal; CEntry Local; I.m_pLast = nullptr; I.m_Vector.f_Insert(fg_Move(Local)); } // C
 		void f_VectorNot() { auto &I = *mp_pInternal; I.m_Vector.f_Insert(CEntry{}); } // W

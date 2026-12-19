@@ -1875,6 +1875,25 @@ private:
   bool localClearedAround(unsigned Block, unsigned Index,
                           const COperand &Collection, const FieldDecl *Member,
                           const FieldDecl *Pointer) const;
+  /// The same, of the collection \p Designated designates (THE "NOT CHANGED
+  /// SINCE" PASS's designation, \p Slots the variables it is reached
+  /// through): the object holding \p Member and \p Pointer is that
+  /// designation without its last member.
+  bool localClearedOf(unsigned Block, unsigned Index,
+                      llvm::SmallVector<std::pair<unsigned, const void *>, 4>
+                          Designated,
+                      llvm::SmallVector<unsigned, 4> Slots,
+                      const FieldDecl *Member, const FieldDecl *Pointer,
+                      bool bBefore = true) const;
+  /// The collection an entry, an iterator or a view \p View was taken from
+  /// (its ELocalFrom), as a designation; \p ThisRoot: the place of the
+  /// function's own `this` (ELocalFrom::This), or ~0u when there is none.
+  bool localTakenFrom(
+      const CLocalView &View, unsigned ThisRoot,
+      llvm::SmallVectorImpl<std::pair<unsigned, const void *>> &Out,
+      llvm::SmallVectorImpl<unsigned> &Slots) const;
+  /// The place of the function's own `this` the IR names, or ~0u.
+  unsigned localThisRoot() const;
   /// Whether the local \p Place is used other than by loads and stores
   /// (its address taken): what it holds isn't only what its stores give.
   bool localTaken(unsigned Place) const;
@@ -13082,21 +13101,31 @@ static bool localDiscarded(const Stmt *E, ASTContext &Context) {
 /// Whether \p S is the call a range-based `for` makes to begin or end its
 /// range (the initializer of its hidden `__begin` or `__end`): the range is
 /// iterated by the language, which gives its entries.
-static bool localRangeForCall(const Stmt *S, ASTContext &Context) {
+namespace {
+/// Which call of a range-based `for` a call is: none, the one making its
+/// begin iterator, or its end.
+enum class ELocalRangeFor : uint8_t { None, Begin, End };
+} // namespace
+static ELocalRangeFor localRangeForCall(const Stmt *S, ASTContext &Context) {
   for (int Steps = 0; S && Steps < 8; ++Steps) {
     const auto Parents = Context.getParents(*S);
     if (Parents.empty())
-      return false;
-    if (const auto *Hidden = Parents[0].get<VarDecl>())
-      return Hidden->isImplicit() && Hidden->getIdentifier() &&
-             (Hidden->getName().starts_with("__begin") ||
-              Hidden->getName().starts_with("__end"));
+      return ELocalRangeFor::None;
+    if (const auto *Hidden = Parents[0].get<VarDecl>()) {
+      if (!Hidden->isImplicit() || !Hidden->getIdentifier())
+        return ELocalRangeFor::None;
+      if (Hidden->getName().starts_with("__begin"))
+        return ELocalRangeFor::Begin;
+      if (Hidden->getName().starts_with("__end"))
+        return ELocalRangeFor::End;
+      return ELocalRangeFor::None;
+    }
     S = Parents[0].get<Expr>();
     if (!isa_and_nonnull<ImplicitCastExpr, MaterializeTemporaryExpr,
                          ExprWithCleanups, CXXBindTemporaryExpr>(S))
-      return false;
+      return ELocalRangeFor::None;
   }
-  return false;
+  return ELocalRangeFor::None;
 }
 
 /// What an object of \p Type holds that a holder operation reaches: the
@@ -13126,6 +13155,38 @@ struct CLocalHeld {
   llvm::DenseMap<std::pair<const Decl *, const Expr *>, bool> Roots;
 };
 } // namespace
+
+/// The members an object of \p Type holds by value (its own, its bases',
+/// its members' at any depth, not an array's elements, not through a
+/// pointer) that a pointer of the same object is declared to be cleared with
+/// (DMibActorEntryCleared): each with the steps from the object to it, as
+/// THE "NOT CHANGED SINCE" PASS designates them.
+static void localClearedHeld(
+    QualType Type,
+    llvm::SmallVectorImpl<
+        std::pair<llvm::SmallVector<std::pair<unsigned, const void *>, 4>,
+                  const FieldDecl *>> &Out,
+    llvm::SmallVector<std::pair<unsigned, const void *>, 4> Path = {},
+    unsigned Depth = 0) {
+  const CXXRecordDecl *Class = Type.isNull() ? nullptr : Type->getAsCXXRecordDecl();
+  if (!Class || !Class->hasDefinition() || Depth > 8)
+    return;
+  Class = Class->getDefinition();
+  for (const CXXBaseSpecifier &Base : Class->bases()) {
+    auto Into = Path;
+    Into.push_back({3, Base.getType()->getAsCXXRecordDecl()});
+    localClearedHeld(Base.getType(), Out, std::move(Into), Depth + 1);
+  }
+  for (const FieldDecl *Field : Class->fields()) {
+    auto Into = Path;
+    Into.push_back({1, Field});
+    if (!entryClearedPointers(Field).empty())
+      Out.push_back({Into, Field});
+    if (!Field->getType()->isReferenceType() &&
+        !Field->getType()->isPointerType())
+      localClearedHeld(Field->getType(), Out, std::move(Into), Depth + 1);
+  }
+}
 
 static void localHeldBy(QualType Type, const ASTContext &Context,
                         llvm::SmallVectorImpl<const FieldDecl *> &Members,
@@ -13243,6 +13304,18 @@ static bool localHolderType(QualType Type, ASTContext &Context, bool bDerived,
   llvm::SmallVector<const FieldDecl *, 2> Members, Flags;
   localHeldBy(Type, Context, Members, Flags);
   bool bHolder = !Members.empty() || !Flags.empty();
+  // (Or a member by value that a pointer of the same object is declared to
+  // be cleared with: moved out, assigned or exchanged, it loses its entries,
+  // DMibActorEntryCleared.)
+  if (!bHolder) {
+    llvm::SmallVector<
+        std::pair<llvm::SmallVector<std::pair<unsigned, const void *>, 4>,
+                  const FieldDecl *>,
+        2>
+        Cleared;
+    localClearedHeld(Type, Cleared);
+    bHolder = !Cleared.empty();
+  }
   if (!bHolder && Class->hasDefinition()) {
     if (const QualType Owned = ownedType(Class); !Owned.isNull())
       bHolder = localHolderType(Owned, Context, false, Depth + 1);
@@ -14142,15 +14215,36 @@ bool CVerification::localDesignation(
   return false;
 }
 
-bool CVerification::localLinkedWithin(const CLocalView &View,
-                                      const COperand &Receiving,
-                                      unsigned Block, unsigned Index) const {
-  llvm::SmallVector<std::pair<unsigned, const void *>, 8> To, From;
-  llvm::SmallVector<unsigned, 4> Slots;
-  if (!localDesignation(Receiving, To, Slots) || To.empty())
-    return false;
-  // What the entry's collection is: what the operand it was taken from
-  // designates, or a member of that object.
+unsigned CVerification::localThisRoot() const {
+  auto RootOf = [&](const COperand &Operand) -> unsigned {
+    if (Operand.Kind != EOperand::Place && Operand.Kind != EOperand::Address &&
+        Operand.Kind != EOperand::Object)
+      return ~0u;
+    unsigned Id = Operand.Id;
+    for (int Up = Solver.parentOf(Id); Up >= 0; Up = Solver.parentOf(Id))
+      Id = static_cast<unsigned>(Up);
+    return Solver.place(Id).Root == ERoot::This &&
+                   Solver.place(Id).Path.empty()
+               ? Id
+               : ~0u;
+  };
+  for (const CBlock &Block : IR.Blocks)
+    for (const CInstruction &Each : Block.Instructions) {
+      if (const unsigned Id = RootOf(Each.Target); Id != ~0u)
+        return Id;
+      for (const COperand &Operand : Each.Operands)
+        if (const unsigned Id = RootOf(Operand); Id != ~0u)
+          return Id;
+    }
+  return ~0u;
+}
+
+bool CVerification::localTakenFrom(
+    const CLocalView &View, unsigned ThisRoot,
+    llvm::SmallVectorImpl<std::pair<unsigned, const void *>> &Out,
+    llvm::SmallVectorImpl<unsigned> &Slots) const {
+  // What the operand it was taken from designates, or a member of that
+  // object.
   const COperand *TakenFrom = nullptr;
   if (View.FromBlock < IR.Blocks.size() &&
       View.FromIndex < IR.Blocks[View.FromBlock].Instructions.size()) {
@@ -14165,34 +14259,50 @@ bool CVerification::localLinkedWithin(const CLocalView &View,
   case ELocalFrom::None:
     return false;
   case ELocalFrom::Collection:
-    if (!TakenFrom || !localDesignation(*TakenFrom, From, Slots))
-      return false;
-    break;
+    return TakenFrom && localDesignation(*TakenFrom, Out, Slots);
   case ELocalFrom::Object:
   case ELocalFrom::Sibling:
     if (!TakenFrom || !View.FromMember ||
-        !localDesignation(*TakenFrom, From, Slots))
+        !localDesignation(*TakenFrom, Out, Slots))
       return false;
     // (A member of the object: the object.)
     if (View.From == ELocalFrom::Sibling) {
-      if (From.empty() || From.back().first != 1)
+      if (Out.empty() || Out.back().first != 1)
         return false;
-      From.pop_back();
+      Out.pop_back();
     }
-    From.push_back({1, View.FromMember});
-    break;
+    Out.push_back({1, View.FromMember});
+    return true;
   case ELocalFrom::This:
-    // (The function's own `this`: the root the receiving place starts at.)
-    if (!View.FromMember || To.front().first != 0 ||
-        Solver
-                .place(static_cast<unsigned>(
-                    reinterpret_cast<uintptr_t>(To.front().second)))
-                .Root != ERoot::This)
+    if (!View.FromMember || ThisRoot == ~0u)
       return false;
-    From.push_back(To.front());
-    From.push_back({1, View.FromMember});
-    break;
+    Out.push_back(
+        {0, reinterpret_cast<const void *>(static_cast<uintptr_t>(ThisRoot))});
+    Out.push_back({1, View.FromMember});
+    return true;
   }
+  return false;
+}
+
+bool CVerification::localLinkedWithin(const CLocalView &View,
+                                      const COperand &Receiving,
+                                      unsigned Block, unsigned Index) const {
+  llvm::SmallVector<std::pair<unsigned, const void *>, 8> To, From;
+  llvm::SmallVector<unsigned, 4> Slots;
+  if (!localDesignation(Receiving, To, Slots) || To.empty())
+    return false;
+  // What the entry's collection is (of the function's own `this`: the root
+  // the receiving place starts at).
+  const unsigned ThisRoot =
+      To.front().first == 0 &&
+              Solver
+                      .place(static_cast<unsigned>(
+                          reinterpret_cast<uintptr_t>(To.front().second)))
+                      .Root == ERoot::This
+          ? static_cast<unsigned>(reinterpret_cast<uintptr_t>(To.front().second))
+          : ~0u;
+  if (!localTakenFrom(View, ThisRoot, From, Slots))
+    return false;
   // (Past the bases of a collection: the same object.)
   for (auto *Each : {&To, &From})
     while (Each->size() > 1 && Each->back().first == 3)
@@ -14741,13 +14851,24 @@ bool CVerification::localClearedAround(unsigned Block, unsigned Index,
                                       const COperand &Collection,
                                       const FieldDecl *Member,
                                       const FieldDecl *Pointer) const {
+  llvm::SmallVector<std::pair<unsigned, const void *>, 4> Designated;
+  llvm::SmallVector<unsigned, 4> Slots;
+  if (!localDesignation(Collection, Designated, Slots))
+    return false;
+  return localClearedOf(Block, Index, std::move(Designated), std::move(Slots),
+                        Member, Pointer);
+}
+
+bool CVerification::localClearedOf(
+    unsigned Block, unsigned Index,
+    llvm::SmallVector<std::pair<unsigned, const void *>, 4> Designated,
+    llvm::SmallVector<unsigned, 4> Slots, const FieldDecl *Member,
+    const FieldDecl *Pointer, bool bBefore) const {
   // The object a designation of \p Field ends in: its designation without
   // that member.
   using CDesignation = llvm::SmallVector<std::pair<unsigned, const void *>, 4>;
-  auto ObjectOf = [&](const COperand &Operand, const FieldDecl *Field,
-                      CDesignation &Object,
-                      llvm::SmallVectorImpl<unsigned> &Slots) {
-    if (!localDesignation(Operand, Object, Slots) || Object.empty())
+  auto ObjectFrom = [&](const FieldDecl *Field, CDesignation &Object) {
+    if (Object.empty())
       return false;
     // (Past the anonymous structs and unions the member is declared in:
     // the same object, NY9.)
@@ -14802,9 +14923,14 @@ bool CVerification::localClearedAround(unsigned Block, unsigned Index,
                             static_cast<uintptr_t>(Id))};
     return true;
   };
-  CDesignation Object;
-  llvm::SmallVector<unsigned, 4> Slots;
-  if (!ObjectOf(Collection, Member, Object, Slots))
+  auto ObjectOf = [&](const COperand &Operand, const FieldDecl *Field,
+                      CDesignation &Object,
+                      llvm::SmallVectorImpl<unsigned> &OfSlots) {
+    return localDesignation(Operand, Object, OfSlots) &&
+           ObjectFrom(Field, Object);
+  };
+  CDesignation Object = std::move(Designated);
+  if (!ObjectFrom(Member, Object))
     return false;
   auto IsPointer = [&](const COperand &Operand) {
     CDesignation Other;
@@ -14889,11 +15015,13 @@ bool CVerification::localClearedAround(unsigned Block, unsigned Index,
           At.Kind == EOperand::Register ? definition(At) : nullptr;
       if (!Made)
         return -1;
-      if (Made->Op == EOp::Load || Made->Op == EOp::Addr)
+      // (A load, an address or a dereference steps from its target; a
+      // conversion of a pointer from its operand.)
+      if (Made->Op == EOp::Load || Made->Op == EOp::Addr ||
+          Made->Op == EOp::Deref)
         At = Made->Target;
-      else if ((Made->Op == EOp::Pointer || Made->Op == EOp::Deref) &&
-               !Made->Operands.empty())
-        At = Made->Op == EOp::Deref ? Made->Target : Made->Operands[0];
+      else if (Made->Op == EOp::Pointer && !Made->Operands.empty())
+        At = Made->Operands[0];
       else
         return -1;
     }
@@ -14970,6 +15098,40 @@ bool CVerification::localClearedAround(unsigned Block, unsigned Index,
   // the object is reached through, the end of an object with a destructor,
   // and after the removal a read of it or the way out); neither.
   enum class EEffect { Clears, Disturbs, Neither };
+  auto NumberMember = [&](const COperand &Into) {
+    const FieldDecl *Field = nullptr;
+    if (Into.Kind == EOperand::Place || Into.Kind == EOperand::Object) {
+      const CPlace &Place = Solver.place(Into.Id);
+      if (!Place.Path.empty() && Place.Path.back().Kind == EStep::Field)
+        Field = dyn_cast_or_null<FieldDecl>(Place.Path.back().Declaration);
+    } else if (const CInstruction *Named =
+                   Into.Kind == EOperand::Register ? definition(Into)
+                                                   : nullptr;
+               Named && Named->Op == EOp::Field)
+      Field = dyn_cast_or_null<FieldDecl>(Named->Declaration);
+    return Field && !Field->getParent()->isUnion() &&
+           (Field->getType()->isArithmeticType() ||
+            Field->getType()->isEnumeralType());
+  };
+  // Whether \p Operand is the function's own local or temporary (not one
+  // the object is reached through).
+  auto OwnLocal = [&](const COperand &Operand) {
+    return (Operand.Kind == EOperand::Place ||
+            Operand.Kind == EOperand::Object ||
+            Operand.Kind == EOperand::Address) &&
+           (Solver.place(Operand.Id).Root == ERoot::Local ||
+            Solver.place(Operand.Id).Root == ERoot::Temporary) &&
+           !llvm::is_contained(Slots, Operand.Id);
+  };
+  // Whether \p Ended is the object holding the pointer or holds it: the
+  // pointer ends with it, nothing can read it after.
+  auto EndsPointer = [&](const COperand &Ended) {
+    CDesignation Whole;
+    llvm::SmallVector<unsigned, 4> Unused;
+    return localDesignation(Ended, Whole, Unused) && !Whole.empty() &&
+           Whole.size() <= Object.size() &&
+           std::equal(Whole.begin(), Whole.end(), Object.begin());
+  };
   // (\p bTest: in a block ending in a test of the pointer, whose read of it
   // is the test's.)
   auto EffectOf = [&](const CInstruction &Each, bool bAfter,
@@ -14984,24 +15146,11 @@ bool CVerification::localClearedAround(unsigned Block, unsigned Index,
           IsNull(Each.Operands[0]))
         return EEffect::Neither;
       // A member of a number or enumeration type named on its object (not
-      // one of a union, which can hold the pointer's storage).
-      if (Each.Target.Kind == EOperand::Place ||
-          Each.Target.Kind == EOperand::Object) {
-        const CPlace &Into = Solver.place(Each.Target.Id);
-        if (const auto *Field =
-                !Into.Path.empty() && Into.Path.back().Kind == EStep::Field
-                    ? dyn_cast_or_null<FieldDecl>(Into.Path.back().Declaration)
-                    : nullptr;
-            Field && !Field->getParent()->isUnion() &&
-            (Field->getType()->isArithmeticType() ||
-             Field->getType()->isEnumeralType()))
-          return EEffect::Neither;
-      }
-      if ((Each.Target.Kind == EOperand::Place ||
-           Each.Target.Kind == EOperand::Object) &&
-          (Solver.place(Each.Target.Id).Root == ERoot::Local ||
-           Solver.place(Each.Target.Id).Root == ERoot::Temporary) &&
-          !llvm::is_contained(Slots, Each.Target.Id))
+      // one of a union, which can hold the pointer's storage), as a place or
+      // on the object a register designates.
+      if (NumberMember(Each.Target))
+        return EEffect::Neither;
+      if (Each.Target.Kind != EOperand::Address && OwnLocal(Each.Target))
         return EEffect::Neither;
       return EEffect::Disturbs;
     }
@@ -15011,15 +15160,19 @@ bool CVerification::localClearedAround(unsigned Block, unsigned Index,
     // The end of an object with a destructor runs code, but of Member's own
     // class (a value a removal assigns, `Member = {}`, and its temporary's
     // end), which runs the collection's own code.
+    // After the removal, the end of the object holding the pointer (or of
+    // what holds it): nothing can read it any more. The ends before it run
+    // in their order.
     case EOp::EndLife:
     case EOp::Ends:
-      return llvm::any_of(Each.Ends,
-                          [&](const CEnd &End) {
-                            return End.Destructor && !OfMemberClass(
-                                dyn_cast<CXXMethodDecl>(End.Destructor));
-                          })
-                 ? EEffect::Disturbs
-                 : EEffect::Neither;
+      for (const CEnd &End : Each.Ends) {
+        if (bAfter && !End.bMaybe && EndsPointer(End.Object))
+          return EEffect::Clears;
+        if (End.Destructor &&
+            !OfMemberClass(dyn_cast<CXXMethodDecl>(End.Destructor)))
+          return EEffect::Disturbs;
+      }
+      return EEffect::Neither;
     case EOp::Call: {
       // A move or forward function (gives its argument back); a function of
       // the collection's own class called on it.
@@ -15038,9 +15191,24 @@ bool CVerification::localClearedAround(unsigned Block, unsigned Index,
                  dyn_cast_or_null<CXXMethodDecl>(Each.Declaration))
                  ? EEffect::Neither
                  : EEffect::Disturbs;
+    // A default applied runs its expression: without side effects (no
+    // call, no store) it runs no code; what it initializes is a number
+    // member, the function's own local or temporary, or a parameter.
+    case EOp::Default: {
+      const auto *Expression = dyn_cast_or_null<Expr>(Each.Source);
+      if (!Expression || Expression->HasSideEffects(Context))
+        return EEffect::Disturbs;
+      const auto *Field = dyn_cast_or_null<FieldDecl>(Each.Declaration);
+      if (isa_and_nonnull<ParmVarDecl>(Each.Declaration) ||
+          (Field && !Field->getParent()->isUnion() &&
+           (Field->getType()->isArithmeticType() ||
+            Field->getType()->isEnumeralType())) ||
+          (!Each.Operands.empty() && OwnLocal(Each.Operands[0])))
+        return EEffect::Neither;
+      return EEffect::Disturbs;
+    }
     case EOp::Suspend:
     case EOp::Unknown:
-    case EOp::Default:
     case EOp::Throw:
     case EOp::Ret:
     case EOp::Coret:
@@ -15140,7 +15308,9 @@ bool CVerification::localClearedAround(unsigned Block, unsigned Index,
     }
     return true;
   };
-  return EveryWay(false) || EveryWay(true);
+  // (\p bBefore false: the event sets the pointer itself, a clearing before
+  // it doesn't count.)
+  return (bBefore && EveryWay(false)) || EveryWay(true);
 }
 
 bool CVerification::localTaken(unsigned Place) const {
@@ -17139,6 +17309,14 @@ void CVerification::localUses() {
       }
     }
 
+  // (The place of the function's own `this`, once: of an entry taken from
+  // it by a parameter's declaration.)
+  std::optional<unsigned> KnownThisRoot;
+  auto ThisRoot = [&] {
+    if (!KnownThisRoot)
+      KnownThisRoot = localThisRoot();
+    return *KnownThisRoot;
+  };
   // EACH USE, classified by the instruction it is an operand of.
   llvm::DenseSet<std::pair<unsigned, unsigned>> ReachedUnconst;
   while (!Work.empty()) {
@@ -17153,41 +17331,67 @@ void CVerification::localUses() {
     const bool bCollection = View.Kind == ELocalKind::Object ||
                              View.Kind == ELocalKind::Pointer;
     auto What = [&]() { return localWhat(View.Declared, View.Phases); };
-    auto Report = [&](const Stmt *Where, const std::string &Text) {
-      if (View.bClearedOnly)
-        return;
-      Record(Block, Index, Where, View.Declared, What() + ", but " + Text);
-    };
     auto With = [&](ELocalKind Kind) {
       CLocalView Other = View;
       Other.Kind = Kind;
       return Other;
     };
-    // A change: allowed with the authority of the member's phases on its own
-    // object, else reported.
     // DMibActorEntryCleared (N4): each pointer declared to be cleared with
     // the member is set to null next to a removal, of the same object; a
-    // constructor or destructor on its own object is exempt.
+    // constructor or destructor on its own object is exempt. The collection:
+    // what the operand designates; of an entry, an iterator or a view, the
+    // collection it was taken from. (Recorded with the pointer as its
+    // declaration: a report of the member's own at the same place is
+    // another.)
     auto Cleared = [&](const Stmt *Where) {
-      if (const auto *Member = dyn_cast<FieldDecl>(View.Declared)) {
-        const char *Reason = localAuthority(Made, View);
-        const COperand &Collection = bTarget ? Made.Target
-                                     : Position < Made.Operands.size()
-                                         ? Made.Operands[Position]
-                                         : Made.Target;
-        if (!Reason || llvm::StringRef(Reason) != "constructor-or-destructor")
-          for (const FieldDecl *Pointer : entryClearedPointers(Member))
-            if (!localClearedAround(Block, Index, Collection, Member, Pointer))
-              Record(Block, Index, Where, Member,
-                   "'" + Member->getNameAsString() +
-                       "' loses an entry here, but '" +
-                       Pointer->getNameAsString() +
-                       "', declared to be cleared with the entry it points to "
-                       "(DMibActorEntryCleared), isn't set to null on every "
-                       "way to it with nothing that can set it again between, "
-                       "or on every way from it before anything can read it "
-                       "(names rule N4)");
+      const auto *Member = dyn_cast<FieldDecl>(View.Declared);
+      if (!Member || entryClearedPointers(Member).empty())
+        return;
+      if (const char *Reason = localAuthority(Made, View);
+          Reason && llvm::StringRef(Reason) == "constructor-or-destructor")
+        return;
+      llvm::SmallVector<std::pair<unsigned, const void *>, 4> Designated;
+      llvm::SmallVector<unsigned, 4> Slots;
+      bool bDesignated = false;
+      switch (View.Kind) {
+      case ELocalKind::Entry:
+      case ELocalKind::Handle:
+        bDesignated = localTakenFrom(View, ThisRoot(), Designated, Slots);
+        break;
+      // (A key changed or given away loses no entry.)
+      case ELocalKind::Key:
+        return;
+      case ELocalKind::Object:
+      case ELocalKind::Pointer:
+        bDesignated = localDesignation(
+            bTarget ? Made.Target
+            : Position < Made.Operands.size() ? Made.Operands[Position]
+                                              : Made.Target,
+            Designated, Slots);
+        break;
       }
+      for (const FieldDecl *Pointer : entryClearedPointers(Member))
+        if (!bDesignated || !localClearedOf(Block, Index, Designated, Slots,
+                                            Member, Pointer))
+          Record(Block, Index, Where, Pointer,
+                 "'" + Member->getNameAsString() +
+                     "' loses an entry here, but '" +
+                     Pointer->getNameAsString() +
+                     "', declared to be cleared with the entry it points to "
+                     "(DMibActorEntryCleared), isn't set to null on every "
+                     "way to it with nothing that can set it again between, "
+                     "or on every way from it before anything can read it "
+                     "(names rule N4)");
+    };
+    // A report: of a member with cleared pointers, what the rule reports of
+    // a changeable view (a boundary, a function not declared or listed, a
+    // use not listed, code that can't be named) is a possible removal, whose
+    // clearing is checked there too.
+    auto Report = [&](const Stmt *Where, const std::string &Text) {
+      Cleared(Where);
+      if (View.bClearedOnly)
+        return;
+      Record(Block, Index, Where, View.Declared, What() + ", but " + Text);
     };
     auto NeedsAuthority = [&](const Stmt *Where, const std::string &How,
                               llvm::StringRef Arm) {
@@ -17197,10 +17401,11 @@ void CVerification::localUses() {
         return;
       if (const char *Reason = localAuthority(Made, View))
         return Trace(Where, (Arm + " allowed " + Reason).str());
-      Report(Where, "it " + How +
-                        " here without the authority of those phases on its "
-                        "own object (names rule " +
-                        Arm.str() + ")");
+      Record(Block, Index, Where, View.Declared,
+             What() + ", but it " + How +
+                 " here without the authority of those phases on its own "
+                 "object (names rule " +
+                 Arm.str() + ")");
     };
     // A changeable view crossing a boundary into \p Receiver: allowed when
     // the receiving declaration carries DMibActorEntries itself.
@@ -17208,7 +17413,7 @@ void CVerification::localUses() {
                       const NamedDecl *Receiver, bool bNamed = true) {
       // (A const view of an iterator or a view can still be copied.)
       if ((View.bConst && View.Kind != ELocalKind::Handle) ||
-          View.Kind == ELocalKind::Entry || View.bClearedOnly)
+          View.Kind == ELocalKind::Entry)
         return;
       // (At what is named, past `&`.)
       for (int Steps = 0; Steps < 8 && isa_and_nonnull<Expr>(Where); ++Steps) {
@@ -17221,8 +17426,12 @@ void CVerification::localUses() {
       }
       if (View.Kind == ELocalKind::Key)
         return NeedsAuthority(Where, "gives a changeable key of it away", "N1c");
-      if (Receiver && localEntriesPhases(Receiver))
+      // (Received by a declaration: its removals there aren't verified
+      // against the pointers cleared with the member.)
+      if (Receiver && localEntriesPhases(Receiver)) {
+        Cleared(Where);
         return Trace(Where, "N1d allowed declared-receiver");
+      }
       // A parameter or the result of a closure that runs in place: a local
       // alias, a value of the body (D2, D9); its uses are judged in its body
       // as the name it is given.
@@ -17243,7 +17452,7 @@ void CVerification::localUses() {
     };
     // A use the rule doesn't list.
     auto Unlisted = [&](const Stmt *Where, const std::string &Text) {
-      if (View.bConst || View.Kind == ELocalKind::Entry || View.bClearedOnly)
+      if (View.bConst || View.Kind == ELocalKind::Entry)
         return;
       Report(Where, Text + " (names rule N1f)");
     };
@@ -17284,7 +17493,7 @@ void CVerification::localUses() {
           break;
         if (const ValueDecl *Captured = localCapturedVariable(Field)) {
           if ((View.bConst && View.Kind != ELocalKind::Handle) ||
-              View.Kind == ELocalKind::Entry || View.bClearedOnly)
+              View.Kind == ELocalKind::Entry)
             return;
           // A closure that runs only within this function is its body's (D2):
           // its uses are judged in its own body.
@@ -17294,8 +17503,10 @@ void CVerification::localUses() {
           if (View.Kind == ELocalKind::Key)
             return NeedsAuthority(Where, "gives a changeable key of it away",
                                   "N1c");
-          if (localEntriesPhases(Captured))
+          if (localEntriesPhases(Captured)) {
+            Cleared(Where);
             return Trace(Where, "N1d allowed declared-receiver");
+          }
           return Report(Where, "a local that refers to it is captured here by "
                                "a closure that can run later; declare the "
                                "local DMibActorEntries, or hand it on "
@@ -17427,9 +17638,11 @@ void CVerification::localUses() {
             if (closureInPlace(dyn_cast<CXXRecordDecl>(Field->getParent()),
                                     Context))
               Trace(At, "D2 allowed closure-in-place");
-            else if (localEntriesPhases(Captured))
+            else if (localEntriesPhases(Captured)) {
+              if (!View.bConst)
+                Cleared(At);
               Trace(At, "N1d allowed declared-receiver");
-            else if (!View.bConst)
+            } else if (!View.bConst)
               Report(At, "a local that refers to it is captured here by a "
                          "closure that can run later; declare the local "
                          "DMibActorEntries, or hand it on explicitly by a "
@@ -17582,9 +17795,36 @@ void CVerification::localUses() {
       }
       if (Position >= Made.Operands.size())
         break;
-      // Iterated by a range-based `for`: its entries.
-      if (localRangeForCall(Made.Source, Context))
+      // Iterated by a range-based `for`: the language's iteration, no
+      // boundary. Its begin iterator is an iterator of what is iterated (its
+      // uses, and the loop variable's when `*` of it gives the iterator
+      // itself, are followed as any iterator's); its end is only compared
+      // with.
+      switch (localRangeForCall(Made.Source, Context)) {
+      case ELocalRangeFor::None:
         break;
+      case ELocalRangeFor::End:
+        continue;
+      case ELocalRangeFor::Begin: {
+        if (View.Kind == ELocalKind::Entry || View.Kind == ELocalKind::Key)
+          continue;
+        CLocalView Iterator = Taken(With(ELocalKind::Handle));
+        Iterator.Receiver = EListReceiver::Iterator;
+        const QualType Result =
+            Callee ? Callee->getReturnType() : QualType();
+        if (Result.isNull())
+          continue;
+        // (A pointer or a reference: to an entry.)
+        if (Result->isReferenceType() || Result->isPointerType()) {
+          if (Made.Result)
+            AddRegister(Made.Result, Taken(With(ELocalKind::Entry)));
+          continue;
+        }
+        if (Result->getAsCXXRecordDecl() && Followed(Made.Target))
+          AddPlace(Made.Target.Id, Iterator);
+        continue;
+      }
+      }
       const bool bIndirect = Made.Op == EOp::Call &&
                              callNotNamed(static_cast<ECall>(Made.Kind));
       const unsigned Offset =
@@ -17798,6 +18038,7 @@ void CVerification::localUses() {
         // a declaration.
         case EListEffect::NotListed:
           if (const char *Reason = localAuthority(Made, View)) {
+            Cleared(Made.Source);
             Trace(Made.Source, std::string("N1a allowed ") + Reason);
             break;
           }
@@ -17872,6 +18113,36 @@ void CVerification::localUses() {
         Report(At, "it is given here to code that can't be named (names rule "
                    "N1d)");
         break;
+      }
+      // Given to a parameter the callee is declared to end, move from or
+      // make an object in (DMibEndsArgument, DMibMovesFromArgument,
+      // DMibConstructsInPlace; `std::destroy_at`, `std::construct_at` by the
+      // lists): it is ended, moved from or made again there.
+      if (bCollection && View.Receiver == EListReceiver::Collection &&
+          !bActor && iParameter != ~0u) {
+        bool bContract = true;
+        switch (localArgumentContract(Callee, static_cast<int>(iParameter))) {
+        case ELocalContract::Ends:
+          NeedsAuthority(Made.Source, "is ended by a function declared to end it",
+                         "N1e");
+          break;
+        case ELocalContract::MovesFrom:
+          NeedsAuthority(Made.Source,
+                         "is moved from by a function declared to move from it",
+                         "N1e");
+          break;
+        case ELocalContract::ConstructsInPlace:
+          NeedsAuthority(Made.Source,
+                         "is made again by a function declared to make an "
+                         "object there",
+                         "N1e");
+          break;
+        case ELocalContract::None:
+          bContract = false;
+          break;
+        }
+        if (bContract)
+          break;
       }
       // Swapped or exchanged: the collection as a whole; an iterator or a
       // view, into the other.
@@ -17995,6 +18266,9 @@ void CVerification::localUses() {
       if (!bActor && contextPhases(Target) && localEntriesPhases(Parameter)) {
         D6Judged.insert({&Made, Position});
         if (View.bClearedOnly || OwnForPhaseCall(View.Root, View.Through)) {
+          // (The phase function's removals through its parameter aren't
+          // verified against the pointers cleared with the member.)
+          Cleared(At);
           Trace(At, "D6 allowed own-object");
           break;
         }
@@ -18243,12 +18517,20 @@ void CVerification::localUses() {
   // of the member's phases unless it is the function's own storage. A
   // user-written constructor or assignment of the holder's class is judged in
   // its own body.
+  // (\p Clearing: the event makes what the object holds lose its entries
+  // while a pointer declared to be cleared with them stays (moved out) or is
+  // given another value (assigned, exchanged): a removal from each such
+  // member, whose pointer must be set to null (DMibActorEntryCleared). An
+  // object ended, made again or swapped as a whole takes its pointers with
+  // its entries.)
+  enum class EClearing : uint8_t { None, Stays, Assigned };
   auto HolderEvent = [&](unsigned Block, unsigned Index, const Stmt *At,
                          const COperand &Object, QualType Type,
                          bool bPointee, llvm::StringRef How,
                          bool bVirtual = false,
                          std::optional<ELocalRoot> OwnedRoot = std::nullopt,
-                         const Expr *ObjectExpr = nullptr) {
+                         const Expr *ObjectExpr = nullptr,
+                         EClearing Clearing = EClearing::None) {
     if (Type.isNull())
       return;
     Type = Type.getNonReferenceType();
@@ -18261,6 +18543,13 @@ void CVerification::localUses() {
     localHeldBy(Type, Context, Members, Flags);
     // Ended through a pointer to a class with a virtual destructor: what any
     // class of the unit derived from it holds.
+    llvm::SmallVector<
+        std::pair<llvm::SmallVector<std::pair<unsigned, const void *>, 4>,
+                  const FieldDecl *>,
+        2>
+        ClearedHeld;
+    if (Clearing != EClearing::None)
+      localClearedHeld(Type, ClearedHeld);
     if ((bPointee || bVirtual) && Members.empty() && Flags.empty())
       if (const CXXRecordDecl *Base = Type->getAsCXXRecordDecl();
           Base && Base->hasDefinition() && Base->getDestructor() &&
@@ -18269,7 +18558,7 @@ void CVerification::localUses() {
           if (Derived->isDerivedFrom(Base))
             localHeldBy(Context.getCanonicalTagType(Derived), Context, Members,
                         Flags);
-    if (Members.empty() && Flags.empty())
+    if (Members.empty() && Flags.empty() && ClearedHeld.empty())
       return;
     const ValueDecl *Through = nullptr;
     llvm::DenseSet<unsigned> Seen;
@@ -18350,6 +18639,47 @@ void CVerification::localUses() {
       View.Object = Call.getImplicitObjectArgument();
     else if (const auto *Written = dyn_cast_or_null<Expr>(At))
       View.Object = Written->IgnoreParenImpCasts();
+    // DMibActorEntryCleared: each member it holds whose pointer must be set
+    // to null around the event (a constructor or destructor on its own
+    // object is exempt).
+    if (!ClearedHeld.empty()) {
+      llvm::SmallVector<std::pair<unsigned, const void *>, 4> Whole;
+      llvm::SmallVector<unsigned, 4> Slots;
+      bool bDesignated = false;
+      // (A pointer given in a variable: what it points to.)
+      if (bPointee && (Object.Kind == EOperand::Place ||
+                       Object.Kind == EOperand::Object)) {
+        Whole.push_back({2, reinterpret_cast<const void *>(
+                                static_cast<uintptr_t>(Object.Id))});
+        Slots.push_back(Object.Id);
+        bDesignated = true;
+      } else
+        bDesignated = localDesignation(Object, Whole, Slots);
+      for (const auto &[Path, Member] : ClearedHeld) {
+        View.Declared = Member;
+        View.Phases = localEntriesPhases(Member).value_or(0);
+        if (const char *Reason =
+                localAuthority(IR.Blocks[Block].Instructions[Index], View);
+            Reason && llvm::StringRef(Reason) == "constructor-or-destructor")
+          continue;
+        auto Designated = Whole;
+        Designated.append(Path.begin(), Path.end());
+        for (const FieldDecl *Pointer : entryClearedPointers(Member))
+          if (!bDesignated ||
+              !localClearedOf(Block, Index, Designated, Slots, Member, Pointer,
+                              Clearing == EClearing::Stays))
+            Record(Block, Index, At, Pointer,
+                   "'" + Member->getNameAsString() +
+                       "' loses its entries here, its object " + How.str() +
+                       ", but '" + Pointer->getNameAsString() +
+                       "', declared to be cleared with the entry it points "
+                       "to (DMibActorEntryCleared), isn't set to null on "
+                       "every way to it with nothing that can set it again "
+                       "between, or on every way from it before anything can "
+                       "read it (names rule N4)");
+      }
+      View.Phases = 0;
+    }
     for (const FieldDecl *Flag : Flags) {
       View.Declared = Flag;
       // (The function's own storage, a constructor or destructor on its
@@ -18497,7 +18827,8 @@ void CVerification::localUses() {
               continue;
             }
             HolderEvent(Block, Index, Given, Made.Operands[k], Given->getType(),
-                        false, "moved out");
+                        false, "moved out", false, std::nullopt, nullptr,
+                        EClearing::Stays);
           }
         // Given to a parameter (or, of a member function, as its object)
         // the callee is declared to end, move from or make an object in:
@@ -18523,7 +18854,10 @@ void CVerification::localUses() {
                 Contract != ELocalContract::None)
               HolderEvent(Block, Index, Made.Source, Made.Operands[0],
                           Context.getCanonicalTagType(Method->getParent()),
-                          false, How(Contract));
+                          false, How(Contract), false, std::nullopt, nullptr,
+                          Contract == ELocalContract::MovesFrom
+                              ? EClearing::Stays
+                              : EClearing::None);
           for (unsigned k = Offset; k < Made.Operands.size() &&
                                     k - Offset < Callee->getNumParams();
                ++k) {
@@ -18544,7 +18878,10 @@ void CVerification::localUses() {
             const QualType Own = Given->IgnoreParenImpCasts()->getType();
             HolderEvent(Block, Index, Given, Object, Own,
                         Own->isPointerType(), How(Contract),
-                        Contract == ELocalContract::Ends);
+                        Contract == ELocalContract::Ends, std::nullopt, nullptr,
+                        Contract == ELocalContract::MovesFrom
+                            ? EClearing::Stays
+                            : EClearing::None);
           }
         }
         // A collection or a holder given by a changeable reference or pointer
@@ -18595,7 +18932,8 @@ void CVerification::localUses() {
           if (!localUserWritten(Method))
             HolderEvent(Block, Index, Made.Source, Made.Operands[0],
                         Context.getCanonicalTagType(Method->getParent()), false,
-                        "assigned");
+                        "assigned", false, std::nullopt, nullptr,
+                        EClearing::Assigned);
           break;
         }
         const auto *Call = dyn_cast_or_null<CallExpr>(Made.Source);
@@ -18615,7 +18953,8 @@ void CVerification::localUses() {
             if (const int k = OperandOf(Call->getArg(0)); k >= 0)
               HolderEvent(Block, Index, Call, Made.Operands[k],
                           Call->getArg(0)->getType(), false, "exchanged",
-                          false, std::nullopt, Call->getArg(0));
+                          false, std::nullopt, Call->getArg(0),
+                          EClearing::Assigned);
             break;
           }
           // Its bytes written or converted, given by reference or by a
@@ -18657,7 +18996,8 @@ void CVerification::localUses() {
         // moved out.
         if (Method->getRefQualifier() == RQ_RValue && !Method->isConst()) {
           HolderEvent(Block, Index, Made.Source, Made.Operands[0], Object,
-                      false, "moved out");
+                      false, "moved out", false, std::nullopt, nullptr,
+                      EClearing::Stays);
           break;
         }
         // An owner's reset or clear: what it owns ends.
@@ -18774,7 +19114,8 @@ void CVerification::localUses() {
           if (const Expr *Given = Source(0);
               Given && Given->IgnoreParenImpCasts()->isXValue())
             HolderEvent(Block, Index, Given, Made.Operands[0], Given->getType(),
-                        false, "moved out");
+                        false, "moved out", false, std::nullopt, nullptr,
+                        EClearing::Stays);
         break;
       case EOp::Field:
       case EOp::Base:

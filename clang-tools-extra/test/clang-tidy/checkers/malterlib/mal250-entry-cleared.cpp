@@ -322,7 +322,8 @@ namespace NCleared
 		// reported where the pointer is formed.
 		void f_W14PointerToMember()
 		{
-			auto pItems = &CApp::mp_Items; // W // STOPPED (the switch): the earlier implementation reported it; the local rule does not
+			auto pItems = &CApp::mp_Items; // W
+// CHECK-MESSAGES: :[[@LINE-1]]:19: warning: a pointer to 'mp_Items', a member whose entries 'mp_pPrimary' is declared to be cleared with (DMibActorEntryCleared), is taken here, through which it can be changed anywhere; use the member directly, or take a pointer to const
 			mp_pPrimary = nullptr;
 			(this->*pItems).f_Clear();
 		}
@@ -362,8 +363,7 @@ namespace NCleared
 				auto &Head = mp_Segments.f_GetFirst();
 				if (&Head == mp_pLast)
 					mp_pLast = nullptr;
-				mp_Segments.f_Remove(Head); // C // STOPPED (the switch): the local rule reports it; the mark says C
-// CHECK-MESSAGES: :[[@LINE-1]]:5: warning: 'mp_Segments' loses an entry here, but 'mp_pLast', declared to be cleared with the entry it points to (DMibActorEntryCleared), isn't set to null on every way to it with nothing that can set it again between, or on every way from it before anything can read it (names rule N4)
+				mp_Segments.f_Remove(Head); // C
 			}
 		}
 		void f_Release()

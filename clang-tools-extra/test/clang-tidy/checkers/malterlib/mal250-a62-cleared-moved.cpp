@@ -28,8 +28,8 @@ namespace NClearedMoved
 		TCMap(TCMap &&);
 		~TCMap();
 	};
-	template <typename t_CType>
-	t_CType &&fg_Move(t_CType &_Value);
+	// The framework's move function (MoveFunctions; a free function of NMib).
+	using NMib::fg_Move;
 	struct CEntry
 	{
 		int m_Value = 0;
@@ -51,14 +51,17 @@ namespace NClearedMoved
 
 		void f_RefBefore() { auto &I = *mp_pInternal; I.m_pPrimary = nullptr; auto Taken = fg_Move(I.m_Map); } // C
 		void f_RefAfter() { auto &I = *mp_pInternal; auto Taken = fg_Move(I.m_Map); I.m_pPrimary = nullptr; } // C
-		void f_RefNot() { auto &I = *mp_pInternal; auto Taken = fg_Move(I.m_Map); } // W // STOPPED (the switch): the earlier implementation reported it; the local rule does not
-		void f_RefCallBetween() { auto &I = *mp_pInternal; I.m_pPrimary = nullptr; fg_Other(); auto Taken = fg_Move(I.m_Map); } // W // STOPPED (the switch): the earlier implementation reported it; the local rule does not
+		void f_RefNot() { auto &I = *mp_pInternal; auto Taken = fg_Move(I.m_Map); } // W
+// CHECK-MESSAGES: :[[@LINE-1]]:59: warning: 'm_Map' loses an entry here, but 'm_pPrimary', declared to be cleared with the entry it points to (DMibActorEntryCleared), isn't set to null on every way to it with nothing that can set it again between, or on every way from it before anything can read it (names rule N4)
+		void f_RefCallBetween() { auto &I = *mp_pInternal; I.m_pPrimary = nullptr; fg_Other(); auto Taken = fg_Move(I.m_Map); } // W
+// CHECK-MESSAGES: :[[@LINE-1]]:103: warning: 'm_Map' loses an entry here, but 'm_pPrimary', declared to be cleared with the entry it points to (DMibActorEntryCleared), isn't set to null on every way to it with nothing that can set it again between, or on every way from it before anything can read it (names rule N4)
 		void f_RawBefore() { auto &I = *mp_pRaw; I.m_pPrimary = nullptr; auto Taken = fg_Move(I.m_Map); } // C
 		void f_PtrBefore() { auto *pI = &*mp_pInternal; pI->m_pPrimary = nullptr; auto Taken = fg_Move(pI->m_Map); } // C
 		void f_PtrAfter() { auto *pI = mp_pRaw; auto Taken = fg_Move(pI->m_Map); pI->m_pPrimary = nullptr; } // C
 		void f_OwnBefore() { mp_Own.m_pPrimary = nullptr; auto Taken = fg_Move(mp_Own.m_Map); } // C
 		void f_OwnAfter() { auto Taken = fg_Move(mp_Own.m_Map); mp_Own.m_pPrimary = nullptr; } // C
-		void f_OwnNot() { auto Taken = fg_Move(mp_Own.m_Map); } // W // STOPPED (the switch): the earlier implementation reported it; the local rule does not
+		void f_OwnNot() { auto Taken = fg_Move(mp_Own.m_Map); } // W
+// CHECK-MESSAGES: :[[@LINE-1]]:34: warning: 'm_Map' loses an entry here, but 'm_pPrimary', declared to be cleared with the entry it points to (DMibActorEntryCleared), isn't set to null on every way to it with nothing that can set it again between, or on every way from it before anything can read it (names rule N4)
 		void f_CastAfter() { auto Taken = static_cast<TCMap<int, CEntry> &&>(mp_Own.m_Map); mp_Own.m_pPrimary = nullptr; } // C
 		void f_RemoveBefore() { auto &I = *mp_pInternal; I.m_pPrimary = nullptr; I.m_Map.f_Remove(1); } // C
 	};

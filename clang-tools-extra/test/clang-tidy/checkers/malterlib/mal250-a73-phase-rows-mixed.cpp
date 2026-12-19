@@ -78,8 +78,8 @@ namespace NA73MixedCleared
 		TCMap(TCMap &&);
 		~TCMap();
 	};
-	template <typename t_CType>
-	t_CType &&fg_Move(t_CType &_Value);
+	// The framework's move function (MoveFunctions; a free function of NMib).
+	using NMib::fg_Move;
 	struct CEntry
 	{
 		int m_Value = 0;
@@ -105,7 +105,8 @@ namespace NA73MixedCleared
 		void f_MovedCleared() { auto &I = *mp_pInternal; auto Taken = fg_Move(I.m_Map); I.m_pPrimary = nullptr; } // C
 
 		// Moved, not cleared: one report.
-		void f_Moved() { auto &I = *mp_pInternal; auto Taken = fg_Move(I.m_Map); } // W // STOPPED (the switch): the earlier implementation reported it; the local rule does not
+		void f_Moved() { auto &I = *mp_pInternal; auto Taken = fg_Move(I.m_Map); } // W
+// CHECK-MESSAGES: :[[@LINE-1]]:58: warning: 'm_Map' loses an entry here, but 'm_pPrimary', declared to be cleared with the entry it points to (DMibActorEntryCleared), isn't set to null on every way to it with nothing that can set it again between, or on every way from it before anything can read it (names rule N4)
 
 		// Cleared before the move: clean.
 		void f_Before() { auto &I = *mp_pInternal; I.m_pPrimary = nullptr; auto Taken = fg_Move(I.m_Map); } // C

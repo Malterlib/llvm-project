@@ -106,23 +106,27 @@ namespace NViews
 		{
 			for (auto Iter = m_Listen.f_Entries().f_GetIterator(); Iter; ++Iter)
 				Iter.f_Remove(); // W
-// CHECK-MESSAGES: :[[@LINE-1]]:5: warning: 'm_Listen' loses an entry here, but 'm_pPrimaryListen', declared to be cleared with the entry it points to (DMibActorEntryCleared), isn't set to null on every way to it with nothing that can set it again between, or on every way from it before anything can read it (names rule N4)
+// CHECK-MESSAGES: :[[@LINE-1]]:5: warning: 'm_Listen' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Remove' here without the authority of those phases on its own object (names rule N1a)
+// CHECK-MESSAGES: :[[@LINE-2]]:5: warning: 'm_Listen' loses an entry here, but 'm_pPrimaryListen', declared to be cleared with the entry it points to (DMibActorEntryCleared), isn't set to null on every way to it with nothing that can set it again between, or on every way from it before anything can read it (names rule N4)
 		}
 		void f_RemoveThroughLoopVariable()
 		{
 			for (auto &Entry : m_Self.f_Entries())
-				Entry.f_Remove(); // W // STOPPED (the switch): the earlier implementation reported it; the local rule does not
+				Entry.f_Remove(); // W
+// CHECK-MESSAGES: :[[@LINE-1]]:5: warning: 'm_Self' loses an entry here, but 'm_pPrimarySelf', declared to be cleared with the entry it points to (DMibActorEntryCleared), isn't set to null on every way to it with nothing that can set it again between, or on every way from it before anything can read it (names rule N4)
 		}
 		void f_RemoveInLoop()
 		{
 			for (auto &ListenEntry : m_Listen.f_Entries())
 				m_Listen.f_Remove(ListenEntry.f_Key()); // W
-// CHECK-MESSAGES: :[[@LINE-1]]:5: warning: 'm_Listen' loses an entry here, but 'm_pPrimaryListen', declared to be cleared with the entry it points to (DMibActorEntryCleared), isn't set to null on every way to it with nothing that can set it again between, or on every way from it before anything can read it (names rule N4)
+// CHECK-MESSAGES: :[[@LINE-1]]:5: warning: 'm_Listen' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Remove' here without the authority of those phases on its own object (names rule N1a)
+// CHECK-MESSAGES: :[[@LINE-2]]:5: warning: 'm_Listen' loses an entry here, but 'm_pPrimaryListen', declared to be cleared with the entry it points to (DMibActorEntryCleared), isn't set to null on every way to it with nothing that can set it again between, or on every way from it before anything can read it (names rule N4)
 		}
 		void f_GiveView()
 		{
 			fg_Give(m_Listen.f_Entries()); // W
 // CHECK-MESSAGES: :[[@LINE-1]]:12: warning: 'm_Listen' is declared to lose entries only in Destroy, but it is copied here, an iterator or view of it, into '_Entries', which doesn't declare it DMibActorEntries; declare it, or hand it on explicitly by a function declared DMibDropsAnnotation (fg_Unannotated) (names rule N1d)
+// CHECK-MESSAGES: :[[@LINE-2]]:12: warning: 'm_Listen' loses an entry here, but 'm_pPrimaryListen', declared to be cleared with the entry it points to (DMibActorEntryCleared), isn't set to null on every way to it with nothing that can set it again between, or on every way from it before anything can read it (names rule N4)
 		}
 	};
 }
