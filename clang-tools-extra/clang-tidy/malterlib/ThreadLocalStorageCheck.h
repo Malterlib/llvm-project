@@ -165,6 +165,15 @@ private:
   ASTContext *Unit = nullptr;
   /// The new engine of the translation unit for list D.
   void runNewEngine(ASTContext &Context);
+  /// The definitions in which a pointer is formed to a function declared
+  /// to return thread-local data, not as a direct call's callee: the engine
+  /// judges where it leaves (Assignment 91 item 2).
+  std::vector<const Decl *> FormingDefinitions;
+  /// \p Formed names a function: of one declared to return thread-local
+  /// data, not a direct call's callee, its definition is recorded, or, in
+  /// the initializer of a variable of static storage duration (which no root
+  /// lowers), the pointer leaves there.
+  void formedPointer(ASTContext &Context, const DeclRefExpr *Formed);
   /// What is thread-local data in the translation unit checked, while it is.
   const CThreadLocalData *Classifier = nullptr;
   CRepeatedMatches Repeated;

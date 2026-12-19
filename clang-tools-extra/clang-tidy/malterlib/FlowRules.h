@@ -215,6 +215,13 @@ enum class ESite : uint8_t {
   /// as the callee of a direct call or the target of an actor call the
   /// binder models, or to an annotated data member (§2.0.3).
   PointerFormation,
+  /// A pointer to a function annotated on what it gives (a thread-local
+  /// rule's), as a value, leaving the function where it is formed: given to
+  /// a call, stored anywhere but a local of the function, returned, captured
+  /// by a closure that leaves; the calls through it no longer carry the
+  /// annotation (a lost annotation, Assignment 91 item 2). A local is
+  /// followed: a call through it is the function's.
+  FunctionLeaves,
   /// Any other flow of Kept(f), at the use: stored, returned, captured by a
   /// closure that leaves, given to what doesn't vouch, called and let go,
   /// its address taken, stepped, converted (CONTRACTS.md §2.6 (4)).

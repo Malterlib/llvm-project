@@ -262,7 +262,8 @@ CEngineRun runFlowEngine(
     const CCastAwayConstOptions *CastAwayConst, const CKeepsOptions *Keeps,
     const CListLists *Lists,
     std::function<void(const flow::CSilence &)> Silences,
-    const flow::CFlagSinkRecord *FlagRecord, const flow::CPhaseGates *Gates) {
+    const flow::CFlagSinkRecord *FlagRecord, const flow::CPhaseGates *Gates,
+    llvm::ArrayRef<const Decl *> FormingDefinitions) {
   CEngineRun Run;
   const SourceManager &SM = Context.getSourceManager();
   // The engine runs for a rule only when the translation unit declares
@@ -366,6 +367,19 @@ CEngineRun runFlowEngine(
         if (!llvm::is_contained(BodyDefinitions, Each))
           BodyDefinitions.push_back(Each);
       }
+    // The definitions that form a pointer to a function carrying the
+    // annotation, of a rule that judges where it leaves (the caller found
+    // them by naming; Assignment 91 item 2).
+    if (llvm::any_of(Rules[i], [](const flow::CRow &Row) {
+          return Row.Site == flow::ESite::FunctionLeaves;
+        }))
+      for (const Decl *Each : FormingDefinitions)
+        if (!Each->isInvalidDecl() && !Each->isTemplated() &&
+            !SM.isInSystemHeader(Each->getLocation())) {
+          DeclaredOf[i] = true;
+          if (!llvm::is_contained(BodyDefinitions, Each))
+            BodyDefinitions.push_back(Each);
+        }
   }
   std::vector<flow::CRow> Rows;
   llvm::SmallVector<flow::EAnnotation, 4> Declared;
@@ -390,6 +404,8 @@ CEngineRun runFlowEngine(
   flow::CFlowEngine NewEngine(Context, Rows, {});
   NewEngine.Declared = Declared;
   NewEngine.BodyDefinitions = std::move(BodyDefinitions);
+  for (const Decl *Each : FormingDefinitions)
+    NewEngine.FormingDefinitions.insert(Each->getCanonicalDecl());
   NewEngine.bPhaseFlagsOnly = bPhaseFlagsOnly;
   NewEngine.FlagRecord = FlagRecord;
   NewEngine.Gates = Gates;

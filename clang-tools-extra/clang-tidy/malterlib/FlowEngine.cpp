@@ -29,9 +29,12 @@ bool bodyRule(llvm::ArrayRef<CRow> Rule) {
     // Judged only as a value form by the proof at the rule's own sinks.
     case ECell::Source:
       return Row.Proof != EProof::StaticOrNull;
-    // What lets the kept callable go, at a use in the body itself.
+    // What lets the kept callable go, at a use in the body itself; a
+    // pointer to a function carrying the annotation leaving where it is
+    // formed (the definitions that form one are the rule's too:
+    // CFlowEngine::FormingDefinitions).
     case ECell::Leaving:
-      return Row.Site == ESite::LetGo;
+      return Row.Site == ESite::LetGo || Row.Site == ESite::FunctionLeaves;
     case ECell::Call:
       return false;
     }
@@ -56,6 +59,19 @@ bool inCarryingBody(const Decl *Owner, EAnnotation Rule) {
     In = In->getParent();
   for (; In; In = In->getParent())
     if (Carrying(In))
+      return true;
+  return false;
+}
+
+bool CFlowEngine::inFormingDefinition(const Decl *Owner) const {
+  if (!Owner || FormingDefinitions.empty())
+    return false;
+  if (FormingDefinitions.contains(Owner->getCanonicalDecl()))
+    return true;
+  for (const DeclContext *In = Owner->getDeclContext(); In;
+       In = In->getParent())
+    if (const auto *Function = dyn_cast<FunctionDecl>(In);
+        Function && FormingDefinitions.contains(Function->getCanonicalDecl()))
       return true;
   return false;
 }
@@ -759,7 +775,7 @@ CFlowEngine::rowsOf(const CRoot &Root,
   unsigned Set = 0;
   for (size_t i = 0; i < Keys.size(); ++i) {
     const bool bBody = BodyKeys[i];
-    if (bBody && !inCarryingBody(Owner, Keys[i]))
+    if (bBody && !inCarryingBody(Owner, Keys[i]) && !inFormingDefinition(Owner))
       continue;
     // The members that never change: only a root whose code can hold one of
     // their sinks; in the debug mode every root (scopedReport checks it).
@@ -1357,7 +1373,7 @@ bool CFlowEngine::solveNeeded(const CRoot &Root, const CFunctionIR &IR,
                               const llvm::BitVector *Kept) {
   // Each row by its cell and site (no default: a site added decides here):
   // what the verification judges there, asked of the IR below.
-  llvm::SmallVector<EAnnotation, 4> NamedRules, CopiedRules;
+  llvm::SmallVector<EAnnotation, 4> NamedRules, CopiedRules, FormedRules;
   bool bCast = false;
   auto Add = [](llvm::SmallVectorImpl<EAnnotation> &Into, EAnnotation Rule) {
     if (!llvm::is_contained(Into, Rule))
@@ -1385,6 +1401,11 @@ bool CFlowEngine::solveNeeded(const CRoot &Root, const CFunctionIR &IR,
     // Judged where the declaration is formed into a pointer: the naming
     // rule, outside the solve.
     case ESite::PointerFormation:
+      continue;
+    // A pointer to a function carrying the annotation, formed in the root:
+    // judged where it leaves.
+    case ESite::FunctionLeaves:
+      Add(FormedRules, Row.Annotation);
       continue;
     // A store into what the IR names carrying the annotation; a whole copy
     // of an object holding a member that carries it (a member read before
@@ -1447,6 +1468,11 @@ bool CFlowEngine::solveNeeded(const CRoot &Root, const CFunctionIR &IR,
     const auto *Function = dyn_cast_or_null<FunctionDecl>(Declared);
     return Function && llvm::any_of(NamedRules, [&](EAnnotation Rule) {
              return calleeCarrying(Function, Rule);
+           });
+  };
+  auto Formed = [&](const Decl *Declared) {
+    return Declared && llvm::any_of(FormedRules, [&](EAnnotation Rule) {
+             return carrying(Declared, Rule);
            });
   };
   auto Copied = [&](QualType Type) {
@@ -1518,6 +1544,13 @@ bool CFlowEngine::solveNeeded(const CRoot &Root, const CFunctionIR &IR,
           Capture(Made.Callee) || llvm::any_of(Made.Operands, Capture))
         return true;
       if (Made.Op == EOp::Field && CaptureMember(Made.Declaration))
+        return true;
+      if (!FormedRules.empty() &&
+          ((Made.Op == EOp::FormFn && Formed(Made.Declaration)) ||
+           llvm::any_of(Made.Operands, [&](const COperand &Operand) {
+             return Operand.Kind == EOperand::Function &&
+                    Formed(Operand.Function);
+           })))
         return true;
       if (bCast && Made.Op == EOp::Pointer &&
           static_cast<EPointer>(Made.Kind) == EPointer::Unconst &&

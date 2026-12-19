@@ -87,6 +87,10 @@ llvm::ArrayRef<CRow> threadLocalRows() {
       {EAnnotation::ReturnsGivenThreadLocal, ECell::Source, ESite::CallResult,
        G, P},
       {EAnnotation::ReturnsGivenThreadLocal, ECell::Sink, ESite::Return, G, P},
+      {EAnnotation::ReturnsThreadLocal, ECell::Leaving, ESite::FunctionLeaves,
+       G, P},
+      {EAnnotation::ReturnsGivenThreadLocal, ECell::Leaving,
+       ESite::FunctionLeaves, G, P},
   };
   return Rows;
 }
@@ -257,6 +261,25 @@ llvm::ArrayRef<EAnnotation> ruleAnnotations(EAnnotation Annotation) {
     return PhaseRule;
   }
   return {};
+}
+
+/// Whether \p Callee gives back what it is given, by its declaration: the
+/// standard moves and forwards as clang knows them, or a function of the
+/// MoveFunctions or ForwardFunctions options.
+static bool givesItsArgumentBack(const FunctionDecl *Callee) {
+  if (!Callee || Callee->getNumParams() != 1)
+    return false;
+  switch (Callee->getBuiltinID()) {
+  case Builtin::BImove:
+  case Builtin::BIforward:
+  case Builtin::BImove_if_noexcept:
+  case Builtin::BIforward_like:
+  case Builtin::BIas_const:
+    return true;
+  default:
+    break;
+  }
+  return isListedMoveOrForward(Callee);
 }
 
 /// Whether \p Rows has a row of \p Cell at \p Site of \p Annotation.
@@ -2667,6 +2690,13 @@ public:
   /// it shows as places.
   void leavesAt(unsigned Block, unsigned Index, unsigned iOperand, CState &S,
                 const CValue &Own, const CValue &Carried, bool bFollowed);
+  /// Of the rows of FunctionLeaves: a pointer to a function annotated on
+  /// what it gives, \p Own carrying it, leaving the function at operand
+  /// \p iOperand of \p Instruction (a lost annotation, Assignment 91 item
+  /// 2): reported there. A store into a local is followed, a call through it
+  /// is its use, a recognised move gives it back.
+  void functionLeaves(const CInstruction &Instruction, unsigned iOperand,
+                      CState &S, const CValue &Own);
 };
 
 } // namespace
@@ -3415,13 +3445,7 @@ bool CVerification::kept(const COperand &Object,
       if (!Method || !Method->isImplicitObjectMemberFunction()) {
         if (!Callee)
           return true;
-        if (Callee->getNumParams() == 1 && Use.Operand == 0 &&
-            (isListedMoveOrForward(Callee) ||
-             Callee->getBuiltinID() == Builtin::BImove ||
-             Callee->getBuiltinID() == Builtin::BIforward ||
-             Callee->getBuiltinID() == Builtin::BImove_if_noexcept ||
-             Callee->getBuiltinID() == Builtin::BIforward_like ||
-             Callee->getBuiltinID() == Builtin::BIas_const)) {
+        if (Use.Operand == 0 && givesItsArgumentBack(Callee)) {
           if (kept(User.Target, Seen))
             return true;
           continue;
@@ -3751,6 +3775,78 @@ bool CVerification::ownerConstTwinArgument(const CInstruction &Instruction,
          parameterConstTwin(Method, iOperand - objectShift(Method), Context);
 }
 
+void CVerification::functionLeaves(const CInstruction &Instruction,
+                                   unsigned iOperand, CState &S,
+                                   const CValue &Own) {
+  if (llvm::none_of(Rows, [](const CRow &Row) {
+        return Row.Cell == ECell::Leaving && Row.Site == ESite::FunctionLeaves;
+      }))
+    return;
+  if (Instruction.Op == EOp::Call) {
+    // The call through it: its use.
+    if (iOperand == ~0u)
+      return;
+    if (iOperand < Instruction.Operands.size() &&
+        givesItsArgumentBack(
+            dyn_cast_or_null<FunctionDecl>(Instruction.Declaration)))
+      return;
+  }
+  // Stored into a local of the function: followed (a call through the local
+  // is the function's); into a capture of a closure that leaves, or
+  // anything else, it leaves.
+  if (Instruction.Op == EOp::Store) {
+    const CValue Destination = Solver.valueOf(S, Instruction.Target);
+    const bool bLocal =
+        !Destination.Targets.empty() &&
+        llvm::all_of(Destination.Targets, [&](const CTarget Target) {
+          if (Target.kind() != ETarget::Place)
+            return false;
+          const ERoot Root = Solver.place(Target.id()).Root;
+          if (Root != ERoot::Local && Root != ERoot::Temporary)
+            return false;
+          const int Closure = Solver.parentOf(Target.id());
+          return Closure < 0 || !LeavingClosures.contains(Closure);
+        });
+    if (bLocal)
+      return;
+  }
+  // What a call of a function declared DMibDropsAnnotation gives
+  // (`fg_Unannotated`), through conversions: the user's explicit word.
+  if (iOperand < Instruction.Operands.size()) {
+    COperand Given = Instruction.Operands[iOperand];
+    for (int Depth = 0; Depth < 8; ++Depth) {
+      const CInstruction *Made = definition(Given);
+      if (!Made)
+        break;
+      if (Made->Op == EOp::Call) {
+        if (dropsAnnotation(dyn_cast_or_null<FunctionDecl>(Made->Declaration)))
+          return;
+        break;
+      }
+      // (A place step's operand is its Target: LOWERING.md §3.)
+      if (Made->Op == EOp::Addr || Made->Op == EOp::Deref)
+        Given = Made->Target;
+      else if (Made->Op == EOp::Pointer && !Made->Operands.empty())
+        Given = Made->Operands[0];
+      else
+        break;
+    }
+  }
+  for (const CTarget Target : Own.Targets) {
+    if (Target.kind() != ETarget::Function)
+      continue;
+    const FunctionDecl *Function = Solver.functionOf(Target);
+    if (!Function)
+      continue;
+    for (const CRow &Row : Rows)
+      if (Row.Cell == ECell::Leaving && Row.Site == ESite::FunctionLeaves &&
+          carries(Function, Row.Annotation))
+        report(CRowFinding::EKind::PointerToFunction, Instruction,
+               iOperand < Instruction.Operands.size() ? iOperand : ~0u,
+               Function, Row.Annotation);
+  }
+}
+
 void CVerification::leavesAt(unsigned Block, unsigned Index,
                             unsigned iOperand, CState &S, const CValue &Own,
                             const CValue &, bool) {
@@ -3770,6 +3866,13 @@ void CVerification::leavesAt(unsigned Block, unsigned Index,
   // A default argument is judged where it is written.
   if (Operand.Kind == EOperand::Register && Defaults.contains(Operand.Id))
     return;
+  // Given to a function declared DMibDropsAnnotation (`fg_Unannotated`): the
+  // user's explicit word that what it names loses its annotation there
+  // (Assignment 91 item 2).
+  if (Instruction.Op == EOp::Call && iOperand < Instruction.Operands.size() &&
+      dropsAnnotation(dyn_cast_or_null<FunctionDecl>(Instruction.Declaration)))
+    return;
+  functionLeaves(Instruction, iOperand, S, Own);
   // A cast that removes const FORMS a non-const view where it is written
   // (CONTRACTS.md §2.5.0, "A cast that removes const forms a view"): of the
   // declarations malterlib-cast-away-const's peeling traces its operand back
@@ -6996,6 +7099,10 @@ bool CVerification::keptVouched(const CKeptState &State,
       Credits && Credits->Keeps ? Credits->Keeps->SharedSafeCallees
                                 : llvm::ArrayRef<llvm::StringRef>();
   const auto *Callee = dyn_cast_or_null<FunctionDecl>(Made.Declaration);
+  // Given to a function declared DMibDropsAnnotation (`fg_Unannotated`): the
+  // user's explicit word (Assignment 91 item 2).
+  if (Made.Op == EOp::Call && dropsAnnotation(Callee))
+    return true;
   // An address given where no reference is bound: the address taken, never
   // the callable given on.
   auto AddressTaken = [&](const ParmVarDecl *Parameter) {
@@ -7286,6 +7393,10 @@ CVerification::EKeptUse CVerification::keptCopy(CKeptState &State,
 bool CVerification::keptInPlaceGiven(const CInstruction &Made, unsigned k,
                                      EKept How) const {
   const auto *Callee = dyn_cast_or_null<FunctionDecl>(Made.Declaration);
+  // Given to a function declared DMibDropsAnnotation (`fg_Unannotated`): the
+  // user's explicit word (Assignment 91 item 2).
+  if (Made.Op == EOp::Call && dropsAnnotation(Callee))
+    return true;
   if (!Callee || boundCallOf(Made) ||
       (Made.Op == EOp::Call &&
        callNotNamed(static_cast<ECall>(Made.Kind))))
@@ -19423,6 +19534,12 @@ void CVerification::fixedUses() {
           Target && iParameter < Target->getNumParams()
               ? Target->getParamDecl(iParameter)
               : nullptr;
+      // Given to a function declared DMibDropsAnnotation (`fg_Unannotated`):
+      // the user's explicit word that the member loses its annotation
+      // there; what it gives isn't followed (Assignment 91 item 2).
+      if (Made.Op == EOp::Call && !bActor && Parameter &&
+          dropsAnnotation(Callee))
+        break;
       // Given anything else that holds a callable (A3, A4 (d)).
       auto GivenCallable = [&]() {
         for (unsigned k = 0; k < Made.Operands.size(); ++k) {

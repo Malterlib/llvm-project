@@ -536,6 +536,10 @@ came from.
     return _X != 0;
   }
 
+For both annotations the explicit opt-out is a call of a function declared
+``DMibDropsAnnotation``, ``fg_Unannotated``: ``fg_TakeRef(fg_Unannotated(_f))``
+gives the callable on without the annotation, and isn't reported.
+
 Options
 -------
 

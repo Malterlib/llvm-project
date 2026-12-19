@@ -10,6 +10,9 @@
 #define DMibKeepsArgument [[clang::annotate("malterlib-keeps-argument")]]
 #define DMibSetByOwnClass [[clang::annotate("malterlib-set-by-own-class")]]
 #define DMibSetInConstructor [[clang::annotate("malterlib-set-in-constructor")]]
+// What is given to a function declared so loses the annotation of what it names, the explicit way to bind a non-const
+// reference or pointer to an annotated declaration where the annotation isn't kept (fg_Unannotated).
+#define DMibDropsAnnotation [[clang::annotate("malterlib-drops-annotation")]]
 // The framework's delegated implementation of an actor (Malterlib_Concurrency_DistributedActor.h): the member that
 // points to the actor, which the checks know by this macro.
 #define DMibDelegatedActorImplementation(d_ThisType) d_ThisType *m_pThis;
@@ -87,6 +90,13 @@ namespace NMib
 	__remove_reference_t(t_CType) &&fg_Move(t_CType &&_Value) noexcept
 	{
 		return static_cast<__remove_reference_t(t_CType) &&>(_Value);
+	}
+
+	// The object, without the annotation it is declared with: a non-const reference to it given on doesn't carry it.
+	template <typename tf_CType>
+	DMibDropsAnnotation tf_CType &fg_Unannotated(tf_CType &_Object)
+	{
+		return _Object;
 	}
 
 	template <typename t_CType, typename t_CNew>

@@ -293,6 +293,19 @@ lists, an annotation on a function this check's list names isn't verified
 <coroutine-thread-local-reference>`, when its list doesn't name the
 function, credits the annotation.
 
+A pointer to a function declared ``DMibReturnsThreadLocal`` or
+``DMibReturnsGivenThreadLocal`` that leaves the function it is formed in
+loses the annotation: what a call through it gives isn't known to be
+thread-local data, so a reference to it kept across a suspension would not
+be reported. It is reported where it leaves: given to a call (but a
+recognised move or forward, whose result is followed), stored anywhere but a
+local of the function (a member, a global, also in its initializer, a
+capture of a closure that isn't called in place), returned. Kept in a local
+of the function and called through it, it is followed: the call gives what
+the function gives. The explicit opt-out is to name the function through
+``fg_Unannotated`` (a function declared ``DMibDropsAnnotation``):
+``fg_TakeFunction(&fg_Unannotated(fg_Hidden))`` is not reported.
+
 Options
 -------
 

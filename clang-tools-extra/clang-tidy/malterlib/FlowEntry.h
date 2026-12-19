@@ -141,7 +141,8 @@ CEngineRun runFlowEngine(
     const CKeepsOptions *Keeps = nullptr, const CListLists *Lists = nullptr,
     std::function<void(const flow::CSilence &)> Silences = {},
     const flow::CFlagSinkRecord *FlagRecord = nullptr,
-    const flow::CPhaseGates *Gates = nullptr);
+    const flow::CPhaseGates *Gates = nullptr,
+    llvm::ArrayRef<const Decl *> FormingDefinitions = {});
 
 } // namespace clang::tidy::malterlib
 

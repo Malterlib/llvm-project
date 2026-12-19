@@ -85,6 +85,15 @@ public:
   /// rule, the run finds roots only in them (rootsOf's Within), not in the
   /// whole translation unit.
   std::vector<const Decl *> BodyDefinitions;
+  /// The definitions (canonical; a function or a variable whose initializer
+  /// is a root) in which a pointer is formed to a function carrying an
+  /// annotation of a body rule whose rows have FunctionLeaves (the caller
+  /// found them by naming): their roots, and those of the closures written
+  /// in them, have the rule too (rowsOf), so that a pointer that leaves is
+  /// judged (Assignment 91 item 2).
+  llvm::DenseSet<const Decl *> FormingDefinitions;
+  /// Whether \p Owner is, or is written in, one of FormingDefinitions.
+  bool inFormingDefinition(const Decl *Owner) const;
   /// The sinks of a holder of a phase flag the check recorded in the
   /// translation unit (malterlib-actor-phase's `phaseFlagSink`, the closed
   /// list EFlagSink): the phase rows' scoping of the flags asks whether code

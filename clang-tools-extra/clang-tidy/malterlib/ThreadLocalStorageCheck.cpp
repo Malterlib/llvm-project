@@ -42,6 +42,7 @@ namespace clang::tidy::malterlib {
 
 namespace {
 
+
 /// Where what is stored in a target stays after the function that stores it
 /// ends, by what it is given (keptBy).
 struct CKept {
@@ -1932,6 +1933,11 @@ void ThreadLocalStorageCheck::registerMatchers(MatchFinder *Finder) {
   Finder->addMatcher(functionDecl(hasAttr(attr::Annotate)).bind("annotated"),
                      this);
   Finder->addMatcher(cxxMethodDecl(isOverride()).bind("override"), this);
+  // A function declared to return thread-local data, named: where a pointer
+  // to it is formed (formedPointer).
+  Finder->addMatcher(
+      declRefExpr(to(functionDecl(hasAttr(attr::Annotate)))).bind("formed"),
+      this);
   // The overrides in the instantiated classes clang made, which this check's
   // traversal doesn't visit: told once for the translation unit.
   Finder->addMatcher(translationUnitDecl().bind("unit"), this);
@@ -3239,6 +3245,10 @@ void ThreadLocalStorageCheck::check(const MatchFinder::MatchResult &Result) {
   // can't be relied on.
   if (hasUncompilableErrors(*Result.Context))
     return;
+  if (const auto *Formed = Result.Nodes.getNodeAs<DeclRefExpr>("formed")) {
+    formedPointer(*Result.Context, Formed);
+    return;
+  }
   if (Repeated.repeated(Result))
     return;
   ASTContext &Context = *Result.Context;
@@ -3499,6 +3509,69 @@ void ThreadLocalStorageCheck::onEndOfTranslationUnit() {
   } else if (Unit && DebugLowering.empty())
     runNewEngine(*Unit);
   Unit = nullptr;
+  FormingDefinitions.clear();
+}
+
+void ThreadLocalStorageCheck::formedPointer(ASTContext &Context,
+                                            const DeclRefExpr *Formed) {
+  const auto *Function = dyn_cast<FunctionDecl>(Formed->getDecl());
+  if (!Function)
+    return;
+  const bool bCalling =
+      flow::carries(Function, flow::EAnnotation::ReturnsThreadLocal);
+  if (!bCalling &&
+      !flow::carries(Function, flow::EAnnotation::ReturnsGivenThreadLocal))
+    return;
+  // Up from the name: a direct call's callee forms nothing; else the first
+  // function definition it is written in (a lambda's body is part of the
+  // function it is written in), or a variable of static storage duration
+  // whose initializer it is in.
+  DynTypedNode Node = DynTypedNode::create(*Formed);
+  bool bCallee = true;
+  const Stmt *Below = Formed;
+  for (int Depth = 0; Depth < 512; ++Depth) {
+    const auto Parents = Context.getParents(Node);
+    if (Parents.empty())
+      return;
+    Node = Parents[0];
+    if (bCallee) {
+      if (const auto *Cast = Node.get<ImplicitCastExpr>()) {
+        Below = Cast;
+        continue;
+      }
+      if (const auto *Paren = Node.get<ParenExpr>()) {
+        Below = Paren;
+        continue;
+      }
+      if (const auto *Call = Node.get<CallExpr>(); Call && Call->getCallee() == Below)
+        return;
+      bCallee = false;
+    }
+    // Given to a function declared DMibDropsAnnotation: the user's word.
+    if (const auto *Call = Node.get<CallExpr>();
+        Call && dropsAnnotation(Call->getDirectCallee()))
+      return;
+    if (const auto *Definition = Node.get<FunctionDecl>()) {
+      if (!llvm::is_contained(FormingDefinitions, Definition))
+        FormingDefinitions.push_back(Definition);
+      return;
+    }
+    if (const auto *Variable = Node.get<VarDecl>();
+        Variable && !Variable->isLocalVarDeclOrParm()) {
+      if (!Variable->hasGlobalStorage() ||
+          Context.getSourceManager().isInSystemHeader(Formed->getBeginLoc()))
+        return;
+      diag(Formed->getBeginLoc(),
+           "%0 is declared to return thread-local data of the thread "
+           "%select{that calls it (DMibReturnsThreadLocal)|its arguments "
+           "name (DMibReturnsGivenThreadLocal)}1, but a pointer to it leaves "
+           "the function here, and what a call through it gives isn't known "
+           "to be; call it directly or through a local, or drop the "
+           "annotation explicitly (fg_Unannotated)")
+          << Function << (bCalling ? 0 : 1);
+      return;
+    }
+  }
 }
 
 void ThreadLocalStorageCheck::runNewEngine(ASTContext &Context) {
@@ -3514,7 +3587,8 @@ void ThreadLocalStorageCheck::runNewEngine(ASTContext &Context) {
       [](const flow::CRowFinding &Finding) {
         return flow::carries(Finding.Declared, Finding.Annotation);
       },
-      {}, &CastAwayConst);
+      {}, &CastAwayConst, nullptr, nullptr, {}, nullptr, nullptr,
+      FormingDefinitions);
   auto Report = [&](const CEngineFinding &Each) {
     switch (Each.Kind) {
     case CEngineFinding::EKind::Refused:
@@ -3543,10 +3617,24 @@ void ThreadLocalStorageCheck::runNewEngine(ASTContext &Context) {
               << diagnosticDecl(Other);
       }
       return;
+    // A pointer to an annotated function leaving the function where it is
+    // formed: what a call through it gives is no longer known to be
+    // thread-local data (a lost annotation, Assignment 91 item 2).
+    case CEngineFinding::EKind::PointerToFunction:
+      diag(Each.At, "%0 is declared to return thread-local data of the thread "
+                    "%select{that calls it (DMibReturnsThreadLocal)|its "
+                    "arguments name (DMibReturnsGivenThreadLocal)}1, but a "
+                    "pointer to it leaves the function here, and what a call "
+                    "through it gives isn't known to be; call it directly or "
+                    "through a local, or drop the annotation explicitly "
+                    "(fg_Unannotated)")
+          << Each.Declared
+          << (Each.Annotation == flow::EAnnotation::ReturnsThreadLocal ? 0
+                                                                       : 1);
+      return;
     case CEngineFinding::EKind::Unproven:
     case CEngineFinding::EKind::Unfollowed:
     case CEngineFinding::EKind::NoValue:
-    case CEngineFinding::EKind::PointerToFunction:
     case CEngineFinding::EKind::PointerToMember:
     case CEngineFinding::EKind::PointerToLambda:
       break;

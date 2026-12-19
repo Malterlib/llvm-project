@@ -6,6 +6,7 @@
 //
 //===----------------------------------------------------------------------===//
 
+#include "ActorAnnotations.h"
 #include "CoroutineUtils.h"
 #include "FlowLowering.h"
 #include "clang/AST/ASTContext.h"
@@ -1257,7 +1258,9 @@ public:
   }
   void boundArguments(const FunctionDecl *Callee,
                       llvm::ArrayRef<const Expr *> Arguments) {
-    if (!InStatic || !Callee)
+    // Given to a function declared DMibDropsAnnotation: the user's explicit
+    // word (Assignment 91 item 2).
+    if (!InStatic || !Callee || dropsAnnotation(Callee))
       return;
     for (unsigned i = 0; i < Arguments.size() && i < Callee->getNumParams(); ++i)
       boundView(Callee->getParamDecl(i)->getType(), Arguments[i]);

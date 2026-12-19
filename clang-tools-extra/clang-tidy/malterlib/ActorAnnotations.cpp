@@ -1066,6 +1066,11 @@ bool keepsThis(const FunctionDecl *Function) {
          statedFact(Function->getCanonicalDecl(), AnnotationKeepsThis);
 }
 
+bool dropsAnnotation(const FunctionDecl *Function) {
+  return Function && statedFact(Function->getCanonicalDecl(),
+                                AnnotationDropsAnnotation);
+}
+
 bool returnsNew(const FunctionDecl *Function) {
   return Function && statedFact(Function->getCanonicalDecl(), AnnotationReturnsNew);
 }

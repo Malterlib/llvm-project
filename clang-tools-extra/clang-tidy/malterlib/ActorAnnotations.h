@@ -84,6 +84,12 @@ inline constexpr llvm::StringLiteral AnnotationReturnsPart =
     "malterlib-returns-part";
 inline constexpr llvm::StringLiteral AnnotationNotGivenBack =
     "malterlib-not-given-back";
+/// On a function: what it is given loses every annotation of what it names,
+/// the explicit way to bind a non-const reference or pointer to an annotated
+/// declaration where the annotation isn't kept (`fg_Unannotated`;
+/// Assignment 91 item 2).
+inline constexpr llvm::StringLiteral AnnotationDropsAnnotation =
+    "malterlib-drops-annotation";
 inline constexpr llvm::StringLiteral AnnotationKeepsThis =
     "malterlib-keeps-this";
 inline constexpr llvm::StringLiteral AnnotationDistinct =
@@ -208,6 +214,10 @@ bool runsGivenFunction(const FunctionDecl *Function);
 /// keeps the pointer, reference or view it is given beyond the call, the
 /// object a constructor makes keeps it. Read once for each declaration.
 bool keepsArgument(const FunctionDecl *Function, unsigned iParameter);
+/// Whether \p Function, or the template it is made from, is declared
+/// `DMibDropsAnnotation`: a non-const view of an annotated declaration given
+/// to it is not a lost annotation, by the user's explicit word.
+bool dropsAnnotation(const FunctionDecl *Function);
 
 /// Whether \p Function is `DMibKeepsGivenFunction`, on its first declaration
 /// or what it was instantiated from: it keeps the callable it is given alive

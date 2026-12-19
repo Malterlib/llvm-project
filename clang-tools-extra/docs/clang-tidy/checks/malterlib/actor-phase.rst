@@ -943,6 +943,19 @@ function. The value rules (``DMibStaticStorage``, ``DMibActorEntriesOf``,
 one that the rule of ``DMibActorEntries`` looks at: what that rule's R2 says of
 a local a closure only reads is its own.
 
+A lost annotation is an error. A non-const reference or pointer to a variable,
+member or parameter declared ``DMibStaticStorage``, ``DMibActorEntriesOf``,
+``DMibActorEntryCleared`` or ``DMibSetInConstructor``, through which what the
+annotation promises could be broken, is reported where it is bound to what
+doesn't carry the annotation: given to a parameter, stored, returned, or
+captured by a closure that isn't called in place. The value of what is
+guaranteed, passed on (a static pointer given to a plain pointer parameter),
+loses nothing, and the object that holds an annotated member keeps the
+annotation in its type. The explicit opt-out is a call of a function declared
+``DMibDropsAnnotation``, ``fg_Unannotated``: ``fg_TakeIntRef(fg_Unannotated(
+m_Fixed))`` and ``g_ppPlain = &fg_Unannotated(m_pStatic)`` are not reported,
+and what the call gives isn't followed.
+
 Collections declared DMibActorEntries
 -------------------------------------
 
