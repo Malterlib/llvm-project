@@ -754,6 +754,10 @@ public:
     /// Whether the root's own object is declared const (Level 0): a `const`
     /// variable or by-value parameter, a `const` member, a part of one.
     bool ConstObject = false;
+    /// Of an integer: loaded through a pointer into a non-default address
+    /// space (a thread's segment), accepted where what receives it is
+    /// declared so.
+    bool AddressSpaceLoad = false;
     /// Whether it is a declaration reached across a closure boundary.
     bool Captured = false;
     /// Of an integer: computed from more than one pointer (decision 3b).
@@ -871,12 +875,22 @@ public:
   /// Whether \p I is an integer declaration, or an integer result, declared
   /// so.
   bool declaredInteger(const ValueDecl *D) const {
-    if (!D || !credited(D))
+    if (!D)
+      return false;
+    // (An external function AddressResultFunctions lists: its integer
+    // result holds an address, as one declared so.)
+    if (const auto *Function = dyn_cast<FunctionDecl>(D);
+        Function && isIntegerType(Function->getReturnType()) &&
+        listedAddressResult(Function))
+      return true;
+    if (!credited(D))
       return false;
     if (const auto *Function = dyn_cast<FunctionDecl>(D))
       return isIntegerType(Function->getReturnType());
     return isIntegerType(D->getType());
   }
+  /// Whether AddressResultFunctions lists \p Function.
+  bool listedAddressResult(const FunctionDecl *Function) const;
   /// Whether \p E is an integer narrower than a pointer (decision 3c).
   bool narrowInteger(const Expr *E) const {
     const QualType Type = E->getType();
@@ -1340,6 +1354,10 @@ static constexpr llvm::StringLiteral BuiltInMemoryCopyFunctions =
     "memcpy;memmove;mempcpy;memccpy;__builtin_memcpy;__builtin_memmove;"
     "fg_MemCopy;fg_MemMove";
 static constexpr llvm::StringLiteral BuiltInBitCastFunctions = "bit_cast";
+// The external functions whose integer result holds an address: none built
+// in, the platform's belong in the options file (`pthread_self`,
+// `_Unwind_GetIP`).
+static constexpr llvm::StringLiteral BuiltInAddressResultFunctions = "";
 
 static constexpr llvm::StringLiteral CheckName = "malterlib-cast-away-const";
 
@@ -1356,6 +1374,8 @@ CCastAwayConstOptions castAwayConstOptions(MalterlibCheck &Check) {
       CheckName, "MemoryCopyFunctions", BuiltInMemoryCopyFunctions);
   Read.BitCastFunctions = Check.listOptionOf(CheckName, "BitCastFunctions",
                                              BuiltInBitCastFunctions);
+  Read.AddressResultFunctions = Check.listOptionOf(
+      CheckName, "AddressResultFunctions", BuiltInAddressResultFunctions);
   return Read;
 }
 
@@ -1366,7 +1386,9 @@ CCastAwayConstFacts::CCastAwayConstFacts(CCastAwayConstOptions Given)
       MemoryCopyFunctions(
           utils::options::parseStringList(Options.MemoryCopyFunctions)),
       BitCastFunctions(
-          utils::options::parseStringList(Options.BitCastFunctions)) {}
+          utils::options::parseStringList(Options.BitCastFunctions)),
+      AddressResultFunctions(
+          utils::options::parseStringList(Options.AddressResultFunctions)) {}
 
 void CCastAwayConstFacts::clear() {
   CreditedCache.clear();
@@ -2328,6 +2350,13 @@ std::optional<unsigned> CCastAwayConstAnalysis::castHelperParameterUncached(
 
 /// Whether \p Function is one of \p Names, by its own name, its qualified
 /// name, or `std::` and the name.
+/// Whether \p Type is a pointer into a non-default address space
+/// (`__attribute__((address_space(257)))`, a thread's segment).
+static bool nonDefaultAddressSpace(QualType Type) {
+  return !Type.isNull() && Type->isPointerType() &&
+         Type->getPointeeType().getAddressSpace() != LangAS::Default;
+}
+
 static bool listedFunction(const FunctionDecl *Function,
                            llvm::ArrayRef<StringRef> Names) {
   if (!Function || !Function->getDeclName().isIdentifier())
@@ -2336,6 +2365,11 @@ static bool listedFunction(const FunctionDecl *Function,
     if (namedAs(Function, Name))
       return true;
   return false;
+}
+
+bool CCastAwayConstAnalysis::listedAddressResult(
+    const FunctionDecl *Function) const {
+  return listedFunction(Function, Facts.AddressResultFunctions);
 }
 
 /// Whether \p Call is `std::as_const`.
@@ -3378,6 +3412,22 @@ void CCastAwayConstAnalysis::integerTerms(const Expr *I,
           Integer(Inner.Declared);
           return;
         }
+        // Loaded through a pointer into a non-default address space.
+        if ((Inner.Kind == castaway::EKind::Dereference ||
+             Inner.Kind == castaway::EKind::Subscript) &&
+            Inner.Operand &&
+            nonDefaultAddressSpace(
+                Inner.Operand->IgnoreParenImpCasts()->getType())) {
+          CIntegerTerms Terms;
+          CRoot Root;
+          Root.Kind = ERoot::Integer;
+          Root.E = I;
+          Root.Level = 1;
+          Root.AddressSpaceLoad = true;
+          Terms.Declared.push_back(Root);
+          Alternatives.push_back(std::move(Terms));
+          return;
+        }
         break;
       }
       Integer(nullptr);
@@ -4253,7 +4303,8 @@ bool CCastAwayConstAnalysis::justified(const CRoot &Root, unsigned Level,
   }
   // An integer declared so itself, never a reference to one (after the
   // second audit).
-  if (Root.Kind == ERoot::Integer && declaredInteger(Root.Decl)) {
+  if (Root.Kind == ERoot::Integer &&
+      (declaredInteger(Root.Decl) || Root.AddressSpaceLoad)) {
     Reason = "declared";
     return true;
   }
@@ -4550,6 +4601,11 @@ void CCastAwayConstAnalysis::judgeConversion(const CastExpr *Cast,
   switch (Node.Conversion) {
   case castaway::EConversion::IntegerToPointer:
     if (!Node.Explicit)
+      return;
+    // A pointer into a non-default address space (a thread's segment, an
+    // offset into it): no object of the program's own address space, no
+    // site.
+    if (nonDefaultAddressSpace(Cast->getType()))
       return;
     break;
   case castaway::EConversion::BitCastLoad:
@@ -6114,6 +6170,7 @@ CCastAwayConstOptions castAwayConstBuiltInOptions() {
   BuiltIn.ReadOnlyDeclarations = BuiltInReadOnlyDeclarations.str();
   BuiltIn.MemoryCopyFunctions = BuiltInMemoryCopyFunctions.str();
   BuiltIn.BitCastFunctions = BuiltInBitCastFunctions.str();
+  BuiltIn.AddressResultFunctions = BuiltInAddressResultFunctions.str();
   return BuiltIn;
 }
 

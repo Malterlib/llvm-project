@@ -312,8 +312,8 @@ names:
   doesn't end what makes their results.
 - ``AllowedMemberTypes``, of ``malterlib-continue-running-on-actor``;
   ``AllowedTypes``, of ``malterlib-parameter-ownership``; ``CheckPointers``,
-  of ``malterlib-coroutine-reference-parameter``; ``BitCastFunctions``,
-  ``CastsAwayConstFunctions``, ``MemoryCopyFunctions``,
+  of ``malterlib-coroutine-reference-parameter``; ``AddressResultFunctions``,
+  ``BitCastFunctions``, ``CastsAwayConstFunctions``, ``MemoryCopyFunctions``,
   ``ReadOnlyDeclarations`` and ``Enabled``, of ``malterlib-cast-away-const``;
   ``SmartPointerTypes``, ``SmartPointerHandleTypes``,
   ``FunctionObjectTypes``, ``IteratorTypes``, ``ValueWrapperTypes``,

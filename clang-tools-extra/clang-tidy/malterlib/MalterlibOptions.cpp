@@ -62,6 +62,7 @@ constexpr COptionsFileKey OptionsFileKeys[] = {
     {"AllowedMemberTypes", "continue-running-on-actor"},
     {"AllowedTypes", "parameter-ownership"},
     {"CheckPointers", "coroutine-reference-parameter"},
+    {"AddressResultFunctions", "cast-away-const"},
     {"BitCastFunctions", "cast-away-const"},
     {"CastsAwayConstFunctions", "cast-away-const"},
     {"MemoryCopyFunctions", "cast-away-const"},

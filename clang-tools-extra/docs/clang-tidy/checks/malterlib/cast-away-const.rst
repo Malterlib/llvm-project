@@ -152,6 +152,14 @@ right side. What the peeling can't follow to the end (a depth cut-off) is
 reported. A site written in a macro's body is reported where the macro is
 expanded, with a note where it is written.
 
+A pointer into a non-default address space (``__attribute__((address_space(
+N)))``, a thread's segment) made from an integer is no site: it designates no
+object of the program's own space. An integer loaded through such a pointer
+is taken as an integer declared ``DMibCastsAwayConst`` (what the platform
+keeps there is the thread's own address); an integer local holding one
+doesn't peel, as any integer local. An external function whose integer
+result holds an address is listed in :option:`AddressResultFunctions`.
+
 No site in the body of a function declared ``DMibUnverified`` is reported:
 the framework's primitives (a cast past a header, a tagged or integer link,
 container_of, placement storage) whose declarations are taken as given (see
@@ -236,6 +244,15 @@ builtin as a library call), and its fortified form ``__builtin___<name>_chk``
 and inline form ``__builtin_<name>_inline`` are ``<name>`` too, so
 ``__builtin_strchr``, ``__builtin_memchr``, ``__builtin___memcpy_chk`` and
 ``__builtin_memcpy_inline`` are on the lists with their library functions.
+
+.. option:: AddressResultFunctions
+
+   The external functions whose integer result holds an address (the
+   result counterpart of CastsAwayConstFunctions): their result is credited
+   as an integer declared ``DMibCastsAwayConst``, so a pointer to non-const
+   made from it, or a result declared so given it, is no report. None by
+   default; the platform's (``pthread_self``, ``_Unwind_GetIP``) belong in
+   the options file.
 
 .. option:: BitCastFunctions
 

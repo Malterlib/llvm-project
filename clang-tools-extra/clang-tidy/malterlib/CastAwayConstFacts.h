@@ -34,6 +34,7 @@ struct CCastAwayConstOptions {
   std::string ReadOnlyDeclarations;
   std::string MemoryCopyFunctions;
   std::string BitCastFunctions;
+  std::string AddressResultFunctions;
 };
 
 /// The configuration of malterlib-cast-away-const read through \p Check,
@@ -71,6 +72,11 @@ struct CCastAwayConstFacts {
   /// The copy functions (memcpy...) and the bit casts (std::bit_cast...).
   std::vector<llvm::StringRef> MemoryCopyFunctions;
   std::vector<llvm::StringRef> BitCastFunctions;
+  /// The external functions whose integer result holds an address
+  /// (AddressResultFunctions): the result counterpart of
+  /// CastsAwayConstFunctions, credited as an integer declared
+  /// DMibCastsAwayConst.
+  std::vector<llvm::StringRef> AddressResultFunctions;
 
   /// Per translation unit, what the declarations tell, asked for every call:
   /// whether a declaration is declared so and credited; which parameters of
