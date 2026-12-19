@@ -1839,6 +1839,13 @@ Examples checked by the documentation test
         pItems = &mp_Items;
       pItems->f_Clear();
     }
+    void f_Elsewhere() // fine: a pointer pointed elsewhere on every path
+    {
+      TCMap<CStr, CDownload> Local;
+      TCMap<CStr, CDownload> *pItems = &mp_Items;
+      pItems = &Local;
+      pItems->f_Clear();
+    }
     void f_Replace() // warning: replacing an owner destroys what it owns
     {
       mp_pState = nullptr;

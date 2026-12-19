@@ -1102,8 +1102,7 @@ struct CAliasEdges : CDistributedAppActor
 		TCMap<CStr, int> Local;
 		auto *pItems = &mp_Items;
 		pItems = &Local;
-		pItems->f_Clear(); // W [switch R3 D5]
-// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Items' is declared to lose entries only in StopApp, but it loses or moves entries by 'f_Clear' here without the authority of those phases on its own object (names rule N1a)
+		pItems->f_Clear(); // C [impl80 (a): a re-pointed local's view ends at the re-pointing]
 	}
 
 	void f_ClearMaybeElsewhere(bool _bElsewhere)
@@ -1231,12 +1230,13 @@ struct CIteratorToLambda : CDistributedAppActor
 	{
 		auto fRemove = [](auto _iEntry)
 			{
-				_iEntry.f_Remove();
+				_iEntry.f_Remove(); // W [impl80 (a): D2, the parameter is the iterator each call gives; reported in the body, once]
+// CHECK-MESSAGES: :[[@LINE-1]]:5: warning: 'mp_Items' is declared to lose entries only in StopApp, but it loses or moves entries by 'f_Remove' here without the authority of those phases on its own object (names rule N1a)
 			}
 		;
-		fRemove(mp_Items.f_GetIterator()); // STOPPED (the switch): the earlier implementation reported it; the local rule does not
+		fRemove(mp_Items.f_GetIterator()); // W (in the closure's body)
 		auto iEntry = mp_Items.f_GetIterator();
-		fRemove(iEntry); // STOPPED (the switch): the earlier implementation reported it; the local rule does not
+		fRemove(iEntry); // W (in the closure's body)
 	}
 };
 
@@ -1306,8 +1306,7 @@ struct CRound51 : CDistributedAppActor
 		TCMap<CStr, CDownload> Local;
 		auto *pItems = &mp_Items;
 		pItems = &Local;
-		pItems->f_Clear(); // W [switch R3 D5]
-// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Items' is declared to lose entries only in StopApp, but it loses or moves entries by 'f_Clear' here without the authority of those phases on its own object (names rule N1a)
+		pItems->f_Clear(); // C [impl80 (a): a re-pointed local's view ends at the re-pointing]
 	}
 };
 
@@ -2599,8 +2598,8 @@ struct CRound104Repointed : CPhaseActor
 		TCMap<int, int> Local;
 		auto const *pItems = &mp_Items;
 		pItems = &Local;
-		const_cast<TCMap<int, int> *>(pItems)->f_Clear(); // W [switch R3 section 10]
-// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Items' is declared to lose entries only in Destroy, but the const of a view of it is cast away here (names rule N1f)
+		const_cast<TCMap<int, int> *>(pItems)->f_Clear(); // W [switch R3 section 10; impl80 (a): the view ends at the re-pointing, the cast is reported by the collection's type]
+// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: the const of a collection is cast away here, through a view the names rule can't follow to its name (names rule N1f)
 	}
 };
 
@@ -3827,8 +3826,9 @@ struct CApp : CActor {
   }
   void f_Reset() {
     mp_State->m_bStopping = true; // C [switch R1: a holder handed on keeps its annotation]
-    mp_State.f_CreateNew();
-// CHECK-MESSAGES: :[[@LINE-1]]:5: warning: assigning the object overwrites 'm_bStopping', the flag of a phase, which is only ever set to true, so that what runs in the phase can rely on it staying set [malterlib-actor-phase]
+    mp_State.f_CreateNew(); // W [impl80 (a): a replacement by name of what holds the holder by value ends it]
+// CHECK-MESSAGES: :[[@LINE-1]]:5: warning: 'm_bStopping', the flag of a phase, which is only ever set to true, is held by what is replaced by its own 'f_CreateNew' here (names rule N2, the flags)
+// CHECK-MESSAGES: :[[@LINE-2]]:5: warning: assigning the object overwrites 'm_bStopping', the flag of a phase, which is only ever set to true, so that what runs in the phase can rely on it staying set [malterlib-actor-phase]
   }
 };
 }

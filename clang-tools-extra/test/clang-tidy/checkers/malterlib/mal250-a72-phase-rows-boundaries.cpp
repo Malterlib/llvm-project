@@ -33,7 +33,8 @@ namespace NL
 		TCBagNone<CState> mp_None;
 		TCBagEmpty<CState> mp_Empty;
 		void f_L1() { mp_Derived.f_Reset(); } // C (a base holds a pointer to it) [switch R1: a holder handed on keeps its annotation]
-		void f_L2() { mp_Array.f_Reset(); } // C (an array member by value: a holder, its bodiless function a change) [switch R1: a holder handed on keeps its annotation]
+		void f_L2() { mp_Array.f_Reset(); } // W [impl80 (a): a replacement by name of what holds the holder by value (an array member) ends it]
+// CHECK-MESSAGES: :[[@LINE-1]]:17: warning: 'm_Items' is declared to lose entries only in Destroy, but what holds it is replaced by its own 'f_Reset' here without the authority of those phases on its own object (names rule N2)
 		void f_L3() { mp_None.f_Reset(); } // C (a number only)
 		void f_L4() { mp_Empty.f_Reset(); } // C (nothing)
 	};
