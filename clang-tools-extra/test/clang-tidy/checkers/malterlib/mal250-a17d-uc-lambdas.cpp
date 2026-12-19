@@ -30,8 +30,8 @@ struct CCoLam2
 };
 struct CCoLam3
 {
-	CCoLam3() : m_Future([p = m_p]() -> TCFuture<int> { fg_Need(p); co_return 0; }()), m_p(&gc_X) {} // B init-capture copies m_p early
-// CHECK-MESSAGES: :[[@LINE-1]]:62: warning: '_p' is declared to point to what has static storage duration (DMibStaticStorage), but what is given to it here may{{.*}}
+	CCoLam3() : m_Future([p = m_p]() -> TCFuture<int> { fg_Need(p); co_return 0; }()), m_p(&gc_X) {} // B init-capture copies m_p early (Assignment 91 item 4: reported where the closure that leaves is made)
+// CHECK-MESSAGES: :[[@LINE-1]]:28: warning: 'm_p' is declared to point to what has static storage durati{{.*}}
 	TCFuture<int> m_Future;
 	DMibStaticStorage int const *m_p = nullptr;
 };

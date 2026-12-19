@@ -44,6 +44,7 @@ struct CApp : CDistributedAppActor
 		: m_fTask
 		(
 			[this, p = m_pCurrent]() -> TCFuture<int>
+// CHECK-MESSAGES-PHASE: :[[@LINE-1]]:5: warning: 'm_pCurrent' is declared to point to an entry of 'mp_Pool' ({{.*}}
 			{
 				auto Guard = co_await f_CheckDestroyedOnResume();
 				co_await fg_Suspend();

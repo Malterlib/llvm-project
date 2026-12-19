@@ -11107,6 +11107,112 @@ bool changedByOtherSpecialization(const FunctionDecl *Operator,
   return false;
 }
 
+bool calledOnlyInPlace(const LambdaExpr *Lambda, ASTContext &Context) {
+  if (!Lambda)
+    return false;
+  if (isCalledInPlace(Lambda, Context))
+    return true;
+  // The initializer of a local variable, through what only makes or keeps
+  // the closure object; or an argument bound to a parameter declared
+  // DMibRunsGivenFunctionInPlace (the declaration says it runs there).
+  TraversalKindScope AsIs(Context, TK_AsIs);
+  DynTypedNode Node = DynTypedNode::create(*Lambda);
+  const Expr *Given = Lambda;
+  const VarDecl *Local = nullptr;
+  for (int Depth = 0; Depth < 8 && !Local; ++Depth) {
+    const auto Parents = Context.getParents(Node);
+    if (Parents.empty())
+      return false;
+    Node = Parents[0];
+    if ((Local = Node.get<VarDecl>()))
+      break;
+    const auto *Made = Node.get<Expr>();
+    if (const auto *Call = dyn_cast_or_null<CallExpr>(Made)) {
+      const FunctionDecl *Callee = Call->getDirectCallee();
+      const unsigned Offset = isa<CXXOperatorCallExpr>(Call) &&
+                                      isa_and_nonnull<CXXMethodDecl>(Callee)
+                                  ? 1
+                                  : 0;
+      for (unsigned k = Offset; Callee && k < Call->getNumArgs(); ++k)
+        if (Call->getArg(k) == Given)
+          return k - Offset < Callee->getNumParams() &&
+                 runsInPlaceParameter(Callee, k - Offset);
+      return false;
+    }
+    if (Parents.size() != 1 || !Made ||
+        !isa<MaterializeTemporaryExpr, CXXBindTemporaryExpr, ImplicitCastExpr,
+             ParenExpr, ExprWithCleanups, CXXConstructExpr>(Made))
+      return false;
+    Given = Made;
+  }
+  if (!Local || !Local->isLocalVarDecl() || Local->isStaticLocal() ||
+      Local->getType()->isPointerType())
+    return false;
+  const auto *Function = dyn_cast<FunctionDecl>(Local->getDeclContext());
+  if (!Function || !Function->getBody())
+    return false;
+  // Every name of it: the object of a call of its call operator, in this
+  // body (not in a closure written in it).
+  struct CNames : RecursiveASTVisitor<CNames> {
+    const VarDecl *Local;
+    ASTContext &Context;
+    unsigned InClosure = 0;
+    bool bOnlyCalled = true;
+    CNames(const VarDecl *Local, ASTContext &Context)
+        : Local(Local), Context(Context) {}
+    bool shouldVisitImplicitCode() const { return true; }
+    bool TraverseLambdaExpr(LambdaExpr *E) {
+      ++InClosure;
+      const bool bGoOn = RecursiveASTVisitor<CNames>::TraverseLambdaExpr(E);
+      --InClosure;
+      return bGoOn;
+    }
+    bool VisitDeclRefExpr(DeclRefExpr *E) {
+      if (E->getDecl() != Local)
+        return true;
+      if (InClosure || !called(E))
+        bOnlyCalled = false;
+      return bOnlyCalled;
+    }
+    bool called(const Expr *Name) {
+      const Expr *Object = Name;
+      DynTypedNode At = DynTypedNode::create(*Name);
+      for (int Depth = 0; Depth < 8; ++Depth) {
+        const auto Parents = Context.getParents(At);
+        if (Parents.size() != 1)
+          return false;
+        At = Parents[0];
+        const auto *Parent = At.get<Expr>();
+        if (!Parent)
+          return false;
+        if (isa<ImplicitCastExpr, ParenExpr>(Parent)) {
+          Object = Parent;
+          continue;
+        }
+        if (const auto *Call = dyn_cast<CXXOperatorCallExpr>(Parent))
+          return Call->getOperator() == OO_Call && Call->getNumArgs() > 0 &&
+                 Call->getArg(0) == Object;
+        if (const auto *Member = dyn_cast<MemberExpr>(Parent)) {
+          const auto *Method =
+              dyn_cast<CXXMethodDecl>(Member->getMemberDecl());
+          if (!Method || Method->getOverloadedOperator() != OO_Call)
+            return false;
+          const auto Above = Context.getParents(*Member);
+          return Above.size() == 1 && Above[0].get<CXXMemberCallExpr>();
+        }
+        return false;
+      }
+      return false;
+    }
+  } Names(Local, Context);
+  Names.TraverseStmt(const_cast<Stmt *>(Function->getBody()));
+  // (A local of a statement expression in a constructor's initializer.)
+  if (const auto *Constructor = dyn_cast<CXXConstructorDecl>(Function))
+    for (const CXXCtorInitializer *Initializer : Constructor->inits())
+      Names.TraverseStmt(const_cast<Expr *>(Initializer->getInit()));
+  return Names.bOnlyCalled;
+}
+
 const CXXMethodDecl *inPlaceOperator(const LambdaExpr *Lambda,
                                      ASTContext &Context) {
   if (!Lambda)

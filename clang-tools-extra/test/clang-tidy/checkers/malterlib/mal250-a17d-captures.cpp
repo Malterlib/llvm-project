@@ -28,8 +28,8 @@ void r5() { DMibStaticStorage int const *p = &gc_X; fg_KeepGet([&] { return &p; 
 // CHECK-MESSAGES: :[[@LINE-2]]:77: warning: 'p' is declared to point to what has static storage duration (DMibStaticStorage), but is changed or given here wher{{.*}}
 void r6() { DMibStaticStorage int const *p = &gc_X; auto pp = &p; fg_Keep([pp] { *pp = &g_Y; }); } // W a view by value
 // CHECK-MESSAGES: :[[@LINE-1]]:63: warning: 'p' is declared to point to what has static storage duration (DMibStaticStorage), but is changed or given here wher{{.*}}
-void r7() { DMibStaticStorage int const *p = &gc_X; fg_Keep([&r = p] { r = &g_Y; }); } // W an init-capture by reference
-// CHECK-MESSAGES: :[[@LINE-1]]:67: warning: 'p' is declared to point to what has static storage duration (DMibStaticStorage), but is changed or given here wher{{.*}}
+void r7() { DMibStaticStorage int const *p = &gc_X; fg_Keep([&r = p] { r = &g_Y; }); } // W an init-capture by reference (Assignment 91 item 4: reported where the closure that leaves is made)
+// CHECK-MESSAGES: :[[@LINE-1]]:67: warning: 'p' is declared to point to what has static storage duration{{.*}}
 void r8() { DMibStaticStorage int const *p = &gc_X; int const *&r = *&p; fg_Keep([&r] { r = &g_Y; }); } // W through a reference
 // CHECK-MESSAGES: :[[@LINE-1]]:69: warning: 'p' is declared to point to what has static storage duration (DMibStaticStorage), but is changed or given here wher{{.*}}
 void r9(int const *_pF) { DMibStaticStorage int const *p = &gc_X; auto l = [&] { p = _pF; }; l(); } // W reported once, in the closure

@@ -26,7 +26,8 @@ struct C4 { int m_i; DMibStaticStorage int const *m_p = &gc_X; C4() : m_i(fg_Run
 // CHECK-MESSAGES: :[[@LINE-1]]:83: warning: 'm_p' is declared to point to what has static storage duration (DMibStaticStorage), but is read here before it is g{{.*}}
 struct C5 { int m_i; DMibStaticStorage int const *m_p = &gc_X; C5() : m_i(fg_Run([this] { auto g = [this] { fg_Need(m_p); }; g(); })) {} }; // B nested lambda (its own root)
 // CHECK-MESSAGES: :[[@LINE-1]]:83: warning: 'm_p' is declared to point to what has static storage duration (DMibStaticStorage), but is read here before it is g{{.*}}
-struct C6 { int m_i; DMibStaticStorage int const *m_p = &gc_X; void f_Read() { fg_Need(m_p); } C6() : m_i(fg_Run([this] { f_Read(); })) {} }; // B? through a member function: silent in both engines (a shared gap)
+struct C6 { int m_i; DMibStaticStorage int const *m_p = &gc_X; void f_Read() { fg_Need(m_p); } C6() : m_i(fg_Run([this] { f_Read(); })) {} }; // B (Assignment 91 item 4: a closure that leaves, made while m_p has no value: reported whatever it reads)
+// CHECK-MESSAGES: :[[@LINE-1]]:115: warning: 'm_p' is declared to point to what has static storage durati{{.*}}
 struct C7 { int m_i; DMibStaticStorage int const *m_p = &gc_X; C7() : m_i(fg_Run([this] { fg_Need((*this).m_p); })) {} }; // B (*this).m_p
 // CHECK-MESSAGES: :[[@LINE-1]]:83: warning: 'm_p' is declared to point to what has static storage duration (DMibStaticStorage), but is read here before it is g{{.*}}
 struct C8 { int m_i; DMibStaticStorage int const *m_p = &gc_X; C8() : m_i(fg_Run([&self = *this] { fg_Need(self.m_p); })) {} }; // B reference alias
@@ -39,11 +40,12 @@ struct C11 { int m_i; DMibStaticStorage int const *m_p = &gc_X; C11() : m_i(fg_R
 // CHECK-MESSAGES: :[[@LINE-1]]:86: warning: 'm_p' is declared to point to what has static storage duration (DMibStaticStorage), but is read here before it is g{{.*}}
 struct C12 { int m_i; DMibStaticStorage int const *m_p = &gc_X; C12() : m_i(fg_Run([this] { int const *q = m_p; fg_Need(q); })) {} }; // B load into a local
 // CHECK-MESSAGES: :[[@LINE-1]]:85: warning: 'm_p' is declared to point to what has static storage duration (DMibStaticStorage), but is read here before it is g{{.*}}
-struct C13 { int m_i; DMibStaticStorage int const *m_p = &gc_X; C13() : m_i(fg_Run([p = &m_p] { fg_Need(*p); })) {} }; // B init-capture of the slot's address (also a view)
-// CHECK-MESSAGES: :[[@LINE-1]]:89: warning: 'm_p' is declared to point to what has static storage duration (DMibStaticStorage), but is changed or given here wh{{.*}}
+struct C13 { int m_i; DMibStaticStorage int const *m_p = &gc_X; C13() : m_i(fg_Run([p = &m_p] { fg_Need(*p); })) {} }; // B init-capture of the slot's address (also a view) (Assignment 91 item 4: the closure leaves, made while m_p has no value)
+// CHECK-MESSAGES: :[[@LINE-1]]:89: warning: 'm_p' is declared to point to what has static storage durati{{.*}}
 // CHECK-MESSAGES: :[[@LINE-2]]:105: warning: '_p' is declared to point to what has static storage duration (DMibStaticStorage), but what is given to it here may{{.*}}
 struct C14 { DMibStaticStorage int const *m_p = &gc_X; int m_i; C14() : m_i(fg_Run([this] { fg_Need(m_p); })) {} }; // C m_p first
-struct C15 { int m_i; DMibStaticStorage int const *m_p = &gc_X; C15() : m_i(fg_Run([this] { (void)this; })) {} }; // C doesn't read
+struct C15 { int m_i; DMibStaticStorage int const *m_p = &gc_X; C15() : m_i(fg_Run([this] { (void)this; })) {} }; // W (Assignment 91 item 4: a closure that leaves: what it reads isn't looked at)
+// CHECK-MESSAGES: :[[@LINE-1]]:85: warning: 'm_p' is declared to point to what has static storage durati{{.*}}
 struct D1 { TCFunction<void ()> m_f; DMibStaticStorage int const *m_p = &gc_X; D1() : m_f([this] { fg_Need(m_p); }) {} }; // reported by both engines (the closure is made before the member it reads): kept, not called
 // CHECK-MESSAGES: :[[@LINE-1]]:92: warning: 'm_p' is declared to point to what has static storage duration (DMibStaticStorage), but is read here before it is g{{.*}}
 struct D2 { int m_i; DMibStaticStorage int const *m_p = &gc_X; D2() : m_i(fg_RunWC(TWrapC([this] { fg_Need(m_p); }))) {} }; // B wrapper with a constructor

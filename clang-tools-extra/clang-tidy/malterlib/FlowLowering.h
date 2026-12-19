@@ -393,6 +393,13 @@ inline bool isCalledInPlace(const LambdaExpr *Lambda, ASTContext &Context) {
   return inlinedOperator(Lambda, Context) != nullptr;
 }
 
+/// Whether \p Lambda is called in place, a part of the body it is written in
+/// (Assignment 91 item 4): called where it is written (isCalledInPlace), or
+/// the initializer of a local variable of that body whose every name is the
+/// object of a call of its call operator, none in another closure (never
+/// passed, stored, returned or captured): a fact of the one body.
+bool calledOnlyInPlace(const LambdaExpr *Lambda, ASTContext &Context);
+
 /// Why \p Root is outside the supported subset, and where (LOWERING.md
 /// §0); a null reason when everything in it is supported.
 struct CRefusal {

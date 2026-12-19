@@ -12,7 +12,8 @@ bool fg_B();
 void fg_Take(TV *);
 void c1() { TV p = &gc_C; auto l = [p] { fg_Need(p); }; l(); } // C
 void c2() { auto l = [p = g_p] { fg_Need(p); }; l(); } // C
-void c3() { TV p = &gc_C; auto l = [p] { return [p] { fg_Need(p); }; }; l()(); } // C
+void c3() { TV p = &gc_C; auto l = [p] { return [p] { fg_Need(p); }; }; l()(); } // W (Assignment 91 item 4: the inner closure leaves, returned: p must be declared DMibStaticStorage)
+// CHECK-MESSAGES: :[[@LINE-1]]:63: warning: '_p' is declared to point to what has static storage duratio{{.*}}
 void c4() { TV p = &gc_C; auto l = [p]() mutable { if (fg_B()) p = g_p; fg_Need(p); }; l(); } // C
 void w1(TV _pF) { auto l = [_pF] { fg_Need(_pF); }; l(); } // B
 // CHECK-MESSAGES: :[[@LINE-1]]:44: warning: '_p' is declared to point to what has static storage duration (DMibStaticStorage), but what is given to it here may{{.*}}

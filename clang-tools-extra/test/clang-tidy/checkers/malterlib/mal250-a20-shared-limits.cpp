@@ -129,7 +129,8 @@ void w19(TV _pF) { alignas(CS) unsigned char b[sizeof(CS)]; TV q = _pF; __builti
 void w20(TV _pF) { CS s; std::construct_at(&s.m_p, _pF); fg_Need(s.m_p); } // B reported by both engines (not a limit)
 // CHECK-MESSAGES: :[[@LINE-1]]:44: warning: 'm_p' is declared to point to what has static storage duration (DMibStaticStorage), but is changed or given here wh{{.*}}
 // (b) A member function called during construction that reads a member in its own body.
-struct G2 { int m_i; DMibStaticStorage TV m_p = &gc_C; void f_Use() { fg_Need(m_p); } G2() : m_i(fg_RunT([this] { f_Use(); })) {} }; // LIMIT
+struct G2 { int m_i; DMibStaticStorage TV m_p = &gc_C; void f_Use() { fg_Need(m_p); } G2() : m_i(fg_RunT([this] { f_Use(); })) {} }; // W (Assignment 91 item 4: a closure that leaves, made while m_p has no value: reported whatever it reads; was a LIMIT)
+// CHECK-MESSAGES: :[[@LINE-1]]:107: warning: 'm_p' is declared to point to what has static storage duration (DMibStaticStorage), but is read here before it is g{{.*}}
 // (c) A base initialized from a member, or from a later base's member.
 struct B02 { int m_x; B02(TV _p) : m_x(0) { g_p = _p; } };
 // CHECK-MESSAGES: :[[@LINE-1]]:51: warning: 'g_p' is declared to point to what has static storage duration (DMibStaticStorage), but what is given to it here ma{{.*}}

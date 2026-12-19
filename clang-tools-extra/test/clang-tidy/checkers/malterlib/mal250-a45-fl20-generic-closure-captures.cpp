@@ -37,6 +37,7 @@ namespace NA45GenericCaptures
 		void fC2(int _K) { CE *p = mp_List.f_Find(_K); fg_VisitTwo([&](auto x) { if constexpr (sizeof(x) == 4) (void)p; else mp_pCur = p; }); } // C, only read in the other
 		void fC3(int _K) { CE *p = mp_List.f_Find(_K); fg_Visit([&](auto) { mp_pCur = p; }); } // C, one specialization
 		void fC4(int _K) { CE *p = mp_List.f_Find(_K); fg_VisitTwo([&](auto) { mp_pCur = p; }); } // C, two, neither stores
-		void fC5(int _K) { CE *p = mp_List.f_Find(_K); fg_LaterRun([this, p](auto) { mp_pCur = p; }); } // C, by copy in a closure that can't change it
+		void fC5(int _K) { CE *p = mp_List.f_Find(_K); fg_LaterRun([this, p](auto) { mp_pCur = p; }); } // W (Assignment 91 item 4: the closure leaves (run later): p must be declared DMibActorEntriesOf(mp_List))
+// CHECK-MESSAGES-DEF: :[[@LINE-1]]:90: warning: 'mp_pCur' is declared to point to an entry of 'mp_List' (DMi{{.*}}
 	};
 }

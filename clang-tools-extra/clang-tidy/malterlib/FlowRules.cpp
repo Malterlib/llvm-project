@@ -15,6 +15,7 @@
 #include "FlowLowering.h"
 #include "ListEffects.h"
 #include "MalterlibOptions.h"
+#include "NamingUtils.h"
 #include "StackSegments.h"
 #include "StorageModel.h"
 #include "TypeSummary.h"
@@ -484,6 +485,79 @@ bool declaredWith(const Decl *Declared, EAnnotation Annotation) {
   return false;
 }
 
+/// The variable the by-copy capture member \p Field of a lambda copies (an
+/// init capture's own variable), else null.
+static const VarDecl *capturedVariable(const FieldDecl *Field) {
+  const auto *Closure =
+      Field ? dyn_cast<CXXRecordDecl>(Field->getParent()) : nullptr;
+  if (!Closure || !Closure->isLambda())
+    return nullptr;
+  llvm::DenseMap<const ValueDecl *, FieldDecl *> Captures;
+  FieldDecl *ThisCapture = nullptr;
+  Closure->getCaptureFields(Captures, ThisCapture);
+  for (const auto &[Captured, Member] : Captures)
+    if (Member == Field)
+      return dyn_cast<VarDecl>(Captured);
+  return nullptr;
+}
+
+/// The declaration a capture is declared by, at a boundary (Assignment 91
+/// item 4): the captured variable; of an init capture, the declaration its
+/// initializer loads (a variable, a parameter, a member), else none (a value
+/// form is not inferred).
+static const ValueDecl *captureDeclaration(const VarDecl *Captured) {
+  if (!Captured)
+    return nullptr;
+  if (!Captured->isInitCapture())
+    return Captured;
+  const Expr *Init = Captured->getInit();
+  if (const auto *Cleanups = dyn_cast_or_null<ExprWithCleanups>(Init))
+    Init = Cleanups->getSubExpr();
+  if (const auto *Construct = dyn_cast_or_null<CXXConstructExpr>(Init);
+      Construct && Construct->getNumArgs() == 1)
+    Init = Construct->getArg(0);
+  Init = Init ? Init->IgnoreParenImpCasts() : nullptr;
+  if (const auto *Ref = dyn_cast_or_null<DeclRefExpr>(Init))
+    return Ref->getDecl();
+  if (const auto *Member = dyn_cast_or_null<MemberExpr>(Init))
+    return Member->getMemberDecl();
+  return nullptr;
+}
+
+namespace {
+/// Of each closure class, whether it is called in place (calledOnlyInPlace).
+struct CClosuresInPlace {
+  llvm::DenseMap<const CXXRecordDecl *, bool> Of;
+};
+} // namespace
+
+/// Whether the lambda \p Closure is a part of the body it is written in
+/// (calledOnlyInPlace): what the maker's solve gives its captures is its
+/// own; else a capture is a boundary, decided by its declaration.
+static bool closureInPlace(const CXXRecordDecl *Closure, ASTContext &Context) {
+  if (!Closure || !Closure->isLambda())
+    return false;
+  auto [It, bNew] =
+      astCache<CClosuresInPlace>(Context).Of.try_emplace(Closure, false);
+  if (bNew) {
+    const LambdaExpr *Lambda =
+        lambdaOfCallOperator(Closure->getLambdaCallOperator(), Context);
+    // (Where that can't tell it, a lambda in a constructor's initializer: the
+    // expression the class is the parent map's parent of.)
+    if (!Lambda) {
+      TraversalKindScope AsIs(Context, TK_AsIs);
+      for (const DynTypedNode &Parent :
+           Context.getParents(DynTypedNode::create(*Closure)))
+        if ((Lambda = Parent.get<LambdaExpr>()))
+          break;
+    }
+    const bool bInPlace = calledOnlyInPlace(Lambda, Context);
+    astCache<CClosuresInPlace>(Context).Of[Closure] = bInPlace;
+    return bInPlace;
+  }
+  return It->second;
+}
+
 bool CRowContracts::loadSource(const Decl *Declared, ESynthetic &Kind,
                                bool bMember) const {
   // A capture by copy of a closure that can't change it, made only with
@@ -491,17 +565,32 @@ bool CRowContracts::loadSource(const Decl *Declared, ESynthetic &Kind,
   // refers to already): a lambda's member whose call operator is const, a
   // block's by-copy capture (a member named by its variable; a block can't
   // change its copies).
+  // Of a closure called in place (a part of the maker's body), what the
+  // maker's solve gave it; of one that leaves, what the captured variable is
+  // DECLARED to be (a boundary, Assignment 91 item 4).
   if (const auto *Field = dyn_cast_or_null<FieldDecl>(Declared);
-      Captures && Field && Field->getParent()->isLambda() &&
+      Field && Field->getParent()->isLambda() &&
       !Field->getType()->isReferenceType()) {
     const auto *Closure = dyn_cast<CXXRecordDecl>(Field->getParent());
     const CXXMethodDecl *Operator =
         Closure ? Closure->getLambdaCallOperator() : nullptr;
-    const auto It = Captures->Static.find(Field);
-    if (Operator && Operator->isConst() && It != Captures->Static.end() &&
-        It->second) {
-      Kind = ESynthetic::Static;
-      return true;
+    if (Operator && Operator->isConst()) {
+      if (closureInPlace(Closure, Operator->getASTContext())) {
+        if (Captures)
+          if (const auto It = Captures->Static.find(Field);
+              It != Captures->Static.end() && It->second) {
+            Kind = ESynthetic::Static;
+            return true;
+          }
+      } else if (const ValueDecl *Source =
+                     captureDeclaration(capturedVariable(Field)))
+        for (const CRow &Row : Rows)
+          if (Row.Cell == ECell::Source && Row.Site == ESite::Load &&
+              Row.Proof == EProof::StaticOrNull &&
+              carries(Source, Row.Annotation)) {
+            Kind = Row.Gives;
+            return true;
+          }
     }
   }
   if (const auto *Variable = dyn_cast_or_null<VarDecl>(Declared);
@@ -3189,11 +3278,34 @@ void CVerification::store(const CInstruction &Instruction, CState &S) {
       if (const QualType Type = Solver.placeType(Closure); !Type.isNull())
         if (const CXXRecordDecl *Class = Type->getAsCXXRecordDecl();
             Class && Class->isLambda())
+          // Of a closure that leaves, a boundary (Assignment 91 item 4): what
+          // its body reads isn't looked at, every annotated member without
+          // its value is handed out; of one called in place, what its roots
+          // ask.
           handedOut(Instruction, S, 0,
                     Solver.valueOf(S, Instruction.Operands[0]),
                     [&](const Decl *Member) {
-                      return askedOf(Credits->RootAsks(Class), Member);
+                      return !closureInPlace(Class, Context) ||
+                             askedOf(Credits->RootAsks(Class), Member);
                     });
+    // An init capture of a closure that leaves, declared by the annotated
+    // declaration its initializer loads (Assignment 91 item 4): judged where
+    // the closure is made, as a store into that declaration (what it is
+    // made with may not have its value yet).
+    if (const int Closure = Solver.parentOf(Target.id());
+        Closure >= 0 && LeavingClosures.contains(Closure) &&
+        hasRow(Rows, EAnnotation::StaticStorage, ECell::Sink, ESite::Store))
+      if (const QualType Type = Solver.placeType(Closure); !Type.isNull())
+        if (const CXXRecordDecl *Class = Type->getAsCXXRecordDecl();
+            Class && Class->isLambda() && !closureInPlace(Class, Context))
+          if (const VarDecl *Captured = capturedVariable(
+                  dyn_cast_or_null<FieldDecl>(declarationOf(Target.id())));
+              Captured && Captured->isInitCapture())
+            if (const ValueDecl *Source = captureDeclaration(Captured);
+                Source && carries(Source, EAnnotation::StaticStorage))
+              prove(EAnnotation::StaticStorage,
+                    proven(Instruction.Operands[0], S), Instruction, 0,
+                    dyn_cast<NamedDecl>(Source));
     const Decl *Declared = declarationOf(Target.id());
     // A capture: a member of a closure (a lambda's field; a block's member,
     // named by the variable it copies).
@@ -4802,9 +4914,25 @@ bool CVerification::captureProven(unsigned Place, CState &S, CProofs &Seen) {
   if (!Credits)
     return false;
   const auto *Field = cast<FieldDecl>(Solver.place(Place).Path[0].Declaration);
-  const auto It = Credits->Proven.find(Field);
-  if (It == Credits->Proven.end() || !It->second)
-    return false;
+  const auto *Closure = dyn_cast<CXXRecordDecl>(Field->getParent());
+  // Of a closure called in place, what the maker's solve proved of what it
+  // was made with; of one that leaves (a boundary, Assignment 91 item 4),
+  // what it copies is DECLARED (the captured variable, or the declaration
+  // an init capture's initializer loads), and of a `mutable` one, its own
+  // variable, also every store into it in this body (below).
+  if (closureInPlace(Closure, Context)) {
+    const auto It = Credits->Proven.find(Field);
+    if (It == Credits->Proven.end() || !It->second)
+      return false;
+  } else {
+    const ValueDecl *Source = captureDeclaration(capturedVariable(Field));
+    if (!Source || llvm::none_of(Rows, [&](const CRow &Row) {
+          return Row.Cell == ECell::Source && Row.Site == ESite::Load &&
+                 Row.Proof == EProof::StaticOrNull &&
+                 carries(Source, Row.Annotation);
+        }))
+      return false;
+  }
   // Its stores here, and nothing else naming the member. A const call
   // operator stores into it only through a cast that removes const, from
   // its address: there only a naming that lets the address leave the root
@@ -8856,6 +8984,13 @@ bool CVerification::captureEntry(unsigned Place,
   // A `mutable` lambda can change its copy.
   if (!Operator || !Operator->isConst())
     return false;
+  // Of a closure that leaves, a boundary (Assignment 91 item 4): what it
+  // copies DECLARED to point to an entry of the same Member (the captured
+  // variable, or the declaration an init capture's initializer loads).
+  if (!closureInPlace(Operator->getParent(), Context)) {
+    const ValueDecl *Source = captureDeclaration(capturedVariable(Field));
+    return Source && verifiedEntriesOf(Source) == Expected.Of;
+  }
   const auto It = Credits->EntryOf.find(Field);
   if (It == Credits->EntryOf.end() || It->second.Of != Expected.Of ||
       It->second.Steps.size() != Expected.Path.Steps.size())

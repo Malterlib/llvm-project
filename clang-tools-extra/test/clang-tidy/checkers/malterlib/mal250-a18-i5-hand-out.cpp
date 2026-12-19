@@ -14,7 +14,7 @@ struct COwnerRef { explicit COwnerRef(void *_pOwner) : m_pOwner(_pOwner) {} void
 template <typename T> struct TCBackRef { explicit TCBackRef(T &_Owner) : m_pOwner(&_Owner) {} T *m_pOwner; };
 // f1: a member that keeps a back pointer to its owner, declared before the annotated member
 struct F1 { COwnerRef m_Ref; DMibStaticStorage char const *m_pName = "x"; F1() : m_Ref(this) {} }; // C
-struct F1b { TCBackRef<F1b> m_Ref{*this}; DMibStaticStorage char const *m_pName = "x"; }; // C
+struct F1b { TCBackRef<F1b> m_Ref{*this}; DMibStaticStorage char const *m_pName = "x"; }; // W (Assignment 91 item 4: a closure that leaves, made while m_pName has no value: what it reads isn't looked at)
 F1b g_F1b;
 // f2: registration in the constructor body after every member has its value
 struct F2 { DMibStaticStorage char const *m_pName = "x"; F2() { fg_Registry().f_Add(this); } }; // C
@@ -38,6 +38,7 @@ struct F8 { DMibStaticStorage char const *m_pName; int m_i; F8(char const *_p, i
 struct F9 { TCBackRef<F9> m_Ref; int m_i; DMibStaticStorage char const *m_pName = "x"; F9() : m_Ref(*this), m_i(0) {} }; // C
 // f10: std::function-like member default member initializer capturing this
 struct F10 { NMib::NFunction::TCFunction<void ()> m_f = [this] { (void)this; }; DMibStaticStorage char const *m_pName = "x"; }; // C
+// CHECK-MESSAGES: :[[@LINE-1]]:58: warning: 'm_pName' is declared to point to what has static storage du{{.*}}
 F10 g_F10;
 // f11: a constructor that calls a const member to log, before members
 struct F11 { int m_i; DMibStaticStorage char const *m_pName = "x"; void f_Log() const; F11() : m_i((f_Log(), 0)) {} }; // C? f_Log may read m_pName: by the rule's definition a possible read
