@@ -88,6 +88,11 @@ bool localUnlinksEntry(const FunctionDecl *Callee, unsigned iParameter,
                        const CLocalEntriesConfig &Config,
                        const ASTContext &Context);
 
+/// Whether a parameter of \p Callee unlinks the entry it is given: declared
+/// `DMibUnlinksEntry`, or named by the lists' EntryUnlinkingMethods (of any
+/// argument: the roots the local rule judges).
+bool localUnlinksAnyEntry(const FunctionDecl *Callee);
+
 /// Whether parameter \p iParameter of \p Callee is declared to make the
 /// collection it is given lose entries (`DMibRemovesEntries`).
 bool localRemovesParameter(const FunctionDecl *Callee, unsigned iParameter);

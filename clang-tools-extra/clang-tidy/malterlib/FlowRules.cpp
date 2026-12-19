@@ -1646,6 +1646,23 @@ private:
     /// A changeable key of it: written, it changes the collection's order.
     Key,
   };
+  /// What the operand an entry, an iterator or a view was taken from
+  /// designates (CLocalView::From).
+  enum class ELocalFrom : uint8_t {
+    /// Not known: the entry can't be told linked within its collection.
+    None,
+    /// The collection itself.
+    Collection,
+    /// The object whose member FromMember is the collection (an accessor
+    /// declared DMibActorEntriesOf called on it).
+    Object,
+    /// A member of the object whose member FromMember is the collection (a
+    /// member declared DMibActorEntriesOf, loaded).
+    Sibling,
+    /// The function's own `this`, whose member FromMember is the collection
+    /// (a parameter declared DMibActorEntriesOf).
+    This,
+  };
   /// Whose collection a view is: the object it is named on.
   enum class ELocalRoot : uint8_t {
     /// `this`, through members held by value only.
@@ -1674,14 +1691,42 @@ private:
     /// A member that carries no DMibActorEntries, named by a pointer declared
     /// DMibActorEntryCleared: only its removals are judged, by that rule.
     bool bClearedOnly = false;
+    /// Of an entry the body can't tell the collection of: the parameter of
+    /// the function that gives it (Declared). Given to what unlinks it, the
+    /// parameter must be declared DMibUnlinksEntry itself.
+    const ParmVarDecl *EntryParameter = nullptr;
+    /// Of an entry, an iterator or a view: which collection object it was
+    /// taken from, for linking within it (localLinkedWithin). FromBlock,
+    /// FromIndex: the instruction it was taken at (~0u: none, the function's
+    /// own `this`); FromPosition: its operand (TargetOperand: its target).
+    unsigned FromBlock = ~0u;
+    unsigned FromIndex = 0;
+    unsigned FromPosition = 0;
+    ELocalFrom From = ELocalFrom::None;
+    /// Of ELocalFrom::Object, Sibling, This: the collection, a member of
+    /// that object (Declared, of an entry declared DMibActorEntriesOf it).
+    const FieldDecl *FromMember = nullptr;
     bool operator==(const CLocalView &Other) const {
       return Declared == Other.Declared && Kind == Other.Kind &&
              bClearedOnly == Other.bClearedOnly &&
              Root == Other.Root && Receiver == Other.Receiver &&
              bConst == Other.bConst && Object == Other.Object &&
-             Through == Other.Through;
+             Through == Other.Through &&
+             EntryParameter == Other.EntryParameter &&
+             FromBlock == Other.FromBlock && FromIndex == Other.FromIndex &&
+             FromPosition == Other.FromPosition && From == Other.From &&
+             FromMember == Other.FromMember;
     }
   };
+  /// Whether an entry given to what unlinks it, a member function called on
+  /// \p Receiving (at \p Block, \p Index), is linked within the collection it
+  /// is an entry of: \p Receiving designates that same collection object, or
+  /// a member of the same object declared DMibActorEntriesOf that
+  /// collection (its entries are the collection's), and nothing between
+  /// where the entry was taken and here changes the variables either is
+  /// reached through (THE "NOT CHANGED SINCE" PASS's designations).
+  bool localLinkedWithin(const CLocalView &View, const COperand &Receiving,
+                         unsigned Block, unsigned Index) const;
   struct CLocalFinding {
     const Stmt *At = nullptr;
     SourceLocation Anchor;
@@ -13717,6 +13762,84 @@ bool CVerification::localDesignation(
   return false;
 }
 
+bool CVerification::localLinkedWithin(const CLocalView &View,
+                                      const COperand &Receiving,
+                                      unsigned Block, unsigned Index) const {
+  llvm::SmallVector<std::pair<unsigned, const void *>, 8> To, From;
+  llvm::SmallVector<unsigned, 4> Slots;
+  if (!localDesignation(Receiving, To, Slots) || To.empty())
+    return false;
+  // What the entry's collection is: what the operand it was taken from
+  // designates, or a member of that object.
+  const COperand *TakenFrom = nullptr;
+  if (View.FromBlock < IR.Blocks.size() &&
+      View.FromIndex < IR.Blocks[View.FromBlock].Instructions.size()) {
+    const CInstruction &Taken =
+        IR.Blocks[View.FromBlock].Instructions[View.FromIndex];
+    TakenFrom = View.FromPosition == TargetOperand ? &Taken.Target
+                : View.FromPosition < Taken.Operands.size()
+                    ? &Taken.Operands[View.FromPosition]
+                    : nullptr;
+  }
+  switch (View.From) {
+  case ELocalFrom::None:
+    return false;
+  case ELocalFrom::Collection:
+    if (!TakenFrom || !localDesignation(*TakenFrom, From, Slots))
+      return false;
+    break;
+  case ELocalFrom::Object:
+  case ELocalFrom::Sibling:
+    if (!TakenFrom || !View.FromMember ||
+        !localDesignation(*TakenFrom, From, Slots))
+      return false;
+    // (A member of the object: the object.)
+    if (View.From == ELocalFrom::Sibling) {
+      if (From.empty() || From.back().first != 1)
+        return false;
+      From.pop_back();
+    }
+    From.push_back({1, View.FromMember});
+    break;
+  case ELocalFrom::This:
+    // (The function's own `this`: the root the receiving place starts at.)
+    if (!View.FromMember || To.front().first != 0 ||
+        Solver
+                .place(static_cast<unsigned>(
+                    reinterpret_cast<uintptr_t>(To.front().second)))
+                .Root != ERoot::This)
+      return false;
+    From.push_back(To.front());
+    From.push_back({1, View.FromMember});
+    break;
+  }
+  // (Past the bases of a collection: the same object.)
+  for (auto *Each : {&To, &From})
+    while (Each->size() > 1 && Each->back().first == 3)
+      Each->pop_back();
+  // The same collection object, or a member of the same object declared
+  // DMibActorEntriesOf that collection.
+  bool bWithin = To == From;
+  if (!bWithin && To.size() == From.size() && To.back().first == 1 &&
+      From.back().first == 1 &&
+      std::equal(To.begin(), To.end() - 1, From.begin())) {
+    const auto *Holding =
+        dyn_cast_or_null<FieldDecl>(static_cast<const Decl *>(To.back().second));
+    const auto *Collection = dyn_cast_or_null<FieldDecl>(
+        static_cast<const Decl *>(From.back().second));
+    bWithin = Holding && Collection &&
+              entriesOfDeclaration(Holding) == Collection;
+  }
+  if (!bWithin)
+    return false;
+  // (Reached through variables: the same object while they don't change.)
+  if (Slots.empty())
+    return true;
+  return View.FromBlock < IR.Blocks.size() &&
+         localUnchangedBetween(View.FromBlock, View.FromIndex, Block, Index,
+                               Slots);
+}
+
 int CVerification::localKeyVariable(const COperand &Key,
                                     const NamedDecl *&Declared,
                                     unsigned Depth, bool *bCapture) const {
@@ -15400,6 +15523,9 @@ static bool localRootWrittenOnce(ERootKind Kind, const Decl *Owner,
             return true;
           const auto *Local = dyn_cast_or_null<VarDecl>(Variable);
           const Expr *Init = Local ? Local->getInit() : nullptr;
+          // (A capture of an iterator of a name.)
+          if (localIteratorNameOf(Init, Context, nullptr))
+            return true;
           for (int Steps = 0; Init && Steps < 8; ++Steps) {
             Init = Init->IgnoreParenImpCasts();
             if (const auto *Unary = dyn_cast<UnaryOperator>(Init)) {
@@ -15472,9 +15598,11 @@ static bool localRootWrittenOnce(ERootKind Kind, const Decl *Owner,
   // holder's type (through a pointer for what ends, makes again or writes
   // bytes).
   auto calleeJudged = [&](const FunctionDecl *Callee) {
-    // (Also a closure that runs in place giving a name.)
+    // (Also a closure that runs in place giving a name; a function that
+    // unlinks an entry it is given: the chain of DMibUnlinksEntry.)
     if (Named(Callee) ||
-        localClosureResultName(dyn_cast<CXXMethodDecl>(Callee), Context))
+        localClosureResultName(dyn_cast<CXXMethodDecl>(Callee), Context) ||
+        localUnlinksAnyEntry(Callee))
       return true;
     if (contextPhases(Callee))
       for (const ParmVarDecl *Parameter : Callee->parameters()) {
@@ -15637,6 +15765,9 @@ bool localRootJudged(const CFunctionIR &IR, ASTContext &Context,
           return true;
         const auto *Local = dyn_cast_or_null<VarDecl>(Variable);
         const Expr *Init = Local ? Local->getInit() : nullptr;
+        // (A capture of an iterator of a name.)
+        if (localIteratorNameOf(Init, Context, nullptr))
+          return true;
         for (int Steps = 0; Init && Steps < 8; ++Steps) {
           Init = Init->IgnoreParenImpCasts();
           if (const auto *Unary = dyn_cast<UnaryOperator>(Init)) {
@@ -15682,6 +15813,10 @@ bool localRootJudged(const CFunctionIR &IR, ASTContext &Context,
               dyn_cast_or_null<CXXMethodDecl>(Made.Declaration), Context))
         return true;
       const auto *Callee = dyn_cast_or_null<FunctionDecl>(Made.Declaration);
+      // A function that unlinks an entry it is given (the chain of
+      // DMibUnlinksEntry).
+      if (Callee && localUnlinksAnyEntry(Callee))
+        return true;
       // A holder or a collection given to a phase function's parameter (D6).
       if (Callee && contextPhases(Callee))
         for (const ParmVarDecl *Parameter : Callee->parameters()) {
@@ -15824,6 +15959,10 @@ void CVerification::localUses() {
   // Of those parameters, the ones given an iterator of the name: the
   // parameter is that iterator.
   llvm::SmallPtrSet<const ParmVarDecl *, 2> IteratorParameters;
+  // Of those captures, the ones of an iterator of the name (by reference or
+  // by copy: the captured variable and the closure's member): the capture is
+  // that iterator.
+  llvm::SmallPtrSet<const Decl *, 4> IteratorCaptures;
   // (Of any closure: the captured variables made from `this` by members
   // held by value, the maker's object.)
   if (const auto *Call = dyn_cast_or_null<CXXMethodDecl>(IR.Owner);
@@ -15900,6 +16039,31 @@ void CVerification::localUses() {
     for (const auto &[Parameter, Name] : Given)
       CapturedNames[Parameter] = {Name.first, Name.second ? ELocalRoot::This
                                                           : ELocalRoot::Other};
+    // A capture of an iterator of a name (D2, as a parameter given one): by
+    // reference or by copy, it is that iterator in the closure's body.
+    const FunctionDecl *Maker = nullptr;
+    if (const LambdaExpr *Lambda =
+            bInPlace ? localLambdaOf(Call->getParent(), Maker, Context)
+                     : nullptr)
+      for (const auto &[Capture, Init] :
+           llvm::zip(Lambda->captures(), Lambda->capture_inits())) {
+        if (!Capture.capturesVariable() || !Init)
+          continue;
+        const ValueDecl *Variable = Capture.getCapturedVar();
+        const auto Found = Captures.find(Variable);
+        if (Found == Captures.end() || !Found->second ||
+            CapturedNames.contains(Variable) || localEntriesPhases(Variable))
+          continue;
+        if (const auto Name = localIteratorNameOf(Init, Context, &Config)) {
+          const std::pair<const NamedDecl *, ELocalRoot> Iterator = {
+              Name->first,
+              Name->second ? ELocalRoot::This : ELocalRoot::Other};
+          CapturedNames[Found->second] = Iterator;
+          CapturedNames[Variable] = Iterator;
+          IteratorCaptures.insert(Found->second);
+          IteratorCaptures.insert(Variable);
+        }
+      }
   }
 
   // THE PLACES FOLLOWED: the locals and temporaries of the body (whole
@@ -16151,10 +16315,12 @@ void CVerification::localUses() {
         View.Declared = Found->second.first;
         View.Phases = localEntriesPhases(View.Declared).value_or(0);
         View.Root = Found->second.second;
-        // A parameter given an iterator of the name: the iterator object.
+        // A parameter given an iterator of the name, a capture of one: the
+        // iterator object.
         if (const auto *Parameter =
                 dyn_cast_or_null<ParmVarDecl>(Place.anchorDecl());
-            Parameter && IteratorParameters.contains(Parameter)) {
+            (Parameter && IteratorParameters.contains(Parameter)) ||
+            IteratorCaptures.contains(Place.anchorDecl())) {
           if (!Place.Path.empty())
             return;
           View.Kind = ELocalKind::Handle;
@@ -16181,6 +16347,21 @@ void CVerification::localUses() {
                         bSlotVariable && Place.Path.empty()});
         return;
       }
+    // An iterator of a name the closure captured by copy: its member (D2).
+    if (Place.Root == ERoot::This && Place.Path.size() == 1 &&
+        Place.Path[0].Kind == EStep::Field && Position != TargetOperand &&
+        IteratorCaptures.contains(Place.Path[0].Declaration)) {
+      const auto &Iterator = CapturedNames.find(Place.Path[0].Declaration)->second;
+      CLocalView View;
+      View.Declared = Iterator.first;
+      View.Phases = localEntriesPhases(View.Declared).value_or(0);
+      View.Root = Iterator.second;
+      View.Kind = ELocalKind::Handle;
+      View.Receiver = EListReceiver::Iterator;
+      Seed(OperandAt(Made, Position), View);
+      Work.push_back({Block, Index, Position, View, false});
+      return;
+    }
     // Each named declaration on the path: the anchor (step -1) and each
     // member; the last one names it.
     const NamedDecl *Named = nullptr;
@@ -16421,6 +16602,131 @@ void CVerification::localUses() {
         }
     }
 
+  // ENTRIES BY DECLARATION, for what unlinks them (the chain of
+  // DMibUnlinksEntry): what is declared DMibActorEntriesOf(Member) of a
+  // collection declared DMibActorEntries (a member function's result, a
+  // pointer member, a parameter) is an entry of that member of its object;
+  // any other parameter of the function by reference or pointer is an entry
+  // the body can't tell the collection of, unless it is declared
+  // DMibUnlinksEntry (its callers are judged at their calls). A local, a new
+  // object, a by-value parameter (own storage) needs nothing.
+  auto EntryOfMember = [&](const Decl *Declared) -> const FieldDecl * {
+    const FieldDecl *Member = entriesOfDeclaration(Declared);
+    return Member && localEntriesPhases(Member) ? Member : nullptr;
+  };
+  if (const auto *Function = dyn_cast_or_null<FunctionDecl>(IR.Owner)) {
+    // (The places of the parameters: a pointer's variable is loaded, a
+    // reference's referent used.)
+    llvm::SmallVector<unsigned, 8> ParameterPlaces;
+    auto ParameterPlace = [&](unsigned Id) {
+      const CPlace &Place = Solver.place(Id);
+      const auto *Parameter =
+          dyn_cast_or_null<ParmVarDecl>(Place.anchorDecl());
+      if (Parameter && Place.Path.empty() &&
+          Parameter->getDeclContext() == Function &&
+          (Place.Root == ERoot::Local || Place.Root == ERoot::ParamReferent))
+        ParameterPlaces.push_back(Id);
+    };
+    for (const auto &[Id, PlaceUses] : Uses)
+      ParameterPlace(Id);
+    for (const auto &[Id, Loads] : LoadsAt)
+      ParameterPlace(Id);
+    llvm::sort(ParameterPlaces);
+    ParameterPlaces.erase(llvm::unique(ParameterPlaces), ParameterPlaces.end());
+    for (const unsigned Id : ParameterPlaces) {
+      const CPlace &Place = Solver.place(Id);
+      const auto *Parameter = cast<ParmVarDecl>(Place.anchorDecl());
+      const QualType Type = Parameter->getType();
+      // (A pointer: the variable holding it; a reference: its referent. An
+      // rvalue reference refers to what its caller gives to be moved from:
+      // own storage.)
+      const bool bPointer = Type->isPointerType();
+      if ((!bPointer && !Type->isLValueReferenceType()) ||
+          bPointer != (Place.Root == ERoot::Local) ||
+          localEntriesPhases(Parameter) || CapturedNames.contains(Parameter) ||
+          IteratorParameters.contains(Parameter) ||
+          localAnnotation(Parameter, "malterlib-unlinks-entry"))
+        continue;
+      CLocalView View;
+      View.Kind = ELocalKind::Entry;
+      if (const FieldDecl *Member = EntryOfMember(Parameter)) {
+        // (Its callers give an entry of that member of the object the
+        // function is called on, as DMibActorEntriesOf verifies.)
+        View.Declared = Member;
+        View.Phases = *localEntriesPhases(Member);
+        View.Root = ELocalRoot::This;
+        View.From = ELocalFrom::This;
+        View.FromMember = Member;
+      } else if (entriesOfName(Parameter))
+        // (An entry of a collection whose entries aren't judged.)
+        continue;
+      else {
+        View.Declared = Parameter;
+        View.EntryParameter = Parameter;
+        View.Root = ELocalRoot::Received;
+        View.Through = Parameter;
+      }
+      Seed(Function->getBody(), View);
+      if (bPointer)
+        AddPlace(Id, View, ReachingEntry);
+      else
+        for (const CUse &Use : Uses.lookup(Id))
+          Work.push_back({Use.Block, Use.Index, Use.Operand, View, false});
+    }
+  }
+  for (unsigned Block = 0; Block < IR.Blocks.size(); ++Block)
+    for (unsigned Index = 0; Index < IR.Blocks[Block].Instructions.size();
+         ++Index) {
+      const CInstruction &Made = IR.Blocks[Block].Instructions[Index];
+      if (!Made.Result)
+        continue;
+      CLocalView View;
+      View.Kind = ELocalKind::Entry;
+      // What an accessor declared so gives, called on an object.
+      if (Made.Op == EOp::Call)
+        if (const auto *Method =
+                dyn_cast_or_null<CXXMethodDecl>(Made.Declaration);
+            Method && Method->isImplicitObjectMemberFunction() &&
+            !Made.Operands.empty() &&
+            (Method->getReturnType()->isPointerType() ||
+             Method->getReturnType()->isReferenceType()))
+          if (const FieldDecl *Member = EntryOfMember(Method)) {
+            View.Declared = Member;
+            View.Phases = *localEntriesPhases(Member);
+            llvm::DenseSet<unsigned> Seen;
+            View.Root = localRootOf(Made.Operands[0], View.Through, Seen);
+            View.From = ELocalFrom::Object;
+            View.FromBlock = Block;
+            View.FromIndex = Index;
+            View.FromPosition = 0;
+            View.FromMember = Member;
+            Seed(Made.Source, View);
+            AddRegister(Made.Result, View);
+          }
+      // What a pointer member declared so holds, loaded.
+      if (Made.Op == EOp::Load && Made.Target.Kind == EOperand::Place) {
+        const CPlace &Place = Solver.place(Made.Target.Id);
+        const auto *Pointer =
+            !Place.Path.empty() && Place.Path.back().Kind == EStep::Field
+                ? dyn_cast_or_null<FieldDecl>(Place.Path.back().Declaration)
+                : nullptr;
+        if (Pointer && Pointer->getType()->isPointerType())
+          if (const FieldDecl *Member = EntryOfMember(Pointer)) {
+            View.Declared = Member;
+            View.Phases = *localEntriesPhases(Member);
+            View.Root = localPlaceRoot(Place, Place.Path.size() - 1,
+                                       View.Through);
+            View.From = ELocalFrom::Sibling;
+            View.FromBlock = Block;
+            View.FromIndex = Index;
+            View.FromPosition = TargetOperand;
+            View.FromMember = Member;
+            Seed(Made.Source, View);
+            AddRegister(Made.Result, View);
+          }
+      }
+    }
+
   // EACH USE, classified by the instruction it is an operand of.
   llvm::DenseSet<std::pair<unsigned, unsigned>> ReachedUnconst;
   while (!Work.empty()) {
@@ -16602,6 +16908,18 @@ void CVerification::localUses() {
     // type: an iterator or a view (a class by value), into what the call
     // makes; an entry, a key or a view of the representation (a reference or
     // a pointer to non-const).
+    // An entry, an iterator or a view taken here from the collection: from
+    // the collection object this operand designates (localLinkedWithin);
+    // taken from an iterator or a view, from what that was taken from.
+    auto Taken = [&](CLocalView Part) {
+      if (Part.From == ELocalFrom::None && bCollection) {
+        Part.From = ELocalFrom::Collection;
+        Part.FromBlock = Block;
+        Part.FromIndex = Index;
+        Part.FromPosition = Position;
+      }
+      return Part;
+    };
     auto Gives = [&](const FunctionDecl *Callee, EListEffect Effect,
                      QualType Collection) {
       const QualType Result = Callee->getReturnType();
@@ -16615,7 +16933,7 @@ void CVerification::localUses() {
               Result->getAsCXXRecordDecl()->getCanonicalDecl() ==
                   cast<CXXMethodDecl>(Callee)->getParent()->getCanonicalDecl()))
           return;
-        CLocalView Handle = With(ELocalKind::Handle);
+        CLocalView Handle = Taken(With(ELocalKind::Handle));
         if (Effect == EListEffect::MakesView)
           Handle.Receiver = EListReceiver::View;
         else if (Effect == EListEffect::MakesIterator)
@@ -16668,7 +16986,7 @@ void CVerification::localUses() {
         Representation.Receiver = EListReceiver::View;
         return AddRegister(Made.Result, Representation);
       }
-      AddRegister(Made.Result, With(ELocalKind::Entry));
+      AddRegister(Made.Result, Taken(With(ELocalKind::Entry)));
     };
 
     // A use of a variable holding the view (a pointer, an entry, a key),
@@ -16926,7 +17244,7 @@ void CVerification::localUses() {
                   return Element.getCanonicalType().getUnqualifiedType() ==
                          Part;
                 }))
-              Given = With(ELocalKind::Entry);
+              Given = Taken(With(ELocalKind::Entry));
           }
           AddRegister(Made.Result, Given);
           if (!bDeclared)
@@ -17094,13 +17412,39 @@ void CVerification::localUses() {
       // AN ARGUMENT.
       // An entry: given to another list's unlinking function, it is taken
       // out of this collection.
+      // (DMibUnlinksEntry on the parameter, else the lists' EntryUnlinkingMethods.)
       if (View.Kind == ELocalKind::Entry) {
-        if (!bIndirect && Target && iParameter != ~0u &&
-            localUnlinksEntry(Target, iParameter, Call, Given, Config, Context))
-          NeedsAuthority(Made.Source,
-                         "loses an entry to '" + Target->getNameAsString() +
-                             "', which unlinks it from the list it is in",
-                         "N1a");
+        Trace(At, "entry given to '" +
+                      (Target ? Target->getNameAsString() : std::string("?")) +
+                      "' parameter " + std::to_string(iParameter));
+        if (bIndirect || !Target || iParameter == ~0u ||
+            !localUnlinksEntry(Target, iParameter, Call, Given, Config,
+                               Context))
+          break;
+        // An entry the body can't tell the collection of, given by a
+        // parameter: the parameter must say that its callers give only
+        // entries they may remove (the chain of DMibUnlinksEntry; each
+        // caller is judged at its call).
+        if (View.EntryParameter) {
+          Record(Block, Index, At, View.EntryParameter,
+                 "'" + View.EntryParameter->getNameAsString() +
+                     "' is given to what unlinks it; declare it "
+                     "DMibUnlinksEntry so that callers give only entries "
+                     "they may remove (names rule N1a)");
+          break;
+        }
+        // Linked again into the collection it is an entry of (or into a
+        // member of the same object declared to hold that collection's
+        // entries): it stays in it.
+        if (!bActor && Offset == 1 && !Made.Operands.empty() &&
+            localLinkedWithin(View, Made.Operands[0], Block, Index)) {
+          Trace(At, "N1a allowed linked-within");
+          break;
+        }
+        NeedsAuthority(Made.Source,
+                       "loses an entry to '" + Target->getNameAsString() +
+                           "', which unlinks it from the list it is in",
+                       "N1a");
         break;
       }
       // Its bytes written or converted (a const view's bytes only read).

@@ -1223,8 +1223,60 @@ isn't reported, at its call or in its body (a class template's own body acts on
 its own storage). An assignment, an explicit destructor call and a placement
 new are events by their kind, with no declaration.
 
+Unlinking is declared too. A parameter declared ``DMibUnlinksEntry`` (an
+intrusive list's linking and removing functions; ``EntryUnlinkingMethods`` for
+lists that can't be annotated) unlinks what it is given from whatever list it is
+in. Given an entry of a ``DMibActorEntries`` collection, the call is that
+collection's removal, judged by the caller's authority. A parameter of the
+function (by reference or pointer) given to it must be declared
+``DMibUnlinksEntry`` itself, so that its callers are judged in turn; else it is
+reported there. A parameter declared ``DMibActorEntriesOf(Member)`` needs no
+such declaration: it is an entry of that member of the own object, as is what a
+member function's result or a pointer member declared so gives. An entry linked
+again by a function of the collection object it was taken from, or of a member
+of the same object declared ``DMibActorEntriesOf`` that collection (its entries
+are the collection's), stays in it: no removal.
+
+.. example-before
+   namespace NDocLink
+   {
+     template <typename t_CValue>
+     struct TCLinkedList
+     {
+       t_CValue &f_GetFirst();
+       t_CValue &f_GetLast();
+       void f_InsertAfter(DMibUnlinksEntry t_CValue *_pEntry, t_CValue &_After);
+     };
+   }
+   struct CConnection
+   {
+   };
+   struct CApp : CDistributedAppActor
+   {
+     DMibActorEntries(Destroy) NDocLink::TCLinkedList<CConnection> mp_Connections;
+     NDocLink::TCLinkedList<CConnection> mp_Idle;
+
+.. example-after
+   };
+
+.. code-block:: c++
+
+  void f_Retire()
+  {
+    mp_Idle.f_InsertAfter(&mp_Connections.f_GetFirst(), mp_Idle.f_GetFirst()); // warning: removed from mp_Connections
+    mp_Connections.f_InsertAfter(&mp_Connections.f_GetLast(), mp_Connections.f_GetFirst()); // fine: within the same list
+  }
+  void f_Park(CConnection *_pConnection)
+  {
+    mp_Idle.f_InsertAfter(_pConnection, mp_Idle.f_GetFirst()); // warning: '_pConnection' isn't declared DMibUnlinksEntry
+  }
+  void f_ParkDeclared(DMibUnlinksEntry CConnection *_pConnection)
+  {
+    mp_Idle.f_InsertAfter(_pConnection, mp_Idle.f_GetFirst()); // fine: its callers are judged
+  }
+
 The options' lists (section 13, :doc:`/clang-tidy/MalterlibOptionsFile`:
-`RemovingMethods`, `IteratorMethods`, `EntryGivingMethods`, `EntryAddingMethods`,
+`RemovingMethods`, `IteratorMethods`, `EntryGivingMethods`, `EntryAddingMethods`, `EntryUnlinkingMethods`,
 `FreshKeyFunctions`, `NodeStableContainers`, `OwnerTypes`) describe code that
 can't be annotated; a declaration and a list entry that disagree on removing are
 a configuration error, reported at the declaration.

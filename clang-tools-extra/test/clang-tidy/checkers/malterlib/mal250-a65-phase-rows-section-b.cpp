@@ -54,7 +54,8 @@ struct CApp : CPhaseActor
 	DMibActorPhase(Destroy) void f_B6() { fp_OtherState().m_Items.f_Clear(); } // W: it may be another actor's
 // CHECK-MESSAGES: :[[@LINE-1]]:40: warning: 'm_Items' is declared to lose entries only in Destroy, but i{{.*}}
 	// B9: a handle in a closure's capture.
-	void f_B9a() { auto It = mp_Items.f_GetIterator(); auto fRemove = [It]() mutable { It.f_Remove(); }; fRemove(); } // W // STOPPED (the switch): the earlier implementation reported it; the local rule does not
+	void f_B9a() { auto It = mp_Items.f_GetIterator(); auto fRemove = [It]() mutable { It.f_Remove(); }; fRemove(); } // W: the copy is that iterator in the closure in place [impl82 R3 D2 (b)2]
+// CHECK-MESSAGES: :[[@LINE-1]]:85: warning: 'mp_Items' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Remove' here without the authority of those phases on its own object (names rule N1a)
 // (Assignment 79, captured classes: the iterator's copy is followed into the closure's body, its removal reported there; the
 // call at :103 before.)
 	void f_B9b() { auto It = mp_Items.f_GetIterator(); mp_fLater = [It]() mutable { It.f_Remove(); }; } // W

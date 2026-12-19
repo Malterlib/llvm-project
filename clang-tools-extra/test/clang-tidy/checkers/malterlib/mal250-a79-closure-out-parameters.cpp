@@ -47,21 +47,25 @@ struct CApp : CPhaseActor
 	void f_S11() { CState *pCur = nullptr; auto f = [&] { pCur = &mp_B; }; auto g = f; g(); mp_pKeep = pCur; } // C [switch R1: a holder handed on keeps its annotation]
 	// The review's F2: an iterator captured by reference into a local closure called in its maker.
 	void f_R6() { auto It = mp_Items.f_GetIterator(); auto fStep = [&] { ++It; }; fStep(); (void)*It; } // C
-	void f_H1() { auto It = mp_Items.f_GetIterator(); auto f = [&] { It.f_Remove(); }; f(); } // W // STOPPED (the switch): the earlier implementation reported it; the local rule does not
+	void f_H1() { auto It = mp_Items.f_GetIterator(); auto f = [&] { It.f_Remove(); }; f(); } // W: the capture is that iterator in the closure in place [impl82 R3 D2 (b)2]
+// CHECK-MESSAGES: :[[@LINE-1]]:67: warning: 'mp_Items' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Remove' here without the authority of those phases on its own object (names rule N1a)
 	void f_H2() { auto It = mp_Items.f_GetIterator(); mp_fLater = [&] { ++It; }; } // W
 // CHECK-MESSAGES: :[[@LINE-1]]:65: warning: 'mp_Items' is declared to lose entries only in Destroy, but a local that refers to it is captured here by a closure that can run later; declare the local DMibActorEntries, or hand it on explicitly by a function declared DMibDropsAnnotation (fg_Unannotated) (names rule N1d)
-	void f_H6() { auto It = mp_Items.f_GetIterator(); auto f = [&] { fg_TakeIt(It); }; f(); } // C [switch R2: reported where the rule puts it]
+	void f_H6() { auto It = mp_Items.f_GetIterator(); auto f = [&] { fg_TakeIt(It); }; f(); } // W: the closure in place gives the iterator to a const reference, a boundary [impl82 R3 D2, section 10 (iterators at a boundary); C before]
+// CHECK-MESSAGES: :[[@LINE-1]]:77: warning: 'mp_Items' is declared to lose entries only in Destroy, but it is copied here, an iterator or view of it, into '_Value', which doesn't declare it DMibActorEntries; declare it, or hand it on explicitly by a function declared DMibDropsAnnotation (fg_Unannotated) (names rule N1d)
 	void f_H9() { auto It = mp_Items.f_GetIterator(); auto f = [&] { ++It; }; auto g = f; g(); (void)*It; } // W
 // CHECK-MESSAGES: :[[@LINE-1]]:62: warning: 'mp_Items' is declared to lose entries only in Destroy, but a local that refers to it is captured here by a closure that can run later; declare the local DMibActorEntries, or hand it on explicitly by a function declared DMibDropsAnnotation (fg_Unannotated) (names rule N1d)
 	DMibActorPhase(Destroy) void f_H10() { auto It = mp_Items.f_GetIterator(); auto f = [&] { It.f_Remove(); }; f(); } // C
 	// An iterator captured by copy carries its handle facts into the closure.
 	void f_H3() { auto It = mp_Items.f_GetIterator(); auto f = [It] { (void)*It; }; f(); } // C
-	void f_H4() { auto It = mp_Items.f_GetIterator(); fg_Run([It] { (void)*It; }); } // C // STOPPED (the switch): the local rule reports it; the mark says C
+	void f_H4() { auto It = mp_Items.f_GetIterator(); fg_Run([It] { (void)*It; }); } // W: an iterator captured by copy by a closure that leaves is a boundary [impl82 R3 section 10 (iterators at a boundary), D3]
 // CHECK-MESSAGES: :[[@LINE-1]]:60: warning: 'mp_Items' is declared to lose entries only in Destroy, but a local that refers to it is captured here by a closure that can run later; declare the local DMibActorEntries, or hand it on explicitly by a function declared DMibDropsAnnotation (fg_Unannotated) (names rule N1d)
-	void f_H5() { auto It = mp_Items.f_GetIterator(); auto f = [It]() mutable { It.f_Remove(); }; f(); } // W // STOPPED (the switch): the earlier implementation reported it; the local rule does not
+	void f_H5() { auto It = mp_Items.f_GetIterator(); auto f = [It]() mutable { It.f_Remove(); }; f(); } // W: the copy is that iterator in the closure in place [impl82 R3 D2 (b)2]
+// CHECK-MESSAGES: :[[@LINE-1]]:78: warning: 'mp_Items' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Remove' here without the authority of those phases on its own object (names rule N1a)
 	void f_H7() { auto It = mp_Items.f_GetIterator(); fg_Run([It]() mutable { It.f_Remove(); }); } // W
 // CHECK-MESSAGES: :[[@LINE-1]]:60: warning: 'mp_Items' is declared to lose entries only in Destroy, but a local that refers to it is captured here by a closure that can run later; declare the local DMibActorEntries, or hand it on explicitly by a function declared DMibDropsAnnotation (fg_Unannotated) (names rule N1d)
-	void f_H8() { auto It = mp_Items.f_GetIterator(); auto f = [It] { fg_TakeIt(It); }; f(); } // C [switch R2: reported where the rule puts it]
+	void f_H8() { auto It = mp_Items.f_GetIterator(); auto f = [It] { fg_TakeIt(It); }; f(); } // W: the closure in place gives the iterator to a const reference, a boundary [impl82 R3 D2, section 10 (iterators at a boundary); C before]
+// CHECK-MESSAGES: :[[@LINE-1]]:78: warning: 'mp_Items' is declared to lose entries only in Destroy, but it is copied here, an iterator or view of it, into '_Value', which doesn't declare it DMibActorEntries; declare it, or hand it on explicitly by a function declared DMibDropsAnnotation (fg_Unannotated) (names rule N1d)
 	// An init-capture by reference designates what it is bound to (the review's c1.cpp G16).
 	void f_G16() { mp_fLater = [&Items = mp_Items] { (void)Items.f_FindEqual(1); }; } // W [switch R3 D3]
 // CHECK-MESSAGES: :[[@LINE-1]]:39: warning: 'mp_Items' is declared to lose entries only in Destroy, but a local that refers to it is captured here by a closure that can run later; declare the local DMibActorEntries, or hand it on explicitly by a function declared DMibDropsAnnotation (fg_Unannotated) (names rule N1d)

@@ -117,7 +117,7 @@ namespace NPh
 		void f_ForEach(tf_FVisit &&_fVisit);
 	};
 	template <typename t_CData>
-	struct TCVector
+	struct DMibEntryContainer(t_CData) TCVector
 	{
 		using CData = t_CData;
 		TCVector();
@@ -129,7 +129,7 @@ namespace NPh
 		t_CData &operator [] (int _Index);
 		t_CData &f_Insert(t_CData const &_Data);
 		t_CData &f_GetFirst();
-		void f_Remove(int _Index);
+		DMibRemovesEntries void f_Remove(int _Index);
 		void f_Clear();
 		void f_SetLen(int _Len);
 		int f_GetLen() const;
@@ -295,7 +295,8 @@ struct CA : NMib::NConcurrency::CActor
 	void f_Containers()
 	{
 		mp_HV.f_Clear(); // C [switch R2: reported where the rule puts it]
-		mp_HV.f_Remove(0); // W // STOPPED (the switch): the earlier implementation reported it; the local rule does not
+		mp_HV.f_Remove(0); // W: the container's declared removal [impl82 R3 (b)2]
+// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'm_M' is declared to lose entries only in Destroy, but what holds it is removed from a container, which ends it, here without the authority of those phases on its own object (names rule N2)
 		mp_HV = {}; // C [switch R2: reported where the rule puts it]
 		(void)mp_HV.f_Insert(CH{}); // C (relocates the holders)
 		mp_HV += NPh::TCVector<CH>(); // C (relocates the holders)

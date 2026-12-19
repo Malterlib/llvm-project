@@ -237,9 +237,17 @@ CListEffect localEffectOf(const CListUse &Use, const CLocalEntriesConfig &Config
     return Effect;
   }
   // (A function that adds and gives an entry, `operator[]`, is both: only
-  // removing against keeping is a disagreement.)
-  if ((Declared->Kind == "removes") == (llvm::StringRef(Kind) == "removes"))
+  // removing against keeping is a disagreement. Declared to remove, it
+  // removes: an entry may be destroyed, not only moved, whatever the lists
+  // say of a vector's growth.)
+  if ((Declared->Kind == "removes") == (llvm::StringRef(Kind) == "removes")) {
+    if (Declared->Kind == "removes") {
+      CListEffect Effect = Listed;
+      Effect.Effect = EListEffect::Removes;
+      return Effect;
+    }
     return Listed;
+  }
   if (Conflict)
     *Conflict = Method;
   if (ConflictText)
@@ -287,6 +295,15 @@ bool localUnlinksEntry(const FunctionDecl *Callee, unsigned iParameter,
   Use.Receiver = EListReceiver::Collection;
   return listEffectOf(Use, *Config.Lists, Context).Effect ==
          EListEffect::UnlinksEntry;
+}
+
+bool localUnlinksAnyEntry(const FunctionDecl *Callee) {
+  if (!Callee)
+    return false;
+  for (const ParmVarDecl *Parameter : Callee->parameters())
+    if (localAnnotation(Parameter, "malterlib-unlinks-entry"))
+      return true;
+  return unlinkedParameterOf(dyn_cast<CXXMethodDecl>(Callee)) != nullptr;
 }
 
 bool localRemovesParameter(const FunctionDecl *Callee, unsigned iParameter) {
