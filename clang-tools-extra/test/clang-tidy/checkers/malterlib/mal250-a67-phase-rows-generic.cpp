@@ -40,13 +40,13 @@ struct CApp : CPhaseActor
 	void f_G2() { mp_Registry.m_pState = &mp_State; } // C (a holder's address kept) [switch R2: reported where the rule puts it]
 	void f_G3() { fg_ResetVia<CState>(mp_Registry); } // C (reported in the body)
 	void f_G4() { fg_ResetActor<CState>(mp_Registry); } // C (reported in the body)
-	void f_P1() { void (*pReset)(CState &) = &fg_Reset<CState>; pReset(mp_State); } // W (resolved: the generic callee's caller side) // STOPPED (the switch): the earlier implementation reported it; the local rule does not
-	void f_P2() { TCFunction<void (CState &)> fReset = &fg_Reset<CState>; fReset(mp_State); } // W (the model's call operator, its parameters the class template's own pack, has no body: a type-erased callable, code that isn't known (T13): given away, Assignment 80) // STOPPED (the switch): the earlier implementation reported it; the local rule does not
+	void f_P1() { void (*pReset)(CState &) = &fg_Reset<CState>; pReset(mp_State); } // C (the generic callee's caller side) [impl85 R3 section 6: passing a holder by reference is free, what the receiver does is judged in its body (fg_Reset's line is W); W before]
+	void f_P2() { TCFunction<void (CState &)> fReset = &fg_Reset<CState>; fReset(mp_State); } // C (the model's call operator, its parameters the class template's own pack, has no body: a type-erased callable, code that isn't known (T13): given away, Assignment 80) [impl85 R3 section 6: passing a holder by reference is free, what the receiver does is judged in its body (fg_Reset's line is W); W before]
 	void f_P3() { mp_pHandler->f_On(mp_State); } // C (virtual) [switch R1: a holder handed on keeps its annotation]
 	void f_P4() { auto pReset = &CResetter::f_Reset<CState>; (mp_Resetter.*pReset)(mp_State); } // C [switch R1: a holder handed on keeps its annotation]
 	void f_P5() { fg_Reset(mp_State); } // C (direct) [switch R1: a holder handed on keeps its annotation]
 	void f_P6() { fg_ResetPointer(&mp_State); } // C [switch R1: a holder handed on keeps its annotation]
-	void f_P7(bool _b) { void (*pDo)(CState &) = _b ? &fg_Plain : &fg_Reset<CState>; pDo(mp_State); } // W (not one function) // STOPPED (the switch): the earlier implementation reported it; the local rule does not
+	void f_P7(bool _b) { void (*pDo)(CState &) = _b ? &fg_Plain : &fg_Reset<CState>; pDo(mp_State); } // C (not one function) [impl85 R3 section 6: passing a holder by reference is free, what the receiver does is judged in its body (fg_Reset's line is W); W before]
 	void f_P8() { void (*pDo)(CState &) = &fg_Plain; pDo(mp_State); } // C (resolved: a function with a body that changes nothing)
 	void f_O1() { mp_Optional.f_Reset(); } // W [impl80: the coordinator's decision, a replacement judged at the call by declaration (holderReplacingNames), its body not read]
 // CHECK-MESSAGES: :[[@LINE-1]]:16: warning: 'm_Items' is declared to lose entries only in Destroy, but what holds it is replaced by its own 'f_Reset' here without the authority of those phases on its own object (names rule N2)

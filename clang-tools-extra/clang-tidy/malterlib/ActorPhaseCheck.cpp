@@ -994,6 +994,16 @@ void ActorPhaseCheck::check(const MatchFinder::MatchResult &Result) {
   if (const auto *Field = Result.Nodes.getNodeAs<FieldDecl>("annotatedField");
       Field && (entriesOfDeclaration(Field) || creditedEntryCleared(Field)))
     checkEntriesOfClass(dyn_cast_or_null<CXXRecordDecl>(namedClassOf(Field)));
+  // DMibActorEntries on a static data member: the phases are an object's,
+  // and a static member belongs to none.
+  if (const auto *Static = Result.Nodes.getNodeAs<VarDecl>("annotatedVariable");
+      Static && Static->isStaticDataMember() &&
+      !instantiatedDeclaration(Static) &&
+      writtenAnnotation(Static, AnnotationActorEntries))
+    diag(Static->getLocation(),
+         "%0 is a static member: DMibActorEntries needs a member of an object, "
+         "whose phases it names; it credits nothing")
+        << Static;
   for (const char *Id : {"annotatedParameter", "annotatedVariable",
                          "annotatedField", "annotatedFunction"})
     if (const auto *Declared = Result.Nodes.getNodeAs<DeclaratorDecl>(Id);

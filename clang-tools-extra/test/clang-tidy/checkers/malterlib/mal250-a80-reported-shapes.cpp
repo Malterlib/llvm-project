@@ -47,7 +47,7 @@ struct CApp : CPhaseActor
 // CHECK-MESSAGES: :[[@LINE-1]]:56: warning: 'mp_Items' is declared to lose entries only in Destroy, but it is given here by non-const reference or pointer to 'operator()', whose parameter '_Params', which doesn't declare it DMibActorEntries; declare it, or hand it on explicitly by a function declared DMibDropsAnnotation (fg_Unannotated) (names rule N1d)
 	DMibActorPhase(Destroy) TCFuture<int> fp_E2() { TCErasedA80<void (CMap &)> fTake; fTake(mp_Items); co_return 0; } // W (given away, also in its phase)
 // CHECK-MESSAGES: :[[@LINE-1]]:90: warning: 'mp_Items' is declared to lose entries only in Destroy, but it is given here by non-const reference or pointer to 'operator()', whose parameter '_Params', which doesn't declare it DMibActorEntries; declare it, or hand it on explicitly by a function declared DMibDropsAnnotation (fg_Unannotated) (names rule N1d)
-	void f_E3() { TCErasedA80<void (CState &)> fTake; fTake(mp_State); } // W (a holder) // STOPPED (the switch): the earlier implementation reported it; the local rule does not
+	void f_E3() { TCErasedA80<void (CState &)> fTake; fTake(mp_State); } // C (a holder) [impl85 R3 section 6: passing a holder by reference is free, what the receiver does is judged in its body; W before]
 	void f_E4() { TCErasedA80<void (CMap const &)> fRead; fRead(mp_Items); } // C (a reference to const only reads)
 	void f_E5() { TCErasedA80<void (bool)> fCount; fCount(mp_Items.f_FindEqual(1) != nullptr); } // C (no view given)
 	void f_E6() { TCOptionalA80<CMap> fNot; fNot(mp_Items); } // W (a parameter of the class's type, not its pack: a change at the call, H1)

@@ -28,7 +28,8 @@ namespace NPhaseEntryMisuse
 			mp_Map.f_Clear(); // C
 		}
 
-		DMibActorEntries(Destroy) static CMap ms_Map; // W // STOPPED (the switch): the earlier implementation reported it; the local rule does not
+		DMibActorEntries(Destroy) static CMap ms_Map; // W [impl85: a misuse at the declaration, the coordinator's decision: the phases are an object's]
+// CHECK-MESSAGES: :[[@LINE-1]]:41: warning: 'ms_Map' is a static member: DMibActorEntries needs a member of an object, whose phases it names; it credits nothing [malterlib-actor-phase]
 
 		void f_Local()
 		{

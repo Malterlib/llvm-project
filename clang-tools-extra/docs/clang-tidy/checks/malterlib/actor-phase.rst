@@ -1084,7 +1084,9 @@ out, replacing the collection (an assignment, a swap, an exchange, a move out),
 ending it (ending what holds it), or unlinking one of its entries into another
 list. ``DMibActorEntries()`` names no phase: the collection loses entries only
 in its object's constructor and destructor. ``Owner`` adds the call that added
-an entry (section 6).
+an entry (section 6). On a static data member the annotation is a misuse,
+reported at the declaration: the phases are an object's, and a static member
+belongs to none.
 
 The phases only begin, so code outside them can keep a pointer to an entry
 across a suspension: :doc:`malterlib-coroutine-actor-reference

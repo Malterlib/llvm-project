@@ -2879,7 +2879,7 @@ struct App : CDistributedAppActor {
 // CHECK-MESSAGES: :[[@LINE-1]]:21: warning: 'm_bStoppingApp' is the flag of a phase, which is only ever set to true, so that what runs in the phase can rely on it staying set [malterlib-actor-phase]
 // CHECK-MESSAGES: :[[@LINE-2]]:53: warning: 'items' is declared to lose entries only in StopApp, but it is stored here into the member 'map', which doesn't declare it DMibActorEntries; declare it, or hand it on explicitly by a function declared DMibDropsAnnotation (fg_Unannotated) (names rule N1d)
     a.flag = false;
-    a.map.f_Clear(); // STOPPED (the switch): the earlier implementation reported it; the local rule does not
+    a.map.f_Clear(); // C [impl85 R3 section 2(d): the annotation is lost at the store into the reference member 'map', reported there (N1d); what is done through it isn't judged]
   }
 };
 }
