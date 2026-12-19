@@ -245,8 +245,12 @@ turn); a discarded expression statement, not the value of a statement
 expression, which is handed on. Given as an argument it is kept when what it
 is given to holds it: the left side of an assignment, ``g_Bound =
 Actor(...)``, an object under construction, a member function of an object
-whose type holds or can refer to it; given to a free function it isn't
-(a stated limit: a free function that keeps what it is given isn't seen); an object of the bound-call type outliving it
+whose type holds or can refer to it; given to a free or static function,
+the parameter's declaration decides: a recognised move or forward gives it
+back, a reference or pointer to const keeps nothing unless it is declared
+``DMibKeepsArgument``, a parameter declared ``DMibRunsGivenFunctionInPlace``
+runs it during the call, and any other parameter (by value, an rvalue or
+forwarding reference, a C-variadic argument) can keep it; an object of the bound-call type outliving it
 (a variable, a member, a field, a capture of that type, also ``auto``,
 through braces, a conditional, a comma or ``new``, or returned from a
 function returning it) is kept, and then an argument is proven only by an lvalue naming an annotated
@@ -2563,11 +2567,15 @@ element require two more things of the function, with its in-place closures:
 - it is not one where R1 accepts a removal from ``Member``: a function of its
   phases, a constructor or destructor of its class, a function that removes
   from it by its own fresh key;
-- it gives no non-const view of the actor, of a holder of ``Member`` on its
-  path, or of ``Member`` to foreign code: a callee without a body declared in a
-  system header, which no check verifies. A callee without a body that the
-  checks own is compiled with them where its body is, which reports its
-  removals there.
+- it gives no non-const view where the receiving declaration doesn't keep
+  ``Member``'s annotation: the actor or a holder of ``Member`` on its path
+  keeps it in its type, so given to code the checks verify (with its body
+  here or elsewhere) its removals are reported where they are written; given
+  to code no check verifies (a callee declared in a system header, with a
+  body or not, or a call through a pointer to a function) it doesn't.
+  ``Member`` itself, or a part of it, keeps it only as the object of its own
+  class's member function (the lists decide those) or given to a parameter
+  declared ``DMibActorEntries``.
 
 The phases only begin. A phase that could end, like an ``Init`` that ends when
 construction completes, would need its own rule first, and the pointer forms of

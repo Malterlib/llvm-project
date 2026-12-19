@@ -37,10 +37,13 @@ namespace NV
 // CHECK-MESSAGES-NEW: :[[@LINE-1]]:110: warning: 'mp_List' is declared to lose entries only in Destroy, but is changed here in 'f_ThisPointer{{.*}}
 		void f_GivenReference(int _Key) { CE *p = mp_List.f_Find(_Key); fg_VisitL(mp_List, [&](int) { mp_pCurrent = p; }); } // W (and a phase report)
 // CHECK-MESSAGES-NEW: :[[@LINE-1]]:67: warning: 'mp_List' is given here by non-const reference or pointer to{{.*}}
+// CHECK-MESSAGES-NEW: :[[@LINE-2]]:111: warning: 'mp_pCurrent' is declared to point to an entry of 'mp_List' {{.*}}
 		void f_GivenPointer(int _Key) { CE *p = mp_List.f_Find(_Key); fg_VisitP(&mp_List, [&](int) { mp_pCurrent = p; }); } // W (and a phase report)
 // CHECK-MESSAGES-NEW: :[[@LINE-1]]:65: warning: 'mp_List' is given here by non-const reference or pointer to{{.*}}
+// CHECK-MESSAGES-NEW: :[[@LINE-2]]:110: warning: 'mp_pCurrent' is declared to point to an entry of 'mp_List' {{.*}}
 		void f_GivenTemplate(int _Key) { CE *p = mp_List.f_Find(_Key); fg_VisitList(mp_List, [&](int) { mp_pCurrent = p; }); } // W (and a phase report)
 // CHECK-MESSAGES-NEW: :[[@LINE-1]]:66: warning: 'mp_List' is given here by non-const reference or pointer to{{.*}}
+// CHECK-MESSAGES-NEW: :[[@LINE-2]]:113: warning: 'mp_pCurrent' is declared to point to an entry of 'mp_List' {{.*}}
 		void f_GivenConst(int _Key) { CE *p = mp_List.f_Find(_Key); fg_VisitLC(mp_List, [&](int) { mp_pCurrent = p; }); } // C
 		void f_ConstCall(int _Key) { CE *p = mp_List.f_Find(_Key); fg_Visit(_Key, [&](int) { (void)mp_List.f_Count(); mp_pCurrent = p; }); } // C
 		void f_ConstVisitor(int _Key) { CE *p = mp_List.f_Find(_Key); mp_List.f_ForEach([&](CE &) { mp_pCurrent = p; }); } // C

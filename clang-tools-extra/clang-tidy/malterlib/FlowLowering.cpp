@@ -10937,17 +10937,11 @@ std::vector<CForeignView> foreignViews(const Decl *Outer, ASTContext &Context) {
             TraverseStmt(const_cast<Stmt *>(Specialization->getBody()));
       return true;
     }
-    // Foreign: no body to be seen, also not its template's, and declared in
-    // a system header, which the checks never verify (SystemHeaderCode).
-    bool foreign(const FunctionDecl *Callee) const {
-      if (!Callee || Callee->hasBody())
-        return false;
-      if (const FunctionDecl *Pattern =
-              Callee->getTemplateInstantiationPattern();
-          Pattern && Pattern->hasBody())
-        return false;
-      return Context.getSourceManager().isInSystemHeader(
-          Callee->getCanonicalDecl()->getLocation());
+    // Code the checks never verify: a callee declared in a system header
+    // (SystemHeaderCode), whatever body it has, or one that isn't known.
+    bool unverified(const FunctionDecl *Callee) const {
+      return !Callee || Context.getSourceManager().isInSystemHeader(
+                            Callee->getCanonicalDecl()->getLocation());
     }
     // What a parameter of \p Type is given is a non-const view: a pointer or
     // reference to non-const, or what the callee doesn't type (variadic).
@@ -10962,8 +10956,8 @@ std::vector<CForeignView> foreignViews(const Decl *Outer, ASTContext &Context) {
     }
     // \p Argument, given as a non-const view: of the object the function
     // acts on or of a data member reached from it, through casts, `*` and
-    // `&`.
-    void given(const Expr *Argument) {
+    // `&`; \p View carries what the receiving declaration says.
+    void given(const Expr *Argument, CForeignView View) {
       llvm::SmallVector<const FieldDecl *, 2> Fields;
       const Expr *E = Argument;
       for (int Depth = 0; E && Depth < 32; ++Depth) {
@@ -10993,26 +10987,52 @@ std::vector<CForeignView> foreignViews(const Decl *Outer, ASTContext &Context) {
           This ? This->getType()->getPointeeCXXRecordDecl() : nullptr;
       if (!Actor || !Of || Of->getCanonicalDecl() != Actor)
         return;
-      CForeignView View;
       View.Fields = std::move(Fields);
       View.Location = Argument->getExprLoc();
       Views.push_back(std::move(View));
     }
-    void arguments(const FunctionDecl *Callee, llvm::ArrayRef<const Expr *> Arguments) {
-      for (unsigned k = 0; k < Arguments.size(); ++k)
-        if (nonConstView(k < Callee->getNumParams()
-                             ? Callee->getParamDecl(k)->getType()
-                             : QualType()))
-          given(Arguments[k]);
+    void arguments(const FunctionDecl *Callee,
+                   const FunctionProtoType *Prototype,
+                   llvm::ArrayRef<const Expr *> Arguments) {
+      const unsigned nParameters =
+          Callee ? Callee->getNumParams()
+                 : (Prototype ? Prototype->getNumParams() : 0);
+      for (unsigned k = 0; k < Arguments.size(); ++k) {
+        const ParmVarDecl *Parameter =
+            Callee && k < nParameters ? Callee->getParamDecl(k) : nullptr;
+        const QualType Type =
+            k >= nParameters ? QualType()
+            : Parameter      ? Parameter->getType()
+                             : Prototype->getParamType(k);
+        if (!nonConstView(Type))
+          continue;
+        CForeignView View;
+        View.bUnverifiedCode = unverified(Callee);
+        View.bAnnotatedParameter =
+            Parameter && hasAnnotation(Parameter, AnnotationActorEntries);
+        given(Arguments[k], std::move(View));
+      }
     }
     bool VisitCallExpr(CallExpr *Call) {
       const FunctionDecl *Callee = Call->getDirectCallee();
-      if (!foreign(Callee))
-        return true;
+      const FunctionProtoType *Prototype = nullptr;
+      if (!Callee) {
+        // A call through a pointer or a reference: its type's parameters,
+        // nothing that verifies them.
+        const QualType CalleeType = Call->getCallee()->getType();
+        const QualType FunctionType =
+            CalleeType->isPointerType() ? CalleeType->getPointeeType()
+            : CalleeType->isMemberFunctionPointerType()
+                ? CalleeType->castAs<MemberPointerType>()->getPointeeType()
+                : CalleeType;
+        Prototype = FunctionType->getAs<FunctionProtoType>();
+        if (!Prototype)
+          return true;
+      }
       llvm::ArrayRef<const Expr *> Arguments(Call->getArgs(),
                                              Call->getNumArgs());
       // The object of a non-const member function.
-      if (const auto *Method = dyn_cast<CXXMethodDecl>(Callee);
+      if (const auto *Method = dyn_cast_or_null<CXXMethodDecl>(Callee);
           Method && Method->isImplicitObjectMemberFunction()) {
         const Expr *Object = nullptr;
         if (const auto *MemberCall = dyn_cast<CXXMemberCallExpr>(Call))
@@ -11021,17 +11041,31 @@ std::vector<CForeignView> foreignViews(const Decl *Outer, ASTContext &Context) {
           Object = Arguments.front();
           Arguments = Arguments.drop_front();
         }
-        if (Object && !Method->isConst())
-          given(Object);
+        if (Object && !Method->isConst()) {
+          CForeignView View;
+          View.bUnverifiedCode = unverified(Method);
+          // A member function of the object's own class (or a base of it).
+          const CXXRecordDecl *ObjectClass =
+              Object->getType()->isPointerType()
+                  ? Object->getType()->getPointeeCXXRecordDecl()
+                  : Object->getType()->getAsCXXRecordDecl();
+          View.bOwnFunction =
+              ObjectClass &&
+              (ObjectClass->getCanonicalDecl() ==
+                   Method->getParent()->getCanonicalDecl() ||
+               (ObjectClass->hasDefinition() &&
+                ObjectClass->isDerivedFrom(Method->getParent())));
+          given(Object, std::move(View));
+        }
       }
-      arguments(Callee, Arguments);
+      arguments(Callee, Prototype, Arguments);
       return true;
     }
     bool VisitCXXConstructExpr(CXXConstructExpr *Construct) {
       const CXXConstructorDecl *Constructor = Construct->getConstructor();
-      if (foreign(Constructor))
-        arguments(Constructor, llvm::ArrayRef<const Expr *>(
-                                   Construct->getArgs(), Construct->getNumArgs()));
+      arguments(Constructor, nullptr,
+                llvm::ArrayRef<const Expr *>(Construct->getArgs(),
+                                             Construct->getNumArgs()));
       return true;
     }
   } Walk(Context, Actor);

@@ -641,7 +641,11 @@ Options
    function or conversion of its own called on it, which runs it there, or
    a discarded expression statement; not the value of a statement
    expression, nor the right side of an assignment, ``_H.m_Bound =
-   Actor(...)``, which keep it) or copies
+   Actor(...)``, which keep it, nor an argument of a free or static
+   function whose parameter can keep it by its declaration: by value, an
+   rvalue or forwarding reference, not declared
+   ``DMibRunsGivenFunctionInPlace``; a reference to const keeps it only when
+   declared ``DMibKeepsArgument``) or copies
    its arguments: a bound call kept as itself, ``auto Call = Actor(&C::f,
    _f); return Call;`` or returned from an ``auto`` function, holds a
    reference to the keeper's own parameter and lets it go, also kept in

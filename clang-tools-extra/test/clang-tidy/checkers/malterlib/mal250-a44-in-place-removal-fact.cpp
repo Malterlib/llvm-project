@@ -70,8 +70,10 @@ namespace NB
 // CHECK-MESSAGES-DEF: :[[@LINE-1]]:55: warning: 'mp_List' is given here by non-const reference or pointer to{{.*}}
 		void fK08(int _Key) { CE *p = mp_List.f_Find(_Key); fg_Visit(_Key, [&](int) { fg_ClearList(mp_List); mp_pCurrent = p; }); } // W given to another function
 // CHECK-MESSAGES-DEF: :[[@LINE-1]]:81: warning: 'mp_List' is given here by non-const reference or pointer to{{.*}}
+// CHECK-MESSAGES-DEF: :[[@LINE-2]]:118: warning: 'mp_pCurrent' is declared to point to an entry of 'mp_List' {{.*}}
 		void fK08b(int _Key) { CE *p = mp_List.f_Find(_Key); fg_ClearList(mp_List); fg_Visit(_Key, [&](int) { mp_pCurrent = p; }); } // W
 // CHECK-MESSAGES-DEF: :[[@LINE-1]]:56: warning: 'mp_List' is given here by non-const reference or pointer to{{.*}}
+// CHECK-MESSAGES-DEF: :[[@LINE-2]]:119: warning: 'mp_pCurrent' is declared to point to an entry of 'mp_List' {{.*}}
 		void fK08c(int _Key) { CE *p = mp_List.f_Find(_Key); fg_Visit(CRemover{mp_List, _Key}.f_Key(), [&](int) { mp_pCurrent = p; }); } // W destructor of a temporary (runs after the call: correct?)
 // CHECK-MESSAGES-DEF: :[[@LINE-1]]:74: warning: 'mp_List' is kept here in the member 'm_L', through which it{{.*}}
 		void fK08d(int _Key) { CE *p = mp_List.f_Find(_Key); fg_Visit(_Key, [&](int) { CRemover{mp_List, _Key}; mp_pCurrent = p; }); } // W
@@ -80,10 +82,12 @@ namespace NB
 // CHECK-MESSAGES-DEF: :[[@LINE-1]]:74: warning: 'mp_List' is declared to lose entries only in Destroy, but i{{.*}}
 		void fK11(int _Key) { CE *p = mp_List.f_Find(_Key); fg_Visit(_Key, [&](int) { TCList<CE> Taken = fg_Move(mp_List); mp_pCurrent = p; }); } // W
 // CHECK-MESSAGES-DEF: :[[@LINE-1]]:100: warning: 'mp_List' is declared to lose entries only in Destroy, but i{{.*}}
+// CHECK-MESSAGES-DEF: :[[@LINE-2]]:132: warning: 'mp_pCurrent' is declared to point to an entry of 'mp_List' {{.*}}
 		void fP12(int _Key) { CE *p = mp_List.f_Find(_Key); fg_Swap(mp_List, mp_Other); mp_pCurrent = p; } // W
 // CHECK-MESSAGES-DEF: :[[@LINE-1]]:55: warning: 'mp_List' is given here by non-const reference or pointer to{{.*}}
 		void fK12(int _Key) { CE *p = mp_List.f_Find(_Key); fg_Visit(_Key, [&](int) { fg_Swap(mp_List, mp_Other); mp_pCurrent = p; }); } // W
 // CHECK-MESSAGES-DEF: :[[@LINE-1]]:81: warning: 'mp_List' is given here by non-const reference or pointer to{{.*}}
+// CHECK-MESSAGES-DEF: :[[@LINE-2]]:123: warning: 'mp_pCurrent' is declared to point to an entry of 'mp_List' {{.*}}
 		void fK13(int _Key) { CE *p = mp_List.f_Find(_Key); fg_Visit(_Key, [&](int) { mp_List = {}; mp_pCurrent = p; }); } // W
 // CHECK-MESSAGES-DEF: :[[@LINE-1]]:81: warning: 'mp_List' is declared to lose entries only in Destroy, but i{{.*}}
 		void fK14(int _Key) { CE *p = mp_List.f_Find(_Key); mp_List = fg_Move(mp_Other); fg_Visit(_Key, [&](int) { mp_pCurrent = p; }); } // W
@@ -96,6 +100,7 @@ namespace NB
 // CHECK-MESSAGES-DEF: :[[@LINE-1]]:81: warning: 'mp_List' is declared to lose entries only in Destroy, but i{{.*}}
 		void fK18(int _Key) { CE *p = mp_List.f_Find(_Key); fg_Visit(_Key, [&](int) { [](TCList<CE> &L) { L.f_Clear(); }(mp_List); mp_pCurrent = p; }); } // W
 // CHECK-MESSAGES-DEF: :[[@LINE-1]]:101: warning: 'mp_List' is declared to lose entries only in Destroy, but i{{.*}}
+// CHECK-MESSAGES-DEF: :[[@LINE-2]]:140: warning: 'mp_pCurrent' is declared to point to an entry of 'mp_List' {{.*}}
 // (The report in the other function of the line, the closure or its maker: a closure is a function of its own.)
 		void fP18(int _Key) { CE *p = mp_List.f_Find(_Key); [](TCList<CE> &L) { L.f_Clear(); }(mp_List); mp_pCurrent = p; } // W
 // CHECK-MESSAGES-DEF: :[[@LINE-1]]:75: warning: 'mp_List' is declared to lose entries only in Destroy, but i{{.*}}

@@ -632,19 +632,31 @@ inline constexpr unsigned ConstResultBit = 29;
 inline constexpr unsigned ConstTargetBit = 30;
 inline constexpr unsigned ConstSelfBit = 31;
 
-/// A non-const view given to FOREIGN code anywhere in a function's whole
-/// definition, every closure written in it included (foreignViews): to a
-/// callee without a visible body declared in a system header, code the
-/// checks never verify (the SystemHeaderCode exclusion), which can remove
-/// from a collection member the entry credits rely on without any check
-/// seeing it (CONTRACTS.md §2.3, the narrow condition of the entry credits).
-/// A callee the checks own is compiled with them where its body is, which
-/// reports its removals there.
+/// A non-const view given to a call anywhere in a function's whole
+/// definition, every closure written in it included (foreignViews), with
+/// what the receiving declaration says (CONTRACTS.md §2.3, the narrow
+/// condition of the entry credits, decided by the declaration since
+/// Assignment 91): the actor or a holder of a collection member is given
+/// with the type that declares the member's annotation, so code the checks
+/// verify judges its removals where it is written; a collection member
+/// itself, or a part of it, given to a parameter loses the annotation
+/// unless that parameter is declared `DMibActorEntries` too.
 struct CForeignView {
   /// The data members named from the object the function acts on, outermost
   /// first, `mp_State.mp_List`; none: that object itself, `*this`.
   llvm::SmallVector<const FieldDecl *, 2> Fields;
   SourceLocation Location;
+  /// The callee is declared in a system header, code the checks never
+  /// verify (the SystemHeaderCode exclusion), or isn't known (a call
+  /// through a pointer): nothing given to it keeps an annotation.
+  bool bUnverifiedCode = false;
+  /// The view is the object of a member function of the class of what it
+  /// views: that class's own code (a listed container's functions are
+  /// decided by the lists where they are called).
+  bool bOwnFunction = false;
+  /// The receiving parameter is declared `DMibActorEntries`: the callee's
+  /// removals through it are judged in its body.
+  bool bAnnotatedParameter = false;
 };
 
 /// A view formed outside any instruction: discarded by a cast to `void`

@@ -36,7 +36,8 @@ TCFuture<int> fg_Awaited(TCActor<CRunner> _Actor, DMibKeepsGivenFunction CCallab
 TCFuture<int> fg_Called(TCActor<CRunner> _Actor, DMibKeepsGivenFunction CCallable _f) { return _Actor(&CRunner::f_Kept, fg_Move(_f)).f_Call(); } // C: f_Call of its own
 TCFuture<int> fg_Converted(TCActor<CRunner> _Actor, DMibKeepsGivenFunction CCallable _f) { return _Actor(&CRunner::f_Kept, fg_Move(_f)); } // C: its conversion to a future
 TCFuture<int> fg_Discarded(TCActor<CRunner> _Actor, DMibKeepsGivenFunction CCallable _f) { _Actor(&CRunner::f_Kept, fg_Move(_f)); co_return 0; } // C: a discarded expression statement
-void fg_GivenOn(TCActor<CRunner> _Actor, DMibKeepsGivenFunction CCallable _f) { fg_TakeBound(_Actor(&CRunner::f_Kept, fg_Move(_f))); } // C: given to a free function, round 356's stated limit (a free function that keeps what it is given isn't seen)
+void fg_GivenOn(TCActor<CRunner> _Actor, DMibKeepsGivenFunction CCallable _f) { fg_TakeBound(_Actor(&CRunner::f_Kept, fg_Move(_f))); } // W (Assignment 91 item 1b): given to a free function's rvalue reference parameter, which can keep it, by its declaration
+// CHECK-MESSAGES: :[[@LINE-1]]:119: warning: 'fg_GivenOn' is declared to keep the callable it is given (D{{.*}}
 // Round 360, keeps-function finding 3: round 358's refusal is for actor calls
 // only; another operator of the handle's class is judged by C1(d).
 TCFuture<int> fg_ActorSlash(TCActor<CActor> _Actor, DMibKeepsGivenFunction CCallable _f) { return _Actor / fg_Move(_f); } // C (reported by c394e821a4bb): TCActor's operator /, not an actor call

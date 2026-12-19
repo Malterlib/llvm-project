@@ -32,7 +32,8 @@ int fg_V7(TCActor<CRunnerD> _Actor, DMibKeepsGivenFunction CRunD _f) { auto &&Ca
 // CHECK-MESSAGES-NEW: :[[@LINE-1]]:115: warning: 'fg_V7' is declared to keep the callable it is given (DMibKeepsGivenFunction), but '_f' ca{{.*}}
 int fg_V8(TCActor<CRunnerD> _Actor, DMibKeepsGivenFunction CRunD _f) { auto &&Call = _Actor(&CRunnerD::f_RunKept, fg_Move(_f)); fg_Detach(fg_Move(Call)); return 0; } // W
 // CHECK-MESSAGES-NEW: :[[@LINE-1]]:115: warning: 'fg_V8' is declared to keep the callable it is given (DMibKeepsGivenFunction), but '_f' ca{{.*}}
-int fg_V9(TCActor<CRunnerD> _Actor, DMibKeepsGivenFunction CRunD _f) { fg_DetachValue(_Actor(&CRunnerD::f_RunKept, fg_Move(_f))); return 0; } // C (a temporary of its full expression: C1 (e), a shared gap the audit names)
+int fg_V9(TCActor<CRunnerD> _Actor, DMibKeepsGivenFunction CRunD _f) { fg_DetachValue(_Actor(&CRunnerD::f_RunKept, fg_Move(_f))); return 0; } // W (Assignment 91 item 1b: given by value to a free function, which can keep it: decided by the parameter's declaration)
+// CHECK-MESSAGES-NEW: :[[@LINE-1]]:116: warning: 'fg_V9' is declared to keep the callable it is given (DMibKe{{.*}}
 TCFuture<int> fg_V10(TCActor<CRunnerD> _Actor, DMibKeepsGivenFunction CRunD _f) { auto &&Call = _Actor(&CRunnerD::f_RunKept, fg_Move(_f)); co_return co_await fg_Move(Call); } // W (kept: as the old engine; correct by meaning)
 // CHECK-MESSAGES-NEW: :[[@LINE-1]]:126: warning: 'fg_V10' is declared to keep the callable it is given (DMibKeepsGivenFunction), but '_f' c{{.*}}
 int fg_V11(TCActor<CRunnerD> _Actor, DMibKeepsGivenFunction CRunD _f) { CCall Call = _Actor(&CRunnerD::f_RunKept, fg_Move(_f)); fg_DetachValue(fg_Move(Call)); return 0; } // W (a local)

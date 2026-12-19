@@ -20,6 +20,7 @@
 #include "TypeSummary.h"
 #include "clang/AST/ASTLambda.h"
 #include "clang/AST/DeclCXX.h"
+#include "clang/Basic/Builtins.h"
 #include "llvm/ADT/DenseSet.h"
 #include "llvm/ADT/ScopeExit.h"
 #include "llvm/Support/SaveAndRestore.h"
@@ -2493,8 +2494,9 @@ private:
   /// Whether the root may remove from Member where nothing reports it: by the
   /// phase rule's own test (CCaptureCredits::RemovesFrom: a function of
   /// Member's removal phases, the constructor or destructor of its class, a
-  /// function that removes from it by its own fresh key), or through foreign
-  /// code (givenToForeignCode). There the entry credits credit none
+  /// function that removes from it by its own fresh key), or where a view of
+  /// it is given to a declaration that doesn't keep its annotation
+  /// (givenToForeignCode). There the entry credits credit none
   /// (CONTRACTS.md §2.3).
   bool removesFromMember(const CEntryOf &Expected) const;
   /// Whether \p Method, a member function of an iterator or handle of Member
@@ -3402,13 +3404,50 @@ bool CVerification::kept(const COperand &Object,
                      (Callee->getIdentifier() &&
                       Callee->getName() == "await_transform")))
         continue;
-      // An argument of a free function keeps nothing (a stated limit); of a
-      // member function, what keeps it is what holds it after the call: the
-      // object, when its type holds or can refer to it and the object is
+      // An argument of a free or static function (or an explicit object):
+      // by the parameter's declaration (Assignment 91). A recognised move or
+      // forward gives it back; a reference or pointer to const keeps nothing
+      // unless declared `DMibKeepsArgument` (the axiom); a parameter declared
+      // `DMibRunsGivenFunctionInPlace` runs it during the call; anything else
+      // (by value, an rvalue or forwarding reference, a non-const view, a
+      // C-variadic argument) can keep it. What the call gives is followed as
+      // the object's own call is.
+      if (!Method || !Method->isImplicitObjectMemberFunction()) {
+        if (!Callee)
+          return true;
+        if (Callee->getNumParams() == 1 && Use.Operand == 0 &&
+            (isListedMoveOrForward(Callee) ||
+             Callee->getBuiltinID() == Builtin::BImove ||
+             Callee->getBuiltinID() == Builtin::BIforward ||
+             Callee->getBuiltinID() == Builtin::BImove_if_noexcept ||
+             Callee->getBuiltinID() == Builtin::BIforward_like ||
+             Callee->getBuiltinID() == Builtin::BIas_const)) {
+          if (kept(User.Target, Seen))
+            return true;
+          continue;
+        }
+        if (Use.Operand >= Callee->getNumParams())
+          return true;
+        const ParmVarDecl *Parameter = Callee->getParamDecl(Use.Operand);
+        const QualType Type = Parameter->getType();
+        const bool bConstView =
+            (Type->isReferenceType() || Type->isPointerType()) &&
+            Type->getPointeeType().isConstQualified();
+        if (bConstView ? keepsArgument(Callee, Use.Operand)
+                       : !hasAnnotation(Parameter,
+                                        AnnotationRunsGivenFunctionInPlace))
+          return true;
+        if (holds(Callee->getReturnType(), Made.Type) &&
+            kept(User.Target, Seen))
+          return true;
+        continue;
+      }
+      // Of a member function, what keeps it is what holds it after the call:
+      // the object, when its type holds or can refer to it and the object is
       // kept itself (a temporary of the same full expression isn't), and
       // what the call gives, followed as the object's own call is (`+` of
       // two bound calls gives a pack holding both).
-      if (!Method || Method->isStatic())
+      if (Method->isStatic())
         continue;
       if (holds(Context.getCanonicalTagType(Method->getParent()), Made.Type) &&
           (User.Operands.empty() ||
@@ -4345,13 +4384,22 @@ bool CVerification::givenToForeignCode(const CEntryOf &Expected) const {
       Path.push_back(Step.Declaration);
   Path.push_back(Expected.Of);
   // The object itself, a holder of the Member on its path, the Member, or a
-  // part of it: one sequence of members starts the other.
+  // part of it: one sequence of members starts the other. By the receiving
+  // declaration: the object or a holder keeps the annotation in its type,
+  // unless the code it is given to is code no check verifies; the Member or
+  // a part of it keeps it only as the object of its own class's function (the
+  // lists decide those where they are called) or in a parameter declared
+  // `DMibActorEntries`.
   return llvm::any_of(*Views, [&](const CForeignView &View) {
     const size_t Common = std::min(View.Fields.size(), Path.size());
     for (size_t i = 0; i < Common; ++i)
       if (View.Fields[i] != Path[i])
         return false;
-    return true;
+    if (View.bUnverifiedCode)
+      return true;
+    if (View.Fields.size() < Path.size())
+      return false;
+    return !View.bOwnFunction && !View.bAnnotatedParameter;
   });
 }
 

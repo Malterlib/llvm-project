@@ -20,6 +20,7 @@ TCFuture<int> fg_Kept(TCActor<CApp> _App)
 	auto const &Bound2 = _App(&CApp::f_Do, &g_Plain); // W
 // CHECK-MESSAGES-NEW: :[[@LINE-1]]:41: warning: '_p' is declared to point to what has static storage duration (DMibStaticStorage), but wha{{.*}}
 	auto &&Bound3 = _App(&CApp::f_Do, g_pAnnotated); // C (an lvalue naming an annotated declaration)
-	fg_DetachValue(_App(&CApp::f_Do, &g_Plain)); // C (a temporary of its full expression)
+	fg_DetachValue(_App(&CApp::f_Do, &g_Plain)); // W (Assignment 91 item 1b: given by value to a free function, which can keep it)
+// CHECK-MESSAGES-NEW: :[[@LINE-1]]:35: warning: '_p' is declared to point to what has static storage duratio{{.*}}
 	co_return co_await fg_Move(Bound);
 }
