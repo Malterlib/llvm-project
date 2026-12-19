@@ -11031,9 +11031,46 @@ enum class EInPlaceHolder {
   Called,
   /// Given to a parameter declared DMibRunsGivenFunctionInPlace.
   GivenInPlace,
-  /// The initializer of a local variable of the body it is written in.
+  /// The initializer of a local variable of the body it is written in, or
+  /// what is assigned to one (assignedHolder).
   Local,
 };
+
+/// The local variable \p Given (a closure, or a name of what holds one) is
+/// assigned to, through what only makes or keeps the closure object (a
+/// conversion into the variable's type): `fRecursive = fFind;`,
+/// `fRecursive = [&] {...};` with a local `TCFunction fRecursive`. The
+/// assignment keeps a copy in that local as its initializer would; null when
+/// \p Given is anything else or the variable isn't a local object (a
+/// reference, a pointer, a static).
+static const VarDecl *assignedHolder(const Expr *Given, ASTContext &Context) {
+  for (int Depth = 0; Given && Depth < 8; ++Depth) {
+    const auto Parents = Context.getParents(*Given);
+    if (Parents.size() != 1)
+      return nullptr;
+    const auto *Made = Parents[0].get<Expr>();
+    if (const auto *Assign = dyn_cast_or_null<CXXOperatorCallExpr>(Made)) {
+      if (Assign->getOperator() != OO_Equal || Assign->getNumArgs() != 2 ||
+          Assign->getArg(1) != Given)
+        return nullptr;
+      const auto *Named =
+          dyn_cast<DeclRefExpr>(Assign->getArg(0)->IgnoreParenImpCasts());
+      const auto *Local = Named ? dyn_cast<VarDecl>(Named->getDecl()) : nullptr;
+      if (!Local || !Local->isLocalVarDecl() || Local->isStaticLocal() ||
+          Local->getType()->isReferenceType() ||
+          Local->getType()->isPointerType())
+        return nullptr;
+      const auto *Function = dyn_cast<FunctionDecl>(Local->getDeclContext());
+      return Function && Function->getBody() ? Local : nullptr;
+    }
+    if (!Made ||
+        !isa<MaterializeTemporaryExpr, CXXBindTemporaryExpr, ImplicitCastExpr,
+             ParenExpr, CXXConstructExpr, CXXFunctionalCastExpr>(Made))
+      return nullptr;
+    Given = Made;
+  }
+  return nullptr;
+}
 
 /// A name of what holds a closure: where it is, and whether it is used as
 /// a closure in place may be.
@@ -11051,6 +11088,31 @@ struct CInPlaceUse {
 struct CInPlaceOfFunction {
   llvm::DenseMap<const LambdaExpr *, bool> InPlace;
 };
+
+/// Whether \p Name is the object an assignment stores into, a statement of
+/// a block whose result is discarded (`fRecursive = fFind;`): what it held is
+/// replaced, nothing of it is given.
+static bool assignedObject(const Expr *Name, ASTContext &Context) {
+  const auto Parents = Context.getParents(*Name);
+  const auto *Assign =
+      Parents.size() == 1 ? Parents[0].get<CXXOperatorCallExpr>() : nullptr;
+  if (!Assign || Assign->getOperator() != OO_Equal ||
+      Assign->getNumArgs() != 2 || Assign->getArg(0) != Name)
+    return false;
+  const Expr *Result = Assign;
+  for (int Depth = 0; Depth < 4; ++Depth) {
+    const auto Above = Context.getParents(*Result);
+    if (Above.size() != 1)
+      return false;
+    if (const auto *Cleanups = Above[0].get<ExprWithCleanups>()) {
+      Result = Cleanups;
+      continue;
+    }
+    // (A statement of a block: not `return fRecursive = ...;`.)
+    return Above[0].get<CompoundStmt>() != nullptr;
+  }
+  return false;
+}
 
 /// The analyses of calledOnlyInPlace, by function and by whether a generic
 /// lambda's call operator is followed into the template's pattern instead of
@@ -11108,6 +11170,9 @@ inPlaceHolder(const LambdaExpr *Lambda, ASTContext &Context) {
       break;
     const auto *Made = Node.get<Expr>();
     if (const auto *Call = dyn_cast_or_null<CallExpr>(Made)) {
+      // (Assigned to a local, which keeps it as an initializer would.)
+      if (const VarDecl *Assigned = assignedHolder(Given, Context))
+        return {EInPlaceHolder::Local, Assigned};
       const FunctionDecl *Callee = Call->getDirectCallee();
       const bool bOperator = isa<CXXOperatorCallExpr>(Call) &&
                              isa_and_nonnull<CXXMethodDecl>(Callee);
@@ -11219,9 +11284,15 @@ static CInPlaceOfFunction inPlaceOf(const FunctionDecl *Function,
   struct CWalk : TCVisitOnce<CWalk> {
     ASTContext &Context;
     bool bPatterns;
-    /// The names to record (the second walk), by declaration.
-    const llvm::DenseMap<const ValueDecl *, const LambdaExpr *> *Names =
+    /// The names to record (the second walk), by declaration, each with the
+    /// closures it may hold.
+    const llvm::DenseMap<const ValueDecl *,
+                         llvm::SmallVector<const LambdaExpr *, 1>> *Names =
         nullptr;
+    /// The first walk: each local variable a name of another is assigned to
+    /// (assignedHolder), by the name's declaration.
+    llvm::SmallVector<std::pair<const ValueDecl *, const VarDecl *>, 2>
+        Assigned;
     llvm::SmallVector<const LambdaExpr *, 8> Lambdas;
     llvm::DenseMap<const ValueDecl *, llvm::SmallVector<CInPlaceUse, 4>> Uses;
     /// The closures whose body is being walked, each with the function that
@@ -11276,11 +11347,18 @@ static CInPlaceOfFunction inPlaceOf(const FunctionDecl *Function,
       return true;
     }
     bool VisitDeclRefExpr(DeclRefExpr *E) {
-      if (!Names || !Names->contains(E->getDecl()))
+      if (!Names) {
+        if (const VarDecl *Holder = assignedHolder(E, Context))
+          Assigned.push_back({E->getDecl(), Holder});
+        return true;
+      }
+      if (!Names->contains(E->getDecl()))
         return true;
       const ValueDecl *Name = E->getDecl();
       CInPlaceUse Use;
-      Use.bAccepted = CaptureOf || calledName(E, Context);
+      // (Assigned to a local: a name of the closure too, whose uses decide.)
+      Use.bAccepted = CaptureOf || calledName(E, Context) ||
+                      assignedHolder(E, Context) || assignedObject(E, Context);
       // The closures between the function the name is declared in and the
       // name.
       const DeclContext *Declared = Name->getDeclContext();
@@ -11320,23 +11398,44 @@ static CInPlaceOfFunction inPlaceOf(const FunctionDecl *Function,
   // How each is held, and the names of what holds it: the local, and its
   // call operator's explicit object parameter (the closure itself, in its
   // body).
-  llvm::DenseMap<const ValueDecl *, const LambdaExpr *> Names;
+  llvm::DenseMap<const ValueDecl *, llvm::SmallVector<const LambdaExpr *, 1>>
+      Names;
+  auto Name = [&](const ValueDecl *Of, const LambdaExpr *Lambda) {
+    auto &Lambdas = Names[Of];
+    if (llvm::is_contained(Lambdas, Lambda))
+      return false;
+    Lambdas.push_back(Lambda);
+    return true;
+  };
   for (const LambdaExpr *Lambda : Walk.Lambdas) {
     const auto [Holder, Local] = inPlaceHolder(Lambda, Context);
     Result.InPlace[Lambda] = Holder != EInPlaceHolder::None;
     if (Holder == EInPlaceHolder::None)
       continue;
     if (Local)
-      Names[Local] = Lambda;
+      Name(Local, Lambda);
     const CXXMethodDecl *Operator = Lambda->getCallOperator();
     if (!Operator || !Operator->isExplicitObjectMemberFunction())
       continue;
-    Names[Operator->getParamDecl(0)] = Lambda;
+    Name(Operator->getParamDecl(0), Lambda);
     if (const FunctionTemplateDecl *Generic =
             Lambda->getDependentCallOperator())
       for (const FunctionDecl *Each : snapshotOf(Generic->specializations()))
         if (Each->getNumParams() > 0)
-          Names[Each->getParamDecl(0)] = Lambda;
+          Name(Each->getParamDecl(0), Lambda);
+  }
+  // A local a name is assigned to holds what that name holds (a recursion
+  // through a local `TCFunction` assigned after the closure is made).
+  for (bool bChanged = !Walk.Assigned.empty(); bChanged;) {
+    bChanged = false;
+    for (const auto &[From, To] : Walk.Assigned) {
+      const auto It = Names.find(From);
+      if (It == Names.end())
+        continue;
+      const llvm::SmallVector<const LambdaExpr *, 1> Held = It->second;
+      for (const LambdaExpr *Lambda : Held)
+        bChanged |= Name(To, Lambda);
+    }
   }
   if (Names.empty())
     return Result;
@@ -11349,21 +11448,23 @@ static CInPlaceOfFunction inPlaceOf(const FunctionDecl *Function,
   // the whole cycle is.
   for (bool bChanged = true; bChanged;) {
     bChanged = false;
-    for (const auto &[Name, Lambda] : Names) {
-      bool &bInPlace = Result.InPlace[Lambda];
-      if (!bInPlace)
-        continue;
-      const auto It = Uses.Uses.find(Name);
+    for (const auto &[Held, Lambdas] : Names) {
+      const auto It = Uses.Uses.find(Held);
       if (It == Uses.Uses.end())
         continue;
-      for (const CInPlaceUse &Use : It->second)
-        if (!Use.bAccepted ||
-            llvm::any_of(Use.Within, [&](const LambdaExpr *Within) {
-              return !Result.InPlace.lookup(Within);
-            })) {
+      const bool bAccepted =
+          llvm::all_of(It->second, [&](const CInPlaceUse &Use) {
+            return Use.bAccepted &&
+                   llvm::none_of(Use.Within, [&](const LambdaExpr *Within) {
+                     return !Result.InPlace.lookup(Within);
+                   });
+          });
+      if (bAccepted)
+        continue;
+      for (const LambdaExpr *Lambda : Lambdas)
+        if (bool &bInPlace = Result.InPlace[Lambda]) {
           bInPlace = false;
           bChanged = true;
-          break;
         }
     }
   }

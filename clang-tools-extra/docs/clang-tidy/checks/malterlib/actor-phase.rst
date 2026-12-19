@@ -1902,7 +1902,10 @@ rules of the checks analyse such a function as they do without this rule.
    it is an address made an integer by a cast written there. A closure that
    captures it keeps it only when it leaves: one called where it is written,
    kept in a local and only called there (also from a closure that is itself
-   in place), given to a parameter declared
+   in place, also through its call operator named, ``f.operator ()(...)``;
+   a local it is assigned to, ``fRecursive = fFind;`` with a local
+   ``TCFunction fRecursive``, as a statement, is a local that holds it, whose
+   uses decide alike), given to a parameter declared
    ``DMibRunsGivenFunctionInPlace``, or run by a scope exit when the scope
    ends doesn't; a coroutine closure leaves unless it is awaited to
    completion where it is called (called where written, or kept in a local

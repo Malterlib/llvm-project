@@ -195,6 +195,15 @@ int c20(CS const &_p) { return [&](this auto &&_fSelf, int _n) -> int { return _
 int c21(CS const &_p) { NMib::NFunction::TCFunction<int (int)> fRec = [&](int _n) -> int { return _n ? fRec(_n - 1) : (_p.m_p ? 1 : 0); }; return fRec(3); } // C a cycle through a local TCFunction
 void c22(CS const &_p) { NMib::NFunction::TCFunction<int (int)> fRec = [&](int _n) -> int { fg_KeepFunction(fRec); return _p.m_p ? 1 : 0; }; fRec(3); } // W it gives itself away
 // CHECK-MESSAGES-KEPT: :[[@LINE-1]]:73: warning: '_p' is given by reference to const{{.*}}is kept here{{.*}}
+int c22a(CS const &_p) { auto fRec = [&](this auto &&_fSelf, int _n) -> int { return _p.m_p ? _n : 0; }; return fRec.operator ()(3); } // C deducing this, called by naming its call operator
+int c22b(CS const &_p) { auto fRec = [&](this auto &&_fSelf, int _n) -> int { return _n ? _fSelf.operator ()(_n - 1) : (_p.m_p ? 1 : 0); }; return fRec(3); } // C the same through its explicit object
+int c22c(CS const &_p) { NMib::NFunction::TCFunction<int (int)> fRec; auto fFind = [&](int _n) -> int { return _n ? fRec(_n - 1) : (_p.m_p ? 1 : 0); }; fRec = fFind; return fFind(3); } // C a cycle through a local TCFunction assigned the closure's local
+int c22d(CS const &_p) { NMib::NFunction::TCFunction<int (int)> fRec; fRec = [&](int _n) -> int { return _n ? fRec(_n - 1) : (_p.m_p ? 1 : 0); }; return fRec(3); } // C a local TCFunction assigned the closure
+struct CFunctionHolder { NMib::NFunction::TCFunction<int (int)> m_fFunction; };
+void c22e(CS const &_p, CFunctionHolder &o_Holder) { NMib::NFunction::TCFunction<int (int)> fRec; auto fFind = [&](int _n) -> int { return _p.m_p ? _n : 0; }; fRec = fFind; o_Holder.m_fFunction = fRec; } // W the local it is assigned to is stored
+// CHECK-MESSAGES-KEPT: :[[@LINE-1]]:113: warning: '_p' is given by reference to const{{.*}}is kept here{{.*}}
+NMib::NFunction::TCFunction<int (int)> c22f(CS const &_p) { NMib::NFunction::TCFunction<int (int)> fRec; return fRec = [&](int _n) -> int { return _p.m_p ? _n : 0; }; } // W the assignment's result is returned
+// CHECK-MESSAGES-KEPT: :[[@LINE-1]]:121: warning: '_p' is given by reference to const{{.*}}is kept here{{.*}}
 template <typename tf_CType> int c23(CS const &_p, tf_CType _n) { auto fA = [&]() -> int { return _p.m_p ? 1 : 0; }; auto fB = [&]() -> int { return fA() + _n; }; return fB(); } // C in an instantiation
 int c23i(CS const &_p) { return c23(_p, 1); }
 NMib::NConcurrency::TCFuture<int> c24(CS const &_p) { auto fDo = [&]() -> NMib::NConcurrency::TCFuture<int> { co_return _p.m_p ? 1 : 0; }; auto fOuter = [&]() { (void)fDo(); }; fOuter(); co_return 0; } // W a coroutine lambda isn't in place
