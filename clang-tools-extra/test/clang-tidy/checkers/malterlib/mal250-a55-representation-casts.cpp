@@ -46,8 +46,7 @@ namespace NRepresentationCasts
 // CHECK-MESSAGES: :[[@LINE-1]]:27: warning: 'm_Items' is declared to lose entries only in Destroy, but what holds it is converted to an address of no class here without the authority of those phases on its own object (names rule N2)
 		void f_R09() { reinterpret_cast<CBytes &>(mp_State).m_Bytes[0] = 0; } // W: the object reinterpreted, a reference
 // CHECK-MESSAGES: :[[@LINE-1]]:18: warning: 'm_Items' is declared to lose entries only in Destroy, but what holds it is converted to an address of another class here without the authority of those phases on its own object (names rule N2)
-		void f_C01() { auto *pState = &mp_State; pState = nullptr; g_Kept = reinterpret_cast<uintptr>(pState); } // C: pointed elsewhere // STOPPED (the switch): the local rule reports it; the mark says C
-// CHECK-MESSAGES: :[[@LINE-1]]:71: warning: 'm_Items' is declared to lose entries only in Destroy, but what holds it is converted to an address of no class here without the authority of those phases on its own object (names rule N2)
+		void f_C01() { auto *pState = &mp_State; pState = nullptr; g_Kept = reinterpret_cast<uintptr>(pState); } // C: pointed elsewhere [impl85 R3 section 10 (a re-pointed local): null on every way, the conversion acts on no object]
 		void f_C02() { g_Kept = std::bit_cast<uintptr>(&mp_State.m_Other); } // C: not a holder
 		void f_C03() { CState const *pState = &mp_State; g_Kept = static_cast<uintptr>(pState != nullptr); } // C: a test
 		void f_C04() { CState *pState = std::launder(&mp_State); pState->m_Other = 1; } // C: the same object, followed

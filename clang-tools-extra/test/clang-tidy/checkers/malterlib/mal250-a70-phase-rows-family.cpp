@@ -187,7 +187,7 @@ namespace NV
 		void const *fp_Raw() const { return &mp_Items; }
 		void f_V1()
 		{
-			auto Copy = *static_cast<NMib::NContainer::TCMap<int, int> *>(const_cast<void *>(fp_Raw())); // C // STOPPED (the switch): the local rule reports it; the mark says C
+			auto Copy = *static_cast<NMib::NContainer::TCMap<int, int> *>(const_cast<void *>(fp_Raw())); // W (the conversion; the copy itself reads) [impl85 R3 section 10 (a const view of bytes made a collection): reported where it is converted, whatever is done after; C before]
 // CHECK-MESSAGES: :[[@LINE-1]]:17: warning: a pointer to no class is made here a changeable collection, which the names rule can't follow to its name (names rule N1f)
 			(void)Copy;
 		}

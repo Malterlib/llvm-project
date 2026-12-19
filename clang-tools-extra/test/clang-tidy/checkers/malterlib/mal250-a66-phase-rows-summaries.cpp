@@ -56,10 +56,10 @@ struct CApp : CPhaseActor
 	// Conversions inside a callee with a body, of what it is given: at the call, of the argument.
 	void f_X1() { CMap const *pItems = &mp_Items; (void)fg_BitCast<unsigned long>(pItems); } // W
 // CHECK-MESSAGES: :[[@LINE-1]]:80: warning: 'mp_Items' is declared to lose entries only in Destroy, but a view of it is converted or written as bytes here by 'fg_BitCast' (names rule N1f)
-	void f_X2() { (void)fg_AddressBits(&mp_Items); } // W // STOPPED (the switch): the earlier implementation reported it; the local rule does not
+	void f_X2() { (void)fg_AddressBits(&mp_Items); } // C [impl85 R3 section 10 (Decided not defects): an address given as void const * is a const view given to a declaration taking a pointer to const; W before, the coordinator confirmed]
 	void f_X3() { (void)fg_AddressConstVoid(&mp_Items); } // C
-	void f_X4() { (void)fg_Hash(&mp_Items); } // W // STOPPED (the switch): the earlier implementation reported it; the local rule does not
-	void f_X5() { (void)fg_AddressBits(&mp_State); } // W // STOPPED (the switch): the earlier implementation reported it; the local rule does not
+	void f_X4() { (void)fg_Hash(&mp_Items); } // C [impl85 R3 section 10 (Decided not defects): an address given as void const * is a const view given to a declaration taking a pointer to const; W before, the coordinator confirmed]
+	void f_X5() { (void)fg_AddressBits(&mp_State); } // C [impl85 R3 section 10 (Decided not defects): an address given as void const * is a const view given to a declaration taking a pointer to const; W before, the coordinator confirmed]
 	void f_X6() { (void)fg_AddressConstVoid(&mp_State); } // C
 	DMibActorPhase(Destroy) void f_X7() { (void)fg_AddressBits(&mp_Items); } // C
 

@@ -13,7 +13,7 @@ extern "C" void *memset(void *, int, decltype(sizeof(0)));
 extern "C" void *memcpy(void *, void const *, decltype(sizeof(0)));
 namespace std
 {
-	template <typename T, typename... A> T *construct_at(T *_p, A &&..._a) { return ::new ((void *)_p) T(static_cast<A &&>(_a)...); } // STOPPED (the switch): the earlier implementation reported it; the local rule does not
+	template <typename T, typename... A> T *construct_at(T *_p, A &&..._a) { return ::new ((void *)_p) T(static_cast<A &&>(_a)...); } // C: in the body [impl85 R3 section 10 (helper declarations): std::construct_at's own body isn't judged for what its first parameter designates, each call is (f_F19); W before]
 	template <typename T> void destroy_at(T *_p) { _p->~T(); }
 // CHECK-MESSAGES: :[[@LINE-1]]:49: warning: assigning the object overwrites 'm_bDestroyed', the flag of {{.*}}
 }

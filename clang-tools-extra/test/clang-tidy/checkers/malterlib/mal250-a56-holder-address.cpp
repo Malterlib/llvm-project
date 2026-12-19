@@ -80,8 +80,7 @@ namespace NHolderAddress
 
 		void f_C01() { CState Scratch; CState *p = &Scratch; std::destroy_at(p); std::construct_at(p); } // C: the scratch object only
 		void f_C02() { CState Scratch; std::destroy_at(fg_Cond() ? &Scratch : &Scratch); } // C
-		void f_C03() { CState *p = &mp_State; p = nullptr; std::destroy_at(p); } // C: pointed elsewhere on every path // STOPPED (the switch): the local rule reports it; the mark says C
-// CHECK-MESSAGES: :[[@LINE-1]]:70: warning: 'm_Items' is declared to lose entries only in Destroy, but what holds it is ended by a function declared to end it here without the authority of those phases on its own object (names rule N2)
+		void f_C03() { CState *p = &mp_State; p = nullptr; std::destroy_at(p); } // C: pointed elsewhere on every path [impl85 R3 section 10 (a re-pointed local): null on every way, the end acts on no object]
 		void f_C04() { CState const *p = &mp_State; g_Kept = p != nullptr; } // C: a test
 		void f_C05() { auto *p = dynamic_cast<NMib::NConcurrency::CPhaseActor *>(this); (void)p; } // C: to a class, the same object
 		void f_C06() { mp_pState->m_Other = 1; (*mp_pState).m_Other = 2; } // C: a member through the accessor

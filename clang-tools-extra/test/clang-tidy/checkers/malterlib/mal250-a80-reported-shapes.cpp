@@ -69,7 +69,7 @@ struct CApp : CPhaseActor
 
 	// #5: the cast back in a closure of what a call on its `this` capture gives.
 	void const *fp_Raw() const { return &mp_Items; }
-	void f_K1() { mp_fLater = [this] { (void)(*static_cast<CMap *>(const_cast<void *>(fp_Raw()))).f_FindEqual(1); }; } // C (a lookup reads) // STOPPED (the switch): the local rule reports it; the mark says C
+	void f_K1() { mp_fLater = [this] { (void)(*static_cast<CMap *>(const_cast<void *>(fp_Raw()))).f_FindEqual(1); }; } // W (the conversion; the lookup itself reads) [impl85 R3 section 10 (a const view of bytes made a collection): reported where it is converted, whatever is done after; C before]
 // CHECK-MESSAGES: :[[@LINE-1]]:45: warning: a pointer to no class is made here a changeable collection, which the names rule can't follow to its name (names rule N1f)
 	void f_K2() { mp_fLater = [this] { static_cast<CMap *>(const_cast<void *>(fp_Raw()))->f_Clear(); }; } // W (a removal in the closure)
 // CHECK-MESSAGES: :[[@LINE-1]]:37: warning: a pointer to no class is made here a changeable collection, which the names rule can't follow to its name (names rule N1f)

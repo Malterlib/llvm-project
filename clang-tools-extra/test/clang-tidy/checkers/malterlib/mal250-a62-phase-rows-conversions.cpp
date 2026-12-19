@@ -97,7 +97,8 @@ namespace NConv
 		void f_T06() { g_pKept = static_cast<void *>(this); } // W
 // CHECK-MESSAGES: :[[@LINE-1]]:48: warning: 'mp_Map' is declared to lose entries only in Destroy, but what holds it is converted to an address of no class here without the authority of those phases on its own object (names rule N2)
 		void f_T07() { g_pcKept = static_cast<void const *>(this); } // C
-		void f_T08() { g_pUnrelated = __builtin_bit_cast(CUnrelated *, this); } // W // STOPPED (the switch): the earlier implementation reported it; the local rule does not
+		void f_T08() { g_pUnrelated = __builtin_bit_cast(CUnrelated *, this); } // W [impl85 R3 section 10 (reinterpretation): a pointer's bits read as another class's pointer]
+// CHECK-MESSAGES: :[[@LINE-1]]:33: warning: 'mp_Map' is declared to lose entries only in Destroy, but what holds it is converted to an address of another class here without the authority of those phases on its own object (names rule N2)
 		// A holder's address.
 		void f_H01() { g_Kept = reinterpret_cast<unsigned long>(&mp_State); } // W
 // CHECK-MESSAGES: :[[@LINE-1]]:27: warning: 'm_Items' is declared to lose entries only in Destroy, but what holds it is converted to an address of no class here without the authority of those phases on its own object (names rule N2)
@@ -122,7 +123,8 @@ namespace NConv
 // CHECK-MESSAGES: :[[@LINE-1]]:18: warning: 'm_Items' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the authority of those phases on its own object (names rule N1a)
 		void f_H15() { std::to_address(&mp_State)->m_Items.f_Clear(); } // W at the removal
 // CHECK-MESSAGES: :[[@LINE-1]]:18: warning: 'm_Items' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the authority of those phases on its own object (names rule N1a)
-		void f_H16() { CUnrelated *pOther = __builtin_bit_cast(CUnrelated *, &mp_State); (void)pOther; } // W // STOPPED (the switch): the earlier implementation reported it; the local rule does not
+		void f_H16() { CUnrelated *pOther = __builtin_bit_cast(CUnrelated *, &mp_State); (void)pOther; } // W [impl85 R3 section 10 (reinterpretation): a pointer's bits read as another class's pointer]
+// CHECK-MESSAGES: :[[@LINE-1]]:39: warning: 'm_Items' is declared to lose entries only in Destroy, but what holds it is converted to an address of another class here without the authority of those phases on its own object (names rule N2)
 		void f_H17() { unsigned long Address = reinterpret_cast<unsigned long>(&mp_State); auto *pBack = reinterpret_cast<CState *>(Address); (void)pBack; } // W once, at the conversion
 // CHECK-MESSAGES: :[[@LINE-1]]:42: warning: 'm_Items' is declared to lose entries only in Destroy, but what holds it is converted to an address of no class here without the authority of those phases on its own object (names rule N2)
 		// The member's address.

@@ -58,7 +58,7 @@ struct CHandles : CPhaseActor
 // CHECK-MESSAGES: :[[@LINE-1]]:65: warning: 'mp_Items' is declared to lose entries only in Destroy, but it is stored here where the body doesn't follow it,, which doesn't declare it DMibActorEntries; declare it, or hand it on explicitly by a function declared DMibDropsAnnotation (fg_Unannotated) (names rule N1d)
 	void f_H2() { auto It = mp_Items.f_GetIterator(); fg_TakeVoid(&It); } // W
 // CHECK-MESSAGES: :[[@LINE-1]]:{{[0-9]+}}: warning: 'mp_Items' is declared to lose entries only in Destroy, but it is converted here (BitCast) (names rule N1f)
-	void f_H3() { auto It = mp_Items.f_GetIterator(); fg_TakeConstVoid(&It); } // W (a const view of an iterator can be copied) // STOPPED (the switch): the earlier implementation reported it; the local rule does not
+	void f_H3() { auto It = mp_Items.f_GetIterator(); fg_TakeConstVoid(&It); } // C (a const view of an iterator given as void const *) [impl85 R3 section 10 (Decided not defects): an address given as void const * is a const view given to a declaration taking a pointer to const; W before, the coordinator confirmed]
 	void f_H4() { auto It = mp_Items.f_GetIterator(); CItPtr Holder{&It}; fg_TakeItPtr(Holder); } // W
 // CHECK-MESSAGES: :[[@LINE-1]]:67: warning: 'mp_Items' is declared to lose entries only in Destroy, but it is stored here into the member 'm_pIt', which doesn't declare it DMibActorEntries; declare it, or hand it on explicitly by a function declared DMibDropsAnnotation (fg_Unannotated) (names rule N1d)
 	void f_H5() { auto It = mp_Items.f_GetIterator(); fg_TakePack(1, It); } // W

@@ -18405,7 +18405,11 @@ void CVerification::localUses() {
         }
         AddRegister(Made.Result, View);
         break;
-      // Converted to bytes or to another class: no name survives.
+      // Converted to bytes or to another class: no name survives. (A
+      // pointer's bits read as a pointer, `__builtin_bit_cast(T *, p)`, which
+      // the lowering makes a pointer from an integer: a view's bits are never
+      // an integer's, so it is this conversion.)
+      case EPointer::FromInt:
       case EPointer::Bits: {
         // To a pointer or reference to const: a const view from here on.
         QualType To = isa_and_nonnull<CastExpr>(Made.Source)
@@ -18438,8 +18442,6 @@ void CVerification::localUses() {
                  What() + ", but " +
                      (View.bConst ? "a view of it is" : "it is") +
                      " converted here to an integer (names rule N1f)");
-        break;
-      case EPointer::FromInt:
         break;
       }
       break;
@@ -18524,6 +18526,49 @@ void CVerification::localUses() {
   // object ended, made again or swapped as a whole takes its pointers with
   // its entries.)
   enum class EClearing : uint8_t { None, Stays, Assigned };
+  // A null pointer on every way to where it is read, which designates no
+  // object, so an event on it acts on none: null (also converted), or a load
+  // of a local pointer nothing else takes whose every store reaching the
+  // load puts a null pointer there (a re-pointed local holds what the stores
+  // reaching its load put there, as a view does).
+  std::function<bool(const COperand &, unsigned)> NullOnEveryWay =
+      [&](const COperand &Value, unsigned Depth) -> bool {
+    if (Value.Kind == EOperand::Null ||
+        (Value.Kind == EOperand::Number && Value.Id == 0))
+      return true;
+    if (Value.Kind != EOperand::Register || Depth >= 8)
+      return false;
+    const auto Found = Definitions.find(Value.Id);
+    if (Found == Definitions.end() || Found->second.size() != 1)
+      return false;
+    const auto [Block, Index] = Found->second.front();
+    const CInstruction &Made = IR.Blocks[Block].Instructions[Index];
+    if (Made.Op == EOp::Pointer)
+      return Made.Operands.size() == 1 &&
+             NullOnEveryWay(Made.Operands[0], Depth + 1);
+    if (Made.Op == EOp::Move)
+      return !Made.Operands.empty() &&
+             llvm::all_of(Made.Operands, [&](const COperand &Arm) {
+               return NullOnEveryWay(Arm, Depth + 1);
+             });
+    if (Made.Op != EOp::Load || Made.Target.Kind != EOperand::Place)
+      return false;
+    const CPlace &Slot = Solver.place(Made.Target.Id);
+    if (!((Slot.Root == ERoot::Local && Slot.Path.empty()) ||
+          Slot.Root == ERoot::Temporary) ||
+        localTaken(Made.Target.Id))
+      return false;
+    llvm::SmallVector<const CInstruction *, 4> Reaching;
+    reachingStores(Made.Target.Id, {Block, Index}, Reaching);
+    if (UntrackedPlaces.contains(Made.Target.Id) || Reaching.empty() ||
+        llvm::is_contained(Reaching, ReachingEntry) ||
+        llvm::is_contained(Reaching, ReachingAll))
+      return false;
+    return llvm::all_of(Reaching, [&](const CInstruction *Each) {
+      return Each->Op == EOp::Store && !Each->Operands.empty() &&
+             NullOnEveryWay(Each->Operands[0], Depth + 1);
+    });
+  };
   auto HolderEvent = [&](unsigned Block, unsigned Index, const Stmt *At,
                          const COperand &Object, QualType Type,
                          bool bPointee, llvm::StringRef How,
@@ -18531,7 +18576,7 @@ void CVerification::localUses() {
                          std::optional<ELocalRoot> OwnedRoot = std::nullopt,
                          const Expr *ObjectExpr = nullptr,
                          EClearing Clearing = EClearing::None) {
-    if (Type.isNull())
+    if (Type.isNull() || NullOnEveryWay(Object, 0))
       return;
     Type = Type.getNonReferenceType();
     if (bPointee) {
@@ -19075,17 +19120,27 @@ void CVerification::localUses() {
       case EOp::Pointer: {
         const auto *Cast = dyn_cast_or_null<CastExpr>(Made.Source);
         const auto Kind = static_cast<EPointer>(Made.Kind);
-        if (!Cast || Made.Operands.empty() ||
-            (Kind != EPointer::Bits && Kind != EPointer::ToInt &&
-             Kind != EPointer::Dynamic))
+        if (!Cast || Made.Operands.empty())
+          break;
+        const QualType To = Cast->getType();
+        // (A pointer's bits read as a pointer, `__builtin_bit_cast(T *, p)`,
+        // which the lowering makes a pointer from an integer: the cast of its
+        // bits it is, unless to a pointer to the same type.)
+        const QualType From = Cast->getSubExpr()->getType();
+        const bool bPointerBits =
+            Kind == EPointer::FromInt && From->isPointerType() &&
+            !(To->isPointerType() &&
+              Context.hasSameUnqualifiedType(To->getPointeeType(),
+                                             From->getPointeeType()));
+        if (Kind != EPointer::Bits && Kind != EPointer::ToInt &&
+            Kind != EPointer::Dynamic && !bPointerBits)
           break;
         // (To a pointer to const: only read; in a template's instantiation:
         // its caller's.) To a pointer to a class its own isn't derived from
         // or a base of (its bytes read as another class, a reinterpretation):
         // as to no class.
-        const QualType To = Cast->getType();
         const bool bOtherClass =
-            Kind == EPointer::Bits &&
+            (Kind == EPointer::Bits || bPointerBits) &&
             ((To->isPointerType() && To->getPointeeType()->getAsCXXRecordDecl() &&
               !To->getPointeeType().isConstQualified()) ||
              (Cast->isGLValue() && To->getAsCXXRecordDecl() &&

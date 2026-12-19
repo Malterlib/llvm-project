@@ -26,7 +26,7 @@ extern "C" void *memset(void *, int, decltype(sizeof(0)));
 extern "C" void *memcpy(void *, void const *, decltype(sizeof(0)));
 namespace std
 {
-	template <typename T, typename... A> T *construct_at(T *_p, A &&..._a) { return ::new ((void *)_p) T(static_cast<A &&>(_a)...); } // W: in the body, of the instantiation given a holder // STOPPED (the switch): the earlier implementation reported it; the local rule does not
+	template <typename T, typename... A> T *construct_at(T *_p, A &&..._a) { return ::new ((void *)_p) T(static_cast<A &&>(_a)...); } // C: in the body, of the instantiation given a holder [impl85 R3 section 10 (helper declarations): std::construct_at's own body isn't judged for what its first parameter designates, each call is (f_P05); W before]
 	template <typename T> void destroy_at(T *_p) { _p->~T(); } // W: in the body, of the instantiation given a holder
 // CHECK-MESSAGES: :[[@LINE-1]]:49: warning: assigning the object overwrites 'm_bDestroyed', the flag of {{.*}}
 	template <typename T, typename U> T exchange(T &_o, U &&_n) { T Old = static_cast<T &&>(_o); _o = static_cast<U &&>(_n); return Old; } // W: in the body, of the instantiation given a holder
@@ -199,7 +199,7 @@ namespace NF
 // CHECK-MESSAGES: :[[@LINE-1]]:25: warning: 'm_bDestroyed', the flag of a phase, which is only ever set to true, is held by what is converted to an address of no class here (names rule N2, the flags)
 		void f_P08() { void *p = &mp_Flags; memset(p, 0, sizeof(CFlagged)); } // W: through a void * local
 // CHECK-MESSAGES: :[[@LINE-1]]:28: warning: 'm_bDestroyed', the flag of a phase, which is only ever set to true, is held by what is converted to an address of no class here (names rule N2, the flags)
-		void f_P09() { memset(fp_Bytes(), 0, sizeof(CFlagged)); } // W: through an accessor giving void * // STOPPED (the switch): the earlier implementation reported it; the local rule does not
+		void f_P09() { memset(fp_Bytes(), 0, sizeof(CFlagged)); } // C: through an accessor giving void * [impl85 R3 section 6 and section 10 (helper declarations): a void * carries no type; its conversion is the holder event, judged where it is made (fp_Bytes); W before]
 		void f_P10() { void *p = &mp_Flags; new (p) int(0); } // W: another object made where the holder is
 // CHECK-MESSAGES: :[[@LINE-1]]:28: warning: 'm_bDestroyed', the flag of a phase, which is only ever set to true, is held by what is converted to an address of no class here (names rule N2, the flags)
 		void f_P11() { fg_MemClear(mp_Flags); } // W

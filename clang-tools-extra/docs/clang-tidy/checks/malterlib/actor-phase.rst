@@ -1219,9 +1219,15 @@ A class that holds an annotated member (or a phase flag) by value, in a base,
 through an owner, or as a template argument of a class template made with it, is
 a holder. A holder replaced, moved out, swapped, exchanged, ended (an explicit
 destructor, ``delete``, an owner's reset or assignment, a removal from a
-container of holders), made again in place, reinterpreted as another class, or
+container of holders), made again in place, reinterpreted as another class
+(also by its address's bits, ``__builtin_bit_cast(COther *, &mp_State)``), or
 its address converted to no class needs authority, unless it is the function's
-own storage. Passing a holder by reference, returning it, keeping its address or
+own storage. A local pointer that is null on every way to the event (each store
+reaching it puts null there) designates no holder: nothing is judged. The
+helpers of section 7 (``std::construct_at``, ``std::destroy_at``) are judged
+at each call, not in their bodies; a pointer a function gives as ``void *`` is
+judged where its holder's address is converted, not where its bytes are
+written. Passing a holder by reference, returning it, keeping its address or
 capturing it by reference is free: it keeps its member's annotation, and what
 the receiver does is judged where it is written. A user-written constructor or
 assignment is judged in its own body; an implicit or defaulted one at the call,

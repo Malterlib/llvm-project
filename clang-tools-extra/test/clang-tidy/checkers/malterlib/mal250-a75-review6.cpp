@@ -28,7 +28,8 @@ namespace NMine
 template <typename t_CPointer> void fg_ResetPointee(t_CPointer &_pPointer) { *_pPointer = {}; } // W [switch R3 section 6 / D7]
 // CHECK-MESSAGES: :[[@LINE-1]]:78: warning: 'm_Items' is declared to lose entries only in Destroy, but what holds it is assigned here without the authority of those phases on its own object (names rule N2)
 template <typename t_CPointer> int fg_ReadPointee(t_CPointer const &_pPointer) { return (*_pPointer).m_Items.f_FindEqual(1) != nullptr; }
-struct CResets { template <typename t_CValue> CResets(t_CValue *_pValue) { *_pValue = t_CValue{}; } };
+struct CResets { template <typename t_CValue> CResets(t_CValue *_pValue) { *_pValue = t_CValue{}; } }; // W in the instantiation given a holder (f_NS9c) [impl85 R3 section 6 / D7]
+// CHECK-MESSAGES: :[[@LINE-1]]:76: warning: 'm_Items' is declared to lose entries only in Destroy, but what holds it is assigned here without the authority of those phases on its own object (names rule N2)
 struct CReads { template <typename t_CValue> CReads(t_CValue const *_pValue) { (void)_pValue->m_Items.f_FindEqual(1); } };
 void fg_Fill(TCSharedPointer<CState> &_pOut);
 struct CMapDerived : CMap { };
@@ -61,6 +62,7 @@ struct CApp : CPhaseActor
 // CHECK-MESSAGES: :[[@LINE-1]]:32: warning: 'mp_Items' is declared to lose entries only in Destroy, but it is given here by non-const reference or pointer to 'fg_TakeDerived', whose parameter '_Map', which doesn't declare it DMibActorEntries; declare it, or hand it on explicitly by a function declared DMibDropsAnnotation (fg_Unannotated) (names rule N1d)
 	void f_NA4b() { fg_ReadDerived(static_cast<CMapDerived const &>(mp_Items)); } // C (a const view)
 	// S9
-	void f_NS9() { alignas(CResets) unsigned char Buffer[sizeof(CResets)]; std::construct_at(reinterpret_cast<CResets *>(Buffer), &mp_State); } // W // STOPPED (the switch): the earlier implementation reported it; the local rule does not
+	void f_NS9() { alignas(CResets) unsigned char Buffer[sizeof(CResets)]; std::construct_at(reinterpret_cast<CResets *>(Buffer), &mp_State); } // C at the call [impl85 R3 section 6: a holder given by pointer is free, what the receiver does is judged where it is written: CResets's constructor, which this unit makes only for f_NS9c (std::construct_at has no body here); W before]
 	void f_NS9b() { alignas(CReads) unsigned char Buffer[sizeof(CReads)]; std::construct_at(reinterpret_cast<CReads *>(Buffer), &mp_State); } // C
+	void f_NS9c() { CResets Direct(&mp_State); (void)Direct; } // C at the call: the assignment is reported in CResets's constructor (its line)
 };

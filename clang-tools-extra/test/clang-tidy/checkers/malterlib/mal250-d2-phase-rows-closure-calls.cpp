@@ -111,7 +111,7 @@ namespace NG
 		void f_G1()
 		{
 			COther Local;
-			reinterpret_cast<CHolder *>(&Local)->m_Items.f_Clear(); // W (another class's member: not the own local's) // STOPPED (the switch): the earlier implementation reported it; the local rule does not
+			reinterpret_cast<CHolder *>(&Local)->m_Items.f_Clear(); // C (the storage is the function's own local whatever type it is read as; no object of an annotated holder exists there) [impl85 R3 section 3 and section 10 (a cast of the function's own storage to another pointer type is its own storage); W before, the coordinator decided]
 		}
 		void f_G2()
 		{
