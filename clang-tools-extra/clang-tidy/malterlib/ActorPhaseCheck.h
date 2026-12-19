@@ -99,7 +99,8 @@ private:
   /// `list`): what it leaves out, by layer and reason, printed at the end of
   /// each translation unit (LOWERING.md §14).
   const std::string DebugExclusions;
-  /// The option KeptConstParameters (default false): whether the axiom of
+  /// The option KeptConstParameters (default false; a boolean option of the
+  /// configuration or of the options file, boolOption): whether the axiom of
   /// RULES §0 (a parameter by reference or pointer to const not declared
   /// DMibKeepsArgument keeps nothing) is checked in each function's body
   /// (flow::keptArgumentRows; Assignment 91 item 3).

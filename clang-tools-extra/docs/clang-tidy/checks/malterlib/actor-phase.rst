@@ -3054,6 +3054,12 @@ rules of the checks analyse such a function as they do without this rule.
    lent only when no function the call can run has a body in the translation
    unit, and nothing is checked in the callee.
 
+   A boolean, like clang-tidy's (``true``, ``False``, ``1``...; another value
+   is a configuration error, and the option stays off), set in the check
+   options or in the Malterlib options file (:doc:`/clang-tidy/MalterlibOptionsFile`),
+   as ``KeptConstParameters`` or ``malterlib-actor-phase.KeptConstParameters``:
+   a value of the check options takes the place of the one of the file.
+
 .. option:: DebugPhaseRows
 
    A debug option of the rule's analysis, the phase rows, which follow every

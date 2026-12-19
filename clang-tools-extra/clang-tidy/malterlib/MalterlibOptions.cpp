@@ -54,6 +54,7 @@ constexpr COptionsFileKey OptionsFileKeys[] = {
     // The options of the checks.
     {"IteratorMethods", "actor-phase"},
     {"FreshKeyFunctions", "actor-phase;coroutine-actor-reference"},
+    {"KeptConstParameters", "actor-phase"},
     {"OtherActorDispatchers", "actor-dispatch-this"},
     {"FutureTypes",
      "coroutine-lambda-call;coroutine-unsafe-this;coroutine-actor-reference"},

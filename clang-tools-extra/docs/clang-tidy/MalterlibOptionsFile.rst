@@ -299,6 +299,10 @@ names:
   an iterator, which can remove the entry it is at, ``f_GetIterator*``, and
   the functions that make a key no other entry of a collection has,
   ``fg_RandomID``.
+- ``KeptConstParameters``, of ``malterlib-actor-phase``: a boolean, off by
+  default, whether parameters by reference or pointer to const are trusted by
+  their declaration and checked in the callee; one of the check options takes
+  the place of the one of the file.
 - ``OtherActorDispatchers``, of ``malterlib-actor-dispatch-this``: the
   classes whose ``operator /`` dispatches a closure to another actor.
 - ``FutureTypes``, of ``malterlib-coroutine-lambda-call``,

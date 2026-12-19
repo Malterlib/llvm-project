@@ -34,7 +34,7 @@ namespace clang::tidy::malterlib {
 ActorPhaseCheck::ActorPhaseCheck(StringRef Name, ClangTidyContext *Context)
     : MalterlibCheck(Name, Context),
       DebugExclusions(Options.get("DebugExclusions", "")),
-      KeptConstParameters(Options.get("KeptConstParameters", false)),
+      KeptConstParameters(boolOption("KeptConstParameters", false)),
       DebugNoNamedOwnObject(Options.get("DebugNoNamedOwnObject", "")),
       DebugPhaseRowsOption(
           StringRef(Options.get("DebugPhaseRows", "on")).trim().str()),
