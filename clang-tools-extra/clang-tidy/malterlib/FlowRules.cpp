@@ -13406,8 +13406,19 @@ static const LambdaExpr *localLambdaOf(const CXXRecordDecl *Closure,
   return nullptr;
 }
 
+/// Whether what the data member \p Field (a pointer, or an array of
+/// pointers) points to is a part of its object (D13: declared DMibOwnedPart,
+/// memberPointeeIsPart).
+static bool localPartPointer(const Decl *Field) {
+  const auto *Member = dyn_cast_or_null<FieldDecl>(Field);
+  return Member && ownedPartCandidate(Member) &&
+         memberPointeeIsPart(Member, Member->getType(),
+                             Member->getASTContext());
+}
+
 /// Whether \p E designates `this` (or what it holds by value, also through
-/// `*`, `&` and what an owner member owns).
+/// `*`, `&`, what an owner member owns and what a pointer member declared
+/// DMibOwnedPart points to).
 static bool localDesignatesThis(const Expr *E) {
   for (int Steps = 0; E && Steps < 16; ++Steps) {
     E = E->IgnoreParenImpCasts();
@@ -13429,10 +13440,20 @@ static bool localDesignatesThis(const Expr *E) {
       E = Operator->getArg(0);
       continue;
     }
+    // An element of an array of pointers declared DMibOwnedPart.
+    if (const auto *Subscript = dyn_cast<ArraySubscriptExpr>(E)) {
+      const auto *Array =
+          dyn_cast<MemberExpr>(Subscript->getBase()->IgnoreParenImpCasts());
+      if (!Array || !localPartPointer(Array->getMemberDecl()))
+        return false;
+      E = Array->getBase();
+      continue;
+    }
     const auto *Member = dyn_cast<MemberExpr>(E);
     if (!Member || !isa<FieldDecl>(Member->getMemberDecl()) ||
         Member->getMemberDecl()->getType()->isReferenceType() ||
-        Member->getMemberDecl()->getType()->isPointerType())
+        (Member->getMemberDecl()->getType()->isPointerType() &&
+         !localPartPointer(Member->getMemberDecl())))
       return false;
     E = Member->getBase();
   }
@@ -13825,11 +13846,19 @@ CVerification::localPlaceRoot(const CPlace &Place, size_t Upto,
   // object; of a pointer parameter's first step, what its caller gives.
   unsigned nDeref = 0;
   bool bFirst = false;
-  for (size_t i = 0; i < Upto && i < Place.Path.size(); ++i)
+  for (size_t i = 0; i < Upto && i < Place.Path.size(); ++i) {
+    // (Past a pointer member declared DMibOwnedPart, or an element of an
+    // array of them: a part of the same object, D13.)
+    if (Place.Path[i].Kind == EStep::Deref && i > 0 &&
+        (localPartPointer(Place.Path[i - 1].Declaration) ||
+         (Place.Path[i - 1].Kind == EStep::Element && i > 1 &&
+          localPartPointer(Place.Path[i - 2].Declaration))))
+      continue;
     if (Place.Path[i].Kind == EStep::Deref || Place.Path[i].Kind == EStep::Any) {
       ++nDeref;
       bFirst = i == 0;
     }
+  }
   const Decl *Anchor = anchorKindOf(Place.Root) == EAnchorKind::Declaration
                            ? Place.anchorDecl()
                            : nullptr;
@@ -15224,8 +15253,30 @@ CVerification::localRootOf(const COperand &Operand, const ValueDecl *&Through,
       break;
     }
     // A pointer loaded: of a pointer parameter, what its caller gives; of
-    // the capture of `this` of a closure, its maker's object.
+    // the capture of `this` of a closure, its maker's object; of a pointer
+    // member declared DMibOwnedPart (or an element of an array of them),
+    // what it points to is a part of its object (D13).
     case EOp::Load:
+      if (Made.Target.Kind == EOperand::Place) {
+        const CPlace &Slot = Solver.place(Made.Target.Id);
+        size_t Member = Slot.Path.size();
+        if (Member > 0 && Slot.Path[Member - 1].Kind == EStep::Element)
+          --Member;
+        if (Member > 0 && Slot.Path[Member - 1].Kind == EStep::Field &&
+            localPartPointer(Slot.Path[Member - 1].Declaration)) {
+          Root = localPlaceRoot(Slot, Member - 1, Through);
+          break;
+        }
+      } else if (const CInstruction *Slot = definition(Made.Target)) {
+        const CInstruction *Member = Slot;
+        if (Member->Op == EOp::Element)
+          Member = definition(Member->Target);
+        if (Member && Member->Op == EOp::Field &&
+            localPartPointer(Member->Declaration)) {
+          Root = localRootOf(Member->Target, Through, Seen);
+          break;
+        }
+      }
       if (Made.Target.Kind == EOperand::Place) {
         const CPlace &Slot = Solver.place(Made.Target.Id);
         const Decl *Anchor =

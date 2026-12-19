@@ -1159,8 +1159,10 @@ declared ``DMibActorPhase`` of one of them, or a lambda made in one (also one
 that leaves: the phases only begin), and the collection's object is its own
 object:
 
-- ``this``, what it holds by value, what an owner member owns (the pimpl), the
-  result of a function declared ``DMibReturnsPart`` called on it, and a
+- ``this``, what it holds by value, what an owner member owns (the pimpl), what
+  a pointer member declared ``DMibOwnedPart`` (or an element of an array of
+  such pointers) points to, and on through such members of what was reached,
+  the result of a function declared ``DMibReturnsPart`` called on it, and a
   reference or a never repointed pointer made from them (also captured by a
   closure);
 - of a static or free phase function, its actor parameter.
@@ -1177,7 +1179,8 @@ owner with what it owns), what it makes with ``new``, an object a call or a
 to, storage from a function declared ``DMibFreshStorage``.
 
 Anything else is any object: a call's result by reference or pointer, a global,
-a raw pointer member's pointee, a capture that isn't made from ``this``, a
+a raw pointer member's pointee (not declared ``DMibOwnedPart``), a capture that
+isn't made from ``this``, a
 pointer parameter the body points elsewhere. A removal through it is reported,
 also in a phase function.
 
