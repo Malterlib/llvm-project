@@ -290,6 +290,61 @@ static bool givesItsArgumentBack(const FunctionDecl *Callee) {
   return isListedMoveOrForward(Callee);
 }
 
+bool unverifiedSkips(const CRow &Row) {
+  switch (Row.Site) {
+  // Sources: what is read of a declaration feeds the sinks; the function's
+  // own DMibKeepsGivenFunction parameter in its body is its own declaration.
+  case ESite::Load:
+  case ESite::CallResult:
+  case ESite::AwaitResult:
+  case ESite::CollectionElement:
+  case ESite::MemberElement:
+    return false;
+  case ESite::KeptParameter:
+    return true;
+  // Sinks of what the body gives to OTHER declarations (members, the
+  // parameters of what it calls, collections): kept.
+  case ESite::Store:
+  case ESite::Argument:
+  case ESite::BoundArgument:
+  case ESite::CollectionConstruct:
+  case ESite::CollectionAssign:
+  case ESite::CollectionCall:
+  case ESite::SlotResult:
+  case ESite::Changed:
+  case ESite::HolderChanged:
+  case ESite::CallParameter:
+    return false;
+  // The collection rule's uses (DMibActorEntries): what the body does to
+  // the collections, its removals and boundaries, as main's Removal and
+  // EntriesLost: kept.
+  case ESite::LocalUse:
+    return false;
+  // Its own result's annotations at each return (DMibReturnsPart's
+  // verification, DMibStaticStorage, the thread-local and entries results),
+  // and its own parameters' DMibNotGivenBack, DMibKeepsGivenFunction and
+  // DMibRunsGivenFunctionInPlace: the body against its own declarations.
+  case ESite::Return:
+  case ESite::Coreturn:
+  case ESite::Kept:
+  case ESite::Vouched:
+  case ESite::AwaitedCall:
+  case ESite::InPlaceCall:
+  case ESite::LetGo:
+    return true;
+  // Views of annotated members and functions leaving: kept. Of
+  // ConstParameterKept, the caller side (its locals) is kept, the callee
+  // side (its own parameters) dropped where it is reported.
+  case ESite::MutableViewEscapes:
+  case ESite::PointerFormation:
+  case ESite::FunctionLeaves:
+  case ESite::ConstParameterKept:
+  case ESite::FixedViewLeaves:
+    return false;
+  }
+  return false;
+}
+
 bool givesArgumentBack(const FunctionDecl *Callee, unsigned iOperand) {
   if (!Callee)
     return false;
@@ -1409,6 +1464,10 @@ private:
   bool partProven(const COperand &Operand, CProofs &Seen);
   bool partPlace(unsigned Place) const;
   bool partLoaded(const COperand &Designated, CProofs &Seen);
+  /// \p Place is a part of a declared source: partPlace, or contained in a
+  /// part through what a pointer it is reached by points to (a member whose
+  /// pointee is a part, memberPointeeIsPart; a local proven by its stores).
+  bool partReachedPlace(unsigned Place, CProofs &Seen);
   /// The local \p Place is proven by all its stores, by partProven.
   bool partLocal(unsigned Place);
   std::optional<llvm::DenseSet<unsigned>> PartLocals;
@@ -3749,10 +3808,11 @@ bool CVerification::boundToSlotReference(const CInstruction &Instruction,
 
 /// Whether the solver's place \p Id is a part of the object its path's first
 /// \p From steps name: the object itself, a subobject held by value (a
-/// member, a base, an element), or what it reaches through an owner member
-/// (a shared, unique or buffer owner: what it points to lives as long as the
-/// owner); not what a raw pointer or reference member points to, which has
-/// its own lifetime.
+/// member, a base, an element), or what it reaches through a member whose
+/// pointee is a part (memberPointeeIsPart: declared DMibOwnedPart, or a
+/// shared, unique or buffer owner: what it points to lives as long as the
+/// object holds it); not what another raw pointer or reference member points
+/// to, which has its own lifetime.
 static bool partOfItsRoot(const CFlowSolver &Solver, unsigned Id, size_t From,
                           ASTContext &Context) {
   for (int At = static_cast<int>(Id); At >= 0;
@@ -3768,11 +3828,14 @@ static bool partOfItsRoot(const CFlowSolver &Solver, unsigned Id, size_t From,
     const int Holder = Solver.parentOf(static_cast<unsigned>(At));
     if (Holder < 0)
       return false;
-    const QualType Type = Solver.placeType(static_cast<unsigned>(Holder));
-    const EOwnerKind Owner =
-        Type.isNull() ? EOwnerKind::None : ownerKindOf(Type, Context);
-    if (Owner != EOwnerKind::Shared && Owner != EOwnerKind::Unique &&
-        Owner != EOwnerKind::Buffer)
+    // (THE predicate: a member declared DMibOwnedPart, or an owner.)
+    const CPlace &Held = Solver.place(static_cast<unsigned>(Holder));
+    const auto *Member =
+        !Held.Path.empty() && Held.Path.back().Kind == EStep::Field
+            ? dyn_cast_or_null<FieldDecl>(Held.Path.back().Declaration)
+            : nullptr;
+    if (!memberPointeeIsPart(
+            Member, Solver.placeType(static_cast<unsigned>(Holder)), Context))
       return false;
   }
   return true;
@@ -4021,6 +4084,10 @@ void CVerification::constParameterKept(const CInstruction &Instruction,
   const auto *Owner = dyn_cast_or_null<FunctionDecl>(IR.Owner);
   auto Kept = [&](const ParmVarDecl *Parameter, unsigned At) {
     if (bReturned && returnedAsDeclared(Owner, Parameter))
+      return;
+    // (The callee side of a function declared DMibUnverified: its own
+    // parameters' declarations are taken as given, unverifiedSkips.)
+    if (unverifiedFunction(Owner))
       return;
     report(bReturned ? CRowFinding::EKind::Unproven
                      : CRowFinding::EKind::Unfollowed,
@@ -5970,9 +6037,10 @@ bool CVerification::partPlace(unsigned Place) const {
   } else
     return false;
   // Containment: a member that isn't `mutable` or a reference, a base, an
-  // element; never through a pointer or somewhere the path limit made
-  // unknown.
-  for (; i < Steps.size(); ++i)
+  // element; through a pointer only of a member whose pointee is a part
+  // (memberPointeeIsPart: declared DMibOwnedPart); never somewhere the path
+  // limit made unknown.
+  for (const size_t First = i; i < Steps.size(); ++i)
     switch (Steps[i].Kind) {
     case EStep::Field:
       if (const auto *Field = dyn_cast_or_null<FieldDecl>(Steps[i].Declaration);
@@ -5982,7 +6050,15 @@ bool CVerification::partPlace(unsigned Place) const {
     case EStep::Base:
     case EStep::Element:
       break;
-    case EStep::Deref:
+    case EStep::Deref: {
+      const auto *Field =
+          i > First && Steps[i - 1].Kind == EStep::Field
+              ? dyn_cast_or_null<FieldDecl>(Steps[i - 1].Declaration)
+              : nullptr;
+      if (!Field || !memberPointeeIsPart(Field, Field->getType(), Context))
+        return false;
+      break;
+    }
     case EStep::Any:
       return false;
     }
@@ -6236,7 +6312,7 @@ bool CVerification::partProven(const COperand &Operand, CProofs &Seen) {
   case EOperand::Place:
   case EOperand::Address:
   case EOperand::Object:
-    return partPlace(Operand.Id);
+    return partReachedPlace(Operand.Id, Seen);
   case EOperand::None:
   case EOperand::Function:
   case EOperand::Number:
@@ -6359,8 +6435,92 @@ bool CVerification::partProven(const COperand &Operand, CProofs &Seen) {
   return true;
 }
 
+bool CVerification::partReachedPlace(unsigned Place, CProofs &Seen) {
+  if (partPlace(Place))
+    return true;
+  // Up through what contains: a member that isn't `mutable` or a reference,
+  // a base, an element; at a dereference, the pointer: a load of it that
+  // points to a part (partLoaded: a member whose pointee is a part, a local
+  // proven by its stores, a pointer parameter declared so).
+  for (int Depth = 0; Depth < 16; ++Depth) {
+    const CPlace &Made = Solver.place(Place);
+    const int Parent = Solver.parentOf(Place);
+    if (Made.Path.empty() || Parent < 0)
+      return false;
+    const CStep &Last = Made.Path.back();
+    switch (Last.Kind) {
+    case EStep::Field:
+      if (const auto *Field = dyn_cast_or_null<FieldDecl>(Last.Declaration);
+          !Field || Field->isMutable() || Field->getType()->isReferenceType())
+        return false;
+      break;
+    case EStep::Base:
+    case EStep::Element:
+      break;
+    case EStep::Deref:
+      return partLoaded({EOperand::Place, static_cast<unsigned>(Parent)}, Seen);
+    case EStep::Any:
+      return false;
+    }
+    Place = static_cast<unsigned>(Parent);
+    if (partPlace(Place))
+      return true;
+  }
+  return false;
+}
+
 bool CVerification::partLoaded(const COperand &Designated, CProofs &Seen) {
   storesByPlace();
+  // A member whose pointee is a part (memberPointeeIsPart: declared
+  // DMibOwnedPart) of a part: what it points to is a part, reached on
+  // through such members of what was reached.
+  if (Designated.Kind == EOperand::Place ||
+      Designated.Kind == EOperand::Address) {
+    const CPlace &Place = Solver.place(Designated.Id);
+    const int Holder = Solver.parentOf(Designated.Id);
+    if (!Place.Path.empty() && Place.Path.back().Kind == EStep::Field &&
+        Holder >= 0)
+      if (const auto *Field =
+              dyn_cast_or_null<FieldDecl>(Place.Path.back().Declaration);
+          Field && !Field->isMutable() &&
+          memberPointeeIsPart(Field, Field->getType(), Context) &&
+          partReachedPlace(static_cast<unsigned>(Holder), Seen))
+        return true;
+  } else if (Designated.Kind == EOperand::Register) {
+    // (Of a slot named through a register: the member step, or every arm of
+    // a conditional naming such slots.)
+    std::function<bool(const COperand &, unsigned)> OwnedSlot =
+        [&](const COperand &Slot, unsigned Depth) {
+          if (Depth >= 8 || Slot.Kind != EOperand::Register)
+            return false;
+          const auto It = Definitions.find(Slot.Id);
+          if (It == Definitions.end() || It->second.empty())
+            return false;
+          // (Every definition: each arm of a conditional is one.)
+          for (const auto &[Block, Index] : It->second) {
+            const CInstruction &Made = IR.Blocks[Block].Instructions[Index];
+            if (Made.Op == EOp::Move) {
+              if (Made.Operands.empty() ||
+                  !llvm::all_of(Made.Operands, [&](const COperand &Arm) {
+                    return OwnedSlot(Arm, Depth + 1);
+                  }))
+                return false;
+              continue;
+            }
+            const auto *Field =
+                Made.Op == EOp::Field
+                    ? dyn_cast_or_null<FieldDecl>(Made.Declaration)
+                    : nullptr;
+            if (!Field || Field->isMutable() ||
+                !memberPointeeIsPart(Field, Field->getType(), Context) ||
+                !partProven(Made.Target, Seen))
+              return false;
+          }
+          return true;
+        };
+    if (OwnedSlot(Designated, 0))
+      return true;
+  }
   // A recognised move or forward designates what its argument designates.
   if (const COperand *Moved = movedArgument(Designated))
     return partLoaded(*Moved, Seen);

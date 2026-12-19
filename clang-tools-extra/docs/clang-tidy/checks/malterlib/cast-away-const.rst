@@ -149,6 +149,12 @@ right side. What the peeling can't follow to the end (a depth cut-off) is
 reported. A site written in a macro's body is reported where the macro is
 expanded, with a note where it is written.
 
+No site in the body of a function declared ``DMibUnverified`` is reported:
+the framework's primitives (a cast past a header, a tagged or integer link,
+container_of, placement storage) whose declarations are taken as given (see
+:doc:`malterlib-actor-phase <actor-phase>`). Its callers are judged as
+anywhere else, and its constructor initializers are not its body.
+
 Enabling the check
 ------------------
 

@@ -985,7 +985,59 @@ loses nothing, and the object that holds an annotated member keeps the
 annotation in its type. The explicit opt-out is a call of a function declared
 ``DMibDropsAnnotation``, ``fg_Unannotated``: ``fg_TakeIntRef(fg_Unannotated(
 m_Fixed))`` and ``g_ppPlain = &fg_Unannotated(m_pStatic)`` are not reported,
-and what the call gives isn't followed. A parameter that is a reference to a
+and what the call gives isn't followed.
+
+The opt-outs, each explicit: ``fg_Unannotated`` (a function declared
+``DMibDropsAnnotation``) above; ``DMibUnverified`` on a function, below; and
+``DMibUncheckedAddress`` on a parameter (:doc:`malterlib-cast-away-const
+<cast-away-const>`).
+
+**DMibUnverified** (on a function; elsewhere a misuse): the framework's few
+primitives no check can follow by construction (a cast past a header,
+``(T *)(this + 1)``; a tagged link, ``(CLink *)((umint)_p & ~umint(1))``; an
+integer link; container_of, ``(CNode *)((uint8 *)_pLink - Offset)``;
+placement storage reinterpreted as the alternative's type). Its declarations
+are taken as given: its BODY is not verified against them. Its callers are
+checked against its declarations exactly as for any function, so the
+accessors above the primitives verify by composition (``return
+fs_NodeFromLink(fs_GetPtr(m_pRoot));``, with container_of's result
+containing the link it is given). In its body, of the flow rows (one switch
+over the row kinds, unverifiedSkips):
+
+- skipped, the body against its OWN declarations: the result's annotations at
+  each ``return`` and ``co_return`` (``DMibReturnsPart``'s verification,
+  ``DMibStaticStorage``, the thread-local and the entries results); its
+  parameters' ``DMibNotGivenBack`` (what it writes where the caller can read
+  it); its ``DMibKeepsGivenFunction`` parameter (the source, and the vouched,
+  awaited, in-place and let-go uses) and ``DMibRunsGivenFunctionInPlace``
+  (the in-place calls); and of KeptConstParameters, the findings about its
+  own parameters (the callee side);
+- kept, everything else: the sources read; what it stores into annotated
+  members and gives to the parameters of what it calls; the collection, phase
+  and never-changing member rows; the views and function pointers that leave;
+  KeptConstParameters' findings about its locals.
+
+And :doc:`malterlib-cast-away-const <cast-away-const>` reports no site in its
+body (a constructor's initializers are not its body). Naming, the
+declaration-level misuses and the other checks are untouched.
+
+**DMibOwnedPart** (on a data member of pointer type, or an array of
+pointers; on anything else a misuse, credited nowhere: what a member holds by
+value is a part already, and an owner is one by OwnerTypes): what it points
+to (of a buffer every element, of a node pointer the node) belongs to the
+object, living at least as long as the object holds it (unique or shared
+ownership: a string's shared buffer counts), and is a part of the object for
+every rule: ``DMibReturnsPart``'s verification (``return m_pData[_i];``,
+``return &pNode->m_Value;`` through a local pointer walked along such
+members), the parts of KeptConstParameters (what such a member of a
+parameter points to is kept when it is stored), and the collection rule's own
+object (what such a member of it points to). Reaching continues through
+such members of what was reached (a container's root, then the nodes'
+links). The one predicate is memberPointeeIsPart: a member declared so, or
+one whose type is an owner of OwnerTypes of the shared, unique or buffer
+kind. An undeclared raw pointer member's pointee stays another object.
+
+A parameter that is a reference to a
 pointer declared ``DMibStaticStorage``, ``void fg_Set(DMibStaticStorage
 CPlain const *&_rp)``, refers to a pointer declared so: it is bound only to
 one (``fg_Set(m_pStatic)``; ``fg_Set(pPlain)`` is reported at the call), and

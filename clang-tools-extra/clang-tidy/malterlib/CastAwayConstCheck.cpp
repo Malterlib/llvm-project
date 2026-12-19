@@ -1397,7 +1397,7 @@ bool CastAwayConstCheck::firstReport(SourceLocation Loc,
 
 void CastAwayConstCheck::report(SourceLocation Loc, const std::string &Text,
                                 const SourceManager &, SourceLocation Note) {
-  if (Loc.isInvalid() || !firstReport(Loc, Text))
+  if (Loc.isInvalid() || UnverifiedBodies || !firstReport(Loc, Text))
     return;
   // Noted with the instantiation the visitor is in.
   if (!ReportScope)
@@ -1547,6 +1547,18 @@ bool CCastAwayConstAnalysis::TraverseStmt(Stmt *S) {
   // a walk of every path is exponential.
   if (isa<Expr>(S) && !Entered.insert(S).second)
     return true;
+  // The body of a function declared DMibUnverified: its sites aren't
+  // reported (its declarations are taken as given; its callers are judged
+  // against them).
+  if (const auto *Function = Declarations.empty()
+                                 ? nullptr
+                                 : dyn_cast<FunctionDecl>(Declarations.back());
+      Function && Function->getBody() == S && unverifiedFunction(Function)) {
+    ++Check->UnverifiedBodies;
+    const bool bGoOn = traverseEntered(S);
+    --Check->UnverifiedBodies;
+    return bGoOn;
+  }
   return traverseEntered(S);
 }
 

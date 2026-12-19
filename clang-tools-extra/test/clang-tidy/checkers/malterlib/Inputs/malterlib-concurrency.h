@@ -52,6 +52,8 @@
 #define DMibKeepsThis [[clang::annotate("malterlib-keeps-this")]]
 #define DMibDistinct [[clang::annotate("malterlib-distinct")]]
 #define DMibReturnsNew [[clang::annotate("malterlib-returns-new")]]
+#define DMibOwnedPart [[clang::annotate("malterlib-owned-part")]]
+#define DMibUnverified [[clang::annotate("malterlib-unverified")]]
 
 namespace std
 {

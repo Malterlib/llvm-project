@@ -102,6 +102,19 @@ inline constexpr llvm::StringLiteral AnnotationNotGivenBack =
 /// Assignment 91 item 2).
 inline constexpr llvm::StringLiteral AnnotationDropsAnnotation =
     "malterlib-drops-annotation";
+/// On a function: its declarations are taken as given, its body is not
+/// verified against them (DMibUnverified): the framework's few primitives a
+/// check can't follow by construction (a cast past a header, a tagged link,
+/// container_of, placement storage). Its callers are checked against its
+/// declarations as for any function.
+inline constexpr llvm::StringLiteral AnnotationUnverified =
+    "malterlib-unverified";
+/// On a data member of pointer type (or an array of pointers): what it points
+/// to belongs to the object, living at least as long as the object holds it
+/// (unique or shared ownership), and is a part of it for every rule
+/// (DMibOwnedPart).
+inline constexpr llvm::StringLiteral AnnotationOwnedPart =
+    "malterlib-owned-part";
 inline constexpr llvm::StringLiteral AnnotationKeepsThis =
     "malterlib-keeps-this";
 inline constexpr llvm::StringLiteral AnnotationDistinct =
@@ -240,6 +253,24 @@ bool keepsArgumentItself(const FunctionDecl *Callee, unsigned iParameter);
 /// `DMibDropsAnnotation`: a non-const view of an annotated declaration given
 /// to it is not a lost annotation, by the user's explicit word.
 bool dropsAnnotation(const FunctionDecl *Function);
+/// Whether \p Function, or the template it is made from, is declared
+/// `DMibUnverified`: its body is not verified against its own declarations
+/// (the rows unverifiedSkips names, and malterlib-cast-away-const's sites in
+/// it); its callers are checked against them.
+bool unverifiedFunction(const FunctionDecl *Function);
+/// Whether \p Field, or the member it is instantiated from, is declared
+/// `DMibOwnedPart`.
+bool ownedPartMember(const FieldDecl *Field);
+/// Whether \p Field is a data member that `DMibOwnedPart` can be declared on:
+/// of pointer type, or an array of pointers.
+bool ownedPartCandidate(const FieldDecl *Field);
+/// THE predicate of "what this member points to is a part of its object",
+/// for every rule: \p Field declared `DMibOwnedPart` (a pointer member, or an
+/// array of pointers), or \p Type, the member's type, an owner of OwnerTypes
+/// whose kind keeps what it owns as long as it holds it (shared, unique,
+/// buffer). Not what a raw pointer or reference member points to otherwise.
+bool memberPointeeIsPart(const FieldDecl *Field, QualType Type,
+                         const ASTContext &Context);
 
 /// Whether \p Function is `DMibKeepsGivenFunction`, on its first declaration
 /// or what it was instantiated from: it keeps the callable it is given alive

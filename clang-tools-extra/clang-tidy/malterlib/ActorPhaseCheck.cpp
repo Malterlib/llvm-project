@@ -151,6 +151,12 @@ static bool misplacedKind(const Decl *D, StringRef Kind) {
   if (Kind == AnnotationOwnActor)
     return Function ||
            (Variable && !cast<VarDecl>(D)->isStaticDataMember());
+  // A data member's pointee (ownedPartMember); a function's body
+  // (unverifiedFunction).
+  if (Kind == AnnotationOwnedPart)
+    return Parameter || Variable || Function;
+  if (Kind == AnnotationUnverified)
+    return Parameter || Variable || Field;
   return false;
 }
 
@@ -1005,6 +1011,19 @@ void ActorPhaseCheck::check(const MatchFinder::MatchResult &Result) {
               << Declared << Attribute->getAnnotation();
           break;
         }
+  // DMibOwnedPart only on a pointer member (or an array of pointers): what a
+  // member holds by value is a part already, and an owner is one by the
+  // lists.
+  if (const auto *Field = Result.Nodes.getNodeAs<FieldDecl>("annotatedField");
+      Field && !instantiatedDeclaration(Field) &&
+      writtenAnnotation(Field, AnnotationOwnedPart) &&
+      !ownedPartCandidate(Field))
+    diag(Field->getLocation(),
+         "%0 is declared DMibOwnedPart, but it is %1, not a pointer or an "
+         "array of pointers, which is a misuse: what a member holds by value "
+         "is a part of the object already, and an owner is one by "
+         "OwnerTypes; it credits nothing")
+        << Field << Field->getType();
   // A phase annotation written twice on one declaration with different
   // phases: only the first is read.
   for (const char *Id : {"annotatedField", "annotatedFunction"})

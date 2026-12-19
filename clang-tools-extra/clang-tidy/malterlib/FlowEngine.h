@@ -179,6 +179,9 @@ private:
   /// The rows of each set of rules a root can have, by the set (a bit per
   /// rule, in the order of Keys).
   std::map<unsigned, std::vector<CRow>> RowSets;
+  /// Of a root whose function is declared DMibUnverified: each set without
+  /// the rows unverifiedSkips names.
+  std::map<unsigned, std::vector<CRow>> UnverifiedRowSets;
   CTypeSummary *Types = nullptr;
   std::unique_ptr<CTypeSummary> OwnTypes;
   CRowContracts Contracts;

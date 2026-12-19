@@ -302,6 +302,16 @@ struct CRow {
   EProof Proof = EProof::StaticOrNull;
 };
 
+/// Whether \p Row is skipped in the body of a function declared
+/// `DMibUnverified` (unverifiedFunction): a verification of the body against
+/// the function's OWN declarations (its result's annotations at each return,
+/// its parameters' DMibNotGivenBack, DMibKeepsGivenFunction and
+/// DMibRunsGivenFunctionInPlace in its body). Every other row is kept: what
+/// the body does to annotated members, collections and the declarations of
+/// what it calls. Of ConstParameterKept (kept) only the findings about its own
+/// parameters are dropped (the callee side), not those of its locals.
+bool unverifiedSkips(const CRow &Row);
+
 /// The rows of `DMibStaticStorage`, as CONTRACTS.md §2.5 with §2.0 states
 /// them.
 llvm::ArrayRef<CRow> staticStorageRows();

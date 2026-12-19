@@ -288,6 +288,16 @@ CFlowEngine::rowsOf(const CRoot &Root,
         (bBody || (Declared && llvm::is_contained(*Declared, Keys[i]))))
       Warns->push_back(Keys[i]);
   }
+  // The body of a function declared DMibUnverified: not verified against its
+  // own declarations (unverifiedSkips).
+  if (unverifiedFunction(dyn_cast_or_null<FunctionDecl>(Owner))) {
+    auto [It, bNew] = UnverifiedRowSets.try_emplace(Set);
+    if (bNew)
+      for (const CRow &Row : rowSet(Set))
+        if (!unverifiedSkips(Row))
+          It->second.push_back(Row);
+    return It->second;
+  }
   return rowSet(Set);
 }
 

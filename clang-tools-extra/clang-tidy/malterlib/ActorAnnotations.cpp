@@ -12,6 +12,7 @@
 #include "CoroutineUtils.h"
 #include "ListEffects.h"
 #include "OncePerTypeVisitor.h"
+#include "StorageModel.h"
 #include "ValueFlow.h"
 #include "clang/AST/Attr.h"
 #include "clang/AST/ParentMapContext.h"
@@ -1103,6 +1104,38 @@ bool keepsThis(const FunctionDecl *Function) {
 bool dropsAnnotation(const FunctionDecl *Function) {
   return Function && statedFact(Function->getCanonicalDecl(),
                                 AnnotationDropsAnnotation);
+}
+
+bool unverifiedFunction(const FunctionDecl *Function) {
+  return Function &&
+         statedFact(Function->getCanonicalDecl(), AnnotationUnverified);
+}
+
+bool ownedPartMember(const FieldDecl *Field) {
+  return Field && statedFact(Field, AnnotationOwnedPart) &&
+         ownedPartCandidate(Field);
+}
+
+bool ownedPartCandidate(const FieldDecl *Field) {
+  if (!Field)
+    return false;
+  QualType Type = Field->getType();
+  if (Type->isDependentType())
+    return true;
+  if (const ArrayType *Array = Type->getAsArrayTypeUnsafe())
+    Type = Field->getASTContext().getBaseElementType(Array);
+  return Type->isPointerType();
+}
+
+bool memberPointeeIsPart(const FieldDecl *Field, QualType Type,
+                         const ASTContext &Context) {
+  if (ownedPartMember(Field))
+    return true;
+  if (Type.isNull())
+    return false;
+  const EOwnerKind Owner = ownerKindOf(Type, Context);
+  return Owner == EOwnerKind::Shared || Owner == EOwnerKind::Unique ||
+         Owner == EOwnerKind::Buffer;
 }
 
 bool returnsNew(const FunctionDecl *Function) {

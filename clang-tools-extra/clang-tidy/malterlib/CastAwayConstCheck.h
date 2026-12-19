@@ -58,6 +58,9 @@ private:
   /// The innermost declaration the visitor is in, whose instantiation the
   /// reports note (the match is the translation unit).
   const Decl *ReportScope = nullptr;
+  /// The bodies of functions declared DMibUnverified the visitor is in: no
+  /// site in them is reported (their declarations are taken as given).
+  unsigned UnverifiedBodies = 0;
 
   /// Whether the check runs at all (`Enabled`, false unless the
   /// configuration or the options file turns it on): the framework's
