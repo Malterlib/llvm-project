@@ -81,6 +81,11 @@ enum class EAnnotation : uint8_t {
   /// DebugPhaseRows), a removal from it, by the closed list of sinks,
   /// judged by the function's phases on the own object.
   ActorEntries,
+  /// The axiom of RULES §0, checked where it can be broken (Assignment 91
+  /// item 3, design B): a parameter by reference or pointer to const not
+  /// declared `DMibKeepsArgument` keeps nothing of what it is given, in the
+  /// callee's own body.
+  KeepsArgument,
 };
 
 /// The cell of the table a row is in (CONTRACTS.md §2).
@@ -222,6 +227,13 @@ enum class ESite : uint8_t {
   /// annotation (a lost annotation, Assignment 91 item 2). A local is
   /// followed: a call through it is the function's.
   FunctionLeaves,
+  /// What a parameter by reference or pointer to const not declared
+  /// `DMibKeepsArgument` refers or points to, kept where the caller's object
+  /// can be reached after the call: stored anywhere but a local of the
+  /// function (a member, a global, a capture of a closure that leaves),
+  /// returned by reference or pointer, given to a parameter declared
+  /// `DMibKeepsArgument` (KeepsArgument).
+  ConstParameterKept,
   /// Any other flow of Kept(f), at the use: stored, returned, captured by a
   /// closure that leaves, given to what doesn't vouch, called and let go,
   /// its address taken, stepped, converted (CONTRACTS.md §2.6 (4)).
@@ -334,6 +346,10 @@ llvm::ArrayRef<CRow> fixedMemberRows();
 /// (verified by malterlib-actor-phase; its stores and loads are the entries
 /// rows').
 llvm::ArrayRef<CRow> entryClearedRows();
+/// The row of the axiom (EAnnotation::KeepsArgument): a parameter by
+/// reference or pointer to const not declared `DMibKeepsArgument` kept in
+/// its function's body (malterlib-actor-phase).
+llvm::ArrayRef<CRow> keptArgumentRows();
 /// The phase rows of `DMibActorEntries` (run only with
 /// malterlib-actor-phase's debug option DebugPhaseRows): each removal from an
 /// annotated collection outside the functions its phases allow.

@@ -9114,22 +9114,16 @@ void CLowering::markConstViews() {
         declaredAs(declarationNamed(IR.Places[Operand.Id])));
     return annotatedDeclaration(Declared) && Search(Scope, Declared, 0) > 0;
   };
-  // Whether the body of \p Function, or of what it is instantiated from, is in
-  // the translation unit: a specialization runs its pattern's body, also one
-  // that isn't instantiated here (an `extern template` specialization, a
-  // member of a class template specialization).
-  auto BodyHere = [](const FunctionDecl *Function) {
-    if (Function->hasBody())
-      return true;
-    const FunctionDecl *Pattern = Function->getTemplateInstantiationPattern();
-    return Pattern && Pattern->hasBody();
-  };
   // Whether operand k of a direct call or a construct is a local variable
   // lent for the call alone (CInstruction::LentOperands): the old engine's
   // condition for a local bound to a parameter (`keptBeyondCall`), with the
-  // constness of the view decided as ConstViews decides it. No function the
-  // call can run has a body here: the callee, and of a call that dispatches,
-  // every override of it the object can be of.
+  // constness of the view decided as ConstViews decides it. By the callee's
+  // DECLARATION alone, whether a body of it (or of an override a call that
+  // dispatches can run) is in the translation unit or not (Assignment 91
+  // item 3, design B): a reference parameter not declared DMibKeepsArgument
+  // keeps nothing (the axiom of RULES §0, checked in the callee's own body:
+  // ESite::ConstParameterKept; an override must be declared as what it
+  // overrides); a const taken away there is malterlib-cast-away-const's.
   auto Lent = [&](const CInstruction &Made, unsigned k) {
     const COperand &Given = Made.Operands[k];
     if ((Made.Op != EOp::Call && Made.Op != EOp::Construct) ||
@@ -9143,7 +9137,7 @@ void CLowering::markConstViews() {
     const auto *Variable =
         dyn_cast_or_null<VarDecl>(declarationNamed(IR.Places[Given.Id]));
     if (!Callee || !Variable || !Variable->hasLocalStorage() ||
-        Variable->getType()->isReferenceType() || BodyHere(Callee))
+        Variable->getType()->isReferenceType())
       return false;
     // The parameter it is bound to: of a member function with an implicit
     // object, operand 0 is the object.
@@ -9158,29 +9152,11 @@ void CLowering::markConstViews() {
       return false;
     const auto *Declared =
         dyn_cast<ValueDecl>(declaredAs(static_cast<const Decl *>(Variable)));
-    if (!Declared ||
-        Search(k < Made.OperandSources.size() && Made.OperandSources[k]
-                   ? Made.OperandSources[k]
-                   : Made.Source,
-               Declared, 0) <= 0)
-      return false;
-    if (Made.Op != EOp::Call ||
-        static_cast<ECall>(Made.Kind) != ECall::Virtual)
-      return true;
-    // A call that dispatches runs the override of the class the object is
-    // (dispatchedMethods: the overrides in the translation unit of the
-    // classes it can be, from the AST's index of overrides, which is kept for
-    // the whole translation unit). Not lent when one of them has a body here
-    // or the call isn't one dispatchedMethods can tell.
-    const CMemberCall Member = CMemberCall::of(Made.Source, /*Operators=*/true);
-    if (!Member || !Member.getMethodDecl() ||
-        Member.getMethodDecl()->getCanonicalDecl() !=
-            Callee->getCanonicalDecl())
-      return false;
-    return llvm::none_of(dispatchedMethods(Member),
-                         [&](const CXXMethodDecl *Runs) {
-                           return BodyHere(Runs);
-                         });
+    return Declared &&
+           Search(k < Made.OperandSources.size() && Made.OperandSources[k]
+                      ? Made.OperandSources[k]
+                      : Made.Source,
+                  Declared, 0) > 0;
   };
   for (CBlock &Block : IR.Blocks)
     for (CInstruction &Made : Block.Instructions) {

@@ -34,6 +34,7 @@ namespace clang::tidy::malterlib {
 ActorPhaseCheck::ActorPhaseCheck(StringRef Name, ClangTidyContext *Context)
     : MalterlibCheck(Name, Context),
       DebugExclusions(Options.get("DebugExclusions", "")),
+      KeptConstParameters(Options.get("KeptConstParameters", false)),
       DebugNoNamedOwnObject(Options.get("DebugNoNamedOwnObject", "")),
       DebugPhaseRowsOption(
           StringRef(Options.get("DebugPhaseRows", "on")).trim().str()),
@@ -94,6 +95,7 @@ static bool castToChangeable(const Expr *Address, ASTContext &Context) {
 
 void ActorPhaseCheck::storeCheckOptions(ClangTidyOptions::OptionMap &Opts) {
   Options.store(Opts, "DebugExclusions", DebugExclusions);
+  Options.store(Opts, "KeptConstParameters", KeptConstParameters);
   Options.store(Opts, "DebugNoNamedOwnObject", DebugNoNamedOwnObject);
   Options.store(Opts, "DebugPhaseRows", DebugPhaseRowsOption);
   Options.store(Opts, "DebugBodilessHolders", DebugBodilessHolders);
@@ -2534,11 +2536,14 @@ void ActorPhaseCheck::runNewEngine(ASTContext &Context) {
       flow::staticStorageRows(), flow::actorEntriesOfRows(),
       flow::returnsPartRows(),   flow::notGivenBackRows(),
       flow::fixedMemberRows(),   flow::entryClearedRows(),
-      flow::actorEntriesRows()};
+      flow::actorEntriesRows(),  flow::keptArgumentRows()};
+  // (The axiom's row only with its option.)
+  const size_t nRules = KeptConstParameters ? std::size(Rules)
+                                            : std::size(Rules) - 1;
   resolveFlagSinks(Context);
   CEngineRun Run = runFlowEngine(
       Context,
-      llvm::ArrayRef<llvm::ArrayRef<flow::CRow>>(Rules),
+      llvm::ArrayRef<llvm::ArrayRef<flow::CRow>>(Rules, nRules),
       DebugExclusions,
       [](const flow::CRowFinding &Finding) {
         switch (Finding.Annotation) {
@@ -2550,6 +2555,7 @@ void ActorPhaseCheck::runNewEngine(ASTContext &Context) {
         case flow::EAnnotation::NotGivenBack:
         case flow::EAnnotation::SetInConstructor:
         case flow::EAnnotation::ConstMember:
+        case flow::EAnnotation::KeepsArgument:
           return flow::carries(Finding.Declared, Finding.Annotation);
         // The phase rows' members: declared DMibActorEntries, or named only
         // by a pointer declared DMibActorEntryCleared (of which only its
@@ -2977,6 +2983,20 @@ void ActorPhaseCheck::reportStatic(const CStaticFinding &Each,
     // Of the parameter declared so: at a return of its function (Unproven),
     // or at a write the caller can read after the call (Unfollowed: a store,
     // or a call that can store what it is given).
+    // The axiom (RULES §0) broken in the callee: what a parameter by
+    // reference or pointer to const designates, kept.
+    if (Each.Annotation == flow::EAnnotation::KeepsArgument) {
+      const auto *Parameter = dyn_cast_or_null<ParmVarDecl>(Each.Declared);
+      diag(Each.At, "%0 is given by %select{reference|pointer}1 to const, "
+                    "which callers trust not to be kept beyond the call, but "
+                    "what it designates is kept here (stored where it can be "
+                    "read after the call, returned, or captured by a closure "
+                    "that leaves); keep it only in local variables, or "
+                    "declare the parameter DMibKeepsArgument")
+          << Each.Declared
+          << (Parameter && Parameter->getType()->isPointerType() ? 1 : 0);
+      return;
+    }
     if (Each.Annotation == flow::EAnnotation::NotGivenBack) {
       const auto *Parameter = dyn_cast_or_null<ParmVarDecl>(Each.Declared);
       const auto *Function =

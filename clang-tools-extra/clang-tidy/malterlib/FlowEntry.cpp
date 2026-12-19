@@ -300,9 +300,20 @@ CEngineRun runFlowEngine(
       return Row.Annotation == flow::EAnnotation::ActorEntries;
     });
   };
+  // The axiom of RULES §0 (EAnnotation::KeepsArgument) holds of every
+  // function's parameters by reference or pointer to const: declared by the
+  // language, in every translation unit (Assignment 91 item 3).
+  auto bAxiomRule = [](llvm::ArrayRef<flow::CRow> Rule) {
+    return llvm::any_of(Rule, [](const flow::CRow &Row) {
+      return Row.Annotation == flow::EAnnotation::KeepsArgument;
+    });
+  };
+  for (size_t i = 0; i < Rules.size(); ++i)
+    if (bAxiomRule(Rules[i]))
+      DeclaredOf[i] = true;
   // Of a body rule (below) the list of definitions decides.
-  if (llvm::any_of(Rules, [](llvm::ArrayRef<flow::CRow> Rule) {
-        return !flow::bodyRule(Rule);
+  if (llvm::any_of(Rules, [&](llvm::ArrayRef<flow::CRow> Rule) {
+        return !flow::bodyRule(Rule) && !bAxiomRule(Rule);
       }))
     flow::declaresAnnotated(
         Context,

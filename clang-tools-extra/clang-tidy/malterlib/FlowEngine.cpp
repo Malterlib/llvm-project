@@ -7,6 +7,7 @@
 //===----------------------------------------------------------------------===//
 
 #include "FlowEngine.h"
+#include "ActorAnnotations.h"
 #include "CoroutineUtils.h"
 #include "FlowCells.h"
 #include "ListEffects.h"
@@ -821,6 +822,7 @@ bool CFlowEngine::listedRule(EAnnotation Key) const {
   case EAnnotation::RunsGivenFunctionInPlace:
   case EAnnotation::SetInConstructor:
   case EAnnotation::ConstMember:
+  case EAnnotation::KeepsArgument:
     return false;
   }
   return false;
@@ -1368,6 +1370,56 @@ bool CFlowEngine::calleeCarrying(const FunctionDecl *Callee,
   return It->second;
 }
 
+/// Whether the function of \p IR has a parameter the axiom of RULES §0 is
+/// checked on (EAnnotation::KeepsArgument), and an instruction through which
+/// what it designates could be kept: a store not named a local's, a return,
+/// a closure that leaves, a call or construction (a parameter declared
+/// DMibKeepsArgument), what can't be told.
+static bool constParameterCanBeKept(const CFunctionIR &IR) {
+  const auto *Function = dyn_cast_or_null<FunctionDecl>(IR.Owner);
+  if (!Function || llvm::none_of(Function->parameters(),
+                                 [](const ParmVarDecl *Parameter) {
+                                   return carries(Parameter,
+                                                  EAnnotation::KeepsArgument);
+                                 }))
+    return false;
+  const QualType Result = Function->getReturnType();
+  const bool bGivesView = Result->isReferenceType() || Result->isPointerType();
+  for (const CBlock &Block : IR.Blocks)
+    for (const CInstruction &Made : Block.Instructions)
+      switch (Made.Op) {
+      case EOp::Ret:
+        if (bGivesView)
+          return true;
+        break;
+      case EOp::RampRet:
+      case EOp::Unknown:
+        return true;
+      case EOp::Call:
+      case EOp::Construct:
+        if (const auto *Callee =
+                dyn_cast_or_null<FunctionDecl>(Made.Declaration))
+          for (unsigned i = 0; i < Callee->getNumParams(); ++i)
+            if (keepsArgument(Callee, i))
+              return true;
+        break;
+      case EOp::MkClosure:
+        if (static_cast<EClosure>(Made.Kind) == EClosure::Leaves)
+          return true;
+        break;
+      case EOp::Store:
+        if (Made.Target.Kind != EOperand::Place ||
+            Made.Target.Id >= IR.Places.size() ||
+            (IR.Places[Made.Target.Id].Root != ERoot::Local &&
+             IR.Places[Made.Target.Id].Root != ERoot::Temporary))
+          return true;
+        break;
+      default:
+        break;
+      }
+  return false;
+}
+
 bool CFlowEngine::solveNeeded(const CRoot &Root, const CFunctionIR &IR,
                               llvm::ArrayRef<CRow> Had,
                               const llvm::BitVector *Kept) {
@@ -1406,6 +1458,12 @@ bool CFlowEngine::solveNeeded(const CRoot &Root, const CFunctionIR &IR,
     // judged where it leaves.
     case ESite::FunctionLeaves:
       Add(FormedRules, Row.Annotation);
+      continue;
+    // A parameter the axiom is checked on (by reference or pointer to const)
+    // and a way out of the frame its referent could take.
+    case ESite::ConstParameterKept:
+      if (constParameterCanBeKept(IR))
+        return true;
       continue;
     // A store into what the IR names carrying the annotation; a whole copy
     // of an object holding a member that carries it (a member read before

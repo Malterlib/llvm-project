@@ -99,6 +99,11 @@ private:
   /// `list`): what it leaves out, by layer and reason, printed at the end of
   /// each translation unit (LOWERING.md §14).
   const std::string DebugExclusions;
+  /// The option KeptConstParameters (default false): whether the axiom of
+  /// RULES §0 (a parameter by reference or pointer to const not declared
+  /// DMibKeepsArgument keeps nothing) is checked in each function's body
+  /// (flow::keptArgumentRows; Assignment 91 item 3).
+  const bool KeptConstParameters;
   /// The debug option DebugNoNamedOwnObject: `true`, the names the checks
   /// still trust for the own object aren't used (setNamedOwnObject), for the
   /// gate that the declarations replace them; `list`, each declaration they

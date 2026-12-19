@@ -169,6 +169,14 @@ llvm::ArrayRef<CRow> fixedMemberRows() {
   return Rows;
 }
 
+llvm::ArrayRef<CRow> keptArgumentRows() {
+  static const CRow Rows[] = {
+      {EAnnotation::KeepsArgument, ECell::Leaving, ESite::ConstParameterKept,
+       ESynthetic::Static, EProof::StaticOrNull},
+  };
+  return Rows;
+}
+
 llvm::ArrayRef<CRow> entryClearedRows() {
   // (2) each removal from the member it names; its stores and loads are the
   // entries rows' (verifiedEntriesOf).
@@ -219,6 +227,8 @@ llvm::StringRef annotationName(EAnnotation Annotation) {
     return "DMibActorEntryCleared";
   case EAnnotation::ActorEntries:
     return "DMibActorEntries";
+  case EAnnotation::KeepsArgument:
+    return "DMibKeepsArgument";
   }
   return "";
 }
@@ -236,6 +246,7 @@ llvm::ArrayRef<EAnnotation> ruleAnnotations(EAnnotation Annotation) {
                                       EAnnotation::ConstMember};
   static const EAnnotation Cleared[] = {EAnnotation::ActorEntryCleared};
   static const EAnnotation PhaseRule[] = {EAnnotation::ActorEntries};
+  static const EAnnotation KeptArgument[] = {EAnnotation::KeepsArgument};
   switch (Annotation) {
   case EAnnotation::StaticStorage:
     return Static;
@@ -259,6 +270,8 @@ llvm::ArrayRef<EAnnotation> ruleAnnotations(EAnnotation Annotation) {
     return Cleared;
   case EAnnotation::ActorEntries:
     return PhaseRule;
+  case EAnnotation::KeepsArgument:
+    return KeptArgument;
   }
   return {};
 }
@@ -294,6 +307,26 @@ static bool hasRow(llvm::ArrayRef<CRow> Rows, EAnnotation Annotation,
   return false;
 }
 
+/// Whether \p Declared is a parameter by reference or pointer to const (what
+/// it designates is const) of a function with a body of its own, not
+/// declared `DMibKeepsArgument`: the axiom of RULES §0 holds of it, and is
+/// checked in that body (EAnnotation::KeepsArgument).
+static bool keptArgumentSubject(const Decl *Declared) {
+  const auto *Parameter = dyn_cast_or_null<ParmVarDecl>(Declared);
+  const auto *Function =
+      Parameter ? dyn_cast<FunctionDecl>(Parameter->getDeclContext()) : nullptr;
+  if (!Function || Function->isImplicit() || Function->isDefaulted() ||
+      Function->isDeleted())
+    return false;
+  const QualType Type = Parameter->getType();
+  const QualType Pointee = Type->isReferenceType() ? Type.getNonReferenceType()
+                           : Type->isPointerType() ? Type->getPointeeType()
+                                                   : QualType();
+  return !Pointee.isNull() && Pointee.isConstQualified() &&
+         !Pointee->isFunctionType() && !Pointee->isDependentType() &&
+         !keepsArgument(Function, Parameter->getFunctionScopeIndex());
+}
+
 bool carries(const Decl *Declared, EAnnotation Annotation) {
   Declared = declaredAs(Declared);
   if (!Declared)
@@ -325,6 +358,10 @@ bool carries(const Decl *Declared, EAnnotation Annotation) {
   case EAnnotation::ReturnsPart:
     return isa<FunctionDecl>(Declared) &&
            returnsPart(cast<FunctionDecl>(Declared));
+  // A parameter by reference or pointer to const not declared
+  // DMibKeepsArgument: the axiom is checked on it.
+  case EAnnotation::KeepsArgument:
+    return keptArgumentSubject(Declared);
   // A parameter declared so, not a misuse (§4); a function with one.
   case EAnnotation::NotGivenBack:
     if (const auto *Parameter = dyn_cast<ParmVarDecl>(Declared))
@@ -420,6 +457,9 @@ bool declaredWith(const Decl *Declared, EAnnotation Annotation) {
   case EAnnotation::NotGivenBack:
     return isa_and_nonnull<ParmVarDecl>(Declared) &&
            writtenWith(Declared, AnnotationNotGivenBack);
+  // What the axiom is checked on.
+  case EAnnotation::KeepsArgument:
+    return keptArgumentSubject(Declared);
   // A function or a parameter written so, or what the rows verify.
   case EAnnotation::KeepsGivenFunction:
     return (isa_and_nonnull<FunctionDecl, ParmVarDecl>(Declared) &&
@@ -2698,6 +2738,13 @@ public:
   /// is its use, a recognised move gives it back.
   void functionLeaves(const CInstruction &Instruction, unsigned iOperand,
                       CState &S, const CValue &Own);
+  /// Of the row ConstParameterKept: what a parameter the axiom is checked on
+  /// designates, \p Own carrying it, kept at operand \p iOperand of \p
+  /// Instruction (stored anywhere but a local, a capture of a closure that
+  /// leaves, returned by reference or pointer, given to a parameter declared
+  /// DMibKeepsArgument): reported there, in the callee.
+  void constParameterKept(const CInstruction &Instruction, unsigned iOperand,
+                          CState &S, const CValue &Own);
   /// Whether every declaration the place operand \p Operand names carries
   /// \p Annotation (a slot a reference to an annotated slot may be bound to).
   bool slotsCarry(const COperand &Operand, EAnnotation Annotation) const;
@@ -3842,6 +3889,116 @@ bool CVerification::boundToSlotReference(const CInstruction &Instruction,
       Callee->getParamDecl(iOperand - Offset));
 }
 
+void CVerification::constParameterKept(const CInstruction &Instruction,
+                                       unsigned iOperand, CState &S,
+                                       const CValue &Own) {
+  if (!hasRow(Rows, EAnnotation::KeepsArgument, ECell::Leaving,
+              ESite::ConstParameterKept))
+    return;
+  switch (Instruction.Op) {
+  // Stored into a local of the function: still the call's; into anything
+  // else (a member, a global, what a pointer designates, a capture of a
+  // closure that leaves), kept.
+  case EOp::Store: {
+    if (iOperand != 0)
+      return;
+    const CValue Destination = Solver.valueOf(S, Instruction.Target);
+    if (!Destination.Targets.empty() &&
+        llvm::all_of(Destination.Targets, [&](const CTarget Target) {
+          if (Target.kind() != ETarget::Place)
+            return false;
+          const ERoot Root = Solver.place(Target.id()).Root;
+          if (Root != ERoot::Local && Root != ERoot::Temporary)
+            return false;
+          const int Closure = Solver.parentOf(Target.id());
+          return Closure < 0 || !LeavingClosures.contains(Closure);
+        }))
+      return;
+    break;
+  }
+  // Returned by reference or pointer: the caller can keep it.
+  case EOp::Ret: {
+    const auto *Function = dyn_cast_or_null<FunctionDecl>(IR.Owner);
+    if (!Function || (!Function->getReturnType()->isReferenceType() &&
+                      !Function->getReturnType()->isPointerType()))
+      return;
+    break;
+  }
+  // Given to a parameter declared to keep it.
+  case EOp::Call:
+  case EOp::Construct: {
+    const auto *Callee =
+        dyn_cast_or_null<FunctionDecl>(Instruction.Declaration);
+    if (!Callee || iOperand >= Instruction.Operands.size() ||
+        boundCallOf(Instruction))
+      return;
+    const auto *Method = dyn_cast<CXXMethodDecl>(Callee);
+    const unsigned Offset =
+        Instruction.Op == EOp::Call && Method &&
+                Method->isImplicitObjectMemberFunction() &&
+                !isa<CXXConstructorDecl>(Method)
+            ? 1
+            : 0;
+    if (iOperand < Offset || iOperand - Offset >= Callee->getNumParams() ||
+        !keepsArgument(Callee, iOperand - Offset))
+      return;
+    break;
+  }
+  case EOp::RampRet:
+  case EOp::Unknown:
+    break;
+  default:
+    return;
+  }
+  // A pointer parameter's value, loaded from its own (unchanged) slot,
+  // through conversions that keep it.
+  if (iOperand < Instruction.Operands.size()) {
+    COperand Given = Instruction.Operands[iOperand];
+    for (int Depth = 0; Depth < 8; ++Depth) {
+      const CInstruction *Made = definition(Given);
+      if (!Made)
+        break;
+      if (Made->Op == EOp::Pointer && !Made->Operands.empty() &&
+          (static_cast<EPointer>(Made->Kind) == EPointer::Base ||
+           static_cast<EPointer>(Made->Kind) == EPointer::Derived ||
+           static_cast<EPointer>(Made->Kind) == EPointer::Const)) {
+        Given = Made->Operands[0];
+        continue;
+      }
+      if (Made->Op != EOp::Load || Made->Target.Kind != EOperand::Place)
+        break;
+      const CPlace &Slot = Solver.place(Made->Target.Id);
+      const auto *Parameter = dyn_cast_or_null<ParmVarDecl>(
+          declaredAs(Slot.anchorDecl()));
+      if (Slot.Root == ERoot::Local && Slot.Path.empty() && Parameter &&
+          Parameter->getType()->isPointerType() &&
+          dyn_cast<Decl>(Parameter->getDeclContext()) == IR.Owner &&
+          carries(Parameter, EAnnotation::KeepsArgument) &&
+          llvm::none_of(Stores, [&](const CInstruction *Store) {
+            return Store->Target.Kind == EOperand::Place &&
+                   Store->Target.Id == Made->Target.Id;
+          }))
+        report(CRowFinding::EKind::Unfollowed, Instruction, iOperand,
+               Parameter, EAnnotation::KeepsArgument);
+      break;
+    }
+  }
+  for (const CTarget Target : Own.Targets) {
+    if (Target.kind() != ETarget::Place)
+      continue;
+    const CPlace &Kept = Solver.place(Target.id());
+    if (Kept.Root != ERoot::ParamReferent)
+      continue;
+    const auto *Parameter = dyn_cast_or_null<ParmVarDecl>(Kept.anchorDecl());
+    if (Parameter &&
+        dyn_cast<Decl>(Parameter->getDeclContext()) == IR.Owner &&
+        carries(Parameter, EAnnotation::KeepsArgument))
+      report(CRowFinding::EKind::Unfollowed, Instruction,
+             iOperand < Instruction.Operands.size() ? iOperand : ~0u,
+             Parameter, EAnnotation::KeepsArgument);
+  }
+}
+
 void CVerification::functionLeaves(const CInstruction &Instruction,
                                    unsigned iOperand, CState &S,
                                    const CValue &Own) {
@@ -3940,6 +4097,7 @@ void CVerification::leavesAt(unsigned Block, unsigned Index,
       dropsAnnotation(dyn_cast_or_null<FunctionDecl>(Instruction.Declaration)))
     return;
   functionLeaves(Instruction, iOperand, S, Own);
+  constParameterKept(Instruction, iOperand, S, Own);
   // A cast that removes const FORMS a non-const view where it is written
   // (CONTRACTS.md §2.5.0, "A cast that removes const forms a view"): of the
   // declarations malterlib-cast-away-const's peeling traces its operand back
