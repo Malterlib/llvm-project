@@ -1321,13 +1321,16 @@ intrusive list's linking and removing functions; ``EntryUnlinkingMethods`` for
 lists that can't be annotated) unlinks what it is given from whatever list it is
 in. Given an entry of a ``DMibActorEntries`` collection that is an intrusive
 collection (its class is declared ``DMibIntrusiveCollection``), the call is that
-collection's removal, judged by the caller's authority: the example below. A
+collection's removal, judged by the caller's authority: the example below. So
+is linking an entry of a collection that owns its nodes into another collection
+of its own kind (two ``TCLinkedList``: the function unlinks the node from
+whichever it is in). A list declared ``DMibActorEntriesOf`` such a collection
+doesn't change that: an entry linked into it is out of the collection. A
 collection that owns its entries (a map, a pool) keeps an entry that is linked
-into a list: that list then holds a view of the entry, and is reported when it
-isn't declared ``DMibActorEntriesOf`` of the collection (section 11): "'mp_Idle'
-is given an entry of 'mp_Pool' but isn't declared DMibActorEntriesOf(mp_Pool)".
-A list declared ``DMibActorEntriesOf`` an intrusive collection doesn't change
-that: an entry linked into it is out of the intrusive collection. A parameter of the
+into a list of another kind: that list then holds a view of the entry, and is
+reported when it isn't declared ``DMibActorEntriesOf`` of the collection
+(section 11): "'mp_Idle' is given an entry of 'mp_Pool' but isn't declared
+DMibActorEntriesOf(mp_Pool)". A parameter of the
 function (by reference or pointer) given to it must be declared
 ``DMibUnlinksEntry`` itself, so that its callers are judged in turn; else it is
 reported there. A parameter declared ``DMibActorEntriesOf(Member)`` needs no

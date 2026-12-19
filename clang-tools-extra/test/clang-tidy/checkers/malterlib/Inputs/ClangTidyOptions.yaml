@@ -282,6 +282,7 @@ NodeStableContainers:
   - TCPoolList
   # The model of an intrusive ring that is listed too (mal250-a83-intrusive-linking.cpp).
   - TCRing83
+  - TCNodeList83
   - TCKeyed
   # Lists of the in-place tests, by their namespaces: a TCList of other tests
   # is an intrusive collection or a DMibSetInConstructor member.

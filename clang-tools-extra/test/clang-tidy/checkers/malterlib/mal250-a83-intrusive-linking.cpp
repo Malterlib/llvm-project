@@ -56,6 +56,14 @@ struct DMibEntryContainer(t_CData) DMibIntrusiveCollection TCRing83
 	DMibAddsEntry t_CData &f_InsertAfter(DMibUnlinksEntry t_CData *_pToInsert, t_CData *_pAfter);
 	DMibGivesEntry t_CData *f_GetFirst();
 };
+// An owning list that moves a node still in another list of its kind into itself, as the framework's TCLinkedList: its
+// f_InsertAfter unlinks what it is given from whichever list it is in.
+template <typename t_CData>
+struct DMibEntryContainer(t_CData) TCNodeList83
+{
+	DMibAddsEntry t_CData &f_InsertAfter(DMibUnlinksEntry t_CData *_pToInsert, t_CData *_pAfter);
+	DMibGivesEntry t_CData *f_GetFirst();
+};
 struct CEntry
 {
 	int m_Value = 0;
@@ -69,6 +77,10 @@ struct CApp : CPhaseActor
 	NA83::TCPlainLinkList<CEntry, __builtin_offsetof(CEntry, m_FreeLink)> mp_Plain;
 	DMibActorEntriesOf(mp_Pool) CEntry *mp_pLast = nullptr;
 	DMibActorEntriesOf(mp_Pool) CEntry *fp_FirstFree() { return mp_Free.f_GetFirst(); }
+	DMibActorEntries(Destroy) TCNodeList83<CEntry> mp_Nodes;
+	TCNodeList83<CEntry> mp_NodesOther;
+	DMibActorEntriesOf(mp_Nodes) TCNodeList83<CEntry> mp_NodesHeld;
+// CHECK-MESSAGES: :[[@LINE-1]]:52: warning: 'mp_NodesHeld' is declared to hold entries of 'mp_Nodes' (DMibActorEntriesOf), but it holds elements of 'mp_Nodes' by value, which are its own, not entries of 'mp_Nodes'
 	DMibActorEntries(Destroy) TCRing83<CEntry> mp_Chain;
 	DMibActorEntriesOf(mp_Chain) NA83::TCLinkList<CEntry, __builtin_offsetof(CEntry, m_FreeLink)> mp_Held;
 
@@ -106,6 +118,22 @@ struct CApp : CPhaseActor
 	DMibActorPhase(Destroy) void f_ChainInPhase()
 	{
 		mp_Held.f_InsertLast(mp_Chain.f_GetFirst()); // C: the authority of the phases
+	}
+	// An owning list that transfers nodes between lists of its own kind: the entry leaves mp_Nodes when it is linked into
+	// another such list, whatever that is declared (a declaration that the other holds mp_Nodes's entries is itself refused:
+	// it holds elements by value). An owning collection linked into a list of ANOTHER kind keeps the entry (above).
+	void f_Transfer()
+	{
+		mp_Nodes.f_InsertAfter(mp_Nodes.f_GetFirst(), mp_Nodes.f_GetFirst()); // C: within the same list
+		mp_NodesOther.f_InsertAfter(mp_Nodes.f_GetFirst(), mp_NodesOther.f_GetFirst()); // W: a node moved out of mp_Nodes
+// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Nodes' is declared to lose entries only in Destroy, but it loses an entry to 'f_InsertAfter', which unlinks it from the list it is in here without the authority of those phases on its own object (names rule N1a)
+		mp_NodesHeld.f_InsertAfter(mp_Nodes.f_GetFirst(), mp_NodesHeld.f_GetFirst()); // W: still a removal from mp_Nodes
+// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Nodes' is declared to lose entries only in Destroy, but it loses an entry to 'f_InsertAfter', which unlinks it from the list it is in here without the authority of those phases on its own object (names rule N1a)
+	}
+	DMibActorPhase(Destroy) void f_TransferInPhase()
+	{
+		mp_NodesOther.f_InsertAfter(mp_Nodes.f_GetFirst(), mp_NodesOther.f_GetFirst()); // C: the authority of the phases
+		mp_NodesHeld.f_InsertAfter(mp_Nodes.f_GetFirst(), mp_NodesHeld.f_GetFirst()); // C
 	}
 	// An entry of an owning collection linked into a local list: a local holder of it isn't declared at all; reported as before.
 	void f_LocalList()

@@ -297,7 +297,22 @@ bool localUnlinksEntry(const FunctionDecl *Callee, unsigned iParameter,
          EListEffect::UnlinksEntry;
 }
 
-bool localIntrusiveCollection(const NamedDecl *Declared) {
+/// Whether \p A and \p B are one class or specializations of one class
+/// template.
+static bool localSameKind(const CXXRecordDecl *A, const CXXRecordDecl *B) {
+  if (!A || !B)
+    return false;
+  if (A->getCanonicalDecl() == B->getCanonicalDecl())
+    return true;
+  const auto *SpecializationA = dyn_cast<ClassTemplateSpecializationDecl>(A);
+  const auto *SpecializationB = dyn_cast<ClassTemplateSpecializationDecl>(B);
+  return SpecializationA && SpecializationB &&
+         SpecializationA->getSpecializedTemplate()->getCanonicalDecl() ==
+             SpecializationB->getSpecializedTemplate()->getCanonicalDecl();
+}
+
+bool localLeavesOnLinking(const NamedDecl *Declared,
+                          const FunctionDecl *Linking) {
   QualType Type;
   if (const auto *Function = dyn_cast_or_null<FunctionDecl>(Declared))
     Type = Function->getReturnType();
@@ -310,7 +325,20 @@ bool localIntrusiveCollection(const NamedDecl *Declared) {
     Type = Type->getPointeeType();
   while (const ArrayType *Array = Type->getAsArrayTypeUnsafe())
     Type = Array->getElementType();
-  return intrusiveCollection(Type->getAsCXXRecordDecl());
+  const CXXRecordDecl *Collection = Type->getAsCXXRecordDecl();
+  if (intrusiveCollection(Collection))
+    return true;
+  const auto *Method = dyn_cast_or_null<CXXMethodDecl>(Linking);
+  const CXXRecordDecl *Own = Method ? Method->getParent() : nullptr;
+  if (!Collection || !Own)
+    return false;
+  if (localSameKind(Collection, Own))
+    return true;
+  // (A function of a base of the collection's class.)
+  return Collection->hasDefinition() && Own->hasDefinition() &&
+         Collection->forallBases([&](const CXXRecordDecl *Base) {
+           return !localSameKind(Base, Own);
+         }) == false;
 }
 
 bool localUnlinksAnyEntry(const FunctionDecl *Callee) {
