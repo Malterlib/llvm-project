@@ -4478,6 +4478,11 @@ void CVerification::constParameterKept(const CInstruction &Instruction,
   // its value refers to.
   bool bGiven = false;
   bool bKeptItself = true;
+  // Given to a parameter of a free function declared DMibKeepsArgument (not
+  // of a constructor or a member function, whose object keeps it, nor a
+  // copy), written without a template parameter: the argument itself is
+  // kept beyond the call, a local given by reference as one given by address.
+  bool bFreeKeeps = false;
   // Held by the result object of a call (bIntoResult): a local given so is
   // kept where the result is.
   bool bHeldByResult = false;
@@ -4669,6 +4674,7 @@ void CVerification::constParameterKept(const CInstruction &Instruction,
     }
     const ParmVarDecl *Parameter = Callee->getParamDecl(iOperand - Offset);
     bKeptItself = !bCopy && keepsArgumentItself(Callee, iOperand - Offset);
+    bFreeKeeps = bKeptItself && !bObjectKeeps && !bIntoResult;
     if (bCopy)
       Carried = Copied(Own);
     else if (canReferBack(Parameter->getType().getNonReferenceType(), Context))
@@ -4835,6 +4841,8 @@ void CVerification::constParameterKept(const CInstruction &Instruction,
       (bGiven && !bHeldByResult) || !bKeptItself ? Carried : Own;
   if (bHeldByResult)
     LocalsKept.join(Carried);
+  if (bFreeKeeps)
+    LocalsKept.join(Own);
   LocalsKept.join(Designations);
   for (const CTarget Target : LocalsKept.Targets) {
     if (Target.kind() != ETarget::Place)

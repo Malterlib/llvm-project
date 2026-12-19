@@ -54,7 +54,8 @@ CD const &fKeepsDeclared(DMibKeepsArgument CD const &_r);
 
 // (b) the caller: what is given back designates the argument
 int g1() { CD Local; return fPart(Local).m_V; } // C read through the result
-int g2() { CD Local; return fKeeps(Local).m_V; } // C read while the local lives
+int g2() { CD Local; return fKeeps(Local).m_V; } // W the call keeps the local (given by reference to a keeping parameter of a free function, as its address is: k7), read or not
+// CHECK-MESSAGES-KEPT: :[[@LINE-1]]:36: warning: 'Local' ends with its scope{{.*}}
 int g3(CD const &_x) { return fPart(_x).m_V; } // C read through the result
 int g4(CD const &_x) { return fKeeps(_x).m_V; } // W given to a parameter that keeps
 // CHECK-MESSAGES-KEPT: :[[@LINE-1]]:38: warning: '_x' is given by reference to const{{.*}}is kept here{{.*}}
@@ -62,7 +63,9 @@ CD const &g5(CD const &_x) { return fPart(_x); } // W returns a part of _x, not 
 // CHECK-MESSAGES-KEPT: :[[@LINE-1]]:37: warning: '_x' is given by reference to const{{.*}}is returned here{{.*}}
 CD const &g6(CD const &_x) { return fKeeps(_x); } // W given to one that keeps (the result isn't _x: b')
 // CHECK-MESSAGES-KEPT: :[[@LINE-1]]:44: warning: '_x' is given by reference to const{{.*}}is kept here{{.*}}
-void g7() { CD Local; g_p = &fKeeps(Local); } // C a keeping parameter keeps, it gives nothing back (b'); a local given to it is g2
+void g7() { CD Local; g_p = &fKeeps(Local); } // W a keeping parameter keeps (g2), it gives nothing back (b')
+// CHECK-MESSAGES-KEPT: :[[@LINE-1]]:37: warning: 'Local' ends with its scope{{.*}}
+void g7b() { static CD s_D; g_p = &fKeeps(s_D); } // C a keeping parameter gives nothing back (b'), of static data
 void g8() { CD Local; g_p = &fPart(Local); } // W the local kept through what is given back
 // CHECK-MESSAGES-KEPT: :[[@LINE-1]]:29: warning: 'Local' ends with its scope{{.*}}is kept here (stored where{{.*}}
 CD const &g9(DMibReturnsPart() CD const &_x) { return fPart(_x); } // C returned as declared, through a declared callee
@@ -82,7 +85,9 @@ CD const &g18(CD const &_x) { return fPartDeclared(_x); } // W a bodiless declar
 // CHECK-MESSAGES-KEPT: :[[@LINE-1]]:38: warning: '_x' is given by reference to const{{.*}}is returned here{{.*}}
 void g19() { CD Local; g_p = &fPartDeclared(Local); } // W a bodiless declared callee
 // CHECK-MESSAGES-KEPT: :[[@LINE-1]]:30: warning: 'Local' ends with its scope{{.*}}is kept here (stored where{{.*}}
-void g20() { CD Local; g_p = &fKeepsDeclared(Local); } // C a bodiless keeping callee gives nothing back (b')
+void g20() { CD Local; g_p = &fKeepsDeclared(Local); } // W a bodiless keeping callee keeps it too (g2)
+// CHECK-MESSAGES-KEPT: :[[@LINE-1]]:46: warning: 'Local' ends with its scope{{.*}}
+void g20b() { static CD s_D; g_p = &fKeepsDeclared(s_D); } // C a bodiless keeping callee gives nothing back (b')
 void g21() { CD Local; g_p = &fPlain(Local); } // C by fPlain's declaration it gives nothing back (fPlain is reported)
 void g22() { CD Local; g_p = fPointer(&Local); } // W a pointer to the local, given back
 // CHECK-MESSAGES-KEPT: :[[@LINE-1]]:30: warning: 'Local' ends with its scope{{.*}}is kept here (stored where{{.*}}
@@ -150,7 +155,13 @@ void s2(TCSetter<CD const *> &_Setter, CD const &_x) { _Setter.f_Set(&_x); } // 
 void fKeepsPointer(DMibKeepsArgument CD const *_p);
 void k7() { CD Local; fKeepsPointer(&Local); } // W a local's address given to a keeping pointer parameter
 // CHECK-MESSAGES-KEPT: :[[@LINE-1]]:37: warning: 'Local' ends with its scope{{.*}}
-void k8() { CD Local; fKeepsDeclared(Local); } // C a local given by reference to a keeping parameter written without a template parameter (as g2)
+void k8() { CD Local; fKeepsDeclared(Local); } // W a local given by reference to a keeping parameter of a free function written without a template parameter, as its address is (k7)
+// CHECK-MESSAGES-KEPT: :[[@LINE-1]]:38: warning: 'Local' ends with its scope{{.*}}
+void fKeepsBody(DMibKeepsArgument CD const &_r) { (void)_r; }
+void k8b() { CD Local; fKeepsBody(Local); } // W with a body too
+// CHECK-MESSAGES-KEPT: :[[@LINE-1]]:35: warning: 'Local' ends with its scope{{.*}}
+template <typename tf_CType> void fKeepsTemplate(DMibKeepsArgument tf_CType const &_r);
+void k8c() { CD Local; fKeepsTemplate(Local); } // C a parameter written with a template parameter keeps what a copy of the value refers to
 void k9(CD const &_x) { fKeepsDeclared(_x); } // W the caller's own parameter, kept itself as declared
 // CHECK-MESSAGES-KEPT: :[[@LINE-1]]:40: warning: '_x' is given by reference to const{{.*}}is kept here{{.*}}
 void k10() { CD Local; CD const *p = &Local; fKeepsPointer(p); } // W through a local pointer

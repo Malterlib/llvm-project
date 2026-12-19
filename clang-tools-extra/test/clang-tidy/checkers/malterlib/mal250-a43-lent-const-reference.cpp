@@ -82,8 +82,9 @@ template <typename t_CType> t_CType const &fg_Const(t_CType &_Value);
 void fS_none() { CD *p = &g_D;  fg_Other(); fg_Need(p); } // C
 void fS_ucr() { CD *p = &g_D; fg_UCR(p); fg_Other(); fg_Need(p); } // C
 void fS_kcr() { CD *p = &g_D; fg_KCR(p); fg_Other(); fg_Need(p); } // W
-// CHECK-MESSAGES-NEW: :[[@LINE-1]]:62: warning: '_p' is declared to point to what has static storage duratio{{.*}}
-// CHECK-MESSAGES-KEPT: :[[@LINE-2]]:62: warning: '_p' is declared to point to what has static storage duratio{{.*}}
+// CHECK-MESSAGES-KEPT: :[[@LINE-1]]:38: warning: 'p' ends with its scope, but what is kept here refers to it{{.*}}
+// CHECK-MESSAGES-NEW: :[[@LINE-2]]:62: warning: '_p' is declared to point to what has static storage duratio{{.*}}
+// CHECK-MESSAGES-KEPT: :[[@LINE-3]]:62: warning: '_p' is declared to point to what has static storage duratio{{.*}}
 void fS_uccr_conv() { CD *p = &g_D; fg_UCCR(p); fg_Other(); fg_Need(p); } // C
 void fS_ucp() { CD *p = &g_D; fg_UCP(&p); fg_Other(); fg_Need(p); } // W
 // CHECK-MESSAGES-NEW: :[[@LINE-1]]:63: warning: '_p' is declared to point to what has static storage duratio{{.*}}
@@ -115,8 +116,9 @@ void fS_var_tk() { CD *p = &g_D; fg_VarK(p); fg_Other(); fg_Need(p); } // W (KEP
 // CHECK-MESSAGES-NEW: :[[@LINE-1]]:66: warning: '_p' is declared to point to what has static storage duratio{{.*}}
 void fS_co() { CD *p = &g_D; fg_Co(p); fg_Other(); fg_Need(p); } // C
 void fS_co_k() { CD *p = &g_D; fg_CoK(p); fg_Other(); fg_Need(p); } // W
-// CHECK-MESSAGES-NEW: :[[@LINE-1]]:63: warning: '_p' is declared to point to what has static storage duratio{{.*}}
-// CHECK-MESSAGES-KEPT: :[[@LINE-2]]:63: warning: '_p' is declared to point to what has static storage duratio{{.*}}
+// CHECK-MESSAGES-KEPT: :[[@LINE-1]]:39: warning: 'p' ends with its scope, but what is kept here refers to it{{.*}}
+// CHECK-MESSAGES-NEW: :[[@LINE-2]]:63: warning: '_p' is declared to point to what has static storage duratio{{.*}}
+// CHECK-MESSAGES-KEPT: :[[@LINE-3]]:63: warning: '_p' is declared to point to what has static storage duratio{{.*}}
 void fS_ret_dropped() { CD *p = &g_D; fg_Ret(p); fg_Other(); fg_Need(p); } // C (new: taken, its result can refer to it)
 // CHECK-MESSAGES-NEW: :[[@LINE-1]]:70: warning: '_p' is declared to point to what has static storage duratio{{.*}}
 // CHECK-MESSAGES-KEPT: :[[@LINE-2]]:70: warning: '_p' is declared to point to what has static storage duratio{{.*}}
@@ -131,8 +133,9 @@ void fS_loop() { CD *p = &g_D; for (int i = 0; i < 3; ++i) fg_UCR(p); fg_Other()
 void fS_two() { CD *p = &g_D; fg_UCR(p); fg_UCR(p); fg_Other(); fg_Need(p); } // C
 void fS_named_ref() { CD *p = &g_D; T *const &r = p; fg_UCR(r); fg_Other(); fg_Need(p); } // C
 void fS_named_ref_k() { CD *p = &g_D; T *const &r = p; fg_KCR(r); fg_Other(); fg_Need(p); } // W
-// CHECK-MESSAGES-NEW: :[[@LINE-1]]:87: warning: '_p' is declared to point to what has static storage duratio{{.*}}
-// CHECK-MESSAGES-KEPT: :[[@LINE-2]]:87: warning: '_p' is declared to point to what has static storage duratio{{.*}}
+// CHECK-MESSAGES-KEPT: :[[@LINE-1]]:63: warning: 'p' ends with its scope, but what is kept here refers to it{{.*}}
+// CHECK-MESSAGES-NEW: :[[@LINE-2]]:87: warning: '_p' is declared to point to what has static storage duratio{{.*}}
+// CHECK-MESSAGES-KEPT: :[[@LINE-3]]:87: warning: '_p' is declared to point to what has static storage duratio{{.*}}
 void fS_const_helper() { CD *p = &g_D; fg_UCR(fg_Const(p)); fg_Other(); fg_Need(p); } // W
 // CHECK-MESSAGES-NEW: :[[@LINE-1]]:81: warning: '_p' is declared to point to what has static storage duratio{{.*}}
 // CHECK-MESSAGES-KEPT: :[[@LINE-2]]:81: warning: '_p' is declared to point to what has static storage duratio{{.*}}
@@ -211,8 +214,9 @@ template <typename t_CType> t_CType const &fg_Const(t_CType &_Value);
 int *fP_none(DMibReturnsPart() CPlain *_p) { int *p = &_p->m_Value;  fg_Other(); return p; } // C
 int *fP_ucr(DMibReturnsPart() CPlain *_p) { int *p = &_p->m_Value; fg_UCR(p); fg_Other(); return p; } // C
 int *fP_kcr(DMibReturnsPart() CPlain *_p) { int *p = &_p->m_Value; fg_KCR(p); fg_Other(); return p; } // W
-// CHECK-MESSAGES-NEW: :[[@LINE-1]]:98: warning: 'fP_kcr' is declared to return a part of what it is given (D{{.*}}
-// CHECK-MESSAGES-KEPT: :[[@LINE-2]]:98: warning: 'fP_kcr' is declared to return a part of what it is given (D{{.*}}
+// CHECK-MESSAGES-KEPT: :[[@LINE-1]]:75: warning: 'p' ends with its scope, but what is kept here refers to it{{.*}}
+// CHECK-MESSAGES-NEW: :[[@LINE-2]]:98: warning: 'fP_kcr' is declared to return a part of what it is given (D{{.*}}
+// CHECK-MESSAGES-KEPT: :[[@LINE-3]]:98: warning: 'fP_kcr' is declared to return a part of what it is given (D{{.*}}
 int *fP_uccr_conv(DMibReturnsPart() CPlain *_p) { int *p = &_p->m_Value; fg_UCCR(p); fg_Other(); return p; } // C
 int *fP_ucp(DMibReturnsPart() CPlain *_p) { int *p = &_p->m_Value; fg_UCP(&p); fg_Other(); return p; } // W
 // CHECK-MESSAGES-NEW: :[[@LINE-1]]:99: warning: 'fP_ucp' is declared to return a part of what it is given (D{{.*}}
@@ -244,8 +248,9 @@ int *fP_var_tk(DMibReturnsPart() CPlain *_p) { int *p = &_p->m_Value; fg_VarK(p)
 // CHECK-MESSAGES-NEW: :[[@LINE-1]]:102: warning: 'fP_var_tk' is declared to return a part of what it is given{{.*}}
 int *fP_co(DMibReturnsPart() CPlain *_p) { int *p = &_p->m_Value; fg_Co(p); fg_Other(); return p; } // C
 int *fP_co_k(DMibReturnsPart() CPlain *_p) { int *p = &_p->m_Value; fg_CoK(p); fg_Other(); return p; } // W
-// CHECK-MESSAGES-NEW: :[[@LINE-1]]:99: warning: 'fP_co_k' is declared to return a part of what it is given ({{.*}}
-// CHECK-MESSAGES-KEPT: :[[@LINE-2]]:99: warning: 'fP_co_k' is declared to return a part of what it is given ({{.*}}
+// CHECK-MESSAGES-KEPT: :[[@LINE-1]]:76: warning: 'p' ends with its scope, but what is kept here refers to it{{.*}}
+// CHECK-MESSAGES-NEW: :[[@LINE-2]]:99: warning: 'fP_co_k' is declared to return a part of what it is given ({{.*}}
+// CHECK-MESSAGES-KEPT: :[[@LINE-3]]:99: warning: 'fP_co_k' is declared to return a part of what it is given ({{.*}}
 int *fP_ret_dropped(DMibReturnsPart() CPlain *_p) { int *p = &_p->m_Value; fg_Ret(p); fg_Other(); return p; } // C (new: taken, its result can refer to it)
 // CHECK-MESSAGES-NEW: :[[@LINE-1]]:106: warning: 'fP_ret_dropped' is declared to return a part of what it is {{.*}}
 // CHECK-MESSAGES-KEPT: :[[@LINE-2]]:106: warning: 'fP_ret_dropped' is declared to return a part of what it is {{.*}}
@@ -260,8 +265,9 @@ int *fP_loop(DMibReturnsPart() CPlain *_p) { int *p = &_p->m_Value; for (int i =
 int *fP_two(DMibReturnsPart() CPlain *_p) { int *p = &_p->m_Value; fg_UCR(p); fg_UCR(p); fg_Other(); return p; } // C
 int *fP_named_ref(DMibReturnsPart() CPlain *_p) { int *p = &_p->m_Value; T *const &r = p; fg_UCR(r); fg_Other(); return p; } // C
 int *fP_named_ref_k(DMibReturnsPart() CPlain *_p) { int *p = &_p->m_Value; T *const &r = p; fg_KCR(r); fg_Other(); return p; } // W
-// CHECK-MESSAGES-NEW: :[[@LINE-1]]:123: warning: 'fP_named_ref_k' is declared to return a part of what it is {{.*}}
-// CHECK-MESSAGES-KEPT: :[[@LINE-2]]:123: warning: 'fP_named_ref_k' is declared to return a part of what it is {{.*}}
+// CHECK-MESSAGES-KEPT: :[[@LINE-1]]:100: warning: 'p' ends with its scope, but what is kept here refers to it{{.*}}
+// CHECK-MESSAGES-NEW: :[[@LINE-2]]:123: warning: 'fP_named_ref_k' is declared to return a part of what it is {{.*}}
+// CHECK-MESSAGES-KEPT: :[[@LINE-3]]:123: warning: 'fP_named_ref_k' is declared to return a part of what it is {{.*}}
 int *fP_const_helper(DMibReturnsPart() CPlain *_p) { int *p = &_p->m_Value; fg_UCR(fg_Const(p)); fg_Other(); return p; } // W
 // CHECK-MESSAGES-NEW: :[[@LINE-1]]:117: warning: 'fP_const_helper' is declared to return a part of what it is{{.*}}
 // CHECK-MESSAGES-KEPT: :[[@LINE-2]]:117: warning: 'fP_const_helper' is declared to return a part of what it is{{.*}}
@@ -340,7 +346,8 @@ template <typename t_CType> t_CType const &fg_Const(t_CType &_Value);
 DMibReturnsThreadLocal CPlain *fT_none() { CPlain *p = &t_X;  fg_Other(); return p; } // C
 DMibReturnsThreadLocal CPlain *fT_ucr() { CPlain *p = &t_X; fg_UCR(p); fg_Other(); return p; } // C
 DMibReturnsThreadLocal CPlain *fT_kcr() { CPlain *p = &t_X; fg_KCR(p); fg_Other(); return p; } // W
-// CHECK-MESSAGES-TLNEW: :[[@LINE-1]]:91: warning: 'fT_kcr' is declared to return thread-local data of the thre{{.*}}
+// CHECK-MESSAGES-KEPT: :[[@LINE-1]]:68: warning: 'p' ends with its scope, but what is kept here refers to it{{.*}}
+// CHECK-MESSAGES-TLNEW: :[[@LINE-2]]:91: warning: 'fT_kcr' is declared to return thread-local data of the thre{{.*}}
 DMibReturnsThreadLocal CPlain *fT_uccr_conv() { CPlain *p = &t_X; fg_UCCR(p); fg_Other(); return p; } // C
 DMibReturnsThreadLocal CPlain *fT_ucp() { CPlain *p = &t_X; fg_UCP(&p); fg_Other(); return p; } // W
 // CHECK-MESSAGES-TLNEW: :[[@LINE-1]]:92: warning: 'fT_ucp' is declared to return thread-local data of the thre{{.*}}
@@ -367,7 +374,8 @@ DMibReturnsThreadLocal CPlain *fT_var_tk() { CPlain *p = &t_X; fg_VarK(p); fg_Ot
 // CHECK-MESSAGES-TLNEW: :[[@LINE-1]]:95: warning: 'fT_var_tk' is declared to return thread-local data of the t{{.*}}
 DMibReturnsThreadLocal CPlain *fT_co() { CPlain *p = &t_X; fg_Co(p); fg_Other(); return p; } // C
 DMibReturnsThreadLocal CPlain *fT_co_k() { CPlain *p = &t_X; fg_CoK(p); fg_Other(); return p; } // W
-// CHECK-MESSAGES-TLNEW: :[[@LINE-1]]:92: warning: 'fT_co_k' is declared to return thread-local data of the thr{{.*}}
+// CHECK-MESSAGES-KEPT: :[[@LINE-1]]:69: warning: 'p' ends with its scope, but what is kept here refers to it{{.*}}
+// CHECK-MESSAGES-TLNEW: :[[@LINE-2]]:92: warning: 'fT_co_k' is declared to return thread-local data of the thr{{.*}}
 DMibReturnsThreadLocal CPlain *fT_ret_dropped() { CPlain *p = &t_X; fg_Ret(p); fg_Other(); return p; } // C (new: taken, its result can refer to it)
 // CHECK-MESSAGES-TLNEW: :[[@LINE-1]]:99: warning: 'fT_ret_dropped' is declared to return thread-local data of {{.*}}
 DMibReturnsThreadLocal CPlain *fT_ret_bound() { CPlain *p = &t_X; T *const &r = fg_Ret(p); (void)r; fg_Other(); return p; } // W
@@ -380,7 +388,8 @@ DMibReturnsThreadLocal CPlain *fT_two() { CPlain *p = &t_X; fg_UCR(p); fg_UCR(p)
 DMibReturnsThreadLocal CPlain *fT_named_ref() { CPlain *p = &t_X; T *const &r = p; fg_UCR(r); fg_Other(); return p; } // C (new: reported, list D's reaching rule leaves out a local bound to a reference or used in a lambda)
 // CHECK-MESSAGES-TLNEW: :[[@LINE-1]]:114: warning: 'fT_named_ref' is declared to return thread-local data of th{{.*}}
 DMibReturnsThreadLocal CPlain *fT_named_ref_k() { CPlain *p = &t_X; T *const &r = p; fg_KCR(r); fg_Other(); return p; } // W
-// CHECK-MESSAGES-TLNEW: :[[@LINE-1]]:116: warning: 'fT_named_ref_k' is declared to return thread-local data of {{.*}}
+// CHECK-MESSAGES-KEPT: :[[@LINE-1]]:93: warning: 'p' ends with its scope, but what is kept here refers to it{{.*}}
+// CHECK-MESSAGES-TLNEW: :[[@LINE-2]]:116: warning: 'fT_named_ref_k' is declared to return thread-local data of {{.*}}
 DMibReturnsThreadLocal CPlain *fT_const_helper() { CPlain *p = &t_X; fg_UCR(fg_Const(p)); fg_Other(); return p; } // W
 // CHECK-MESSAGES-TLNEW: :[[@LINE-1]]:110: warning: 'fT_const_helper' is declared to return thread-local data of{{.*}}
 DMibReturnsThreadLocal CPlain *fT_lambda_inplace() { CPlain *p = &t_X; [&] { fg_UCR(p); }(); fg_Other(); return p; } // C (new: reported, list D's reaching rule leaves out a local bound to a reference or used in a lambda)
@@ -457,8 +466,9 @@ struct CApp : CPhaseActor
 	void fE_none() { CEntry *p = mp_Pool.f_GetFirst();  fg_Other(); mp_pCur = p; } // C
 	void fE_ucr() { CEntry *p = mp_Pool.f_GetFirst(); fg_UCR(p); fg_Other(); mp_pCur = p; } // C
 	void fE_kcr() { CEntry *p = mp_Pool.f_GetFirst(); fg_KCR(p); fg_Other(); mp_pCur = p; } // W
-// CHECK-MESSAGES-NEW: :[[@LINE-1]]:85: warning: 'mp_pCur' is declared to point to an entry of 'mp_Pool' (DMi{{.*}}
-// CHECK-MESSAGES-KEPT: :[[@LINE-2]]:85: warning: 'mp_pCur' is declared to point to an entry of 'mp_Pool' (DMi{{.*}}
+// CHECK-MESSAGES-KEPT: :[[@LINE-1]]:59: warning: 'p' ends with its scope, but what is kept here refers to it{{.*}}
+// CHECK-MESSAGES-NEW: :[[@LINE-2]]:85: warning: 'mp_pCur' is declared to point to an entry of 'mp_Pool' (DMi{{.*}}
+// CHECK-MESSAGES-KEPT: :[[@LINE-3]]:85: warning: 'mp_pCur' is declared to point to an entry of 'mp_Pool' (DMi{{.*}}
 	void fE_uccr_conv() { CEntry *p = mp_Pool.f_GetFirst(); fg_UCCR(p); fg_Other(); mp_pCur = p; } // C
 	void fE_ucp() { CEntry *p = mp_Pool.f_GetFirst(); fg_UCP(&p); fg_Other(); mp_pCur = p; } // W
 // CHECK-MESSAGES-NEW: :[[@LINE-1]]:86: warning: 'mp_pCur' is declared to point to an entry of 'mp_Pool' (DMi{{.*}}
@@ -490,8 +500,9 @@ struct CApp : CPhaseActor
 // CHECK-MESSAGES-NEW: :[[@LINE-1]]:89: warning: 'mp_pCur' is declared to point to an entry of 'mp_Pool' (DMi{{.*}}
 	void fE_co() { CEntry *p = mp_Pool.f_GetFirst(); fg_Co(p); fg_Other(); mp_pCur = p; } // C
 	void fE_co_k() { CEntry *p = mp_Pool.f_GetFirst(); fg_CoK(p); fg_Other(); mp_pCur = p; } // W
-// CHECK-MESSAGES-NEW: :[[@LINE-1]]:86: warning: 'mp_pCur' is declared to point to an entry of 'mp_Pool' (DMi{{.*}}
-// CHECK-MESSAGES-KEPT: :[[@LINE-2]]:86: warning: 'mp_pCur' is declared to point to an entry of 'mp_Pool' (DMi{{.*}}
+// CHECK-MESSAGES-KEPT: :[[@LINE-1]]:60: warning: 'p' ends with its scope, but what is kept here refers to it{{.*}}
+// CHECK-MESSAGES-NEW: :[[@LINE-2]]:86: warning: 'mp_pCur' is declared to point to an entry of 'mp_Pool' (DMi{{.*}}
+// CHECK-MESSAGES-KEPT: :[[@LINE-3]]:86: warning: 'mp_pCur' is declared to point to an entry of 'mp_Pool' (DMi{{.*}}
 	void fE_ret_dropped() { CEntry *p = mp_Pool.f_GetFirst(); fg_Ret(p); fg_Other(); mp_pCur = p; } // C (new: taken, its result can refer to it)
 // CHECK-MESSAGES-NEW: :[[@LINE-1]]:93: warning: 'mp_pCur' is declared to point to an entry of 'mp_Pool' (DMi{{.*}}
 // CHECK-MESSAGES-KEPT: :[[@LINE-2]]:93: warning: 'mp_pCur' is declared to point to an entry of 'mp_Pool' (DMi{{.*}}
@@ -506,8 +517,9 @@ struct CApp : CPhaseActor
 	void fE_two() { CEntry *p = mp_Pool.f_GetFirst(); fg_UCR(p); fg_UCR(p); fg_Other(); mp_pCur = p; } // C
 	void fE_named_ref() { CEntry *p = mp_Pool.f_GetFirst(); T *const &r = p; fg_UCR(r); fg_Other(); mp_pCur = p; } // C
 	void fE_named_ref_k() { CEntry *p = mp_Pool.f_GetFirst(); T *const &r = p; fg_KCR(r); fg_Other(); mp_pCur = p; } // W
-// CHECK-MESSAGES-NEW: :[[@LINE-1]]:110: warning: 'mp_pCur' is declared to point to an entry of 'mp_Pool' (DMi{{.*}}
-// CHECK-MESSAGES-KEPT: :[[@LINE-2]]:110: warning: 'mp_pCur' is declared to point to an entry of 'mp_Pool' (DMi{{.*}}
+// CHECK-MESSAGES-KEPT: :[[@LINE-1]]:84: warning: 'p' ends with its scope, but what is kept here refers to it{{.*}}
+// CHECK-MESSAGES-NEW: :[[@LINE-2]]:110: warning: 'mp_pCur' is declared to point to an entry of 'mp_Pool' (DMi{{.*}}
+// CHECK-MESSAGES-KEPT: :[[@LINE-3]]:110: warning: 'mp_pCur' is declared to point to an entry of 'mp_Pool' (DMi{{.*}}
 	void fE_const_helper() { CEntry *p = mp_Pool.f_GetFirst(); fg_UCR(fg_Const(p)); fg_Other(); mp_pCur = p; } // W
 // CHECK-MESSAGES-NEW: :[[@LINE-1]]:104: warning: 'mp_pCur' is declared to point to an entry of 'mp_Pool' (DMi{{.*}}
 // CHECK-MESSAGES-KEPT: :[[@LINE-2]]:104: warning: 'mp_pCur' is declared to point to an entry of 'mp_Pool' (DMi{{.*}}

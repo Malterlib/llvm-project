@@ -2132,8 +2132,9 @@ rules of the checks analyse such a function as they do without this rule.
    returns. That differs from ``DMibRunsGivenFunctionInPlace``, where a
    coroutine closure still leaves (its frame outlives the call), and from
    ``DMibRunsGivenFunctionBeforeCompletion``, which has a result to await; a
-   parameter may carry this declaration beside ``DMibRunsGivenFunctionInPlace``. Every rule that asks whether a
-   closure leaves reads these declarations in one place. The callee side is
+   parameter may carry this declaration beside
+   ``DMibRunsGivenFunctionInPlace``. Every rule that asks whether a closure
+   leaves reads these declarations in one place. The callee side is
    trusted too.
 
    ``DMibKeepsArgument`` on a parameter of a constructor or a non-static
@@ -2148,6 +2149,14 @@ rules of the checks analyse such a function as they do without this rule.
    object (a member of ``this``, a global): kept there. A copy or move the
    compiler makes copies what the object designates. A closure given to such
    a parameter of an object that is a local variable doesn't leave.
+
+   A parameter of a FREE function declared ``DMibKeepsArgument`` and written
+   without a template parameter keeps the argument itself, kept beyond the
+   call where the caller can't see: a local given to it by address or by
+   reference is reported at the call as ending before what keeps it (a result
+   that holds it declares so with ``DMibReturnsPart()``, and is judged where
+   it goes). A parameter written with a template parameter keeps what a copy
+   of the value refers to.
 
    The rule takes only a function or lambda with such a parameter, or one
    that calls a function that gives back or keeps what it is given; any other

@@ -42,7 +42,11 @@ NMib::NConcurrency::TCFuture<int> a11() { CD Local; co_return co_await [&]() -> 
 // Locals declared before the async destroy guard that keeps them (B's L2): its cleanup runs, and is awaited, when the
 // scope ends; also a coroutine closure given to it directly.
 NMib::NFunction::TCFunction<NMib::NConcurrency::TCFuture<int> ()> fg_MakeHook(DMibKeepsArgument CD const &_D, DMibKeepsArgument bool &o_bFlag);
-NMib::NConcurrency::TCFuture<int> b1() { CD Local; bool bFlag = false; auto Restore = co_await NReal::fg_AsyncDestroy(fg_MakeHook(Local, bFlag)); co_return 0; } // C
+NMib::NConcurrency::TCFuture<int> b1() { CD Local; bool bFlag = false; auto Restore = co_await NReal::fg_AsyncDestroy(fg_MakeHook(Local, bFlag)); co_return 0; } // W a free function that keeps what it is given, by reference as by address, keeps it somewhere the caller can't see
+// CHECK-MESSAGES-KEPT: :[[@LINE-1]]:131: warning: 'Local' ends with its scope, but what is kept here refers to it{{.*}}
+// CHECK-MESSAGES-KEPT: :[[@LINE-2]]:138: warning: 'bFlag' ends with its scope, but what is kept here refers to it{{.*}}
+NMib::NFunction::TCFunction<NMib::NConcurrency::TCFuture<int> ()> fg_MakeHookHeld(DMibKeepsArgument DMibReturnsPart() CD const &_D, DMibKeepsArgument DMibReturnsPart() bool &o_bFlag);
+NMib::NConcurrency::TCFuture<int> b1b() { CD Local; bool bFlag = false; auto Restore = co_await NReal::fg_AsyncDestroy(fg_MakeHookHeld(Local, bFlag)); co_return 0; } // C the hook that holds them is the result, kept by the guard declared after them
 NMib::NConcurrency::TCFuture<int> b2() { CD Local; bool bFlag = false; auto Restore = co_await NReal::fg_AsyncDestroy([&]() -> NMib::NConcurrency::TCFuture<int> { bFlag = Local.m_V != 0; co_return 0; }); co_return 0; } // C
 NMib::NConcurrency::TCFuture<int> b3(CD const &_D) { auto Restore = co_await NReal::fg_AsyncDestroy([&]() -> NMib::NConcurrency::TCFuture<int> { co_return _D.m_V; }); co_return 0; } // C the same of a parameter (reported before)
 
