@@ -311,24 +311,26 @@ static bool localSameKind(const CXXRecordDecl *A, const CXXRecordDecl *B) {
              SpecializationB->getSpecializedTemplate()->getCanonicalDecl();
 }
 
-bool localLeavesOnLinking(const NamedDecl *Declared,
-                          const FunctionDecl *Linking) {
+/// The class of the collection \p Declared.
+static const CXXRecordDecl *localCollectionRecord(const NamedDecl *Declared) {
   QualType Type;
   if (const auto *Function = dyn_cast_or_null<FunctionDecl>(Declared))
     Type = Function->getReturnType();
   else if (const auto *Value = dyn_cast_or_null<ValueDecl>(Declared))
     Type = Value->getType();
   if (Type.isNull())
-    return false;
+    return nullptr;
   Type = Type.getNonReferenceType();
   if (Type->isPointerType())
     Type = Type->getPointeeType();
   while (const ArrayType *Array = Type->getAsArrayTypeUnsafe())
     Type = Array->getElementType();
-  const CXXRecordDecl *Collection = Type->getAsCXXRecordDecl();
-  if (intrusiveCollection(Collection))
-    return true;
-  const auto *Method = dyn_cast_or_null<CXXMethodDecl>(Linking);
+  return Type->getAsCXXRecordDecl();
+}
+
+bool localOwnKind(const NamedDecl *Declared, const FunctionDecl *Function) {
+  const CXXRecordDecl *Collection = localCollectionRecord(Declared);
+  const auto *Method = dyn_cast_or_null<CXXMethodDecl>(Function);
   const CXXRecordDecl *Own = Method ? Method->getParent() : nullptr;
   if (!Collection || !Own)
     return false;
@@ -336,9 +338,37 @@ bool localLeavesOnLinking(const NamedDecl *Declared,
     return true;
   // (A function of a base of the collection's class.)
   return Collection->hasDefinition() && Own->hasDefinition() &&
-         Collection->forallBases([&](const CXXRecordDecl *Base) {
+         !Collection->forallBases([&](const CXXRecordDecl *Base) {
            return !localSameKind(Base, Own);
-         }) == false;
+         });
+}
+
+bool localLeavesOnLinking(const NamedDecl *Declared,
+                          const FunctionDecl *Linking) {
+  return intrusiveCollection(localCollectionRecord(Declared)) ||
+         localOwnKind(Declared, Linking);
+}
+
+bool localRemovesFromReceiver(const FunctionDecl *Callee,
+                              const CMemberCall &Call,
+                              const CLocalEntriesConfig &Config,
+                              const ASTContext &Context) {
+  const auto *Method = dyn_cast_or_null<CXXMethodDecl>(Callee);
+  if (!Method || Method->isStatic())
+    return false;
+  CListUse Use;
+  Use.Callee = Method;
+  Use.Call = Call;
+  Use.Operand = EListOperand::Object;
+  Use.Receiver = EListReceiver::Collection;
+  Use.Collection = Context.getCanonicalTagType(Method->getParent());
+  switch (localEffectOf(Use, Config, Context, nullptr, nullptr).Effect) {
+  case EListEffect::Removes:
+  case EListEffect::Consumes:
+    return true;
+  default:
+    return false;
+  }
 }
 
 bool localUnlinksAnyEntry(const FunctionDecl *Callee) {

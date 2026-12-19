@@ -556,9 +556,7 @@ constexpr std::pair<llvm::StringLiteral, llvm::StringLiteral> BuiltInLists[] = {
      "std::unordered_map::try_emplace=alias:mapped_type,1"},
     {"EntryUnlinkingMethods",
      "NMib::NContainer::TCLinkedList::f_InsertAfter=0,pointer;"
-     "NMib::NContainer::TCLinkedList::f_InsertBefore=0,pointer;"
-     "NMib::NContainer::TCLinkedList::f_Remove=0,reference;"
-     "NMib::NContainer::TCLinkedList::f_Extract=0,reference"},
+     "NMib::NContainer::TCLinkedList::f_InsertBefore=0,pointer"},
     {"EntryGivingMethods",
      "NMib::NContainer::TCMap::f_FindEqual;"
      "NMib::NContainer::TCMap::f_FindSmallestGreaterThanEqual;"
@@ -582,10 +580,9 @@ constexpr std::pair<llvm::StringLiteral, llvm::StringLiteral> BuiltInLists[] = {
     // `operator->` of every owner: the standard owners' `get` and the
     // framework's `f_Get` (Storage/Source/Malterlib_Storage_Pointer.h,
     // Malterlib_Storage_UniquePointer.h: `t_CType *f_Get() const`).
-    {"OwnerAccessMethods",
-     "std::shared_ptr::get;std::unique_ptr::get;"
-     "NMib::NStorage::TCSharedPointer::f_Get;"
-     "NMib::NStorage::TCUniquePointer::f_Get"},
+    {"OwnerAccessMethods", "std::shared_ptr::get;std::unique_ptr::get;"
+                           "NMib::NStorage::TCSharedPointer::f_Get;"
+                           "NMib::NStorage::TCUniquePointer::f_Get"},
     {"EntryAddingMethods",
      "NMib::NContainer::TCMap::operator[]=entry;"
      "NMib::NContainer::TCMap::operator()=entry;"

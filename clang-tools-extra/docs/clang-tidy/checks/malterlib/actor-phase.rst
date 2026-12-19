@@ -1317,8 +1317,8 @@ its own storage). An assignment, an explicit destructor call and a placement
 new are events by their kind, with no declaration.
 
 Unlinking is declared too. A parameter declared ``DMibUnlinksEntry`` (an
-intrusive list's linking and removing functions; ``EntryUnlinkingMethods`` for
-lists that can't be annotated) unlinks what it is given from whatever list it is
+intrusive list's linking functions, insert and insert after; ``EntryUnlinkingMethods``
+for lists that can't be annotated) unlinks what it is given from whatever list it is
 in. Given an entry of a ``DMibActorEntries`` collection that is an intrusive
 collection (its class is declared ``DMibIntrusiveCollection``), the call is that
 collection's removal, judged by the caller's authority: the example below. So

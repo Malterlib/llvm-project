@@ -63,10 +63,14 @@ namespace NUnlinking
 // CHECK-MESSAGES: :[[@LINE-1]]:33: warning: 'mp_Pool' is declared to never lose entries, but it loses an entry to 'f_Extract', which unlinks it from the list it is in here without the authority of those phases on its own object (names rule N1a)
 		void f_Iterator() { auto It = mp_List.f_GetIterator(); mp_Scratch.f_InsertAfter(It.f_GetCurrent(), mp_Scratch.f_GetFirst()); } // W
 // CHECK-MESSAGES: :[[@LINE-1]]:58: warning: 'mp_List' is declared to lose entries only in Destroy, but it loses an entry to 'f_InsertAfter', which unlinks it from the list it is in here without the authority of those phases on its own object (names rule N1a)
+		// (F7) Through a pointer member's list: the same.
+		struct CInternal { TCLinkedList<CEntry> m_Plain; };
+		CInternal *mp_pInternal = nullptr;
+		void f_U3(CEntry &_Entry) { auto &I = *mp_pInternal; I.m_Plain.f_Remove(_Entry); } // C by F7
+		void f_U3x(CEntry &_Entry) { auto &I = *mp_pInternal; (void)I.m_Plain.f_Extract(_Entry); } // C by F7
 		void f_Retire(CEntry *_pEntry) { mp_Scratch.f_InsertAfter(_pEntry, mp_Scratch.f_GetFirst()); } // W: in the callee, the parameter isn't declared (DMibUnlinksEntry chain) [impl82 R3 (b)1(ii)]
 // CHECK-MESSAGES: :[[@LINE-1]]:61: warning: '_pEntry' is given to what unlinks it; declare it DMibUnlinksEntry so that callers give only entries they may remove (names rule N1a)
-		DMibActorPhase(Destroy) void f_RetireInPhase(CEntry &_Entry) { mp_Scratch.f_Remove(_Entry); } // W: the list's f_Remove unlinks its entry from whatever list it is in; the parameter isn't declared [impl82 R3 (b)1(ii); C before]
-// CHECK-MESSAGES: :[[@LINE-1]]:86: warning: '_Entry' is given to what unlinks it; declare it DMibUnlinksEntry so that callers give only entries they may remove (names rule N1a)
+		DMibActorPhase(Destroy) void f_RetireInPhase(CEntry &_Entry) { mp_Scratch.f_Remove(_Entry); } // C by F7: a list's own removing function acts on the receiving list only (an unannotated list: nothing to judge), no chain [impl88; W before]
 // (An entry given by a parameter the body can't tell the list of: the parameter must say that its callers give only
 // entries they may remove, DMibUnlinksEntry; each caller is judged at its call.)
 

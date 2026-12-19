@@ -88,17 +88,30 @@ bool localUnlinksEntry(const FunctionDecl *Callee, unsigned iParameter,
                        const CLocalEntriesConfig &Config,
                        const ASTContext &Context);
 
-/// Whether linking an entry of the collection \p Declared (a member, a
-/// variable, a parameter or a function's result, by value, a reference or a
-/// pointer) by \p Linking takes the entry out of it: the collection is of a
-/// class declared `DMibIntrusiveCollection` (it links the objects it is given
-/// and never owns them), or \p Linking is a function of the collection's own
-/// kind of class (the same class or class template, or a base of it): a
+/// Whether the collection \p Declared (a member, a variable, a parameter or a
+/// function's result, by value, a reference or a pointer) is of the class
+/// \p Function is a member of, a specialization of its class template, or a
+/// class derived from it: the function belongs to that KIND of collection.
+bool localOwnKind(const NamedDecl *Declared, const FunctionDecl *Function);
+
+/// Whether linking an entry of the collection \p Declared by \p Linking takes
+/// the entry out of it: the collection is of a class declared
+/// `DMibIntrusiveCollection` (it links the objects it is given and never owns
+/// them), or \p Linking is a function of the collection's own kind (a
 /// transfer of a node between two collections of one node-owning kind, which
-/// unlinks the entry from whichever of them it is in. Linked into a list of
+/// unlinks the entry from whichever of them it is in). Linked into a list of
 /// another kind, an entry of a collection that owns its entries stays in it.
 bool localLeavesOnLinking(const NamedDecl *Declared,
                           const FunctionDecl *Linking);
+
+/// Whether \p Callee, a member function called on a list (the receiving
+/// one), removes entries of it: declared `DMibRemovesEntries`, else named by
+/// the lists' RemovingMethods. Given an entry, it removes it from the
+/// receiving list only: an entry is by its contract an element of that list.
+bool localRemovesFromReceiver(const FunctionDecl *Callee,
+                              const CMemberCall &Call,
+                              const CLocalEntriesConfig &Config,
+                              const ASTContext &Context);
 
 /// Whether a parameter of \p Callee unlinks the entry it is given: declared
 /// `DMibUnlinksEntry`, or named by the lists' EntryUnlinkingMethods (of any

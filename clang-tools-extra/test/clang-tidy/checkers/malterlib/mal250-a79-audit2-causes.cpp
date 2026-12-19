@@ -64,19 +64,17 @@ namespace NUnlinking
 	{
 		DMibActorEntries(Destroy) TCLinkedList<CEntry> mp_Oneshot;
 		TCLinkedList<CEntry> mp_Exact;
-		// F7: the entry removed from the unannotated list by its own removing function, which unlinks it from whatever
-		// list it is in: the parameter must be declared DMibUnlinksEntry (impl82, the coordinator's decision (b)1).
-		void f_RemoveExact(CEntry &_Entry) { mp_Exact.f_Remove(_Entry); } // W [impl82 R3 (b)1(ii); C before]
-// CHECK-MESSAGES: :[[@LINE-1]]:58: warning: '_Entry' is given to what unlinks it; declare it DMibUnlinksEntry so that callers give only entries they may remove (names rule N1a)
-		void f_ExtractExact(CEntry &_Entry) { (void)mp_Exact.f_Extract(_Entry); } // W [impl82 R3 (b)1(ii); C before]
-// CHECK-MESSAGES: :[[@LINE-1]]:66: warning: '_Entry' is given to what unlinks it; declare it DMibUnlinksEntry so that callers give only entries they may remove (names rule N1a)
+		// F7: the entry removed from the unannotated list by its own removing function: it acts on the receiving list only
+		// (the entry is by its contract an element of it), an unannotated list nothing to judge; no DMibUnlinksEntry chain,
+		// which is for the LINKING functions (insert, insert after) [impl88; W since impl82 R3 (b)1(ii)].
+		void f_RemoveExact(CEntry &_Entry) { mp_Exact.f_Remove(_Entry); } // C by F7
+		void f_ExtractExact(CEntry &_Entry) { (void)mp_Exact.f_Extract(_Entry); } // C by F7
 		void f_RemoveExactDeclared(DMibUnlinksEntry CEntry &_Entry) { mp_Exact.f_Remove(_Entry); } // C
 		// Another list's unlinking function: the parameter isn't declared.
 		void f_MoveIntoExact(CEntry *_pEntry) { mp_Exact.f_InsertAfter(_pEntry, mp_Exact.f_GetFirst()); } // W [impl82 R3 (b)1(ii)]
 // CHECK-MESSAGES: :[[@LINE-1]]:66: warning: '_pEntry' is given to what unlinks it; declare it DMibUnlinksEntry so that callers give only entries they may remove (names rule N1a)
 		// The annotated list's own removal: its removal; the parameter isn't declared.
-		void f_RemoveOneshot(CEntry &_Entry) { mp_Oneshot.f_Remove(_Entry); } // W
+		void f_RemoveOneshot(CEntry &_Entry) { mp_Oneshot.f_Remove(_Entry); } // W: its removal, by the receiving list's own annotation; no chain report [impl88]
 // CHECK-MESSAGES: :[[@LINE-1]]:42: warning: 'mp_Oneshot' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Remove' here without the authority of those phases on its own object (names rule N1a)
-// CHECK-MESSAGES: :[[@LINE-2]]:62: warning: '_Entry' is given to what unlinks it; declare it DMibUnlinksEntry so that callers give only entries they may remove (names rule N1a)
 	};
 }

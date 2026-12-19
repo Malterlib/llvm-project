@@ -18483,14 +18483,27 @@ void CVerification::localUses() {
         Trace(At, "entry given to '" +
                       (Target ? Target->getNameAsString() : std::string("?")) +
                       "' parameter " + std::to_string(iParameter));
-        if (bIndirect || !Target || iParameter == ~0u ||
-            !localUnlinksEntry(Target, iParameter, Call, Given, Config,
-                               Context))
+        if (bIndirect || !Target || iParameter == ~0u)
+          break;
+        // A LINKING function (insert, insert after: the entry leaves the
+        // list it is linked in) or a REMOVING one of a list, which acts on
+        // the receiving list only: the entry is by its contract an element
+        // of that list. Its removal is judged by that list's own annotation
+        // where it is the receiver, never an unlinking from an unknown
+        // collection; of the collection the entry was taken from, only when
+        // that is of the function's own kind.
+        const bool bLinks =
+            localUnlinksEntry(Target, iParameter, Call, Given, Config, Context);
+        const bool bRemoves =
+            !bLinks && localRemovesFromReceiver(Target, Call, Config, Context);
+        if (!bLinks && !(bRemoves && localOwnKind(View.Declared, Target)))
           break;
         // An entry the body can't tell the collection of, given by a
         // parameter: the parameter must say that its callers give only
         // entries they may remove (the chain of DMibUnlinksEntry; each
         // caller is judged at its call).
+        if (View.EntryParameter && bRemoves)
+          break;
         if (View.EntryParameter) {
           Record(Block, Index, At, View.EntryParameter,
                  "'" + View.EntryParameter->getNameAsString() +

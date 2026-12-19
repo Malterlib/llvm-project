@@ -126,15 +126,15 @@ RemovingMethods:
 # at.
 IteratorMethods:
   - 'f_GetIterator*'
-# The member functions of a list that unlink an entry they are given from
-# whatever list holds it, `Class::Name=Index,kind` (the parameter given the
-# entry, by `pointer` or by non-const `reference`); TCLinkedList's are built
-# in. The model list of the unlinking test.
+# The member functions of a list that LINK an entry they are given, which
+# unlinks it from whatever list holds it, `Class::Name=Index,kind` (the
+# parameter given the entry, by `pointer` or by non-const `reference`);
+# TCLinkedList's are built in. A list's removing functions (`f_Remove`,
+# `f_Extract`) are RemovingMethods: they act on the receiving list only. The
+# model list of the unlinking test.
 EntryUnlinkingMethods:
   - 'NUnlinking::TCLinkedList::f_InsertAfter=0,pointer'
   - 'NUnlinking::TCLinkedList::f_InsertBefore=0,pointer'
-  - 'NUnlinking::TCLinkedList::f_Remove=0,reference'
-  - 'NUnlinking::TCLinkedList::f_Extract=0,reference'
 # The member functions of a listed container whose result is an entry of it
 # (or a reference, pointer or iterator to one), `Class::Name`; the framework's
 # containers' lookups are built in. The tests' models' lookups. A model's
