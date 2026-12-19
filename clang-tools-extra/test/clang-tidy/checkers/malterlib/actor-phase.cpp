@@ -750,7 +750,7 @@ struct CRound32 : CActor
 	{
 		CHolder Holder{mp_Items.f_GetIterator()}; // W [switch R3 section 2]
 // CHECK-MESSAGES: :[[@LINE-1]]:18: warning: 'mp_Items' is declared to lose entries only in Destroy, but it is copied here, an iterator or view of it, into 'm_Iterator', which doesn't declare it DMibActorEntries; declare it, or hand it on explicitly by a function declared DMibDropsAnnotation (fg_Unannotated) (names rule N1d)
-		Holder.m_Iterator.f_Remove(); // STOPPED (the switch): the earlier implementation reported it; the local rule does not
+		Holder.m_Iterator.f_Remove(); // C [impl80 (b): the statement before is reported, the iterator copied into the undeclared member (section 2(d)); what the body doesn't follow isn't judged again]
 	}
 
 	DMibActorEntries(Destroy) TCMap<CStr, CDownload> mp_Items;
@@ -1059,7 +1059,7 @@ struct CIndirectRemovals : CActor
 	{
 		CHolder Holder(mp_Items.f_GetIterator()); // W [switch R3 section 2]
 // CHECK-MESSAGES: :[[@LINE-1]]:18: warning: 'mp_Items' is declared to lose entries only in Destroy, but it is copied here, an iterator or view of it, into 'm_Iterator', which doesn't declare it DMibActorEntries; declare it, or hand it on explicitly by a function declared DMibDropsAnnotation (fg_Unannotated) (names rule N1d)
-		Holder.m_Iterator.f_Remove(); // STOPPED (the switch): the earlier implementation reported it; the local rule does not
+		Holder.m_Iterator.f_Remove(); // C [impl80 (b): the statement before is reported, the iterator copied into the undeclared member (section 2(d)); what the body doesn't follow isn't judged again]
 	}
 
 	bool f_TestAddress()
@@ -1435,7 +1435,7 @@ struct CRound57Actor : CPhaseActor
 		auto iEntry = mp_Items.f_GetIterator();
 		CRound57Holder Holder(iEntry); // W [switch R3 section 2]
 // CHECK-MESSAGES: :[[@LINE-1]]:25: warning: 'mp_Items' is declared to lose entries only in Destroy, but it is copied here, an iterator or view of it, into '_Iterator', which doesn't declare it DMibActorEntries; declare it, or hand it on explicitly by a function declared DMibDropsAnnotation (fg_Unannotated) (names rule N1d)
-		Holder.m_Iterator.f_Remove(); // STOPPED (the switch): the earlier implementation reported it; the local rule does not
+		Holder.m_Iterator.f_Remove(); // C [impl80 (b): the statement before is reported, the iterator copied into the undeclared member (section 2(d)); what the body doesn't follow isn't judged again]
 	}
 
 	void f_Reset()

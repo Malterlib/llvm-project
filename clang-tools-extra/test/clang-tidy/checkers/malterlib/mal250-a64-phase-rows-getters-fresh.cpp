@@ -54,7 +54,7 @@ struct CGetters : CDistributedAppActor
 	{
 		auto It = const_cast<TCMap<int, CEntry> &>(fp_Alias()).f_GetIterator(); // W [switch R3 section 10]
 		// CHECK-MESSAGES: :[[@LINE-1]]:13: warning: the const of a collection is cast away here, through a view the names rule can't follow to its name (names rule N1f)
-		It.f_Remove(); // W // STOPPED (the switch): the earlier implementation reported it; the local rule does not
+		It.f_Remove(); // C [impl80 (b): the statement before is reported, the const cast away from what no followed name reaches (section 10)]
 	}
 	void f_Kept()
 	{
