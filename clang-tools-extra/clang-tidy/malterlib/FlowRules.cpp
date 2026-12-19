@@ -17113,6 +17113,47 @@ bool localRootJudged(const CFunctionIR &IR, ASTContext &Context,
   return false;
 }
 
+/// Whether an instruction of operation \p Op gives the register it makes the
+/// object its target place is stepped from (the use switch of localUses
+/// follows a view into it): the closed list of the operations.
+static bool localStepsFromTarget(EOp Op) {
+  switch (Op) {
+  case EOp::Field:
+  case EOp::Base:
+  case EOp::Element:
+  case EOp::Deref:
+  case EOp::Addr:
+    return true;
+  case EOp::Load:
+  case EOp::Store:
+  case EOp::Call:
+  case EOp::Construct:
+  case EOp::Pointer:
+  case EOp::PtrAdd:
+  case EOp::Compute:
+  case EOp::Move:
+  case EOp::MkClosure:
+  case EOp::Suspend:
+  case EOp::Ret:
+  case EOp::Coret:
+  case EOp::RampRet:
+  case EOp::Throw:
+  case EOp::InitDone:
+  case EOp::Decl:
+  case EOp::Ends:
+  case EOp::Unwound:
+  case EOp::EndLife:
+  case EOp::Param:
+  case EOp::CatchParam:
+  case EOp::FormFn:
+  case EOp::Default:
+  case EOp::Point:
+  case EOp::Unknown:
+    return false;
+  }
+  return false;
+}
+
 void CVerification::localUses() {
   LocalFound.emplace();
   if (llvm::none_of(Rows, [](const CRow &Row) {
@@ -17750,8 +17791,12 @@ void CVerification::localUses() {
       }
     // (Of a load's, a store's or a call's own place, only its
     // representation is judged here: what is loaded, stored or made is
-    // judged as the value it is.)
-    if (Position == TargetOperand && Made.Op != EOp::Construct)
+    // judged as the value it is. An instruction that steps from its place
+    // (to a base, a member, an element, a pointee, an address: a derived to
+    // base conversion of a view held in a local reference) gives a register
+    // the view follows.)
+    if (Position == TargetOperand && Made.Op != EOp::Construct &&
+        !localStepsFromTarget(Made.Op))
       return;
     View.Kind = Operand.Kind == EOperand::Address ? ELocalKind::Pointer
                                                   : ELocalKind::Object;
