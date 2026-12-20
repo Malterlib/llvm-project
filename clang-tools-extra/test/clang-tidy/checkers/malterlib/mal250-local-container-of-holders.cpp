@@ -46,6 +46,23 @@ struct TCPointer
 	t_CType *m_pObject = nullptr;
 	TCPointer &operator = (t_CType *_pObject);
 };
+// Pointer classes of OwnerTypes that own nothing (the kinds pointer and weak): clearing, resetting or replacing them ends
+// no holder.
+template <typename t_CType>
+struct TCAutoClearPtr
+{
+	t_CType *m_pObject = nullptr;
+	TCAutoClearPtr &operator = (decltype(nullptr));
+	void f_Clear();
+	void f_Reset();
+};
+template <typename t_CType>
+struct TCWeakPointer
+{
+	t_CType *m_pObject = nullptr;
+	void f_Clear();
+	void f_Reset();
+};
 template <typename t_CType>
 t_CType &&fg_Move(t_CType &_Value);
 }
@@ -56,6 +73,8 @@ struct CApp : NMib::NConcurrency::CActor
 	NMib::NContainer::TCMap<int, CH> mp_HM;
 	NHolders::TCBag<CH> mp_HU;
 	NHolders::TCPointer<CH> mp_pH;
+	NHolders::TCAutoClearPtr<CH> mp_pAuto;
+	NHolders::TCWeakPointer<CH> mp_pWeak;
 
 	void f_Remove() { mp_HV.f_Remove(0); } // W
 // CHECK-MESSAGES: :[[@LINE-1]]:20: warning: 'm_M' is declared to lose entries only in Destroy, but what holds it is removed from a container, which ends it, here without the authority of those phases on its own object (names rule N2)
@@ -78,6 +97,8 @@ struct CApp : NMib::NConcurrency::CActor
 	void f_Length() { (void)mp_HV.f_GetLen(); } // C
 	void f_Plain() { mp_V.f_Clear(); mp_V = {}; } // C: not a container of holders
 	void f_Pointer() { mp_pH = nullptr; } // C: a pointer that isn't an owner: replacing it ends nothing
+	void f_AutoClear() { mp_pAuto.f_Clear(); mp_pAuto.f_Reset(); mp_pAuto = nullptr; } // C: a pointer of OwnerTypes pointer owns nothing
+	void f_WeakClear() { mp_pWeak.f_Clear(); mp_pWeak.f_Reset(); } // C: a weak pointer owns nothing
 	DMibActorPhase(Destroy) void fp_InPhase()
 	{
 		mp_HV.f_Clear(); // C

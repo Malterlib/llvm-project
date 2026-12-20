@@ -14949,7 +14949,9 @@ static bool localContainerOfHolders(const CXXRecordDecl *Class) {
       !isa<ClassTemplateSpecializationDecl>(Class))
     return false;
   ASTContext &Context = Class->getASTContext();
-  if (localHoldsHolderByValue(Class, Context))
+  // (A pointer class that owns nothing, of OwnerTypes `pointer` or `weak`,
+  // refers to the holder: clearing or replacing it ends no holder.)
+  if (localHoldsHolderByValue(Class, Context) || referringWithoutOwning(Class))
     return false;
   // (What it is made with, a holder, that it holds through a pointer, a
   // reference or an array by its declared types: a bag of numbers made with a
@@ -16725,7 +16727,11 @@ bool CVerification::localUnchangedBetween(
   };
   for (unsigned B = 0; B < IR.Blocks.size(); ++B) {
     const bool bFrom = B == FromBlock, bTo = B == ToBlock;
-    if (!bFrom && !bTo && !(After.contains(B) && Before.contains(B)))
+    // (Of both in one block, the instructions between them are what lies
+    // between: a way round a loop passes the addition again, and what counts
+    // is the last time it ran, FB3.)
+    if (!bFrom && !bTo &&
+        (FromBlock == ToBlock || !(After.contains(B) && Before.contains(B))))
       continue;
     const auto &Instructions = IR.Blocks[B].Instructions;
     const unsigned Begin = bFrom ? FromIndex + 1 : 0;

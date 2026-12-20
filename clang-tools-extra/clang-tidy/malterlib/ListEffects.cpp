@@ -784,6 +784,15 @@ bool referringOwner(const CXXRecordDecl *Record, QualType *Referred) {
   return true;
 }
 
+bool referringWithoutOwning(const CXXRecordDecl *Record) {
+  if (!Record)
+    return false;
+  const ASTContext &Context = Record->getASTContext();
+  const QualType Type = Context.getCanonicalTagType(Record);
+  return ownerKindOf(Type, Context) == EOwnerKind::Weak ||
+         matchesTypeName(Type, vocabulary().PointerOwnerTypes.names(), Context);
+}
+
 QualType referredAccessOf(const FunctionDecl *Callee) {
   const auto *Method = dyn_cast_or_null<CXXMethodDecl>(Callee);
   if (!namedOwnerAccess(Method) ||

@@ -204,6 +204,10 @@ QualType ownerAccessOf(const FunctionDecl *Callee);
 /// else null. It gives the object the pointer refers to, which it doesn't
 /// own.
 QualType referredAccessOf(const FunctionDecl *Callee);
+/// Whether \p Record is an owner of OwnerTypes of the `weak` or the `pointer`
+/// kind: it refers to an object without owning it (clearing or replacing it
+/// ends nothing of what it refers to).
+bool referringWithoutOwning(const CXXRecordDecl *Record);
 /// Whether \p Record is an owner of OwnerTypes a copy of which refers to the
 /// object its source refers to: of the `shared` or `weak` kind (ownerKindOf)
 /// or of the `pointer` kind (PointerOwnerTypes); and the type it refers to,
