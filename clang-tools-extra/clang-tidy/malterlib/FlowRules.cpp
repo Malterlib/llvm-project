@@ -7097,8 +7097,37 @@ static bool ownBytes(const Stmt *Source) {
   if (To.isNull())
     return false;
   To = To.getCanonicalType().getUnqualifiedType();
-  if (To->isVoidType() || To->isCharType() || To->isStdByteType())
+  // (Of the character types the one byte ones: `char`, `signed char`,
+  // `unsigned char` and `char8_t`; not `char16_t`, `char32_t` or `wchar_t`,
+  // which are not the bytes of an object.)
+  if (To->isVoidType() || To->isCharType() || To->isChar8Type() ||
+      To->isStdByteType())
     return true;
+  return false;
+}
+
+/// Whether the pointer conversion \p Made (an EOp::Pointer) keeps the object
+/// and its address, so that what it gives is what its operand is: to a base or
+/// a derived class, adding or removing const (whether const may be removed is
+/// malterlib-cast-away-const's question), and to its own bytes (ownBytes).
+/// Not to another type's bytes (\p bAnyBytes, for what is only kept alive),
+/// through an integer, or dynamic. The one place the verifications of
+/// DMibReturnsPart and DMibAdvancesWithin ask.
+static bool castKeepsObject(const CInstruction &Made, bool bAnyBytes = false) {
+  switch (static_cast<EPointer>(Made.Kind)) {
+  case EPointer::Bits:
+    return bAnyBytes || ownBytes(Made.Source);
+  case EPointer::Base:
+  case EPointer::Const:
+  case EPointer::Derived:
+  case EPointer::Unconst:
+    return true;
+  case EPointer::Dynamic:
+  case EPointer::OrNull:
+  case EPointer::FromInt:
+  case EPointer::ToInt:
+    return false;
+  }
   return false;
 }
 
@@ -7188,25 +7217,10 @@ bool CVerification::partProven(const COperand &Operand, CProofs &Seen) {
       // derived class, adding or removing const, and to its own bytes (a
       // pointer to a character type, `std::byte` or `void`). Not to other
       // bytes, through an integer, or dynamic.
-      switch (static_cast<EPointer>(Made.Kind)) {
-      case EPointer::Bits:
-        // (Reachable is of lifetime: any type the address is read as.)
-        if (!bReachableMode && !ownBytes(Made.Source))
-          break;
-        [[fallthrough]];
-      case EPointer::Base:
-      case EPointer::Const:
-      case EPointer::Derived:
-      case EPointer::Unconst:
+      // (Reachable is of lifetime: any type the address is read as.)
+      if (castKeepsObject(Made, bReachableMode))
         bProven = partProven(
             Made.Operands.empty() ? Made.Target : Made.Operands[0], Seen);
-        break;
-      case EPointer::Dynamic:
-      case EPointer::OrNull:
-      case EPointer::FromInt:
-      case EPointer::ToInt:
-        break;
-      }
       break;
     case EOp::Call:
     case EOp::Construct:
@@ -9033,22 +9047,12 @@ bool CVerification::advancedProven(const COperand &Operand,
                 advancedProven(Made.Operands[0], Slot, Seen, Locals);
       break;
     case EOp::Pointer:
-      switch (static_cast<EPointer>(Made.Kind)) {
-      case EPointer::Base:
-      case EPointer::Const:
-      case EPointer::Derived:
-      case EPointer::Unconst:
+      // (A cast that keeps the object and its address: castKeepsObject, as
+      // DMibReturnsPart's verification asks.)
+      if (castKeepsObject(Made))
         bProven = advancedProven(Made.Operands.empty() ? Made.Target
                                                        : Made.Operands[0],
                                  Slot, Seen, Locals);
-        break;
-      case EPointer::Bits:
-      case EPointer::Dynamic:
-      case EPointer::OrNull:
-      case EPointer::FromInt:
-      case EPointer::ToInt:
-        break;
-      }
       break;
     case EOp::Addr: {
       // `&*p`, `&p[i]`, `&p->m_Member`: the address of a part of what a value

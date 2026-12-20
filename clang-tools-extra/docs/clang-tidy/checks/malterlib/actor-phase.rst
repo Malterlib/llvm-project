@@ -764,7 +764,13 @@ indexed or offset names nothing in the member and object forms of
 cast that keeps the object: to a base or a derived class, adding or
 removing const (this verification doesn't judge const: a removal is
 reported by :doc:`cast-away-const` where it is written), or to its own bytes (a pointer to a
-character type, ``std::byte`` or ``void``); not to another type's bytes.
+character type, ``std::byte`` or ``void``: of the character types the one byte
+ones, ``char``, ``signed char``, ``unsigned char`` and ``char8_t``, not
+``char16_t``, ``char32_t`` or ``wchar_t``); not to another type's bytes. A cursor declared
+``DMibAdvancesWithin`` read through another character type and stored back with
+the cast back (``(unsigned char const *)_pParse`` ... ``(char const *)pParse``)
+is a value within what it held: the verification of its stores asks the same
+cast.
 The value a reference-to-pointer slot declared so holds (``void * const
 &_pContext``) may be returned as any pointer to the same address
 (``static_cast<CCtx const *>(_pContext)``): what it designates doesn't
