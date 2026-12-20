@@ -724,6 +724,26 @@ bool listedMoveOrForward(const FunctionDecl *Callee) {
                                 });
 }
 
+bool listedInPlaceCallee(const FunctionDecl *Callee, unsigned iParameter) {
+  if (!Callee)
+    return false;
+  for (StringRef Entry : vocabulary().InPlaceCallees.names()) {
+    const auto [Name, Indexes] = Entry.split('=');
+    if (!isNamedAs(Callee, Name.trim()))
+      continue;
+    if (Indexes.empty())
+      return iParameter == 0;
+    llvm::SmallVector<StringRef, 4> Parts;
+    Indexes.split(Parts, ',');
+    for (StringRef Part : Parts) {
+      unsigned Number = 0;
+      if (!Part.trim().getAsInteger(10, Number) && Number == iParameter)
+        return true;
+    }
+  }
+  return false;
+}
+
 bool givesBackGiven(const FunctionDecl *Callee) {
   if (!Callee)
     return false;

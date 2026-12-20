@@ -51,9 +51,7 @@ int fg_Leaving(DMibRunsGivenFunctionInPlace CRun const &_f) { fg_Store([&] { ret
 int fg_LeavingCopy(DMibRunsGivenFunctionInPlace CRun _f) { fg_Store([_f] { return _f(1); }); return 0; } // W captured by copy by a closure that leaves
 // CHECK-MESSAGES: :[[@LINE-1]]:70: warning: 'fg_LeavingCopy' is declared to call the callable it is given only before it returns (DMib{{.*}}
 // CHECK-MESSAGES-DEFAULT: :[[@LINE-2]]:70: warning: 'fg_LeavingCopy' is declared to call the callable it is given only before it returns (DMib{{.*}}
-int fg_LaterLambda(DMibRunsGivenFunctionInPlace CRun const &_f) { auto l = [&] { return _f(1); }; return l(); } // W a lambda not called in place
-// CHECK-MESSAGES: :[[@LINE-1]]:77: warning: 'fg_LaterLambda' is declared to call the callable it is given only before it returns (DMib{{.*}}
-// CHECK-MESSAGES-DEFAULT: :[[@LINE-2]]:77: warning: 'fg_LaterLambda' is declared to call the callable it is given only before it returns (DMib{{.*}}
+int fg_LaterLambda(DMibRunsGivenFunctionInPlace CRun const &_f) { auto l = [&] { return _f(1); }; return l(); } // C [oracle batch, item 1: a local closure that is only called is in place, the one notion; W before]
 int fg_GivenElsewhere(DMibRunsGivenFunctionInPlace CRun const &_f) { return fg_Other(_f); } // W given to a parameter not declared so
 // CHECK-MESSAGES: :[[@LINE-1]]:86: warning: 'fg_GivenElsewhere' is declared to call the callable it is given only before it returns (D{{.*}}
 // CHECK-MESSAGES-DEFAULT: :[[@LINE-2]]:86: warning: 'fg_GivenElsewhere' is declared to call the callable it is given only before it returns (D{{.*}}

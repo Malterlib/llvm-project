@@ -1003,6 +1003,12 @@ bool runsToCompletionParameter(const FunctionDecl *Function,
 }
 
 bool runsInPlaceParameter(const FunctionDecl *Function, unsigned iParameter) {
+  // A function of the configuration's list (InPlaceCallees: the standard
+  // library's `std::apply`, `std::invoke`, `std::visit`), which can't be
+  // annotated: the one place both checks ask.
+  if (Function && !isLambdaFunction(Function) &&
+      listedInPlaceCallee(Function, iParameter))
+    return true;
   if (!Function || isLambdaFunction(Function) ||
       !firstDeclarationParameterFact(Function, iParameter,
                                      AnnotationRunsGivenFunctionInPlace))

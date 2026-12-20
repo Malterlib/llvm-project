@@ -46,5 +46,4 @@ template <typename F> int r11(DMibRunsGivenFunctionInPlace F &&_f) { [&](auto) {
 inline int r11i(CRun &_r) { return r11(_r); }
 int r12(DMibRunsGivenFunctionInPlace CRun const &_f) { [&](this auto const &) { (void)_f(1); }(); return 0; } // LIMIT
 // CHECK-MESSAGES-NEW: :[[@LINE-1]]:57: warning: 'r12' is declared to call the callable it is given only befo{{.*}}
-int r13(DMibRunsGivenFunctionInPlace CRun const &_f) { auto l = [&](auto) { (void)_f(1); }; l(0); l(0.5); return 0; } // LIMIT
-// CHECK-MESSAGES-NEW: :[[@LINE-1]]:66: warning: 'r13' is declared to call the callable it is given only befo{{.*}}
+int r13(DMibRunsGivenFunctionInPlace CRun const &_f) { auto l = [&](auto) { (void)_f(1); }; l(0); l(0.5); return 0; } // C [oracle batch, item 1: a local closure only called is in place; a stated limit (LIMIT) before]

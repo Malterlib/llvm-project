@@ -59,9 +59,8 @@ int fg_ConstexprLocal(DMibRunsGivenFunctionInPlace CRun const &_f)
 
 int fg_Plain(DMibRunsGivenFunctionInPlace CRun const &_f)
 {
-	auto l2 = [&] { CRun l = CRun{_f}; (void)l; }; // W (held in a local; and copied there)
-// CHECK-MESSAGES: :[[@LINE-1]]:13: warning: 'fg_Plain' is declared to call the callable it is given only before it returns (DMibRunsG{{.*}}
-// CHECK-MESSAGES: :[[@LINE-2]]:32: warning: 'fg_Plain' is declared to call the callable it is given only before it returns (DMibRunsG{{.*}}
+	auto l2 = [&] { CRun l = CRun{_f}; (void)l; }; // W (copied there; the capture of a local closure that is only called is in place: its report at the capture, column 13, is gone)
+// CHECK-MESSAGES: :[[@LINE-1]]:32: warning: 'fg_Plain' is declared to call the callable it is given only before it returns (DMibRunsG{{.*}}
 	l2();
 	return 0;
 }
@@ -70,8 +69,7 @@ int fg_StaticRuns(DMibRunsGivenFunctionInPlace CRun const &_f)
 {
 	static int Once = [&] {
 		auto l2 = [&] { CRun l = CRun{_f}; (void)l; }; // W (the initializer runs: it calls what isn't constexpr)
-// CHECK-MESSAGES: :[[@LINE-1]]:14: warning: 'fg_StaticRuns' is declared to call the callable it is given only before it returns (D{{.*}}
-// CHECK-MESSAGES: :[[@LINE-2]]:33: warning: 'fg_StaticRuns' is declared to call the callable it is given only before it returns (D{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:33: warning: 'fg_StaticRuns' is declared to call the callable it is given only before it returns (D{{.*}}
 		l2();
 		return fg_NotConstant();
 	}();

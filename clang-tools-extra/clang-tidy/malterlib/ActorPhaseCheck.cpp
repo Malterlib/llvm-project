@@ -231,6 +231,148 @@ AST_MATCHER(Expr, parenInitializesOwnActorMember) {
 }
 } // namespace
 
+namespace {
+/// The annotations of \p Function, on it or on a parameter, that its callers
+/// rely on (D26): what a call gives back of what it is given (DMibReturnsPart,
+/// DMibReturnsReachable, DMibForwardsArgument), what it keeps (DMibKeepsArgument,
+/// DMibKeepsGivenFunction) and what it does with a callable it is given (the
+/// DMibRunsGivenFunction family): a result designates its arguments only by
+/// declaration, and a pointer's type carries none.
+struct CReliedOn {
+  llvm::StringLiteral Annotation;
+  llvm::StringLiteral Name;
+};
+constexpr CReliedOn ReliedOn[] = {
+    {AnnotationReturnsPart, "DMibReturnsPart"},
+    {AnnotationReturnsReachable, "DMibReturnsReachable"},
+    {AnnotationForwardsArgument, "DMibForwardsArgument"},
+    {AnnotationKeepsArgument, "DMibKeepsArgument"},
+    {AnnotationKeepsGivenFunction, "DMibKeepsGivenFunction"},
+    {AnnotationRunsGivenFunction, "DMibRunsGivenFunction"},
+    {AnnotationRunsGivenFunctionInPlace, "DMibRunsGivenFunctionInPlace"},
+    {AnnotationRunsGivenFunctionBeforeCompletion,
+     "DMibRunsGivenFunctionBeforeCompletion"},
+    {AnnotationRunsGivenFunctionToCompletion,
+     "DMibRunsGivenFunctionToCompletion"}};
+
+void reliedOnBy(const FunctionDecl *Function,
+                llvm::SmallVectorImpl<const CReliedOn *> &Out) {
+  auto Add = [&](const Decl *Declared) {
+    for (const auto *Attribute : Declared->specific_attrs<AnnotateAttr>())
+      for (const CReliedOn &Each : ReliedOn)
+        if (Attribute->getAnnotation() == Each.Annotation &&
+            !llvm::is_contained(Out, &Each))
+          Out.push_back(&Each);
+  };
+  for (const Decl *Each : Function->redecls()) {
+    Add(Each);
+    for (const ParmVarDecl *Parameter : cast<FunctionDecl>(Each)->parameters())
+      Add(Parameter);
+  }
+}
+
+bool declaresAnnotation(const Decl *Declared, llvm::StringRef Annotation) {
+  return Declared &&
+         llvm::any_of(Declared->specific_attrs<AnnotateAttr>(),
+                      [&](const AnnotateAttr *Attribute) {
+                        return Attribute->getAnnotation() == Annotation;
+                      });
+}
+} // namespace
+
+void ActorPhaseCheck::checkLostAtConversion(const DeclRefExpr *Ref,
+                                            const FunctionDecl *Function,
+                                            ASTContext &Context) {
+  llvm::SmallVector<const CReliedOn *, 4> Relied;
+  reliedOnBy(Function, Relied);
+  if (Relied.empty() || isLambdaFunction(Function))
+    return;
+  // Called by name: a call of a declared function, no conversion.
+  DynTypedNode Node = DynTypedNode::create(*Ref);
+  const Expr *Below = Ref;
+  const Decl *Receiver = nullptr;
+  for (int Depth = 0; Depth < 12; ++Depth) {
+    const auto Parents = instantiatedParents(Node, Context);
+    if (Parents.empty())
+      return;
+    Node = Parents[0];
+    if (const auto *Call = Node.get<CallExpr>()) {
+      if (Call->getCallee()->IgnoreParenImpCasts() == Ref)
+        return;
+      // The explicit drop, or a parameter that carries what it needs.
+      const FunctionDecl *Callee = Call->getDirectCallee();
+      if (Callee && dropsAnnotation(Callee))
+        return;
+      const unsigned Offset = isa<CXXOperatorCallExpr>(Call) && Callee &&
+                                      isa<CXXMethodDecl>(Callee) &&
+                                      cast<CXXMethodDecl>(Callee)
+                                          ->isImplicitObjectMemberFunction()
+                                  ? 1
+                                  : 0;
+      for (unsigned k = Offset; Callee && k < Call->getNumArgs(); ++k)
+        if (Call->getArg(k)->IgnoreParenImpCasts() == Below->IgnoreParenImpCasts() &&
+            k - Offset < Callee->getNumParams())
+          Receiver = Callee->getParamDecl(k - Offset);
+      break;
+    }
+    if (const auto *Construct = Node.get<CXXConstructExpr>()) {
+      const CXXConstructorDecl *Constructor = Construct->getConstructor();
+      for (unsigned k = 0; k < Construct->getNumArgs(); ++k)
+        if (Construct->getArg(k)->IgnoreParenImpCasts() ==
+                Below->IgnoreParenImpCasts() &&
+            k < Constructor->getNumParams())
+          Receiver = Constructor->getParamDecl(k);
+      // A copy of what is already held: the conversion was where it was
+      // made.
+      if (!Receiver)
+        continue;
+      break;
+    }
+    if (const auto *Declared = Node.get<VarDecl>()) {
+      Receiver = Declared;
+      break;
+    }
+    if (const auto *Assign = Node.get<BinaryOperator>()) {
+      if (Assign->isAssignmentOp() &&
+          Assign->getRHS()->IgnoreParenImpCasts() == Below->IgnoreParenImpCasts()) {
+        const Expr *To = Assign->getLHS()->IgnoreParenImpCasts();
+        if (const auto *Member = dyn_cast<MemberExpr>(To))
+          Receiver = Member->getMemberDecl();
+        else if (const auto *Named = dyn_cast<DeclRefExpr>(To))
+          Receiver = Named->getDecl();
+      }
+      break;
+    }
+    if (const auto *Initialized = Node.get<InitListExpr>()) {
+      (void)Initialized;
+      break;
+    }
+    const auto *Holder = Node.get<Expr>();
+    if (!Holder ||
+        !isa<ImplicitCastExpr, ParenExpr, MaterializeTemporaryExpr,
+             CXXBindTemporaryExpr, ExprWithCleanups, UnaryOperator,
+             CXXFunctionalCastExpr, CXXStaticCastExpr>(Holder))
+      break;
+    Below = Holder;
+  }
+  // Not lost where the receiving declaration carries what the callers rely
+  // on.
+  llvm::SmallVector<const CReliedOn *, 4> Lost;
+  for (const CReliedOn *Each : Relied)
+    if (!declaresAnnotation(Receiver, Each->Annotation))
+      Lost.push_back(Each);
+  if (Lost.empty())
+    return;
+  diag(Ref->getBeginLoc(),
+       "%0 is declared %1, which its callers rely on, but it is converted "
+       "here to what carries no declaration (a pointer, a pointer to member, a "
+       "type-erased callable), so a call through it is no longer judged as "
+       "that declaration says; declare the receiving pointer, parameter or "
+       "member %1 too, or hand it on explicitly by a function declared "
+       "DMibDropsAnnotation (fg_Unannotated) (names rule N1d)")
+      << Function << Lost.front()->Name;
+}
+
 void ActorPhaseCheck::registerMatchers(MatchFinder *Finder) {
   registerFunctionBoundary(Finder);
   // The translation unit itself: the flow engine runs at its end whether or
@@ -1266,6 +1408,9 @@ void ActorPhaseCheck::check(const MatchFinder::MatchResult &Result) {
   }
   if (const auto *Ref = Result.Nodes.getNodeAs<DeclRefExpr>("functionRef")) {
     const auto *Function = cast<FunctionDecl>(Ref->getDecl());
+    if (KeptConstParameters && !Ref->isInstantiationDependent() &&
+        !Unevaluated(Ref))
+      checkLostAtConversion(Ref, Function, Context);
     // Its phases, as of any function (a pointer to a function with a
     // parameter declared DMibStaticStorage or DMibActorEntriesOf is the flow
     // engine's rows').

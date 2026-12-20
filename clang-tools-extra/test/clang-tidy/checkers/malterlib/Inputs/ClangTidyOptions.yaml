@@ -263,6 +263,10 @@ EntryAddingMethods:
   # f_InsertLast is built in as adding an entry.
   - 'NDocPool::TCLinkedList::f_InsertLast=entry'
 # The functions that make a key that no other entry of a collection has.
+# The functions that run a callable they are given in place (the built-in ones are the standard library's; the lit's own).
+InPlaceCallees:
+  - 'NInPlaceCallees::fg_Run'
+  - 'NInPlaceCallees::fg_RunLast=1'
 FreshKeyFunctions:
   - fg_RandomID
   - fg_FastRandomID

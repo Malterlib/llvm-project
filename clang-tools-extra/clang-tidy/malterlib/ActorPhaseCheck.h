@@ -102,6 +102,13 @@ private:
   /// DMibKeepsArgument keeps nothing) is checked in each function's body
   /// (flow::keptArgumentRows; Assignment 91 item 3).
   const bool KeptConstParameters;
+  /// D26: a function whose declaration carries an annotation its callers rely
+  /// on, converted at \p Ref to what carries none (a pointer, a pointer to
+  /// member, a type-erased callable), loses it: reported unless the receiving
+  /// declaration carries the same annotation or the conversion goes through
+  /// the explicit drop. Of the option KeptConstParameters.
+  void checkLostAtConversion(const DeclRefExpr *Ref,
+                             const FunctionDecl *Function, ASTContext &Context);
   /// The debug option DebugNoNamedOwnObject: `true`, the names the checks
   /// still trust for the own object aren't used (setNamedOwnObject), for the
   /// gate that the declarations replace them; `list`, each declaration they

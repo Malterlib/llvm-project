@@ -183,6 +183,11 @@ bool givesBackGiven(const FunctionDecl *Callee);
 /// Whether \p Callee is a function of MoveFunctions or ForwardFunctions,
 /// each entry matched as written (isNamedAs: a qualified entry names that
 /// function, a bare one any function of that name).
+/// Whether \p Callee, a function written outside the project, runs the
+/// callable it is given at parameter \p iParameter before it returns and
+/// keeps none: an entry of InPlaceCallees (`::std::apply`, `::std::invoke`,
+/// `::std::visit`, `::std::for_each=2`), each as written (isNamedAs).
+bool listedInPlaceCallee(const FunctionDecl *Callee, unsigned iParameter);
 bool listedMoveOrForward(const FunctionDecl *Callee);
 
 /// What an owner of OwnerTypes, of \p Record's type, owns, like `CState` of

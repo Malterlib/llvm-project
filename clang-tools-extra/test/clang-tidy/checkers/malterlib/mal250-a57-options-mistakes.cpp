@@ -25,6 +25,8 @@
 // CHECK-DAG: error: the entry 'NMine::TCMap::f_Find=entry' of 'EntryGivingMethods' in '{{.*}}' (line 31) is malformed: an entry-giving function is 'Class::Name[=key]'; it is ignored [clang-tidy-config]
 // CHECK-DAG: error: the entry 'NMine::TCMap::f_Add' of 'EntryAddingMethods' in '{{.*}}' (line 32) is malformed: an adding function is 'Class::Name=kind[,index]'; it is ignored [clang-tidy-config]
 // CHECK-DAG: error: the entry 'NMine::TCMap::f_Put=value' of 'EntryAddingMethods' in '{{.*}}' (line 32) is malformed: the kind 'value' is neither entry nor none; it is ignored [clang-tidy-config]
+// CHECK-DAG: error: the entry 'std::apply=x' of 'InPlaceCallees' in '{{.*}}' (line 34) is malformed: the index 'x' is not a number; it is ignored [clang-tidy-config]
+// CHECK-DAG: error: the entry '=1' of 'InPlaceCallees' in '{{.*}}' (line 34) is malformed: a function that runs a callable in place is 'Name[=Index[,Index]]'; it is ignored [clang-tidy-config]
 // CHECK-DAG: error: the entry 'NMine::TCMap::f_Hinted=entry,x' of 'EntryAddingMethods' in '{{.*}}' (line 32) is malformed: the index 'x' is not a number; it is ignored [clang-tidy-config]
 // CHECK-NOT: 'NMine::TCMap::f_Lookup'
 // CHECK-NOT: 'NMine::TCMap::f_Good=none,1'

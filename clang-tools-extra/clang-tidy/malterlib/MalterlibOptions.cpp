@@ -51,6 +51,7 @@ constexpr COptionsFileKey OptionsFileKeys[] = {
     {"EntryGivingMethods", ""},
     {"EntryAddingMethods", ""},
     {"OwnerAccessMethods", ""},
+    {"InPlaceCallees", ""},
     // The options of the checks.
     {"IteratorMethods", "actor-phase"},
     {"FreshKeyFunctions", "actor-phase;coroutine-actor-reference"},
@@ -394,6 +395,20 @@ std::string entryFormatError(StringRef List, StringRef Entry) {
       return "an owner's access is 'Class::Name'";
     return {};
   }
+  if (List == "InPlaceCallees") {
+    if (Name.trim().empty())
+      return "a function that runs a callable in place is 'Name[=Index[,Index]]'";
+    if (HasValue) {
+      llvm::SmallVector<StringRef, 4> Indexes;
+      Rest.split(Indexes, ',');
+      for (StringRef Index : Indexes) {
+        unsigned Number = 0;
+        if (Index.trim().getAsInteger(10, Number))
+          return "the index '" + Index.trim().str() + "' is not a number";
+      }
+    }
+    return {};
+  }
   if (List == "EntryAddingMethods") {
     if (!HasValue || !Name.trim().contains("::"))
       return "an adding function is 'Class::Name=kind[,index]'";
@@ -584,6 +599,15 @@ constexpr std::pair<llvm::StringLiteral, llvm::StringLiteral> BuiltInLists[] = {
     {"OwnerAccessMethods", "std::shared_ptr::get;std::unique_ptr::get;"
                            "NMib::NStorage::TCSharedPointer::f_Get;"
                            "NMib::NStorage::TCUniquePointer::f_Get"},
+    // The standard library's functions that call a callable they are given
+    // before they return and keep none, `Name=Index[,Index]`: the parameter(s)
+    // that run it (0 when the entry names none).
+    {"InPlaceCallees",
+     "::std::apply;::std::invoke;::std::invoke_r;::std::visit;"
+     "::std::for_each=2;::std::for_each_n=2;::std::find_if=2;"
+     "::std::find_if_not=2;::std::any_of=2;::std::all_of=2;"
+     "::std::none_of=2;::std::count_if=2;::std::sort=2;"
+     "::std::stable_sort=2;::std::remove_if=2;::std::partition=2"},
     {"EntryAddingMethods",
      "NMib::NContainer::TCMap::operator[]=entry;"
      "NMib::NContainer::TCMap::operator()=entry;"
@@ -682,7 +706,9 @@ CVocabulary::CVocabulary(
           Resolve("EntryAddingMethods", builtIn("EntryAddingMethods")))),
       OwnerAccessMethods(wellFormed(
           "OwnerAccessMethods",
-          Resolve("OwnerAccessMethods", builtIn("OwnerAccessMethods")))) {
+          Resolve("OwnerAccessMethods", builtIn("OwnerAccessMethods")))),
+      InPlaceCallees(wellFormed(
+          "InPlaceCallees", Resolve("InPlaceCallees", builtIn("InPlaceCallees")))) {
   for (StringRef Entry : ConstructionFunctions.names()) {
     const auto [Name, Kind] = Entry.split('=');
     CConstructionEntry Parsed;
@@ -725,6 +751,7 @@ void CVocabulary::forEachList(
   Each("EntryGivingMethods", EntryGivingMethods);
   Each("EntryAddingMethods", EntryAddingMethods);
   Each("OwnerAccessMethods", OwnerAccessMethods);
+  Each("InPlaceCallees", InPlaceCallees);
 }
 
 const CVocabulary &vocabulary() {

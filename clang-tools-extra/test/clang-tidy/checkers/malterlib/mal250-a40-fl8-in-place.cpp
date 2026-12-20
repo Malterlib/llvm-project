@@ -33,12 +33,9 @@ int fg_CaptureDefault(DMibRunsGivenFunctionInPlace CRun _f) { return [=] { retur
 int fg_CaptureInit(DMibRunsGivenFunctionInPlace CRun _f) { return [g = _f] { return g(1); }(); } // C
 int fg_CaptureInitReference(DMibRunsGivenFunctionInPlace CRun const &_f) { return [&r = _f] { return r(1); }(); } // C
 int fg_CaptureInitMoved(DMibRunsGivenFunctionInPlace CRun _f) { return [g = fg_Move(_f)] { return g(1); }(); } // C
-int fg_LaterCopy(DMibRunsGivenFunctionInPlace CRun _f) { auto l = [_f] { return _f(1); }; return l(); } // W
-// CHECK-MESSAGES: :[[@LINE-1]]:68: warning: 'fg_LaterCopy' is declared to call the callable it is given only before it returns (DMibRu{{.*}}
-int fg_LaterInit(DMibRunsGivenFunctionInPlace CRun _f) { auto l = [g = _f] { return g(1); }; return l(); } // W
-// CHECK-MESSAGES: :[[@LINE-1]]:72: warning: 'fg_LaterInit' is declared to call the callable it is given only before it returns (DMibRu{{.*}}
-int fg_LaterInitReference(DMibRunsGivenFunctionInPlace CRun const &_f) { auto l = [&r = _f] { return r(1); }; return l(); } // W
-// CHECK-MESSAGES: :[[@LINE-1]]:89: warning: 'fg_LaterInitReference' is declared to call the callable it is given only before it return{{.*}}
+int fg_LaterCopy(DMibRunsGivenFunctionInPlace CRun _f) { auto l = [_f] { return _f(1); }; return l(); } // C [oracle batch, item 1: a local closure that is only called, a copy or an init capture in it: in place; W before]
+int fg_LaterInit(DMibRunsGivenFunctionInPlace CRun _f) { auto l = [g = _f] { return g(1); }; return l(); } // C [oracle batch, item 1: a local closure that is only called, a copy or an init capture in it: in place; W before]
+int fg_LaterInitReference(DMibRunsGivenFunctionInPlace CRun const &_f) { auto l = [&r = _f] { return r(1); }; return l(); } // C [oracle batch, item 1: a local closure that is only called, a copy or an init capture in it: in place; W before]
 int fg_InitReferenceKept(DMibRunsGivenFunctionInPlace CRun const &_f) { return [&r = _f] { g_pKept = &r; return 0; }(); } // W kept through the reference
 // CHECK-MESSAGES: :[[@LINE-1]]:102: warning: 'fg_InitReferenceKept' is declared to call the callable it is given only before it returns{{.*}}
 int fg_InitCopyStored(DMibRunsGivenFunctionInPlace CRun _f) { return [g = _f] { g_Kept = g; return 0; }(); } // W the copy stored

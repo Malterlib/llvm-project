@@ -10,9 +10,8 @@
 struct CRun { int operator () (int) const; };
 
 int fg_CalledDirectly(DMibRunsGivenFunctionInPlace CRun const &_f) { return [&] { return _f(1); }(); } // C
-int fg_CalledThroughNamed(DMibRunsGivenFunctionInPlace CRun const &_f) // C (reported: the known false positive)
+int fg_CalledThroughNamed(DMibRunsGivenFunctionInPlace CRun const &_f) // C [oracle batch, item 1: the known false positive is gone, the local closure is in place]
 {
 	auto Call = [&] { return _f(1); };
-// CHECK-MESSAGES: :[[@LINE-1]]:15: warning: 'fg_CalledThroughNamed' is declared to call the callable it {{.*}}
 	return Call();
 }

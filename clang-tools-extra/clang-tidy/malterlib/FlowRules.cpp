@@ -9535,21 +9535,35 @@ CVerification::EKeptUse CVerification::keptUse(CKeptState &State,
                           Capture.getCaptureKind() == LCK_ByRef &&
                           Captures.lookup(Capture.getCapturedVar()) == Field);
       }
-      if (Into.Root == ERoot::Temporary && Field && bByReference && Credits &&
+      // (A closure kept in a local that is only called, or given to a
+      // parameter declared so, is in place by the shared analysis,
+      // calledOnlyInPlace: the one notion the in-place analysis of
+      // malterlib-actor-phase asks.)
+      // (Of a closure held by a local variable: one written where it is
+      // called is made in place by its lowering, and one given to a
+      // parameter by its own rule.)
+      const bool bHeldInPlace =
+          Closure && Closure->isLambda() && Into.Root == ERoot::Local &&
+          closureInPlace(Closure, Context) &&
+          !isCalledInPlace(lambdaOfClosure(Closure, Context), Context);
+      if ((Into.Root == ERoot::Temporary || bHeldInPlace) && Field &&
+          bByReference && Credits &&
           !Credits->InPlaceClosuresFollowed.contains(Closure) &&
           Solver.parentOf(Made.Target.Id) >= 0 &&
-          inPlaceClosure(
-              static_cast<unsigned>(Solver.parentOf(Made.Target.Id)))) {
+          (bHeldInPlace ||
+           inPlaceClosure(
+               static_cast<unsigned>(Solver.parentOf(Made.Target.Id))))) {
         llvm::SmallVector<const Decl *, 1> &Recorded =
             Credits->InPlaceCallableOf[Field];
         if (!llvm::is_contained(Recorded, State.Parameter))
           Recorded.push_back(State.Parameter);
         return EKeptUse::Consumed;
       }
-      if (Into.Root == ERoot::Temporary && Field &&
+      if ((Into.Root == ERoot::Temporary || bHeldInPlace) && Field &&
           Field->getType()->isReferenceType() && Closure &&
           Closure->isLambda() &&
-          KeptInPlace.contains({Into.anchorKey(), Into.Context})) {
+          (bHeldInPlace ||
+           KeptInPlace.contains({Into.anchorKey(), Into.Context}))) {
         for (const CBlock &Block : IR.Blocks)
           for (const CInstruction &Each : Block.Instructions)
             if (Each.Op == EOp::Load && Each.Result &&
@@ -9592,6 +9606,14 @@ CVerification::EKeptUse CVerification::keptUse(CKeptState &State,
                      keptAwaited(Made, bCoroutine)
                  ? EKeptUse::Consumed
                  : EKeptUse::LetGo;
+    // Tested: a const member function called on it (a conversion to bool, an
+    // emptiness test) that gives a number keeps nothing of it.
+    if (const auto *Method = dyn_cast_or_null<CXXMethodDecl>(Made.Declaration);
+        Position == 0 && Method && Method->isImplicitObjectMemberFunction() &&
+        Method->isConst() && !isa<CXXConstructorDecl>(Method) &&
+        !callNotNamed(static_cast<ECall>(Made.Kind)) &&
+        Method->getReturnType().getCanonicalType()->isArithmeticType())
+      return EKeptUse::Ignore;
     if (State.Rule == EAnnotation::RunsGivenFunctionInPlace)
       return keptInPlaceGiven(Made, Position, How) ? EKeptUse::Consumed
                                                    : EKeptUse::LetGo;
@@ -9609,9 +9631,20 @@ CVerification::EKeptUse CVerification::keptCopy(CKeptState &State,
     return EKeptUse::LetGo;
   const CPlace &Into = IR.Places[Made.Target.Id];
   bool bInto = Into.Root == ERoot::Temporary && Into.Path.empty();
-  if (Into.Root == ERoot::Temporary && Into.Path.size() == 1 &&
-      Into.Path[0].Kind == EStep::Field &&
-      KeptInPlace.contains({Into.anchorKey(), Into.Context}))
+  // (In place by where it is written, or by the shared analysis: a local
+  // closure that is only called.)
+  const auto *CopyInto =
+      Into.Path.size() == 1 && Into.Path[0].Kind == EStep::Field
+          ? dyn_cast_or_null<FieldDecl>(Into.Path[0].Declaration)
+          : nullptr;
+  const auto *CopyClosure =
+      CopyInto ? dyn_cast<CXXRecordDecl>(CopyInto->getParent()) : nullptr;
+  if ((Into.Root == ERoot::Temporary || Into.Root == ERoot::Local) &&
+      Into.Path.size() == 1 && Into.Path[0].Kind == EStep::Field &&
+      (KeptInPlace.contains({Into.anchorKey(), Into.Context}) ||
+       (Into.Root == ERoot::Local && CopyClosure && CopyClosure->isLambda() &&
+        closureInPlace(CopyClosure, Context) &&
+        !isCalledInPlace(lambdaOfClosure(CopyClosure, Context), Context))))
     if (const auto *Field =
             dyn_cast_or_null<FieldDecl>(Into.Path[0].Declaration);
         Field && !Field->getType()->isReferenceType())

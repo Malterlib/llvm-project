@@ -272,6 +272,14 @@ struct CVocabulary {
   /// `Class::Name`: the standard owners' `get`, the framework's `f_Get`. Any
   /// other function of an owner gives what its body (or the contract) says.
   CNameList OwnerAccessMethods;
+  /// The functions that run a callable they are given before they return and
+  /// keep none, InPlaceCallees, each `Name[=Index[,Index]]` (the parameters
+  /// that run it, 0 by default): `::std::apply`, `::std::invoke`,
+  /// `::std::visit`, `::std::for_each=2`. A function written outside the
+  /// project, which can't be annotated DMibRunsGivenFunctionInPlace: what it
+  /// is given at those parameters is run in place, as at a parameter declared
+  /// so (runsInPlaceParameter, the one place both checks ask).
+  CNameList InPlaceCallees;
 };
 
 /// The vocabulary of the configuration of the checks that run on this thread,

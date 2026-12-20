@@ -1222,8 +1222,15 @@ place, called there or captured by it (not by an init capture, which makes a
 new variable); a closure calling itself through the local that holds it (a
 local ``TCFunction``) is in place when the whole cycle is. A lambda with an
 explicit object parameter (``this auto &&_fSelf``) is in place like any
-other, that parameter one more name of it. A coroutine lambda never is: its
-frame outlives the call that starts it.
+other, that parameter one more name of it. A coroutine lambda is in place
+only where it is awaited to completion where it is called: its frame
+otherwise outlives the call that starts it. This is the one notion of "runs
+in place": ``malterlib-coroutine-lambda-call``'s verification of a
+``DMibRunsGivenFunctionInPlace`` parameter asks it too (the callable captured,
+by reference or by copy, by a local closure that is only called is in place;
+testing the callable, a const member function or conversion that gives a number,
+keeps nothing; what is given to a function of ``InPlaceCallees``, at its
+parameters, runs there).
 
 Collections declared DMibActorEntries
 -------------------------------------
@@ -2091,6 +2098,19 @@ rules of the checks analyse such a function as they do without this rule.
    back nothing of an argument it doesn't name, of any parameter type: a
    map's key, forwarded or converted (``&Map.f_Get(CKey(_pName))``), or the
    object of a function that names only a parameter.
+
+   A call through a value, a function pointer, a pointer to member function
+   or a block, names no function, and a type carries no such declaration: its
+   result designates nothing it was given. So a function whose declaration
+   carries what its callers rely on (``DMibReturnsPart()``,
+   ``DMibReturnsReachable()``, ``DMibForwardsArgument``, ``DMibKeepsArgument``,
+   ``DMibKeepsGivenFunction`` and the ``DMibRunsGivenFunction`` family, on it or
+   on a parameter) loses it when converted to a plain function pointer or a
+   pointer to member function, or bound to a type-erased callable, and that is
+   reported at the conversion as every lost annotation is, unless the
+   receiving declaration (a parameter) carries the same annotation or the
+   conversion goes through a function declared ``DMibDropsAnnotation``
+   (``fg_Unannotated``); a function with no such declaration needs nothing.
 
    A parameter declared ``DMibKeepsArgument`` whose type names a template
    parameter (``T const &`` of a generic container) keeps, at the caller,

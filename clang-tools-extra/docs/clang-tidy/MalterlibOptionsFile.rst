@@ -154,6 +154,22 @@ check:
   ``std::unique_ptr::get`` and the framework's
   ``NMib::NStorage::TCSharedPointer::f_Get`` and
   ``NMib::NStorage::TCUniquePointer::f_Get``.
+- ``InPlaceCallees``: the functions, written outside the project (which can't
+  be annotated), that run a callable they are given before they return and
+  keep none, each ``Name[=Index[,Index]]``: the parameter(s) that run it (0
+  when none is named); an entry is matched as written (a qualified one names
+  that function). What is given there is run in place, as at a parameter
+  declared ``DMibRunsGivenFunctionInPlace``: ``malterlib-coroutine-lambda-call``
+  verifies a function declared so that gives its callable to one of them
+  (``return std::apply(fg_Forward<tf_FFunctor>(_fFunctor), ...)``), and
+  ``malterlib-actor-phase`` counts a closure given to one as called in place:
+  one notion, the one place both ask. Built in are the standard library's
+  ``::std::apply``, ``::std::invoke``, ``::std::invoke_r``, ``::std::visit``
+  (the first parameter), and ``::std::for_each``, ``::std::for_each_n``,
+  ``::std::find_if``, ``::std::find_if_not``, ``::std::any_of``,
+  ``::std::all_of``, ``::std::none_of``, ``::std::count_if``, ``::std::sort``,
+  ``::std::stable_sort``, ``::std::remove_if`` and ``::std::partition``
+  (the third).
 - An entry ``Class::Name`` of ``EntryGivingMethods``, ``EntryAddingMethods``,
   ``EntryUnlinkingMethods`` or ``OwnerAccessMethods`` names every overload of
   that name, unless an arity is given, ``Class::Name/Arity``: then only the
@@ -366,7 +382,7 @@ malformed entry of a ``Name=...`` list (``OwnerTypes`` ``Type=kind``,
 ``ConstructionFunctions`` ``Name=kind[,skip]``, ``EntryUnlinkingMethods``
 ``Class::Name=Index,kind``, ``EntryGivingMethods`` ``Class::Name[=key]``,
 ``EntryAddingMethods`` ``Class::Name=kind[,index]``, ``OwnerAccessMethods``
-``Class::Name``): each is reported once, naming the file, its
+``Class::Name``, ``InPlaceCallees`` ``Name[=Index[,Index]]``): each is reported once, naming the file, its
 line and the option or entry (``error: ... [clang-tidy-config]``, and
 clang-tidy exits with an error), and the checks run on without it.
 
