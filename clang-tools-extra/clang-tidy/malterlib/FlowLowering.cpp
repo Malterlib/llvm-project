@@ -6394,6 +6394,25 @@ COperand CLowering::of(unsigned Ctx, const MemberExpr *S) {
   if (S->isArrow())
     Base = derefOf(Ctx, S, Base);
   COperand Place = fieldOf(Ctx, S, Base, Member);
+  // A data member of a member named and discarded (`(void)mp_M.mp_Count;`)
+  // makes no instruction that reads its place: a point that names it, for the
+  // rules that judge what is named (the representation of a collection).
+  if (Place.Kind == EOperand::Place && IR.Places[Place.Id].Path.size() >= 2)
+    if (const CEffectIndex::CUse *Use = useOf(Ctx, S);
+        Use &&
+        (Use->Effect->Use == EUse::Discarded ||
+         Use->Effect->Use == EUse::Statement ||
+         // (The last statement of a body: its value only where the
+         // statement expression it ends gives it on.)
+         (Use->Effect->Use == EUse::Forward &&
+          isa_and_nonnull<CompoundStmt>(Use->Parent) &&
+          llvm::none_of(Context.getParents(*Use->Parent),
+                        [](const DynTypedNode &Node) {
+                          return Node.get<StmtExpr>();
+                        })))) {
+      CInstruction &Point = emit(EOp::Point, Ctx, S);
+      Point.Target = Place;
+    }
   if (Member->getType()->isReferenceType())
     Place = derefOf(Ctx, S, load(Ctx, S, Place));
   return Place;

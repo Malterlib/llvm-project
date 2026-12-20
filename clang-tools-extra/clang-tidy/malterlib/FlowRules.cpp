@@ -20129,28 +20129,32 @@ void CVerification::localUses() {
         // A non-const member function no list and no declaration
         // classifies: it can remove; it needs authority, and the answer is
         // a declaration.
-        case EListEffect::NotListed:
-          if (const char *Reason = localAuthority(Made, View)) {
+        case EListEffect::NotListed: {
+          // (The call has the authority of the phases, or it is reported; what
+          // a function of a listed container that no list classifies gives is
+          // followed as before either way, a view of the representation:
+          // keeping it is a lost annotation whatever the authority, D17.)
+          const char *Reason = localAuthority(Made, View);
+          if (Reason) {
             Cleared(Made.Source);
             Trace(Made.Source, std::string("N1a allowed ") + Reason);
-            break;
+          } else {
+            Trace(Made.Source,
+                  "N1a unlisted " + Method->getQualifiedNameAsString());
+            Report(Made.Source,
+                   "'" + Method->getNameAsString() +
+                       "' isn't declared to keep entries (DMibAddsEntry, "
+                       "DMibGivesEntry, DMibKeepsEntries) or to remove them "
+                       "(DMibRemovesEntries); declare it, list it "
+                       "(EntryGivingMethods, EntryAddingMethods, "
+                       "RemovingMethods), or call it in a function of those "
+                       "phases (names rule N1a)");
           }
-          Trace(Made.Source,
-                "N1a unlisted " + Method->getQualifiedNameAsString());
-          Report(Made.Source,
-                 "'" + Method->getNameAsString() +
-                     "' isn't declared to keep entries (DMibAddsEntry, "
-                     "DMibGivesEntry, DMibKeepsEntries) or to remove them "
-                     "(DMibRemovesEntries); declare it, list it "
-                     "(EntryGivingMethods, EntryAddingMethods, "
-                     "RemovingMethods), or call it in a function of those "
-                     "phases (names rule N1a)");
-          // (What a function of a listed container that no list classifies
-          // gives is followed as before: a view of the representation.)
           if (isListedContainer(
                   Context.getCanonicalTagType(Method->getParent()), Context))
             Gives(Method, EListEffect::Harmless, Collection);
           break;
+        }
         case EListEffect::IsCollection:
         case EListEffect::GivesUnfollowed:
         case EListEffect::Virtual:
