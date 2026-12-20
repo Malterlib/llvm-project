@@ -1263,9 +1263,20 @@ void CFlowEngine::run(std::function<void(const CRowFinding &)> Report,
         }
         continue;
       }
+      // (A closure's root that binds a reference to what it captured and does
+      // nothing else: the verification of the callable a parameter runs in
+      // place judges the binding, so the root is one that can give something.)
+      const bool bBindsCapture =
+          IR->Kind == ERootKind::Lambda && !IR->Bindings.empty() &&
+          llvm::any_of(Had, [](const CRow &Row) {
+            return Row.Cell == ECell::Source &&
+                   Row.Site == ESite::KeptParameter &&
+                   Row.Annotation == EAnnotation::RunsGivenFunctionInPlace;
+          });
       const bool bNeeded =
-          Exclusions || !Need.Answer ? solveNeeded(Root, *IR, Asked)
-                                     : *Need.Answer;
+          bBindsCapture || (Exclusions || !Need.Answer
+                                ? solveNeeded(Root, *IR, Asked)
+                                : *Need.Answer);
       if (Exclusions && Need.Answer && *Need.Answer != bNeeded) {
         const auto *Named = dyn_cast_or_null<NamedDecl>(Owner);
         BodyRootsDiffer.push_back(

@@ -1105,6 +1105,9 @@ public:
   }
 
   void visit(unsigned Block, unsigned Index, CState &S);
+  /// A root of no instruction (a closure that only binds a reference to what
+  /// it captured) is visited at none: its uses are judged here.
+  void judgeRootWithoutInstructions();
 
 private:
   /// The sink rows' annotation \p Declared carries, if any, at \p Site.
@@ -9762,6 +9765,19 @@ CVerification::EKeptUse CVerification::keptCopy(CKeptState &State,
       }
   if (!bInto)
     return EKeptUse::LetGo;
+  // Of a closure kept in a local, its own root follows the copy (what the
+  // closure's body does with it is judged there as in the maker's body): a
+  // making after that root has followed lets the copy go.
+  if (State.Rule == EAnnotation::RunsGivenFunctionInPlace && Into.Root == ERoot::Local &&
+      CopyInto && CopyClosure && CopyClosure->isLambda() &&
+      !isCalledInPlace(lambdaOfClosure(CopyClosure, Context), Context)) {
+    if (!Credits || Credits->InPlaceClosuresFollowed.contains(CopyClosure))
+      return EKeptUse::LetGo;
+    llvm::SmallVector<const Decl *, 1> &Recorded =
+        Credits->InPlaceCopyOf[CopyInto];
+    if (!llvm::is_contained(Recorded, State.Parameter))
+      Recorded.push_back(State.Parameter);
+  }
   if (!llvm::is_contained(State.Places, Made.Target.Id))
     State.Places.push_back(Made.Target.Id);
   State.Copies.insert(Made.Target.Id);
@@ -9843,6 +9859,33 @@ void CVerification::keptUses() {
     llvm::DenseMap<const ValueDecl *, FieldDecl *> Captures;
     FieldDecl *ThisCapture = nullptr;
     Lambda->getCaptureFields(Captures, ThisCapture);
+    // (By copy, an init capture too: the copy is a member of the closure;
+    // every use of it in the body is judged as the same use of the callable
+    // written in the maker's body.)
+    for (const LambdaCapture &Capture : Lambda->captures()) {
+      if (!Capture.capturesVariable() || Capture.getCaptureKind() != LCK_ByCopy)
+        continue;
+      const FieldDecl *Field = Captures.lookup(Capture.getCapturedVar());
+      const auto Recorded =
+          Field ? Credits->InPlaceCopyOf.find(Field)
+                : Credits->InPlaceCopyOf.end();
+      if (Recorded == Credits->InPlaceCopyOf.end())
+        continue;
+      for (const Decl *Parameter : Recorded->second) {
+        for (unsigned Id = 0; Id < IR.Places.size(); ++Id) {
+          const CPlace &Each = IR.Places[Id];
+          if (Each.Root == ERoot::This && Each.Path.size() == 1 &&
+              Each.Path[0].Kind == EStep::Field &&
+              Each.Path[0].Declaration == Field)
+            RecordedPlaces.push_back({Parameter, Id});
+        }
+        const auto *Of = dyn_cast<ParmVarDecl>(Parameter);
+        if (Of && !llvm::is_contained(
+                      Followed,
+                      std::make_pair(Of, EAnnotation::RunsGivenFunctionInPlace)))
+          Followed.push_back({Of, EAnnotation::RunsGivenFunctionInPlace});
+      }
+    }
     for (const LambdaCapture &Capture : Lambda->captures()) {
       if (!Capture.capturesVariable() || Capture.getCaptureKind() != LCK_ByRef)
         continue;
@@ -22079,6 +22122,13 @@ void CVerification::localUses() {
     }
 }
 
+void CVerification::judgeRootWithoutInstructions() {
+  if (llvm::all_of(IR.Blocks, [](const CBlock &Block) {
+        return Block.Instructions.empty();
+      }))
+    keptUses();
+}
+
 void CVerification::visit(unsigned Block, unsigned Index, CState &S) {
   CurrentBlock = Block;
   CurrentIndex = Index;
@@ -22208,6 +22258,7 @@ void verifyRows(llvm::ArrayRef<CRow> Rows, CFlowSolver &Solver,
   Verification->Solutions = Defaults;
   Verification->LocalConfig = Local;
   Verification->outside();
+  Verification->judgeRootWithoutInstructions();
   Solver.setVisitor([Verification](unsigned Block, unsigned Index,
                                    CState &S) {
     Verification->visit(Block, Index, S);

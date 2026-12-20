@@ -727,6 +727,12 @@ struct CCaptureCredits {
   /// consumed there; the closure's root follows the capture as each of them.
   llvm::DenseMap<const Decl *, llvm::SmallVector<const Decl *, 1>>
       InPlaceCallableOf;
+  /// The same of a capture BY COPY (an init capture too) of a closure kept in
+  /// a local that is only called (or given to a parameter that runs it): the
+  /// copy of the callable lives in the closure, and the closure's root judges
+  /// every use of it as the same use written in the maker's body.
+  llvm::DenseMap<const Decl *, llvm::SmallVector<const Decl *, 1>>
+      InPlaceCopyOf;
   /// The closure classes whose root has followed its captures for
   /// `DMibRunsGivenFunctionInPlace`: a making after that records nothing and
   /// lets the capture go.
