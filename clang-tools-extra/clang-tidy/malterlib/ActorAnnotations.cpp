@@ -1251,8 +1251,17 @@ declaredPointerParameters(const ValueDecl *Declared) {
                 ? Alias->getTypeSourceInfo()->getTypeLoc()
                 : TypeLoc();
     } else if (auto Function = Loc.getAs<FunctionProtoTypeLoc>()) {
-      for (const ParmVarDecl *Parameter : Function.getParams())
+      // (A function type's parameters are the declared ones where it was
+      // written with them; a type rebuilt by a transformation (a closure in
+      // an instantiation, a statement expression) has none: nothing of it is
+      // declared, and every entry of the result is a parameter declaration.)
+      for (const ParmVarDecl *Parameter : Function.getParams()) {
+        if (!Parameter) {
+          Out.clear();
+          return Out;
+        }
         Out.push_back(Parameter);
+      }
       return Out;
     } else
       return Out;

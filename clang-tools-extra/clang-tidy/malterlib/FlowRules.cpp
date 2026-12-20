@@ -7930,9 +7930,10 @@ bool CVerification::partWhole(const COperand &Operand,
           return true;
       break;
     case EOp::Pointer:
-      // Past a conversion to a base or adding const.
-      if ((static_cast<EPointer>(Made.Kind) == EPointer::Base ||
-           static_cast<EPointer>(Made.Kind) == EPointer::Const) &&
+      // Past a conversion that keeps the object and the address (the one
+      // predicate partProven asks): what comes back out is the same
+      // designation as before, a pointer to that whole member.
+      if (castKeepsObject(Made, bReachableMode) &&
           partWhole(Made.Operands.empty() ? Made.Target : Made.Operands[0],
                     Seen))
         return true;
@@ -8115,8 +8116,7 @@ bool CVerification::partObject(const COperand &Operand,
       bObject = partObject(Made.Target, Seen);
       break;
     case EOp::Pointer:
-      bObject = (static_cast<EPointer>(Made.Kind) == EPointer::Base ||
-                 static_cast<EPointer>(Made.Kind) == EPointer::Const) &&
+      bObject = castKeepsObject(Made, bReachableMode) &&
                 partObject(Made.Operands.empty() ? Made.Target
                                                  : Made.Operands[0],
                            Seen);
