@@ -15029,6 +15029,9 @@ static void localClosureCalls(
                                         Plain->getNumArgs() - 1)});
     for (const Stmt *Child : childrenOnce(Each))
       Work.push_back(Child);
+    // (The body of a block written in the body is a part of it.)
+    if (const auto *Block = dyn_cast<BlockExpr>(Each))
+      Work.push_back(Block->getBody());
   }
 }
 
@@ -15051,12 +15054,14 @@ localClosureArgumentIndex(const ParmVarDecl *Parameter) {
 /// it is made in (\p Maker), or null.
 static const LambdaExpr *localLambdaOf(const CXXRecordDecl *Closure,
                                        const FunctionDecl *&Maker,
+                                       const Stmt *&Body,
                                        ASTContext &Context) {
   const CXXMethodDecl *Call =
       Closure && Closure->isLambda() ? Closure->getLambdaCallOperator() : nullptr;
   Maker = Call && Call->getBody()
               ? enclosingPhaseFunction(Call->getBody(), Context)
               : nullptr;
+  Body = nullptr;
   // (A closure written in the body of a function template's specialization,
   // a generic lambda's call operator: its lambda expression is in that
   // instantiated body, not in the pattern the enclosing function's is.)
@@ -15065,9 +15070,25 @@ static const LambdaExpr *localLambdaOf(const CXXRecordDecl *Closure,
                   : nullptr;
       Around && Around->isTemplateInstantiation() && Around->getBody())
     Maker = Around;
-  if (!Maker || !Maker->getBody())
+  if (Maker)
+    Body = Maker->getBody();
+  // (A closure written in a default member initializer, also inside the
+  // closures made there: the initializer is what it is made in, D24.)
+  if (!Maker)
+    for (const DeclContext *Each = Closure ? Closure->getDeclContext() : nullptr;
+         Each && !Body;) {
+      const auto *Operator = dyn_cast<CXXMethodDecl>(Each);
+      if (!Operator || !Operator->getParent()->isLambda())
+        break;
+      const CXXRecordDecl *Outer = Operator->getParent();
+      if (const auto *Field =
+              dyn_cast_or_null<FieldDecl>(Outer->getLambdaContextDecl()))
+        Body = Field->getInClassInitializer();
+      Each = Outer->getDeclContext();
+    }
+  if (!Body)
     return nullptr;
-  llvm::SmallVector<const Stmt *, 32> Work{Maker->getBody()};
+  llvm::SmallVector<const Stmt *, 32> Work{Body};
   while (!Work.empty()) {
     const Stmt *Each = Work.pop_back_val();
     if (!Each)
@@ -15077,6 +15098,8 @@ static const LambdaExpr *localLambdaOf(const CXXRecordDecl *Closure,
       return Made;
     for (const Stmt *Child : childrenOnce(Each))
       Work.push_back(Child);
+    if (const auto *Block = dyn_cast<BlockExpr>(Each))
+      Work.push_back(Block->getBody());
   }
   return nullptr;
 }
@@ -15159,14 +15182,15 @@ static bool localInPlaceArgumentIsThis(const ParmVarDecl *Parameter,
       !closureInPlace(Call->getParent(), Context))
     return false;
   const FunctionDecl *Maker = nullptr;
-  if (!localLambdaOf(Call->getParent(), Maker, Context))
+  const Stmt *MakerBody = nullptr;
+  if (!localLambdaOf(Call->getParent(), Maker, MakerBody, Context))
     return false;
   const std::optional<unsigned> Index = localClosureArgumentIndex(Parameter);
   if (!Index)
     return false;
   llvm::SmallVector<std::pair<const Expr *, llvm::ArrayRef<const Expr *>>, 2>
       Calls;
-  localClosureCalls(Maker->getBody(), Call->getParent(), Calls);
+  localClosureCalls(MakerBody, Call->getParent(), Calls);
   return !Calls.empty() &&
          llvm::all_of(Calls, [&](const auto &Each) {
            return *Index < Each.second.size() &&
@@ -15446,16 +15470,22 @@ localClosureResultName(const CXXMethodDecl *Operator, ASTContext &Context) {
 /// the function it is declared in (`It = ...`, by an operator of its class or
 /// the language's).
 static bool localAssignedWhole(const VarDecl *Variable) {
-  const auto *Function =
-      dyn_cast_or_null<FunctionDecl>(Variable->getParentFunctionOrMethod());
-  if (!Function || !Function->getBody())
+  // (The body the variable is declared in: a function's, or an Objective-C
+  // block's.)
+  const DeclContext *Parent = Variable->getParentFunctionOrMethod();
+  const Stmt *Body = nullptr;
+  if (const auto *Function = dyn_cast_or_null<FunctionDecl>(Parent))
+    Body = Function->getBody();
+  else if (const auto *Block = dyn_cast_or_null<BlockDecl>(Parent))
+    Body = Block->getBody();
+  if (!Body)
     return true;
   auto Names = [&](const Expr *E) {
     const auto *Ref = E ? dyn_cast<DeclRefExpr>(E->IgnoreParenImpCasts())
                         : nullptr;
     return Ref && Ref->getDecl() == Variable;
   };
-  llvm::SmallVector<const Stmt *, 32> Work{Function->getBody()};
+  llvm::SmallVector<const Stmt *, 32> Work{Body};
   while (!Work.empty()) {
     const Stmt *Each = Work.pop_back_val();
     if (!Each)
@@ -15547,17 +15577,18 @@ static void localClosureParameterNames(
     const CLocalEntriesConfig *Config = nullptr,
     llvm::SmallPtrSetImpl<const ParmVarDecl *> *Iterators = nullptr) {
   const FunctionDecl *Maker = nullptr;
+  const Stmt *MakerBody = nullptr;
   if (!Operator || !Operator->getParent()->isLambda() ||
       llvm::none_of(Operator->parameters(),
                     [](const ParmVarDecl *Parameter) {
                       return !localEntriesPhases(Parameter);
                     }) ||
       !closureInPlace(Operator->getParent(), Context) ||
-      !localLambdaOf(Operator->getParent(), Maker, Context))
+      !localLambdaOf(Operator->getParent(), Maker, MakerBody, Context))
     return;
   llvm::SmallVector<std::pair<const Expr *, llvm::ArrayRef<const Expr *>>, 2>
       Calls;
-  localClosureCalls(Maker->getBody(), Operator->getParent(), Calls);
+  localClosureCalls(MakerBody, Operator->getParent(), Calls);
   for (const ParmVarDecl *Parameter : Operator->parameters()) {
     if (localEntriesPhases(Parameter))
       continue;
@@ -15897,6 +15928,23 @@ bool CVerification::localDesignation(
         Out.push_back({2, reinterpret_cast<const void *>(
                               static_cast<uintptr_t>(Owner.Id))});
         return true;
+      }
+      // An owner member of an object a register designates (of a closure's
+      // captured `this`: `this->mp_pH`): what it owns, named by the object's
+      // designation, the member and the pointee step; the slots of the
+      // object's designation (the captured pointer) are what a store through
+      // a register or a call that may change `this` breaks, the owner's own
+      // replacement among them (a non-const call on it).
+      if (Owner.Kind == EOperand::Register) {
+        const CInstruction *Member = definition(Owner);
+        if (Member && Member->Op == EOp::Field &&
+            isa_and_nonnull<FieldDecl>(Member->Declaration) &&
+            localDesignation(Member->Target, Out, Slots, Depth + 1)) {
+          Out.push_back({1, Member->Declaration});
+          Out.push_back({10, nullptr});
+          return true;
+        }
+        return false;
       }
     }
     // An element of a designated container by a constant subscript
@@ -17905,9 +17953,23 @@ const char *CVerification::localAuthority(const CInstruction &Made,
   // code, and an Objective-C initializer), outside a closure that can run
   // later.
   const auto *ObjC = dyn_cast_or_null<ObjCMethodDecl>(IR.Owner);
+  // (Of a closure written in a default member initializer: the initializer
+  // is what it is made in, D24.)
+  auto InInitializer = [&] {
+    const auto *Call = dyn_cast_or_null<CXXMethodDecl>(IR.Owner);
+    for (int Depth = 0; Call && Call->getParent()->isLambda() && Depth < 16;
+         ++Depth) {
+      const CXXRecordDecl *Closure = Call->getParent();
+      if (isa_and_nonnull<FieldDecl>(Closure->getLambdaContextDecl()))
+        return true;
+      Call = dyn_cast_or_null<CXXMethodDecl>(Closure->getDeclContext());
+    }
+    return false;
+  };
   const bool bMakes =
       isa_and_nonnull<CXXConstructorDecl, CXXDestructorDecl>(Function) ||
-      (!Function && isa_and_nonnull<FieldDecl>(IR.Owner)) ||
+      (!Function &&
+       (isa_and_nonnull<FieldDecl>(IR.Owner) || InInitializer())) ||
       (ObjC && ObjC->getMethodFamily() == OMF_init);
   if (View.Root == ELocalRoot::This && bMakes &&
       !(At && inDeferredLambda(At, Context)))
@@ -18655,8 +18717,10 @@ void CVerification::localUses() {
     // A capture of an iterator of a name (D2, as a parameter given one): by
     // reference or by copy, it is that iterator in the closure's body.
     const FunctionDecl *Maker = nullptr;
+    const Stmt *MakerBody = nullptr;
     if (const LambdaExpr *Lambda =
-            bInPlace ? localLambdaOf(Call->getParent(), Maker, Context)
+            bInPlace ? localLambdaOf(Call->getParent(), Maker, MakerBody,
+                                     Context)
                      : nullptr)
       for (const auto &[Capture, Init] :
            llvm::zip(Lambda->captures(), Lambda->capture_inits())) {

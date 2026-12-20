@@ -11225,6 +11225,15 @@ enum class EInPlaceHolder {
   Local,
 };
 
+/// The function whose body \p Context is in, through the blocks written
+/// there (the body of an Objective-C block is a part of the function it is
+/// written in, as a closure's is): null when it is no function's.
+static const FunctionDecl *functionThroughBlocks(const DeclContext *Context) {
+  while (const auto *Block = dyn_cast_or_null<BlockDecl>(Context))
+    Context = Block->getDeclContext();
+  return dyn_cast_or_null<FunctionDecl>(Context);
+}
+
 /// The local variable \p Given (a closure, or a name of what holds one) is
 /// assigned to, through what only makes or keeps the closure object (a
 /// conversion into the variable's type): `fRecursive = fFind;`,
@@ -11249,7 +11258,8 @@ static const VarDecl *assignedHolder(const Expr *Given, ASTContext &Context) {
           Local->getType()->isReferenceType() ||
           Local->getType()->isPointerType())
         return nullptr;
-      const auto *Function = dyn_cast<FunctionDecl>(Local->getDeclContext());
+      const FunctionDecl *Function =
+          functionThroughBlocks(Local->getDeclContext());
       return Function && Function->getBody() ? Local : nullptr;
     }
     if (!Made ||
@@ -11395,7 +11405,7 @@ inPlaceHolder(const LambdaExpr *Lambda, ASTContext &Context) {
   if (!Local || !Local->isLocalVarDecl() || Local->isStaticLocal() ||
       Local->getType()->isPointerType())
     return {EInPlaceHolder::None, nullptr};
-  const auto *Function = dyn_cast<FunctionDecl>(Local->getDeclContext());
+  const FunctionDecl *Function = functionThroughBlocks(Local->getDeclContext());
   if (!Function || !Function->getBody())
     return {EInPlaceHolder::None, nullptr};
   return {EInPlaceHolder::Local, Local};
@@ -11406,13 +11416,22 @@ inPlaceHolder(const LambdaExpr *Lambda, ASTContext &Context) {
 /// function body.
 static const FunctionDecl *outermostFunction(const LambdaExpr *Lambda) {
   const DeclContext *Around = Lambda->getLambdaClass()->getDeclContext();
-  while (const auto *Function = dyn_cast_or_null<FunctionDecl>(Around)) {
+  const FunctionDecl *Outermost = nullptr;
+  while (true) {
+    while (const auto *Block = dyn_cast_or_null<BlockDecl>(Around))
+      Around = Block->getDeclContext();
+    const auto *Function = dyn_cast_or_null<FunctionDecl>(Around);
+    // (Written in a closure that is in no function, a default member
+    // initializer's: the outermost closure's call operator is the body it is
+    // written in.)
+    if (!Function)
+      return Outermost;
     const auto *Method = dyn_cast<CXXMethodDecl>(Function);
     if (!Method || !Method->getParent()->isLambda())
       return Function;
+    Outermost = Function;
     Around = Method->getParent()->getDeclContext();
   }
-  return nullptr;
 }
 
 /// Whether \p Name, a name of a closure object, is the object of a call of
@@ -11492,7 +11511,7 @@ static CInPlaceOfFunction inPlaceOf(const FunctionDecl *Function,
     llvm::DenseMap<const ValueDecl *, llvm::SmallVector<CInPlaceUse, 4>> Uses;
     /// The closures whose body is being walked, each with the function that
     /// body is of.
-    llvm::SmallVector<std::pair<const LambdaExpr *, const FunctionDecl *>, 4>
+    llvm::SmallVector<std::pair<const LambdaExpr *, const DeclContext *>, 4>
         Stack;
     /// The closure whose capture's initializer is being walked.
     const LambdaExpr *CaptureOf = nullptr;
@@ -11505,6 +11524,16 @@ static CInPlaceOfFunction inPlaceOf(const FunctionDecl *Function,
         return true;
       Stack.push_back({E, Operator});
       const bool bGoOn = TraverseStmt(const_cast<Stmt *>(Operator->getBody()));
+      Stack.pop_back();
+      return bGoOn;
+    }
+    // (A block's body is walked as a closure's is, written in the function:
+    // the block leaves, so a name declared outside it that it uses isn't
+    // called in place, and a name declared in it is the block's own.)
+    bool TraverseBlockDecl(BlockDecl *D) {
+      Stack.push_back({nullptr, D});
+      const bool bGoOn =
+          TCVisitOnce<CWalk>::TraverseBlockDecl(D);
       Stack.pop_back();
       return bGoOn;
     }
@@ -11567,8 +11596,12 @@ static CInPlaceOfFunction inPlaceOf(const FunctionDecl *Function,
       if (First > Stack.size())
         Use.bAccepted = false;
       else
-        for (unsigned i = First; i < Stack.size(); ++i)
-          Use.Within.push_back(Stack[i].first);
+        for (unsigned i = First; i < Stack.size(); ++i) {
+          if (Stack[i].first)
+            Use.Within.push_back(Stack[i].first);
+          else
+            Use.bAccepted = false;
+        }
       if (CaptureOf)
         Use.Within.push_back(CaptureOf);
       Uses[Name].push_back(std::move(Use));

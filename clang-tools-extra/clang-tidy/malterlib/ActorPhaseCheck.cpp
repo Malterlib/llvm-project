@@ -2443,6 +2443,8 @@ void ActorPhaseCheck::onEndOfTranslationUnit() {
     for (const flow::CRoot &Root : flow::rootsOf(*Unit)) {
       const Decl *Owner = Root.Function
                               ? static_cast<const Decl *>(Root.Function)
+                          : Root.Block
+                              ? static_cast<const Decl *>(Root.Block->getBlockDecl())
                               : static_cast<const Decl *>(Root.Variable);
       if (Root.Default || !Owner ||
           !SM.isInMainFile(SM.getExpansionLoc(Owner->getLocation())))
