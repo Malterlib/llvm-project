@@ -57,6 +57,37 @@ struct CApp : CActor
 			auto K = fg_RandomID(mp_pOther->mp_M); (void)mp_pOther->mp_M[K]; (void)mp_pOther->mp_M.f_Remove(K); // C
 		};
 	}
+	// D23: by declared types in every context: the closure's captured pointer is a pointer to its class; a store through a
+	// pointer to an unrelated type (an int) doesn't break the proof in a closure that leaves, one of the pointer's type does.
+	void f_ClosureStoreInt()
+	{
+		mp_fKept = [this]
+		{
+			auto K = fg_RandomID(mp_pOther->mp_M); (void)mp_pOther->mp_M[K];
+			*NOwnerForms::g_pKeptInt = 0;
+			(void)mp_pOther->mp_M.f_Remove(K); // C
+		};
+	}
+	void f_ClosureStoreChar()
+	{
+		mp_fKept = [this]
+		{
+			auto K = fg_RandomID(mp_pOther->mp_M); (void)mp_pOther->mp_M[K];
+			*NOwnerForms::g_pChar = 0;
+			(void)mp_pOther->mp_M.f_Remove(K); // W: a character type breaks everything
+// CHECK-MESSAGES: :[[@LINE-1]]:10: warning: 'mp_M' is declared to lose entries only in Destroy and by the calls that added them, but it loses or moves entries by 'f_Remove' here by a key that isn't proven the fresh key this call added the entry by; declare the key where it crosses a boundary DMibActorEntryKey(mp_M) (names rule N5)
+		};
+	}
+	void f_ClosureStorePointer(CApp **_ppApp, CApp *_pElse)
+	{
+		mp_fKept = [this, _ppApp, _pElse]
+		{
+			auto K = fg_RandomID(mp_pOther->mp_M); (void)mp_pOther->mp_M[K];
+			*_ppApp = _pElse;
+			(void)mp_pOther->mp_M.f_Remove(K); // W: a store of the pointer's type
+// CHECK-MESSAGES: :[[@LINE-1]]:10: warning: 'mp_M' is declared to lose entries only in Destroy and by the calls that added them, but it loses or moves entries by 'f_Remove' here by a key that isn't proven the fresh key this call added the entry by; declare the key where it crosses a boundary DMibActorEntryKey(mp_M) (names rule N5)
+		};
+	}
 	void f_ClosureChanged(CApp *_pElse)
 	{
 		mp_fKept = [this, _pElse]

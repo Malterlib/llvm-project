@@ -15115,6 +15115,17 @@ static bool localDesignatesThis(const Expr *E) {
       E = Operator->getArg(0);
       continue;
     }
+    // What an owner member's named access gives (`f_Get()` of
+    // OwnerAccessMethods, D24): what it owns, as `*` and `->` give.
+    if (const auto *Call = dyn_cast<CXXMemberCallExpr>(E)) {
+      const CXXMethodDecl *Method = Call->getMethodDecl();
+      const CXXRecordDecl *Owner = Method ? Method->getParent() : nullptr;
+      if (!Owner || !Owner->hasDefinition() || ownedType(Owner).isNull() ||
+          ownerAccessOf(Method).isNull() || !Call->getImplicitObjectArgument())
+        return false;
+      E = Call->getImplicitObjectArgument();
+      continue;
+    }
     // An element of an array of pointers declared DMibOwnedPart.
     if (const auto *Subscript = dyn_cast<ArraySubscriptExpr>(E)) {
       const auto *Array =
@@ -16609,15 +16620,38 @@ bool CVerification::localUnchangedBetween(
       return llvm::any_of(Places, [&](unsigned Place) {
         if (RootOf(Place) == ERoot::Local && !Escapes(Place))
           return false;
-        // (A closure's captured pointer stands for what is reached through
-        // it, the members of the object it points to: any store.)
+        // (A closure's captured pointer, the captured `this`, is a pointer to
+        // its class and stands for what is reached through it: the pointer
+        // and the pointers and references the class holds, which a store of
+        // their type changes; D23, by declared types in every context.)
         const CPlace &Held = Solver.place(Place);
         if (Held.Root == ERoot::This && Held.Path.size() == 1 &&
             Held.Path[0].Kind == EStep::Field)
           if (const auto *Capture =
                   dyn_cast_or_null<FieldDecl>(Held.Path[0].Declaration);
-              Capture && Capture->getParent()->isLambda())
-            return true;
+              Capture && Capture->getParent()->isLambda()) {
+            if (StoreCompatible(Made.Type, Capture->getType()))
+              return true;
+            const CXXRecordDecl *Pointee =
+                Capture->getType()->getPointeeCXXRecordDecl();
+            if (!Pointee || !Pointee->hasDefinition())
+              return true;
+            auto HoldsReached = [&](const CXXRecordDecl *Class) {
+              return llvm::any_of(Class->fields(), [&](const FieldDecl *Each) {
+                const QualType Type = Each->getType();
+                return (Type->isPointerType() || Type->isReferenceType()) &&
+                       StoreCompatible(Made.Type, Type);
+              });
+            };
+            if (HoldsReached(Pointee))
+              return true;
+            bool bBases = false;
+            Pointee->forallBases([&](const CXXRecordDecl *Base) {
+              bBases |= HoldsReached(Base);
+              return !bBases;
+            });
+            return bBases;
+          }
         return StoreCompatible(Made.Type, Solver.placeType(Place));
       });
     case EOp::Call:

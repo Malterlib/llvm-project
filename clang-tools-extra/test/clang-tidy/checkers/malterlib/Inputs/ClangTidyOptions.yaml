@@ -564,6 +564,7 @@ malterlib-no-zero-bit-scan.AssumeMacros:
 # owners give it by f_Get, as the framework's own (built in).
 OwnerAccessMethods:
   - 'NA69::TCOwner::f_Get'
+  - 'NOwnerAccessInPlace::TCUniquePointer::f_Get'
   - 'NHolderMoves::TCUniquePointer::f_Get'
   - 'NHolderAddress::TCUniquePointer::f_Get'
   - 'NPh::TCUniquePointer::f_Get'
