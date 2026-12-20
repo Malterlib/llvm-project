@@ -10960,6 +10960,15 @@ static bool awaitGivesBack(const Expr *Made, ASTContext &Context) {
                                   : nullptr;
       continue;
     }
+    // A member function declared to give back a view of its object
+    // (`.f_Wrap()`): what it is called on.
+    if (Method && !isa<CXXOperatorCallExpr>(Call) &&
+        Method->isImplicitObjectMemberFunction() &&
+        resultDesignatesObject(Method)) {
+      const auto *Member = dyn_cast<CXXMemberCallExpr>(Call);
+      Each = Member ? Member->getImplicitObjectArgument() : nullptr;
+      continue;
+    }
     // `await_transform(operand)` of the promise, a free `operator co_await`:
     // its one argument.
     const unsigned First = isa<CXXOperatorCallExpr>(Call) && Method ? 1 : 0;
@@ -11038,12 +11047,28 @@ static bool awaitedResult(const Expr *Made, ASTContext &Context) {
       return true;
     if (Parents.size() != 1)
       return false;
+    const Expr *Below = Node.get<Expr>();
     Node = Parents[0];
     const auto *Holder = Node.get<Expr>();
     // (The result's own `operator co_await`, which the `co_await` calls.)
     if (const auto *Member = dyn_cast_or_null<CXXMemberCallExpr>(Holder);
         Member && Member->getMethodDecl() &&
         Member->getMethodDecl()->getOverloadedOperator() == OO_Coawait)
+      continue;
+    // A member function of the result declared to give back a view of its
+    // object (`.f_Wrap()`, DMibReturnsPart() in the object form), called on
+    // it: what is awaited is that view, the call's own result awaited.
+    // (The member access on it, then the call of that member.)
+    if (const auto *Access = dyn_cast_or_null<MemberExpr>(Holder);
+        Access && Below && Access->getBase()->IgnoreImplicit() ==
+                               Below->IgnoreImplicit() &&
+        isa<CXXMethodDecl>(Access->getMemberDecl()) &&
+        resultDesignatesObject(cast<CXXMethodDecl>(Access->getMemberDecl())))
+      continue;
+    if (const auto *Member = dyn_cast_or_null<CXXMemberCallExpr>(Holder);
+        Member && Below && Member->getMethodDecl() &&
+        resultDesignatesObject(Member->getMethodDecl()) &&
+        Member->getCallee()->IgnoreImplicit() == Below->IgnoreImplicit())
       continue;
     if (!Holder ||
         !isa<MaterializeTemporaryExpr, CXXBindTemporaryExpr, ImplicitCastExpr,

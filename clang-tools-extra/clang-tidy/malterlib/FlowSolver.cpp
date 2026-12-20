@@ -2002,9 +2002,15 @@ void CFlowSolver::CImpl::call(CState &S, const FunctionDecl *Callee,
       // (KeptConstParameters: a parameter by reference or pointer to const
       // gives back nothing of its argument unless declared to,
       // givesNothingBack, whatever the result's type can refer to.)
+      // (A call through a value, a function pointer, a pointer to member or
+      // a block, names no function, and a type carries no declaration of what
+      // a result designates: it designates nothing it was given.)
+      const bool bThroughValue =
+          Instruction.Op == EOp::Call &&
+          static_cast<ECall>(Instruction.Kind) == ECall::Indirect;
       const bool bRefers =
           !(IR.bLentByDeclaration && Form == ECallForm::Call &&
-            givesNothingBack(Callee, iArgument)) &&
+            (givesNothingBack(Callee, iArgument) || bThroughValue)) &&
           // (Declared to give it back, by DMibReturnsReachable() reached
           // through what its type can't tell: the declaration decides.)
           ((IR.bLentByDeclaration && Form == ECallForm::Call &&

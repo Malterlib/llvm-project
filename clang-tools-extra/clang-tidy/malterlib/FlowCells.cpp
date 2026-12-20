@@ -653,6 +653,13 @@ bool CCellPass::advancedByTheCall(const CInstruction &Made, unsigned iOperand,
       Method && Method->isImplicitObjectMemberFunction() ? 1 : 0;
   if (iOperand < Offset || !advancesWithinParameter(Callee, iOperand - Offset))
     return false;
+  // A number (an integer, a bool, an enumeration, a floating point value)
+  // is no view of the local's address: it designates nothing given to the
+  // call (a result designates its arguments only by declaration; the part and
+  // advance verifications follow no cast through an integer).
+  if (Callee->getReturnType().getCanonicalType()->isArithmeticType() ||
+      Callee->getReturnType().getCanonicalType()->isEnumeralType())
+    return true;
   const CCallContract Contract =
       Contracts.contractOf(Callee, Made.Operands.size(), ECallForm::Call);
   return !resultMayReferToOperand(Contracts, Contract, Callee, ECallForm::Call,

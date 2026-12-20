@@ -15213,6 +15213,45 @@ static bool localInPlaceArgumentIsThis(const ParmVarDecl *Parameter,
          });
 }
 
+/// Whether \p Parameter is of a closure that runs within its maker (D2) and
+/// every call of it there gives it a local object of the maker (by value, not
+/// a reference or a pointer), or its address: its own storage, in no list. The
+/// parameter is what the calls give.
+static bool localInPlaceArgumentIsOwnStorage(const ParmVarDecl *Parameter,
+                                             ASTContext &Context) {
+  const auto *Call =
+      Parameter ? dyn_cast_or_null<CXXMethodDecl>(Parameter->getDeclContext())
+                : nullptr;
+  if (!Call || !Call->getParent()->isLambda() ||
+      !closureInPlace(Call->getParent(), Context))
+    return false;
+  const FunctionDecl *Maker = nullptr;
+  const Stmt *MakerBody = nullptr;
+  if (!localLambdaOf(Call->getParent(), Maker, MakerBody, Context))
+    return false;
+  const std::optional<unsigned> Index = localClosureArgumentIndex(Parameter);
+  if (!Index)
+    return false;
+  llvm::SmallVector<std::pair<const Expr *, llvm::ArrayRef<const Expr *>>, 2>
+      Calls;
+  localClosureCalls(MakerBody, Call->getParent(), Calls);
+  return !Calls.empty() &&
+         llvm::all_of(Calls, [&](const auto &Each) {
+           if (*Index >= Each.second.size())
+             return false;
+           const Expr *Given = Each.second[*Index]->IgnoreParenImpCasts();
+           if (const auto *Address = dyn_cast<UnaryOperator>(Given);
+               Address && Address->getOpcode() == UO_AddrOf)
+             Given = Address->getSubExpr()->IgnoreParenImpCasts();
+           const auto *Ref = dyn_cast<DeclRefExpr>(Given);
+           const auto *Local = Ref ? dyn_cast<VarDecl>(Ref->getDecl()) : nullptr;
+           return Local && Local->hasLocalStorage() &&
+                  !Local->getType()->isReferenceType() &&
+                  !Local->getType()->isPointerType() &&
+                  !Local->getType()->isArrayType();
+         });
+}
+
 /// Whether \p Local is a local pointer variable that is never pointed
 /// elsewhere: every use of it in \p Body reads its value (a load), or
 /// captures it into a closure (by copy, or by reference: what the closure
@@ -19427,7 +19466,8 @@ void CVerification::localUses() {
           bPointer != (Place.Root == ERoot::Local) ||
           localEntriesPhases(Parameter) || CapturedNames.contains(Parameter) ||
           IteratorParameters.contains(Parameter) ||
-          localAnnotation(Parameter, "malterlib-unlinks-entry"))
+          localAnnotation(Parameter, "malterlib-unlinks-entry") ||
+          localInPlaceArgumentIsOwnStorage(Parameter, Context))
         continue;
       CLocalView View;
       View.Kind = ELocalKind::Entry;
@@ -19519,6 +19559,17 @@ void CVerification::localUses() {
   };
   // EACH USE, classified by the instruction it is an operand of.
   llvm::DenseSet<std::pair<unsigned, unsigned>> ReachedUnconst;
+  // Where an object is made at the address a received pointer holds (a
+  // placement new): the node there is a fresh one, in no list; and the links
+  // of a received entry, judged after the walk against them.
+  llvm::SmallVector<std::tuple<const ParmVarDecl *, unsigned, unsigned>, 2>
+      MadeAtParameter;
+  struct CPendingLink {
+    unsigned Block, Index;
+    const Stmt *At;
+    const ParmVarDecl *Parameter;
+  };
+  llvm::SmallVector<CPendingLink, 2> PendingLinks;
   while (!Work.empty()) {
     const CWork Each = Work.back();
     Work.pop_back();
@@ -20003,6 +20054,8 @@ void CVerification::localUses() {
       if (bTarget) {
         if (bCollection && !View.bConst && Made.Op == EOp::Construct)
           NeedsAuthority(Made.Source, "is made again where it is", "N1e");
+        if (View.EntryParameter && Made.Op == EOp::Construct)
+          MadeAtParameter.push_back({View.EntryParameter, Block, Index});
         break;
       }
       if (Position >= Made.Operands.size())
@@ -20338,11 +20391,7 @@ void CVerification::localUses() {
         if (View.EntryParameter && bRemoves)
           break;
         if (View.EntryParameter) {
-          Record(Block, Index, At, View.EntryParameter,
-                 "'" + View.EntryParameter->getNameAsString() +
-                     "' is given to what unlinks it; declare it "
-                     "DMibUnlinksEntry so that callers give only entries "
-                     "they may remove (names rule N1a)");
+          PendingLinks.push_back({Block, Index, At, View.EntryParameter});
           break;
         }
         // Linked again into the collection it is an entry of (or, of a
@@ -20762,6 +20811,24 @@ void CVerification::localUses() {
       break;
     }
   }
+  // A received entry given to what unlinks it: reported, but not where the
+  // object the pointer designates was made first, on every way to the link
+  // (a placement new: a fresh node is in no list).
+  for (const CPendingLink &Link : PendingLinks) {
+    bool bFresh = false;
+    for (const auto &[Parameter, MadeBlock, MadeIndex] : MadeAtParameter)
+      if (Parameter == Link.Parameter &&
+          localUnchangedBetween(MadeBlock, MadeIndex, Link.Block, Link.Index,
+                                {}, {}, /*bFirstOnEveryWay=*/true))
+        bFresh = true;
+    if (!bFresh)
+      Record(Link.Block, Link.Index, Link.At, Link.Parameter,
+             "'" + Link.Parameter->getNameAsString() +
+                 "' is given to what unlinks it; declare it "
+                 "DMibUnlinksEntry so that callers give only entries "
+                 "they may remove (names rule N1a)");
+  }
+
 
 
   // In a template's instantiation (not an actor class template's own code),
