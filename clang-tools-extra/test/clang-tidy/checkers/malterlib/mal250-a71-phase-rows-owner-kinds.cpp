@@ -50,9 +50,8 @@ struct CApp : CPhaseActor
 // CHECK-MESSAGES: :[[@LINE-1]]:47: warning: 'm_Items' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the authority of those phases on its own object (names rule N1a)
 	void f_S5() { NMib::NStorage::TCSharedPointer<CState> pLocal(new CState); pLocal->m_Items.f_Clear(); } // W [switch R3 D5]
 // CHECK-MESSAGES: :[[@LINE-1]]:76: warning: 'm_Items' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the authority of those phases on its own object (names rule N1a)
-	void f_S6() { NMib::NStorage::TCSharedPointer<CState> pLocal; pLocal = mp_pState; pLocal->m_Items.f_Clear(); } // W
-// CHECK-MESSAGES: :[[@LINE-1]]:64: warning: 'm_Items' is declared to lose entries only in Destroy, but what holds it is ended by its owner's reset here without the authority of those phases on its own object (names rule N2)
-// CHECK-MESSAGES: :[[@LINE-2]]:84: warning: 'm_Items' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the authority of those phases on its own object (names rule N1a)
+	void f_S6() { NMib::NStorage::TCSharedPointer<CState> pLocal; pLocal = mp_pState; pLocal->m_Items.f_Clear(); } // W: the removal through the owner's pointee (D5); the assignment ends nothing [impl88 D20]
+// CHECK-MESSAGES: :[[@LINE-1]]:84: warning: 'm_Items' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the authority of those phases on its own object (names rule N1a)
 	DMibActorPhase(Destroy) void f_S7() { auto pLocal = mp_pState; pLocal->m_Items.f_Clear(); } // W (the own state, in its phase) [switch R3 D5]
 // CHECK-MESSAGES: :[[@LINE-1]]:65: warning: 'm_Items' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the authority of those phases on its own object (names rule N1a)
 	void f_S8() { auto pLocal = mp_pState; auto pOther = pLocal; pOther->m_Items.f_Clear(); } // W (a copy of a copy)

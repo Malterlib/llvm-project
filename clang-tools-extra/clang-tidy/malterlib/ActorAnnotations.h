@@ -477,6 +477,10 @@ bool resultRefersToParameter(const FunctionDecl *Function, unsigned iParameter);
 /// here or not, isn't read.
 bool replacesHeldValue(const CXXMethodDecl *Method);
 
+/// Whether \p Method is declared `DMibReplacesHeldValue` (not merely named so
+/// by holderReplacingNames).
+bool replacesHeldValueDeclared(const CXXMethodDecl *Method);
+
 /// Whether the parameter \p iParameter of \p Function is `DMibNotGivenBack`,
 /// as the declaration rules count it (statedAnnotation: on its first
 /// declaration or what it was instantiated from), and not a misuse

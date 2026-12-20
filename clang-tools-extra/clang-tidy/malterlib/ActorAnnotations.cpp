@@ -956,6 +956,12 @@ bool returnsPartOfParameter(const FunctionDecl *Function, unsigned iParameter) {
          !mayBeCoroutine(Function);
 }
 
+bool replacesHeldValueDeclared(const CXXMethodDecl *Method) {
+  return Method && !Method->isConst() && !Method->isStatic() &&
+         !isa<CXXConstructorDecl, CXXDestructorDecl>(Method) &&
+         statedFact(Method->getCanonicalDecl(), AnnotationReplacesHeldValue);
+}
+
 bool replacesHeldValue(const CXXMethodDecl *Method) {
   if (!Method || Method->isConst() || Method->isStatic() ||
       isa<CXXConstructorDecl, CXXDestructorDecl>(Method))

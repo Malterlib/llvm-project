@@ -234,7 +234,6 @@ struct CA : NMib::NConcurrency::CActor
 // CHECK-MESSAGES: :[[@LINE-1]]:19: warning: 'mp_M' is declared to lose entries only in Destroy, but it is given here by non-const reference or pointer to 'fg_TakeRef', whose parameter '_Value', which doesn't declare it DMibActorEntries; declare it, or hand it on explicitly by a function declared DMibDropsAnnotation (fg_Unannotated) (names rule N1d)
 		NPh::fg_Keep(&mp_M); // W [switch R3 section 2]
 // CHECK-MESSAGES: :[[@LINE-1]]:17: warning: 'mp_M' is declared to lose entries only in Destroy, but it is given here by non-const reference or pointer to 'fg_Keep', whose parameter '_Value', which doesn't declare it DMibActorEntries; declare it, or hand it on explicitly by a function declared DMibDropsAnnotation (fg_Unannotated) (names rule N1d)
-		mp_M.f_ForEach([](auto &) {}); // W
-// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_M' is declared to lose entries only in Destroy, but 'f_ForEach' is called on it here, which the lists don't say keeps its entries (names rule N1a)
+		mp_M.f_ForEach([](auto &) {}); // C [impl88 FB2: a call the lists don't classify has the authority of the phases on the own object; W before]
 	}
 };

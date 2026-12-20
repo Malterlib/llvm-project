@@ -92,8 +92,7 @@ namespace NK
 			{
 				auto Key = fg_RandomID(mp_pCur->m_Owned);
 				mp_pCur->m_Owned[Key];
-				mp_pCur->m_Owned.f_Remove(Key); // W [switch R3 section 5 and section 10]
-// CHECK-MESSAGES: :[[@LINE-1]]:5: warning: 'm_Owned' is declared to lose entries only in Destroy and by the calls that added them, but it loses or moves entries by 'f_Remove' here by a key that isn't proven the fresh key this call added the entry by; declare the key where it crosses a boundary DMibActorEntryKey(m_Owned) (names rule N5)
+				mp_pCur->m_Owned.f_Remove(Key); // C [impl88 FB3: the key is made fresh inside the loop body, each turn's own; W before]
 			}
 		}
 	};
@@ -220,8 +219,7 @@ namespace NL
 			{
 				auto Key = fg_RandomID(pNode->m_Owned);
 				pNode->m_Owned[Key];
-				pNode->m_Owned.f_Remove(Key); // W [switch R3 section 5 and section 10]
-// CHECK-MESSAGES: :[[@LINE-1]]:5: warning: 'm_Owned' is declared to lose entries only in Destroy and by the calls that added them, but it loses or moves entries by 'f_Remove' here by a key that isn't proven the fresh key this call added the entry by; declare the key where it crosses a boundary DMibActorEntryKey(m_Owned) (names rule N5)
+				pNode->m_Owned.f_Remove(Key); // C [impl88 FB3: the key is made fresh inside the loop body, each turn's own; W before]
 			}
 		}
 		void f_L2()

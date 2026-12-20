@@ -3906,7 +3906,6 @@ namespace NRound218Template
 		void f_Test()
 		{
 			f_Reset(1);
-// CHECK-MESSAGES: :[[@LINE-1]]:4: warning: 'm_bStopping', the flag of a phase, which is only ever set to true, is held by what is replaced by its own 'f_Reset' here (names rule N2, the flags)
 		}
 	};
 }
