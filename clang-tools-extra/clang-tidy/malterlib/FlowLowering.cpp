@@ -11228,9 +11228,34 @@ enum class EInPlaceHolder {
 /// The function whose body \p Context is in, through the blocks written
 /// there (the body of an Objective-C block is a part of the function it is
 /// written in, as a closure's is): null when it is no function's.
+static bool blockUnderConstruction(const BlockDecl *Block) {
+  // A block written in a constructor's member initializer that captures
+  // `this`: the constructor is refused (refusalOf), nothing in it is verified,
+  // and what is written in the block is judged as it was, by its closures'
+  // declarations.
+  const auto *Constructor =
+      Block->capturesCXXThis()
+          ? dyn_cast_or_null<CXXConstructorDecl>(Block->getDeclContext())
+          : nullptr;
+  if (!Constructor)
+    return false;
+  const SourceManager &SM = Block->getASTContext().getSourceManager();
+  for (const CXXCtorInitializer *Initializer : Constructor->inits())
+    if (Initializer->getInit() &&
+        !SM.isBeforeInTranslationUnit(Block->getCaretLocation(),
+                                      Initializer->getInit()->getBeginLoc()) &&
+        !SM.isBeforeInTranslationUnit(Initializer->getInit()->getEndLoc(),
+                                      Block->getCaretLocation()))
+      return true;
+  return false;
+}
+
 static const FunctionDecl *functionThroughBlocks(const DeclContext *Context) {
-  while (const auto *Block = dyn_cast_or_null<BlockDecl>(Context))
+  while (const auto *Block = dyn_cast_or_null<BlockDecl>(Context)) {
+    if (blockUnderConstruction(Block))
+      return nullptr;
     Context = Block->getDeclContext();
+  }
   return dyn_cast_or_null<FunctionDecl>(Context);
 }
 
@@ -11418,8 +11443,11 @@ static const FunctionDecl *outermostFunction(const LambdaExpr *Lambda) {
   const DeclContext *Around = Lambda->getLambdaClass()->getDeclContext();
   const FunctionDecl *Outermost = nullptr;
   while (true) {
-    while (const auto *Block = dyn_cast_or_null<BlockDecl>(Around))
+    while (const auto *Block = dyn_cast_or_null<BlockDecl>(Around)) {
+      if (blockUnderConstruction(Block))
+        return nullptr;
       Around = Block->getDeclContext();
+    }
     const auto *Function = dyn_cast_or_null<FunctionDecl>(Around);
     // (Written in a closure that is in no function, a default member
     // initializer's: the outermost closure's call operator is the body it is

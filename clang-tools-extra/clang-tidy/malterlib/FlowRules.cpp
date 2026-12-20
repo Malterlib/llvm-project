@@ -783,8 +783,12 @@ static bool closureInPlace(const CXXRecordDecl *Closure, ASTContext &Context) {
   auto [It, bNew] =
       astCache<CClosuresInPlace>(Context).Of.try_emplace(Closure, false);
   if (bNew) {
+    // (A coroutine's frame outlives the call that starts it, but one awaited
+    // to completion where it is called leaves nothing: a part of the body it
+    // is written in, as a closure called there is.)
+    const LambdaExpr *Made = lambdaOfClosure(Closure, Context);
     const bool bInPlace =
-        calledOnlyInPlace(lambdaOfClosure(Closure, Context), Context);
+        calledOnlyInPlace(Made, Context) || awaitedWhereCalled(Made, Context);
     astCache<CClosuresInPlace>(Context).Of[Closure] = bInPlace;
     return bInPlace;
   }
@@ -3356,6 +3360,13 @@ void CVerification::store(const CInstruction &Instruction, CState &S) {
           handedOut(Instruction, S, 0,
                     Solver.valueOf(S, Instruction.Operands[0]),
                     [&](const Decl *Member) {
+                      // (A generic lambda no call instantiated has no code
+                      // that runs: nothing it could read is judged.)
+                      if (const FunctionTemplateDecl *Template =
+                              Class->getDependentLambdaCallOperator();
+                          Template &&
+                          Template->spec_begin() == Template->spec_end())
+                        return false;
                       return !closureInPlace(Class, Context) ||
                              askedOf(Credits->RootAsks(Class), Member);
                     });
