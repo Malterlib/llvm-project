@@ -15055,6 +15055,14 @@ static const LambdaExpr *localLambdaOf(const CXXRecordDecl *Closure,
   Maker = Call && Call->getBody()
               ? enclosingPhaseFunction(Call->getBody(), Context)
               : nullptr;
+  // (A closure written in the body of a function template's specialization,
+  // a generic lambda's call operator: its lambda expression is in that
+  // instantiated body, not in the pattern the enclosing function's is.)
+  if (const auto *Around =
+          Closure ? dyn_cast_or_null<FunctionDecl>(Closure->getDeclContext())
+                  : nullptr;
+      Around && Around->isTemplateInstantiation() && Around->getBody())
+    Maker = Around;
   if (!Maker || !Maker->getBody())
     return nullptr;
   llvm::SmallVector<const Stmt *, 32> Work{Maker->getBody()};
@@ -18842,8 +18850,18 @@ void CVerification::localUses() {
                                                           : ~0u;
     // (The const-view condition, where what is done with the view doesn't
     // tell it: what a cast converts.)
-    const bool bConstView = Bit != ~0u && Made.Op == EOp::Pointer &&
-                            ((Made.ConstViews >> Bit) & 1);
+    // (A conversion of what isn't const by its own type is no const view,
+    // whatever the formation of a local reference bound to it says: `void *p
+    // = &rM;` of `auto &rM = mp_M;`.)
+    bool bConstView =
+        Bit != ~0u && Made.Op == EOp::Pointer && ((Made.ConstViews >> Bit) & 1);
+    if (bConstView)
+      if (const auto *Cast = dyn_cast_or_null<CastExpr>(Made.Source)) {
+        QualType Converted = Cast->getSubExpr()->getType();
+        if (Converted->isPointerType())
+          Converted = Converted->getPointeeType();
+        bConstView = Converted.getNonReferenceType().isConstQualified();
+      }
     // A variable of the maker a closure captures by reference, a parameter
     // of a closure that runs in place: the name it is made from or given
     // (D2, D3); a reference designates the collection, a pointer variable
@@ -20222,10 +20240,12 @@ void CVerification::localUses() {
           break;
         // A container's own function given its iterator: judged as the call
         // on the container (not an iterator class's own constructor or
-        // function, which the copy below follows).
-        if (Method &&
-            (isListedContainer(
-                 Context.getCanonicalTagType(Method->getParent()), Context) ||
+        // function, which the copy below follows; not another kind of
+        // container's, `TCVector<Iterator>::f_Insert(It)`, which keeps a copy
+        // of it).
+        if (Method && localOwnKind(View.Declared, Method) &&
+            (isListedContainer(Context.getCanonicalTagType(Method->getParent()),
+                               Context) ||
              [&] {
                const auto [Container, Element] =
                    localAnnotatedContainer(Method->getParent());
@@ -21372,13 +21392,55 @@ void CVerification::localUses() {
   // rule follows reaches, or that makes a changeable collection of a pointer
   // to no class (`void *`, bytes): reported (outside a template's
   // instantiation).
+  // D19: only GENERIC code is exempt: in the template's pattern the type the
+  // cast converts is not known to be a container (a bare template parameter,
+  // a dependent name, a decltype). A type the pattern names by its class
+  // template (an actor class template's `TCMap<t_CKey, CE> const &fp_C()
+  // const`) is reported in the instantiation.
   const auto *Function = dyn_cast_or_null<FunctionDecl>(IR.Owner);
-  if (Function && Function->getTemplateInstantiationPattern())
-    return;
+  const FunctionDecl *Pattern =
+      Function ? Function->getTemplateInstantiationPattern() : nullptr;
+  llvm::DenseMap<unsigned, QualType> PatternTypes;
+  if (Pattern && Pattern->getBody()) {
+    llvm::SmallVector<const Stmt *, 32> Work{Pattern->getBody()};
+    while (!Work.empty()) {
+      const Stmt *Each = Work.pop_back_val();
+      if (!Each)
+        continue;
+      if (const auto *Cast = dyn_cast<ExplicitCastExpr>(Each))
+        PatternTypes.try_emplace(Cast->getBeginLoc().getRawEncoding(),
+                                 Cast->getType());
+      for (const Stmt *Child : childrenOnce(Each))
+        Work.push_back(Child);
+    }
+  }
+  // Whether the cast written at \p Source is generic code: in the pattern
+  // the class its result designates isn't named by a class template.
+  auto GenericCast = [&](const Stmt *Source) {
+    if (!Pattern)
+      return false;
+    if (!Pattern->getBody())
+      return true;
+    const auto Found =
+        Source ? PatternTypes.find(Source->getBeginLoc().getRawEncoding())
+               : PatternTypes.end();
+    if (Found == PatternTypes.end())
+      return true;
+    QualType Written = Found->second.getNonReferenceType();
+    while (Written->isPointerType())
+      Written = Written->getPointeeType();
+    Written = Written.getCanonicalType();
+    // (A class named by its template, or a class: known.)
+    return !(isa<RecordType>(Written) ||
+             isa<TemplateSpecializationType>(Written) ||
+             isa<InjectedClassNameType>(Written));
+  };
   for (unsigned Block = 0; Block < IR.Blocks.size(); ++Block)
     for (unsigned Index = 0; Index < IR.Blocks[Block].Instructions.size();
          ++Index) {
       const CInstruction &Made = IR.Blocks[Block].Instructions[Index];
+      if (GenericCast(Made.Source))
+        continue;
       if (const auto *Cast = dyn_cast_or_null<CastExpr>(Made.Source);
           Made.Op == EOp::Pointer &&
           static_cast<EPointer>(Made.Kind) == EPointer::Bits && Cast &&
