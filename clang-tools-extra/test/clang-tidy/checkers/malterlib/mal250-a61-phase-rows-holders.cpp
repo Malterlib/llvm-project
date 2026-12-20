@@ -294,18 +294,22 @@ struct CA : NMib::NConcurrency::CActor
 	CH &fp_H() { return mp_H; } // C (a holder's reference returned is a hand-out, as the collection's: Assignment 67 A2) [switch R1: a holder handed on keeps its annotation]
 	void f_Containers()
 	{
-		mp_HV.f_Clear(); // C [switch R2: reported where the rule puts it]
+		mp_HV.f_Clear(); // W: a removing name of the container made with the holder [impl88 LB2; C before]
+// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'm_M' is declared to lose entries only in Destroy, but what holds it is removed from a container, which ends it, here without the authority of those phases on its own object (names rule N2)
 		mp_HV.f_Remove(0); // W: the container's declared removal [impl82 R3 (b)2]
 // CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'm_M' is declared to lose entries only in Destroy, but what holds it is removed from a container, which ends it, here without the authority of those phases on its own object (names rule N2)
-		mp_HV = {}; // C [switch R2: reported where the rule puts it]
+		mp_HV = {}; // W: a container of holders assigned: its operator is the container's code, judged at the call [impl88 LB2; C before]
+// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'm_M' is declared to lose entries only in Destroy, but what holds it is assigned here without the authority of those phases on its own object (names rule N2)
 		(void)mp_HV.f_Insert(CH{}); // C (relocates the holders)
 		mp_HV += NPh::TCVector<CH>(); // C (relocates the holders)
-		mp_HV.f_SetLen(4); // C (a removing name: it can shrink) [switch R2: reported where the rule puts it]
+		mp_HV.f_SetLen(4); // W (a removing name: it can shrink) [impl88 LB2; C before]
+// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'm_M' is declared to lose entries only in Destroy, but what holds it is removed from a container, which ends it, here without the authority of those phases on its own object (names rule N2)
 		(void)mp_HV.f_GetLen(); // C
 		mp_HM.f_Remove(1); // W
 // CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'm_M' is declared to lose entries only in Destroy, but what holds it is removed from a container, which ends it, here without the authority of those phases on its own object (names rule N2)
 		(void)mp_HM[1]; // C
-		mp_QV.f_Clear(); // C [switch R2: reported where the rule puts it]
+		mp_QV.f_Clear(); // W [impl88 LB2; C before]
+// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'm_M' is declared to lose entries only in Destroy, but what holds it is removed from a container, which ends it, here without the authority of those phases on its own object (names rule N2)
 		mp_QV.f_Insert(CH{}); // C
 		mp_QB.f_Clear(); // C [switch R2: reported where the rule puts it]
 		(void)mp_QB.f_Get(); // C

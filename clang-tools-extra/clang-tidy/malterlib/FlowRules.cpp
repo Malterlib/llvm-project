@@ -14940,11 +14940,32 @@ localPhaseParameterJudged(const ParmVarDecl *Parameter,
 /// Whether \p Callee is a constructor or an assignment its class's author
 /// wrote (not implicit or defaulted, wherever it is defaulted): its body is
 /// judged on its own.
+/// Whether \p Class is a class template made with a holder's class that holds
+/// no holder by value itself (a container of holders: a vector, a map, a
+/// bag): its elements are what a holder is made of, its operations are the
+/// container's code, judged at the call (D7), whoever wrote them.
+static bool localContainerOfHolders(const CXXRecordDecl *Class) {
+  if (!Class || !Class->hasDefinition() ||
+      !isa<ClassTemplateSpecializationDecl>(Class))
+    return false;
+  ASTContext &Context = Class->getASTContext();
+  return !localHoldsHolderByValue(Class, Context) &&
+         localHolderType(Context.getCanonicalTagType(Class), Context, false);
+}
+
 static bool localUserWritten(const FunctionDecl *Callee) {
   const auto *Method = dyn_cast_or_null<CXXMethodDecl>(Callee);
-  // (An owner's operations are what owners do: judged at the call.)
+  // (An owner's operations are what owners do: judged at the call; so are the
+  // copy and move of a container of holders, whose body is the container's
+  // own code.)
   return Method && Method->getParent()->hasDefinition() &&
          ownedType(Method->getParent()).isNull() &&
+         !(localContainerOfHolders(Method->getParent()) &&
+           (Method->isCopyAssignmentOperator() ||
+            Method->isMoveAssignmentOperator() ||
+            (isa<CXXConstructorDecl>(Method) &&
+             (cast<CXXConstructorDecl>(Method)->isCopyConstructor() ||
+              cast<CXXConstructorDecl>(Method)->isMoveConstructor())))) &&
          (isa<CXXConstructorDecl>(Method) ||
           Method->getOverloadedOperator() == OO_Equal) &&
          Method->isUserProvided() && !Method->isDefaulted();
@@ -21123,8 +21144,39 @@ void CVerification::localUses() {
         Use.Callee = Method;
         Use.Call = memberCallOf(Made.Source, true);
         Use.Collection = Object;
-        if (localEffectOf(Use, Config, Context, nullptr, nullptr).Effect !=
-            EListEffect::Removes)
+        // (A buffer owner's removing names move its elements as well: a
+        // closed switch over what the lists and declarations say.)
+        bool bRemoves = false;
+        switch (localEffectOf(Use, Config, Context, nullptr, nullptr).Effect) {
+        case EListEffect::Removes:
+        case EListEffect::Consumes:
+          bRemoves = true;
+          break;
+        // (A buffer owner's functions that relocate its elements: a removing
+        // name of the lists shrinks it, an adding one only moves them.)
+        case EListEffect::MovesElements:
+          bRemoves = Config.Lists && Method->getIdentifier() &&
+                     matchesNamePattern(identifierTextOf(Method),
+                                        Config.Lists->RemovingMethods);
+          break;
+        case EListEffect::ConstObject:
+        case EListEffect::Lookup:
+        case EListEffect::Adds:
+        case EListEffect::MakesValue:
+        case EListEffect::ElementAccess:
+        case EListEffect::Harmless:
+        case EListEffect::Copies:
+        case EListEffect::MakesIterator:
+        case EListEffect::MakesView:
+        case EListEffect::NotListed:
+        case EListEffect::IsCollection:
+        case EListEffect::GivesUnfollowed:
+        case EListEffect::Virtual:
+        case EListEffect::GivenCallable:
+        case EListEffect::UnlinksEntry:
+          break;
+        }
+        if (!bRemoves)
           break;
         llvm::SmallVector<QualType, 2> Elements;
         localElementTypes(Object, Config, Context, Elements);
