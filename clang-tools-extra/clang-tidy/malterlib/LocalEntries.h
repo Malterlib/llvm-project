@@ -95,6 +95,14 @@ bool localOwnKind(const NamedDecl *Declared, const FunctionDecl *Function);
 bool localLeavesOnLinking(const NamedDecl *Declared,
                           const FunctionDecl *Linking);
 
+/// Whether \p Callee, a member function of a container, is declared or listed
+/// to change its elements: to remove, move or add them. Its body is the
+/// container's own code (D7, D18): free of the holder events on its own
+/// storage, each call judged.
+bool localMutatesElements(const FunctionDecl *Callee,
+                          const CLocalEntriesConfig &Config,
+                          const ASTContext &Context);
+
 /// Whether \p Callee, a member function called on a list (the receiving
 /// one), removes entries of it: declared `DMibRemovesEntries`, else named by
 /// the lists' RemovingMethods. Given an entry, it removes it from the

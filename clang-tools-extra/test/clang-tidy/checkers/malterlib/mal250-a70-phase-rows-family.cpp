@@ -169,7 +169,8 @@ namespace NH
 		TCBag<CHolder> mp_Bag;
 		DMibActorPhase(Destroy) void f_H1() { g_pTaker->f_Take(mp_Holder); } // C (code that isn't known keeps it: given away also in the phase, Assignment 75 X3) [switch R1: a holder handed on keeps its annotation]
 		void f_H2() { g_pTaker->f_Take(mp_Holder); } // C [switch R1: a holder handed on keeps its annotation]
-		void f_H3() { mp_Bag.f_Clear(); } // C [switch R1: a holder handed on keeps its annotation]
+		void f_H3() { mp_Bag.f_Clear(); } // W [impl88 D18: declared by its name or declaration, judged at the call; C before] was: C [switch R1: a holder handed on keeps its annotation]
+// CHECK-MESSAGES: :[[@LINE-1]]:17: warning: 'm_Items' is declared to lose entries only in Destroy, but what holds it is replaced by its own 'f_Clear' here without the authority of those phases on its own object (names rule N2)
 		void f_H4()
 		{
 			auto fRun = [this] { g_pTaker->f_Take(mp_Holder); }; // C [switch R1: a holder handed on keeps its annotation]

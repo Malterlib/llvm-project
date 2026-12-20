@@ -3823,6 +3823,7 @@ struct CApp : CActor {
   TCPointing<CState> mp_Pointing;
   void f_Point() {
     mp_Pointing.f_CreateNew();
+// CHECK-MESSAGES: :[[@LINE-1]]:5: warning: 'm_bStopping', the flag of a phase, which is only ever set to true, is held by what is replaced by its own 'f_CreateNew' here (names rule N2, the flags)
   }
   void f_Reset() {
     mp_State->m_bStopping = true; // C [switch R1: a holder handed on keeps its annotation]

@@ -283,7 +283,8 @@ namespace NF
 	struct TCTemplateSink
 	{
 		T m_Held;
-		void f_Move() { fg_Take(fg_Move(m_Held)); } // C: an instantiation with CFlagged [switch R3 D7]
+		void f_Move() { fg_Take(fg_Move(m_Held)); } // W [impl88 D18: an undeclared function of a class template moves its own storage: reported in its body; C before] was: C: an instantiation with CFlagged [switch R3 D7]
+// CHECK-MESSAGES: :[[@LINE-1]]:27: warning: 'm_bDestroyed', the flag of a phase, which is only ever set to true, is held by what is moved out here, in 'f_Move', which isn't declared to end or replace what it holds; declare it (names rule N2, the flags)
 	};
 	inline void fg_UseTemplate() { TCTemplateSink<CFlagged> Sink; Sink.f_Move(); }
 	struct CMemberInit

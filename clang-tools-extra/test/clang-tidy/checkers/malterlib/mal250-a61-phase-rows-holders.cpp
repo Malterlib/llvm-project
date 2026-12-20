@@ -311,7 +311,8 @@ struct CA : NMib::NConcurrency::CActor
 		mp_QV.f_Clear(); // W [impl88 LB2; C before]
 // CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'm_M' is declared to lose entries only in Destroy, but what holds it is removed from a container, which ends it, here without the authority of those phases on its own object (names rule N2)
 		mp_QV.f_Insert(CH{}); // C
-		mp_QB.f_Clear(); // C [switch R2: reported where the rule puts it]
+		mp_QB.f_Clear(); // W [impl88 D18: declared by its name or declaration, judged at the call; C before] was: C [switch R2: reported where the rule puts it]
+// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'm_M' is declared to lose entries only in Destroy, but what holds it is replaced by its own 'f_Clear' here without the authority of those phases on its own object (names rule N2)
 		(void)mp_QB.f_Get(); // C
 		(void)mp_QB.f_GetLen(); // C
 		{ NQ5::TCVector<CH> Local; Local.f_Clear(); } // C

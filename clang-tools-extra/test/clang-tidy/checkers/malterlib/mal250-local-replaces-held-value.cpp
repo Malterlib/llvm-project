@@ -32,6 +32,7 @@ struct TCUndeclared
 {
 	t_CValue m_Value;
 	void f_Renew() { m_Value = t_CValue{}; }
+// CHECK-MESSAGES: :[[@LINE-1]]:19: warning: 'm_Items' is declared to lose entries only in Destroy, but what holds it is assigned here, in 'f_Renew', which isn't declared to end or replace what it holds (DMibReplacesHeldValue, a name of holderReplacingNames, or a removing declaration of a container), so its callers can't be judged; declare it (names rule N2)
 };
 template <typename t_CValue>
 struct TCPointing
@@ -54,7 +55,8 @@ struct CApp : CActor
 	void f_NamedWithBody() { mp_Named.f_Reset(); } // W
 // CHECK-MESSAGES: :[[@LINE-1]]:27: warning: 'm_Items' is declared to lose entries only in Destroy, but what holds it is replaced by its own 'f_Reset' here without the authority of those phases on its own object (names rule N2)
 	void f_Undeclared() { mp_Undeclared.f_Renew(); } // C: the replacement is seen only by declaration
-	void f_Pointing() { mp_Pointing.f_Renew(); } // C: holds a pointer, not the holder
+	void f_Pointing() { mp_Pointing.f_Renew(); } // W [impl88 D18: declared by its name or declaration, judged at the call; C before] was: C: holds a pointer, not the holder
+// CHECK-MESSAGES: :[[@LINE-1]]:22: warning: 'm_Items' is declared to lose entries only in Destroy, but what holds it is replaced by its own 'f_Renew' here without the authority of those phases on its own object (names rule N2)
 	DMibActorPhase(Destroy) void f_InPhase() { mp_Declared.f_Renew(); } // C
 	void f_AssignElement(int _i) { mp_Array[_i] = CHolder(); } // W: an assignment, by its kind
 // CHECK-MESSAGES: :[[@LINE-1]]:33: warning: 'm_Items' is declared to lose entries only in Destroy, but what holds it is assigned here without the authority of those phases on its own object (names rule N2)

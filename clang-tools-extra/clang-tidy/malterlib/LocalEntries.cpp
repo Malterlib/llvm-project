@@ -336,6 +336,42 @@ bool localLeavesOnLinking(const NamedDecl *Declared,
          localOwnKind(Declared, Linking);
 }
 
+bool localMutatesElements(const FunctionDecl *Callee,
+                          const CLocalEntriesConfig &Config,
+                          const ASTContext &Context) {
+  const auto *Method = dyn_cast_or_null<CXXMethodDecl>(Callee);
+  if (!Method || Method->isStatic())
+    return false;
+  CListUse Use;
+  Use.Callee = Method;
+  Use.Operand = EListOperand::Object;
+  Use.Receiver = EListReceiver::Collection;
+  Use.Collection = Context.getCanonicalTagType(Method->getParent());
+  switch (localEffectOf(Use, Config, Context, nullptr, nullptr).Effect) {
+  case EListEffect::Removes:
+  case EListEffect::Consumes:
+  case EListEffect::MovesElements:
+  case EListEffect::Adds:
+    return true;
+  case EListEffect::ConstObject:
+  case EListEffect::Lookup:
+  case EListEffect::MakesValue:
+  case EListEffect::ElementAccess:
+  case EListEffect::Harmless:
+  case EListEffect::Copies:
+  case EListEffect::MakesIterator:
+  case EListEffect::MakesView:
+  case EListEffect::NotListed:
+  case EListEffect::IsCollection:
+  case EListEffect::GivesUnfollowed:
+  case EListEffect::Virtual:
+  case EListEffect::GivenCallable:
+  case EListEffect::UnlinksEntry:
+    return false;
+  }
+  return false;
+}
+
 bool localRemovesFromReceiver(const FunctionDecl *Callee,
                               const CMemberCall &Call,
                               const CLocalEntriesConfig &Config,

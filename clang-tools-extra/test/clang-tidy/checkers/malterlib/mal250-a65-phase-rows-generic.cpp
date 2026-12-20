@@ -21,7 +21,7 @@ struct TCMyOptional
 	TCMyOptional() {}
 	~TCMyOptional() {}
 	t_CValue &f_Emplace() { if (m_bValid) m_Value.~t_CValue(); new (&m_Value) t_CValue(); m_bValid = true; return m_Value; } // W [switch R3 section 6 / D7]
-// CHECK-MESSAGES: :[[@LINE-1]]:61: warning: 'm_Items' is declared to lose entries only in Destroy, but what holds it is made again by a placement new here without the authority of those phases on its own object (names rule N2)
+// CHECK-MESSAGES: :[[@LINE-1]]:40: warning: 'm_Items' is declared to lose entries only in Destroy, but what holds it is ended here, in 'f_Emplace', which isn't declared to end or replace what it holds (DMibReplacesHeldValue, a name of holderReplacingNames, or a removing declaration of a container), so its callers can't be judged; declare it (names rule N2)
 	t_CValue &operator * () { return m_Value; }
 };
 template <typename t_CValue>

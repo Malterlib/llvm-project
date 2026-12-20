@@ -14949,8 +14949,23 @@ static bool localContainerOfHolders(const CXXRecordDecl *Class) {
       !isa<ClassTemplateSpecializationDecl>(Class))
     return false;
   ASTContext &Context = Class->getASTContext();
-  return !localHoldsHolderByValue(Class, Context) &&
-         localHolderType(Context.getCanonicalTagType(Class), Context, false);
+  if (localHoldsHolderByValue(Class, Context))
+    return false;
+  // (What it is made with, a holder, that it holds through a pointer, a
+  // reference or an array by its declared types: a bag of numbers made with a
+  // holder's class holds none.)
+  llvm::SmallVector<QualType, 2> Holders;
+  for (const TemplateArgument &Argument :
+       cast<ClassTemplateSpecializationDecl>(Class)
+           ->getTemplateArgs()
+           .asArray())
+    if (Argument.getKind() == TemplateArgument::Type &&
+        localHolderType(Argument.getAsType(), Context, false))
+      Holders.push_back(Argument.getAsType());
+  return !Holders.empty() &&
+         (isListedContainer(Context.getCanonicalTagType(Class), Context) ||
+          localTypeReaches(Context.getCanonicalTagType(Class), Holders,
+                           Context));
 }
 
 static bool localUserWritten(const FunctionDecl *Callee) {
@@ -20524,6 +20539,19 @@ void CVerification::localUses() {
   // object ended, made again or swapped as a whole takes its pointers with
   // its entries.)
   enum class EClearing : uint8_t { None, Stays, Assigned };
+  // (D18: a member function whose body ends or replaces a holder that is the
+  // class's own storage is free in its body when it is DECLARED to: a
+  // constructor, a destructor, an assignment, DMibReplacesHeldValue or a name
+  // of holderReplacingNames, a removing declaration or name of a container;
+  // each call is then judged at the call. An undeclared one is reported at
+  // its first such operation, with the wording to declare it.)
+  const bool bDeclaredReplacing =
+      OwnerMethod && (isa<CXXConstructorDecl, CXXDestructorDecl>(OwnerMethod) ||
+                      OwnerMethod->isCopyAssignmentOperator() ||
+                      OwnerMethod->isMoveAssignmentOperator() ||
+                      replacesHeldValue(OwnerMethod) ||
+                      localMutatesElements(OwnerMethod, Config, Context));
+  bool bBodyReported = false;
   // What the pointer variable \p Variable designates (an address of it, a
   // copy of that address, either of several) points to: of a local pointer
   // nothing else takes, what every store into it gives (a null pointer
@@ -20699,9 +20727,17 @@ void CVerification::localUses() {
     // reaches through the class's own members, a container's elements, D7)
     // and the work of a placement, swap or exchange function are judged at
     // their callers.
-    if (bGenericCode &&
+    const bool bOwnStorage =
+        (Root == ELocalRoot::This || bReachedThis) && bClassTemplateMember;
+    const bool bUndeclaredBody =
+        bGenericCode && OwnerMethod && !bPlacementCode &&
+        Root != ELocalRoot::Own &&
+        (bOwnStorage ||
+         (bContainerCode && (Root == ELocalRoot::This || bReachedThis))) &&
+        !bDeclaredReplacing;
+    if (bGenericCode && !bUndeclaredBody &&
         (bPlacementCode || bContainerCode || Root == ELocalRoot::Own ||
-         ((Root == ELocalRoot::This || bReachedThis) && bClassTemplateMember)))
+         bOwnStorage))
       return;
     // (The trace: what the object's root is, by the kind of its operand and
     // the instruction or place that makes it.)
@@ -20785,11 +20821,22 @@ void CVerification::localUses() {
         Trace(At, std::string("N2 allowed ") + Reason);
         return;
       }
+      if (bUndeclaredBody) {
+        if (bBodyReported)
+          return;
+        bBodyReported = true;
+      }
       Record(Block, Index, At, Flag,
              "'" + Flag->getNameAsString() +
                  "', the flag of a phase, which is only ever set to true, is "
                  "held by what is " +
-                 How.str() + " here (names rule N2, the flags)");
+                 How.str() + " here" +
+                 (bUndeclaredBody
+                      ? ", in '" + OwnerMethod->getNameAsString() +
+                            "', which isn't declared to end or replace what "
+                            "it holds; declare it"
+                      : std::string()) +
+                 " (names rule N2, the flags)");
       return;
     }
     for (const FieldDecl *Member : Members) {
@@ -20802,6 +20849,19 @@ void CVerification::localUses() {
               localAuthority(IR.Blocks[Block].Instructions[Index], View)) {
         Trace(At, std::string("N2 allowed ") + Reason);
         continue;
+      }
+      if (bUndeclaredBody) {
+        if (bBodyReported)
+          return;
+        bBodyReported = true;
+        Record(Block, Index, At, Member,
+               localWhat(Member, *Phases) + ", but what holds it is " +
+                   How.str() + " here, in '" + OwnerMethod->getNameAsString() +
+                   "', which isn't declared to end or replace what it holds "
+                   "(DMibReplacesHeldValue, a name of holderReplacingNames, "
+                   "or a removing declaration of a container), so its "
+                   "callers can't be judged; declare it (names rule N2)");
+        return;
       }
       Record(Block, Index, At, Member,
              localWhat(Member, *Phases) + ", but what holds it is " +
@@ -20881,10 +20941,22 @@ void CVerification::localUses() {
         // A placement `new`: what it is given is made again where it is.
         if (const auto *New = dyn_cast_or_null<CXXNewExpr>(Made.Source);
             New && Made.Op == EOp::Call && New->getNumPlacementArgs() > 0 &&
-            Made.Operands.size() > 1)
-          HolderEvent(Block, Index, New, Made.Operands[1],
+            Made.Operands.size() > 1) {
+          // (The place as `void *`: the same place.)
+          COperand Where = Made.Operands[1];
+          if (const CInstruction *Cast = definition(Where);
+              Cast && Cast->Op == EOp::Pointer &&
+              static_cast<EPointer>(Cast->Kind) == EPointer::Bits &&
+              !Cast->Operands.empty())
+            if (const auto *Converted =
+                    dyn_cast_or_null<CastExpr>(Cast->Source);
+                Converted && Converted->getType()->isPointerType() &&
+                Converted->getType()->getPointeeType()->isVoidType())
+              Where = Cast->Operands[0];
+          HolderEvent(Block, Index, New, Where,
                       Context.getPointerType(New->getAllocatedType()), true,
                       "made again by a placement new");
+        }
         const auto *Callee = dyn_cast_or_null<FunctionDecl>(Made.Declaration);
         if (!Callee || (Made.Op == EOp::Call &&
                         callNotNamed(static_cast<ECall>(Made.Kind))))
@@ -21127,7 +21199,8 @@ void CVerification::localUses() {
             localAnnotatedContainer(Method->getParent());
         if (!Container && !isListedContainer(Object, Context) &&
             replacesHeldValue(Method) &&
-            localHoldsHolderByValue(Method->getParent(), Context)) {
+            (localHoldsHolderByValue(Method->getParent(), Context) ||
+             localContainerOfHolders(Method->getParent()))) {
           HolderEvent(Block, Index, Made.Source, Made.Operands[0], Object,
                       false,
                       "replaced by its own '" + Method->getNameAsString() + "'");
