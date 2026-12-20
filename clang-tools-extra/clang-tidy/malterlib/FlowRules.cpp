@@ -14812,6 +14812,10 @@ static bool localHoldsHolderByValue(const CXXRecordDecl *Class,
     QualType Type = Field->getType();
     if (Type->isReferenceType() || Type->isPointerType())
       continue;
+    // (The annotated member itself, or a phase flag, held by value: the
+    // class is the holder, whatever the member's type is.)
+    if (localEntriesPhases(Field) || phaseFlagMember(Field))
+      return true;
     Type = QualType(Type->getBaseElementTypeUnsafe(), 0);
     if (!Type->getAsCXXRecordDecl() || Type->isDependentType())
       continue;

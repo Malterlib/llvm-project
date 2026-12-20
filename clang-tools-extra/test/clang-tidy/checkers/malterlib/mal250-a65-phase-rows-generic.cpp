@@ -85,7 +85,8 @@ struct CApp : CPhaseActor
 	void f_G7() { auto fReset = [](auto &_Value) { _Value = {}; }; fReset(mp_State); } // W: a generic lambda held in a local
 // CHECK-MESSAGES: :[[@LINE-1]]:49: warning: 'm_Items' is declared to lose entries only in Destroy, but what holds it is assigned here without the authority of those phases on its own object (names rule N2)
 	void f_G8() { fg_Read(mp_State); } // C: a const view
-	void f_G9() { mp_Keyed.f_Reset(); } // C: reported in its own class's code
+	void f_G9() { mp_Keyed.f_Reset(); } // W: a holder's own replacing function (holderReplacingNames) is judged at the call, its body free [impl88 LB1 / D18; C before]
+// CHECK-MESSAGES: :[[@LINE-1]]:16: warning: 'm_Items' is declared to lose entries only in Destroy, but what holds it is replaced by its own 'f_Reset' here without the authority of those phases on its own object (names rule N2)
 	DMibActorPhase(Destroy) void f_P1() { mp_Optional.f_Emplace(); g_Reset(mp_State); } // C: in its phase
 };
 
