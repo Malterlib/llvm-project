@@ -1599,6 +1599,9 @@ private:
   /// (partContained), at least one; or a copy or move of a by-value
   /// parameter declared so (the parameter moved into the result).
   bool partResultObject(unsigned Place, CProofs &Seen);
+  /// The declaration of the pointer a call through a value calls (a variable,
+  /// data member or parameter holding a function pointer), or null.
+  const ValueDecl *pointerCalleeDeclaration(const CInstruction &Call) const;
   /// Of partResultObject, an object that no construction writes whole, the
   /// result object, a temporary or a local variable by value: AGGREGATE
   /// initialization binds reference and pointer members, and they keep what
@@ -4468,6 +4471,32 @@ bool CVerification::leavesBeyond(unsigned Place,
   });
 }
 
+const ValueDecl *
+CVerification::pointerCalleeDeclaration(const CInstruction &Call) const {
+  // What the callee value is: a load of a variable, a member or a parameter
+  // holding a pointer (`m_fFunction(...)`, `pTable->m_fFunction(...)`).
+  const CInstruction *Load = Call.Callee.Kind == EOperand::Register
+                                 ? definition(Call.Callee)
+                                 : nullptr;
+  if (!Load || Load->Op != EOp::Load)
+    return nullptr;
+  if (Load->Target.Kind == EOperand::Register) {
+    const CInstruction *Member = definition(Load->Target);
+    return Member && Member->Op == EOp::Field
+               ? dyn_cast_or_null<FieldDecl>(Member->Declaration)
+               : nullptr;
+  }
+  if (Load->Target.Kind != EOperand::Place &&
+      Load->Target.Kind != EOperand::Address)
+    return nullptr;
+  const CPlace &Place = Solver.place(Load->Target.Id);
+  if (!Place.Path.empty() && Place.Path.back().Kind == EStep::Field)
+    return dyn_cast_or_null<FieldDecl>(Place.Path.back().Declaration);
+  return Place.Path.empty()
+             ? dyn_cast_or_null<ValueDecl>(declarationNamed(Place))
+             : nullptr;
+}
+
 void CVerification::constParameterKept(const CInstruction &Instruction,
                                        unsigned iOperand, CState &S,
                                        const CValue &Own) {
@@ -4595,6 +4624,32 @@ void CVerification::constParameterKept(const CInstruction &Instruction,
   case EOp::Construct: {
     const auto *Callee =
         dyn_cast_or_null<FunctionDecl>(Instruction.Declaration);
+    // A call through a function pointer or a pointer to member declared with
+    // its parameters (D28): they carry the annotations as a declared
+    // function's do.
+    if (!Callee && Instruction.Op == EOp::Call &&
+        static_cast<ECall>(Instruction.Kind) == ECall::Indirect &&
+        iOperand < Instruction.Operands.size()) {
+      const llvm::SmallVector<const ParmVarDecl *, 4> Declared =
+          declaredPointerParameters(pointerCalleeDeclaration(Instruction));
+      if (iOperand >= Declared.size() ||
+          !llvm::any_of(Declared[iOperand]->specific_attrs<AnnotateAttr>(),
+                        [](const AnnotateAttr *Attribute) {
+                          return Attribute->getAnnotation() ==
+                                 AnnotationKeepsArgument;
+                        }))
+        return;
+      const ParmVarDecl *Parameter = Declared[iOperand];
+      bKeptItself = !Parameter->getType()->isDependentType();
+      bFreeKeeps = bKeptItself;
+      if (canReferBack(Parameter->getType().getNonReferenceType(), Context))
+        Carried =
+            Parameter->getType()->isReferenceType() ? Solver.load(S, Own) : Own;
+      if (!bKeptItself && Carried.Targets.empty())
+        return;
+      bGiven = !bReturned;
+      break;
+    }
     if (!Callee || iOperand >= Instruction.Operands.size() ||
         boundCallOf(Instruction))
       return;
@@ -5448,7 +5503,11 @@ bool CVerification::inPlaceClosure(unsigned Closure) const {
         break;
       case EOp::Call:
       case EOp::Construct:
-        if (In(Each.Target) || In(Each.Callee))
+        // (Its own making: a temporary of a type-erased class constructed
+        // from a callable, the one construction that writes it whole.)
+        if ((In(Each.Target) &&
+             !(Each.Op == EOp::Construct && Each.Target.Id == Closure)) ||
+            In(Each.Callee))
           return false;
         for (unsigned k = 0; k < Each.Operands.size(); ++k) {
           if (!In(Each.Operands[k]))
@@ -7106,6 +7165,22 @@ static bool ownBytes(const Stmt *Source) {
   return false;
 }
 
+/// Whether the conversion written as \p Source is of a pointer to `void`
+/// (`static_cast<CContext const *>(_pContext)`): void carries no type of its
+/// own, the address is what it was given, typed; "another type's bytes" is a
+/// cast from one object type to an unrelated one.
+static bool fromVoidPointer(const Stmt *Source) {
+  const auto *Cast = dyn_cast_or_null<CastExpr>(Source);
+  if (!Cast)
+    return false;
+  // (Of a pointer VALUE converted to a pointer: a reference cast of the slot
+  // itself, `reinterpret_cast<CDigest *&>(_pContext)`, reads the slot as
+  // another type's.)
+  const QualType From = Cast->getSubExpr()->getType();
+  return Cast->isPRValue() && Cast->getType()->isPointerType() &&
+         From->isPointerType() && From->getPointeeType()->isVoidType();
+}
+
 /// Whether the pointer conversion \p Made (an EOp::Pointer) keeps the object
 /// and its address, so that what it gives is what its operand is: to a base or
 /// a derived class, adding or removing const (whether const may be removed is
@@ -7116,7 +7191,7 @@ static bool ownBytes(const Stmt *Source) {
 static bool castKeepsObject(const CInstruction &Made, bool bAnyBytes = false) {
   switch (static_cast<EPointer>(Made.Kind)) {
   case EPointer::Bits:
-    return bAnyBytes || ownBytes(Made.Source);
+    return bAnyBytes || ownBytes(Made.Source) || fromVoidPointer(Made.Source);
   case EPointer::Base:
   case EPointer::Const:
   case EPointer::Derived:
@@ -7359,6 +7434,16 @@ bool CVerification::partLoaded(const COperand &Designated, CProofs &Seen) {
       !Solver.place(Designated.Id).Path.empty() &&
       partReachedPlace(Designated.Id, Seen))
     return true;
+  // (Of DMibReturnsReachable(): of a slot named through a register, a
+  // pointee, a member or an element of what is reachable, what it holds
+  // points to what is reachable: `*(*_pToRet)` through a pointer the source
+  // holds.)
+  if (bReachableMode && Designated.Kind == EOperand::Register)
+    if (const CInstruction *Slot = definition(Designated);
+        Slot && (Slot->Op == EOp::Deref || Slot->Op == EOp::Field ||
+                 Slot->Op == EOp::Element || Slot->Op == EOp::Base) &&
+        partProven(Slot->Target, Seen))
+      return true;
   // A member whose pointee is a part (memberPointeeIsPart: declared
   // DMibOwnedPart) of a part: what it points to is a part, reached on
   // through such members of what was reached.
@@ -8117,6 +8202,18 @@ bool CVerification::partCall(const CInstruction &Made, const COperand &Operand,
     }
     return bAny;
   }
+  // Of DMibReturnsReachable(): a member function that declares nowhere what
+  // its result comes from, called on a source (tinyxml2's `FirstChild()` of
+  // a node): the rule reads its result as designating its object, so what it
+  // gives is reachable from the object, which is what is reachable from the
+  // source when the object is.
+  if (bReachableMode && Method && !Made.Operands.empty() &&
+      Method->isImplicitObjectMemberFunction() &&
+      !isa<CXXConstructorDecl>(Method) && !returnsPart(Callee) &&
+      !returnsReachable(Callee) && !declaresResultSources(Callee) &&
+      (Callee->getReturnType()->isPointerType() ||
+       Callee->getReturnType()->isReferenceType()))
+    return partProven(Made.Operands[0], Seen);
   // A callee declared so given parts (§2.9 (3), the one classification): of
   // the PLACE class the part itself, of the VALUE class the root's own
   // handle (never a part of what holds the slot), of both readings both.
@@ -9686,11 +9783,30 @@ bool CVerification::keptInPlaceGiven(const CInstruction &Made, unsigned k,
       Made.Op == EOp::Construct
           ? (k < Callee->getNumParams() ? Callee->getParamDecl(k) : nullptr)
           : ownParameterOf(Made, k);
+  // Converted into a temporary of a type-erased class made at the argument: its
+  // converting constructor declares that it keeps the callable
+  // (DMibKeepsArgument, as for any holder), and the temporary, bound to a
+  // parameter that runs it in place, lives only for the call.
+  if (Made.Op == EOp::Construct)
+    if (const auto *Constructor = dyn_cast<CXXConstructorDecl>(Callee);
+        Constructor && k < Constructor->getNumParams() &&
+        !Constructor->isCopyOrMoveConstructor() &&
+        keepsArgument(Constructor, k) &&
+        Made.Target.Kind == EOperand::Place &&
+        Made.Target.Id < IR.Places.size() &&
+        IR.Places[Made.Target.Id].Root == ERoot::Temporary &&
+        IR.Places[Made.Target.Id].Path.empty() &&
+        inPlaceClosure(Made.Target.Id))
+      return true;
   // An address given where no reference is bound: the address taken.
-  return Parameter &&
-         !(How == EKept::Address && !Parameter->getType()->isReferenceType()) &&
-         runsInPlaceParameter(cast<FunctionDecl>(Parameter->getDeclContext()),
-                              Parameter->getFunctionScopeIndex());
+  if (!Parameter ||
+      (How == EKept::Address && !Parameter->getType()->isReferenceType()))
+    return false;
+  const auto *Of = cast<FunctionDecl>(Parameter->getDeclContext());
+  return runsInPlaceParameter(Of, Parameter->getFunctionScopeIndex()) ||
+         // (A parameter that runs it to completion before it returns is at
+         // least that.)
+         runsToCompletionParameter(Of, Parameter->getFunctionScopeIndex());
 }
 
 void CVerification::keptUses() {

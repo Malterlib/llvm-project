@@ -50,8 +50,7 @@ int fg_ClosureStoresIt(DMibRunsGivenFunctionInPlace CRun const &_f) { return fg_
 // CHECK-MESSAGES: :[[@LINE-1]]:110: warning: 'fg_ClosureStoresIt' is declared to call the callable it is given only before it returns ({{.*}}
 int fg_ClosureToUndeclared(DMibRunsGivenFunctionInPlace CRun const &_f) { return fg_Other([&](int i) { return _f(i); }); } // W
 // CHECK-MESSAGES: :[[@LINE-1]]:92: warning: 'fg_ClosureToUndeclared' is declared to call the callable it is given only before it retur{{.*}}
-int fg_ClosureHeld(DMibRunsGivenFunctionInPlace CRun const &_f) { auto l = [&](int i) { return _f(i); }; return fg_InPlace(l); } // W
-// CHECK-MESSAGES: :[[@LINE-1]]:77: warning: 'fg_ClosureHeld' is declared to call the callable it is given only before it returns (DMib{{.*}}
+int fg_ClosureHeld(DMibRunsGivenFunctionInPlace CRun const &_f) { auto l = [&](int i) { return _f(i); }; return fg_InPlace(l); } // C [oracle batch p41: a local closure given by name to an in-place parameter is in place; W before]
 int fg_ClosureAlsoKept(DMibRunsGivenFunctionInPlace CRun const &_f) { return fg_InPlace(fg_KeepClosure([&](int i) { return _f(i); })); } // W
 // CHECK-MESSAGES: :[[@LINE-1]]:105: warning: 'fg_ClosureAlsoKept' is declared to call the callable it is given only before it returns ({{.*}}
 int fg_ClosureCoroutine(DMibRunsGivenFunctionInPlace CRun const &_f) { return fg_InPlace([&](int i) -> TCFuture<int> { co_return _f(i); }); } // W (a coroutine closure runs after a suspension)

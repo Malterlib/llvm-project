@@ -774,6 +774,57 @@ static const AnnotateAttr *returnsPartAnnotation(const FunctionDecl *Function);
 /// of the class that this instantiation binds to a reference type
 /// (`TCMapNode<int const &>`): the result is what a reference member refers
 /// to, which is reachable from the object, not a part of it.
+/// The template parameter \p Written is, or removes the reference of (a
+/// template named `TCRemoveReference`, `remove_reference` or
+/// `remove_reference_t`, written as an alias or as its `::type`), through the
+/// sugar of aliases; null when it is neither.
+static const TemplateTypeParmType *
+parameterOrItsReferenceRemoved(QualType Written, const ASTContext &Context) {
+  auto Removes = [](const TemplateDecl *Template) {
+    if (!Template || !Template->getIdentifier())
+      return false;
+    const StringRef Name = Template->getName();
+    return Name == "TCRemoveReference" || Name == "remove_reference" ||
+           Name == "remove_reference_t";
+  };
+  for (int Depth = 0; Depth < 12 && !Written.isNull(); ++Depth) {
+    if (const auto *Parameter = Written->getAs<TemplateTypeParmType>())
+      return Parameter;
+    if (const auto *Specialization =
+            Written->getAs<TemplateSpecializationType>()) {
+      const TemplateName Name = Specialization->getTemplateName();
+      if (Removes(Name.getAsTemplateDecl()) &&
+          !Specialization->template_arguments().empty() &&
+          Specialization->template_arguments()[0].getKind() ==
+              TemplateArgument::Type) {
+        Written = Specialization->template_arguments()[0].getAsType();
+        continue;
+      }
+    } else if (const auto *Dependent = Written->getAs<DependentNameType>()) {
+      // `typename std::remove_reference<T>::type`.
+      const NestedNameSpecifier Qualifier = Dependent->getQualifier();
+      if (Qualifier.getKind() == NestedNameSpecifier::Kind::Type)
+        if (const auto *Specialization =
+                Qualifier.getAsType()->getAs<TemplateSpecializationType>();
+            Specialization && Dependent->getIdentifier() &&
+            Dependent->getIdentifier()->getName() == "type" &&
+            Removes(Specialization->getTemplateName().getAsTemplateDecl()) &&
+            !Specialization->template_arguments().empty() &&
+            Specialization->template_arguments()[0].getKind() ==
+                TemplateArgument::Type) {
+          Written = Specialization->template_arguments()[0].getAsType();
+          continue;
+        }
+      return nullptr;
+    }
+    const QualType Next = Written.getSingleStepDesugaredType(Context);
+    if (Next == Written)
+      break;
+    Written = Next;
+  }
+  return nullptr;
+}
+
 static bool resultThroughReferenceArgument(const FunctionDecl *Function) {
   const auto *Method = dyn_cast_or_null<CXXMethodDecl>(Function);
   const auto *Specialization =
@@ -786,7 +837,8 @@ static bool resultThroughReferenceArgument(const FunctionDecl *Function) {
   QualType Written = Pattern->getReturnType();
   while (Written->isReferenceType() || Written->isPointerType())
     Written = Written->getPointeeType();
-  const auto *Parameter = Written->getAs<TemplateTypeParmType>();
+  const auto *Parameter =
+      parameterOrItsReferenceRemoved(Written, Function->getASTContext());
   const llvm::ArrayRef<TemplateArgument> Arguments =
       Specialization->getTemplateArgs().asArray();
   if (!Parameter ||
@@ -1172,6 +1224,40 @@ bool annotatedLambda(const LambdaExpr *Lambda, StringRef Kind) {
   return Has(Operator) ||
          llvm::any_of(Operator->parameters(),
                       [&](const ParmVarDecl *Parameter) { return Has(Parameter); });
+}
+
+llvm::SmallVector<const ParmVarDecl *, 4>
+declaredPointerParameters(const ValueDecl *Declared) {
+  llvm::SmallVector<const ParmVarDecl *, 4> Out;
+  const auto *Typed = dyn_cast_or_null<DeclaratorDecl>(Declared);
+  TypeLoc Loc = Typed && Typed->getTypeSourceInfo()
+                    ? Typed->getTypeSourceInfo()->getTypeLoc()
+                    : TypeLoc();
+  for (int Depth = 0; Loc && Depth < 8; ++Depth) {
+    Loc = Loc.getUnqualifiedLoc();
+    if (auto Pointer = Loc.getAs<PointerTypeLoc>())
+      Loc = Pointer.getPointeeLoc();
+    else if (auto Reference = Loc.getAs<ReferenceTypeLoc>())
+      Loc = Reference.getPointeeLoc();
+    else if (auto Member = Loc.getAs<MemberPointerTypeLoc>())
+      Loc = Member.getPointeeLoc();
+    else if (auto Paren = Loc.getAs<ParenTypeLoc>())
+      Loc = Paren.getInnerLoc();
+    else if (auto Attributed = Loc.getAs<AttributedTypeLoc>())
+      Loc = Attributed.getModifiedLoc();
+    else if (auto Typedef = Loc.getAs<TypedefTypeLoc>()) {
+      const TypedefNameDecl *Alias = Typedef.getDecl();
+      Loc = Alias && Alias->getTypeSourceInfo()
+                ? Alias->getTypeSourceInfo()->getTypeLoc()
+                : TypeLoc();
+    } else if (auto Function = Loc.getAs<FunctionProtoTypeLoc>()) {
+      for (const ParmVarDecl *Parameter : Function.getParams())
+        Out.push_back(Parameter);
+      return Out;
+    } else
+      return Out;
+  }
+  return Out;
 }
 
 bool keepsArgument(const FunctionDecl *Function, unsigned iParameter) {

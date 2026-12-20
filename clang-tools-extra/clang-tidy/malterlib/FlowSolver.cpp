@@ -2032,10 +2032,26 @@ void CFlowSolver::CImpl::call(CState &S, const FunctionDecl *Callee,
                     iArgument - Offset < Callee->getNumParams()
                 ? Callee->getParamDecl(iArgument - Offset)->getType()
                 : QualType();
+        // (D27: of a view type (ViewTypes) or a class declared an iterator
+        // (DMibEntryIterator), a member declared DMibReturnsPart() or
+        // DMibReturnsReachable() gives what the view designates, the
+        // collection it views, not the view.)
+        const auto DeclaredIterator = [&](const CXXRecordDecl *Class) {
+          for (const CXXRecordDecl *Each = Class; Each;
+               Each = dyn_cast_or_null<CXXRecordDecl>(Each->getDeclContext()))
+            for (const TagDecl *Redeclared : Each->redecls())
+              for (const auto *Annotation :
+                   Redeclared->specific_attrs<AnnotateAttr>())
+                if (Annotation->getAnnotation() == "malterlib-entry-iterator")
+                  return true;
+          return false;
+        };
         if (IR.bLentByDeclaration && Form == ECallForm::Call &&
-            iArgument == 0 && Offset == 1 && returnsPartOfObject(Callee) &&
-            isDefaultViewType(Context.getCanonicalTagType(Method->getParent()),
-                              Context)) {
+            iArgument == 0 && Offset == 1 &&
+            (returnsPartOfObject(Callee) || returnsReachableOfObject(Callee)) &&
+            (isDefaultViewType(Context.getCanonicalTagType(Method->getParent()),
+                               Context) ||
+             DeclaredIterator(Method->getParent()))) {
           // (KeptConstParameters: the object form of a view type (ViewTypes)
           // gives what the view designates, as a copy of the view does: what
           // it keeps (KeptBy of it and what holds it), never the view
@@ -2069,6 +2085,32 @@ void CFlowSolver::CImpl::call(CState &S, const FunctionDecl *Callee,
           // (KeptConstParameters: a pointer by value given of a reference to
           // a pointer of its type is that pointer's value, what it points
           // to, not the pointer: `fg_Min(pA, pB)`.)
+          Result.join(load(S, Arguments[iArgument]));
+        } else if (IR.bLentByDeclaration && Form == ECallForm::Call &&
+                   Callee && iArgument >= Offset &&
+                   iArgument - Offset < Callee->getNumParams() &&
+                   resultReachableFromParameter(Callee, iArgument - Offset) &&
+                   !returnsPartOfParameter(Callee, iArgument - Offset) &&
+                   !Arguments[iArgument].Targets.empty() &&
+                   llvm::all_of(
+                       Arguments[iArgument].Targets,
+                       [&](const CTarget Target) {
+                         // (A local pointer given by reference: what is
+                         // reachable from it is what it points to, never the
+                         // local pointer, of a result that isn't a pointer
+                         // of its own type.)
+                         if (Target.kind() != ETarget::Place ||
+                             ResultType.isNull() ||
+                             !(ResultType->isReferenceType() ||
+                               ResultType->isPointerType()))
+                           return false;
+                         const QualType Held = Places[Target.id()].Type;
+                         return !Held.isNull() && Held->isPointerType() &&
+                                Held.getCanonicalType().getUnqualifiedType() !=
+                                    ResultType->getPointeeType()
+                                        .getCanonicalType()
+                                        .getUnqualifiedType();
+                       })) {
           Result.join(load(S, Arguments[iArgument]));
         } else if (!Parameter.isNull() &&
                    (Parameter->isReferenceType() ||

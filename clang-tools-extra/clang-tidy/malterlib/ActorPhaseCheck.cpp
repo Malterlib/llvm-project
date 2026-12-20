@@ -255,19 +255,29 @@ constexpr CReliedOn ReliedOn[] = {
     {AnnotationRunsGivenFunctionToCompletion,
      "DMibRunsGivenFunctionToCompletion"}};
 
+/// Where \p Function carries one of them: on itself (\p iParameter -1) or on
+/// a parameter.
+struct CReliedAt {
+  const CReliedOn *On = nullptr;
+  int iParameter = -1;
+};
+
 void reliedOnBy(const FunctionDecl *Function,
-                llvm::SmallVectorImpl<const CReliedOn *> &Out) {
-  auto Add = [&](const Decl *Declared) {
+                llvm::SmallVectorImpl<CReliedAt> &Out) {
+  auto Add = [&](const Decl *Declared, int iParameter) {
     for (const auto *Attribute : Declared->specific_attrs<AnnotateAttr>())
       for (const CReliedOn &Each : ReliedOn)
         if (Attribute->getAnnotation() == Each.Annotation &&
-            !llvm::is_contained(Out, &Each))
-          Out.push_back(&Each);
+            llvm::none_of(Out, [&](const CReliedAt &Have) {
+              return Have.On == &Each && Have.iParameter == iParameter;
+            }))
+          Out.push_back({&Each, iParameter});
   };
   for (const Decl *Each : Function->redecls()) {
-    Add(Each);
+    Add(Each, -1);
+    unsigned i = 0;
     for (const ParmVarDecl *Parameter : cast<FunctionDecl>(Each)->parameters())
-      Add(Parameter);
+      Add(Parameter, static_cast<int>(i++));
   }
 }
 
@@ -283,7 +293,7 @@ bool declaresAnnotation(const Decl *Declared, llvm::StringRef Annotation) {
 void ActorPhaseCheck::checkLostAtConversion(const DeclRefExpr *Ref,
                                             const FunctionDecl *Function,
                                             ASTContext &Context) {
-  llvm::SmallVector<const CReliedOn *, 4> Relied;
+  llvm::SmallVector<CReliedAt, 4> Relied;
   reliedOnBy(Function, Relied);
   if (Relied.empty() || isLambdaFunction(Function))
     return;
@@ -332,6 +342,10 @@ void ActorPhaseCheck::checkLostAtConversion(const DeclRefExpr *Ref,
       Receiver = Declared;
       break;
     }
+    if (const auto *Declared = Node.get<FieldDecl>()) {
+      Receiver = Declared;
+      break;
+    }
     if (const auto *Assign = Node.get<BinaryOperator>()) {
       if (Assign->isAssignmentOp() &&
           Assign->getRHS()->IgnoreParenImpCasts() == Below->IgnoreParenImpCasts()) {
@@ -357,10 +371,20 @@ void ActorPhaseCheck::checkLostAtConversion(const DeclRefExpr *Ref,
   }
   // Not lost where the receiving declaration carries what the callers rely
   // on.
+  // (D28: a function pointer's own declaration carries the parameter
+  // annotations, parameter by parameter.)
+  const llvm::SmallVector<const ParmVarDecl *, 4> Written =
+      declaredPointerParameters(dyn_cast_or_null<ValueDecl>(Receiver));
   llvm::SmallVector<const CReliedOn *, 4> Lost;
-  for (const CReliedOn *Each : Relied)
-    if (!declaresAnnotation(Receiver, Each->Annotation))
-      Lost.push_back(Each);
+  for (const CReliedAt &Each : Relied) {
+    const bool bCarried =
+        declaresAnnotation(Receiver, Each.On->Annotation) ||
+        (Each.iParameter >= 0 &&
+         static_cast<size_t>(Each.iParameter) < Written.size() &&
+         declaresAnnotation(Written[Each.iParameter], Each.On->Annotation));
+    if (!bCarried)
+      Lost.push_back(Each.On);
+  }
   if (Lost.empty())
     return;
   diag(Ref->getBeginLoc(),

@@ -996,7 +996,24 @@ reachable is reported, the own object of a phase function is never credited
 through it, and ``DMibReturnsPart``'s verification, the collection rule and
 the const rules don't read it. On a variable, a member, a function called on
 no object or a lambda's call operator it is a misuse; on a coroutine it
-credits nothing.
+credits nothing. Also reached: what a member function that declares nowhere
+what its result comes from gives, called on the source (an external
+library's ``FirstChild()``: the rule reads such a result as designating its
+object); a pointer the source holds, reached through a forwarding reference
+(``*(*_pToRet)``); a result written through ``TCRemoveReference<T> *`` of a
+parameter an instantiation binds to a reference, which is what the stored
+reference refers to (the one ``DMibReturnsPart()`` declaration, read as
+reachable there). At the caller, a local POINTER given to such a parameter
+by reference designates what it points to reaches, never the local itself
+(a result that isn't a pointer of the local's own type). Of a class declared
+``DMibEntryIterator`` or a view type, a member declared
+``DMibReturnsReachable()`` or ``DMibReturnsPart()`` gives what the iterator
+VIEWS, the collection: a pointer to the current entry kept beyond the
+iterator's scope is no report. ``DMibReturnsPart()``'s verification also
+follows a cast from a pointer to ``void`` to an object pointer type
+(``static_cast<CContext const *>(_pContext)``): void carries no type of its
+own, the address is what was given; a cast from one object type to an
+unrelated one stays another type's bytes.
 
 Deliberate limits: a const member function is a read, also of a class with
 ``mutable`` members, unless it is a handle's giving a view that isn't const; a
@@ -1230,7 +1247,15 @@ in place": ``malterlib-coroutine-lambda-call``'s verification of a
 by reference or by copy, by a local closure that is only called is in place;
 testing the callable, a const member function or conversion that gives a number,
 keeps nothing; what is given to a function of ``InPlaceCallees``, at its
-parameters, runs there).
+parameters, runs there). A closure kept in a local and given BY NAME to a
+parameter that runs it in place or to completion (declared, or of
+``InPlaceCallees``) is in place when every use of the local is a call, such a
+giving or a capture by another closure in place; one use that keeps or returns
+it makes it leave. The callable converted to a temporary of a type-erased class
+made at the argument and bound to a parameter that runs it in place lives only
+for the call; what the class declares for that to be read is its converting
+constructor keeping the callable (``DMibKeepsArgument`` on the parameter, as
+for any holder).
 
 Collections declared DMibActorEntries
 -------------------------------------
@@ -2111,6 +2136,19 @@ rules of the checks analyse such a function as they do without this rule.
    receiving declaration (a parameter) carries the same annotation or the
    conversion goes through a function declared ``DMibDropsAnnotation``
    (``fg_Unannotated``); a function with no such declaration needs nothing.
+   The parameters written in a function pointer's own declaration (a
+   variable, data member or alias of pointer-to-function or
+   pointer-to-member-function type) carry the parameter annotations,
+   parameter by parameter: the conversion loses nothing when each annotation of
+   the function's parameters is repeated on the same parameter there
+   (``void (*m_fAlloc)(DMibKeepsArgument char const *_pFile, int _Line)``),
+   and a call through such a pointer reads them as a declared function's (an
+   argument given to a parameter declared ``DMibKeepsArgument`` is kept). A
+   result annotation can't be written on a pointer: ``DMibReturnsPart()`` and
+   the others on a variable are a misuse of their own (an attribute on the
+   declarator would name the variable, not the function type, and clang's
+   ``annotate`` can't be applied to a function type); such a function is
+   converted only through the explicit drop.
 
    A parameter declared ``DMibKeepsArgument`` whose type names a template
    parameter (``T const &`` of a generic container) keeps, at the caller,

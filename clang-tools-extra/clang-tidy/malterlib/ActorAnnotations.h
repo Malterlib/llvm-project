@@ -293,6 +293,14 @@ bool runsGivenFunction(const FunctionDecl *Function);
 /// keeps the pointer, reference or view it is given beyond the call, the
 /// object a constructor makes keeps it. Read once for each declaration.
 bool keepsArgument(const FunctionDecl *Function, unsigned iParameter);
+/// The parameters as written in the declaration of a function pointer or a
+/// pointer to member function (a variable, data member, parameter or alias of
+/// that type): their declarations carry the parameter annotations of
+/// \p Declared's own declarator (D28), the way a declared function's do. Empty
+/// when \p Declared isn't declared of such a type, or its parameters aren't
+/// written (an alias made of another type).
+llvm::SmallVector<const ParmVarDecl *, 4>
+declaredPointerParameters(const ValueDecl *Declared);
 /// Of the parameter \p iParameter of \p Callee declared `DMibKeepsArgument`:
 /// whether it keeps the object its argument designates itself, as written: a
 /// parameter whose type in the template it is instantiated from doesn't name

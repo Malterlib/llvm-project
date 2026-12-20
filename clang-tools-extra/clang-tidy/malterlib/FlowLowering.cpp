@@ -11491,6 +11491,44 @@ static const FunctionDecl *outermostFunction(const LambdaExpr *Lambda) {
 /// its call operator: through every parent (a generic lambda's
 /// specialization shares what doesn't depend on its parameters with the
 /// pattern).
+/// Whether \p Name, a name of a closure object, is given as an argument to a
+/// parameter that runs it in place or to completion (declared, or of
+/// InPlaceCallees): it doesn't leave by that giving; what the callee does
+/// with it is its own verification.
+static bool givenToInPlaceParameter(const Expr *Name, ASTContext &Context) {
+  const Expr *Given = Name;
+  for (int Depth = 0; Depth < 8; ++Depth) {
+    const auto Parents = Context.getParents(*Given);
+    if (Parents.size() != 1)
+      return false;
+    const auto *Parent = Parents[0].get<Expr>();
+    if (!Parent)
+      return false;
+    if (isa<ImplicitCastExpr, ParenExpr, MaterializeTemporaryExpr,
+            CXXBindTemporaryExpr>(Parent)) {
+      Given = Parent;
+      continue;
+    }
+    const auto *Call = dyn_cast<CallExpr>(Parent);
+    const FunctionDecl *Callee = Call ? Call->getDirectCallee() : nullptr;
+    if (!Callee)
+      return false;
+    const unsigned Offset = isa<CXXOperatorCallExpr>(Call) &&
+                                    isa<CXXMethodDecl>(Callee) &&
+                                    cast<CXXMethodDecl>(Callee)
+                                        ->isImplicitObjectMemberFunction()
+                                ? 1
+                                : 0;
+    for (unsigned k = Offset; k < Call->getNumArgs(); ++k)
+      if (Call->getArg(k) == Given)
+        return k - Offset < Callee->getNumParams() &&
+               (runsInPlaceParameter(Callee, k - Offset) ||
+                runsToCompletionParameter(Callee, k - Offset));
+    return false;
+  }
+  return false;
+}
+
 static bool calledName(const Expr *Name, ASTContext &Context,
                        unsigned Depth = 0) {
   if (Depth >= 8)
@@ -11635,6 +11673,7 @@ static CInPlaceOfFunction inPlaceOf(const FunctionDecl *Function,
       CInPlaceUse Use;
       // (Assigned to a local: a name of the closure too, whose uses decide.)
       Use.bAccepted = CaptureOf || calledName(E, Context) ||
+                      givenToInPlaceParameter(E, Context) ||
                       assignedHolder(E, Context) || assignedObject(E, Context);
       // The closures between the function the name is declared in and the
       // name.

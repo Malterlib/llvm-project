@@ -19,8 +19,7 @@ int fA2(DMibRunsGivenFunctionInPlace CRun const &_f) { [](CRun const &g) static 
 // CHECK-MESSAGES: :[[@LINE-1]]:122: warning: 'fA2' is declared to call the callable it is given only befo{{.*}}
 int fA3(DMibRunsGivenFunctionInPlace CRun const &_f) { [](CRun const &g) static { (void)fg_InPlace([&](int i) { fg_Store(g); return i; }); }(_f); return 0; } // W: given on to a callee not declared so
 // CHECK-MESSAGES: :[[@LINE-1]]:122: warning: 'fA3' is declared to call the callable it is given only befo{{.*}}
-int fA4(DMibRunsGivenFunctionInPlace CRun const &_f) { [](CRun const &g) static { auto k = [&](int i) { return g(i); }; (void)fg_InPlace(k); }(_f); return 0; } // W: the closure is held in a local first
-// CHECK-MESSAGES: :[[@LINE-1]]:93: warning: 'fA4' is declared to call the callable it is given only befo{{.*}}
+int fA4(DMibRunsGivenFunctionInPlace CRun const &_f) { [](CRun const &g) static { auto k = [&](int i) { return g(i); }; (void)fg_InPlace(k); }(_f); return 0; } // C [oracle batch p41: the closure held in a local first, then given by name to an in-place parameter; W before]
 int fA5(DMibRunsGivenFunctionInPlace CRun const &_f) { [](auto &g) static { (void)fg_InPlace([&](int i) { g_pRun = &g; return i; }); }(_f); return 0; } // W: a generic lambda's parameter
 // CHECK-MESSAGES: :[[@LINE-1]]:116: warning: 'fA5' is declared to call the callable it is given only befo{{.*}}
 

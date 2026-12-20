@@ -45,3 +45,28 @@ void f12() { fg_TakeInPlace(fg_Plain); } // C
 void fg_Runner(DMibRunsGivenFunctionInPlace NMib::NFunction::TCFunction<void ()> const &_fFunction);
 void f13() { void (*pRunner)(NMib::NFunction::TCFunction<void ()> const &) = fg_Runner; (void)pRunner; } // W
 // CHECK-MESSAGES: :[[@LINE-1]]:78: warning: 'fg_Runner' is declared DMibRunsGivenFunctionInPlace, which its callers rely on, but it is converted here{{.*}}
+
+// D28: the parameters written in a function pointer's own declaration (a variable, data member or alias of pointer type)
+// carry the parameter annotations, parameter by parameter: the conversion loses nothing when every annotation on the
+// function's parameters is repeated there, and a call through such a pointer reads them as a declared function's.
+void fg_AllocDebug(DMibKeepsArgument char const *_pFile, int _Line);
+void fg_AllocPlain(char const *_pFile, int _Line);
+struct CTable
+{
+	void (*m_fAllocDebug)(DMibKeepsArgument char const *_pFile, int _Line) = &fg_AllocDebug; // C: the same annotation on its parameter
+	void (*m_fAllocLost)(char const *_pFile, int _Line) = &fg_AllocDebug; // W
+// CHECK-MESSAGES: :[[@LINE-1]]:57: warning: 'fg_AllocDebug' is declared DMibKeepsArgument, which its callers rely on, but it is c{{.*}}
+	void (*m_fAllocPlain)(char const *_pFile, int _Line) = &fg_AllocPlain; // C
+};
+using FAlloc = void (*)(DMibKeepsArgument char const *_pFile, int _Line);
+FAlloc g_fAlias = fg_AllocDebug; // C: an alias that carries it
+void fd1(CTable &o_Table) { o_Table.m_fAllocDebug = fg_AllocDebug; } // C
+void fd2(CTable &o_Table) { o_Table.m_fAllocLost = fg_AllocDebug; } // W
+// CHECK-MESSAGES: :[[@LINE-1]]:52: warning: 'fg_AllocDebug' is declared DMibKeepsArgument, which its callers rely on, but it is c{{.*}}
+void fd3(CTable &o_Table)
+{
+	char Local[8] = {};
+	o_Table.m_fAllocDebug(Local, 1); // W: a local given to a parameter the pointer's declaration says is kept
+// CHECK-MESSAGES: :[[@LINE-1]]:24: warning: 'Local' ends with its scope, but what is kept here refers to it (given to a parameter{{.*}}
+	o_Table.m_fAllocPlain(Local, 1); // C: nothing is said
+}
