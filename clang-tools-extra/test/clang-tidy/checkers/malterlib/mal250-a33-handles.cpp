@@ -128,6 +128,7 @@ namespace NA33Handles
 			mp_pUndeclared = &Undeclared; // W: a handle the map doesn't declare
 // CHECK-MESSAGES-NEW: :[[@LINE-1]]:21: warning: 'mp_pUndeclared' is declared to point to an entry of 'mp_Undeclared' (DMibActorE{{.*}}
 			CEntry &Any = mp_ById.f_GetAny();
+// CHECK-MESSAGES-NEW: :[[@LINE-1]]:18: warning: 'mp_ById' is declared to lose entries only in Destroy, but 'f_GetAny' isn't declared to keep entries (DMibAddsEntry, DMibGivesEntry, DMibKeepsEntries) or to remove them (DMibRemovesEntries); declare it, list it (EntryGivingMethods, EntryAddingMethods, RemovingMethods), or call it in a function of those phases (names rule N1a)
 			fp_Use(Any); // W: a handle class anyone can make
 // CHECK-MESSAGES-NEW: :[[@LINE-1]]:11: warning: '_Entry' is declared to point to an entry of 'mp_ById' (DMibActorEntriesOf), but{{.*}}
 		}

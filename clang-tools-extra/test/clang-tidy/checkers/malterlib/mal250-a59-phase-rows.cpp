@@ -220,7 +220,8 @@ struct CA : NMib::NConcurrency::CActor
 		(void)mp_M.f_FindEqual(1); // C
 		(void)mp_M[1]; // C
 		(void)mp_M.f_GetLen(); // C
-		(void)mp_M.f_Xor(CMap()); // C
+		(void)mp_M.f_Xor(CMap()); // W [impl88 D17: an unclassified non-const function of a listed container; C before] was: C
+// CHECK-MESSAGES: :[[@LINE-1]]:9: warning: 'mp_M' is declared to lose entries only in Destroy, but 'f_Xor' isn't declared to keep entries (DMibAddsEntry, DMibGivesEntry, DMibKeepsEntries) or to remove them (DMibRemovesEntries); declare it, list it (EntryGivingMethods, EntryAddingMethods, RemovingMethods), or call it in a function of those phases (names rule N1a)
 		auto Copy = mp_M; // C
 		(void)Copy;
 		auto *pA = &mp_M + 0;

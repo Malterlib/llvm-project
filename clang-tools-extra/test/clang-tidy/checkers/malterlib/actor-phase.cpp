@@ -2862,6 +2862,7 @@ struct CMyActor : CActor {
   void f_Add() {
     Model::TCMap source;
     m_Items.f_ExtractAndInsert(source, source.f_FindEqual(0));
+// CHECK-MESSAGES: :[[@LINE-1]]:5: warning: 'm_Items' is declared to lose entries only in Destroy, but 'f_ExtractAndInsert' isn't declared to keep entries (DMibAddsEntry, DMibGivesEntry, DMibKeepsEntries) or to remove them (DMibRemovesEntries); declare it, list it (EntryGivingMethods, EntryAddingMethods, RemovingMethods), or call it in a function of those phases (names rule N1a)
   }
 };
 }

@@ -1452,7 +1452,9 @@ may be destroyed or moved), ``DMibGivesEntry`` (its result refers to an entry),
 entry in place), ``DMibKeepsEntries``. A parameter given an entry of another list
 that the function unlinks: ``DMibUnlinksEntry``; a parameter given a collection
 that loses entries: ``DMibRemovesEntries``. A const member function keeps
-entries unless declared otherwise. A helper declares what it does to what a
+entries unless declared otherwise; a non-const one that neither a declaration nor
+a list classifies needs authority, also on a listed container (declare it or
+list it). A helper declares what it does to what a
 parameter (on a member function: its object) designates:
 ``DMibEndsArgument``, ``DMibMovesFromArgument``, ``DMibConstructsInPlace``; its
 body isn't judged for that, each call is. ``DMibFreshStorage`` on a function: its
@@ -1498,9 +1500,9 @@ are the collection's), stays in it: no removal.
      template <typename t_CValue>
      struct DMibIntrusiveCollection TCLinkedList
      {
-       t_CValue &f_GetFirst();
-       t_CValue &f_GetLast();
-       void f_InsertAfter(DMibUnlinksEntry t_CValue *_pEntry, t_CValue &_After);
+       DMibGivesEntry t_CValue &f_GetFirst();
+       DMibGivesEntry t_CValue &f_GetLast();
+       DMibAddsEntry t_CValue &f_InsertAfter(DMibUnlinksEntry t_CValue *_pEntry, t_CValue &_After);
      };
    }
    struct CConnection

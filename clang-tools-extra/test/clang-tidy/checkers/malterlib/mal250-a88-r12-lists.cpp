@@ -90,8 +90,9 @@ namespace NL
 		void f_L14() { mp_Items.~TCMap(); } // W: destroyed
 // CHECK-MESSAGES: :[[@LINE-1]]:18: warning: 'mp_Items' is declared to lose entries only in Destroy, but it is ended here without the authority of those phases on its own object (names rule N1e)
 		void f_L15() { mp_ppSlot = mp_Pool.f_Slot(); } // W: a view of the representation kept
-// CHECK-MESSAGES: :[[@LINE-1]]:30: warning: 'mp_Pool' is declared to lose entries only in Destroy, but it is stored here into 'mp_ppSlot', which doesn't declare it DMibActorEntries; declare it, or hand it on explicitly by a function declared DMibDropsAnnotation (fg_Unannotated) (names rule N1d)
-		void f_L16() { CEntry *p = mp_Pool.f_Find(1); (void)p; } // C: an entry (L7)
+// CHECK-MESSAGES: :[[@LINE-1]]:30: warning: 'mp_Pool' is declared to lose entries only in Destroy, but 'f_Slot' isn't declared to keep entries (DMibAddsEntry, DMibGivesEntry, DMibKeepsEntries) or to remove them (DMibRemovesEntries); declare it, list it (EntryGivingMethods, EntryAddingMethods, RemovingMethods), or call it in a function of those phases (names rule N1a)
+		void f_L16() { CEntry *p = mp_Pool.f_Find(1); (void)p; } // W [impl88 D17: an unclassified non-const function of a listed container; C before] was: C: an entry (L7)
+// CHECK-MESSAGES: :[[@LINE-1]]:30: warning: 'mp_Pool' is declared to lose entries only in Destroy, but 'f_Find' isn't declared to keep entries (DMibAddsEntry, DMibGivesEntry, DMibKeepsEntries) or to remove them (DMibRemovesEntries); declare it, list it (EntryGivingMethods, EntryAddingMethods, RemovingMethods), or call it in a function of those phases (names rule N1a)
 		void f_L17() { auto Items = mp_Items; Items.f_Clear(); } // C: a copy
 		void f_L18() { mp_Items.f_FindEqual(1); } // C: a lookup
 		void f_L19() { auto It = mp_Items.f_GetIterator(); It.f_Remove(); } // W: through a handle

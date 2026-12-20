@@ -338,6 +338,7 @@ struct CApp : CPhaseActor
 		m_pCur = mp_Pool.f_FindKeyTwin(_Key); // b-accessor-key-twin C
 		m_pCur = mp_Pool.f_SlotRef(0); // b-member-slot-not-entry W
 // CHECK-MESSAGES: :[[@LINE-1]]:12: warning: 'm_pCur' is declared to point to an entry of 'mp_Pool' (DMibActorEntriesOf), but what is given to it here may not b{{.*}}
+// CHECK-MESSAGES: :[[@LINE-2]]:12: warning: 'mp_Pool' is declared to lose entries only in Destroy, but 'f_SlotRef' isn't declared to keep entries (DMibAddsEntry, DMibGivesEntry, DMibKeepsEntries) or to remove them (DMibRemovesEntries); declare it, list it (EntryGivingMethods, EntryAddingMethods, RemovingMethods), or call it in a function of those phases (names rule N1a)
 		m_pCur = mp_Pool.f_Variadic(0); // b-variadic-accessor W
 // CHECK-MESSAGES: :[[@LINE-1]]:12: warning: 'm_pCur' is declared to point to an entry of 'mp_Pool' (DMibActorEntriesOf), but what is given to it here may not b{{.*}}
 		m_pCur = mp_Pool.f_Virtual(); // b-virtual-accessor W

@@ -41,15 +41,18 @@ struct CState : CPhaseActor
 	void f_Reads()
 	{
 		auto It = mp_Pool.f_Begin();
+// CHECK-MESSAGES: :[[@LINE-1]]:13: warning: 'mp_Pool' is declared to lose entries only in Destroy, but 'f_Begin' isn't declared to keep entries (DMibAddsEntry, DMibGivesEntry, DMibKeepsEntries) or to remove them (DMibRemovesEntries); declare it, list it (EntryGivingMethods, EntryAddingMethods, RemovingMethods), or call it in a function of those phases (names rule N1a)
 		It.m_pEntry = &g_Foreign;
 		mp_Free.f_InsertLast(&*It); // W (not reported by 7424ffa413ed) a data member written
 // CHECK-MESSAGES: :[[@LINE-1]]:24: warning: 'mp_Free' is declared to hold entries of 'mp_Pool'{{.*}}
 		auto It2 = mp_Pool.f_Begin();
+// CHECK-MESSAGES: :[[@LINE-1]]:14: warning: 'mp_Pool' is declared to lose entries only in Destroy, but 'f_Begin' isn't declared to keep entries (DMibAddsEntry, DMibGivesEntry, DMibKeepsEntries) or to remove them (DMibRemovesEntries); declare it, list it (EntryGivingMethods, EntryAddingMethods, RemovingMethods), or call it in a function of those phases (names rule N1a)
 		void (NR329::TCPool<CEntry>::CIterator::*pChange)(CEntry *) = &NR329::TCPool<CEntry>::CIterator::f_Change;
 		(It2.*pChange)(&g_Foreign);
 		mp_Free.f_InsertLast(&*It2); // W (not reported by 7424ffa413ed) through a pointer to member
 // CHECK-MESSAGES: :[[@LINE-1]]:24: warning: 'mp_Free' is declared to hold entries of 'mp_Pool'{{.*}}
 		auto It3 = mp_Pool.f_Begin();
+// CHECK-MESSAGES: :[[@LINE-1]]:14: warning: 'mp_Pool' is declared to lose entries only in Destroy, but 'f_Begin' isn't declared to keep entries (DMibAddsEntry, DMibGivesEntry, DMibKeepsEntries) or to remove them (DMibRemovesEntries); declare it, list it (EntryGivingMethods, EntryAddingMethods, RemovingMethods), or call it in a function of those phases (names rule N1a)
 		auto It4 = It3;
 		(void)(It3 == It4);
 		mp_Free.f_InsertLast(&*It3); // C reads only

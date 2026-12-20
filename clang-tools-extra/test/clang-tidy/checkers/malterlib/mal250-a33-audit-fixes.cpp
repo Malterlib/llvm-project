@@ -204,6 +204,7 @@ namespace NA33AuditFixes
 // CHECK-MESSAGES-NEW: :[[@LINE-1]]:16: warning: 'mp_pCur' is declared to point to an entry of 'mp_Map' (DMibActorEntriesOf), but{{.*}}
 			}
 			auto Found = mp_Map.f_FindNode(3);
+// CHECK-MESSAGES-NEW: :[[@LINE-1]]:17: warning: 'mp_Map' is declared to lose entries only in Destroy, but 'f_FindNode' isn't declared to keep entries (DMibAddsEntry, DMibGivesEntry, DMibKeepsEntries) or to remove them (DMibRemovesEntries); declare it, list it (EntryGivingMethods, EntryAddingMethods, RemovingMethods), or call it in a function of those phases (names rule N1a)
 			mp_pCur = &*Found; // C: not a removal
 		}
 

@@ -41,8 +41,9 @@ namespace NR
 // CHECK-MESSAGES: :[[@LINE-1]]:41: warning: 'mp_pRef' is declared to lose entries only in Destroy, but a data member of it is named here, its representation (names rule N1f)
 		void f_R6() { *mp_pRef->f_Unlisted() = 0; } // W (a write through a view of its representation)
 // CHECK-MESSAGES: :[[@LINE-1]]:17: warning: 'mp_pRef' is declared to lose entries only in Destroy, but it is assigned here without the authority of those phases on its own object (names rule N1e)
+// CHECK-MESSAGES: :[[@LINE-2]]:18: warning: 'mp_pRef' is declared to lose entries only in Destroy, but 'f_Unlisted' isn't declared to keep entries (DMibAddsEntry, DMibGivesEntry, DMibKeepsEntries) or to remove them (DMibRemovesEntries); declare it, list it (EntryGivingMethods, EntryAddingMethods, RemovingMethods), or call it in a function of those phases (names rule N1a)
 		void f_R7() { mp_pKept = mp_pRef->f_Unlisted(); } // W (kept)
-// CHECK-MESSAGES: :[[@LINE-1]]:28: warning: 'mp_pRef' is declared to lose entries only in Destroy, but it is stored here into 'mp_pKept', which doesn't declare it DMibActorEntries; declare it, or hand it on explicitly by a function declared DMibDropsAnnotation (fg_Unannotated) (names rule N1d)
+// CHECK-MESSAGES: :[[@LINE-1]]:28: warning: 'mp_pRef' is declared to lose entries only in Destroy, but 'f_Unlisted' isn't declared to keep entries (DMibAddsEntry, DMibGivesEntry, DMibKeepsEntries) or to remove them (DMibRemovesEntries); declare it, list it (EntryGivingMethods, EntryAddingMethods, RemovingMethods), or call it in a function of those phases (names rule N1a)
 	};
 }
 

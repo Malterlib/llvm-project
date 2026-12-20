@@ -160,12 +160,14 @@ namespace NThroughPointer
 		void f_Copy(CMap const &_Other)
 		{
 			CMap *pMap = &mp_Map;
-			(void)pMap->f_Xor(_Other); // C (an lvalue object: a copy)
+			(void)pMap->f_Xor(_Other); // W [impl88 D17: an unclassified non-const function of a listed container; C before] was: C (an lvalue object: a copy)
+// CHECK-MESSAGES: :[[@LINE-1]]:16: warning: 'mp_Map' is declared to lose entries only in Destroy, but 'f_Xor' isn't declared to keep entries (DMibAddsEntry, DMibGivesEntry, DMibKeepsEntries) or to remove them (DMibRemovesEntries); declare it, list it (EntryGivingMethods, EntryAddingMethods, RemovingMethods), or call it in a function of those phases (names rule N1a)
 		}
 		void f_CopyReference(CMap const &_Other)
 		{
 			CMap &Map = mp_Map;
-			(void)Map.f_Xor(_Other); // C
+			(void)Map.f_Xor(_Other); // W [impl88 D17: an unclassified non-const function of a listed container; C before] was: C
+// CHECK-MESSAGES: :[[@LINE-1]]:10: warning: 'mp_Map' is declared to lose entries only in Destroy, but 'f_Xor' isn't declared to keep entries (DMibAddsEntry, DMibGivesEntry, DMibKeepsEntries) or to remove them (DMibRemovesEntries); declare it, list it (EntryGivingMethods, EntryAddingMethods, RemovingMethods), or call it in a function of those phases (names rule N1a)
 		}
 		void f_Consumed(CMap const &_Other)
 		{

@@ -41,7 +41,9 @@ namespace NL
 // CHECK-MESSAGES: :[[@LINE-1]]:16: warning: 'mp_Pool' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_W6' here without the authority of those phases on its own object (names rule N1a)
 		void f_7() { mp_Pool.f_W7(); } // W an init-capture of this
 // CHECK-MESSAGES: :[[@LINE-1]]:16: warning: 'mp_Pool' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_W7' here without the authority of those phases on its own object (names rule N1a)
-		void f_8() { mp_Pool.f_W8(); } // C a copy of the object (*this)
-		void f_9() { mp_Pool.f_W9(); } // C? held in a local, then called (not "where it is written")
+		void f_8() { mp_Pool.f_W8(); } // W [impl88 D17: an unclassified non-const function of a listed container; C before] was: C a copy of the object (*this)
+// CHECK-MESSAGES: :[[@LINE-1]]:16: warning: 'mp_Pool' is declared to lose entries only in Destroy, but 'f_W8' isn't declared to keep entries (DMibAddsEntry, DMibGivesEntry, DMibKeepsEntries) or to remove them (DMibRemovesEntries); declare it, list it (EntryGivingMethods, EntryAddingMethods, RemovingMethods), or call it in a function of those phases (names rule N1a)
+		void f_9() { mp_Pool.f_W9(); } // W [impl88 D17: an unclassified non-const function of a listed container; C before] was: C? held in a local, then called (not "where it is written")
+// CHECK-MESSAGES: :[[@LINE-1]]:16: warning: 'mp_Pool' is declared to lose entries only in Destroy, but 'f_W9' isn't declared to keep entries (DMibAddsEntry, DMibGivesEntry, DMibKeepsEntries) or to remove them (DMibRemovesEntries); declare it, list it (EntryGivingMethods, EntryAddingMethods, RemovingMethods), or call it in a function of those phases (names rule N1a)
 	};
 }

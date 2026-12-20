@@ -221,9 +221,18 @@ CListEffect localEffectOf(const CListUse &Use, const CLocalEntriesConfig &Config
   // A container that declares its element: what it doesn't declare and the
   // lists don't name isn't declared (a const function keeps entries).
   if (!Declared) {
+    // (Of a listed container, what no declaration and no list classifies:
+    // not a removing name, an iterator's, an entry giving or adding one, an
+    // element access. Its by-name default is not "harmless": it needs
+    // authority, whatever its result is and also when the result is
+    // discarded; a const one keeps the entries.)
     if (bObject && !bOperation && !Kind &&
-        Listed.Effect == EListEffect::Harmless &&
-        localAnnotatedContainer(Method->getParent()).first &&
+        Listed.Effect == EListEffect::Harmless && !Listed.bListedEntry &&
+        (localAnnotatedContainer(Method->getParent()).first ||
+         (Use.Receiver == EListReceiver::Collection &&
+          isListedContainer(Use.Collection, Context) &&
+          !entryListingOf(Method).bGivesEntry &&
+          !entryListingOf(Method).bAdds)) &&
         !Method->isConst()) {
       CListEffect Effect;
       Effect.Effect = EListEffect::NotListed;

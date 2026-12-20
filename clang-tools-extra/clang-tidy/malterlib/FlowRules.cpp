@@ -19993,12 +19993,21 @@ void CVerification::localUses() {
             Trace(Made.Source, std::string("N1a allowed ") + Reason);
             break;
           }
+          Trace(Made.Source,
+                "N1a unlisted " + Method->getQualifiedNameAsString());
           Report(Made.Source,
                  "'" + Method->getNameAsString() +
                      "' isn't declared to keep entries (DMibAddsEntry, "
                      "DMibGivesEntry, DMibKeepsEntries) or to remove them "
-                     "(DMibRemovesEntries); declare it, or call it in a "
-                     "function of those phases (names rule N1a)");
+                     "(DMibRemovesEntries); declare it, list it "
+                     "(EntryGivingMethods, EntryAddingMethods, "
+                     "RemovingMethods), or call it in a function of those "
+                     "phases (names rule N1a)");
+          // (What a function of a listed container that no list classifies
+          // gives is followed as before: a view of the representation.)
+          if (isListedContainer(
+                  Context.getCanonicalTagType(Method->getParent()), Context))
+            Gives(Method, EListEffect::Harmless, Collection);
           break;
         case EListEffect::IsCollection:
         case EListEffect::GivesUnfollowed:

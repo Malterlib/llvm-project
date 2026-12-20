@@ -111,10 +111,12 @@ namespace NB
 	{
 		DMibActorEntries(Destroy) TCPool<CE> mp_Pool;
 		CState mp_State;
-		void f_B1() { mp_Pool.f_ResetOther(mp_State); } // C (a holder given) [switch R1: a holder handed on keeps its annotation]
+		void f_B1() { mp_Pool.f_ResetOther(mp_State); } // W [impl88 D17: an unclassified non-const function of a listed container; C before] was: C (a holder given) [switch R1: a holder handed on keeps its annotation]
+// CHECK-MESSAGES: :[[@LINE-1]]:17: warning: 'mp_Pool' is declared to lose entries only in Destroy, but 'f_ResetOther' isn't declared to keep entries (DMibAddsEntry, DMibGivesEntry, DMibKeepsEntries) or to remove them (DMibRemovesEntries); declare it, list it (EntryGivingMethods, EntryAddingMethods, RemovingMethods), or call it in a function of those phases (names rule N1a)
 		void f_B2() { mp_Pool.f_Clear(); } // W (the lists: a removal from the pool)
 // CHECK-MESSAGES: :[[@LINE-1]]:17: warning: 'mp_Pool' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the authority of those phases on its own object (names rule N1a)
-		void f_B3() { mp_Pool.f_ReadOther(mp_State); } // C (a const view)
+		void f_B3() { mp_Pool.f_ReadOther(mp_State); } // W [impl88 D17: an unclassified non-const function of a listed container; C before] was: C (a const view)
+// CHECK-MESSAGES: :[[@LINE-1]]:17: warning: 'mp_Pool' is declared to lose entries only in Destroy, but 'f_ReadOther' isn't declared to keep entries (DMibAddsEntry, DMibGivesEntry, DMibKeepsEntries) or to remove them (DMibRemovesEntries); declare it, list it (EntryGivingMethods, EntryAddingMethods, RemovingMethods), or call it in a function of those phases (names rule N1a)
 		DMibActorPhase(Destroy) void f_B4() { mp_Pool.f_ResetOther(mp_State); } // C (in its phase)
 	};
 }
