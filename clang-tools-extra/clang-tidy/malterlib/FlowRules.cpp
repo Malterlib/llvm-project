@@ -20190,8 +20190,22 @@ void CVerification::localUses() {
         // collection; of the collection the entry was taken from, only when
         // that is of the function's own kind.
         const bool bLinks = unlinksEntryParameter(Target, iParameter);
+        // (A removing function takes the entry it removes by a changeable
+        // reference or pointer, `f_Remove(t_CData &)`: a parameter taking it
+        // by value, by const reference or by rvalue reference, a growth
+        // function's `f_Insert(t_CData &&)` given a moved element, takes the
+        // element's value and leaves the entry where it is.)
+        const QualType EntryParameter =
+            iParameter < Target->getNumParams()
+                ? Target->getParamDecl(iParameter)->getType()
+                : QualType();
         const bool bRemoves =
-            !bLinks && localRemovesFromReceiver(Target, Call, Config, Context);
+            !bLinks && !EntryParameter.isNull() &&
+            ((EntryParameter->isLValueReferenceType() &&
+              !EntryParameter.getNonReferenceType().isConstQualified()) ||
+             (EntryParameter->isPointerType() &&
+              !EntryParameter->getPointeeType().isConstQualified())) &&
+            localRemovesFromReceiver(Target, Call, Config, Context);
         if (!bLinks && !(bRemoves && localOwnKind(View.Declared, Target)))
           break;
         // An entry the body can't tell the collection of, given by a
