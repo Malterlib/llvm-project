@@ -15,8 +15,7 @@ struct CHolder { char *m_pData = nullptr; };
 char *g_pData = nullptr;
 // The caller.
 void c1(CHolder &o_Holder, umint _n) { umint Size = _n; o_Holder.m_pData = (char *)fg_Alloc(Size); } // C
-void c2(CHolder &o_Holder, umint _n) { umint Size = _n; o_Holder.m_pData = (char *)fg_AllocPlain(Size); } // W undeclared: the result may designate the size
-// CHECK-MESSAGES-KEPT: :[[@LINE-1]]:76: warning: 'Size' ends with its scope{{.*}}
+void c2(CHolder &o_Holder, umint _n) { umint Size = _n; o_Holder.m_pData = (char *)fg_AllocPlain(Size); } // C undeclared: a `void *` result is memory, not the size given by reference (p71, decided by the declared types)
 void c3(umint _n) { umint Size = _n; g_pData = fg_AllocP(&Size); } // C
 // The function.
 static char s_Buffer[16];

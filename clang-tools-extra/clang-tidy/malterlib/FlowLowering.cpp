@@ -10830,8 +10830,10 @@ bool runsAtScopeEnd(const LambdaExpr *Lambda, ASTContext &Context) {
   return scopeEndCall(Lambda, Context, bAsyncDestroy) != nullptr;
 }
 
+static bool holderStaysLocal(const VarDecl *Holder, ASTContext &Context);
+
 /// The local object that keeps \p Lambda (keptByLocalObject), or null.
-static const VarDecl *localKeepingObject(const LambdaExpr *Lambda,
+static const VarDecl *localKeepingObject(const Expr *Lambda,
                                          ASTContext &Context) {
   if (!Lambda)
     return nullptr;
@@ -10867,7 +10869,17 @@ static const VarDecl *localKeepingObject(const LambdaExpr *Lambda,
           // done with that object is done with it.)
           if (!KeptAt(Construct->getConstructor(), k))
             break;
-          const auto Holders = Context.getParents(*Construct);
+          // (The variable it initializes, through the cleanups of the
+          // temporaries made for its arguments.)
+          const Expr *Initializer = Construct;
+          auto Holders = Context.getParents(*Initializer);
+          for (int Up = 0; Up < 4 && Holders.size() == 1; ++Up) {
+            const auto *Cleanups = Holders[0].get<ExprWithCleanups>();
+            if (!Cleanups)
+              break;
+            Initializer = Cleanups;
+            Holders = Context.getParents(*Initializer);
+          }
           const auto *Local =
               Holders.size() == 1 ? Holders[0].get<VarDecl>() : nullptr;
           return Local && Local->hasLocalStorage() &&
@@ -10906,7 +10918,10 @@ static const VarDecl *localKeepingObject(const LambdaExpr *Lambda,
 }
 
 bool keptByLocalObject(const LambdaExpr *Lambda, ASTContext &Context) {
-  return localKeepingObject(Lambda, Context) != nullptr;
+  // (A local that is returned, moved from, copied into another object or
+  // assigned to keeps it beyond the function.)
+  const VarDecl *Keeper = localKeepingObject(Lambda, Context);
+  return Keeper && holderStaysLocal(Keeper, Context);
 }
 
 /// Whether what \p Made gives, when it is the operand of a `co_await`, is
@@ -11262,6 +11277,10 @@ enum class EInPlaceHolder {
   /// kept in a local that it only calls or captures is not made to leave by
   /// that use.
   GivenToResult,
+  /// Given to a parameter of a local closure's call operator that the closure's
+  /// body only calls (or gives to a parameter that runs it in place): in place
+  /// when that closure is (inPlaceOf's dependency).
+  GivenToClosure,
   /// The initializer of a local variable of the body it is written in, or
   /// what is assigned to one (assignedHolder).
   Local,
@@ -11344,6 +11363,14 @@ struct CInPlaceUse {
   /// The object of a call of its call operator, or captured (not by an init
   /// capture) by a closure: the closures in Within decide.
   bool bAccepted = false;
+  /// The variable naming a local closure whose call operator's parameter the
+  /// name is given to, which only calls it: the use is accepted when that
+  /// closure is in place.
+  const ValueDecl *GivenTo = nullptr;
+  /// The local object whose keeping parameter the name is given to: the use
+  /// is accepted when that object is destroyed before the closure named is
+  /// and stays local.
+  const VarDecl *KeptBy = nullptr;
   /// The closures written in the body the name is declared in whose body or
   /// capture list the name is in, outermost first.
   llvm::SmallVector<const LambdaExpr *, 2> Within;
@@ -11357,6 +11384,13 @@ struct CInPlaceOfFunction {
   /// place): what it captures leaves with it, but it doesn't make a closure
   /// of a local that it only calls or captures leave.
   llvm::DenseMap<const LambdaExpr *, bool> Referred;
+  /// Of each closure given to a local closure's parameter that is only
+  /// called: the variable naming that closure, which it is in place with.
+  llvm::DenseMap<const LambdaExpr *, const ValueDecl *> GivenTo;
+  /// Of each closure given to a keeping parameter of a LOCAL object
+  /// (keptByLocalObject): that object, which ends no later than a local
+  /// declared before it.
+  llvm::DenseMap<const LambdaExpr *, const VarDecl *> KeptBy;
   /// Of each closure held by a local (EInPlaceHolder::Local), the local
   /// variables that are names of it: the one it initializes or is assigned
   /// to, and each one a name of it is assigned to (closureHolders).
@@ -11412,6 +11446,186 @@ static bool coroutineLambda(const LambdaExpr *Lambda) {
   return false;
 }
 
+/// Whether the local \p Holder is destroyed no later than the local \p Name:
+/// declared after it in the same scope, or in a scope nested in the scope of
+/// Name after its declaration. What the holder keeps of Name can't be kept
+/// beyond it.
+static bool holderEndsBefore(const VarDecl *Holder, const ValueDecl *Name,
+                             ASTContext &Context) {
+  if (!Holder || !Name || Holder == Name)
+    return false;
+  const SourceManager &SM = Context.getSourceManager();
+  if (!SM.isBeforeInTranslationUnit(Name->getLocation(), Holder->getLocation()))
+    return false;
+  TraversalKindScope AsIs(Context, TK_AsIs);
+  // The scope a variable is declared in: the compound statement of its
+  // declaration statement (null: not found).
+  auto ScopeOf = [&](const Decl *Variable) -> const Stmt * {
+    auto Parents = Context.getParents(*Variable);
+    if (Parents.size() != 1)
+      return nullptr;
+    const auto *Declaration = Parents[0].get<DeclStmt>();
+    if (!Declaration)
+      return nullptr;
+    Parents = Context.getParents(*Declaration);
+    return Parents.size() == 1 ? Parents[0].get<Stmt>() : nullptr;
+  };
+  const Stmt *NameScope = ScopeOf(Name);
+  const Stmt *At = ScopeOf(Holder);
+  if (!NameScope || !At)
+    return false;
+  for (int Depth = 0; At && Depth < 64; ++Depth) {
+    if (At == NameScope)
+      return true;
+    const auto Parents = Context.getParents(*At);
+    At = Parents.size() == 1 ? Parents[0].get<Stmt>() : nullptr;
+  }
+  return false;
+}
+
+/// Whether the local \p Holder stays where it is: no name of it is returned,
+/// moved from, copied into another object or assigned to anything, so it ends
+/// with its scope.
+static bool holderStaysLocal(const VarDecl *Holder, ASTContext &Context) {
+  const auto *Function = dyn_cast_or_null<FunctionDecl>(Holder->getDeclContext());
+  if (!Function || !Function->getBody())
+    return false;
+  TraversalKindScope AsIs(Context, TK_AsIs);
+  struct CUses : TCVisitOnce<CUses> {
+    const VarDecl *Holder;
+    ASTContext *Context;
+    bool bStays = true;
+    bool shouldVisitImplicitCode() const { return true; }
+    bool VisitDeclRefExpr(DeclRefExpr *E) {
+      if (E->getDecl() != Holder)
+        return true;
+      const Expr *Below = E;
+      for (int Depth = 0; Depth < 8; ++Depth) {
+        const auto Parents = Context->getParents(*Below);
+        if (Parents.size() != 1) {
+          bStays = false;
+          return false;
+        }
+        const auto *Parent = Parents[0].get<Stmt>();
+        if (isa<ReturnStmt, CoreturnStmt>(Parent)) {
+          bStays = false;
+          return false;
+        }
+        if (const auto *Construct = dyn_cast_or_null<CXXConstructExpr>(Parent);
+            Construct && Construct->getConstructor()->isCopyOrMoveConstructor()) {
+          bStays = false;
+          return false;
+        }
+        if (const auto *Call = dyn_cast_or_null<CallExpr>(Parent);
+            Call && Call->isXValue()) {
+          bStays = false;
+          return false;
+        }
+        if (const auto *Cast = dyn_cast_or_null<ExplicitCastExpr>(Parent);
+            Cast && Cast->isXValue()) {
+          bStays = false;
+          return false;
+        }
+        if (const auto *Assign = dyn_cast_or_null<CXXOperatorCallExpr>(Parent);
+            Assign && Assign->getOperator() == OO_Equal &&
+            Assign->getNumArgs() == 2 && Assign->getArg(1) == Below) {
+          bStays = false;
+          return false;
+        }
+        if (!isa_and_nonnull<ImplicitCastExpr, ParenExpr, ExprWithCleanups,
+                             MaterializeTemporaryExpr, CXXBindTemporaryExpr>(
+                Parent))
+          return true;
+        Below = cast<Expr>(Parent);
+      }
+      return true;
+    }
+  } Uses;
+  Uses.Holder = Holder;
+  Uses.Context = &Context;
+  Uses.TraverseStmt(const_cast<Stmt *>(Function->getBody()));
+  return Uses.bStays;
+}
+
+static bool givenToInPlaceParameter(const Expr *Name, ASTContext &Context,
+                                    bool bResultToo = false);
+static bool calledName(const Expr *Name, ASTContext &Context,
+                       unsigned Depth = 0);
+
+namespace {
+/// Whether the parameter \p iParameter of the call operator \p Operator of a
+/// closure is only called in its body, or given to a parameter that runs it in
+/// place: the body is a part of the function that makes the closure, so what
+/// is given to that parameter is run in place, as a function declared so
+/// would run it.
+bool closureParameterOnlyCalled(const CXXMethodDecl *Operator,
+                                unsigned iParameter, ASTContext &Context) {
+  if (!Operator || !Operator->getBody() ||
+      iParameter >= Operator->getNumParams())
+    return false;
+  struct CUses : TCVisitOnce<CUses> {
+    const ParmVarDecl *Parameter;
+    ASTContext *Context;
+    unsigned nUses = 0;
+    bool bOnlyCalled = true;
+    bool shouldVisitImplicitCode() const { return true; }
+    bool VisitDeclRefExpr(DeclRefExpr *E) {
+      if (E->getDecl() != Parameter)
+        return true;
+      ++nUses;
+      if (!calledName(E, *Context) &&
+          !givenToInPlaceParameter(E, *Context, false))
+        bOnlyCalled = false;
+      return bOnlyCalled;
+    }
+  } Uses;
+  Uses.Parameter = Operator->getParamDecl(iParameter);
+  Uses.Context = &Context;
+  Uses.TraverseStmt(const_cast<Stmt *>(Operator->getBody()));
+  return Uses.bOnlyCalled && Uses.nUses > 0;
+}
+
+/// The variable naming the closure whose call operator \p Lambda, a closure
+/// written as an argument of the call, is given to when that parameter is only
+/// called in its body: the closure it is given to must be in place for it to
+/// be (closureParameterOnlyCalled); null otherwise.
+const ValueDecl *calleeClosureVariable(const Expr *Lambda,
+                                       ASTContext &Context) {
+  TraversalKindScope AsIs(Context, TK_AsIs);
+  DynTypedNode Node = DynTypedNode::create(*Lambda);
+  const Expr *Given = Lambda;
+  for (int Depth = 0; Depth < 8; ++Depth) {
+    const auto Parents = Context.getParents(Node);
+    if (Parents.size() != 1)
+      return nullptr;
+    Node = Parents[0];
+    const auto *Made = Node.get<Expr>();
+    if (const auto *Call = dyn_cast_or_null<CXXOperatorCallExpr>(Made)) {
+      if (Call->getOperator() != OO_Call || Call->getNumArgs() < 2)
+        return nullptr;
+      const auto *Method =
+          dyn_cast_or_null<CXXMethodDecl>(Call->getDirectCallee());
+      const auto *Object =
+          dyn_cast<DeclRefExpr>(Call->getArg(0)->IgnoreParenImpCasts());
+      if (!Method || !Method->getParent()->isLambda() || !Object)
+        return nullptr;
+      for (unsigned k = 1; k < Call->getNumArgs(); ++k)
+        if (Call->getArg(k) == Given)
+          return closureParameterOnlyCalled(Method, k - 1, Context)
+                     ? Object->getDecl()
+                     : nullptr;
+      return nullptr;
+    }
+    if (!Made || !isa<MaterializeTemporaryExpr, CXXBindTemporaryExpr,
+                      ImplicitCastExpr, ParenExpr, ExprWithCleanups,
+                      CXXConstructExpr, CXXFunctionalCastExpr>(Made))
+      return nullptr;
+    Given = Made;
+  }
+  return nullptr;
+}
+} // namespace
+
 /// How \p Lambda's closure object is held where it is made, and the local
 /// variable that holds it (EInPlaceHolder::Local).
 static std::pair<EInPlaceHolder, const VarDecl *>
@@ -11465,6 +11679,8 @@ inPlaceHolder(const LambdaExpr *Lambda, ASTContext &Context) {
                       ? EInPlaceHolder::GivenInPlace
                   : resultRefersToParameter(Callee, k - Offset)
                       ? EInPlaceHolder::GivenToResult
+                  : calleeClosureVariable(Lambda, Context)
+                      ? EInPlaceHolder::GivenToClosure
                       : EInPlaceHolder::None,
                   nullptr};
       return {EInPlaceHolder::None, nullptr};
@@ -11520,7 +11736,7 @@ static const FunctionDecl *outermostFunction(const LambdaExpr *Lambda) {
 /// InPlaceCallees): it doesn't leave by that giving; what the callee does
 /// with it is its own verification.
 static bool givenToInPlaceParameter(const Expr *Name, ASTContext &Context,
-                                    bool bResultToo = false) {
+                                    bool bResultToo) {
   const Expr *Given = Name;
   for (int Depth = 0; Depth < 8; ++Depth) {
     const auto Parents = Context.getParents(*Given);
@@ -11548,12 +11764,14 @@ static bool givenToInPlaceParameter(const Expr *Name, ASTContext &Context,
     }
     if (const auto *Construct = dyn_cast<CXXConstructExpr>(Parent);
         Construct && !Construct->getConstructor()->isCopyOrMoveConstructor()) {
-      bool bKept = false;
+      // (Whether its converting constructor declares that it keeps the
+      // argument (DMibKeepsArgument) or says nothing, nothing is kept beyond
+      // the object, which lives only as long as the call it is bound to a
+      // parameter of that runs it in place, as a closure written there.)
+      bool bGiven = false;
       for (unsigned k = 0; k < Construct->getNumArgs(); ++k)
-        if (Construct->getArg(k) == Given &&
-            keepsArgument(Construct->getConstructor(), k))
-          bKept = true;
-      if (!bKept)
+        bGiven = bGiven || Construct->getArg(k) == Given;
+      if (!bGiven)
         return false;
       Given = Parent;
       continue;
@@ -11580,7 +11798,7 @@ static bool givenToInPlaceParameter(const Expr *Name, ASTContext &Context,
 }
 
 static bool calledName(const Expr *Name, ASTContext &Context,
-                       unsigned Depth = 0) {
+                       unsigned Depth) {
   if (Depth >= 8)
     return false;
   const auto Parents = Context.getParents(*Name);
@@ -11725,6 +11943,16 @@ static CInPlaceOfFunction inPlaceOf(const FunctionDecl *Function,
       Use.bAccepted = CaptureOf || calledName(E, Context) ||
                       givenToInPlaceParameter(E, Context, true) ||
                       assignedHolder(E, Context) || assignedObject(E, Context);
+      if (!Use.bAccepted)
+        if (const ValueDecl *Closure = calleeClosureVariable(E, Context)) {
+          Use.bAccepted = true;
+          Use.GivenTo = Closure;
+        }
+      if (!Use.bAccepted)
+        if (const VarDecl *Keeper = localKeepingObject(E, Context)) {
+          Use.bAccepted = true;
+          Use.KeptBy = Keeper;
+        }
       // The closures between the function the name is declared in and the
       // name.
       const DeclContext *Declared = Name->getDeclContext();
@@ -11781,8 +12009,15 @@ static CInPlaceOfFunction inPlaceOf(const FunctionDecl *Function,
     const auto [Holder, Local] = inPlaceHolder(Lambda, Context);
     Result.InPlace[Lambda] = Holder != EInPlaceHolder::None &&
                              Holder != EInPlaceHolder::GivenToResult;
+    if (Holder == EInPlaceHolder::GivenToClosure)
+      Result.GivenTo[Lambda] = calleeClosureVariable(Lambda, Context);
+    if (Holder == EInPlaceHolder::None)
+      if (const VarDecl *Keeper = localKeepingObject(Lambda, Context))
+        Result.KeptBy[Lambda] = Keeper;
     Result.Referred[Lambda] = Holder == EInPlaceHolder::GivenToResult;
-    if (Holder == EInPlaceHolder::None || Holder == EInPlaceHolder::GivenToResult)
+    if (Holder == EInPlaceHolder::None ||
+        Holder == EInPlaceHolder::GivenToResult ||
+        Holder == EInPlaceHolder::GivenToClosure)
       continue;
     if (Local)
       Name(Local, Lambda);
@@ -11814,6 +12049,18 @@ static CInPlaceOfFunction inPlaceOf(const FunctionDecl *Function,
         Local && !isa<ParmVarDecl>(Local))
       for (const LambdaExpr *Lambda : Lambdas)
         Result.Holders[Lambda].push_back(Local);
+  // A closure given to a local closure's parameter it only calls is in place
+  // when that closure is: held by no local, it isn't.
+  auto GivenToInPlaceClosure = [&](const ValueDecl *Closure) {
+    const auto Found = Closure ? Names.find(Closure) : Names.end();
+    return Found != Names.end() &&
+           llvm::all_of(Found->second, [&](const LambdaExpr *Each) {
+             return Result.InPlace.lookup(Each);
+           });
+  };
+  for (const auto &[Given, Closure] : Result.GivenTo)
+    if (!GivenToInPlaceClosure(Closure))
+      Result.InPlace[Given] = false;
   if (Names.empty())
     return Result;
   CWalk Uses(Context, bPatterns, Function);
@@ -11832,9 +12079,20 @@ static CInPlaceOfFunction inPlaceOf(const FunctionDecl *Function,
       const bool bAccepted =
           llvm::all_of(It->second, [&](const CInPlaceUse &Use) {
             return Use.bAccepted &&
+                   (!Use.GivenTo || GivenToInPlaceClosure(Use.GivenTo)) &&
+                   (!Use.KeptBy ||
+                    (holderEndsBefore(Use.KeptBy, Held, Context) &&
+                     holderStaysLocal(Use.KeptBy, Context))) &&
                    llvm::none_of(Use.Within, [&](const LambdaExpr *Within) {
-                     return !Result.InPlace.lookup(Within) &&
-                            !Result.Referred.lookup(Within);
+                     if (Result.InPlace.lookup(Within) ||
+                         Result.Referred.lookup(Within))
+                       return false;
+                     // (Kept by a local object that is destroyed no later
+                     // than what is named: nothing it keeps outlives it.)
+                     const auto Keeper = Result.KeptBy.find(Within);
+                     return !(Keeper != Result.KeptBy.end() &&
+                              holderEndsBefore(Keeper->second, Held, Context) &&
+                              holderStaysLocal(Keeper->second, Context));
                    });
           });
       if (bAccepted)
@@ -11845,6 +12103,11 @@ static CInPlaceOfFunction inPlaceOf(const FunctionDecl *Function,
           bChanged = true;
         }
     }
+    for (const auto &[Given, Closure] : Result.GivenTo)
+      if (Result.InPlace[Given] && !GivenToInPlaceClosure(Closure)) {
+        Result.InPlace[Given] = false;
+        bChanged = true;
+      }
   }
   return Result;
 }

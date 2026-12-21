@@ -302,7 +302,7 @@ struct CConversion {
   const Decl *Receiver = nullptr;
   bool bConverted = true;
 };
-CConversion conversionOf(const DeclRefExpr *Ref, ASTContext &Context) {
+CConversion conversionOf(const Expr *Ref, ASTContext &Context) {
   // Called by name: a call of a declared function, no conversion.
   DynTypedNode Node = DynTypedNode::create(*Ref);
   const Expr *Below = Ref;
@@ -312,6 +312,27 @@ CConversion conversionOf(const DeclRefExpr *Ref, ASTContext &Context) {
     if (Parents.empty())
       return {nullptr, false};
     Node = Parents[0];
+    // A lambda converted to a pointer to function: the call of its conversion
+    // function is what is given on.
+    if (const auto *Access = Node.get<MemberExpr>();
+        Access && isa<CXXConversionDecl>(Access->getMemberDecl()) &&
+        Access->getBase()->IgnoreImplicit() == Below->IgnoreImplicit()) {
+      Below = Access;
+      continue;
+    }
+    if (const auto *Conversion = Node.get<CXXMemberCallExpr>();
+        Conversion &&
+        isa_and_nonnull<CXXConversionDecl>(Conversion->getMethodDecl()) &&
+        Conversion->getCallee()->IgnoreParenImpCasts() == Below) {
+      Below = Conversion;
+      continue;
+    }
+    // A designated initializer of a member: that member receives it.
+    if (const auto *Designated = Node.get<DesignatedInitExpr>()) {
+      if (Designated->size() == 1 && Designated->getDesignator(0)->isFieldDesignator())
+        Receiver = Designated->getDesignator(0)->getFieldDecl();
+      break;
+    }
     if (const auto *Call = Node.get<CallExpr>()) {
       if (Call->getCallee()->IgnoreParenImpCasts() == Ref)
         return {nullptr, false};
@@ -398,6 +419,44 @@ CConversion conversionOf(const DeclRefExpr *Ref, ASTContext &Context) {
     Below = Holder;
   }
   return {Receiver, true};
+}
+} // namespace
+
+namespace {
+/// Whether a pointer to \p Function formed at \p Site (the name of a function
+/// or a lambda converted to a pointer) is converted to a declaration that
+/// carries the DMibStaticStorage of each parameter that declares it (a pointer
+/// whose own declarator declares the parameters so, a member of an aggregate
+/// or one named by a designated initializer included), or given to a function
+/// declared DMibDropsAnnotation, the explicit drop.
+bool staticParametersCarried(const FunctionDecl *Function, const Expr *Site,
+                             ASTContext &Context) {
+  const Expr *Written = Site;
+  while (Written) {
+    Written = Written->IgnoreParenImpCasts();
+    const auto *Address = dyn_cast<UnaryOperator>(Written);
+    if (!Address || Address->getOpcode() != UO_AddrOf)
+      break;
+    Written = Address->getSubExpr();
+  }
+  if (!Function || !Written)
+    return false;
+  // The expression the conversion starts from: a name of the function, or
+  // the lambda.
+  const auto *Name = dyn_cast<DeclRefExpr>(Written);
+  if (!(Name && Name->getDecl() == Function) && !isa<LambdaExpr>(Written))
+    return false;
+  const CConversion Conversion = conversionOf(Written, Context);
+  if (!Conversion.bConverted)
+    return true;
+  const llvm::SmallVector<const ParmVarDecl *, 4> Declared =
+      declaredPointerParameters(dyn_cast_or_null<ValueDecl>(Conversion.Receiver));
+  for (unsigned i = 0; i < Function->getNumParams(); ++i)
+    if (staticStorageOfDeclaration(Function->getParamDecl(i)) &&
+        !(i < Declared.size() &&
+          declaresAnnotation(Declared[i], AnnotationStaticStorage)))
+      return false;
+  return true;
 }
 } // namespace
 
@@ -3239,35 +3298,10 @@ void ActorPhaseCheck::reportStatic(const CStaticFinding &Each,
     // parameters so carries the declaration (D28): not formed to be called
     // with what isn't verified; nor one given to a function declared
     // DMibDropsAnnotation, the explicit drop.
-    if (Each.Annotation == flow::EAnnotation::StaticStorage) {
-      const auto *Function = dyn_cast_or_null<FunctionDecl>(Each.Declared);
-      const Expr *Written = dyn_cast_or_null<Expr>(Each.Site);
-      while (Written) {
-        Written = Written->IgnoreParenImpCasts();
-        const auto *Address = dyn_cast<UnaryOperator>(Written);
-        if (!Address || Address->getOpcode() != UO_AddrOf)
-          break;
-        Written = Address->getSubExpr();
-      }
-      if (Function && Written)
-        if (const auto *Ref = dyn_cast<DeclRefExpr>(Written);
-            Ref && Ref->getDecl() == Function) {
-          const CConversion Conversion = conversionOf(Ref, Context);
-          if (!Conversion.bConverted)
-            return;
-          const llvm::SmallVector<const ParmVarDecl *, 4> Written =
-              declaredPointerParameters(
-                  dyn_cast_or_null<ValueDecl>(Conversion.Receiver));
-          bool bCarried = true;
-          for (unsigned i = 0; i < Function->getNumParams(); ++i)
-            if (staticStorageOfDeclaration(Function->getParamDecl(i)) &&
-                !(i < Written.size() &&
-                  declaresAnnotation(Written[i], AnnotationStaticStorage)))
-              bCarried = false;
-          if (bCarried)
-            return;
-        }
-    }
+    if (Each.Annotation == flow::EAnnotation::StaticStorage &&
+        staticParametersCarried(dyn_cast_or_null<FunctionDecl>(Each.Declared),
+                                dyn_cast_or_null<Expr>(Each.Site), Context))
+      return;
     if (Each.Annotation == flow::EAnnotation::ActorEntriesOf)
       diag(Each.At, "a pointer to %0, which has a parameter declared to hold "
                     "entries of a member (DMibActorEntriesOf), can call it "
@@ -3302,6 +3336,12 @@ void ActorPhaseCheck::reportStatic(const CStaticFinding &Each,
           << Each.Declared;
     return;
   case EStaticKind::PointerToLambda:
+    // (A lambda converted to a pointer whose own declarator declares the
+    // static parameters, or given to the explicit drop.)
+    if (Each.Annotation == flow::EAnnotation::StaticStorage &&
+        staticParametersCarried(dyn_cast_or_null<FunctionDecl>(Each.Declared),
+                                dyn_cast_or_null<Expr>(Each.Site), Context))
+      return;
     diag(Each.At, "a pointer to the lambda's call operator, which has a "
                   "parameter declared %0, can call it with what isn't "
                   "verified; call the lambda directly")

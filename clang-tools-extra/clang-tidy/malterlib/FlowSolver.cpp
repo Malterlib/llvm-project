@@ -2008,6 +2008,30 @@ void CFlowSolver::CImpl::call(CState &S, const FunctionDecl *Callee,
       const bool bThroughValue =
           Instruction.Op == EOp::Call &&
           static_cast<ECall>(Instruction.Kind) == ECall::Indirect;
+      // (KeptConstParameters: a pointer result, by its declared type, can't
+      // be the address of an integer, bool or enumeration given by reference
+      // (an in/out size or status) when it doesn't point to a value of that
+      // type: `void *fg_Resize(void *, umint &_Size)` gives memory, not
+      // `_Size`. The declared type decides; a result that points to the
+      // integer's own type still can be it, and a declaration that the call
+      // gives the argument back decides first.)
+      const bool bIntegerReferenceUnrelated = [&] {
+        if (!IR.bLentByDeclaration || Form != ECallForm::Call || !Callee ||
+            ResultType.isNull() || !ResultType->isPointerType() ||
+            iArgument < Shift || iArgument - Shift >= Callee->getNumParams())
+          return false;
+        const QualType Given = Callee->getParamDecl(iArgument - Shift)->getType();
+        if (!Given->isReferenceType() || Given->isDependentType())
+          return false;
+        const QualType Referent = Given.getNonReferenceType();
+        if (!(Referent->isIntegralOrEnumerationType() ||
+              Referent->isFloatingType()))
+          return false;
+        return ResultType->getPointeeType()
+                   .getCanonicalType()
+                   .getUnqualifiedType() !=
+               Referent.getCanonicalType().getUnqualifiedType();
+      }();
       const bool bRefers =
           !(IR.bLentByDeclaration && Form == ECallForm::Call &&
             (givesNothingBack(Callee, iArgument) || bThroughValue)) &&
@@ -2015,9 +2039,10 @@ void CFlowSolver::CImpl::call(CState &S, const FunctionDecl *Callee,
           // through what its type can't tell: the declaration decides.)
           ((IR.bLentByDeclaration && Form == ECallForm::Call &&
             givesArgumentBack(Callee, iArgument)) ||
-           resultMayReferToOperand(Contracts, Contract, Callee, Form,
-                                   ResultType, iArgument, Objects, Context,
-                                   Types));
+           (!bIntegerReferenceUnrelated &&
+            resultMayReferToOperand(Contracts, Contract, Callee, Form,
+                                    ResultType, iArgument, Objects, Context,
+                                    Types)));
       if (bRefers) {
         // Given through a reference or pointer to const, it comes back a
         // view that can't change it (converting to const clears Mut).
@@ -2046,9 +2071,22 @@ void CFlowSolver::CImpl::call(CState &S, const FunctionDecl *Callee,
                   return true;
           return false;
         };
+        // (Of a class declared an iterator (DMibEntryIterator), its
+        // `operator *`, `operator ->` and conversion operators give the
+        // entry it designates, as a member declared so does: what a range-for
+        // over such an iterator object takes from it, what a conversion to the
+        // entry pointer gives.)
+        const bool bIteratorAccess =
+            IR.bLentByDeclaration && Form == ECallForm::Call &&
+            iArgument == 0 && Offset == 1 && Method &&
+            (isa<CXXConversionDecl>(Method) ||
+             Method->getOverloadedOperator() == OO_Star ||
+             Method->getOverloadedOperator() == OO_Arrow) &&
+            DeclaredIterator(Method->getParent());
         if (IR.bLentByDeclaration && Form == ECallForm::Call &&
             iArgument == 0 && Offset == 1 &&
-            (returnsPartOfObject(Callee) || returnsReachableOfObject(Callee)) &&
+            (returnsPartOfObject(Callee) || returnsReachableOfObject(Callee) ||
+             bIteratorAccess) &&
             (isDefaultViewType(Context.getCanonicalTagType(Method->getParent()),
                                Context) ||
              DeclaredIterator(Method->getParent()))) {

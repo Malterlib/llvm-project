@@ -1019,7 +1019,34 @@ parameter comes back, as a result of the pointer's own type, as a pointer of
 that type (what the local holds or another one), never as the address of the
 local. A shared owner copied into an element of a container reached through a
 member, a pointer or a reference (``_pNotification->m_Watches[Id] = pWatch``)
-leaves with the copy: what it owns doesn't end with the local. At the caller, a local POINTER given to such a parameter
+leaves with the copy: what it owns doesn't end with the local. A class with a
+member declared ``DMibOwnedPart`` is an owner of what that member points to
+whatever its shape: a member function of it declared ``DMibReleasesOwned``
+gives up what it owned, which no longer ends with the owner.
+
+A closure given (written there or by name) to a parameter of a LOCAL
+closure's call operator, generic or not, is in place when that local closure is
+and its body only calls the parameter, or gives it to a parameter that runs it in
+place: the body is a part of the function. A named closure converted to a
+function object (a temporary holder made at the argument) for a parameter that
+runs it in place is in place, whether the holder's converting constructor
+declares that it keeps the argument or says nothing. What a LOCAL keeps is kept
+until it ends: a closure kept by a local object that is destroyed no later than
+what the closure captures (a local declared after it in the same scope, or in a
+scope nested in it) doesn't keep it beyond, through a closure it captures by
+reference and for one given by name; not when the holder is declared before, is
+in an enclosing scope, a global, a parameter's referent, or is returned,
+moved from, copied into another object, assigned or has its address stored.
+A pointer result of a call isn't a view of an integer, bool or enumeration
+given by reference (an in/out size or status) unless its type points to that
+type; a declaration that the call gives the argument back decides first. A
+pointer to a function whose parameters are declared ``DMibStaticStorage`` is
+carried by a member named in a designated initializer, and a lambda declared the
+same converted to a pointer is judged as a function is; a static parameter
+stored into a member declared so of another object, through a pointer, is no
+keep. A class declared ``DMibEntryIterator`` gives, by ``operator *``,
+``operator ->`` and its conversion operators, the entry it designates (what a
+range-for over an iterator object takes). At the caller, a local POINTER given to such a parameter
 by reference designates what it points to reaches, never the local itself
 (a result that isn't a pointer of the local's own type). Of a class declared
 ``DMibEntryIterator`` or a view type, a member declared

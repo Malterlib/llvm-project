@@ -4255,7 +4255,20 @@ static bool ownershipLeaves(const VarDecl *Owner, ASTContext &Context) {
   case EOwnerKind::Unique:
   case EOwnerKind::Buffer:
     break;
-  case EOwnerKind::None:
+  case EOwnerKind::None: {
+    // A class with a member declared DMibOwnedPart is an owner of what that
+    // member points to, as a unique owner is: what it gives up by a member
+    // function declared DMibReleasesOwned no longer ends with it.
+    const CXXRecordDecl *Class =
+        Owner->getType().getNonReferenceType()->getAsCXXRecordDecl();
+    bool bOwnsPart = false;
+    if (Class && Class->hasDefinition())
+      for (const FieldDecl *Field : Class->getDefinition()->fields())
+        bOwnsPart = bOwnsPart || ownedPartMember(Field);
+    if (!bOwnsPart)
+      return false;
+    break;
+  }
   case EOwnerKind::Weak:
     return false;
   }
@@ -4832,7 +4845,17 @@ void CVerification::constParameterKept(const CInstruction &Instruction,
       return false;
     if (bReturned)
       return Owner && staticStorageOfDeclaration(Owner);
-    if (!bStored || Instruction.Target.Kind != EOperand::Place ||
+    if (!bStored)
+      return false;
+    // The member it is stored into, named by a place, or by a member step on
+    // an object a pointer designates (`pPreBlock->m_pFile = _pFile`): any
+    // object's, the member's own declaration deciding.
+    if (Instruction.Target.Kind == EOperand::Register) {
+      const CInstruction *Member = definition(Instruction.Target);
+      return Member && Member->Op == EOp::Field &&
+             staticStorageOfDeclaration(Member->Declaration);
+    }
+    if (Instruction.Target.Kind != EOperand::Place ||
         Instruction.Target.Id >= IR.Places.size())
       return false;
     const CPlace &Into = Solver.place(Instruction.Target.Id);

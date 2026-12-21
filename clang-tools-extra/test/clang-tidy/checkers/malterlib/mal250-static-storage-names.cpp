@@ -43,7 +43,7 @@ void fg_Report(DMibStaticStorage char const *_pFile)
 DMibDropsAnnotation void *fg_Identity(void (*_pFunction)(char const *));
 void (*g_pCarried)(DMibStaticStorage char const *) = &fg_Report; // C: the pointer's own parameter carries it
 void (*g_pLost)(char const *) = &fg_Report; // W: lost at the conversion
-// CHECK-MESSAGES: :[[@LINE-1]]:34: warning: a pointer to 'fg_Report', which has a parameter declared to point to what has static storage duration (DMibStaticStorage{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:34: warning: a pointer to 'fg_Report', which has a parameter declared to point to what has static {{.*}}
 void fg_UseIdentity() { fg_Identity(&fg_Report); } // C: the explicit drop
 struct CTable
 {
@@ -51,7 +51,7 @@ struct CTable
 	void (*m_pLost)(char const *);
 };
 CTable g_Table = {&fg_Report, &fg_Report}; // C for the first, W for the second
-// CHECK-MESSAGES: :[[@LINE-1]]:32: warning: a pointer to 'fg_Report', which has a parameter declared to point to what has static storage duration (DMibStaticStorage{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:32: warning: a pointer to 'fg_Report', which has a parameter declared to point to what has static {{.*}}
 void fg_CallThrough(void (*_pCarried)(DMibStaticStorage char const *), void (*_pPlain)(char const *), DMibStaticStorage char const *_pStatic, char const *_pOther)
 {
 	_pCarried(_pStatic); // C
@@ -72,4 +72,41 @@ void *fg_AllocMaybe(void *_pModule, unsigned long &_Size, char const *_pFile, lo
 		_pFile = nullptr;
 	return fg_Alloc(_pModule, _Size, _pFile, _Line); // W: not null on every path
 // CHECK-MESSAGES: :[[@LINE-1]]:35: warning: '_pFile' is declared to point to what has static storage duration (DMibStaticStorage){{.*}}
+}
+
+// A pointer to a function (or a lambda converted to one) with a DMibStaticStorage parameter is clean in a DESIGNATED initializer
+// or a positional one, assigned, or converted, to a member whose declarator declares the parameter so; to one that doesn't, W.
+// A static parameter stored into a member declared DMibStaticStorage of ANOTHER object (through a pointer parameter, or a
+// pointer made from raw memory) is no keep either; into one that isn't, W.
+void *fs_AllocDebug(unsigned long _Size, DMibStaticStorage char const *_pFile);
+struct CAllocTable
+{
+	void *(*m_fAllocDebug)(unsigned long _Size, DMibStaticStorage char const *_pFile);
+	void *(*m_fAllocPlain)(unsigned long _Size, char const *_pFile);
+};
+CAllocTable g_Designated = {.m_fAllocDebug = &fs_AllocDebug}; // C: a designated initializer of a member that declares the parameter
+CAllocTable g_DesignatedPlain = {.m_fAllocPlain = &fs_AllocDebug}; // W: a member that doesn't
+// CHECK-MESSAGES: :[[@LINE-1]]:52: warning: a pointer to 'fs_AllocDebug', which has a parameter declared to point to what has sta{{.*}}
+void fg_AssignAlloc(CAllocTable &o_Table)
+{
+	o_Table.m_fAllocDebug = &fs_AllocDebug; // C
+	o_Table.m_fAllocDebug = [](unsigned long _Size, DMibStaticStorage char const *_pFile) -> void * { return fs_AllocDebug(_Size, _pFile); }; // C: a lambda declared the same, converted
+	o_Table.m_fAllocPlain = [](unsigned long _Size, DMibStaticStorage char const *_pFile) -> void * { return fs_AllocDebug(_Size, _pFile); }; // W: converted to a pointer that doesn't declare it
+// CHECK-MESSAGES: :[[@LINE-1]]:26: warning: a pointer to the lambda's call operator, which has a parameter declared DMibStaticSto{{.*}}
+}
+struct CPreBlock
+{
+	DMibStaticStorage char const *m_pFile = nullptr;
+	char const *m_pPlain = nullptr;
+};
+void fg_StoreThrough(unsigned char *_pMemory, DMibStaticStorage char const *_pFile)
+{
+	CPreBlock *pPreBlock = (CPreBlock *)(_pMemory + 16);
+	pPreBlock->m_pFile = _pFile; // C: a member declared so of an object made from raw memory
+	pPreBlock->m_pPlain = _pFile; // W: a member that isn't
+// CHECK-MESSAGES: :[[@LINE-1]]:24: warning: '_pFile' is given by pointer to const, which callers trust not to be kept beyond the {{.*}}
+}
+void fg_StoreDirect(CPreBlock *_pBlock, DMibStaticStorage char const *_pFile)
+{
+	_pBlock->m_pFile = _pFile; // C: through a pointer parameter
 }
