@@ -49,35 +49,19 @@ struct CRoot {
   const BlockExpr *Block = nullptr;
   /// Of an Objective-C method, the method.
   const ObjCMethodDecl *Method = nullptr;
-  /// Of a lambda's call operator, whether clang's parent map doesn't reach
-  /// its body: the closure type of a lambda written in an alias template or a
-  /// default template argument, which clang instantiates where only a type
-  /// names it. The lowering's walks up the syntax (the `try` blocks around a
-  /// statement, where a full expression ends) can't be made there: refused.
-  bool bUnparented = false;
 };
 
-/// The parents of \p Node: clang's parent map's, and where that has none, those
-/// of a body it doesn't reach (registerOwnParents): the body of a lambda's call
-/// operator that only a template's type names, whose closure type clang
-/// instantiates where nothing in the translation unit's syntax reaches it (a
-/// lambda in an alias template or a default template argument; one a
-/// precompiled header instantiated).
-DynTypedNodeList parentsOf(ASTContext &Context, const DynTypedNode &Node);
+/// The parents of \p Node: clang's parent map's, which the root finder gives
+/// what it doesn't reach (a closure type only a template's type names).
 template <typename NodeT>
 DynTypedNodeList parentsOf(ASTContext &Context, const NodeT &Node) {
-  return parentsOf(Context, DynTypedNode::create(Node));
+  return Context.getParents(Node);
 }
 
 /// Whether the object \p Call gives by value is a temporary consumed by the
 /// same full expression: given to a parameter that runs it in place (before the
 /// call returns, not at a scope's end), or discarded as a statement.
 bool temporaryResultConsumedInPlace(const CallExpr *Call, ASTContext &Context);
-
-/// Takes the parents of the body of \p Function, which clang's parent map
-/// doesn't reach, from a walk of it (the body, its declarations and what they
-/// contain, as the parent map's own).
-void registerOwnParents(const FunctionDecl *Function, ASTContext &Context);
 
 /// Why the flow engine leaves something out: a definition that isn't a root,
 /// a root a rule doesn't verify, a part of a root that isn't walked or named,

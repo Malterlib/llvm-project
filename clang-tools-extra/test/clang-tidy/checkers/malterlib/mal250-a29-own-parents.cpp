@@ -2,7 +2,7 @@
 
 // Assignment 29: the old engine's const condition is a walk up the parents a body has; code that only a type reaches
 // (a local class or a block of a lambda in an alias template, whose closure type only the template's type makes) has none in
-// the translation unit's parent map, and its own body's are taken (registerOwnParents): the lambda is analysed like any other,
+// the translation unit's parent map, and its own body's are added to it (ParentMapContext::addUnreachedDecl): the lambda is analysed like any other,
 // where it was refused ("not analysed") before. The object of a
 // member call on the annotated collection there is judged by the collection's sinks, as anywhere else (the old
 // engine reports nothing in this file).

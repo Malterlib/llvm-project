@@ -48,68 +48,6 @@
 namespace clang::tidy::malterlib::flow {
 
 namespace {
-/// The parents of the bodies clang's parent map doesn't reach.
-struct COwnParents {
-  llvm::DenseMap<const void *, llvm::SmallVector<DynTypedNode, 1>> Of;
-  llvm::DenseSet<const FunctionDecl *> Built;
-};
-} // namespace
-
-namespace {
-struct COwnParentsBuilder : RecursiveASTVisitor<COwnParentsBuilder> {
-  COwnParents *Own;
-  llvm::SmallVector<DynTypedNode, 16> Stack;
-  bool shouldVisitImplicitCode() const { return true; }
-  bool shouldVisitTemplateInstantiations() const { return true; }
-  bool shouldVisitLambdaBody() const { return true; }
-  bool shouldTraversePostOrder() const { return false; }
-  template <typename NodeT, typename Traverse>
-  bool visit(NodeT *Node, Traverse Walk) {
-    if (!Node)
-      return true;
-    const DynTypedNode Self = DynTypedNode::create(*Node);
-    if (!Stack.empty()) {
-      auto &Parents = Own->Of[Self.getMemoizationData()];
-      if (!llvm::is_contained(Parents, Stack.back()))
-        Parents.push_back(Stack.back());
-    }
-    Stack.push_back(Self);
-    const bool bResult = Walk();
-    Stack.pop_back();
-    return bResult;
-  }
-  bool TraverseDecl(Decl *D) {
-    return visit(D, [&] { return RecursiveASTVisitor::TraverseDecl(D); });
-  }
-  bool TraverseStmt(Stmt *S, DataRecursionQueue *Queue = nullptr) {
-    return visit(S, [&] { return RecursiveASTVisitor::TraverseStmt(S, Queue); });
-  }
-};
-} // namespace
-
-void registerOwnParents(const FunctionDecl *Function, ASTContext &Context) {
-  COwnParents &Own = astCache<COwnParents>(Context);
-  if (!Function || !Own.Built.insert(Function).second)
-    return;
-  COwnParentsBuilder Builder;
-  Builder.Own = &Own;
-  Builder.TraverseDecl(const_cast<FunctionDecl *>(Function));
-}
-
-DynTypedNodeList parentsOf(ASTContext &Context, const DynTypedNode &Node) {
-  DynTypedNodeList Parents = Context.getParents(Node);
-  if (!Parents.empty())
-    return Parents;
-  const COwnParents &Own = astCache<COwnParents>(Context);
-  if (const auto It = Own.Of.find(Node.getMemoizationData());
-      It != Own.Of.end())
-    return DynTypedNodeList(ArrayRef<DynTypedNode>(It->second));
-  return Parents;
-}
-
-
-
-namespace {
 
 /// Whether a destructor of \p Class with no exception specification
 /// computed yet is noexcept: no base's or member's destructor can throw.
@@ -9997,6 +9935,19 @@ std::vector<CRoot> rootsOf(ASTContext &Context, CExclusions *Exclusions,
         VarTemplateSpecializationDecl *Specialization) {
       return unwritten(&Specialization->getTemplateArgs());
     }
+    // A lambda's body runs where its closure is called, not where it is
+    // written: in an operand that isn't evaluated, what a lambda not called
+    // there holds is code like that of any other (a lambda written in
+    // `decltype` or a default template argument, whose closure type is used).
+    bool TraverseLambdaExpr(LambdaExpr *Lambda) {
+      const unsigned Around = InUnevaluated;
+      if (!isCalledInPlace(Lambda, Context))
+        InUnevaluated = 0;
+      const bool bDone =
+          RecursiveASTVisitor<CFinder>::TraverseLambdaExpr(Lambda);
+      InUnevaluated = Around;
+      return bDone;
+    }
     // `decltype`'s operand isn't evaluated either (a lambda written there is
     // still a root when it isn't called in place: its closure type can be
     // used).
@@ -10067,15 +10018,31 @@ std::vector<CRoot> rootsOf(ASTContext &Context, CExclusions *Exclusions,
       return true;
     }
     llvm::DenseSet<const CXXRecordDecl *> Met;
-    /// Whether clang's parent map doesn't reach \p Function's body (CRoot).
-    bool unparented(const FunctionDecl *Function) {
+    /// Gives clang's parent map what lies within \p Function, a lambda's call
+    /// operator whose body it doesn't reach: a closure type that only a
+    /// template's type names (a lambda written in an alias template or a
+    /// default template argument; what a precompiled header instantiated),
+    /// which clang instantiates where nothing in the translation unit's syntax
+    /// is. Every walk up the syntax, of the flow engine and of the checks'
+    /// helpers, then judges it as the same body anywhere else. From the
+    /// outermost function around it that is unreached too, so that what is
+    /// written in that function has its lambda expressions above it.
+    void reachBody(const FunctionDecl *Function) {
       TraversalKindScope AsIs(Context, TK_AsIs);
-      if (!Function->getBody() ||
-          !Context.getParents(*Function->getBody()).empty())
-        return false;
-      // (Its own parents are taken from a walk of the body.)
-      registerOwnParents(Function, Context);
-      return true;
+      auto Unreached = [&](const FunctionDecl *Each) {
+        return Each->getBody() &&
+               Context.getParents(*Each->getBody()).empty();
+      };
+      if (!Unreached(Function))
+        return;
+      const FunctionDecl *Outermost = Function;
+      for (const DeclContext *Around = Function->getParent(); Around;
+           Around = Around->getParent())
+        if (const auto *Enclosing = dyn_cast<FunctionDecl>(Around);
+            Enclosing && Unreached(Enclosing))
+          Outermost = Enclosing;
+      Context.getParentMapContext().addUnreachedDecl(
+          const_cast<FunctionDecl *>(Outermost));
     }
     /// Whether the traversal takes only some declarations of the translation
     /// unit (the plugin's scope: those it reports, not a precompiled
@@ -10114,7 +10081,7 @@ std::vector<CRoot> rootsOf(ASTContext &Context, CExclusions *Exclusions,
           Method && Method->getParent()->isLambda() &&
           Method->getOverloadedOperator() == OO_Call) {
         Root.Kind = ERootKind::Lambda;
-        Root.bUnparented = unparented(Function);
+        reachBody(Function);
       }
       Roots.push_back(Root);
       return true;
@@ -10152,7 +10119,7 @@ std::vector<CRoot> rootsOf(ASTContext &Context, CExclusions *Exclusions,
           Root.Kind = ERootKind::Lambda;
           Root.Function = Operator;
           Root.Lambda = Lambda;
-          Root.bUnparented = unparented(Operator);
+          reachBody(Operator);
           Roots.push_back(Root);
         }
       }
@@ -10320,16 +10287,26 @@ std::vector<CRoot> rootsOf(ASTContext &Context, CExclusions *Exclusions,
   // Such a closure captures nothing (it is written outside any function).
   // Its body is traversed then (the traversal didn't enter it): the lambdas,
   // blocks and defaults in it, and the closure types it names, each in turn.
-  for (size_t i = 0; i < Finder.Closures.size(); ++i) {
-    const CXXMethodDecl *Operator = Finder.Closures[i];
+  // One written in the body of another such closure's call operator is met by
+  // that body's traversal, with its lambda expression, so the outer one first.
+  auto Take = [&](const CXXMethodDecl *Operator, auto &&Take) -> void {
     if (Finder.Met.contains(Operator->getParent()) ||
         !Operator->doesThisDeclarationHaveABody() ||
         Finder.Seen.contains(Operator))
-      continue;
+      return;
+    if (const auto *Around = dyn_cast<CXXMethodDecl>(
+            Operator->getParent()->getDeclContext());
+        Around && Around->getParent()->isLambda())
+      Take(Around, Take);
+    if (Finder.Met.contains(Operator->getParent()) ||
+        Finder.Seen.contains(Operator))
+      return;
     Finder.function(Operator);
     if (Finder.Seen.contains(Operator))
       Finder.TraverseStmt(const_cast<Stmt *>(Operator->getBody()));
-  }
+  };
+  for (size_t i = 0; i < Finder.Closures.size(); ++i)
+    Take(Finder.Closures[i], Take);
   // The closures no traversal met, from the declaration contexts clang keeps
   // them in (a lambda's class is reached only through its lambda expression):
   // one whose call operator is used is a root like those found by type
@@ -10384,12 +10361,7 @@ std::vector<CRoot> rootsOf(ASTContext &Context, CExclusions *Exclusions,
           bUsed |= Operator->isUsed() || Finder.Seen.contains(Operator);
         if (bUsed)
           for (const CXXMethodDecl *Operator : Operators)
-            if (!Finder.Seen.contains(Operator) &&
-                Operator->doesThisDeclarationHaveABody()) {
-              Finder.function(Operator);
-              if (Finder.Seen.contains(Operator))
-                Finder.TraverseStmt(const_cast<Stmt *>(Operator->getBody()));
-            }
+            Take(Operator, Take);
         if (!bUsed)
           Finder.exclude(Class, EExclusion::NeverUsed);
         Work.push_back({Inner, bInUnused || !bUsed});
@@ -10420,12 +10392,8 @@ std::vector<CRoot> rootsOf(ASTContext &Context, CExclusions *Exclusions,
       } else if (const CXXMethodDecl *Operator = Class->getLambdaCallOperator())
         Operators.push_back(Operator);
       for (const CXXMethodDecl *Operator : Operators)
-        if (Operator->isUsed() && !Finder.Seen.contains(Operator) &&
-            Operator->doesThisDeclarationHaveABody()) {
-          Finder.function(Operator);
-          if (Finder.Seen.contains(Operator))
-            Finder.TraverseStmt(const_cast<Stmt *>(Operator->getBody()));
-        }
+        if (Operator->isUsed())
+          Take(Operator, Take);
     }
   // Every root's definition is accounted for (CExclusions::Accounted).
   if (Exclusions)
@@ -12108,6 +12076,11 @@ static const FunctionDecl *outermostFunction(const LambdaExpr *Lambda) {
     if (!Method || !Method->getParent()->isLambda())
       return Function;
     Outermost = Function;
+    // (A closure that no lambda expression above its body makes, one a type
+    // names, is written in no body: its declaration context, the function
+    // whose instantiation named it, is not where it is written.)
+    if (!lambdaOfCallOperator(Method, Method->getASTContext()))
+      return Function;
     Around = Method->getParent()->getDeclContext();
   }
 }

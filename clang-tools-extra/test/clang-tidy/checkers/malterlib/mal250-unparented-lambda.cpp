@@ -2,7 +2,7 @@
 
 // A lambda whose closure type only a template's type makes (written in an alias template, as `decltype([] { ... })`, which is how a
 // template a precompiled header instantiated looks too: clang's parent map reaches nothing of its body) is analysed like any
-// other: the parents of its body are taken from a walk of it (registerOwnParents, parentsOf), not refused as "not analysed" (p47).
+// other: clang's parent map is given what lies within it (ParentMapContext::addUnreachedDecl), so it is not refused as "not analysed" (p47).
 // A local that ends with its scope and a view of it stored where it outlives is reported there; a clean body is clean.
 // W: reported, C: clean.
 #include "malterlib-actor-phase.h"

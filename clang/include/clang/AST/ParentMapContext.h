@@ -16,6 +16,7 @@
 
 #include "clang/AST/ASTContext.h"
 #include "clang/AST/ASTTypeTraits.h"
+#include "llvm/ADT/SetVector.h"
 
 namespace clang {
 class DynTypedNodeList;
@@ -57,6 +58,13 @@ public:
   /// Clear parent maps.
   void clear();
 
+  /// Adds the parents within \p D, a declaration whose body the map doesn't
+  /// reach from the translation unit (the call operator of a closure that
+  /// clang instantiates where only a type names it, like that of a lambda
+  /// written in an alias template or in a default template argument), as the
+  /// map has them for what it reaches. Kept over clear().
+  void addUnreachedDecl(Decl *D);
+
   TraversalKind getTraversalKind() const { return Traversal; }
   void setTraversalKind(TraversalKind TK) { Traversal = TK; }
 
@@ -70,6 +78,7 @@ private:
   ASTContext &ASTCtx;
   TraversalKind Traversal = TK_AsIs;
   std::unique_ptr<ParentMap> Parents;
+  llvm::SmallSetVector<Decl *, 4> Unreached;
 };
 
 class TraversalKindScope {

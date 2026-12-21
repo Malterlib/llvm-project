@@ -102,6 +102,8 @@ class ParentMapContext::ParentMap {
 
 public:
   ParentMap(ASTContext &Ctx);
+  /// Adds the parents within \p D (ParentMapContext::addUnreachedDecl).
+  void add(Decl *D);
   ~ParentMap() {
     for (const auto &Entry : PointerParents) {
       if (auto *DTN = dyn_cast<DynTypedNode *>(Entry.second)) {
@@ -363,6 +365,9 @@ class ParentMapContext::ParentMap::ASTVisitor
 public:
   ASTVisitor(ParentMap &Map) : Map(Map) {}
 
+  /// Adds the parents within \p D, which gets none of its own.
+  void addWithin(Decl *D) { TraverseDecl(D); }
+
 private:
   friend class RecursiveASTVisitor<ASTVisitor>;
 
@@ -611,10 +616,20 @@ ParentMapContext::ParentMap::ParentMap(ASTContext &Ctx) {
   ASTVisitor(*this).TraverseAST(Ctx);
 }
 
+void ParentMapContext::ParentMap::add(Decl *D) { ASTVisitor(*this).addWithin(D); }
+
+void ParentMapContext::addUnreachedDecl(Decl *D) {
+  if (Unreached.insert(D) && Parents)
+    Parents->add(D);
+}
+
 DynTypedNodeList ParentMapContext::getParents(const DynTypedNode &Node) {
-  if (!Parents)
+  if (!Parents) {
     // We build the parent map for the traversal scope (usually whole TU), as
     // hasAncestor can escape any subtree.
     Parents = std::make_unique<ParentMap>(ASTCtx);
+    for (Decl *D : Unreached)
+      Parents->add(D);
+  }
   return Parents->getParents(getTraversalKind(), Node);
 }

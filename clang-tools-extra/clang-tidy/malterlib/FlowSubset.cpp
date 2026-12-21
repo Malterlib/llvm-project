@@ -418,6 +418,10 @@ public:
   /// While walking what runs before the object has its value (a
   /// constructor's member initializers, a default member initializer).
   bool bUnderConstruction = false;
+  /// Of a function's or a lambda's root that isn't a template's pattern: a
+  /// closure in it that clang leaves dependent isn't one of a template, and
+  /// isn't analysed with it.
+  bool bConcreteRoot = false;
   /// Refuses a variably modified \p Type at \p At, and walks its size
   /// expressions (evaluated there) for what they refer to.
   void variablyModified(QualType Type, const Stmt *At);
@@ -772,6 +776,14 @@ void CSubsetWalk::walk(const Stmt *Top) {
     // the default's root, which must be lowered too); not a block's body (a
     // root of its own).
     if (const auto *Lambda = dyn_cast<LambdaExpr>(S)) {
+      // (A closure clang leaves dependent in a function that is none: in a
+      // member function of a local class of a lambda written in a type, which
+      // clang can't generate code for either. Nothing could verify it, so the
+      // function isn't credited.)
+      if (bConcreteRoot && Lambda->getLambdaClass()->isDependentContext())
+        refuse("a lambda that clang leaves dependent, in a local class of a "
+               "lambda written in a type",
+               S);
       for (const Expr *Init : Lambda->capture_inits())
         Work.push_back({Init, false});
       // The body of the operator the call names (of a generic lambda the
@@ -954,6 +966,7 @@ CRefusal refusalOf(const CRoot &Root, ASTContext &Context,
     Owner = Root.Function;
     if (!Root.Function)
       break;
+    Walk.bConcreteRoot = !Root.Function->isDependentContext();
     for (const ParmVarDecl *Parameter : Root.Function->parameters()) {
       // A parameter's variably modified type is evaluated at the entry.
       Walk.variablyModified(Parameter->getOriginalType(), nullptr);

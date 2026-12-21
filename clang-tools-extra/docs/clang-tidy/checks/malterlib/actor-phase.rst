@@ -2300,8 +2300,8 @@ rules of the checks analyse such a function as they do without this rule.
    function-object type that the local closure only tests and calls is in
    place. A lambda whose closure type only a template's type makes (an alias
    template, a default template argument, one a precompiled header
-   instantiated) is analysed like any other: its parents are taken from a walk
-   of its body.
+   instantiated) is analysed like the same body in a plain function: clang's
+   parent map is given what lies within it.
 
    ``DMibKeepsArgument`` on a parameter of a constructor or a non-static
    member function means the object (the one constructed, the one it is
