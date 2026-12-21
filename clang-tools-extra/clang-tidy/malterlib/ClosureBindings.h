@@ -1,0 +1,106 @@
+//===----------------------------------------------------------------------===//
+//
+// Part of the LLVM Project, under the Apache License v2.0 with LLVM Exceptions.
+// See https://llvm.org/LICENSE.txt for license information.
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+//
+//===----------------------------------------------------------------------===//
+
+#ifndef LLVM_CLANG_TOOLS_EXTRA_CLANG_TIDY_MALTERLIB_CLOSUREBINDINGS_H
+#define LLVM_CLANG_TOOLS_EXTRA_CLANG_TIDY_MALTERLIB_CLOSUREBINDINGS_H
+
+#include "clang/AST/ASTContext.h"
+#include "clang/AST/DeclCXX.h"
+#include "clang/AST/ExprCXX.h"
+#include "llvm/ADT/ArrayRef.h"
+#include "llvm/ADT/SmallVector.h"
+
+/// What crosses into and out of the closures that run in place. A closure in
+/// place is a root of its own in the flow engine, and its body is a part of the
+/// body it is made in: every rule that lets something cross into one because it
+/// is in place (closureInPlace) asks here what it is there, and reports the
+/// crossing where that can't be told. A by-reference capture is the variable, a
+/// by-copy or init capture what the variable holds, a parameter what the calls
+/// give, the result what the returns give to the call it is of, also of a call
+/// of a function that runs the closure (InPlaceCallees).
+namespace clang::tidy::malterlib::flow {
+
+/// The lambda expression of the closure class \p Closure.
+const LambdaExpr *lambdaOfClosure(const CXXRecordDecl *Closure,
+                                  ASTContext &Context);
+
+/// Whether the lambda \p Closure is a part of the body it is written in
+/// (calledOnlyInPlace, or run to completion where it is called,
+/// awaitedWhereCalled): what the maker's solve gives its captures is its own;
+/// else a capture is a boundary, decided by its declaration.
+bool closureInPlace(const CXXRecordDecl *Closure, ASTContext &Context);
+
+/// A call that runs a closure's body.
+struct CClosureCall {
+  const CallExpr *Site = nullptr;
+  /// What it gives the call operator's parameters after an explicit object.
+  llvm::SmallVector<const Expr *, 4> Arguments;
+  /// Not of a function the closure is given to, whose arguments its own body
+  /// makes (unless it is one that hands on the ones after the callable).
+  bool bArgumentsTold = true;
+};
+
+/// The calls of the call operator of the closure class \p Closure in the
+/// function it is made in, wherever in it: in any spelling, in the closures
+/// written there, of a generic one in the bodies its calls instantiate.
+llvm::ArrayRef<CClosureCall> closureCalls(const CXXRecordDecl *Closure,
+                                          ASTContext &Context);
+
+/// What \p Call gives the parameter \p Parameter of the closure's call
+/// operator; null when it can't be told, or for the explicit object.
+const Expr *argumentOf(const CClosureCall &Call, const ParmVarDecl *Parameter);
+
+/// The expressions the local variable or closure parameter \p Variable can hold
+/// the value of where \p At is evaluated: its initializer, what the calls give
+/// it, and what is assigned to it anywhere in the function, in a closure and
+/// through a closure's reference parameter included. A value another assignment
+/// replaces on every way to \p At is left out.
+void heldValues(const VarDecl *Variable, const Stmt *At, ASTContext &Context,
+                llvm::SmallVectorImpl<const Expr *> &Out);
+
+/// What is assigned to \p Variable (not its initializer, nor what a call gives
+/// it) in the body of \p Function, itself.
+void valuesAssignedIn(const VarDecl *Variable, const FunctionDecl *Function,
+                      ASTContext &Context,
+                      llvm::SmallVectorImpl<const Expr *> &Out);
+
+/// The values the returns of \p Function give.
+void returnedValues(const FunctionDecl *Function,
+                    llvm::SmallVectorImpl<const Expr *> &Out);
+
+/// The call operator of a closure in place whose result \p Call gives: the one
+/// it calls, or the one given to a function of InPlaceCallees that gives back
+/// what the callable does (`std::invoke`); with the call as one of it.
+const CXXMethodDecl *resultOfClosure(const CallExpr *Call, ASTContext &Context,
+                                     CClosureCall &Through);
+
+/// Whether a call of \p Callee, a function of InPlaceCallees that runs what it
+/// is given at \p iParameter, gives that callable back (`std::for_each`): its
+/// result is of the callable's own type.
+bool givesCallableBack(const FunctionDecl *Callee, unsigned iParameter);
+
+/// \p Value without what only makes, keeps, converts, moves or forwards it.
+const Expr *withoutKeeping(const Expr *Value);
+
+/// The variables whose storage \p Value, a pointer or a reference (or with
+/// \p bPlace an lvalue), designates, or a part of it held by value: through the
+/// variables, parameters and results of closures in place it goes through. A
+/// pointer parameter of a function stands for what its caller gave.
+void designatedVariables(const Expr *Value, bool bPlace, ASTContext &Context,
+                         llvm::SmallVectorImpl<const VarDecl *> &Out,
+                         const CClosureCall *Through = nullptr,
+                         unsigned Depth = 0);
+
+/// Whether \p Owner is the call operator of a closure that runs in place within
+/// the function \p Variable is declared in (through the closures between).
+bool runsWithinFunctionOf(const Decl *Owner, const VarDecl *Variable,
+                          ASTContext &Context);
+
+} // namespace clang::tidy::malterlib::flow
+
+#endif // LLVM_CLANG_TOOLS_EXTRA_CLANG_TIDY_MALTERLIB_CLOSUREBINDINGS_H

@@ -1318,7 +1318,19 @@ place, called there or captured by it (not by an init capture, which makes a
 new variable); a closure calling itself through the local that holds it (a
 local ``TCFunction``) is in place when the whole cycle is. A lambda with an
 explicit object parameter (``this auto &&_fSelf``) is in place like any
-other, that parameter one more name of it. A coroutine lambda is in place
+other, that parameter one more name of it. What is let across the boundary of a closure
+because it is in place is judged on the other side by what it is bound to there:
+a by-reference capture is the variable, a by-copy or init capture what the
+variable holds, also what the function points it to before the closure is
+called; a parameter is what each call gives it, also a call through the
+parameter of another local closure the closure is given to; the result is what
+the returns give to that call, also to a call of a function of
+``InPlaceCallees`` that gives back what the callable does (``std::invoke``);
+a variable given to a reference parameter holds afterwards what the closure
+left in it. Where the bindings don't tell that a collection is named on the
+other side, the crossing is reported as at any boundary. A closure held by an
+init capture lives in the closure that captures it, and is in place only when
+that one is. A coroutine lambda is in place
 only where it is awaited to completion where it is called: its frame
 otherwise outlives the call that starts it. This is the one notion of "runs
 in place": ``malterlib-coroutine-lambda-call``'s verification of a
@@ -2264,7 +2276,10 @@ rules of the checks analyse such a function as they do without this rule.
    call gives of it). A store into a part of a local of what designates a
    part of that local (through accessors that declare where their result
    comes from, which give that or null and nothing else) keeps nothing
-   beyond it. A closure that
+   beyond it. The body of a closure in place is the function's: what it
+   keeps of a parameter or a local of the function that it captures, is given
+   or gives back is reported there, as the same code written in the function
+   would be. A closure that
    captures it keeps it only when it leaves: one called where it is written,
    kept in a local and only called there (also from a closure that is itself
    in place, also through its call operator named, ``f.operator ()(...)``;

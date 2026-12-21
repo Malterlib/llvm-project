@@ -8,6 +8,7 @@
 
 #include "FlowEngine.h"
 #include "ActorAnnotations.h"
+#include "ClosureBindings.h"
 #include "CoroutineUtils.h"
 #include "FlowCells.h"
 #include "ListEffects.h"
@@ -202,6 +203,29 @@ CFlowEngine::CFlowEngine(ASTContext &Context, llvm::ArrayRef<CRow> Rows,
 
 CFlowEngine::~CFlowEngine() = default;
 
+/// Whether \p Function is the call operator of a closure that runs in place and
+/// is bound to something of the body it is made in: a capture, a parameter.
+static bool partOfAnotherBody(const FunctionDecl *Function) {
+  const auto *Operator = dyn_cast_or_null<CXXMethodDecl>(Function);
+  return Operator && Operator->getParent()->isLambda() &&
+         (Operator->getNumParams() ||
+          !Operator->getParent()->captures().empty()) &&
+         closureInPlace(Operator->getParent(), Operator->getASTContext());
+}
+
+/// Whether a call of \p Function can give what a closure in place gives back
+/// (resultOfClosure).
+static bool canGiveClosureResult(const FunctionDecl *Function) {
+  if (const auto *Method = dyn_cast_or_null<CXXMethodDecl>(Function);
+      Method && Method->getParent()->isLambda())
+    return Method->getReturnType()->isReferenceType() ||
+           Method->getReturnType()->isPointerType();
+  for (unsigned i = 0; Function && i < Function->getNumParams(); ++i)
+    if (listedInPlaceCallee(Function, i))
+      return true;
+  return false;
+}
+
 /// Whether the axiom of RULES §0 (EAnnotation::KeepsArgument) has \p Root:
 /// a function (or a lambda's call operator) with a parameter it is checked
 /// on, or one that ends with its scope (a parameter by value, a local of its
@@ -219,6 +243,10 @@ static bool keptArgumentScoped(const CRoot &Root) {
                      return carries(Parameter, EAnnotation::KeepsArgument) ||
                             shortLivedLocal(Parameter);
                    }))
+    return true;
+  // A closure that runs in place is a part of the body it is made in: what it
+  // captures and is given is that body's.
+  if (partOfAnotherBody(Root.Function))
     return true;
   const Stmt *Body = Root.Function->getBody();
   llvm::SmallVector<const Stmt *, 32> Work;
@@ -238,7 +266,7 @@ static bool keptArgumentScoped(const CRoot &Root) {
       Callee = Construct->getConstructor();
     if (Callee)
       for (unsigned k = 0; k <= Callee->getNumParams(); ++k)
-        if (givesArgumentBack(Callee, k) ||
+        if (givesArgumentBack(Callee, k) || canGiveClosureResult(Callee) ||
             (k < Callee->getNumParams() && keepsArgument(Callee, k)))
           return true;
     if (const auto *Declared = dyn_cast<DeclStmt>(At))
@@ -647,7 +675,15 @@ static bool constParameterCanBeKept(const CFunctionIR &IR) {
     return false;
   const QualType Result = Function->getReturnType();
   const bool bGivesView = Result->isReferenceType() || Result->isPointerType();
-  if (llvm::none_of(Function->parameters(), [](const ParmVarDecl *Parameter) {
+  bool bClosureResult = false;
+  for (const CBlock &Block : IR.Blocks)
+    for (const CInstruction &Made : Block.Instructions)
+      bClosureResult = bClosureResult ||
+                       (Made.Op == EOp::Call &&
+                        canGiveClosureResult(
+                            dyn_cast_or_null<FunctionDecl>(Made.Declaration)));
+  if (!bClosureResult && !partOfAnotherBody(Function) &&
+      llvm::none_of(Function->parameters(), [](const ParmVarDecl *Parameter) {
         return carries(Parameter, EAnnotation::KeepsArgument);
       }))
     // (A class by value can hold a view of a local: of a call whose result

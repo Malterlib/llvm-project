@@ -514,7 +514,9 @@ through a recognised move or forward, may only be called, or given to a
 parameter declared the same; storing it, returning it, copying it into a local
 or a closure that leaves, capturing it by reference in a lambda that isn't
 called in place, or giving it to any other parameter is reported where it is
-done. A closure written at an argument bound to such a parameter is judged by
+done. A function of ``InPlaceCallees`` that gives the callable back
+(``std::for_each``) gives the same callable: called or dropped it is fine,
+stored or returned it is reported. A closure written at an argument bound to such a parameter is judged by
 :doc:`malterlib-actor-phase <actor-phase>`'s entries rule as a lambda called in
 place there: its captures of the caller's locals keep what they hold, unless
 something in the caller or the closure can remove from the collection the entry

@@ -12265,9 +12265,16 @@ static CInPlaceOfFunction inPlaceOf(const FunctionDecl *Function,
       for (unsigned i = 0; i < E->capture_size(); ++i) {
         const LambdaCapture *Capture = E->capture_begin() + i;
         if (E->isInitCapture(Capture)) {
-          // (A new variable made of it: a name not called.)
+          // (A new variable made of it: a name not called. It lives as long
+          // as this closure does, which must be in place for it to be.)
           if (!TraverseDecl(Capture->getCapturedVar()))
             return false;
+          if (Names && Names->contains(Capture->getCapturedVar())) {
+            CInPlaceUse Held;
+            Held.bAccepted = true;
+            Held.Within.push_back(E);
+            Uses[Capture->getCapturedVar()].push_back(std::move(Held));
+          }
           continue;
         }
         if (Expr *Init = E->capture_init_begin()[i]) {

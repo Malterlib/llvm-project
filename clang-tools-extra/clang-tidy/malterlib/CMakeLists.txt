@@ -14,6 +14,7 @@ add_clang_library(clangTidyMalterlibModule STATIC
   CastAwayConstCheck.cpp
   CastAwayConstClassifier.cpp
   CheckedAccess.cpp
+  ClosureBindings.cpp
   CoawaitPrecedenceCheck.cpp
   ConceptualPrefixCheck.cpp
   ContinueRunningOnActorCheck.cpp
