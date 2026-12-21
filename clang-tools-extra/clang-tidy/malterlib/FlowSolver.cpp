@@ -2086,6 +2086,20 @@ void CFlowSolver::CImpl::call(CState &S, const FunctionDecl *Callee,
           // a pointer of its type is that pointer's value, what it points
           // to, not the pointer: `fg_Min(pA, pB)`.)
           Result.join(load(S, Arguments[iArgument]));
+        } else if (IR.bLentByDeclaration && !Parameter.isNull() &&
+                   !ResultType.isNull() && Parameter->isPointerType() &&
+                   Parameter->getPointeeType()->isPointerType() &&
+                   ResultType->isPointerType() &&
+                   Parameter->getPointeeType()
+                           .getCanonicalType()
+                           .getUnqualifiedType() ==
+                       ResultType.getCanonicalType().getUnqualifiedType()) {
+          // (KeptConstParameters: a pointer to a pointer of the result's own
+          // type, what a call that fills or makes one is given the address
+          // of (`pExtension = fg_Create(&pExtension)`), gives a pointer of
+          // that type, which is what the slot holds or another one, never
+          // the address of the slot, which is not of the result's type.)
+          Result.join(load(S, Arguments[iArgument]));
         } else if (IR.bLentByDeclaration && Form == ECallForm::Call &&
                    Callee && iArgument >= Offset &&
                    iArgument - Offset < Callee->getNumParams() &&

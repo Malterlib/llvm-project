@@ -6700,6 +6700,9 @@ static bool canReferBack(QualType Type, const ASTContext &Context,
     return withStack([&] { return canReferBack(Type, Context, Seen); });
   // A reference refers back, also a reference member, which stripping the
   // reference would hide.
+  // (A pointer or reference to a function is code, never a view of an object.)
+  if (Type->isFunctionPointerType() || Type->isFunctionReferenceType())
+    return false;
   if (Type->isReferenceType())
     return true;
   while (const ArrayType *Array = Type->getAsArrayTypeUnsafe())

@@ -4293,10 +4293,33 @@ static bool ownershipLeaves(const VarDecl *Owner, ASTContext &Context) {
       if (const auto *Assign = dyn_cast<CXXOperatorCallExpr>(At)) {
         if (Assign->getOperator() != OO_Equal || Assign->getNumArgs() != 2)
           return false;
+        // (Into what it is reached through: a member, an element of one
+        // `m_Watches[Descriptor] = pWatch`, a subscript or an accessor of
+        // such, a dereference; or a variable that isn't local.)
         const Expr *Into = Assign->getArg(0)->IgnoreParenImpCasts();
-        if (isa<MemberExpr>(Into))
-          return true;
-        const auto *Named = dyn_cast<DeclRefExpr>(Into);
+        for (int Step = 0; Into && Step < 8; ++Step) {
+          if (isa<MemberExpr, UnaryOperator>(Into))
+            return true;
+          if (const auto *Subscript = dyn_cast<ArraySubscriptExpr>(Into)) {
+            Into = Subscript->getBase()->IgnoreParenImpCasts();
+            continue;
+          }
+          if (const auto *Call = dyn_cast<CXXOperatorCallExpr>(Into);
+              Call && Call->getNumArgs() > 0 &&
+              (Call->getOperator() == OO_Subscript ||
+               Call->getOperator() == OO_Star ||
+               Call->getOperator() == OO_Arrow)) {
+            Into = Call->getArg(0)->IgnoreParenImpCasts();
+            continue;
+          }
+          if (const auto *Call = dyn_cast<CXXMemberCallExpr>(Into);
+              Call && Call->getImplicitObjectArgument()) {
+            Into = Call->getImplicitObjectArgument()->IgnoreParenImpCasts();
+            continue;
+          }
+          break;
+        }
+        const auto *Named = dyn_cast_or_null<DeclRefExpr>(Into);
         const auto *Variable =
             Named ? dyn_cast<VarDecl>(Named->getDecl()) : nullptr;
         return Variable && !Variable->hasLocalStorage();
@@ -4649,6 +4672,11 @@ void CVerification::constParameterKept(const CInstruction &Instruction,
     const auto *Function = dyn_cast_or_null<FunctionDecl>(IR.Owner);
     if (!Function || (!Function->getReturnType()->isReferenceType() &&
                       !Function->getReturnType()->isPointerType()))
+      return;
+    // A pointer to a function is code with static storage duration, never a
+    // view of an object: nothing it is read from ends with that object.
+    if (Function->getReturnType()->isFunctionPointerType() ||
+        Function->getReturnType()->isFunctionReferenceType())
       return;
     bReturned = true;
     break;

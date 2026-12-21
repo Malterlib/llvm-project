@@ -127,7 +127,10 @@ from, followed on through the integer (and through any cast on the way) to its
 root, also through a bit cast of the integer and a statement expression's
 value, and judged at the levels the root's own type has const: integer
 arithmetic in which exactly one operand is made from a pointer is that pointer
-(a tag, an alignment, an offset), whatever the other operand is; an integer
+(a tag, an alignment, an offset), whatever the other operand is; the result of
+a function declared to give back what exactly one of its integer parameters is
+(``DMibForwardsArgument`` or ``DMibReturnsPart()`` on it: an alignment helper)
+is that argument, as the arithmetic written out is; an integer
 declared ``DMibCastsAwayConst`` is such a pointer operand too; an operand whose
 outermost operation is a mask with an integer constant below 4096 (``x & 1``) is
 a tag, not a pointer operand, so ``(T *)((umint(old) & 1) | umint(new))`` is

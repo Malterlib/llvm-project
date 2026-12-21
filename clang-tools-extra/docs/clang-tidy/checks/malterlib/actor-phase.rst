@@ -1011,7 +1011,15 @@ call declared ``DMibReturnsPart()`` (``operator ()(...).m_Value`` of a result
 struct that refers into the object's arrays) designates a part when every
 source the call is declared to give a part of is one. A round trip through a
 base class gives back the same designation: an element of an array stays one.
-An `#embed` is an array of numbers and is analysed. At the caller, a local POINTER given to such a parameter
+An `#embed` is an array of numbers and is analysed. A pointer to a function
+is code with static storage duration, never a view of an object: returning one
+read from what a parameter given by pointer to const designates is no return of
+the argument. The address of a local pointer given to a pointer-to-pointer
+parameter comes back, as a result of the pointer's own type, as a pointer of
+that type (what the local holds or another one), never as the address of the
+local. A shared owner copied into an element of a container reached through a
+member, a pointer or a reference (``_pNotification->m_Watches[Id] = pWatch``)
+leaves with the copy: what it owns doesn't end with the local. At the caller, a local POINTER given to such a parameter
 by reference designates what it points to reaches, never the local itself
 (a result that isn't a pointer of the local's own type). Of a class declared
 ``DMibEntryIterator`` or a view type, a member declared

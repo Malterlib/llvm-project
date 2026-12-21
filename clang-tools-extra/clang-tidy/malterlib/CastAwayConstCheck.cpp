@@ -3548,10 +3548,31 @@ void CCastAwayConstAnalysis::integerTerms(const Expr *I,
       Integer(nullptr);
     }
     return;
-  case castaway::EKind::FunctionCall:
+  case castaway::EKind::FunctionCall: {
+    // A function whose result is declared to be what exactly one of its
+    // parameters is (DMibReturnsPart, DMibForwardsArgument: an alignment
+    // helper on an integer made from a pointer): that argument, as the
+    // arithmetic written out would be.
+    const auto *Call = cast<CallExpr>(I);
+    if (const FunctionDecl *Callee = Call->getDirectCallee();
+        Callee && !declaredInteger(Callee) && I->getType()->isIntegralType(Context)) {
+      const Expr *Source = nullptr;
+      unsigned nSources = 0;
+      for (unsigned k = 0; k < Callee->getNumParams() && k < Call->getNumArgs();
+           ++k)
+        if (resultRefersToParameter(Callee, k)) {
+          Source = Call->getArg(k);
+          ++nSources;
+        }
+      if (nSources == 1) {
+        integerTerms(Source, Alternatives, Depth + 1, Top, Narrowed);
+        return;
+      }
+    }
     // A function result declared so (Result).
-    Integer(cast<CallExpr>(I)->getDirectCallee());
+    Integer(Call->getDirectCallee());
     return;
+  }
   CASES_INITIALIZATION_NO_VALUE:
   case castaway::EKind::CompoundLiteral:
   case castaway::EKind::Construction:
