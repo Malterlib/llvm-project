@@ -23,5 +23,4 @@ void fb3(DMibAdvancesWithin char const *&_pParse) { auto Address = (unsigned lon
 // CHECK-MESSAGES: :[[@LINE-1]]:102: warning: '_pParse' is declared DMibAdvancesWithin, but what is stored into it here may not be within what it held when 'fb3' was called{{.*}}
 void fb4(DMibAdvancesWithin wchar_t const *&_pParse) { auto *pParse = (unsigned short const *)_pParse; ++pParse; _pParse = (wchar_t const *)pParse; } // W: wchar_t is not a one byte character type
 // CHECK-MESSAGES: :[[@LINE-1]]:124: warning: '_pParse' is declared DMibAdvancesWithin, but what is stored into it here may not be within what it held when 'fb4' was called{{.*}}
-void fb5(DMibAdvancesWithin char16_t const *&_pParse) { auto *pParse = (unsigned short const *)_pParse; ++pParse; _pParse = (char16_t const *)pParse; } // W: char16_t is not a one byte character type
-// CHECK-MESSAGES: :[[@LINE-1]]:125: warning: '_pParse' is declared DMibAdvancesWithin, but what is stored into it here may not be within what it held when 'fb5' was called{{.*}}
+void fb5(DMibAdvancesWithin char16_t const *&_pParse) { auto *pParse = (unsigned short const *)_pParse; ++pParse; _pParse = (char16_t const *)pParse; } // C: char16_t and unsigned short are the same size (same-size characters, ownBytes)

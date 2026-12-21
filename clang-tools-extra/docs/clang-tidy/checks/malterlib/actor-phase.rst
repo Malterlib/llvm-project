@@ -2286,6 +2286,23 @@ rules of the checks analyse such a function as they do without this rule.
    leaves reads these declarations in one place. The callee side is
    trusted too.
 
+   A function object whose converting constructor is declared
+   ``DMibKeepsArgument`` and that is made as a temporary and given to a
+   keeping parameter of a local object (a vector's insert, a parameters
+   object's constructor) is kept by that local, which ends no later than what
+   the closure captures when it is declared after it. A free function with
+   such a parameter whose result (a class by value) can hold a view gives the
+   argument to the result: a result that is a temporary the same full
+   expression consumes (given to a parameter that runs it in place, or
+   discarded) ends with the expression. The address of a closure given to a
+   pointer or reference to const that isn't declared to keep it is a use that
+   keeps nothing. A closure given to a local closure's parameter of a declared
+   function-object type that the local closure only tests and calls is in
+   place. A lambda whose closure type only a template's type makes (an alias
+   template, a default template argument, one a precompiled header
+   instantiated) is analysed like any other: its parents are taken from a walk
+   of its body.
+
    ``DMibKeepsArgument`` on a parameter of a constructor or a non-static
    member function means the object (the one constructed, the one it is
    called on) keeps the argument for as long as it lives. At the caller, an

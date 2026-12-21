@@ -290,7 +290,7 @@ static const Stmt *expectedTry(const CFunctionIR &IR, ASTContext &Context,
     if (From) {
       DynTypedNode Previous = DynTypedNode::create(*From);
       for (DynTypedNode Node = Previous;;) {
-        const auto Parents = Context.getParents(Node);
+        const auto Parents = parentsOf(Context, Node);
         if (Parents.empty())
           break;
         Previous = Node;
@@ -360,7 +360,7 @@ static bool isWithin(const CFunctionIR &IR, ASTContext &Context,
       for (DynTypedNode Node = DynTypedNode::create(*From);;) {
         if (Node.get<Stmt>() == Block)
           return true;
-        const auto Parents = Context.getParents(Node);
+        const auto Parents = parentsOf(Context, Node);
         if (Parents.empty() || Node.get<FunctionDecl>() ||
             Node.get<BlockDecl>() || Node.get<ObjCMethodDecl>() ||
             Node.get<TranslationUnitDecl>())

@@ -2021,11 +2021,26 @@ void CFlowSolver::CImpl::call(CState &S, const FunctionDecl *Callee,
             iArgument < Shift || iArgument - Shift >= Callee->getNumParams())
           return false;
         const QualType Given = Callee->getParamDecl(iArgument - Shift)->getType();
-        if (!Given->isReferenceType() || Given->isDependentType())
+        if (Given->isDependentType())
           return false;
-        const QualType Referent = Given.getNonReferenceType();
+        // (Of a pointer parameter the out parameter form, `int *o_pExact`,
+        // `&Status`: of one integer, bool, enumeration or number, not a
+        // buffer of characters or bytes, whose elements a result may well
+        // point into.)
+        if (!Given->isReferenceType() &&
+            !(Given->isPointerType() &&
+              !Given->getPointeeType()->isCharType() &&
+              !Given->getPointeeType()->isChar8Type() &&
+              !Given->getPointeeType()->isStdByteType()))
+          return false;
+        const QualType Referent = Given->isPointerType()
+                                      ? Given->getPointeeType()
+                                      : Given.getNonReferenceType();
         if (!(Referent->isIntegralOrEnumerationType() ||
-              Referent->isFloatingType()))
+              Referent->isFloatingType()) ||
+            (Given->isPointerType() &&
+             (Referent->isWideCharType() || Referent->isChar16Type() ||
+              Referent->isChar32Type())))
           return false;
         return ResultType->getPointeeType()
                    .getCanonicalType()

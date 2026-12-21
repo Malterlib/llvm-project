@@ -728,6 +728,12 @@ bool staticStorageOfDeclaration(const Decl *D);
 /// where it is a misuse (staticStorageMisuse), which credits nothing.
 bool staticStorageStated(const Decl *D);
 
+/// Whether \p D is a parameter of an instantiation of a forwarding function
+/// (a forwarding reference passed on only by `fg_Forward`) every use of which
+/// is given to a parameter that is declared DMibStaticStorage (or itself
+/// forwarded so): by the declaration of what it is forwarded to.
+bool forwardsStaticStorage(const Decl *D);
+
 /// Whether \p D is a reference parameter of a non-static member function of
 /// an actor class, which an actor call binds to the copy it makes: where
 /// `DMibStaticStorage` is a misuse (staticStorageMisuse).

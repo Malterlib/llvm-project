@@ -66,3 +66,24 @@ void fg_LocalClosureLeaves(int _Value)
 // CHECK-MESSAGES: :[[@LINE-2]]:9: warning: '_Value' ends with its scope, but a view of it (its address, a reference to it or to {{.*}}
 // CHECK-MESSAGES: :[[@LINE-3]]:9: warning: 'fWait' ends with its scope, but a view of it (its address, a reference to it or to a{{.*}}
 }
+
+// A parameter of a declared function-object type (`TCFunction<...> const &`, not `auto &&`) that the local closure only tests
+// (`if (_fUpdate)`) and calls: the closure converted to it is in place too. Kept in a variable, it leaves.
+using FUpdate = NMib::NFunction::TCFunction<void (int)>;
+int fg_FunctionObjectParameter(int _Value)
+{
+	int Result = 0;
+	auto fUpdate = [&](FUpdate const &_fUpdate) -> int { if (_fUpdate) _fUpdate(_Value); return Result; };
+	int Earlier = _Value + 1;
+	return fUpdate([&](int _V) { Result = _V + Earlier; }); // C: only tested and called
+}
+inline FUpdate g_fUpdate;
+int fg_FunctionObjectKept(int _Value)
+{
+	int Result = 0;
+	auto fUpdate = [&](FUpdate const &_fUpdate) -> int { if (_fUpdate) g_fUpdate = _fUpdate; return Result; };
+	int Earlier = _Value + 1;
+	return fUpdate([&](int _V) { Result = _V + Earlier; }); // W: the local closure keeps it
+// CHECK-MESSAGES: :[[@LINE-1]]:18: warning: 'Earlier' ends with its scope, but a view of it (its address, a reference to it or to{{.*}}
+// CHECK-MESSAGES: :[[@LINE-2]]:18: warning: 'Result' ends with its scope, but a view of it (its address, a reference to it or to {{.*}}
+}

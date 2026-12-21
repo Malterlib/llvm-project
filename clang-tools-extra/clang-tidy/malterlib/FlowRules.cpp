@@ -767,7 +767,7 @@ static const LambdaExpr *lambdaOfClosure(const CXXRecordDecl *Closure,
   if (!Lambda) {
     TraversalKindScope AsIs(Context, TK_AsIs);
     for (const DynTypedNode &Parent :
-         Context.getParents(DynTypedNode::create(*Closure)))
+         parentsOf(Context, DynTypedNode::create(*Closure)))
       if ((Lambda = Parent.get<LambdaExpr>()))
         break;
   }
@@ -4185,7 +4185,7 @@ static const Stmt *localScope(const VarDecl *Variable, ASTContext &Context) {
   if (!Variable || isa<ParmVarDecl>(Variable))
     return nullptr;
   TraversalKindScope AsIs(Context, TK_AsIs);
-  DynTypedNodeList Parents = Context.getParents(*Variable);
+  DynTypedNodeList Parents = parentsOf(Context, *Variable);
   for (int Depth = 0; Depth < 64 && Parents.size() == 1; ++Depth) {
     const Stmt *At = Parents[0].get<Stmt>();
     if (!At)
@@ -4194,7 +4194,7 @@ static const Stmt *localScope(const VarDecl *Variable, ASTContext &Context) {
             CXXForRangeStmt, ObjCForCollectionStmt, CXXCatchStmt,
             ObjCAtCatchStmt, LambdaExpr>(At))
       return At;
-    Parents = Context.getParents(*At);
+    Parents = parentsOf(Context, *At);
   }
   return nullptr;
 }
@@ -4215,14 +4215,14 @@ static bool outlivesLocal(const VarDecl *Holder, const VarDecl *Viewed,
   if (!Outer || !Inner || Outer == Inner)
     return false;
   TraversalKindScope AsIs(Context, TK_AsIs);
-  DynTypedNodeList Parents = Context.getParents(*Inner);
+  DynTypedNodeList Parents = parentsOf(Context, *Inner);
   for (int Depth = 0; Depth < 256 && !Parents.empty(); ++Depth) {
     const Stmt *At = Parents[0].get<Stmt>();
     if (!At)
       return false;
     if (At == Outer)
       return true;
-    Parents = Context.getParents(*At);
+    Parents = parentsOf(Context, *At);
   }
   return false;
 }
@@ -4286,7 +4286,7 @@ static bool ownershipLeaves(const VarDecl *Owner, ASTContext &Context) {
   auto Above = [&](const Expr *Name, const Expr *&Below) -> const Stmt * {
     Below = Name;
     for (int Depth = 0; Depth < 8; ++Depth) {
-      const auto Parents = Context.getParents(*Below);
+      const auto Parents = parentsOf(Context, *Below);
       if (Parents.size() != 1)
         return nullptr;
       const auto *Parent = Parents[0].get<Stmt>();
@@ -4297,12 +4297,45 @@ static bool ownershipLeaves(const VarDecl *Owner, ASTContext &Context) {
     return nullptr;
   };
   // Of a name of it given to a copy: where the copy goes leaves.
-  auto CopiedOut = [&](const Expr *Name) {
+  std::function<bool(const Expr *, unsigned)> CopiedOut =
+      [&](const Expr *Name, unsigned Nesting) {
+    if (Nesting > 4)
+      return false;
     const Expr *Below = Name;
     const Stmt *At = Above(Name, Below);
     for (int Depth = 0; At && Depth < 6; ++Depth) {
       if (isa<ReturnStmt, CoreturnStmt>(At))
         return true;
+      // A capture by copy of a closure: the copy lives in the closure, which
+      // leaves where it is copied out (stored in a member, returned).
+      if (const auto *Lambda = dyn_cast<LambdaExpr>(At)) {
+        auto Init = Lambda->capture_init_begin();
+        for (const LambdaCapture &Capture : Lambda->captures()) {
+          if (*Init == Below)
+            return Capture.getCaptureKind() == LCK_ByCopy &&
+                   CopiedOut(Lambda, Nesting + 1);
+          ++Init;
+        }
+        return false;
+      }
+      // A member function of the owner that gives another owner of what it
+      // owns (`f_ShareAsConst()`, `f_Share()`): the copy is what it gives.
+      if (const auto *Access = dyn_cast<MemberExpr>(At)) {
+        const auto *Method = dyn_cast<CXXMethodDecl>(Access->getMemberDecl());
+        if (!Method)
+          return false;
+        const EOwnerKind Gives = ownerKindOf(Method->getReturnType(), Context);
+        if (Gives != EOwnerKind::Shared && Gives != EOwnerKind::SharedBuffer)
+          return false;
+        const auto Calls = parentsOf(Context, *Access);
+        const auto *Call =
+            Calls.size() == 1 ? Calls[0].get<CXXMemberCallExpr>() : nullptr;
+        if (!Call)
+          return false;
+        Below = Call;
+        At = Above(Below, Below);
+        continue;
+      }
       if (const auto *Assign = dyn_cast<CXXOperatorCallExpr>(At)) {
         if (Assign->getOperator() != OO_Equal || Assign->getNumArgs() != 2)
           return false;
@@ -4381,7 +4414,7 @@ static bool ownershipLeaves(const VarDecl *Owner, ASTContext &Context) {
         Cast && Cast->isXValue())
       bLeaves = true;
     // Of a shared owner: copied into what leaves.
-    if (bShared && CopiedOut(Name))
+    if (bShared && CopiedOut(Name, 0))
       bLeaves = true;
     if (bLeaves)
       break;
@@ -4432,6 +4465,17 @@ void CVerification::holderOfPlace(unsigned Id, CHolders &Into) {
         [[fallthrough]];
       case EOwnerKind::Shared:
       case EOwnerKind::SharedBuffer:
+        // What a local shared owner owns ends with the last local that
+        // shares it, when none of them leaves (every owner is a local that
+        // stays, ownershipLeaves, localOwnerStaysLocal): it is held by those
+        // locals as a unique owner's is.
+        if (Each.Root == ERoot::Local && Each.Path.empty())
+          if (const auto *Owner = dyn_cast_or_null<VarDecl>(Each.anchorDecl());
+              Owner && shortLivedLocal(Owner) &&
+              !ownershipLeaves(Owner, Context) &&
+              localOwnerStaysLocal(Owner, Context))
+            break;
+        [[fallthrough]];
       case EOwnerKind::Weak:
         Into.Within.push_back({At, true});
         return;
@@ -4748,9 +4792,23 @@ void CVerification::constParameterKept(const CInstruction &Instruction,
             ? !(bByValueResult && resultDesignatesObject(Callee))
             : iOperand < Offset || iOperand - Offset >= Callee->getNumParams())
       return;
+    // A free function (no object) whose parameter is declared to keep what it
+    // is given and that returns an object by value that can hold a view (a
+    // filter closure made of what it is given): the result keeps it, where the
+    // result is a temporary the same full expression consumes (given to a
+    // parameter that runs it in place, or discarded: nothing outlives the
+    // expression); anywhere else a keeping free function keeps it beyond.
+    const bool bResultKeeps =
+        bByValueResult && !bObjectOperand && !Method &&
+        keepsArgument(Callee, iOperand - Offset) &&
+        canReferBack(Callee->getReturnType().getNonReferenceType(), Context) &&
+        isa_and_nonnull<CallExpr>(Instruction.Source) &&
+        temporaryResultConsumedInPlace(cast<CallExpr>(Instruction.Source),
+                                       Context);
     const bool bIntoResult =
-        bByValueResult && (bObjectOperand || resultDesignatesParameter(
-                                                 Callee, iOperand - Offset));
+        bByValueResult &&
+        (bObjectOperand || bResultKeeps ||
+         resultDesignatesParameter(Callee, iOperand - Offset));
     // A copy or move the compiler makes (not user-provided) copies what the
     // object it copies designates (the solver's keptBy), nothing else.
     const bool bCopy = !bObjectOperand && copiesDesignations(Callee);
@@ -4779,6 +4837,52 @@ void CVerification::constParameterKept(const CInstruction &Instruction,
       bool bResult = false;
       CHolders Objects;
       for (const CTarget Target : Object.Targets) {
+        // What a local owner gives by `->`, `*` or `f_Get()` (an access that
+        // declares nowhere what it gives: the owner's object): held by the
+        // owner, which ends with its scope when it and every owner that
+        // shares it stays local.
+        if (Target.kind() == ETarget::Unknown) {
+          const CInstruction *Site = Solver.siteInstruction(Target.id());
+          const auto *Access =
+              Site && Site->Op == EOp::Call
+                  ? dyn_cast_or_null<CXXMethodDecl>(Site->Declaration)
+                  : nullptr;
+          const VarDecl *LocalOwner = nullptr;
+          if (Access && !Site->Operands.empty() &&
+              (Access->getOverloadedOperator() == OO_Arrow ||
+               Access->getOverloadedOperator() == OO_Star ||
+               (Access->getIdentifier() &&
+                Access->getName() == "f_Get"))) {
+            const CValue Owners = Solver.valueOf(S, Site->Operands[0]);
+            if (Owners.Targets.size() == 1 &&
+                Owners.Targets[0].kind() == ETarget::Place) {
+              const CPlace &OwnerPlace = Solver.place(Owners.Targets[0].id());
+              const auto *Variable = dyn_cast_or_null<VarDecl>(
+                  OwnerPlace.Root == ERoot::Local && OwnerPlace.Path.empty()
+                      ? OwnerPlace.anchorDecl()
+                      : nullptr);
+              const EOwnerKind Kind =
+                  Variable ? ownerKindOf(Variable->getType(), Context)
+                           : EOwnerKind::None;
+              if (Variable && shortLivedLocal(Variable) &&
+                  (Kind == EOwnerKind::Unique ||
+                   Kind == EOwnerKind::Shared ||
+                   Kind == EOwnerKind::SharedBuffer) &&
+                  !ownershipLeaves(Variable, Context) &&
+                  (Kind == EOwnerKind::Unique ||
+                   localOwnerStaysLocal(Variable, Context)))
+                LocalOwner = Variable;
+            }
+          }
+          if (LocalOwner) {
+            Objects.bOwn = true;
+            if (!llvm::is_contained(Objects.Locals, LocalOwner))
+              Objects.Locals.push_back(LocalOwner);
+            continue;
+          }
+          bOwnStorage = false;
+          break;
+        }
         if (Target.kind() != ETarget::Place) {
           bOwnStorage = false;
           break;
@@ -7268,7 +7372,7 @@ bool CVerification::partSlotValue(const COperand &Operand) {
 /// Whether the conversion written as \p Source gives a view of an object's
 /// own bytes: a pointer or reference to a character type, `std::byte` or
 /// `void`.
-static bool ownBytes(const Stmt *Source) {
+static bool ownBytes(const Stmt *Source, ASTContext &Context) {
   const auto *Cast = dyn_cast_or_null<Expr>(Source);
   if (!Cast)
     return false;
@@ -7277,6 +7381,27 @@ static bool ownBytes(const Stmt *Source) {
   if (To.isNull())
     return false;
   To = To.getCanonicalType().getUnqualifiedType();
+  // Of one character type to another of the SAME size (`wchar_t const *` as
+  // `ch32 const *` where wchar_t is 32 bits, a template instantiated with it):
+  // the elements are the same bytes, read as the other character type. Of
+  // the unsigned integers likewise only when the sizes are equal.
+  if (const auto *Explicit = dyn_cast<CastExpr>(Cast)) {
+    QualType From = Explicit->getSubExpr()->getType();
+    From = From->isPointerType() ? From->getPointeeType()
+                                 : From.getNonReferenceType();
+    if (!From.isNull()) {
+      From = From.getCanonicalType().getUnqualifiedType();
+      auto bCharacterLike = [](QualType Type) {
+        return Type->isAnyCharacterType() ||
+               (Type->isUnsignedIntegerType() && !Type->isBooleanType() &&
+                !Type->isEnumeralType());
+      };
+      if (bCharacterLike(From) && bCharacterLike(To) &&
+          (From->isAnyCharacterType() || To->isAnyCharacterType()) &&
+          Context.getTypeSize(From) == Context.getTypeSize(To))
+        return true;
+    }
+  }
   // (Of the character types the one byte ones: `char`, `signed char`,
   // `unsigned char` and `char8_t`; not `char16_t`, `char32_t` or `wchar_t`,
   // which are not the bytes of an object.)
@@ -7309,10 +7434,12 @@ static bool fromVoidPointer(const Stmt *Source) {
 /// Not to another type's bytes (\p bAnyBytes, for what is only kept alive),
 /// through an integer, or dynamic. The one place the verifications of
 /// DMibReturnsPart and DMibAdvancesWithin ask.
-static bool castKeepsObject(const CInstruction &Made, bool bAnyBytes = false) {
+static bool castKeepsObject(const CInstruction &Made, ASTContext &Context,
+                            bool bAnyBytes = false) {
   switch (static_cast<EPointer>(Made.Kind)) {
   case EPointer::Bits:
-    return bAnyBytes || ownBytes(Made.Source) || fromVoidPointer(Made.Source);
+    return bAnyBytes || ownBytes(Made.Source, Context) ||
+           fromVoidPointer(Made.Source);
   case EPointer::Base:
   case EPointer::Const:
   case EPointer::Derived:
@@ -7414,7 +7541,7 @@ bool CVerification::partProven(const COperand &Operand, CProofs &Seen) {
       // pointer to a character type, `std::byte` or `void`). Not to other
       // bytes, through an integer, or dynamic.
       // (Reachable is of lifetime: any type the address is read as.)
-      if (castKeepsObject(Made, bReachableMode))
+      if (castKeepsObject(Made, Context, bReachableMode))
         bProven = partProven(
             Made.Operands.empty() ? Made.Target : Made.Operands[0], Seen);
       break;
@@ -8127,7 +8254,7 @@ bool CVerification::partWhole(const COperand &Operand,
       // Past a conversion that keeps the object and the address (the one
       // predicate partProven asks): what comes back out is the same
       // designation as before, a pointer to that whole member.
-      if (castKeepsObject(Made, bReachableMode) &&
+      if (castKeepsObject(Made, Context, bReachableMode) &&
           partWhole(Made.Operands.empty() ? Made.Target : Made.Operands[0],
                     Seen))
         return true;
@@ -8310,7 +8437,7 @@ bool CVerification::partObject(const COperand &Operand,
       bObject = partObject(Made.Target, Seen);
       break;
     case EOp::Pointer:
-      bObject = castKeepsObject(Made, bReachableMode) &&
+      bObject = castKeepsObject(Made, Context, bReachableMode) &&
                 partObject(Made.Operands.empty() ? Made.Target
                                                  : Made.Operands[0],
                            Seen);
@@ -8411,6 +8538,17 @@ bool CVerification::partCall(const CInstruction &Made, const COperand &Operand,
       (Callee->getReturnType()->isPointerType() ||
        Callee->getReturnType()->isReferenceType()))
     return partProven(Made.Operands[0], Seen);
+  // A member function declared DMibReplacesHeldValue that gives a reference
+  // or pointer (a variant's `f_Set<1>()`: the alternative it has just
+  // constructed): by its declaration the result is the value now held, a part
+  // of the object it is called on, constructed from nothing it is given.
+  if (!bReachableMode && Method && !Made.Operands.empty() &&
+      Method->isImplicitObjectMemberFunction() && !returnsPart(Callee) &&
+      replacesHeldValueDeclared(Method) &&
+      (Callee->getReturnType()->isReferenceType() ||
+       Callee->getReturnType()->isPointerType()) &&
+      (partOwnStorage(Made.Operands[0]) || partProven(Made.Operands[0], Seen)))
+    return true;
   // A callee declared so given parts (§2.9 (3), the one classification): of
   // the PLACE class the part itself, of the VALUE class the root's own
   // handle (never a part of what holds the slot), of both readings both.
@@ -9362,7 +9500,7 @@ bool CVerification::advancedProven(const COperand &Operand,
     case EOp::Pointer:
       // (A cast that keeps the object and its address: castKeepsObject, as
       // DMibReturnsPart's verification asks.)
-      if (castKeepsObject(Made))
+      if (castKeepsObject(Made, Context))
         bProven = advancedProven(Made.Operands.empty() ? Made.Target
                                                        : Made.Operands[0],
                                  Slot, Seen, Locals);
@@ -14960,7 +15098,7 @@ static bool localDiscarded(const Stmt *E, ASTContext &Context) {
   DynTypedNode Node = DynTypedNode::create(*E);
   const Stmt *Child = E;
   for (int Steps = 0; Steps < 256; ++Steps) {
-    const auto Parents = Context.getParents(Node);
+    const auto Parents = parentsOf(Context, Node);
     if (Parents.empty())
       return false;
     Node = Parents[0];
@@ -15009,7 +15147,7 @@ enum class ELocalRangeFor : uint8_t { None, Begin, End };
 } // namespace
 static ELocalRangeFor localRangeForCall(const Stmt *S, ASTContext &Context) {
   for (int Steps = 0; S && Steps < 8; ++Steps) {
-    const auto Parents = Context.getParents(*S);
+    const auto Parents = parentsOf(Context, *S);
     if (Parents.empty())
       return ELocalRangeFor::None;
     if (const auto *Hidden = Parents[0].get<VarDecl>()) {
@@ -15688,7 +15826,7 @@ static bool localNeverRepointed(const VarDecl *Local, const Stmt *Body,
     }
     if (const auto *Ref = dyn_cast<DeclRefExpr>(Each);
         Ref && Ref->getDecl() == Local) {
-      const auto Parents = Context.getParents(*Ref);
+      const auto Parents = parentsOf(Context, *Ref);
       const auto *Read =
           Parents.empty() ? nullptr : Parents[0].get<ImplicitCastExpr>();
       if (!Read || Read->getCastKind() != CK_LValueToRValue)
@@ -15763,7 +15901,7 @@ localStoredMemberOf(const VarDecl *Local, const Stmt *Body,
     }
     if (const auto *Ref = dyn_cast<DeclRefExpr>(Each);
         Ref && Ref->getDecl() == Local) {
-      const auto Parents = Context.getParents(*Ref);
+      const auto Parents = parentsOf(Context, *Ref);
       const auto *Read =
           Parents.empty() ? nullptr : Parents[0].get<ImplicitCastExpr>();
       if (!Read || Read->getCastKind() != CK_LValueToRValue)

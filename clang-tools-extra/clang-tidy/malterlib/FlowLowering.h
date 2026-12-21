@@ -14,6 +14,7 @@
 #include "clang/AST/ASTContext.h"
 #include "clang/AST/DeclObjC.h"
 #include "clang/AST/ExprCXX.h"
+#include "clang/AST/ParentMapContext.h"
 #include "llvm/ADT/BitVector.h"
 #include "llvm/ADT/DenseSet.h"
 #include "llvm/ADT/STLFunctionalExtras.h"
@@ -55,6 +56,28 @@ struct CRoot {
   /// statement, where a full expression ends) can't be made there: refused.
   bool bUnparented = false;
 };
+
+/// The parents of \p Node: clang's parent map's, and where that has none, those
+/// of a body it doesn't reach (registerOwnParents): the body of a lambda's call
+/// operator that only a template's type names, whose closure type clang
+/// instantiates where nothing in the translation unit's syntax reaches it (a
+/// lambda in an alias template or a default template argument; one a
+/// precompiled header instantiated).
+DynTypedNodeList parentsOf(ASTContext &Context, const DynTypedNode &Node);
+template <typename NodeT>
+DynTypedNodeList parentsOf(ASTContext &Context, const NodeT &Node) {
+  return parentsOf(Context, DynTypedNode::create(Node));
+}
+
+/// Whether the object \p Call gives by value is a temporary consumed by the
+/// same full expression: given to a parameter that runs it in place (before the
+/// call returns, not at a scope's end), or discarded as a statement.
+bool temporaryResultConsumedInPlace(const CallExpr *Call, ASTContext &Context);
+
+/// Takes the parents of the body of \p Function, which clang's parent map
+/// doesn't reach, from a walk of it (the body, its declarations and what they
+/// contain, as the parent map's own).
+void registerOwnParents(const FunctionDecl *Function, ASTContext &Context);
 
 /// Why the flow engine leaves something out: a definition that isn't a root,
 /// a root a rule doesn't verify, a part of a root that isn't walked or named,
@@ -425,6 +448,10 @@ bool runsAtScopeEnd(const LambdaExpr *Lambda, ASTContext &Context);
 /// called on one (not a reference): that object keeps it, and ends with the
 /// function (KeptConstParameters).
 bool keptByLocalObject(const LambdaExpr *Lambda, ASTContext &Context);
+
+/// Whether the local shared owner \p Owner stays local (localOwnerStaysLocal): what it
+/// owns ends no later than the last of the locals that share it.
+bool localOwnerStaysLocal(const VarDecl *Owner, ASTContext &Context);
 
 /// Whether \p Lambda is given (as it is, or copied or moved into a parameter
 /// by value) to a parameter declared DMibReturnsPart() or

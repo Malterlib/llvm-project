@@ -47,6 +47,67 @@
 
 namespace clang::tidy::malterlib::flow {
 
+namespace {
+/// The parents of the bodies clang's parent map doesn't reach.
+struct COwnParents {
+  llvm::DenseMap<const void *, llvm::SmallVector<DynTypedNode, 1>> Of;
+  llvm::DenseSet<const FunctionDecl *> Built;
+};
+} // namespace
+
+namespace {
+struct COwnParentsBuilder : RecursiveASTVisitor<COwnParentsBuilder> {
+  COwnParents *Own;
+  llvm::SmallVector<DynTypedNode, 16> Stack;
+  bool shouldVisitImplicitCode() const { return true; }
+  bool shouldVisitTemplateInstantiations() const { return true; }
+  bool shouldVisitLambdaBody() const { return true; }
+  bool shouldTraversePostOrder() const { return false; }
+  template <typename NodeT, typename Traverse>
+  bool visit(NodeT *Node, Traverse Walk) {
+    if (!Node)
+      return true;
+    const DynTypedNode Self = DynTypedNode::create(*Node);
+    if (!Stack.empty()) {
+      auto &Parents = Own->Of[Self.getMemoizationData()];
+      if (!llvm::is_contained(Parents, Stack.back()))
+        Parents.push_back(Stack.back());
+    }
+    Stack.push_back(Self);
+    const bool bResult = Walk();
+    Stack.pop_back();
+    return bResult;
+  }
+  bool TraverseDecl(Decl *D) {
+    return visit(D, [&] { return RecursiveASTVisitor::TraverseDecl(D); });
+  }
+  bool TraverseStmt(Stmt *S, DataRecursionQueue *Queue = nullptr) {
+    return visit(S, [&] { return RecursiveASTVisitor::TraverseStmt(S, Queue); });
+  }
+};
+} // namespace
+
+void registerOwnParents(const FunctionDecl *Function, ASTContext &Context) {
+  COwnParents &Own = astCache<COwnParents>(Context);
+  if (!Function || !Own.Built.insert(Function).second)
+    return;
+  COwnParentsBuilder Builder;
+  Builder.Own = &Own;
+  Builder.TraverseDecl(const_cast<FunctionDecl *>(Function));
+}
+
+DynTypedNodeList parentsOf(ASTContext &Context, const DynTypedNode &Node) {
+  DynTypedNodeList Parents = Context.getParents(Node);
+  if (!Parents.empty())
+    return Parents;
+  const COwnParents &Own = astCache<COwnParents>(Context);
+  if (const auto It = Own.Of.find(Node.getMemoizationData());
+      It != Own.Of.end())
+    return DynTypedNodeList(ArrayRef<DynTypedNode>(It->second));
+  return Parents;
+}
+
+
 
 namespace {
 
@@ -1319,7 +1380,7 @@ static DynTypedNode parentOf(const DynTypedNodeList &Parents,
             return Each;
           break;
         }
-        const auto Up = Context.getParents(Node);
+        const auto Up = parentsOf(Context, Node);
         if (Up.empty())
           break;
         Node = Up[0];
@@ -1336,7 +1397,7 @@ static DynTypedNode parentOf(const DynTypedNodeList &Parents,
 /// The parent of \p Node for the walk of a view's formation (parentOf).
 static DynTypedNode formationParent(const DynTypedNode &Node,
                                     ASTContext &Context) {
-  const auto Parents = Context.getParents(Node);
+  const auto Parents = parentsOf(Context, Node);
   if (Parents.empty())
     return DynTypedNode();
   return parentOf(Parents, Context);
@@ -1812,7 +1873,7 @@ static llvm::SmallVector<const Stmt *, 2> triesOf(const Stmt *S,
   DynTypedNode Node = DynTypedNode::create(*S);
   const Stmt *Child = S;
   while (true) {
-    const auto Parents = Context.getParents(Node);
+    const auto Parents = parentsOf(Context, Node);
     if (Parents.empty())
       break;
     Node = parentOf(Parents, Context);
@@ -1904,7 +1965,7 @@ static CFullExpressionEnd fullExpressionEnd(const Stmt *Made,
           End.bStatic = true;
         return End;
       }
-    const auto Parents = Context.getParents(*At);
+    const auto Parents = parentsOf(Context, *At);
     if (Parents.empty())
       break;
     const auto *Parent = parentOf(Parents, Context).get<Expr>();
@@ -1926,7 +1987,7 @@ static CFullExpressionEnd fullExpressionEnd(const Stmt *Made,
   while (true) {
     const auto Parents = Child == Top && Node.get<Stmt>() == Top
                              ? DynTypedNodeList(Node)
-                             : Context.getParents(Node);
+                             : parentsOf(Context, Node);
     if (Child == Top && Node.get<Stmt>() == Top) {
       End.bLeft = true;
       End.At = Child;
@@ -1967,9 +2028,9 @@ static CFullExpressionEnd fullExpressionEnd(const Stmt *Made,
       }
       // A variable's initializer ends with its declaration; in C++23 the
       // range of a range-based `for` extends what its initializer makes.
-      for (const auto &Each : Context.getParents(*Variable))
+      for (const auto &Each : parentsOf(Context, *Variable))
         if (const auto *Declaration = Each.get<DeclStmt>()) {
-          for (const auto &Up : Context.getParents(*Declaration))
+          for (const auto &Up : parentsOf(Context, *Declaration))
             if (const auto *Loop = Up.get<CXXForRangeStmt>();
                 Loop && Loop->getRangeStmt() == Declaration &&
                 Context.getLangOpts().CPlusPlus23 &&
@@ -3329,7 +3390,7 @@ const Stmt *CLowering::conditionKey(unsigned Ctx, const CFGBlock &Block) {
   TraversalKindScope AsIs(Context, TK_AsIs);
   DynTypedNode Node = DynTypedNode::create(*Key);
   for (;;) {
-    const auto Parents = Context.getParents(Node);
+    const auto Parents = parentsOf(Context, Node);
     if (Parents.empty())
       return nullptr;
     Node = parentOf(Parents, Context);
@@ -3369,7 +3430,7 @@ bool CLowering::continuesIn(const CFGBlock &To, const Stmt *Key) {
       return true;
     if (!Node.get<Expr>())
       return false;
-    const auto Parents = Context.getParents(Node);
+    const auto Parents = parentsOf(Context, Node);
     if (Parents.empty())
       return false;
     Node = parentOf(Parents, Context);
@@ -3404,7 +3465,7 @@ void CLowering::endJumpedBack(unsigned Ctx, const GotoStmt *Goto) {
     TraversalKindScope AsIs(Context, TK_AsIs);
     const Stmt *Scope = nullptr;
     for (DynTypedNode Node = DynTypedNode::create(*Variable);;) {
-      const auto Parents = Context.getParents(Node);
+      const auto Parents = parentsOf(Context, Node);
       if (Parents.empty())
         break;
       Node = parentOf(Parents, Context);
@@ -3697,7 +3758,7 @@ bool CLowering::madeHere(const Stmt *S, const Stmt *Anchor) {
     return false;
   TraversalKindScope AsIs(Context, TK_AsIs);
   for (const Stmt *At = S; At != Anchor;) {
-    const auto Parents = Context.getParents(*At);
+    const auto Parents = parentsOf(Context, *At);
     if (Parents.empty())
       return false;
     const auto *Parent = parentOf(Parents, Context).get<Stmt>();
@@ -4854,14 +4915,14 @@ void CLowering::partsBefore(const CoroutineSuspendExpr *Suspension) {
   DynTypedNode Node = DynTypedNode::create(*Suspension);
   while (true) {
     const Stmt *Child = Node.get<Stmt>();
-    const auto Parents = Context.getParents(Node);
+    const auto Parents = parentsOf(Context, Node);
     if (!Child || Parents.empty())
       break;
     Node = parentOf(Parents, Context);
     // An init-capture's initializer is its variable's, of the closure's.
     if (const auto *Variable = Node.get<VarDecl>();
         Variable && Variable->isInitCapture())
-      for (const DynTypedNode &Each : Context.getParents(Node))
+      for (const DynTypedNode &Each : parentsOf(Context, Node))
         if (Each.get<LambdaExpr>())
           Node = Each;
     const auto *Parent = Node.get<Expr>();
@@ -5943,7 +6004,7 @@ COperand CLowering::castOf(unsigned Ctx, const CastExpr *E) {
     TraversalKindScope AsIs(Context, TK_AsIs);
     DynTypedNode Node = DynTypedNode::create(*E);
     for (;;) {
-      const auto Parents = Context.getParents(Node);
+      const auto Parents = parentsOf(Context, Node);
       if (Parents.empty())
         break;
       Node = parentOf(Parents, Context);
@@ -6407,7 +6468,7 @@ COperand CLowering::of(unsigned Ctx, const MemberExpr *S) {
          // statement expression it ends gives it on.)
          (Use->Effect->Use == EUse::Forward &&
           isa_and_nonnull<CompoundStmt>(Use->Parent) &&
-          llvm::none_of(Context.getParents(*Use->Parent),
+          llvm::none_of(parentsOf(Context, *Use->Parent),
                         [](const DynTypedNode &Node) {
                           return Node.get<StmtExpr>();
                         })))) {
@@ -10009,8 +10070,12 @@ std::vector<CRoot> rootsOf(ASTContext &Context, CExclusions *Exclusions,
     /// Whether clang's parent map doesn't reach \p Function's body (CRoot).
     bool unparented(const FunctionDecl *Function) {
       TraversalKindScope AsIs(Context, TK_AsIs);
-      return Function->getBody() &&
-             Context.getParents(*Function->getBody()).empty();
+      if (!Function->getBody() ||
+          !Context.getParents(*Function->getBody()).empty())
+        return false;
+      // (Its own parents are taken from a walk of the body.)
+      registerOwnParents(Function, Context);
+      return true;
     }
     /// Whether the traversal takes only some declarations of the translation
     /// unit (the plugin's scope: those it reports, not a precompiled
@@ -10151,7 +10216,7 @@ std::vector<CRoot> rootsOf(ASTContext &Context, CExclusions *Exclusions,
       TraversalKindScope AsIs(Context, TK_AsIs);
       // In braces; an array filler, which the parent map doesn't have, is
       // braces too. A constructor's use is lowered in the constructor.
-      const auto Parents = Context.getParents(*Use);
+      const auto Parents = parentsOf(Context, *Use);
       if (!Parents.empty() && !(Parents[0].get<InitListExpr>() ||
                                 Parents[0].get<CXXParenListInitExpr>())) {
         UsedDefaults.insert(Use->getField());
@@ -10791,7 +10856,7 @@ static const CallExpr *scopeEndCall(const LambdaExpr *Lambda,
   DynTypedNode Node = DynTypedNode::create(*Lambda);
   const Expr *Given = Lambda;
   for (int Depth = 0; Depth < 8; ++Depth) {
-    const auto Parents = Context.getParents(Node);
+    const auto Parents = parentsOf(Context, Node);
     if (Parents.size() != 1)
       return nullptr;
     Node = Parents[0];
@@ -10831,13 +10896,37 @@ bool runsAtScopeEnd(const LambdaExpr *Lambda, ASTContext &Context) {
 }
 
 static bool holderStaysLocal(const VarDecl *Holder, ASTContext &Context);
+bool localOwnerStaysLocal(const VarDecl *Owner, ASTContext &Context);
 
 /// The local object that keeps \p Lambda (keptByLocalObject), or null.
 static const VarDecl *localKeepingObject(const Expr *Lambda,
                                          ASTContext &Context) {
   if (!Lambda)
     return nullptr;
-  auto LocalObject = [](const Expr *Object) -> const VarDecl * {
+  auto LocalObject = [&](const Expr *Object) -> const VarDecl * {
+    // (What a local owner gives by `->` or `*`, the object it owns: held by
+    // the owner, which ends with its scope when it and every owner that
+    // shares it stays local.)
+    if (Object)
+      if (const auto *Access =
+              dyn_cast<CXXOperatorCallExpr>(Object->IgnoreParenImpCasts());
+          Access && Access->getNumArgs() == 1 &&
+          (Access->getOperator() == OO_Arrow ||
+           Access->getOperator() == OO_Star)) {
+        const auto *Named =
+            dyn_cast<DeclRefExpr>(Access->getArg(0)->IgnoreParenImpCasts());
+        const auto *Owner =
+            Named ? dyn_cast<VarDecl>(Named->getDecl()) : nullptr;
+        const EOwnerKind Kind =
+            Owner ? ownerKindOf(Owner->getType(), Context) : EOwnerKind::None;
+        if (Owner && Owner->hasLocalStorage() &&
+            !Owner->getType()->isReferenceType() && !Owner->isStaticLocal() &&
+            (Kind == EOwnerKind::Unique ||
+             ((Kind == EOwnerKind::Shared || Kind == EOwnerKind::SharedBuffer) &&
+              localOwnerStaysLocal(Owner, Context))))
+          return Owner;
+        return nullptr;
+      }
     const auto *Named =
         Object ? dyn_cast<DeclRefExpr>(Object->IgnoreParenImpCasts()) : nullptr;
     const auto *Variable =
@@ -10851,7 +10940,7 @@ static const VarDecl *localKeepingObject(const Expr *Lambda,
   DynTypedNode Node = DynTypedNode::create(*Lambda);
   const Expr *Given = Lambda;
   for (int Depth = 0; Depth < 8; ++Depth) {
-    const auto Parents = Context.getParents(Node);
+    const auto Parents = parentsOf(Context, Node);
     if (Parents.size() != 1)
       return nullptr;
     Node = Parents[0];
@@ -10872,20 +10961,23 @@ static const VarDecl *localKeepingObject(const Expr *Lambda,
           // (The variable it initializes, through the cleanups of the
           // temporaries made for its arguments.)
           const Expr *Initializer = Construct;
-          auto Holders = Context.getParents(*Initializer);
+          auto Holders = parentsOf(Context, *Initializer);
           for (int Up = 0; Up < 4 && Holders.size() == 1; ++Up) {
             const auto *Cleanups = Holders[0].get<ExprWithCleanups>();
             if (!Cleanups)
               break;
             Initializer = Cleanups;
-            Holders = Context.getParents(*Initializer);
+            Holders = parentsOf(Context, *Initializer);
           }
           const auto *Local =
               Holders.size() == 1 ? Holders[0].get<VarDecl>() : nullptr;
-          return Local && Local->hasLocalStorage() &&
-                         !Local->getType()->isReferenceType()
-                     ? Local
-                     : nullptr;
+          if (Local && Local->hasLocalStorage() &&
+              !Local->getType()->isReferenceType())
+            return Local;
+          // (A temporary holder that keeps it, a function object made of the
+          // closure whose constructor declares so: what it is given to
+          // decides, as for one that declares nothing.)
+          break;
         }
       Given = Construct;
       continue;
@@ -10936,7 +11028,7 @@ static bool awaitGivesBack(const Expr *Made, ASTContext &Context) {
   const CoawaitExpr *Await = nullptr;
   DynTypedNode Node = DynTypedNode::create(*Made);
   for (int Depth = 0; Depth < 12 && !Await; ++Depth) {
-    const auto Parents = Context.getParents(Node);
+    const auto Parents = parentsOf(Context, Node);
     for (const DynTypedNode &Parent : Parents)
       if ((Await = Parent.get<CoawaitExpr>()))
         break;
@@ -11014,7 +11106,7 @@ static const CallExpr *resultGivenInto(const LambdaExpr *Lambda,
   DynTypedNode Node = DynTypedNode::create(*Lambda);
   const Expr *Given = Lambda;
   for (int Depth = 0; Depth < 8; ++Depth) {
-    const auto Parents = Context.getParents(Node);
+    const auto Parents = parentsOf(Context, Node);
     if (Parents.size() != 1)
       return nullptr;
     Node = Parents[0];
@@ -11054,7 +11146,7 @@ bool givenIntoResult(const LambdaExpr *Lambda, ASTContext &Context) {
 static bool awaitedResult(const Expr *Made, ASTContext &Context) {
   DynTypedNode Node = DynTypedNode::create(*Made);
   for (int Depth = 0; Depth < 12; ++Depth) {
-    const auto Parents = Context.getParents(Node);
+    const auto Parents = parentsOf(Context, Node);
     if (Parents.empty())
       return false;
     if (llvm::any_of(Parents, [](const DynTypedNode &Parent) {
@@ -11150,7 +11242,7 @@ static bool awaitedWhereCalledOnce(const LambdaExpr *Lambda,
     DynTypedNode Node = DynTypedNode::create(*Object);
     const Expr *Given = Object;
     for (int Depth = 0; Depth < 8; ++Depth) {
-      const auto Parents = Context.getParents(Node);
+      const auto Parents = parentsOf(Context, Node);
       if (Parents.size() != 1)
         return false;
       Node = Parents[0];
@@ -11173,7 +11265,7 @@ static bool awaitedWhereCalledOnce(const LambdaExpr *Lambda,
   const Expr *Given = Lambda;
   const VarDecl *Local = nullptr;
   for (int Depth = 0; Depth < 8 && !Local; ++Depth) {
-    const auto Parents = Context.getParents(Node);
+    const auto Parents = parentsOf(Context, Node);
     if (Parents.size() != 1)
       return false;
     Node = Parents[0];
@@ -11221,7 +11313,7 @@ static bool awaitedWhereCalledOnce(const LambdaExpr *Lambda,
     /// written in the body (`[&]` naming it): the closure refers to it, and
     /// is judged where it stays (Enclosing), as the calls it makes are.
     bool capturedByReference(const DeclRefExpr *E) const {
-      const auto Parents = Context->getParents(*E);
+      const auto Parents = parentsOf(*Context, *E);
       const auto *Closure =
           Parents.size() == 1 ? Parents[0].template get<LambdaExpr>() : nullptr;
       if (!Closure)
@@ -11329,7 +11421,7 @@ static const FunctionDecl *functionThroughBlocks(const DeclContext *Context) {
 /// reference, a pointer, a static).
 static const VarDecl *assignedHolder(const Expr *Given, ASTContext &Context) {
   for (int Depth = 0; Given && Depth < 8; ++Depth) {
-    const auto Parents = Context.getParents(*Given);
+    const auto Parents = parentsOf(Context, *Given);
     if (Parents.size() != 1)
       return nullptr;
     const auto *Made = Parents[0].get<Expr>();
@@ -11402,7 +11494,7 @@ struct CInPlaceOfFunction {
 /// a block whose result is discarded (`fRecursive = fFind;`): what it held is
 /// replaced, nothing of it is given.
 static bool assignedObject(const Expr *Name, ASTContext &Context) {
-  const auto Parents = Context.getParents(*Name);
+  const auto Parents = parentsOf(Context, *Name);
   const auto *Assign =
       Parents.size() == 1 ? Parents[0].get<CXXOperatorCallExpr>() : nullptr;
   if (!Assign || Assign->getOperator() != OO_Equal ||
@@ -11410,7 +11502,7 @@ static bool assignedObject(const Expr *Name, ASTContext &Context) {
     return false;
   const Expr *Result = Assign;
   for (int Depth = 0; Depth < 4; ++Depth) {
-    const auto Above = Context.getParents(*Result);
+    const auto Above = parentsOf(Context, *Result);
     if (Above.size() != 1)
       return false;
     if (const auto *Cleanups = Above[0].get<ExprWithCleanups>()) {
@@ -11461,13 +11553,13 @@ static bool holderEndsBefore(const VarDecl *Holder, const ValueDecl *Name,
   // The scope a variable is declared in: the compound statement of its
   // declaration statement (null: not found).
   auto ScopeOf = [&](const Decl *Variable) -> const Stmt * {
-    auto Parents = Context.getParents(*Variable);
+    auto Parents = parentsOf(Context, *Variable);
     if (Parents.size() != 1)
       return nullptr;
     const auto *Declaration = Parents[0].get<DeclStmt>();
     if (!Declaration)
       return nullptr;
-    Parents = Context.getParents(*Declaration);
+    Parents = parentsOf(Context, *Declaration);
     return Parents.size() == 1 ? Parents[0].get<Stmt>() : nullptr;
   };
   const Stmt *NameScope = ScopeOf(Name);
@@ -11477,8 +11569,177 @@ static bool holderEndsBefore(const VarDecl *Holder, const ValueDecl *Name,
   for (int Depth = 0; At && Depth < 64; ++Depth) {
     if (At == NameScope)
       return true;
-    const auto Parents = Context.getParents(*At);
+    const auto Parents = parentsOf(Context, *At);
     At = Parents.size() == 1 ? Parents[0].get<Stmt>() : nullptr;
+  }
+  return false;
+}
+
+/// Whether \p Name, a name of a closure object, has its ADDRESS given (taken
+/// with `&` or `__builtin_addressof`, cast to another pointer) to a parameter
+/// that is a pointer or a reference to const and isn't declared to keep it
+/// (DMibKeepsArgument): the address of a local given so isn't kept beyond the
+/// call (KeptConstParameters), as for any local, so the closure doesn't leave
+/// by that.
+static bool addressGivenToConstParameter(const Expr *Name, ASTContext &Context) {
+  TraversalKindScope AsIs(Context, TK_AsIs);
+  const Expr *Given = Name;
+  bool bAddress = false;
+  for (int Depth = 0; Depth < 10; ++Depth) {
+    const auto Parents = parentsOf(Context, *Given);
+    if (Parents.size() != 1)
+      return false;
+    const auto *Parent = Parents[0].get<Expr>();
+    if (!Parent)
+      return false;
+    if (const auto *Operator = dyn_cast<UnaryOperator>(Parent);
+        Operator && Operator->getOpcode() == UO_AddrOf) {
+      bAddress = true;
+      Given = Parent;
+      continue;
+    }
+    if (const auto *Call = dyn_cast<CallExpr>(Parent);
+        Call && Call->getBuiltinCallee() &&
+        (Call->getBuiltinCallee() == Builtin::BI__builtin_addressof ||
+         Call->getBuiltinCallee() == Builtin::BI__addressof ||
+         Call->getBuiltinCallee() == Builtin::BIaddressof)) {
+      bAddress = true;
+      Given = Parent;
+      continue;
+    }
+    if (isa<ImplicitCastExpr, ParenExpr, ExplicitCastExpr,
+            MaterializeTemporaryExpr, CXXBindTemporaryExpr>(Parent)) {
+      Given = Parent;
+      continue;
+    }
+    const auto *Call = dyn_cast<CallExpr>(Parent);
+    const FunctionDecl *Callee = Call ? Call->getDirectCallee() : nullptr;
+    if (!bAddress || !Callee)
+      return false;
+    const unsigned Offset = isa<CXXOperatorCallExpr>(Call) &&
+                                    isa<CXXMethodDecl>(Callee) &&
+                                    cast<CXXMethodDecl>(Callee)
+                                        ->isImplicitObjectMemberFunction()
+                                ? 1
+                                : 0;
+    for (unsigned k = Offset; k < Call->getNumArgs(); ++k)
+      if (Call->getArg(k) == Given) {
+        if (k - Offset >= Callee->getNumParams())
+          return false;
+        const QualType Type = Callee->getParamDecl(k - Offset)->getType();
+        return (Type->isPointerType() || Type->isReferenceType()) &&
+               Type->getPointeeType().isConstQualified() &&
+               !keepsArgument(Callee, k - Offset);
+      }
+    return false;
+  }
+  return false;
+}
+
+static bool awaitedResult(const Expr *Made, ASTContext &Context);
+static bool givenToInPlaceParameter(const Expr *Name, ASTContext &Context,
+                                    bool bResultToo);
+
+
+bool temporaryResultConsumedInPlace(const CallExpr *Call, ASTContext &Context) {
+  TraversalKindScope AsIs(Context, TK_AsIs);
+  // Given to a parameter that runs it in place (before the call returns:
+  // not at the scope's end, which holds it as long as that scope).
+  {
+    const Expr *Held = Call;
+    for (int Up = 0; Up < 6; ++Up) {
+      const auto Above = parentsOf(Context, *Held);
+      if (Above.size() != 1)
+        break;
+      const auto *Consumer = Above[0].get<Expr>();
+      if (!Consumer)
+        break;
+      if (isa<ImplicitCastExpr, ParenExpr, MaterializeTemporaryExpr,
+              CXXBindTemporaryExpr, ExprWithCleanups>(Consumer)) {
+        Held = Consumer;
+        continue;
+      }
+      // (Converted to a function object by its converting constructor: the
+      // temporary that makes is the one given on.)
+      if (const auto *Convert = dyn_cast<CXXConstructExpr>(Consumer);
+          Convert && Convert->getNumArgs() == 1 &&
+          Convert->getArg(0)->IgnoreParenImpCasts() ==
+              Held->IgnoreParenImpCasts()) {
+        Held = Consumer;
+        continue;
+      }
+      if (const auto *Outer = dyn_cast<CallExpr>(Consumer)) {
+        const FunctionDecl *Target = Outer->getDirectCallee();
+        const unsigned Shift =
+            Target && isa<CXXOperatorCallExpr>(Outer) &&
+                    isa<CXXMethodDecl>(Target) &&
+                    cast<CXXMethodDecl>(Target)->isImplicitObjectMemberFunction()
+                ? 1
+                : 0;
+        for (unsigned k = Shift; Target && k < Outer->getNumArgs() &&
+                                 k - Shift < Target->getNumParams();
+             ++k)
+          if (Outer->getArg(k) == Held &&
+              runsInPlaceParameter(Target, k - Shift))
+            return true;
+      }
+      break;
+    }
+  }
+  // Discarded: a statement of its own.
+  auto Statement = parentsOf(Context, *Call);
+  for (int Up = 0; Up < 3 && Statement.size() == 1; ++Up) {
+    if (Statement[0].get<CompoundStmt>())
+      return true;
+    const auto *Wrapper = Statement[0].get<Expr>();
+    if (!Wrapper || !isa<ExprWithCleanups, CXXBindTemporaryExpr, ImplicitCastExpr>(Wrapper))
+      return false;
+    Statement = parentsOf(Context, *Wrapper);
+  }
+  return false;
+}
+
+/// Whether \p Name, a name of a closure object (its address or itself), is
+/// given to a parameter declared DMibKeepsArgument of a FREE function that
+/// returns an object by value that can hold a view (a filter made of what it
+/// is given): the result keeps it, and the result is a temporary that the same
+/// full expression consumes, given to a parameter that runs it in place or
+/// discarded: nothing outlives the expression.
+static bool givenToKeepingFunctionOfTemporary(const Expr *Name,
+                                              ASTContext &Context) {
+  TraversalKindScope AsIs(Context, TK_AsIs);
+  const Expr *Given = Name;
+  for (int Depth = 0; Depth < 10; ++Depth) {
+    const auto Parents = parentsOf(Context, *Given);
+    if (Parents.size() != 1)
+      return false;
+    const auto *Parent = Parents[0].get<Expr>();
+    if (!Parent)
+      return false;
+    if (const auto *Operator = dyn_cast<UnaryOperator>(Parent);
+        Operator && Operator->getOpcode() == UO_AddrOf) {
+      Given = Parent;
+      continue;
+    }
+    if (isa<ImplicitCastExpr, ParenExpr, MaterializeTemporaryExpr,
+            CXXBindTemporaryExpr>(Parent)) {
+      Given = Parent;
+      continue;
+    }
+    const auto *Call = dyn_cast<CallExpr>(Parent);
+    const FunctionDecl *Callee = Call ? Call->getDirectCallee() : nullptr;
+    if (!Callee || isa<CXXMethodDecl>(Callee))
+      return false;
+    bool bKept = false;
+    for (unsigned k = 0; k < Call->getNumArgs() && k < Callee->getNumParams(); ++k)
+      if (Call->getArg(k) == Given && keepsArgument(Callee, k))
+        bKept = true;
+    if (!bKept || Call->isLValue() || Call->isXValue())
+      return false;
+    const QualType Result = Call->getType();
+    if (!Result->isRecordType() || !canReferBack(Result, Context))
+      return false;
+    return temporaryResultConsumedInPlace(Call, Context);
   }
   return false;
 }
@@ -11501,7 +11762,7 @@ static bool holderStaysLocal(const VarDecl *Holder, ASTContext &Context) {
         return true;
       const Expr *Below = E;
       for (int Depth = 0; Depth < 8; ++Depth) {
-        const auto Parents = Context->getParents(*Below);
+        const auto Parents = parentsOf(*Context, *Below);
         if (Parents.size() != 1) {
           bStays = false;
           return false;
@@ -11532,6 +11793,14 @@ static bool holderStaysLocal(const VarDecl *Holder, ASTContext &Context) {
           bStays = false;
           return false;
         }
+        // Released: a member function declared DMibReleasesOwned called on it.
+        if (const auto *Access = dyn_cast_or_null<MemberExpr>(Parent);
+            Access && Access->getBase()->IgnoreImplicit() == Below->IgnoreImplicit())
+          if (const auto *Method = dyn_cast<CXXMethodDecl>(Access->getMemberDecl());
+              Method && releasesOwned(Method)) {
+            bStays = false;
+            return false;
+          }
         if (!isa_and_nonnull<ImplicitCastExpr, ParenExpr, ExprWithCleanups,
                              MaterializeTemporaryExpr, CXXBindTemporaryExpr>(
                 Parent))
@@ -11545,6 +11814,98 @@ static bool holderStaysLocal(const VarDecl *Holder, ASTContext &Context) {
   Uses.Context = &Context;
   Uses.TraverseStmt(const_cast<Stmt *>(Function->getBody()));
   return Uses.bStays;
+}
+
+/// Whether the local shared owner \p Owner stays local: it is no returned,
+/// moved from, assigned or copied by a copy or move, and every other object
+/// that is made from it (a constructor given it, `Client(pSpecification)`)
+/// is a local variable that stays local in turn. Every owner of what it owns
+/// then ends with its scope.
+bool localOwnerStaysLocal(const VarDecl *Owner, ASTContext &Context) {
+  if (!holderStaysLocal(Owner, Context))
+    return false;
+  // Made here: the owner's initializer is a new object (`= new CType`, a
+  // constructor given one) or the result of a function declared to give fresh
+  // storage. An owner obtained from elsewhere (a cache's getter) shares what
+  // others keep.
+  {
+    const Expr *Init = Owner->getInit();
+    for (int Depth = 0; Init && Depth < 8; ++Depth) {
+      Init = Init->IgnoreImplicit();
+      if (const auto *Cleanups = dyn_cast<ExprWithCleanups>(Init))
+        Init = Cleanups->getSubExpr();
+      else if (const auto *Bind = dyn_cast<CXXBindTemporaryExpr>(Init))
+        Init = Bind->getSubExpr();
+      else if (const auto *Construct = dyn_cast<CXXConstructExpr>(Init);
+               Construct && Construct->getNumArgs() == 1)
+        Init = Construct->getArg(0);
+      else if (const auto *Init2 = dyn_cast<InitListExpr>(Init);
+               Init2 && Init2->getNumInits() == 1)
+        Init = Init2->getInit(0);
+      else
+        break;
+    }
+    const auto *Call = dyn_cast_or_null<CallExpr>(Init);
+    if (!Init || !(isa<CXXNewExpr>(Init) ||
+                   (Call && Call->getDirectCallee() &&
+                    freshStorageFunction(Call->getDirectCallee()))))
+      return false;
+  }
+  const auto *Function = dyn_cast_or_null<FunctionDecl>(Owner->getDeclContext());
+  if (!Function || !Function->getBody())
+    return false;
+  TraversalKindScope AsIs(Context, TK_AsIs);
+  struct CUses : TCVisitOnce<CUses> {
+    const VarDecl *Owner;
+    ASTContext *Context;
+    bool bLocal = true;
+    bool shouldVisitImplicitCode() const { return true; }
+    bool VisitDeclRefExpr(DeclRefExpr *E) {
+      if (E->getDecl() != Owner)
+        return true;
+      const Expr *Below = E;
+      for (int Depth = 0; Depth < 8; ++Depth) {
+        const auto Parents = parentsOf(*Context, *Below);
+        if (Parents.size() != 1) {
+          bLocal = false;
+          return false;
+        }
+        const auto *Parent = Parents[0].get<Stmt>();
+        if (const auto *Construct = dyn_cast_or_null<CXXConstructExpr>(Parent);
+            Construct && !Construct->getConstructor()->isCopyOrMoveConstructor()) {
+          // What is made from it: a local variable that stays local.
+          const Expr *Made = Construct;
+          auto Holders = parentsOf(*Context, *Made);
+          for (int Up = 0; Up < 4 && Holders.size() == 1; ++Up) {
+            const auto *Cleanups = Holders[0].get<ExprWithCleanups>();
+            if (!Cleanups)
+              break;
+            Made = Cleanups;
+            Holders = parentsOf(*Context, *Made);
+          }
+          const auto *Local =
+              Holders.size() == 1 ? Holders[0].get<VarDecl>() : nullptr;
+          if (!Local || !Local->hasLocalStorage() ||
+              Local->getType()->isReferenceType() ||
+              !holderStaysLocal(Local, *Context)) {
+            bLocal = false;
+            return false;
+          }
+          return true;
+        }
+        if (!isa_and_nonnull<ImplicitCastExpr, ParenExpr, ExprWithCleanups,
+                             MaterializeTemporaryExpr, CXXBindTemporaryExpr>(
+                Parent))
+          return true;
+        Below = cast<Expr>(Parent);
+      }
+      return true;
+    }
+  } Uses;
+  Uses.Owner = Owner;
+  Uses.Context = &Context;
+  Uses.TraverseStmt(const_cast<Stmt *>(Function->getBody()));
+  return Uses.bLocal;
 }
 
 static bool givenToInPlaceParameter(const Expr *Name, ASTContext &Context,
@@ -11569,12 +11930,36 @@ bool closureParameterOnlyCalled(const CXXMethodDecl *Operator,
     unsigned nUses = 0;
     bool bOnlyCalled = true;
     bool shouldVisitImplicitCode() const { return true; }
+    // Tested: a const member function or conversion giving a number (`if
+    // (_fUpdate)`, `!_f.f_IsEmpty()`) keeps nothing of it.
+    bool tested(const Expr *Name) const {
+      const Expr *Below = Name;
+      for (int Depth = 0; Depth < 6; ++Depth) {
+        const auto Parents = parentsOf(*Context, *Below);
+        if (Parents.size() != 1)
+          return false;
+        const auto *Parent = Parents[0].get<Expr>();
+        if (!Parent)
+          return false;
+        if (isa<ImplicitCastExpr, ParenExpr>(Parent)) {
+          Below = Parent;
+          continue;
+        }
+        const auto *Access = dyn_cast<MemberExpr>(Parent);
+        const auto *Method =
+            Access ? dyn_cast<CXXMethodDecl>(Access->getMemberDecl()) : nullptr;
+        return Method && Access->getBase()->IgnoreImplicit() == Below->IgnoreImplicit() &&
+               Method->isConst() && !isa<CXXConstructorDecl>(Method) &&
+               Method->getReturnType().getCanonicalType()->isArithmeticType();
+      }
+      return false;
+    }
     bool VisitDeclRefExpr(DeclRefExpr *E) {
       if (E->getDecl() != Parameter)
         return true;
       ++nUses;
       if (!calledName(E, *Context) &&
-          !givenToInPlaceParameter(E, *Context, false))
+          !givenToInPlaceParameter(E, *Context, false) && !tested(E))
         bOnlyCalled = false;
       return bOnlyCalled;
     }
@@ -11595,7 +11980,7 @@ const ValueDecl *calleeClosureVariable(const Expr *Lambda,
   DynTypedNode Node = DynTypedNode::create(*Lambda);
   const Expr *Given = Lambda;
   for (int Depth = 0; Depth < 8; ++Depth) {
-    const auto Parents = Context.getParents(Node);
+    const auto Parents = parentsOf(Context, Node);
     if (Parents.size() != 1)
       return nullptr;
     Node = Parents[0];
@@ -11651,7 +12036,7 @@ inPlaceHolder(const LambdaExpr *Lambda, ASTContext &Context) {
   const Expr *Given = Lambda;
   const VarDecl *Local = nullptr;
   for (int Depth = 0; Depth < 8 && !Local; ++Depth) {
-    const auto Parents = Context.getParents(Node);
+    const auto Parents = parentsOf(Context, Node);
     if (Parents.empty())
       return {EInPlaceHolder::None, nullptr};
     Node = Parents[0];
@@ -11739,7 +12124,7 @@ static bool givenToInPlaceParameter(const Expr *Name, ASTContext &Context,
                                     bool bResultToo) {
   const Expr *Given = Name;
   for (int Depth = 0; Depth < 8; ++Depth) {
-    const auto Parents = Context.getParents(*Given);
+    const auto Parents = parentsOf(Context, *Given);
     if (Parents.size() != 1)
       return false;
     const auto *Parent = Parents[0].get<Expr>();
@@ -11791,6 +12176,11 @@ static bool givenToInPlaceParameter(const Expr *Name, ASTContext &Context,
         return k - Offset < Callee->getNumParams() &&
                (runsInPlaceParameter(Callee, k - Offset) ||
                 runsToCompletionParameter(Callee, k - Offset) ||
+                // (Run before the future the call gives has completed, which
+                // the call's result is awaited or waited for in the full
+                // expression: awaitedResult.)
+                (runsBeforeCompletionParameter(Callee, k - Offset) &&
+                 awaitedResult(Call, Context)) ||
                 (bResultToo && resultRefersToParameter(Callee, k - Offset)));
     return false;
   }
@@ -11801,7 +12191,7 @@ static bool calledName(const Expr *Name, ASTContext &Context,
                        unsigned Depth) {
   if (Depth >= 8)
     return false;
-  const auto Parents = Context.getParents(*Name);
+  const auto Parents = parentsOf(Context, *Name);
   if (Parents.empty())
     return false;
   for (const DynTypedNode &Each : Parents) {
@@ -11836,7 +12226,7 @@ static bool calledName(const Expr *Name, ASTContext &Context,
         Member ? dyn_cast<CXXMethodDecl>(Member->getMemberDecl()) : nullptr;
     if (!Method || Method->getOverloadedOperator() != OO_Call)
       return false;
-    const auto Above = Context.getParents(*Member);
+    const auto Above = parentsOf(Context, *Member);
     if (Above.empty() || llvm::any_of(Above, [](const DynTypedNode &Call) {
           return !Call.get<CXXMemberCallExpr>();
         }))
@@ -11948,6 +12338,10 @@ static CInPlaceOfFunction inPlaceOf(const FunctionDecl *Function,
           Use.bAccepted = true;
           Use.GivenTo = Closure;
         }
+      if (!Use.bAccepted && addressGivenToConstParameter(E, Context))
+        Use.bAccepted = true;
+      if (!Use.bAccepted && givenToKeepingFunctionOfTemporary(E, Context))
+        Use.bAccepted = true;
       if (!Use.bAccepted)
         if (const VarDecl *Keeper = localKeepingObject(E, Context)) {
           Use.bAccepted = true;
@@ -12161,7 +12555,7 @@ static const VarDecl *initializedLocal(const Expr *Made, ASTContext &Context) {
   TraversalKindScope AsIs(Context, TK_AsIs);
   const Expr *Given = Made;
   for (int Depth = 0; Given && Depth < 8; ++Depth) {
-    const auto Parents = Context.getParents(*Given);
+    const auto Parents = parentsOf(Context, *Given);
     if (Parents.size() != 1)
       return nullptr;
     if (const auto *Local = Parents[0].get<VarDecl>())
@@ -12241,7 +12635,7 @@ const CXXMethodDecl *inPlaceOperator(const LambdaExpr *Lambda,
   TraversalKindScope AsIs(Context, TK_AsIs);
   std::function<bool(const DynTypedNode &, const Expr *)> Up =
       [&](const DynTypedNode &Node, const Expr *Object) {
-        const auto Parents = Context.getParents(Node);
+        const auto Parents = parentsOf(Context, Node);
         if (Parents.empty())
           return false;
         for (const DynTypedNode &Each : Parents) {
@@ -12265,7 +12659,7 @@ const CXXMethodDecl *inPlaceOperator(const LambdaExpr *Lambda,
             if (Member->getBase() != Object ||
                 !Names(Operator(Member->getMemberDecl())))
               return false;
-            const auto Calls = Context.getParents(*Member);
+            const auto Calls = parentsOf(Context, *Member);
             if (Calls.empty() ||
                 !llvm::all_of(Calls, [](const DynTypedNode &Call) {
                   return Call.get<CXXMemberCallExpr>() != nullptr;

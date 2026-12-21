@@ -1318,22 +1318,23 @@ declaredPointerParameters(const ValueDecl *Declared) {
 /// argument, and the forwarder needs no declaration (a declaration on the
 /// pack would be false for every target that copies).
 static unsigned forwardedKeeping(const FunctionDecl *Function,
-                                 unsigned iParameter, unsigned Depth) {
+                                 unsigned iParameter, unsigned Depth,
+                                 bool bStaticStorage = false) {
   if (!Function || Depth > 4 || iParameter >= Function->getNumParams())
     return 0;
   const FunctionDecl *Pattern = Function->getTemplateInstantiationPattern();
   if (!Pattern || Pattern == Function || !Function->doesThisDeclarationHaveABody())
     return 0;
-  static const char DerivedKey = 0;
+  static const char DerivedKeys[2] = {0, 0};
+  static const char DerivedItselfKeys[2] = {0, 0};
   llvm::DenseMap<std::tuple<const Decl *, const char *, unsigned>, bool>
       &Cache = astCache<CStatedFacts>(Function->getASTContext()).Annotated;
   const auto Key = std::make_tuple(
-      static_cast<const Decl *>(Function->getCanonicalDecl()), &DerivedKey,
-      iParameter + 1);
-  static const char DerivedItselfKey = 0;
+      static_cast<const Decl *>(Function->getCanonicalDecl()),
+      &DerivedKeys[bStaticStorage ? 1 : 0], iParameter + 1);
   const auto ItselfKey = std::make_tuple(
-      static_cast<const Decl *>(Function->getCanonicalDecl()), &DerivedItselfKey,
-      iParameter + 1);
+      static_cast<const Decl *>(Function->getCanonicalDecl()),
+      &DerivedItselfKeys[bStaticStorage ? 1 : 0], iParameter + 1);
   if (const auto It = Cache.find(Key); It != Cache.end())
     return It->second ? (Cache.lookup(ItselfKey) ? 2u : 1u) : 0u;
   Cache[Key] = false;
@@ -1438,8 +1439,12 @@ static unsigned forwardedKeeping(const FunctionDecl *Function,
       for (unsigned k = 0; k < Arguments.size() && k < Target->getNumParams();
            ++k)
         if (Arguments[k] == Argument) {
-          const unsigned Derived = forwardedKeeping(Target, k, Depth + 1);
-          if (parameterFact(Target, k, AnnotationKeepsArgument) || Derived) {
+          const unsigned Derived =
+              forwardedKeeping(Target, k, Depth + 1, bStaticStorage);
+          if ((bStaticStorage
+                   ? staticStorageOfDeclaration(Target->getParamDecl(k))
+                   : parameterFact(Target, k, AnnotationKeepsArgument)) ||
+              Derived) {
             bKept = true;
             // (Itself: of a declared parameter, its type is not dependent;
             // of a forwarder, by what it forwards to.)
@@ -1464,6 +1469,15 @@ static unsigned forwardedKeeping(const FunctionDecl *Function,
   Cache[Key] = true;
   Cache[ItselfKey] = bAllItself;
   return bAllItself ? 2u : 1u;
+}
+
+bool forwardsStaticStorage(const Decl *D) {
+  const auto *Parameter = dyn_cast_or_null<ParmVarDecl>(D);
+  const auto *Function =
+      Parameter ? dyn_cast<FunctionDecl>(Parameter->getDeclContext()) : nullptr;
+  return Function &&
+         forwardedKeeping(Function, Parameter->getFunctionScopeIndex(), 0,
+                          true) != 0;
 }
 
 bool keepsArgument(const FunctionDecl *Function, unsigned iParameter) {
@@ -1699,7 +1713,10 @@ bool staticStorageSlotReference(const Decl *D) {
 }
 
 bool staticStorageOfDeclaration(const Decl *D) {
-  return staticStorageStated(D) && !staticStorageMisuse(D);
+  // (Of a parameter of an instantiation of a forwarding function: the
+  // declaration of what it is forwarded to, forwardedKeeping.)
+  return (staticStorageStated(D) && !staticStorageMisuse(D)) ||
+         forwardsStaticStorage(D);
 }
 
 bool staticStorageStated(const Decl *D) {

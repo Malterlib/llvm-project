@@ -56,3 +56,33 @@ struct CHolder
 // CHECK-MESSAGES: :[[@LINE-1]]:14: warning: 'Value' ends with its scope, but a view of it (its address, a reference to it or to a{{.*}}
 	}
 };
+
+// The same by POINTER, the out parameter form (`&Status`, `int *o_pExact`): of an integer, bool or enumeration (not a buffer of
+// characters or bytes) a result whose pointee is another type is not its address.
+char *fg_DemangleOut(char const *_pName, char *, char *, int *o_pStatus);
+struct CNodeP;
+CNodeP *fg_NodeSearch(int _Key, int *o_pExact);
+unsigned char *fg_BufferOf(char *_pBuffer);
+struct CHolderOut
+{
+	char *m_pName = nullptr;
+	CNodeP *m_pNode = nullptr;
+	unsigned char *m_pBytes = nullptr;
+	int *m_pValue = nullptr;
+	void f_Demangle(char const *_pName)
+	{
+		int Status = 1;
+		m_pName = fg_DemangleOut(_pName, nullptr, nullptr, &Status); // C: memory, not the status
+	}
+	void f_Search(int _Key)
+	{
+		int bExact;
+		m_pNode = fg_NodeSearch(_Key, &bExact); // C
+	}
+	void f_Buffer()
+	{
+		char Buffer[8] = {};
+		m_pBytes = fg_BufferOf(Buffer); // W: a buffer of characters: the result may point into it
+// CHECK-MESSAGES: :[[@LINE-1]]:14: warning: 'Buffer' ends with its scope, but a view of it (its address, a reference to it or to a{{.*}}
+	}
+};
