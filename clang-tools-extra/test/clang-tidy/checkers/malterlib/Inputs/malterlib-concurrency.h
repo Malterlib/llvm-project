@@ -17,6 +17,8 @@
 // The function calls what it is given and, when that is a coroutine or gives a future, waits for it to finish before it
 // returns (the test framework's f_ProcessAsyncCategory).
 #define DMibRunsGivenFunctionToCompletion [[clang::annotate("malterlib-runs-given-function-to-completion")]]
+// A member function of a result (a future, a bound actor call): it returns only after its object has completed.
+#define DMibWaitsForCompletion [[clang::annotate("malterlib-waits-for-completion")]]
 #define DMibSetByOwnClass [[clang::annotate("malterlib-set-by-own-class")]]
 #define DMibSetInConstructor [[clang::annotate("malterlib-set-in-constructor")]]
 // What is given to a function declared so loses the annotation of what it names, the explicit way to bind a non-const

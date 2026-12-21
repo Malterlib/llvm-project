@@ -262,9 +262,12 @@ CClassSupport supportOf(const Stmt *S) {
   case Stmt::ObjCPropertyRefExprClass:
   case Stmt::ObjCSubscriptRefExprClass:
     return Refused("an Objective-C property or subscript expression");
-  // C++26 `#embed`, which stands for several elements of braces (#13).
+  // C++26 `#embed`: the elements of an array of numbers (bytes, or the
+  // element type's integers), which point nowhere and run nothing: a number
+  // standing for each of them (an array of numbers has no cell that holds
+  // anything but numbers).
   case Stmt::EmbedExprClass:
-    return Refused("#embed");
+    return Supported;
   case Stmt::AddrLabelExprClass:
     return Refused("the address of a label");
   case Stmt::DesignatedInitExprClass:

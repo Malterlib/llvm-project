@@ -166,6 +166,14 @@ inline constexpr llvm::StringLiteral AnnotationUnlinksEntry =
 /// (KeptConstParameters' local lifetime).
 inline constexpr llvm::StringLiteral AnnotationReleasesOwned =
     "malterlib-releases-owned";
+/// On a non-static member function of a result (a future, a bound actor call,
+/// a dispatch result): it returns only after its object has completed
+/// (DMibWaitsForCompletion, `f_Wait()`, `.f_Sync()`). Read where a call declared
+/// DMibRunsGivenFunctionBeforeCompletion has such a member called on its result
+/// in the same full expression: the given function has run to completion when
+/// that expression ends, as when the result is awaited where it is made.
+inline constexpr llvm::StringLiteral AnnotationWaitsForCompletion =
+    "malterlib-waits-for-completion";
 inline constexpr llvm::StringLiteral AnnotationKeepsThis =
     "malterlib-keeps-this";
 inline constexpr llvm::StringLiteral AnnotationDistinct =
@@ -316,6 +324,11 @@ bool dropsAnnotation(const FunctionDecl *Function);
 /// `DMibReleasesOwned`: the object it is called on owns nothing it owned
 /// before after the call.
 bool releasesOwned(const FunctionDecl *Function);
+
+/// Whether \p Method is a non-static member function declared
+/// `DMibWaitsForCompletion` (on any declaration of it or of what it was
+/// instantiated from): it returns only after its object has completed.
+bool waitsForCompletion(const CXXMethodDecl *Method);
 /// Whether \p Function, or the template it is made from, is declared
 /// `DMibUnverified`: its body is not verified against its own declarations
 /// (the rows unverifiedSkips names, and malterlib-cast-away-const's sites in

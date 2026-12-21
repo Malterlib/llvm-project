@@ -6165,7 +6165,6 @@ UNKNOWN(ObjCBridgedCastExpr)
     llvm_unreachable("refused by refusalOf");                                  \
   }
 REFUSED(IndirectGotoStmt)
-REFUSED(EmbedExpr)
 REFUSED(ObjCSubscriptRefExpr)
 REFUSED(ObjCPropertyRefExpr)
 REFUSED(AddrLabelExpr)
@@ -6224,6 +6223,8 @@ REFUSED(CXXDependentScopeMemberExpr)
     return {EOperand::Number};                                                 \
   }
 NUMBER(IntegerLiteral)
+// (C++26 `#embed`: the elements of an array of numbers, which point nowhere.)
+NUMBER(EmbedExpr)
 NUMBER(FloatingLiteral)
 NUMBER(FixedPointLiteral)
 NUMBER(CharacterLiteral)
@@ -11055,6 +11056,15 @@ static bool awaitedResult(const Expr *Made, ASTContext &Context) {
         Member && Member->getMethodDecl() &&
         Member->getMethodDecl()->getOverloadedOperator() == OO_Coawait)
       continue;
+    // A member function of the result declared to return only after its
+    // object has completed (DMibWaitsForCompletion), called on it in the same
+    // full expression (the member access on the result, the call of that
+    // member): read like the result awaited where it is made.
+    if (const auto *Access = dyn_cast_or_null<MemberExpr>(Holder);
+        Access && Below &&
+        Access->getBase()->IgnoreImplicit() == Below->IgnoreImplicit() &&
+        waitsForCompletion(dyn_cast<CXXMethodDecl>(Access->getMemberDecl())))
+      return true;
     // A member function of the result declared to give back a view of its
     // object (`.f_Wrap()`, DMibReturnsPart() in the object form), called on
     // it: what is awaited is that view, the call's own result awaited.

@@ -7465,6 +7465,54 @@ bool CVerification::partReachedPlace(unsigned Place, CProofs &Seen) {
 
 bool CVerification::partLoaded(const COperand &Designated, CProofs &Seen) {
   storesByPlace();
+  // A reference member of the by-value result object of a call declared to
+  // give a part (DMibReturnsPart(), object or parameter form): the result is
+  // declared to hold parts of what the call is given, so what a reference
+  // member of it designates is a part when every source it names is
+  // (`operator () (...).m_Value` of a result struct that refers into the
+  // object's own arrays).
+  if (Designated.Kind == EOperand::Place ||
+      Designated.Kind == EOperand::Address) {
+    const CPlace &Slot = Solver.place(Designated.Id);
+    const int Holder = Solver.parentOf(Designated.Id);
+    if (Slot.Root == ERoot::Temporary && Slot.Path.size() == 1 &&
+        Slot.Path[0].Kind == EStep::Field && Holder >= 0)
+      if (const auto *Field =
+              dyn_cast_or_null<FieldDecl>(Slot.Path[0].Declaration);
+          Field && Field->getType()->isReferenceType())
+        for (const CBlock &Block : IR.Blocks)
+          for (const CInstruction &Made : Block.Instructions) {
+            if (Made.Op != EOp::Call || Made.Target.Kind != EOperand::Place ||
+                Made.Target.Id != static_cast<unsigned>(Holder))
+              continue;
+            const auto *Callee =
+                dyn_cast_or_null<FunctionDecl>(Made.Declaration);
+            if (!Callee || callNotNamed(static_cast<ECall>(Made.Kind)) ||
+                !returnsPart(Callee) ||
+                Callee->getReturnType()->isReferenceType() ||
+                Callee->getReturnType()->isPointerType())
+              continue;
+            const auto *Method = dyn_cast<CXXMethodDecl>(Callee);
+            const unsigned Offset =
+                Method && Method->isImplicitObjectMemberFunction() ? 1 : 0;
+            bool bAny = false, bAll = true;
+            if (returnsPartOfObject(Callee)) {
+              bAny = true;
+              bAll = bAll && !Made.Operands.empty() &&
+                     (partOwnStorage(Made.Operands[0]) ||
+                      partProven(Made.Operands[0], Seen));
+            }
+            for (unsigned iParameter = 0; iParameter < Callee->getNumParams();
+                 ++iParameter)
+              if (returnsPartOfParameter(Callee, iParameter)) {
+                bAny = true;
+                bAll = bAll && iParameter + Offset < Made.Operands.size() &&
+                       partProven(Made.Operands[iParameter + Offset], Seen);
+              }
+            if (bAny && bAll)
+              return true;
+          }
+  }
   // The object form of a view type (ViewTypes): its own pointer member,
   // reached by value from the object, holds what the view designates, which
   // is what such an accessor gives (`return m_pData;` of
@@ -7578,6 +7626,16 @@ bool CVerification::partLoaded(const COperand &Designated, CProofs &Seen) {
     if (Place.Root == ERoot::Local && partRootParameter(Variable))
       return Variable->getType()->isPointerType() &&
              partParameterKept(Designated.Id);
+    // A cursor, a reference to a pointer declared DMibAdvancesWithin and the
+    // source of the result too: what it holds is always a pointer within the
+    // text it held when called (its own stores are verified to keep it
+    // there), so a load of it is a pointer into what the argument designates.
+    if (const auto *Cursor = dyn_cast_or_null<ParmVarDecl>(rootDeclaration(Place));
+        Place.Root == ERoot::ParamReferent && Cursor &&
+        partRootParameter(Cursor) && Cursor->getType()->isReferenceType() &&
+        Cursor->getType().getNonReferenceType()->isPointerType() &&
+        advancesWithinParameter(PartFunction, Cursor->getFunctionScopeIndex()))
+      return true;
     // A reference variable is what it is bound to.
     if (Place.Root == ERoot::Local && Variable &&
         Variable->getType()->isReferenceType() && !isa<ParmVarDecl>(Variable))
@@ -7997,6 +8055,24 @@ bool CVerification::partWhole(const COperand &Operand,
           return true;
       break;
     case EOp::Pointer:
+      // To a derived class of a pointer to a base subobject of the place
+      // (`static_cast<CPlain *>(static_cast<CPlainBase *>(&m_Array[i]))`): the
+      // object it is the base of, so the designation is that of the place
+      // without its base steps (an element of an array stays one).
+      if (static_cast<EPointer>(Made.Kind) == EPointer::Derived &&
+          !Made.Operands.empty() &&
+          (Made.Operands[0].Kind == EOperand::Place ||
+           Made.Operands[0].Kind == EOperand::Address) &&
+          !Solver.place(Made.Operands[0].Id).Path.empty() &&
+          Solver.place(Made.Operands[0].Id).Path.back().Kind == EStep::Base) {
+        int At = static_cast<int>(Made.Operands[0].Id);
+        while (At >= 0 && !Solver.place(At).Path.empty() &&
+               Solver.place(At).Path.back().Kind == EStep::Base)
+          At = Solver.parentOf(static_cast<unsigned>(At));
+        if (At >= 0 && WholePlace(static_cast<unsigned>(At)))
+          return true;
+        break;
+      }
       // Past a conversion that keeps the object and the address (the one
       // predicate partProven asks): what comes back out is the same
       // designation as before, a pointer to that whole member.
@@ -8496,11 +8572,26 @@ bool CVerification::partParameterKept(unsigned Place) {
       if (Each.Op == EOp::Call && Each.Result &&
           movedArgument({EOperand::Register, Each.Result}))
         continue;
-      for (const COperand &Operand : Each.Operands)
+      // (Given by reference to a cursor parameter declared DMibAdvancesWithin:
+      // what it holds afterwards is within what it held.)
+      const auto *Callee = Each.Op == EOp::Call
+                               ? dyn_cast_or_null<FunctionDecl>(Each.Declaration)
+                               : nullptr;
+      const auto *Method = dyn_cast_or_null<CXXMethodDecl>(Callee);
+      const unsigned Offset =
+          Method && Method->isImplicitObjectMemberFunction() ? 1 : 0;
+      for (unsigned i = 0; i < Each.Operands.size(); ++i) {
+        const COperand &Operand = Each.Operands[i];
         if ((Operand.Kind == EOperand::Place ||
              Operand.Kind == EOperand::Address) &&
-            Operand.Id == Place)
+            Operand.Id == Place) {
+          if (Callee && !callNotNamed(static_cast<ECall>(Each.Kind)) &&
+              i >= Offset && i - Offset < Callee->getNumParams() &&
+              advancesWithinParameter(Callee, i - Offset))
+            continue;
           return false;
+        }
+      }
       if ((Each.Target.Kind == EOperand::Place ||
            Each.Target.Kind == EOperand::Address) &&
           Each.Target.Id == Place)
@@ -8580,8 +8671,12 @@ bool CVerification::partUnchanged(unsigned Place,
               return false;
             continue;
           }
+          // (Or a cursor parameter declared DMibAdvancesWithin: what it holds
+          // afterwards is a pointer within what it held, still into the same
+          // text.)
           if (i - Offset >= Callee->getNumParams() ||
-              !Reads(Callee->getParamDecl(i - Offset)->getType()))
+              !(Reads(Callee->getParamDecl(i - Offset)->getType()) ||
+                advancesWithinParameter(Callee, i - Offset)))
             return false;
         }
         if (Names(Each.Target))

@@ -161,6 +161,9 @@ static bool misplacedKind(const Decl *D, StringRef Kind) {
     return Parameter || Variable || Function;
   if (Kind == AnnotationUnverified || Kind == AnnotationReleasesOwned)
     return Parameter || Variable || Field;
+  // A member function of the result a call gives.
+  if (Kind == AnnotationWaitsForCompletion)
+    return Parameter || Variable || Field;
   return false;
 }
 

@@ -127,9 +127,8 @@ static constexpr char const gc_Script[] = {
 int fEmbed() { static constexpr char const c_Script[] = {
 #embed <ClangTidyOptions.yaml> limit(4)
 , '\0' }; return c_Script[0]; } // C no parameter, no call giving back
-int fEmbedParameter(CD const &_x) { static constexpr char const c_Script[] = { // W refused: it has a parameter the rule judges
+int fEmbedParameter(CD const &_x) { static constexpr char const c_Script[] = { // C analysed (an #embed is an array of numbers)
 #embed <ClangTidyOptions.yaml> limit(4)
-// CHECK-MESSAGES-KEPT: :[[@LINE-1]]:1: warning: 'fEmbedParameter' is not analysed by the malterlib checks because it uses #embed; nothing in it is verified or credited (DMibKeepsArgument) [malterlib-actor-phase]
 , '\0' }; return c_Script[0] + _x.m_V; }
 
 // (e) at the caller a parameter declared DMibKeepsArgument whose type names a template parameter keeps only what a

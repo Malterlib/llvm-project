@@ -14,3 +14,17 @@ CPlain *fa2(DMibReturnsPart() CBox &_r) { CPlain *pLocal = static_cast<CPlain *>
 CPlain *fa3(DMibReturnsPart() CBox &_r) { CPlain *pLocal = static_cast<CPlain *>(static_cast<void *>(&_r.m_Plain)); return pLocal; } // C: not stepped
 CPlain *fa4(DMibReturnsPart() CBox &_r) { CPlain *pLocal = static_cast<CPlain *>(static_cast<void *>(&_r.m_Array[0])); ++pLocal; return pLocal; } // C: an element stepped
 CPlain *fa5(DMibReturnsPart() CBox &_r) { CPlain *pLocal = static_cast<CPlain *>(static_cast<void *>(_r.m_Array)); return pLocal + 1; } // C: the array decayed
+// A round trip through a base class (to the base subobject of the object a pointer is to, and back) gives back the same
+// designation: an element of an array stays one, which a step keeps inside; a whole member stays one, which a step leaves.
+struct CPlainBase { int m_Base; };
+struct CDerived : CPlainBase { int m_Value; };
+struct CBoxB { CDerived m_Plain; CDerived m_Array[2]; };
+int fg_Index();
+struct CHolder
+{
+	CBoxB m_Box;
+	DMibReturnsPart(m_Box) CDerived *f_Element() { CDerived *pLocal = static_cast<CDerived *>(static_cast<CPlainBase *>(&m_Box.m_Array[fg_Index() - 1])); ++pLocal; return pLocal; } // C: an element, stepped
+	DMibReturnsPart(m_Box) CDerived *f_Decay() { CDerived *pLocal = static_cast<CDerived *>(static_cast<CPlainBase *>(m_Box.m_Array)); ++pLocal; return pLocal; } // C: the first element, stepped
+	DMibReturnsPart(m_Box) CDerived *f_Whole() { CDerived *pLocal = static_cast<CDerived *>(static_cast<CPlainBase *>(&m_Box.m_Plain)); ++pLocal; return pLocal; } // W: a whole member, stepped
+// CHECK-MESSAGES: :[[@LINE-1]]:151: warning: 'f_Whole' is declared to return a part of what it is given (DMibReturnsPart), but wha{{.*}}
+};

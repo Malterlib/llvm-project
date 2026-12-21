@@ -1003,7 +1003,15 @@ object); a pointer the source holds, reached through a forwarding reference
 (``*(*_pToRet)``); a result written through ``TCRemoveReference<T> *`` of a
 parameter an instantiation binds to a reference, which is what the stored
 reference refers to (the one ``DMibReturnsPart()`` declaration, read as
-reachable there). At the caller, a local POINTER given to such a parameter
+reachable there; also where the result type is an alias of the class that
+removes the reference of a value type named through a trait,
+``TCMapUserData<K, V>::CType``: the alias of the instantiation says whether it
+removes it from a reference). A reference member of the by-value result of a
+call declared ``DMibReturnsPart()`` (``operator ()(...).m_Value`` of a result
+struct that refers into the object's arrays) designates a part when every
+source the call is declared to give a part of is one. A round trip through a
+base class gives back the same designation: an element of an array stays one.
+An `#embed` is an array of numbers and is analysed. At the caller, a local POINTER given to such a parameter
 by reference designates what it points to reaches, never the local itself
 (a result that isn't a pointer of the local's own type). Of a class declared
 ``DMibEntryIterator`` or a view type, a member declared
@@ -1209,7 +1217,12 @@ not be within what it held". It may be given on only to a parameter declared
 pointer), and nothing may keep its address (a store of it, a closure's
 capture, a return): reported too. On a parameter that is another type, in a
 coroutine, on a lambda's parameter, or on a variable, a member or a function,
-it is a misuse and credits nothing.
+it is a misuse and credits nothing. A cursor declared ``DMibAdvancesWithin``
+that is also the source of the result (``DMibReturnsPart()``) holds only
+pointers within the text it held when called, so a load of it, a local copy
+advanced from it and what is returned from them are a part of what the
+argument designates; a variable given to such a cursor by reference is still a
+part afterwards (a parse function returning the advanced cursor).
 
 **DMibFreshStorage** (``[[clang::annotate("malterlib-fresh-storage")]]``; on a
 function that isn't a coroutine or a lambda's call operator): its result is
@@ -2219,9 +2232,12 @@ rules of the checks analyse such a function as they do without this rule.
    closure given to a parameter declared
    ``DMibRunsGivenFunctionBeforeCompletion`` (the function uses it only until
    the future it returns has completed) doesn't leave when the call's result
-   is the operand of a ``co_await`` where it is made; stored, returned or
-   dropped, it leaves. Only this rule reads that declaration, and the callee
-   side of it is trusted, not verified. A closure given to a parameter
+   is the operand of a ``co_await`` where it is made, or has a member function
+   declared ``DMibWaitsForCompletion`` called on it in the same full expression
+   (the member returns only after its object has completed, directly or
+   through a member that gives a view of its object); stored, returned or
+   dropped, or waited on in a later statement, it leaves. Only this rule reads
+   that declaration, and the callee side of it is trusted, not verified. A closure given to a parameter
    declared ``DMibRunsGivenFunctionToCompletion`` (the function calls what it
    is given and, when that is a coroutine or gives a future, waits for it to
    finish before it returns: the test framework's ``f_ProcessAsyncCategory``)

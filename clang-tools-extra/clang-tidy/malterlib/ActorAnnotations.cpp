@@ -779,14 +779,18 @@ static const AnnotateAttr *returnsPartAnnotation(const FunctionDecl *Function);
 /// template named `TCRemoveReference`, `remove_reference` or
 /// `remove_reference_t`, written as an alias or as its `::type`), through the
 /// sugar of aliases; null when it is neither.
+static bool removesReference(const TemplateDecl *Template) {
+  if (!Template || !Template->getIdentifier())
+    return false;
+  const StringRef Name = Template->getName();
+  return Name == "TCRemoveReference" || Name == "remove_reference" ||
+         Name == "remove_reference_t";
+}
+
 static const TemplateTypeParmType *
 parameterOrItsReferenceRemoved(QualType Written, const ASTContext &Context) {
   auto Removes = [](const TemplateDecl *Template) {
-    if (!Template || !Template->getIdentifier())
-      return false;
-    const StringRef Name = Template->getName();
-    return Name == "TCRemoveReference" || Name == "remove_reference" ||
-           Name == "remove_reference_t";
+    return removesReference(Template);
   };
   for (int Depth = 0; Depth < 12 && !Written.isNull(); ++Depth) {
     if (const auto *Parameter = Written->getAs<TemplateTypeParmType>())
@@ -838,6 +842,38 @@ static bool resultThroughReferenceArgument(const FunctionDecl *Function) {
   QualType Written = Pattern->getReturnType();
   while (Written->isReferenceType() || Written->isPointerType())
     Written = Written->getPointeeType();
+  // Written as a member alias of the class that removes the reference of what
+  // names the value (`using CUserData = TCRemoveReference<typename
+  // TCMapUserData<K, V>::CType>`): the alias of THIS instantiation says
+  // whether what it removes it from is a reference.
+  for (QualType At = Written; !At.isNull();) {
+    if (const auto *Alias = At->getAs<TypedefType>()) {
+      const TypedefNameDecl *Declared = Alias->getDecl();
+      if (Declared->getDeclContext()->isRecord()) {
+        for (const NamedDecl *Member : Specialization->lookup(Declared->getDeclName()))
+          if (const auto *Instance = dyn_cast<TypedefNameDecl>(Member))
+            for (QualType Under = Instance->getUnderlyingType();
+                 !Under.isNull();) {
+              if (const auto *Spec = Under->getAs<TemplateSpecializationType>();
+                  Spec && removesReference(Spec->getTemplateName().getAsTemplateDecl()) &&
+                  !Spec->template_arguments().empty() &&
+                  Spec->template_arguments()[0].getKind() ==
+                      TemplateArgument::Type &&
+                  Spec->template_arguments()[0].getAsType()->isReferenceType())
+                return true;
+              const QualType Next =
+                  Under.getSingleStepDesugaredType(Function->getASTContext());
+              if (Next == Under)
+                break;
+              Under = Next;
+            }
+      }
+    }
+    const QualType Next = At.getSingleStepDesugaredType(Function->getASTContext());
+    if (Next == At)
+      break;
+    At = Next;
+  }
   const auto *Parameter =
       parameterOrItsReferenceRemoved(Written, Function->getASTContext());
   const llvm::ArrayRef<TemplateArgument> Arguments =
@@ -1467,6 +1503,11 @@ bool dropsAnnotation(const FunctionDecl *Function) {
 bool releasesOwned(const FunctionDecl *Function) {
   return Function && isa<CXXMethodDecl>(Function) &&
          statedFact(Function->getCanonicalDecl(), AnnotationReleasesOwned);
+}
+
+bool waitsForCompletion(const CXXMethodDecl *Method) {
+  return Method && !Method->isStatic() &&
+         statedFact(Method->getCanonicalDecl(), AnnotationWaitsForCompletion);
 }
 
 bool unverifiedFunction(const FunctionDecl *Function) {

@@ -29,6 +29,35 @@ struct TCMapModel
 };
 int const *fg_P35Ref(TCMapModel<int, int const &> &o_Map) { return o_Map.f_FindEqual(1); } // C: reachable from the map, not a part
 int *fg_P35Int(TCMapModel<int, int> &o_Map) { return o_Map.f_FindEqual(1); } // C
+// p35, written as the real map writes it: the value type is named through a trait (`typename TCMapUserData<K, V>::CType`), the
+// result type is an alias of the class that removes the reference, the node's member gives a reference to its value, and the
+// lookup returns the address of what the node's member gives.
+template <typename t_CKey, typename t_CValue>
+struct TCMapUserData { using CType = t_CValue; };
+template <typename t_CKey, typename t_CValue>
+struct TCMapNodeReal
+{
+	using CUserData = TCRemoveReference<typename TCMapUserData<t_CKey, t_CValue>::CType>;
+	DMibReturnsPart() CUserData &f_Value() { return m_Value; }
+	t_CValue m_Value;
+};
+template <typename t_CKey, typename t_CValue>
+struct TCMapReal
+{
+	using CUserData = TCRemoveReference<typename TCMapUserData<t_CKey, t_CValue>::CType>;
+	using CNode = TCMapNodeReal<t_CKey, t_CValue>;
+	struct CTree { DMibReturnsPart() CNode *f_FindEqual(t_CKey const &_Key); };
+	DMibReturnsPart() CUserData *f_FindEqual(t_CKey const &_Key)
+	{
+		CNode *pData = mp_Tree.f_FindEqual(_Key);
+		if (pData)
+			return &pData->f_Value();
+		return nullptr;
+	}
+	CTree mp_Tree;
+};
+int const *fg_P35RealRef(TCMapReal<int, int const &> &o_Map) { return o_Map.f_FindEqual(1); } // C: reachable, not a part
+int *fg_P35RealInt(TCMapReal<int, int> &o_Map) { return o_Map.f_FindEqual(1); } // C
 // p40: an external library's accessor.
 struct CNode
 {
