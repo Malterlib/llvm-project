@@ -9,6 +9,7 @@
 #include "ActorAnnotations.h"
 #include "ASTSnapshot.h"
 #include "CheckedAccess.h"
+#include "AnnotationVerifier.h"
 #include "CoroutineUtils.h"
 #include "ListEffects.h"
 #include "OncePerTypeVisitor.h"
@@ -1269,14 +1270,178 @@ declaredPointerParameters(const ValueDecl *Declared) {
   return Out;
 }
 
+/// Whether the parameter \p iParameter of \p Function, an instantiation, is
+/// one a forwarding function passes on, and nothing else: its pattern's
+/// parameter is a forwarding reference (`tf_CParam &&`, also a pack element),
+/// and every use of it in the body is `fg_Forward<tf_CParam>(p)` (a listed or
+/// standard forward) given as an argument of a call or construction, to a
+/// parameter that is declared to keep it (or itself is passed on so). What
+/// such a forwarder keeps depends on the instantiation, which nothing but its
+/// target's own declaration can say, so it is read from there: `keepsArgument`
+/// of the forwarder holds of exactly the instantiations whose target keeps the
+/// argument, and the forwarder needs no declaration (a declaration on the
+/// pack would be false for every target that copies).
+static unsigned forwardedKeeping(const FunctionDecl *Function,
+                                 unsigned iParameter, unsigned Depth) {
+  if (!Function || Depth > 4 || iParameter >= Function->getNumParams())
+    return 0;
+  const FunctionDecl *Pattern = Function->getTemplateInstantiationPattern();
+  if (!Pattern || Pattern == Function || !Function->doesThisDeclarationHaveABody())
+    return 0;
+  static const char DerivedKey = 0;
+  llvm::DenseMap<std::tuple<const Decl *, const char *, unsigned>, bool>
+      &Cache = astCache<CStatedFacts>(Function->getASTContext()).Annotated;
+  const auto Key = std::make_tuple(
+      static_cast<const Decl *>(Function->getCanonicalDecl()), &DerivedKey,
+      iParameter + 1);
+  static const char DerivedItselfKey = 0;
+  const auto ItselfKey = std::make_tuple(
+      static_cast<const Decl *>(Function->getCanonicalDecl()), &DerivedItselfKey,
+      iParameter + 1);
+  if (const auto It = Cache.find(Key); It != Cache.end())
+    return It->second ? (Cache.lookup(ItselfKey) ? 2u : 1u) : 0u;
+  Cache[Key] = false;
+  Cache[ItselfKey] = false;
+  bool bAllItself = true;
+  // The pattern's parameter: a forwarding reference of a template parameter.
+  const ParmVarDecl *Patterned = patternParameterOf(Function, iParameter);
+  if (!Patterned)
+    return 0;
+  QualType Written = Patterned->getType();
+  if (const auto *Pack = Written->getAs<PackExpansionType>())
+    Written = Pack->getPattern();
+  const auto *Reference = Written->getAs<RValueReferenceType>();
+  if (!Reference ||
+      !Reference->getPointeeType()->getAs<TemplateTypeParmType>())
+    return 0;
+  const ParmVarDecl *Parameter = Function->getParamDecl(iParameter);
+  ASTContext &Context = Function->getASTContext();
+  // Every use of it, in the body and the member initializers.
+  struct CUses : RecursiveASTVisitor<CUses> {
+    const ParmVarDecl *Parameter;
+    llvm::SmallVector<const DeclRefExpr *, 2> Uses;
+    bool shouldVisitImplicitCode() const { return true; }
+    bool VisitDeclRefExpr(DeclRefExpr *E) {
+      if (E->getDecl() == Parameter)
+        Uses.push_back(E);
+      return true;
+    }
+  } Visit;
+  Visit.Parameter = Parameter;
+  Visit.TraverseStmt(const_cast<Stmt *>(Function->getBody()));
+  if (const auto *Constructor = dyn_cast<CXXConstructorDecl>(Function))
+    for (const CXXCtorInitializer *Initializer : Constructor->inits())
+      if (Initializer->getInit())
+        Visit.TraverseStmt(const_cast<Expr *>(Initializer->getInit()));
+  if (Visit.Uses.empty())
+    return 0;
+  TraversalKindScope AsIs(Context, TK_AsIs);
+  for (const DeclRefExpr *Use : Visit.Uses) {
+    // Through the forward.
+    const Expr *Given = Use;
+    const Expr *Forwarded = nullptr;
+    for (int Step = 0; Step < 6; ++Step) {
+      const auto Parents = Context.getParents(*Given);
+      if (Parents.size() != 1)
+        return 0;
+      const auto *Parent = Parents[0].get<Expr>();
+      if (!Parent)
+        return 0;
+      if (isa<ImplicitCastExpr, ParenExpr>(Parent)) {
+        Given = Parent;
+        continue;
+      }
+      const auto *Forward = dyn_cast<CallExpr>(Parent);
+      const FunctionDecl *Forwarder =
+          Forward ? Forward->getDirectCallee() : nullptr;
+      if (!Forwarder || Forward->getNumArgs() != 1 ||
+          Forward->getArg(0)->IgnoreParenImpCasts() != Use ||
+          !(Forwarder->getBuiltinID() == Builtin::BIforward ||
+            isListedMoveOrForward(Forwarder)))
+        return 0;
+      Forwarded = Forward;
+      break;
+    }
+    if (!Forwarded)
+      return 0;
+    // Given as an argument.
+    const Expr *Argument = Forwarded;
+    bool bKept = false;
+    for (int Step = 0; Step < 6 && !bKept; ++Step) {
+      const auto Parents = Context.getParents(*Argument);
+      if (Parents.size() != 1)
+        return 0;
+      const auto *Parent = Parents[0].get<Expr>();
+      if (!Parent)
+        return 0;
+      if (isa<ImplicitCastExpr, ParenExpr, MaterializeTemporaryExpr,
+              CXXBindTemporaryExpr>(Parent)) {
+        Argument = Parent;
+        continue;
+      }
+      const FunctionDecl *Target = nullptr;
+      llvm::SmallVector<const Expr *, 4> Arguments;
+      if (const auto *Construct = dyn_cast<CXXConstructExpr>(Parent)) {
+        Target = Construct->getConstructor();
+        for (const Expr *Each : Construct->arguments())
+          Arguments.push_back(Each);
+      } else if (const auto *Call = dyn_cast<CallExpr>(Parent)) {
+        Target = Call->getDirectCallee();
+        const unsigned Offset =
+            isa<CXXOperatorCallExpr>(Call) && Target &&
+                    isa<CXXMethodDecl>(Target) &&
+                    cast<CXXMethodDecl>(Target)->isImplicitObjectMemberFunction()
+                ? 1
+                : 0;
+        for (unsigned k = Offset; k < Call->getNumArgs(); ++k)
+          Arguments.push_back(Call->getArg(k));
+      } else
+        return 0;
+      if (!Target)
+        return 0;
+      for (unsigned k = 0; k < Arguments.size() && k < Target->getNumParams();
+           ++k)
+        if (Arguments[k] == Argument) {
+          const unsigned Derived = forwardedKeeping(Target, k, Depth + 1);
+          if (parameterFact(Target, k, AnnotationKeepsArgument) || Derived) {
+            bKept = true;
+            // (Itself: of a declared parameter, its type is not dependent;
+            // of a forwarder, by what it forwards to.)
+            const bool bItself =
+                Derived ? Derived == 2
+                        : !Target->getTemplateInstantiationPattern() ||
+                              k >= Target->getTemplateInstantiationPattern()
+                                       ->getNumParams() ||
+                              !Target->getTemplateInstantiationPattern()
+                                   ->getParamDecl(k)
+                                   ->getType()
+                                   ->isDependentType();
+            bAllItself = bAllItself && bItself;
+          }
+        }
+      if (!bKept)
+        return 0;
+    }
+    if (!bKept)
+      return 0;
+  }
+  Cache[Key] = true;
+  Cache[ItselfKey] = bAllItself;
+  return bAllItself ? 2u : 1u;
+}
+
 bool keepsArgument(const FunctionDecl *Function, unsigned iParameter) {
-  return parameterFact(Function, iParameter, AnnotationKeepsArgument);
+  return parameterFact(Function, iParameter, AnnotationKeepsArgument) ||
+         forwardedKeeping(Function, iParameter, 0) != 0;
 }
 
 bool keepsArgumentItself(const FunctionDecl *Callee, unsigned iParameter) {
   if (!Callee || iParameter >= Callee->getNumParams() ||
       !keepsArgument(Callee, iParameter))
     return false;
+  // A forwarder keeps the argument itself where what it forwards it to does.
+  if (!parameterFact(Callee, iParameter, AnnotationKeepsArgument))
+    return forwardedKeeping(Callee, iParameter, 0) == 2;
   const FunctionDecl *Pattern = Callee->getTemplateInstantiationPattern();
   return !Pattern || iParameter >= Pattern->getNumParams() ||
          !Pattern->getParamDecl(iParameter)->getType()->isDependentType();
@@ -1504,8 +1669,16 @@ bool staticStorageStated(const Decl *D) {
   // credits nothing (and is reported by malterlib-actor-phase).
   if (const auto *Parameter = dyn_cast<ParmVarDecl>(D)) {
     const auto *Function = dyn_cast<FunctionDecl>(Parameter->getDeclContext());
-    return Function &&
-           statedAnnotation(Function, Parameter->getFunctionScopeIndex(),
+    // (A parameter of a function TYPE written in a declarator, a pointer to
+    // function's or a pointer to member function's: the type's own
+    // declaration, with no other declaration to state it first; D28.)
+    if (!Function)
+      return llvm::any_of(Parameter->specific_attrs<AnnotateAttr>(),
+                          [](const AnnotateAttr *Attribute) {
+                            return Attribute->getAnnotation() ==
+                                   AnnotationStaticStorage;
+                          });
+    return statedAnnotation(Function, Parameter->getFunctionScopeIndex(),
                             AnnotationStaticStorage);
   }
   if (const auto *Function = dyn_cast<FunctionDecl>(D))

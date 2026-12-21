@@ -1047,7 +1047,24 @@ loses nothing, and the object that holds an annotated member keeps the
 annotation in its type. The explicit opt-out is a call of a function declared
 ``DMibDropsAnnotation``, ``fg_Unannotated``: ``fg_TakeIntRef(fg_Unannotated(
 m_Fixed))`` and ``g_ppPlain = &fg_Unannotated(m_pStatic)`` are not reported,
-and what the call gives isn't followed.
+and what the call gives isn't followed. What a parameter declared
+``DMibStaticStorage`` designates has static storage and never ends: kept in a
+member or variable declared so, or returned from a function whose result is
+declared so, it is no lifetime question of ``KeptConstParameters``. A pointer to
+a function or to a member function carries the declaration on the parameter of
+its own declarator (``void (*)(DMibStaticStorage char const *)``): a pointer
+to such a function is reported where the function is formed unless it is
+converted to a pointer, reference, member (also of an aggregate it initializes)
+or parameter that carries the declaration, giving it to a function declared
+``DMibDropsAnnotation`` is the explicit drop, and a call through the pointer
+verifies its argument as a declared function's. What is given to a
+``DMibStaticStorage`` parameter and is null on every path that reaches the
+call (assigned null before it is read) satisfies it. A function template that
+only passes its arguments on (every use of a forwarding-reference parameter is
+`fg_Forward` given as an argument of a call, a construction or a `new`) keeps an
+argument exactly when the parameter it is given to keeps it, per instantiation:
+the forwarder needs no declaration, its callers are judged as calling the
+target, and nothing in it is reported.
 
 The opt-outs, each explicit: ``fg_Unannotated`` (a function declared
 ``DMibDropsAnnotation``) above, also at a ``return`` of a function declared
@@ -1255,7 +1272,19 @@ it makes it leave. The callable converted to a temporary of a type-erased class
 made at the argument and bound to a parameter that runs it in place lives only
 for the call; what the class declares for that to be read is its converting
 constructor keeping the callable (``DMibKeepsArgument`` on the parameter, as
-for any holder).
+for any holder); a local closure given by name to such a holder is in place as
+one given to the parameter itself. A closure written AT an argument bound to a
+parameter that runs it in place or to completion, by reference or by value, is
+in place like one kept in a local: its body is the body of the function that
+gives it, so ``malterlib-coroutine-lambda-call``'s verification judges every
+use of the callable captured by it, by reference, by copy or by init capture,
+as the same use written in that body (called, or given to a parameter declared
+so: clean; kept, moved out, thrown, stored: reported), also through a closure
+in place written in it. A closure given to a parameter whose result refers to
+it (``DMibReturnsPart``, ``DMibForwardsArgument``) doesn't leave by that giving:
+the result may hold a view of it, which is the local-lifetime rule's question of
+the result. A closure copied into a parameter that takes it by value and runs it
+in place is the parameter's own copy, in place.
 
 Collections declared DMibActorEntries
 -------------------------------------

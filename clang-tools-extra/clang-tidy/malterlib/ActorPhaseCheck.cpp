@@ -290,13 +290,16 @@ bool declaresAnnotation(const Decl *Declared, llvm::StringRef Annotation) {
 }
 } // namespace
 
-void ActorPhaseCheck::checkLostAtConversion(const DeclRefExpr *Ref,
-                                            const FunctionDecl *Function,
-                                            ASTContext &Context) {
-  llvm::SmallVector<CReliedAt, 4> Relied;
-  reliedOnBy(Function, Relied);
-  if (Relied.empty() || isLambdaFunction(Function))
-    return;
+namespace {
+/// What a name of a function \p Ref is converted to: the parameter, variable,
+/// member or member of an aggregate that receives it (null where it can't be
+/// told), and whether it is converted at all (not a call by name, nor given to
+/// a function declared DMibDropsAnnotation, the explicit drop).
+struct CConversion {
+  const Decl *Receiver = nullptr;
+  bool bConverted = true;
+};
+CConversion conversionOf(const DeclRefExpr *Ref, ASTContext &Context) {
   // Called by name: a call of a declared function, no conversion.
   DynTypedNode Node = DynTypedNode::create(*Ref);
   const Expr *Below = Ref;
@@ -304,15 +307,15 @@ void ActorPhaseCheck::checkLostAtConversion(const DeclRefExpr *Ref,
   for (int Depth = 0; Depth < 12; ++Depth) {
     const auto Parents = instantiatedParents(Node, Context);
     if (Parents.empty())
-      return;
+      return {nullptr, false};
     Node = Parents[0];
     if (const auto *Call = Node.get<CallExpr>()) {
       if (Call->getCallee()->IgnoreParenImpCasts() == Ref)
-        return;
+        return {nullptr, false};
       // The explicit drop, or a parameter that carries what it needs.
       const FunctionDecl *Callee = Call->getDirectCallee();
       if (Callee && dropsAnnotation(Callee))
-        return;
+        return {nullptr, false};
       const unsigned Offset = isa<CXXOperatorCallExpr>(Call) && Callee &&
                                       isa<CXXMethodDecl>(Callee) &&
                                       cast<CXXMethodDecl>(Callee)
@@ -358,7 +361,29 @@ void ActorPhaseCheck::checkLostAtConversion(const DeclRefExpr *Ref,
       break;
     }
     if (const auto *Initialized = Node.get<InitListExpr>()) {
-      (void)Initialized;
+      // A member of an aggregate: the receiving declaration is that member
+      // (a table of functions: a member declared as a pointer with the
+      // parameter annotations carries them).
+      const InitListExpr *Form = Initialized->isSemanticForm()
+                                     ? Initialized
+                                     : Initialized->getSemanticForm();
+      const RecordDecl *Record =
+          Form ? Form->getType()->getAsRecordDecl() : nullptr;
+      if (Form && Record && !Record->isUnion()) {
+        const Expr *Initializer = Below->IgnoreParenImpCasts();
+        auto Field = Record->field_begin();
+        for (unsigned k = 0; k < Form->getNumInits() && Field != Record->field_end();
+             ++k, ++Field) {
+          while (Field != Record->field_end() && Field->isUnnamedBitField())
+            ++Field;
+          if (Field == Record->field_end())
+            break;
+          if (Form->getInit(k)->IgnoreParenImpCasts() == Initializer) {
+            Receiver = *Field;
+            break;
+          }
+        }
+      }
       break;
     }
     const auto *Holder = Node.get<Expr>();
@@ -369,6 +394,21 @@ void ActorPhaseCheck::checkLostAtConversion(const DeclRefExpr *Ref,
       break;
     Below = Holder;
   }
+  return {Receiver, true};
+}
+} // namespace
+
+void ActorPhaseCheck::checkLostAtConversion(const DeclRefExpr *Ref,
+                                            const FunctionDecl *Function,
+                                            ASTContext &Context) {
+  llvm::SmallVector<CReliedAt, 4> Relied;
+  reliedOnBy(Function, Relied);
+  if (Relied.empty() || isLambdaFunction(Function))
+    return;
+  const CConversion Conversion = conversionOf(Ref, Context);
+  if (!Conversion.bConverted)
+    return;
+  const Decl *Receiver = Conversion.Receiver;
   // Not lost where the receiving declaration carries what the callers rely
   // on.
   // (D28: a function pointer's own declaration carries the parameter
@@ -3192,6 +3232,39 @@ void ActorPhaseCheck::reportStatic(const CStaticFinding &Each,
     return;
   }
   case EStaticKind::PointerToFunction:
+    // Of DMibStaticStorage, a pointer whose own declarator declares the
+    // parameters so carries the declaration (D28): not formed to be called
+    // with what isn't verified; nor one given to a function declared
+    // DMibDropsAnnotation, the explicit drop.
+    if (Each.Annotation == flow::EAnnotation::StaticStorage) {
+      const auto *Function = dyn_cast_or_null<FunctionDecl>(Each.Declared);
+      const Expr *Written = dyn_cast_or_null<Expr>(Each.Site);
+      while (Written) {
+        Written = Written->IgnoreParenImpCasts();
+        const auto *Address = dyn_cast<UnaryOperator>(Written);
+        if (!Address || Address->getOpcode() != UO_AddrOf)
+          break;
+        Written = Address->getSubExpr();
+      }
+      if (Function && Written)
+        if (const auto *Ref = dyn_cast<DeclRefExpr>(Written);
+            Ref && Ref->getDecl() == Function) {
+          const CConversion Conversion = conversionOf(Ref, Context);
+          if (!Conversion.bConverted)
+            return;
+          const llvm::SmallVector<const ParmVarDecl *, 4> Written =
+              declaredPointerParameters(
+                  dyn_cast_or_null<ValueDecl>(Conversion.Receiver));
+          bool bCarried = true;
+          for (unsigned i = 0; i < Function->getNumParams(); ++i)
+            if (staticStorageOfDeclaration(Function->getParamDecl(i)) &&
+                !(i < Written.size() &&
+                  declaresAnnotation(Written[i], AnnotationStaticStorage)))
+              bCarried = false;
+          if (bCarried)
+            return;
+        }
+    }
     if (Each.Annotation == flow::EAnnotation::ActorEntriesOf)
       diag(Each.At, "a pointer to %0, which has a parameter declared to hold "
                     "entries of a member (DMibActorEntriesOf), can call it "

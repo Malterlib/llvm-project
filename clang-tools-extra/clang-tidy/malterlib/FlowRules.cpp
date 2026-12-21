@@ -3100,6 +3100,15 @@ bool CVerification::proven(const COperand &Operand, CState &S,
   }
   if (const auto Asked = Seen.find(Operand.Id); Asked != Seen.end())
     return Asked->second;
+  // A value the solver tells is null on every path that reaches here (a
+  // parameter or a local assigned null before it is read): null is what
+  // satisfies a static-storage declaration.
+  if (const CValue Reaching = Solver.valueOf(S, Operand);
+      !Reaching.Targets.empty() && !Reaching.bStale &&
+      llvm::all_of(Reaching.Targets, [](const CTarget Target) {
+        return Target.kind() == ETarget::Null;
+      }))
+    return true;
   Seen[Operand.Id] = false;
   const auto It = Definitions.find(Operand.Id);
   if (It == Definitions.end())
@@ -3842,8 +3851,30 @@ void CVerification::bound(const CInstruction &Instruction,
 
 void CVerification::call(const CInstruction &Instruction, CState &S) {
   const auto *Callee = dyn_cast_or_null<FunctionDecl>(Instruction.Declaration);
-  if (!Callee)
+  if (!Callee) {
+    // A call through a function pointer or a pointer to member declared with
+    // its parameters (D28): what is given to a parameter its declarator
+    // declares is verified as the argument of a declared function's.
+    if (Instruction.Op != EOp::Call ||
+        static_cast<ECall>(Instruction.Kind) != ECall::Indirect)
+      return;
+    const llvm::SmallVector<const ParmVarDecl *, 4> Declared =
+        declaredPointerParameters(pointerCalleeDeclaration(Instruction));
+    for (unsigned iOperand = 0;
+         iOperand < Instruction.Operands.size() && iOperand < Declared.size();
+         ++iOperand) {
+      const COperand &Operand = Instruction.Operands[iOperand];
+      if (Operand.Kind == EOperand::Register && Defaults.contains(Operand.Id))
+        continue;
+      EAnnotation Annotation;
+      if (!sinkOf(Declared[iOperand], ESite::Argument, Annotation) ||
+          Annotation != EAnnotation::StaticStorage)
+        continue;
+      prove(Annotation, proven(Operand, S), Instruction, iOperand,
+            Declared[iOperand]);
+    }
     return;
+  }
   // The root's result object made by a call of a function annotated alike,
   // of a rule whose annotated call is a SOURCE (its result is proven by the
   // annotation); a nested call of a rule without one (`DMibReturnsPart`, whose
@@ -4764,9 +4795,29 @@ void CVerification::constParameterKept(const CInstruction &Instruction,
   // forward), else reported as returned (Unproven); kept otherwise
   // (Unfollowed).
   const auto *Owner = dyn_cast_or_null<FunctionDecl>(IR.Owner);
+  // What a parameter declared DMibStaticStorage designates has static storage
+  // and never ends: kept by a member or variable declared so, or returned
+  // from a function whose result is declared so, it is no lifetime question
+  // (callers give it what is static; what is kept is that again).
+  auto KeptAsStatic = [&](const ParmVarDecl *Parameter) {
+    if (!staticStorageOfDeclaration(Parameter))
+      return false;
+    if (bReturned)
+      return Owner && staticStorageOfDeclaration(Owner);
+    if (!bStored || Instruction.Target.Kind != EOperand::Place ||
+        Instruction.Target.Id >= IR.Places.size())
+      return false;
+    const CPlace &Into = Solver.place(Instruction.Target.Id);
+    const Decl *Held = Into.Path.empty() ? Into.anchorDecl() : nullptr;
+    if (!Into.Path.empty() && Into.Path.back().Kind == EStep::Field)
+      Held = Into.Path.back().Declaration;
+    return Held && staticStorageOfDeclaration(Held);
+  };
   auto Kept = [&](const ParmVarDecl *Parameter, unsigned At) {
     // (Held by the function's own storage only: still the call's.)
     if (bOwnHolders)
+      return;
+    if (KeptAsStatic(Parameter))
       return;
     if (bReturned && returnedAsDeclared(Owner, Parameter))
       return;
@@ -5470,6 +5521,17 @@ bool CVerification::givenValueWhereMade(unsigned Place) const {
          !Solver.readWithoutValue(Place);
 }
 
+/// Whether \p Place is a member of a closure (one step: a field of a lambda's
+/// class).
+static bool isLambdaMember(const CPlace &Place) {
+  if (Place.Path.size() != 1 || Place.Path[0].Kind != EStep::Field)
+    return false;
+  const auto *Field = dyn_cast_or_null<FieldDecl>(Place.Path[0].Declaration);
+  const auto *Closure =
+      Field ? dyn_cast<CXXRecordDecl>(Field->getParent()) : nullptr;
+  return Closure && Closure->isLambda();
+}
+
 bool CVerification::inPlaceClosure(unsigned Closure) const {
   const CPlace &Made = Solver.place(Closure);
   if (Made.Root != ERoot::Temporary || !Made.Path.empty())
@@ -5508,8 +5570,13 @@ bool CVerification::inPlaceClosure(unsigned Closure) const {
       case EOp::Construct:
         // (Its own making: a temporary of a type-erased class constructed
         // from a callable, the one construction that writes it whole.)
+        // (Or a capture by copy of a closure, constructed into its member.)
         if ((In(Each.Target) &&
-             !(Each.Op == EOp::Construct && Each.Target.Id == Closure)) ||
+             !(Each.Op == EOp::Construct && Each.Target.Id == Closure) &&
+             !(Each.Op == EOp::Construct &&
+               Each.Target.Kind == EOperand::Place &&
+               Solver.parentOf(Each.Target.Id) == static_cast<int>(Closure) &&
+               isLambdaMember(Solver.place(Each.Target.Id)))) ||
             In(Each.Callee))
           return false;
         for (unsigned k = 0; k < Each.Operands.size(); ++k) {
@@ -9742,6 +9809,10 @@ CVerification::EKeptUse CVerification::keptCopy(CKeptState &State,
   if ((Into.Root == ERoot::Temporary || Into.Root == ERoot::Local) &&
       Into.Path.size() == 1 && Into.Path[0].Kind == EStep::Field &&
       (KeptInPlace.contains({Into.anchorKey(), Into.Context}) ||
+       // (A closure written at an argument bound to a parameter that runs it
+       // in place, D29: its body is the function's body, as a held one's.)
+       (Into.Root == ERoot::Temporary && Solver.parentOf(Made.Target.Id) >= 0 &&
+        inPlaceClosure(static_cast<unsigned>(Solver.parentOf(Made.Target.Id)))) ||
        (Into.Root == ERoot::Local && CopyClosure && CopyClosure->isLambda() &&
         closureInPlace(CopyClosure, Context) &&
         !isCalledInPlace(lambdaOfClosure(CopyClosure, Context), Context))))
@@ -9768,7 +9839,8 @@ CVerification::EKeptUse CVerification::keptCopy(CKeptState &State,
   // Of a closure kept in a local, its own root follows the copy (what the
   // closure's body does with it is judged there as in the maker's body): a
   // making after that root has followed lets the copy go.
-  if (State.Rule == EAnnotation::RunsGivenFunctionInPlace && Into.Root == ERoot::Local &&
+  if (State.Rule == EAnnotation::RunsGivenFunctionInPlace &&
+      (Into.Root == ERoot::Local || Into.Root == ERoot::Temporary) &&
       CopyInto && CopyClosure && CopyClosure->isLambda() &&
       !isCalledInPlace(lambdaOfClosure(CopyClosure, Context), Context)) {
     if (!Credits || Credits->InPlaceClosuresFollowed.contains(CopyClosure))

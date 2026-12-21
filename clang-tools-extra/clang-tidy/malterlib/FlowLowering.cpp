@@ -11245,6 +11245,13 @@ enum class EInPlaceHolder {
   /// Given to a parameter declared DMibRunsGivenFunctionInPlace or
   /// DMibRunsGivenFunctionToCompletion.
   GivenInPlace,
+  /// Given to a parameter the result refers to (DMibReturnsPart,
+  /// DMibForwardsArgument): the result may hold a view of it, which is the
+  /// local-lifetime rule's ordinary question of the result; the closure
+  /// itself isn't in place (what it captures leaves with it), but a closure
+  /// kept in a local that it only calls or captures is not made to leave by
+  /// that use.
+  GivenToResult,
   /// The initializer of a local variable of the body it is written in, or
   /// what is assigned to one (assignedHolder).
   Local,
@@ -11336,6 +11343,10 @@ struct CInPlaceUse {
 /// written in it (in a closure written in it too) is called in place.
 struct CInPlaceOfFunction {
   llvm::DenseMap<const LambdaExpr *, bool> InPlace;
+  /// Of each closure given to a parameter the result refers to (not in
+  /// place): what it captures leaves with it, but it doesn't make a closure
+  /// of a local that it only calls or captures leave.
+  llvm::DenseMap<const LambdaExpr *, bool> Referred;
   /// Of each closure held by a local (EInPlaceHolder::Local), the local
   /// variables that are names of it: the one it initializes or is assigned
   /// to, and each one a name of it is assigned to (closureHolders).
@@ -11437,10 +11448,13 @@ inPlaceHolder(const LambdaExpr *Lambda, ASTContext &Context) {
       const unsigned Offset = bOperator ? 1 : 0;
       for (unsigned k = Offset; Callee && k < Call->getNumArgs(); ++k)
         if (Call->getArg(k) == Given)
-          return {k - Offset < Callee->getNumParams() &&
-                          (runsInPlaceParameter(Callee, k - Offset) ||
-                           runsToCompletionParameter(Callee, k - Offset))
+          return {k - Offset >= Callee->getNumParams()
+                      ? EInPlaceHolder::None
+                  : runsInPlaceParameter(Callee, k - Offset) ||
+                          runsToCompletionParameter(Callee, k - Offset)
                       ? EInPlaceHolder::GivenInPlace
+                  : resultRefersToParameter(Callee, k - Offset)
+                      ? EInPlaceHolder::GivenToResult
                       : EInPlaceHolder::None,
                   nullptr};
       return {EInPlaceHolder::None, nullptr};
@@ -11495,7 +11509,8 @@ static const FunctionDecl *outermostFunction(const LambdaExpr *Lambda) {
 /// parameter that runs it in place or to completion (declared, or of
 /// InPlaceCallees): it doesn't leave by that giving; what the callee does
 /// with it is its own verification.
-static bool givenToInPlaceParameter(const Expr *Name, ASTContext &Context) {
+static bool givenToInPlaceParameter(const Expr *Name, ASTContext &Context,
+                                    bool bResultToo = false) {
   const Expr *Given = Name;
   for (int Depth = 0; Depth < 8; ++Depth) {
     const auto Parents = Context.getParents(*Given);
@@ -11506,6 +11521,30 @@ static bool givenToInPlaceParameter(const Expr *Name, ASTContext &Context) {
       return false;
     if (isa<ImplicitCastExpr, ParenExpr, MaterializeTemporaryExpr,
             CXXBindTemporaryExpr>(Parent)) {
+      Given = Parent;
+      continue;
+    }
+    // Converted into a temporary type-erased holder made at the argument: its
+    // converting constructor declares that it keeps the argument
+    // (DMibKeepsArgument, as for any holder); the holder lives only as long
+    // as the call it is bound to a parameter of (what runs it in place).
+    // A copy or move of the closure into a parameter that takes it by value
+    // is the initialization of that parameter: it runs the copy in place.
+    if (const auto *Construct = dyn_cast<CXXConstructExpr>(Parent);
+        Construct && Construct->getConstructor()->isCopyOrMoveConstructor() &&
+        Construct->getNumArgs() == 1 && Construct->getArg(0) == Given) {
+      Given = Parent;
+      continue;
+    }
+    if (const auto *Construct = dyn_cast<CXXConstructExpr>(Parent);
+        Construct && !Construct->getConstructor()->isCopyOrMoveConstructor()) {
+      bool bKept = false;
+      for (unsigned k = 0; k < Construct->getNumArgs(); ++k)
+        if (Construct->getArg(k) == Given &&
+            keepsArgument(Construct->getConstructor(), k))
+          bKept = true;
+      if (!bKept)
+        return false;
       Given = Parent;
       continue;
     }
@@ -11523,7 +11562,8 @@ static bool givenToInPlaceParameter(const Expr *Name, ASTContext &Context) {
       if (Call->getArg(k) == Given)
         return k - Offset < Callee->getNumParams() &&
                (runsInPlaceParameter(Callee, k - Offset) ||
-                runsToCompletionParameter(Callee, k - Offset));
+                runsToCompletionParameter(Callee, k - Offset) ||
+                (bResultToo && resultRefersToParameter(Callee, k - Offset)));
     return false;
   }
   return false;
@@ -11673,7 +11713,7 @@ static CInPlaceOfFunction inPlaceOf(const FunctionDecl *Function,
       CInPlaceUse Use;
       // (Assigned to a local: a name of the closure too, whose uses decide.)
       Use.bAccepted = CaptureOf || calledName(E, Context) ||
-                      givenToInPlaceParameter(E, Context) ||
+                      givenToInPlaceParameter(E, Context, true) ||
                       assignedHolder(E, Context) || assignedObject(E, Context);
       // The closures between the function the name is declared in and the
       // name.
@@ -11729,8 +11769,10 @@ static CInPlaceOfFunction inPlaceOf(const FunctionDecl *Function,
   };
   for (const LambdaExpr *Lambda : Walk.Lambdas) {
     const auto [Holder, Local] = inPlaceHolder(Lambda, Context);
-    Result.InPlace[Lambda] = Holder != EInPlaceHolder::None;
-    if (Holder == EInPlaceHolder::None)
+    Result.InPlace[Lambda] = Holder != EInPlaceHolder::None &&
+                             Holder != EInPlaceHolder::GivenToResult;
+    Result.Referred[Lambda] = Holder == EInPlaceHolder::GivenToResult;
+    if (Holder == EInPlaceHolder::None || Holder == EInPlaceHolder::GivenToResult)
       continue;
     if (Local)
       Name(Local, Lambda);
@@ -11781,7 +11823,8 @@ static CInPlaceOfFunction inPlaceOf(const FunctionDecl *Function,
           llvm::all_of(It->second, [&](const CInPlaceUse &Use) {
             return Use.bAccepted &&
                    llvm::none_of(Use.Within, [&](const LambdaExpr *Within) {
-                     return !Result.InPlace.lookup(Within);
+                     return !Result.InPlace.lookup(Within) &&
+                            !Result.Referred.lookup(Within);
                    });
           });
       if (bAccepted)

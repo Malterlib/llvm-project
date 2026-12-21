@@ -55,8 +55,7 @@ int fg_ClosureAlsoKept(DMibRunsGivenFunctionInPlace CRun const &_f) { return fg_
 // CHECK-MESSAGES: :[[@LINE-1]]:105: warning: 'fg_ClosureAlsoKept' is declared to call the callable it is given only before it returns ({{.*}}
 int fg_ClosureCoroutine(DMibRunsGivenFunctionInPlace CRun const &_f) { return fg_InPlace([&](int i) -> TCFuture<int> { co_return _f(i); }); } // W (a coroutine closure runs after a suspension)
 // CHECK-MESSAGES: :[[@LINE-1]]:130: warning: 'fg_ClosureCoroutine' is declared to call the callable it is given only before it returns {{.*}}
-int fg_ClosureByCopy(DMibRunsGivenFunctionInPlace CRun _f) { return fg_InPlace([_f](int i) { return _f(i); }); } // W (a copy into a closure that leaves, as before)
-// CHECK-MESSAGES: :[[@LINE-1]]:81: warning: 'fg_ClosureByCopy' is declared to call the callable it is given only before it returns (DM{{.*}}
+int fg_ClosureByCopy(DMibRunsGivenFunctionInPlace CRun _f) { return fg_InPlace([_f](int i) { return _f(i); }); } // C (D29: a closure written at an in-place argument is in place, its body is the function's body: it only calls the copy)
 
 // B-2, a STATED LIMIT: what the callable's own call returns isn't followed (a call result that refers back to the
 // callable is not seen to keep it).
