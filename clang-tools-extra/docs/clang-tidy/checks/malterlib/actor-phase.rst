@@ -2352,7 +2352,18 @@ rules of the checks analyse such a function as they do without this rule.
    ``thread_local`` local variable never ends: what it keeps, a local given to
    its constructor by reference too, is kept beyond the call. A copy or move the
    compiler makes copies what the object designates. A closure given to such
-   a parameter of an object that is a local variable doesn't leave.
+   a parameter of an object that is a local variable (or a member or an array
+   element of one, also named through a local reference or through a local
+   pointer that is never changed) doesn't leave as long as it stays in that
+   local. It leaves when the local, a part of it, or what a call gives of it
+   by its declaration is returned, thrown, moved, copied into anything but a
+   local that ends no later, or kept by a call, when a call that is given the
+   local by a reference or pointer that isn't to const is given something
+   outside the function in the same way (a swap), and when any of that is done
+   through another name of it (a reference, a pointer, a structured binding).
+   Read, called, or lent to a reference or pointer to const, it stays. A
+   pointer variable isn't the object it points to: a closure kept through a
+   pointer to anything but a local leaves.
 
    A parameter of a FREE function declared ``DMibKeepsArgument`` and written
    without a template parameter keeps the argument itself, kept beyond the

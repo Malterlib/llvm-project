@@ -102,6 +102,7 @@ void fg_Stored(int _Value)
 	int Local = _Value;
 	CVec Checks;
 	Checks.f_Insert([&] { (void)Local; }); // W: the holder's address is stored
+// CHECK-MESSAGES: :[[@LINE-1]]:19: warning: 'Local' ends with its scope, but a view of it (its address, a reference to it or to a{{.*}}
 	g_pChecks = &Checks;
 // CHECK-MESSAGES: :[[@LINE-1]]:14: warning: 'Checks' ends with its scope, but what is kept here refers to it (given to a paramete{{.*}}
 }

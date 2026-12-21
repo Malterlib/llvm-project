@@ -43,6 +43,7 @@ add_clang_library(clangTidyMalterlibModule STATIC
   LibraryFunctions.cpp
   ListEffects.cpp
   LocalEntries.cpp
+  LocalHolder.cpp
   MacroNamingCheck.cpp
   MalterlibCheck.cpp
   MalterlibOptions.cpp

@@ -15,6 +15,7 @@
 #include "ExprEffects.h"
 #include "FlowCells.h"
 #include "ListEffects.h"
+#include "LocalHolder.h"
 #include "NamingUtils.h"
 #include "OncePerTypeVisitor.h"
 #include "StackSegments.h"
@@ -10864,9 +10865,6 @@ bool runsAtScopeEnd(const LambdaExpr *Lambda, ASTContext &Context) {
   return scopeEndCall(Lambda, Context, bAsyncDestroy) != nullptr;
 }
 
-static bool
-holderStaysLocal(const VarDecl *Holder, ASTContext &Context,
-                 llvm::SmallVectorImpl<const VarDecl *> *CopiedInto = nullptr);
 bool localOwnerStaysLocal(const VarDecl *Owner, ASTContext &Context);
 
 /// The local object that keeps \p Lambda (keptByLocalObject), or null.
@@ -10898,14 +10896,9 @@ static const VarDecl *localKeepingObject(const Expr *Lambda,
           return Owner;
         return nullptr;
       }
-    const auto *Named =
-        Object ? dyn_cast<DeclRefExpr>(Object->IgnoreParenImpCasts()) : nullptr;
-    const auto *Variable =
-        Named ? dyn_cast<VarDecl>(Named->getDecl()) : nullptr;
-    return Variable && Variable->hasLocalStorage() &&
-                   !Variable->getType()->isReferenceType()
-               ? Variable
-               : nullptr;
+    // (Not a pointer variable, which is no holder: what it points to, when
+    // that is a local's own storage.)
+    return localObjectOf(Object, Context);
   };
   TraversalKindScope AsIs(Context, TK_AsIs);
   DynTypedNode Node = DynTypedNode::create(*Lambda);
@@ -11509,43 +11502,6 @@ static bool coroutineLambda(const LambdaExpr *Lambda) {
   return false;
 }
 
-/// Whether the local \p Holder is destroyed no later than the local \p Name:
-/// declared after it in the same scope, or in a scope nested in the scope of
-/// Name after its declaration. What the holder keeps of Name can't be kept
-/// beyond it.
-static bool holderEndsBefore(const VarDecl *Holder, const ValueDecl *Name,
-                             ASTContext &Context) {
-  if (!Holder || !Name || Holder == Name)
-    return false;
-  const SourceManager &SM = Context.getSourceManager();
-  if (!SM.isBeforeInTranslationUnit(Name->getLocation(), Holder->getLocation()))
-    return false;
-  TraversalKindScope AsIs(Context, TK_AsIs);
-  // The scope a variable is declared in: the compound statement of its
-  // declaration statement (null: not found).
-  auto ScopeOf = [&](const Decl *Variable) -> const Stmt * {
-    auto Parents = parentsOf(Context, *Variable);
-    if (Parents.size() != 1)
-      return nullptr;
-    const auto *Declaration = Parents[0].get<DeclStmt>();
-    if (!Declaration)
-      return nullptr;
-    Parents = parentsOf(Context, *Declaration);
-    return Parents.size() == 1 ? Parents[0].get<Stmt>() : nullptr;
-  };
-  const Stmt *NameScope = ScopeOf(Name);
-  const Stmt *At = ScopeOf(Holder);
-  if (!NameScope || !At)
-    return false;
-  for (int Depth = 0; At && Depth < 64; ++Depth) {
-    if (At == NameScope)
-      return true;
-    const auto Parents = parentsOf(Context, *At);
-    At = Parents.size() == 1 ? Parents[0].get<Stmt>() : nullptr;
-  }
-  return false;
-}
-
 /// Whether \p Name, a name of a closure object, has its ADDRESS given (taken
 /// with `&` or `__builtin_addressof`, cast to another pointer) to a parameter
 /// that is a pointer or a reference to const and isn't declared to keep it
@@ -11719,98 +11675,6 @@ static bool givenToKeepingFunctionOfTemporary(const Expr *Name,
   return false;
 }
 
-/// Whether the local \p Holder stays where it is: no name of it is returned,
-/// moved from, copied into another object or assigned to anything, so it ends
-/// with its scope.
-static bool
-holderStaysLocal(const VarDecl *Holder, ASTContext &Context,
-                 llvm::SmallVectorImpl<const VarDecl *> *CopiedInto) {
-  const auto *Function = dyn_cast_or_null<FunctionDecl>(Holder->getDeclContext());
-  if (!Function || !Function->getBody())
-    return false;
-  TraversalKindScope AsIs(Context, TK_AsIs);
-  struct CUses : TCVisitOnce<CUses> {
-    const VarDecl *Holder;
-    ASTContext *Context;
-    llvm::SmallVectorImpl<const VarDecl *> *CopiedInto;
-    bool bStays = true;
-    bool shouldVisitImplicitCode() const { return true; }
-    bool VisitDeclRefExpr(DeclRefExpr *E) {
-      if (E->getDecl() != Holder)
-        return true;
-      const Expr *Below = E;
-      for (int Depth = 0; Depth < 8; ++Depth) {
-        const auto Parents = parentsOf(*Context, *Below);
-        if (Parents.size() != 1) {
-          bStays = false;
-          return false;
-        }
-        const auto *Parent = Parents[0].get<Stmt>();
-        if (isa<ReturnStmt, CoreturnStmt>(Parent)) {
-          bStays = false;
-          return false;
-        }
-        if (const auto *Construct = dyn_cast_or_null<CXXConstructExpr>(Parent);
-            Construct && Construct->getConstructor()->isCopyOrMoveConstructor()) {
-          bStays = false;
-          return false;
-        }
-        if (const auto *Call = dyn_cast_or_null<CallExpr>(Parent);
-            Call && Call->isXValue()) {
-          bStays = false;
-          return false;
-        }
-        if (const auto *Cast = dyn_cast_or_null<ExplicitCastExpr>(Parent);
-            Cast && Cast->isXValue()) {
-          bStays = false;
-          return false;
-        }
-        if (const auto *Assign = dyn_cast_or_null<CXXOperatorCallExpr>(Parent);
-            Assign && Assign->getOperator() == OO_Equal &&
-            Assign->getNumArgs() == 2 && Assign->getArg(1) == Below) {
-          // (Into other locals: the caller asks for them in turn.)
-          if (CopiedInto) {
-            llvm::SmallVector<const VarDecl *, 2> Into;
-            designatedVariables(Assign->getArg(0), /*bPlace=*/true, *Context,
-                                Into);
-            if (!Into.empty() &&
-                llvm::all_of(Into,
-                             [](const VarDecl *Each) {
-                               return Each->hasLocalStorage() &&
-                                      !isa<ParmVarDecl>(Each);
-                             }) &&
-                isa<DeclRefExpr>(withoutKeeping(Assign->getArg(0)))) {
-              CopiedInto->append(Into.begin(), Into.end());
-              return true;
-            }
-          }
-          bStays = false;
-          return false;
-        }
-        // Released: a member function declared DMibReleasesOwned called on it.
-        if (const auto *Access = dyn_cast_or_null<MemberExpr>(Parent);
-            Access && Access->getBase()->IgnoreImplicit() == Below->IgnoreImplicit())
-          if (const auto *Method = dyn_cast<CXXMethodDecl>(Access->getMemberDecl());
-              Method && releasesOwned(Method)) {
-            bStays = false;
-            return false;
-          }
-        if (!isa_and_nonnull<ImplicitCastExpr, ParenExpr, ExprWithCleanups,
-                             MaterializeTemporaryExpr, CXXBindTemporaryExpr>(
-                Parent))
-          return true;
-        Below = cast<Expr>(Parent);
-      }
-      return true;
-    }
-  } Uses;
-  Uses.Holder = Holder;
-  Uses.Context = &Context;
-  Uses.CopiedInto = CopiedInto;
-  Uses.TraverseStmt(const_cast<Stmt *>(Function->getBody()));
-  return Uses.bStays;
-}
-
 bool localsHoldingClosure(const LambdaExpr *Lambda, ASTContext &Context,
                           llvm::SmallVectorImpl<const VarDecl *> &Out) {
   const VarDecl *Keeper = localKeepingObject(Lambda, Context);
@@ -11819,7 +11683,7 @@ bool localsHoldingClosure(const LambdaExpr *Lambda, ASTContext &Context,
   Out.push_back(Keeper);
   for (unsigned i = 0; i < Out.size(); ++i) {
     llvm::SmallVector<const VarDecl *, 2> CopiedInto;
-    if (!holderStaysLocal(Out[i], Context, &CopiedInto))
+    if (!holderStaysLocal(Out[i], Context, EHolds::Kept, &CopiedInto))
       return false;
     for (const VarDecl *Each : CopiedInto)
       if (!llvm::is_contained(Out, Each))
@@ -11834,7 +11698,7 @@ bool localsHoldingClosure(const LambdaExpr *Lambda, ASTContext &Context,
 /// is a local variable that stays local in turn. Every owner of what it owns
 /// then ends with its scope.
 bool localOwnerStaysLocal(const VarDecl *Owner, ASTContext &Context) {
-  if (!holderStaysLocal(Owner, Context))
+  if (!holderStaysLocal(Owner, Context, EHolds::Ownership))
     return false;
   // Made here: the owner's initializer is a new object (`= new CType`, a
   // constructor given one) or the result of a function declared to give fresh
