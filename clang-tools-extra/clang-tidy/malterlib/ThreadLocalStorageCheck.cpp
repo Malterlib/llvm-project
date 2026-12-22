@@ -444,14 +444,6 @@ void CWalk::into(const CDestination &Into, const Stmt *Parent,
       if (Coroutine)
         Push(EWhere::Heap);
       calleeKeeps(Into, Parent, Index, Out);
-      // An object by value that may hold it (resultMayBeArgument): where that
-      // ends up. (A pointer or a reference given back is followed from where
-      // it is stored.)
-      if (const auto *Call = dyn_cast_or_null<CallExpr>(Parent);
-          Call && Call->isPRValue() && Call->getType()->isRecordType() &&
-          !Coroutine &&
-          resultMayBeArgument(Call, Into.Callee, Into.Index, Context))
-        endsUp(Parent, Index, Whole, Out, Seen);
       return;
     }
     const auto *Method = dyn_cast_or_null<CXXMethodDecl>(Into.Callee);
@@ -499,16 +491,17 @@ void CWalk::into(const CDestination &Into, const Stmt *Parent,
       endsUp(Parent, Index, Whole, Out, Seen);
       return;
     }
-    // One that isn't listed and can give it back (canGiveItsArgument), or, of
-    // a body that can't be seen, a copy of it by value: there too, with what
-    // the call does with it, below.
+    // One that isn't listed and can give it back by reference
+    // (canGiveItsArgument), or that is only named as a move or a forward, also
+    // where it gives a value: there too, with what the call does with it,
+    // below. A value any other function gives isn't followed: by its type alone
+    // a string would hold what it was made of.
     if (const auto *Call = dyn_cast_or_null<CallExpr>(Parent);
-        Call && !PartsFollowed && Into.Callee &&
-        ((Into.Index == 0 && canGiveItsArgument(Call)) ||
-         (!Into.Callee->hasBody() && Call->isPRValue() && Parameter &&
-          Context.hasSameUnqualifiedType(
-              Call->getType(), Parameter->getType().getNonReferenceType()) &&
-          resultMayBeArgument(Call, Into.Callee, Into.Index, Context))))
+        Call && !PartsFollowed && Into.Callee && Into.Index == 0 &&
+        (canGiveItsArgument(Call) ||
+         (Call->getNumArgs() == 1 && !isMemberCall(Call) &&
+          !isa<CXXOperatorCallExpr>(Call) &&
+          isMoveOrForwardFunction(calleeName(Call)))))
       endsUp(Parent, Index, Whole, Out, Seen);
     // What a copy or a move made of it ends up in, `CView(View{&t_Value})`.
     if (const auto *Constructor =
