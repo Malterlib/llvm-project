@@ -386,25 +386,58 @@ struct CHolderWalk {
            writtenHere(Operator);
   }
 
-  /// Whether every object \p Into names can be told: of a parameter of a
-  /// closure (added to \p Parameters) what each call gives it, in turn.
-  bool placeTold(const Expr *Into,
+  /// Whether every object \p Into names (with \p bPointer: points to) can be
+  /// told: of a parameter of a closure (added to \p Parameters) what each call
+  /// gives it, in turn.
+  bool placeTold(const Expr *Into, bool bPointer,
                  llvm::SmallVectorImpl<const VarDecl *> &Parameters) {
-    const Expr *Value = withoutKeeping(Into);
-    while (const auto *Member = dyn_cast_or_null<MemberExpr>(Value)) {
-      if (Member->isArrow())
-        return false;
-      Value = withoutKeeping(Member->getBase());
+    for (int Steps = 0; Into && Steps < 32; ++Steps) {
+      Into = withoutKeeping(Into);
+      if (const auto *Member = dyn_cast<MemberExpr>(Into)) {
+        const auto *Field = dyn_cast<FieldDecl>(Member->getMemberDecl());
+        if (bPointer || !Field || Field->getType()->isReferenceType())
+          return false;
+        bPointer = Member->isArrow();
+        Into = Member->getBase();
+        continue;
+      }
+      if (const auto *Element = dyn_cast<ArraySubscriptExpr>(Into)) {
+        if (bPointer)
+          return false;
+        Into = Element->getBase()->IgnoreParenImpCasts();
+        bPointer = !Into->getType()->isArrayType();
+        continue;
+      }
+      if (const auto *Unary = dyn_cast<UnaryOperator>(Into)) {
+        const bool bAddress = Unary->getOpcode() == UO_AddrOf;
+        if ((!bAddress && Unary->getOpcode() != UO_Deref) ||
+            bAddress != bPointer)
+          return false;
+        bPointer = !bAddress;
+        Into = Unary->getSubExpr();
+        continue;
+      }
+      if (const auto *Either = dyn_cast<AbstractConditionalOperator>(Into))
+        return placeTold(Either->getTrueExpr(), bPointer, Parameters) &&
+               placeTold(Either->getFalseExpr(), bPointer, Parameters);
+      break;
     }
-    const auto *Named = dyn_cast_or_null<DeclRefExpr>(Value);
+    const auto *Named = dyn_cast_or_null<DeclRefExpr>(Into);
     const auto *Variable = Named ? dyn_cast<VarDecl>(Named->getDecl()) : nullptr;
-    if (!Variable || !Variable->getType()->isReferenceType())
-      return Variable != nullptr;
+    if (!Variable)
+      return false;
+    const QualType Type = Variable->getType();
+    if (bPointer ? Type->isArrayType() : !Type->isReferenceType())
+      return true;
+    if (bPointer && !Type->isPointerType())
+      return false;
     if (llvm::is_contained(Parameters, Variable))
       return true;
     const auto *Parameter = dyn_cast<ParmVarDecl>(Variable);
+    // (What a local pointer holds isn't asked here: objectNamedBy.)
     if (!Parameter)
-      return Variable->getInit() && placeTold(Variable->getInit(), Parameters);
+      return !bPointer && Variable->getInit() &&
+             placeTold(Variable->getInit(), false, Parameters);
     if (!closureParameter(Parameter))
       return false;
     Parameters.push_back(Parameter);
@@ -419,7 +452,7 @@ struct CHolderWalk {
           Called->getCanonicalDecl() != Operator->getCanonicalDecl())
         return true;
       const Expr *Given = argumentOf(Each, Parameter);
-      return Given && placeTold(Given, Parameters);
+      return Given && placeTold(Given, bPointer, Parameters);
     });
   }
 
@@ -431,7 +464,7 @@ struct CHolderWalk {
       llvm::SmallVector<const VarDecl *, 2> Locals;
       llvm::SmallVector<const VarDecl *, 2> Parameters;
       designatedVariables(Into, /*bPlace=*/true, Context, Locals);
-      if (!Locals.empty() && placeTold(Into, Parameters) &&
+      if (!Locals.empty() && placeTold(Into, /*bPointer=*/false, Parameters) &&
           llvm::all_of(Locals, [](const VarDecl *Each) {
             return Each->hasLocalStorage() && !isa<ParmVarDecl>(Each);
           })) {
@@ -440,7 +473,8 @@ struct CHolderWalk {
             CopiedInto->push_back(Each);
         return llvm::all_of(Parameters,
                             [&](const VarDecl *Each) {
-                              return variableStays(Each, What);
+                              return Each->getType()->isPointerType() ||
+                                     variableStays(Each, What);
                             }) &&
                llvm::all_of(Locals, [&](const VarDecl *Each) {
                  return Each == Holder || variableStays(Each, What);

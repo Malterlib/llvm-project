@@ -37,3 +37,18 @@ void f_w11() { CD L; CVec A; CVec C; CVec D; D.f_Insert([&] { (void)L; }); A = C
 void f_c3() { CD L; CVec C; CVec D; D.f_Insert([&] { (void)L; }); CVec &r = C = D; r.m_f(); } // C
 void f_c4() { CD L; CVec A; CVec C; CVec D; D.f_Insert([&] { (void)L; }); A = C = D; } // C
 void f_c5() { CD L; CVec D; D.f_Insert([&] { (void)L; }); CVec E; g_Vec = (D = E); } // C what D held is replaced
+// A call of the closure whose argument cant be told gives it any object.
+// A call of the closure whose argument can't be told gives it any object.
+CVec &fg_Any();
+void f_w12() { CD L; CVec C; auto f = [&](CVec &r) { CVec D; D.f_Insert([&] { (void)L; }); r = D; }; f(C); f(fg_Any()); } // W
+// CHECK-MESSAGES: :[[@LINE-1]]:74: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that captures it){{.*}}
+void f_w13(CVec _C) { CD L; CVec D; D.f_Insert([&] { (void)L; }); _C = D; } // W a parameter by value ends after L
+// CHECK-MESSAGES: :[[@LINE-1]]:49: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that captures it){{.*}}
+void f_w14() { CD L; CVec C; CVec D; D.f_Insert([&] { (void)L; }); C = D; [](CVec &x) { g_Vec = x; }(C); } // W by a closure given the local
+// CHECK-MESSAGES: :[[@LINE-1]]:50: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that captures it){{.*}}
+void f_c6() { CD L; CVec C; auto f = [&](CVec *r) { CVec D; D.f_Insert([&] { (void)L; }); *r = D; }; f(&C); } // C by pointer
+void f_c7() { CD L; CVec C[2]; CVec D; D.f_Insert([&] { (void)L; }); C[1] = D; } // C an element
+void f_w15() { CD L; CVec C; auto f = [&](CVec *r) { CVec D; D.f_Insert([&] { (void)L; }); *r = D; g_Vec = *r; }; f(&C); } // W by the pointer
+// CHECK-MESSAGES: :[[@LINE-1]]:74: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that captures it){{.*}}
+void f_w16() { CD L; CVec C; auto f = [&](CVec *r) { CVec D; D.f_Insert([&] { (void)L; }); *r = D; }; f(&C); f(&g_Vec); } // W
+// CHECK-MESSAGES: :[[@LINE-1]]:74: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that captures it){{.*}}
