@@ -445,6 +445,33 @@ static bool ofAnotherBody(const CAssigned &Assigned, const Decl *Owner) {
          !(Method && Assigned.Within->getLambdaClass() == Method->getParent());
 }
 
+/// Whether \p Lambda captures \p Variable by copy.
+static bool capturesCopyOf(const LambdaExpr *Lambda, const VarDecl *Variable) {
+  return llvm::any_of(Lambda->captures(), [&](const LambdaCapture &Each) {
+    return Each.capturesVariable() && Each.getCapturedVar() == Variable &&
+           Each.getCaptureKind() == LCK_ByCopy;
+  });
+}
+
+/// The closure whose own copy of \p Variable its name is in the body of
+/// \p Within: the innermost around that captures it by copy. Null: the variable
+/// itself. (Only a `mutable` closure can assign its copy, which is const in any
+/// other: every assignment by the name is to one of the two.)
+static const LambdaExpr *copyHolder(const LambdaExpr *Within,
+                                    const VarDecl *Variable,
+                                    ASTContext &Context) {
+  while (Within && !capturesCopyOf(Within, Variable)) {
+    const DeclContext *Around = Within->getLambdaClass()->getDeclContext();
+    while (const auto *Block = dyn_cast_or_null<BlockDecl>(Around))
+      Around = Block->getDeclContext();
+    const auto *Method = dyn_cast_or_null<CXXMethodDecl>(Around);
+    Within = Method && Method->getParent()->isLambda()
+                 ? lambdaOfClosure(Method->getParent(), Context)
+                 : nullptr;
+  }
+  return Within;
+}
+
 /// Where the statements of one body are evaluated in its IR (FlowLowering.h):
 /// the control flow is the engine's, of every construct it lowers.
 struct CBodyOrder {
@@ -921,9 +948,14 @@ void heldValues(const VarDecl *Variable, const Stmt *At, ASTContext &Context,
                                       ? nullptr
                                       : bindingsOfVariable(Variable, Context);
   llvm::SmallVector<CAssigned, 4> Assigned;
+  // (The first of them by the variable's own name.)
+  unsigned nNamed = 0;
   if (Bindings) {
     llvm::SmallPtrSet<const VarDecl *, 4> Seen;
     assignedTo(Variable, *Bindings, Assigned, Seen);
+    if (const auto Found = Bindings->Assigned.find(Variable);
+        Found != Bindings->Assigned.end())
+      nNamed = Found->second.size();
   }
   auto Every = [&] {
     if (Init)
@@ -954,6 +986,12 @@ void heldValues(const VarDecl *Variable, const Stmt *At, ASTContext &Context,
   if (const auto *Lambda = dyn_cast<LambdaExpr>(At);
       Lambda && !Captures(Lambda, /*bCopy=*/true))
     Around.insert(Around.begin(), Lambda);
+  // (And with it all that is assigned to the copies it is read from, in any run:
+  // a closure keeps its copy.)
+  llvm::SmallPtrSet<const LambdaExpr *, 2> Copies;
+  for (const LambdaExpr *Each : Around)
+    if (Captures(Each, /*bCopy=*/true))
+      Copies.insert(Each);
   for (unsigned i = Around.size(); i-- > 0;)
     if (Captures(Around[i], /*bCopy=*/true)) {
       At = Around[i];
@@ -1074,9 +1112,15 @@ bool assignedInAnotherBody(const VarDecl *Variable, const Decl *Owner,
   llvm::SmallVector<CAssigned, 4> Assigned;
   llvm::SmallPtrSet<const VarDecl *, 4> Seen;
   assignedTo(Variable, *Bindings, Assigned, Seen);
-  return llvm::any_of(Assigned, [&](const CAssigned &Each) {
-    return ofAnotherBody(Each, Owner);
-  });
+  // (Not to the copy a closure has of it.)
+  const auto Found = Bindings->Assigned.find(Variable);
+  const unsigned nNamed =
+      Found == Bindings->Assigned.end() ? 0 : Found->second.size();
+  for (unsigned i = 0; i < Assigned.size(); ++i)
+    if (ofAnotherBody(Assigned[i], Owner) &&
+        (i >= nNamed || !copyHolder(Assigned[i].Within, Variable, Context)))
+      return true;
+  return false;
 }
 
 void returnedValues(const FunctionDecl *Function,
