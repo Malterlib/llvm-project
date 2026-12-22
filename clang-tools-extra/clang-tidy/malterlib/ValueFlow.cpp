@@ -25,6 +25,7 @@
 #include "llvm/ADT/Hashing.h"
 #include "llvm/ADT/MapVector.h"
 #include "llvm/ADT/ScopeExit.h"
+#include "llvm/ADT/SetVector.h"
 #include "llvm/ADT/SmallPtrSet.h"
 #include "llvm/Support/MathExtras.h"
 #include <deque>
@@ -235,10 +236,12 @@ static bool wholeCanThrow(const Expr *Whole, ASTContext &Context) {
       bCan = destructorCanThrow(Made->getType());
     bCan = bCan || statementCanThrow(S, Context);
     // (The defaults and the filler in it are asked by statementCanThrow; of a
-    // closure only what it captures is evaluated, of a block nothing.)
+    // closure only what it captures is evaluated, of a block, `sizeof`,
+    // `noexcept` and a requirement nothing.)
     if (const auto *Lambda = dyn_cast<LambdaExpr>(S))
       Work.append(Lambda->capture_init_begin(), Lambda->capture_init_end());
-    else if (!isa<BlockExpr>(S))
+    else if (!isa<BlockExpr, UnaryExprOrTypeTraitExpr, CXXNoexceptExpr,
+                  RequiresExpr, ConceptSpecializationExpr>(S))
       Work.append(S->child_begin(), S->child_end());
   }
   astCache<CWholes>(Context).Of[Whole] = bCan;
@@ -1428,6 +1431,31 @@ callOperatorsOf(const LambdaExpr *Lambda) {
              Operator && Operator->getBody())
     Operators.push_back(Operator);
   return Operators;
+}
+
+/// The classes of the closures that \p Body, or a closure in it, copies or
+/// moves: into a local, a capture, a part of an object, what it gives back.
+static llvm::SmallPtrSet<const CXXRecordDecl *, 4>
+copiedClosures(const Stmt *Body) {
+  llvm::SmallPtrSet<const CXXRecordDecl *, 4> Copied;
+  llvm::SmallVector<const Stmt *, 32> Work{Body};
+  llvm::SmallPtrSet<const Stmt *, 32> Seen;
+  while (!Work.empty()) {
+    const Stmt *S = Work.pop_back_val();
+    if (!S || !Seen.insert(S).second)
+      continue;
+    if (const auto *Made = dyn_cast<CXXConstructExpr>(S);
+        Made && Made->getConstructor()->getParent()->isLambda())
+      Copied.insert(Made->getConstructor()->getParent());
+    if (const auto *Lambda = dyn_cast<LambdaExpr>(S)) {
+      Work.append(Lambda->capture_init_begin(), Lambda->capture_init_end());
+      for (const FunctionDecl *Operator : callOperatorsOf(Lambda))
+        Work.push_back(Operator->getBody());
+      Work.push_back(Lambda->getBody());
+    }
+    Work.append(S->child_begin(), S->child_end());
+  }
+  return Copied;
 }
 
 // Whether calling \p Callee on a closure, or with it, only looks at it: a
@@ -4293,38 +4321,65 @@ void CLocalFlow::initialize() {
   // stays local, nor is replaced in a function object.
   llvm::DenseMap<const Stmt *, llvm::SmallVector<const LambdaExpr *, 1>>
       CapturedCalls;
-  // Whether the summary of each closure made here has what each other it
-  // captures leaves: that is only called in it, by a call told here.
-  bool bCapturedTold = true;
+  // The closure made here that each body is of, and the classes of the closures
+  // that are copied anywhere in the function.
+  llvm::DenseMap<const Stmt *, const LambdaExpr *> ClosureOf;
+  for (const LambdaExpr *Lambda : Lambdas)
+    for (const FunctionDecl *Operator : callOperatorsOf(Lambda))
+      if (const Stmt *Of = Operator->getBody())
+        ClosureOf[Of] = Lambda;
+  const llvm::SmallPtrSet<const CXXRecordDecl *, 4> Copied =
+      Lambdas.size() > 1 ? copiedClosures(Body)
+                         : llvm::SmallPtrSet<const CXXRecordDecl *, 4>();
+  // Of each closure called in the bodies of others, whether each of its calls
+  // there is one the summary of that other has: made by the closure itself, not
+  // by a copy; and those others.
+  struct CCalledIn {
+    bool bTold = true;
+    llvm::SmallSetVector<const LambdaExpr *, 2> By;
+  };
+  llvm::DenseMap<const LambdaExpr *, CCalledIn> CalledIn;
   for (const LambdaExpr *Lambda : Lambdas) {
-    // (Not of one captured by copy: the calls of the copy aren't told as its.)
-    for (const LambdaCapture &Capture : Lambda->captures())
-      if (Capture.capturesVariable() && Capture.getCaptureKind() == LCK_ByCopy)
-        if (const auto *Held = Capture.getCapturedVar()
-                                   ->getType()
-                                   .getNonReferenceType()
-                                   ->getAsCXXRecordDecl();
-            Held && Held->isLambda())
-          bCapturedTold = false;
     const CClosureUses &Uses = Cache.closureUses(Function, Body, Lambda, Context);
-    for (const CClosureSite &Site : Uses.Calls)
-      if (Site.Body != Body)
-        bCapturedTold =
-            bCapturedTold && Uses.bLocal && !Uses.bReplaced &&
-            Site.Kind == EClosureUse::Call &&
-            callOperatorsOf(Lambda).size() == 1 &&
-            llvm::any_of(Lambdas, [&](const LambdaExpr *In) {
-              return llvm::any_of(callOperatorsOf(In),
-                                  [&](const FunctionDecl *Operator) {
-                                    return Operator->getBody() == Site.Body;
-                                  });
-            });
+    for (const CClosureSite &Site : Uses.Calls) {
+      if (Site.Body == Body)
+        continue;
+      CCalledIn &In = CalledIn[Lambda];
+      const LambdaExpr *By = ClosureOf.lookup(Site.Body);
+      In.bTold = In.bTold && By && Site.Kind == EClosureUse::Call;
+      if (By && !Site.Through)
+        In.By.insert(By);
+    }
+    if (const auto It = CalledIn.find(Lambda); It != CalledIn.end())
+      It->second.bTold = It->second.bTold && Uses.bLocal && !Uses.bReplaced &&
+                         callOperatorsOf(Lambda).size() == 1 &&
+                         !Copied.contains(Lambda->getLambdaClass());
     if (!Uses.bLocal || Uses.bReplaced)
       continue;
     for (const CClosureSite &Site : Uses.Calls)
       if (Site.Kind == EClosureUse::Call && !Site.Through && Site.Body != Body)
         CapturedCalls[Site.Use.Parent].push_back(Lambda);
   }
+  // Whether what a closure leaves is in the summary of each closure whose call
+  // runs it: it is told there, and so is each on the way to that call. One that
+  // is called in no other isn't told by any.
+  llvm::DenseMap<const LambdaExpr *, bool> LeavesTold;
+  TCRecursive<bool(const LambdaExpr *)> ToldByAll =
+      [&](const LambdaExpr *Lambda) {
+        const auto In = CalledIn.find(Lambda);
+        if (In == CalledIn.end() || !In->second.bTold)
+          return false;
+        // (While it is asked, through itself, it isn't.)
+        if (auto [It, bInserted] = LeavesTold.try_emplace(Lambda, false);
+            !bInserted)
+          return It->second;
+        const bool bTold = llvm::all_of(
+            In->second.By, [&](const LambdaExpr *By) {
+              return !CalledIn.contains(By) || ToldByAll(By);
+            });
+        LeavesTold[Lambda] = bTold;
+        return bTold;
+      };
   // Of each call operator a closure has (callOperatorsOf), what it assigns,
   // also what the closures made in it that it runs (runs) assign, each as
   // maybe, to the closures in them; by the operator of it that runs them, a
@@ -4518,7 +4573,8 @@ void CLocalFlow::initialize() {
       for (const CAssign &Each : *Runs) {
         // What it leaves by an exception is what the closure called does with
         // that: catches it, gives another value, or lets it through.
-        if (Each.Thrown && bCapturedTold && !Escapes && Through.contains(Call))
+        if (Each.Thrown && !Escapes && Through.contains(Call) &&
+            ToldByAll(Lambda))
           continue;
         CWrite Write{CWrite::EKind::Closure, It->second.first,
                      It->second.second, nullptr, Each.Target, Each.Value};
