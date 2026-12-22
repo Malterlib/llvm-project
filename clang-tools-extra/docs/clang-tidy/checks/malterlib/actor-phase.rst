@@ -233,7 +233,11 @@ arguments are verified at each call) is reported where it is named, but as
 the callee of a direct call and in an actor call, ``Actor(&C::f, ...)``,
 ``Actor.f_Bind<&C::f>(...)`` or ``Actor.f_BindByValue<&C::f>(...)``, whose
 arguments are verified as the member function's parameters: a call through
-a pointer to it can't be verified. Such a bound call holds REFERENCES to its
+a pointer to it can't be verified. A cast that only selects an overload of the
+member function named in an actor call, ``Actor(static_cast<TCFuture<void>
+(C::*)(char const *)>(&C::f), ...)``, is looked through: the selected overload
+is the member function called. An argument that is a recognised move of what
+is proven is proven. Such a bound call holds REFERENCES to its
 arguments and gives them to the target when it runs. Kept is about the bound-call
 object: it is a temporary of its full expression in three uses only: the
 operand of ``co_await`` (through parentheses and recognised moves); a member
@@ -255,7 +259,7 @@ forwarding reference, a C-variadic argument) can keep it; an object of the bound
 through braces, a conditional, a comma or ``new``, or returned from a
 function returning it) is kept, and then an argument is proven only by an lvalue naming an annotated
 declaration: never a prvalue, whose temporary is gone when the call runs, nor
-a local's current value; ``f_BindByValue<&C::f>`` copies them at the bind
+a member of a temporary, nor a local's current value; ``f_BindByValue<&C::f>`` copies them at the bind
 and is judged where it is written. Kept FOLLOWS the bound call into every
 object whose type holds it by containment or can refer to it, by its type:
 what a call, a member access or a constructor of it gives, Malterlib's
@@ -295,7 +299,7 @@ dereferenced.
 - Within a body a value is followed through tracked locals: a local or
   parameter of pointer, iterator or reference type that nothing takes the
   address of, binds a non-const reference to, or captures by reference in a
-  lambda that isn't called where it is made. At a use of such a local, the
+  lambda that leaves the body. At a use of such a local, the
   values that can reach the use count. A local that isn't tracked proves
   nothing, and holding a view of an annotated member, it is reported where it
   becomes untracked (``int **pp = &p``). One routine tells the value of a local
@@ -364,11 +368,17 @@ dereferenced.
   never by a body: an argument and its parameter, what a call gives back, a
   store into a member, a global or a static, a ``return``, ``co_return``,
   ``co_yield`` or ``throw``, and a lambda that isn't called where it is made.
-  A lambda called in place is followed only through its captures (by
-  reference, the local itself); its parameters and its result are boundaries.
-  A coroutine lambda, which can outlive the call that starts it, and a generic
-  lambda, whose body is another instantiation, are never called in place:
-  both are closures that leave. The instantiated call operator of a generic
+  A lambda called where it is written is a part of the body: its captures by
+  reference are the locals themselves, its parameters what the call gives, its
+  result what it returns; one with an explicit object parameter too, unless its
+  body names that parameter (it can call itself again through it). Of a lambda
+  that is a part of the body but whose code is judged as a body of its own (one
+  kept in a local that is only called, given to a parameter declared
+  ``DMibRunsGivenFunctionInPlace``, or with an annotated result; a coroutine
+  lambda awaited to completion where it is made) the captures are followed: by
+  copy, what they were made with, by reference, the captured local. A coroutine
+  lambda that isn't awaited there can outlive the call that starts it: it is a
+  closure that leaves. The instantiated call operator of a generic
   lambda is verified as a body of its own, also for what it does to a holder of a collection declared ``DMibActorEntries`` (section 5 of "Collections declared DMibActorEntries" below). An Objective-C block is a closure
   that leaves, never called in place: its body is verified as part of the
   function, a return in it is the block's, and what it captures is judged
@@ -641,9 +651,15 @@ and implicit no-op conversions are looked through on the way into a proof:
   function whose ``this`` is that path), and the result of a call of a
   function annotated alike (a member function called on that path);
 - a tracked local each of whose reaching values is proven (a local assigned
-  inside any lambda, called in place or not, is untracked), and a by-copy
-  capture or by-copy init capture of a lambda that isn't ``mutable``, of what
-  was proven where the lambda is made; a by-reference init capture,
+  inside a lambda that isn't called where it is written is untracked), and a
+  by-copy capture or by-copy init capture of a lambda that isn't ``mutable``, of
+  what was proven where the lambda is made; a read of a local captured by
+  reference by a lambda that is a part of the body (kept in a local that is only
+  called, given to a parameter declared ``DMibRunsGivenFunctionInPlace``, called
+  where it is written with an annotated result, a coroutine lambda awaited where
+  it is made) is a read of the local, proven when the local has its value where
+  the lambda is made, every value stored into it is proven and no lambda that
+  captures it changes it; a by-reference init capture,
   ``[&r = p]``, is a local reference like any other: one to a slot is judged
   by the slot's values at the use (the slot it is bound to is untracked when
   the reference isn't to const), one to plain data by its initializer;
@@ -735,7 +751,14 @@ flow into an annotated declaration through the body of a function in a system
 header (``std::make_unique<CHolder>(&Local)``, ``emplace``, ``construct_at``)
 isn't verified: bodies in system headers are not verified, and a report could
 only point into the library; Malterlib's own helpers aren't system headers and
-are verified as instantiations.
+are verified as instantiations. A changeable view of an annotated declaration
+formed in a template argument, ``*fg_System<&g_pName>() = &Local``, is formed in
+user code: it is reported where user code names the template, when the template
+is written in a system header or has no body in the translation unit; of any
+other template its instantiation is verified. Code in an operand that isn't
+evaluated (``sizeof``, ``noexcept``, ``__builtin_assume``, ``[[assume]]``) never
+runs and isn't judged, a lambda written in it neither; a lambda written in a
+``decltype`` is judged, since its type can be used elsewhere.
 Stated limit: writing an object's whole representation (``memcpy`` into a
 holder, ``__builtin_bit_cast`` to one, a union, a ``reinterpret_cast`` of it)
 is not followed in any list; a ``memcpy`` into the annotated member itself is

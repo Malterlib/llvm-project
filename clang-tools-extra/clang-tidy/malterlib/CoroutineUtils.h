@@ -1980,6 +1980,14 @@ EStatic staticValueOf(const Expr *E, ASTContext &Context);
 /// parameter; null for any other call.
 const FunctionDecl *actorCallTarget(const CallExpr *Call, unsigned &iFirst);
 
+/// \p Given, a pointer to a member function, past what only selects or keeps
+/// naming the function: parentheses, implicit conversions, and an explicit
+/// cast to the type the function itself has (which an overloaded one needs to
+/// be named, `static_cast<R (C::*)(P)>(&C::f)`), its exception specification
+/// aside, or to that type as a member of a derived class. A cast to any other
+/// type is not looked through.
+const Expr *pastOverloadSelection(const Expr *Given);
+
 /// The member function an actor call of \p Call runs (actorCallTarget), and
 /// in \p Bound the argument of the call for each of its parameters, or null:
 /// the one mapping of the arguments of an actor call to the parameters they

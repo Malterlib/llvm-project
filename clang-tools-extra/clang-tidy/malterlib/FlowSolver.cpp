@@ -339,6 +339,14 @@ public:
   /// The EXACT cells a load may read while they hold no value
   /// (readWithoutValue).
   llvm::DenseSet<unsigned> ReadWithoutValue;
+  /// The temporaries (their root places) a load or a call may use before they
+  /// have their value (temporaryUsedWithoutValue).
+  llvm::DenseSet<unsigned> TemporaryWithoutValue;
+  void usedTemporary(const CState &S, unsigned Id) {
+    if (Places[Places[Id].Root].Place.Root == ERoot::Temporary &&
+        !hasItsValue(S, Id))
+      TemporaryWithoutValue.insert(Places[Id].Root);
+  }
 
   // Places.
   unsigned intern(const CPlace &Place);
@@ -1153,6 +1161,7 @@ bool CFlowSolver::CImpl::hasItsValue(const CState &S, unsigned Id) const {
 }
 
 CValue CFlowSolver::CImpl::loadPlace(CState &S, unsigned Id, bool &bStale) {
+  usedTemporary(S, Id);
   if (!inCell(Id)) {
     // Memory: what the declaration says; of the object a constructor
     // makes, nothing before its initializer has run (CONTRACTS.md §1).
@@ -2919,8 +2928,12 @@ void CFlowSolver::CImpl::transfer(CState &S, unsigned Block, unsigned Index) {
   }
   case EOp::Call: {
     llvm::SmallVector<CValue, 4> Arguments;
-    for (const COperand &Operand : Instruction.Operands)
+    for (const COperand &Operand : Instruction.Operands) {
       Arguments.push_back(valueOf(S, Operand));
+      for (const CTarget Target : Arguments.back().Targets)
+        if (Target.kind() == ETarget::Place)
+          usedTemporary(S, Target.id());
+    }
     const CValue ResultObject = valueOf(S, Instruction.Target);
     const CValue *Into = Instruction.Target ? &ResultObject : nullptr;
     if (!callNotNamed(static_cast<ECall>(Instruction.Kind))) {
@@ -2977,8 +2990,12 @@ void CFlowSolver::CImpl::transfer(CState &S, unsigned Block, unsigned Index) {
   }
   case EOp::Construct: {
     llvm::SmallVector<CValue, 4> Arguments;
-    for (const COperand &Operand : Instruction.Operands)
+    for (const COperand &Operand : Instruction.Operands) {
       Arguments.push_back(valueOf(S, Operand));
+      for (const CTarget Target : Arguments.back().Targets)
+        if (Target.kind() == ETarget::Place)
+          usedTemporary(S, Target.id());
+    }
     const CValue Made = valueOf(S, Instruction.Target);
     const auto *Constructor =
         dyn_cast_or_null<CXXConstructorDecl>(Instruction.Declaration);
@@ -3670,6 +3687,10 @@ bool CFlowSolver::hasItsValue(const CState &S, unsigned Place) const {
 
 bool CFlowSolver::readWithoutValue(unsigned Place) const {
   return Impl->ReadWithoutValue.contains(Place);
+}
+
+bool CFlowSolver::temporaryUsedWithoutValue(unsigned Place) const {
+  return Impl->TemporaryWithoutValue.contains(Impl->Places[Place].Root);
 }
 
 unsigned CFlowSolver::interned(const CPlace &Place) {

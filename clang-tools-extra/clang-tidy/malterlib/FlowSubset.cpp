@@ -10,6 +10,7 @@
 #include "CoroutineUtils.h"
 #include "FlowLowering.h"
 #include "OncePerTypeVisitor.h"
+#include "clang/AST/APValue.h"
 #include "clang/AST/ASTContext.h"
 #include "clang/AST/Attr.h"
 #include "clang/AST/DeclCXX.h"
@@ -24,6 +25,7 @@
 #include "clang/Basic/SourceManager.h"
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/DenseSet.h"
+#include "llvm/ADT/SetVector.h"
 #include "llvm/ADT/SmallVector.h"
 #include <optional>
 
@@ -1036,6 +1038,148 @@ CRefusal refusalOf(const CRoot &Root, ASTContext &Context,
 
 namespace {
 
+/// The declarations the constant \p Value of type \p Type holds a non-const
+/// view of (a pointer or a reference to it that isn't to const): the variable
+/// it designates, or the member the path to it ends in; in a class, a union or
+/// an array, of each member. One case for each kind of value and no default.
+void viewedByConstant(const APValue &Value, QualType Type,
+                      llvm::SmallVectorImpl<const ValueDecl *> &Viewed) {
+  switch (Value.getKind()) {
+  case APValue::LValue: {
+    if (Type.isNull() || !(Type->isPointerType() || Type->isReferenceType()) ||
+        Type->getPointeeType().isConstQualified())
+      return;
+    const auto *Slot =
+        Value.getLValueBase().dyn_cast<const ValueDecl *>();
+    if (!Slot)
+      return;
+    if (const auto *Object = dyn_cast<TemplateParamObjectDecl>(Slot);
+        !Object && Value.hasLValuePath()) {
+      QualType At = Slot->getType().getNonReferenceType();
+      for (const APValue::LValuePathEntry &Step : Value.getLValuePath()) {
+        if (const ArrayType *Array = At->getAsArrayTypeUnsafe()) {
+          At = Array->getElementType();
+          continue;
+        }
+        const Decl *Member = Step.getAsBaseOrMember().getPointer();
+        if (const auto *Field = dyn_cast_or_null<FieldDecl>(Member)) {
+          Slot = Field;
+          At = Field->getType().getNonReferenceType();
+        } else if (const auto *Base = dyn_cast_or_null<CXXRecordDecl>(Member))
+          At = Base->getASTContext().getCanonicalTagType(Base);
+        else
+          return;
+      }
+    }
+    Viewed.push_back(Slot);
+    return;
+  }
+  case APValue::Struct: {
+    const auto *Record =
+        Type.isNull() ? nullptr : Type->getAsCXXRecordDecl();
+    if (!Record)
+      return;
+    unsigned iBase = 0;
+    for (const CXXBaseSpecifier &Base : Record->bases())
+      if (iBase < Value.getStructNumBases())
+        viewedByConstant(Value.getStructBase(iBase++), Base.getType(), Viewed);
+    for (const FieldDecl *Field : Record->fields())
+      if (Field->getFieldIndex() < Value.getStructNumFields())
+        viewedByConstant(Value.getStructField(Field->getFieldIndex()),
+                         Field->getType(), Viewed);
+    return;
+  }
+  case APValue::Union:
+    if (const FieldDecl *Field = Value.getUnionField())
+      viewedByConstant(Value.getUnionValue(), Field->getType(), Viewed);
+    return;
+  case APValue::Array: {
+    const ArrayType *Array =
+        Type.isNull() ? nullptr : Type->getAsArrayTypeUnsafe();
+    const QualType Element = Array ? Array->getElementType() : QualType();
+    for (unsigned i = 0; i < Value.getArrayInitializedElts(); ++i)
+      viewedByConstant(Value.getArrayInitializedElt(i), Element, Viewed);
+    if (Value.hasArrayFiller())
+      viewedByConstant(Value.getArrayFiller(), Element, Viewed);
+    return;
+  }
+  // No address of an object; a pointer to a member is reported where it is
+  // written.
+  case APValue::None:
+  case APValue::Indeterminate:
+  case APValue::Int:
+  case APValue::Float:
+  case APValue::FixedPoint:
+  case APValue::ComplexInt:
+  case APValue::ComplexFloat:
+  case APValue::Vector:
+  case APValue::Matrix:
+  case APValue::MemberPointer:
+  case APValue::AddrLabelDiff:
+    return;
+  }
+}
+
+/// The same of the template argument \p Argument, each with the position of
+/// the argument it is in (\p iArgument; of a pack, of the pack's elements from
+/// there on, as they are written).
+void viewedByArgument(
+    const TemplateArgument &Argument, unsigned iArgument,
+    llvm::SmallVectorImpl<std::pair<const ValueDecl *, unsigned>> &Viewed) {
+  llvm::SmallVector<const ValueDecl *, 1> Held;
+  switch (Argument.getKind()) {
+  case TemplateArgument::Declaration: {
+    const QualType Type = Argument.getParamTypeForDecl();
+    const ValueDecl *Declared = Argument.getAsDecl();
+    if (const auto *Object = dyn_cast<TemplateParamObjectDecl>(Declared))
+      viewedByConstant(Object->getValue(), Object->getType(), Held);
+    else if ((Type->isPointerType() || Type->isReferenceType()) &&
+             !Type->getPointeeType().isConstQualified())
+      Held.push_back(Declared);
+    break;
+  }
+  case TemplateArgument::StructuralValue:
+    viewedByConstant(Argument.getAsStructuralValue(),
+                     Argument.getStructuralValueType(), Held);
+    break;
+  case TemplateArgument::Pack:
+    for (const TemplateArgument &Each : Argument.pack_elements())
+      viewedByArgument(Each, iArgument++, Viewed);
+    break;
+  // None names an object; one not yet substituted is of a pattern, whose
+  // instantiations are visited.
+  case TemplateArgument::Null:
+  case TemplateArgument::Type:
+  case TemplateArgument::NullPtr:
+  case TemplateArgument::Integral:
+  case TemplateArgument::Template:
+  case TemplateArgument::TemplateExpansion:
+  case TemplateArgument::Expression:
+    break;
+  }
+  for (const ValueDecl *Slot : Held)
+    Viewed.push_back({Slot, iArgument});
+}
+
+/// The class template specializations a type is made of (what an alias
+/// template's specialization stands for).
+class CSpecializationsOf : public OncePerTypeVisitor<CSpecializationsOf> {
+public:
+  bool VisitTemplateSpecializationType(TemplateSpecializationType *T) {
+    if (T->isTypeAlias())
+      TraverseType(T->getAliasedType());
+    return found(T->getAsCXXRecordDecl());
+  }
+  bool VisitRecordType(RecordType *T) { return found(T->getAsCXXRecordDecl()); }
+  bool found(const CXXRecordDecl *Record) {
+    if (const auto *Class =
+            dyn_cast_or_null<ClassTemplateSpecializationDecl>(Record))
+      Found.insert(Class);
+    return true;
+  }
+  llvm::SmallSetVector<const ClassTemplateSpecializationDecl *, 2> Found;
+};
+
 /// The traversal of namedReferences.
 class CNamingVisitor : public TCVisitOnce<CNamingVisitor> {
   using CBase = RecursiveASTVisitor<CNamingVisitor>;
@@ -1172,7 +1316,7 @@ public:
       auto Exclude = [&](const Expr *Given) {
         if (!Given)
           return;
-        Given = Given->IgnoreParenImpCasts();
+        Given = pastOverloadSelection(Given);
         if (const auto *Address = dyn_cast<UnaryOperator>(Given);
             Address && Address->getOpcode() == UO_AddrOf)
           Given = Address->getSubExpr()->IgnoreParenImpCasts();
@@ -1188,13 +1332,128 @@ public:
     }
     return true;
   }
+  // A view of a slot formed in a template argument is given to the template:
+  // its body, where it is verified (as each instantiation), judges what it
+  // does with it; of a template whose body isn't verified here (written in a
+  // system header, or not seen) nothing does, so the view leaves where the
+  // specialization is named (a view given to a parameter that isn't const).
+  // By the specialization's own arguments, however they are written: a
+  // template's parameter given on (`fg_System<t_pSlot>()`) is found where its
+  // instantiation names the other.
+  bool unverifiedBody(const Decl *Specialization) const {
+    const SourceManager &SM = Context.getSourceManager();
+    const Decl *Defined = Specialization;
+    if (const auto *Function = dyn_cast<FunctionDecl>(Specialization)) {
+      const FunctionDecl *Definition = Function->getDefinition();
+      // (One not instantiated yet: its pattern's.)
+      if (!Definition)
+        if (const FunctionDecl *Pattern =
+                Function->getTemplateInstantiationPattern())
+          Definition = Pattern->getDefinition();
+      if (!Definition)
+        return true;
+      Defined = Definition;
+    } else if (const auto *Class = dyn_cast<CXXRecordDecl>(Specialization))
+      if (const CXXRecordDecl *Definition = Class->getDefinition())
+        Defined = Definition;
+    return SM.isInSystemHeader(SM.getExpansionLoc(Defined->getLocation()));
+  }
+  /// The views in \p Arguments, given to a template by the naming at \p E (or
+  /// of a type at \p Location), with the arguments \p Written there.
+  void givenToTemplate(const TemplateArgumentList *Arguments,
+                       llvm::ArrayRef<TemplateArgumentLoc> Written,
+                       const Expr *E, SourceLocation Location) {
+    if (!Arguments)
+      return;
+    llvm::SmallVector<std::pair<const ValueDecl *, unsigned>, 1> Viewed;
+    for (unsigned i = 0; i < Arguments->size(); ++i)
+      viewedByArgument(Arguments->get(i), i, Viewed);
+    for (const auto &[Slot, iArgument] : Viewed) {
+      const Expr *At = E;
+      if (iArgument < Written.size())
+        switch (Written[iArgument].getArgument().getKind()) {
+        case TemplateArgument::Expression:
+          At = Written[iArgument].getSourceExpression();
+          break;
+        // Only an expression names a slot.
+        case TemplateArgument::Null:
+        case TemplateArgument::Type:
+        case TemplateArgument::Declaration:
+        case TemplateArgument::NullPtr:
+        case TemplateArgument::Integral:
+        case TemplateArgument::StructuralValue:
+        case TemplateArgument::Template:
+        case TemplateArgument::TemplateExpansion:
+        case TemplateArgument::Pack:
+          break;
+        }
+      Given.push_back({CNamedReference::EKind::View, Slot, At,
+                       At ? At->getBeginLoc() : Location});
+    }
+  }
+  void functionNamed(const FunctionDecl *Function,
+                     llvm::ArrayRef<TemplateArgumentLoc> Written,
+                     const Expr *E) {
+    const TemplateArgumentList *Own = Function->getTemplateSpecializationArgs();
+    // (Of a member function whose body isn't seen, of a class that is
+    // verified: what the class is given.)
+    const auto *Method = dyn_cast<CXXMethodDecl>(Function);
+    const auto *Class = Method ? dyn_cast<ClassTemplateSpecializationDecl>(
+                                     Method->getParent())
+                               : nullptr;
+    if ((!Own && !Class) || Function->isTemplated() ||
+        !unverifiedBody(Function))
+      return;
+    givenToTemplate(Own, Written, E, E->getBeginLoc());
+    if (Class && !Function->isImplicit() && !Function->isDefaulted() &&
+        !unverifiedBody(Class))
+      givenToTemplate(&Class->getTemplateArgs(), {}, E, E->getBeginLoc());
+  }
+  bool VisitCXXConstructExpr(CXXConstructExpr *E) {
+    boundArguments(E->getConstructor(),
+                   llvm::ArrayRef(E->getArgs(), E->getNumArgs()));
+    functionNamed(E->getConstructor(), {}, E);
+    return true;
+  }
+  bool VisitTemplateSpecializationTypeLoc(TemplateSpecializationTypeLoc TL) {
+    const TemplateSpecializationType *T = TL.getTypePtr();
+    if (T->isDependentType())
+      return true;
+    CSpecializationsOf Specializations;
+    Specializations.TraverseType(QualType(T, 0));
+    llvm::SmallVector<TemplateArgumentLoc, 4> Written;
+    if (!T->isTypeAlias())
+      for (unsigned i = 0; i < TL.getNumArgs(); ++i)
+        Written.push_back(TL.getArgLoc(i));
+    const CXXRecordDecl *Own = T->getAsCXXRecordDecl();
+    for (const ClassTemplateSpecializationDecl *Class : Specializations.Found)
+      // (What the arguments written here name is visited where it is
+      // written.)
+      if ((Class == Own || T->isTypeAlias()) && unverifiedBody(Class))
+        givenToTemplate(&Class->getTemplateArgs(), Written, nullptr,
+                        TL.getTemplateNameLoc());
+    return true;
+  }
   bool VisitDeclRefExpr(DeclRefExpr *E) {
-    if (const auto *Function = dyn_cast<FunctionDecl>(E->getDecl()))
+    if (const auto *Function = dyn_cast<FunctionDecl>(E->getDecl())) {
       Found.push_back(
           {CNamedReference::EKind::Function, Function, E, E->getBeginLoc()});
+      functionNamed(Function, E->template_arguments(), E);
+    } else if (const auto *Variable =
+                   dyn_cast<VarTemplateSpecializationDecl>(E->getDecl());
+               Variable && unverifiedBody(Variable))
+      givenToTemplate(&Variable->getTemplateArgs(), E->template_arguments(), E,
+                      E->getBeginLoc());
     return true;
   }
   bool VisitMemberExpr(MemberExpr *E) {
+    if (const auto *Variable =
+            dyn_cast<VarTemplateSpecializationDecl>(E->getMemberDecl());
+        Variable && unverifiedBody(Variable))
+      givenToTemplate(&Variable->getTemplateArgs(), E->template_arguments(), E,
+                      E->getBeginLoc());
+    if (const auto *Function = dyn_cast<FunctionDecl>(E->getMemberDecl()))
+      functionNamed(Function, E->template_arguments(), E);
     const auto *Method = dyn_cast<CXXMethodDecl>(E->getMemberDecl());
     if (!Method)
       return true;
@@ -1279,11 +1538,6 @@ public:
     for (unsigned i = 0; i < Arguments.size() && i < Callee->getNumParams(); ++i)
       boundView(Callee->getParamDecl(i)->getType(), Arguments[i]);
   }
-  bool VisitCXXConstructExpr(CXXConstructExpr *E) {
-    boundArguments(E->getConstructor(),
-                   llvm::ArrayRef(E->getArgs(), E->getNumArgs()));
-    return true;
-  }
   bool VisitCastExpr(CastExpr *E) {
     // A view made const where it is formed is none, by the const-view
     // condition (CONTRACTS.md §2.5.0, 2026-12-03): the address IMMEDIATELY
@@ -1328,6 +1582,9 @@ public:
   unsigned InStatic = 0;
   std::vector<CNamedReference> Views;
   llvm::DenseSet<const Expr *> MadeConst;
+  /// The views given to a template whose body isn't verified (of a type
+  /// naming the template through an alias, with no expression: At null).
+  std::vector<CNamedReference> Given;
 };
 
 } // namespace
@@ -1364,6 +1621,13 @@ void namedReferences(ASTContext &Context, llvm::ArrayRef<CRoot> Roots,
   for (const CNamedReference &Reference : Visitor.Views)
     if (!Visitor.MadeConst.contains(static_cast<const Expr *>(Reference.At)) &&
         Wanted(Reference))
+      Each(Reference);
+  for (const CNamedReference &Reference : Visitor.Given)
+    if (Reference.Location.isInvalid())
+      Visitor.notNamed(EExclusion::NoLocation, Reference.Location);
+    else if (SM.isInSystemHeader(SM.getExpansionLoc(Reference.Location)))
+      Visitor.notNamed(EExclusion::SystemHeaderCode, Reference.Location);
+    else
       Each(Reference);
 }
 

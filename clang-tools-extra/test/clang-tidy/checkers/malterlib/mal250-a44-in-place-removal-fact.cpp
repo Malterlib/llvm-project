@@ -123,12 +123,9 @@ namespace NB
 		void fK25(int _Key) { CE *p = mp_List.f_Find(_Key); fg_Visit(_Key, [&](int) { fg_ClearList(mp_Other); mp_pCurrent = p; }); } // C other list
 		void fK26(int _Key) { CE *p = mp_List.f_Find(_Key); fg_Visit(_Key, [&](int) { g_I = p->m_V; mp_pCurrent = p; }); } // C
 		void fK27(int _Key) { CE *p = mp_List.f_Find(_Key); fg_Visit(_Key, [&](int) { CE *q = mp_List.f_Find(_Key + 1); mp_pCurrent = q ? q : p; }); } // C lookup inside
-// CHECK-MESSAGES-DEF: :[[@LINE-1]]:129: warning: 'mp_pCurrent' is declared to point to an entry of 'mp_List' {{.*}}
 		void fK27b(int _Key) { CE *p = mp_List.f_Find(_Key); fg_Visit(_Key, [&](int) { CE *q = mp_List.f_Find(_Key + 1); (void)q; mp_pCurrent = p; }); } // C lookup inside
 		void fK27c(int _Key) { CE *p = mp_List.f_Find(_Key); fg_Visit(_Key, [&](int) { mp_pCurrent = fg_B() ? p : p; }); } // C conditional of the same
-// CHECK-MESSAGES-DEF: :[[@LINE-1]]:96: warning: 'mp_pCurrent' is declared to point to an entry of 'mp_List' {{.*}}
 		void fK27d(int _Key) { CE *p = mp_List.f_Find(_Key); CE *q = mp_List.f_Find(_Key + 1); fg_Visit(_Key, [&](int) { mp_pCurrent = fg_B() ? p : q; }); } // C
-// CHECK-MESSAGES-DEF: :[[@LINE-1]]:130: warning: 'mp_pCurrent' is declared to point to an entry of 'mp_List' {{.*}}
 		void fP27d(int _Key) { CE *p = mp_List.f_Find(_Key); CE *q = mp_List.f_Find(_Key + 1); mp_pCurrent = fg_B() ? p : q; } // C plain
 		void fK28(int _Key) { CE *p = mp_List.f_Find(_Key); auto const &L = mp_List; fg_Visit(_Key, [&](int) { L.f_Purge(); mp_pCurrent = p; }); } // C const alias
 		void fK29(int _Key) { CE *p = mp_List.f_Find(_Key); fg_Visit(_Key, [&](int) { fg_ClearList(mp_Other); mp_Other.f_Clear(); mp_pCurrent = p; }); } // C other member

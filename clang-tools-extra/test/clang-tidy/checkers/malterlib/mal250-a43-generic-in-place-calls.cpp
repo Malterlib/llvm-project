@@ -3,7 +3,7 @@
 // Assignment 43 item 6 (LOWERING.md "Side branch: generic lambdas in place"): DMibKeepsGivenFunction and
 // DMibRunsGivenFunctionInPlace (which has no old engine) through a generic lambda called where it is written, lowered
 // in place as a lambda that isn't generic is. `// W` reported, `// C` clean; `// LIMIT` a form that stays a closure
-// that leaves (an explicit object parameter, a generic lambda held in a local and called twice), reported as before.
+// that leaves, reported as before.
 #include "malterlib-concurrency.h"
 #include "malterlib-runs-in-place.h"
 using NMib::fg_Move;
@@ -23,8 +23,7 @@ DMibKeepsGivenFunction TCFuture<int> k05(CRunK _f) { [&] { [&](auto) { (void)fg_
 DMibKeepsGivenFunction TCFuture<int> k06(CRunK _f) { [&](auto) { (void)_f; }(0); co_await _f(); co_return 0; } // C awaited after
 DMibKeepsGivenFunction TCFuture<int> k07(CRunK _f) { [&](auto) { fg_Store(_f); }(0); co_await _f(); co_return 0; } // W
 // CHECK-MESSAGES-NEW: :[[@LINE-1]]:75: warning: 'k07' is declared to keep the callable it is given (DMibKeep{{.*}}
-DMibKeepsGivenFunction TCFuture<int> k08(CRunK _f) { [&](this auto const &) { (void)fg_Keeps(_f); }(); return {}; } // LIMIT
-// CHECK-MESSAGES-NEW: :[[@LINE-1]]:55: warning: 'k08' is declared to keep the callable it is given (DMibKeep{{.*}}
+DMibKeepsGivenFunction TCFuture<int> k08(CRunK _f) { [&](this auto const &) { (void)fg_Keeps(_f); }(); return {}; } // C an explicit object parameter nothing names
 
 // DMibRunsGivenFunctionInPlace (no old engine).
 struct CRun { int operator () (int) const; };
@@ -44,6 +43,5 @@ int r10(DMibRunsGivenFunctionInPlace CRun const &_f) { fg_Store([&](auto) -> CRu
 // CHECK-MESSAGES-NEW: :[[@LINE-1]]:93: warning: 'r10' is declared to call the callable it is given only befo{{.*}}
 template <typename F> int r11(DMibRunsGivenFunctionInPlace F &&_f) { [&](auto) { (void)_f(1); }(0); return 0; } // C a template
 inline int r11i(CRun &_r) { return r11(_r); }
-int r12(DMibRunsGivenFunctionInPlace CRun const &_f) { [&](this auto const &) { (void)_f(1); }(); return 0; } // LIMIT
-// CHECK-MESSAGES-NEW: :[[@LINE-1]]:57: warning: 'r12' is declared to call the callable it is given only befo{{.*}}
+int r12(DMibRunsGivenFunctionInPlace CRun const &_f) { [&](this auto const &) { (void)_f(1); }(); return 0; } // C
 int r13(DMibRunsGivenFunctionInPlace CRun const &_f) { auto l = [&](auto) { (void)_f(1); }; l(0); l(0.5); return 0; } // C [oracle batch, item 1: a local closure only called is in place; a stated limit (LIMIT) before]

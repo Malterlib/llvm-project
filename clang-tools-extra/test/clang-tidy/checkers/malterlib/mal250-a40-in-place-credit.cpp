@@ -108,8 +108,7 @@ namespace NInPlaceCredit
 		void f_C4(int _Key)
 		{
 			auto *pEntry = mp_List.f_Find(_Key);
-			fg_Visit(_Key, [&](int) { fg_Visit(1, [&](int) { mp_pCurrent = pEntry; }); }); // W (a stated limit: a capture of a capture isn't credited)
-// CHECK-MESSAGES-NEW: :[[@LINE-1]]:67: warning: 'mp_pCurrent' is declared to point to an entry of 'mp_List' (DMibActorEntriesOf), but what{{.*}}
+			fg_Visit(_Key, [&](int) { fg_Visit(1, [&](int) { mp_pCurrent = pEntry; }); }); // C (a capture of a capture is followed: R32)
 		}
 		void f_C5(int _Key)
 		{
@@ -136,10 +135,8 @@ namespace NInPlaceCredit
 		void f_L1(int _Key)
 		{
 			auto *pEntry = mp_List.f_Find(_Key);
-			fg_Visit(_Key, [&](int) { if (pEntry) mp_pCurrent = pEntry; }); // W (a value rule: a local captured by reference by a lambda not called where it is made is untracked, X1)
-// CHECK-MESSAGES-NEW: :[[@LINE-1]]:56: warning: 'mp_pCurrent' is declared to point to an entry of 'mp_List' (DMi{{.*}}
-			fg_Visit(_Key, [&](int) { if (pEntry) mp_pCurrent = pEntry; }); // W (the same)
-// CHECK-MESSAGES-NEW: :[[@LINE-1]]:56: warning: 'mp_pCurrent' is declared to point to an entry of 'mp_List' (DMi{{.*}}
+			fg_Visit(_Key, [&](int) { if (pEntry) mp_pCurrent = pEntry; }); // C (a closure in place only reads it: DEFINITION-2 2.1.5, R32)
+			fg_Visit(_Key, [&](int) { if (pEntry) mp_pCurrent = pEntry; }); // C (the same)
 		}
 		void f_L2(int _Key)
 		{
@@ -159,8 +156,7 @@ namespace NInPlaceCredit
 		{
 			if (auto *pEntry = mp_List.f_Find(_Key))
 			{
-				auto fVisit = [&](int) { fp_Report(*pEntry); }; // W: the closure held in a local and passed
-// CHECK-MESSAGES-NEW: :[[@LINE-1]]:40: warning: '_Entry' is declared to point to an entry of 'mp_List' (DMibActorEntriesOf), but what is g{{.*}}
+				auto fVisit = [&](int) { fp_Report(*pEntry); }; // C (held in a local that is only given to what runs it in place: DEFINITION-2 3.2.4)
 				fg_Visit(_Key, fVisit);
 			}
 		}
@@ -222,8 +218,7 @@ namespace NInPlaceCredit
 			CE *pEntry = mp_List.f_Find(_Key);
 			fg_Visit(_Key, [&](int) { mp_pCurrent = pEntry; }); // C-new: re-pointed after the call to another entry
 			pEntry = mp_List.f_Find(_Key + 1);
-			mp_pCurrent = pEntry; // W (a stated limit: a local such a closure captures stays taken for the maker's own reads)
-// CHECK-MESSAGES-NEW: :[[@LINE-1]]:18: warning: 'mp_pCurrent' is declared to point to an entry of 'mp_List' (DMibActorEntriesOf), but what{{.*}}
+			mp_pCurrent = pEntry; // C (the closure only reads it: DEFINITION-2 2.1.5, R32)
 		}
 		void f_W13(int _Key, CBase &_Base)
 		{

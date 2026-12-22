@@ -681,6 +681,11 @@ struct CCaptureCredits {
   /// capture was made with, in the roots solved so far, is proven by the
   /// rule's proof (the closed list on value forms).
   llvm::DenseMap<const Decl *, bool> Proven;
+  /// By a closure class called in place and what a by-reference capture of it
+  /// refers to (the variable, or an enclosing closure's copy of it): whether
+  /// every making of it, in the roots solved so far, proved that by the rule's
+  /// proof (all its stores; the closure only reads it).
+  llvm::DenseMap<std::pair<const Decl *, const Decl *>, bool> ReferentProven;
   /// Of the entries rows: by the captured member's declaration, the entry
   /// every value a by-copy capture was made with is proven to be, in the
   /// roots solved so far (the member Of, and the steps of its path from the
@@ -689,8 +694,10 @@ struct CCaptureCredits {
   struct CEntryCapture {
     const FieldDecl *Of = nullptr;
     llvm::SmallVector<std::pair<int, const Decl *>, 2> Steps;
+    /// Every value is null, which is an entry of any member.
+    bool bNull = false;
     bool operator==(const CEntryCapture &Other) const {
-      return Of == Other.Of && Steps == Other.Steps;
+      return Of == Other.Of && Steps == Other.Steps && bNull == Other.bNull;
     }
   };
   llvm::DenseMap<const Decl *, CEntryCapture> EntryOf;

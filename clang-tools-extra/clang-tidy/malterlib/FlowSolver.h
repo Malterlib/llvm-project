@@ -277,6 +277,13 @@ public:
   /// no value yet (a frame object declared without an initializer, read
   /// before any store on some way to the load), on the solved states.
   bool readWithoutValue(unsigned Place) const;
+  /// Whether a load of a place in the temporary \p Place is in, or a call
+  /// given it, may find it without its value, on the solved states where that
+  /// load or call is (a temporary named in its own initializer through the
+  /// reference that extends it). One that isn't had its value wherever it was
+  /// used, whatever the state a value read from it is asked in later (after a
+  /// branch that made it on one way only).
+  bool temporaryUsedWithoutValue(unsigned Place) const;
   /// The place \p Path names from \p Place (a member of an object), made
   /// as the solver makes the places of its transfers.
   unsigned stepped(unsigned Place, llvm::ArrayRef<CStep> Path);

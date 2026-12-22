@@ -354,9 +354,9 @@ const LambdaExpr *registrationCallback(const DeclStmt *Declaration,
                                        const CoawaitExpr **Await = nullptr);
 
 /// THE predicate of a lambda called where it is written: the call operator
-/// its call names, or null. Not a coroutine, not one with an explicit object
-/// parameter (whose body can call the closure again through it), and its
-/// closure is only the object of a call of its call operator (LOWERING.md
+/// its call names, or null. Not a coroutine, not one whose body names its
+/// explicit object parameter (it can call the closure again through it), and
+/// its closure is only the object of a call of its call operator (LOWERING.md
 /// §6). Of a generic lambda, the specialization the call names; a closure
 /// with several parents (a default member initializer's) is called in place
 /// when every one calls it, each naming the same operator.
@@ -393,6 +393,13 @@ const ValueDecl *referredByCapture(const CXXRecordDecl *Closure,
 bool changedByOtherSpecialization(const FunctionDecl *Operator,
                                   const VarDecl *Captured,
                                   ASTContext &Context);
+
+/// Whether nothing a closure of the lambda class \p Closure runs changes the
+/// variable \p Captured it captures by reference: no body of its call operator
+/// (each specialization of a generic one), nor of a closure written in it, does
+/// anything but load or discard it.
+bool closureOnlyReads(const CXXRecordDecl *Closure, const VarDecl *Captured,
+                      ASTContext &Context);
 
 /// The operator whose body is lowered where \p Lambda is called
 /// (inPlaceOperator), or null: not of a lambda whose call operator, result or
@@ -515,7 +522,9 @@ struct CNamedReference {
   /// View: a non-const view of a declaration (`&slot`, a non-const reference
   /// bound to it) formed in the initializer of an object with static storage
   /// duration, where nothing consumes it (CONTRACTS.md §2.5.0, after the
-  /// eighth audit); Named is the declaration viewed.
+  /// eighth audit), or in a template argument given to a template whose body
+  /// isn't verified (written in a system header, or not seen); Named is the
+  /// declaration viewed.
   enum class EKind : uint8_t { Function, Lambda, DataMember, View };
   EKind Kind = EKind::Function;
   const ValueDecl *Named = nullptr;

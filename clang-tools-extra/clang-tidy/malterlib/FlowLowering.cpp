@@ -5047,8 +5047,10 @@ COperand CLowering::inlineLambda(unsigned Ctx, const CallExpr *E,
   const llvm::SmallVector<COperand, 4> Arguments = argumentsOf(Ctx, E, Of);
   const unsigned Inlined = context(EContext::InlinedLambda, E, Ctx);
   // A static call operator has no object (and its lambda no capture): its
-  // parameters are given the arguments from the first.
-  const unsigned First = Operator->isStatic() ? 0 : 1;
+  // parameters are given the arguments from the first. One with an explicit
+  // object parameter is given its object as the first of them.
+  const bool bExplicitObject = Operator->isExplicitObjectMemberFunction();
+  const unsigned First = Operator->isStatic() || bExplicitObject ? 0 : 1;
   {
     CContext &In = Contexts[Inlined];
     In.Lambda = Lambda;
@@ -5072,8 +5074,12 @@ COperand CLowering::inlineLambda(unsigned Ctx, const CallExpr *E,
     const COperand Given = iParameter + First < Arguments.size()
                                ? Arguments[iParameter + First]
                                : COperand{EOperand::Unknown};
+    // (The object is given as the place it is.)
     if (Parameter->getType()->isReferenceType())
-      Contexts[Inlined].Parameters[Parameter] = derefOf(Inlined, E, Given);
+      Contexts[Inlined].Parameters[Parameter] =
+          Given.Kind == EOperand::Place || Given.Kind == EOperand::Object
+              ? COperand{EOperand::Place, Given.Id}
+              : derefOf(Inlined, E, Given);
     else if (Parameter->getType()->isRecordType() &&
              Given.Kind == EOperand::Object)
       Contexts[Inlined].Parameters[Parameter] = {EOperand::Place, Given.Id};
@@ -5084,6 +5090,10 @@ COperand CLowering::inlineLambda(unsigned Ctx, const CallExpr *E,
       Contexts[Inlined].Parameters[Parameter] = Local;
     }
   }
+  // (The closure its body reads its captures from.)
+  if (bExplicitObject && Operator->getNumParams())
+    Contexts[Inlined].Closure =
+        Contexts[Inlined].Parameters.lookup(Operator->getParamDecl(0));
   std::unique_ptr<CFG> Graph = graphOf(Operator, Operator->getBody(), true);
   if (!Graph) {
     ++Stats.Unknown["InlinedLambdaWithoutCFG"];
@@ -5118,13 +5128,20 @@ COperand CLowering::call(unsigned Ctx, const CallExpr *E) {
     return {};
   }
   // A lambda called where it is written: the object of its call operator, or
-  // of a static one the object evaluated and dropped (the same call
+  // of a static one the object evaluated and dropped, or of one with an
+  // explicit object parameter the first argument (the same call
   // inPlaceOperator answers for).
   const auto *Method = dyn_cast_or_null<CXXMethodDecl>(E->getDirectCallee());
+  const bool bExplicitObject = Method &&
+                               Method->isExplicitObjectMemberFunction() &&
+                               Method->getOverloadedOperator() == OO_Call &&
+                               E->getNumArgs() > 0;
   const bool bStatic = Method && Method->isStatic() &&
                        isa<CXXOperatorCallExpr>(E);
   for (const COperandEffect &Effect : effectsOf(E, Context).Operands)
-    if (Effect.Use == (bStatic ? EUse::Discarded : EUse::CallObject))
+    if (bExplicitObject
+            ? Effect.Operand == E->getArg(0)
+            : Effect.Use == (bStatic ? EUse::Discarded : EUse::CallObject))
       for (const Expr *Object = dyn_cast<Expr>(Effect.Operand); Object;) {
         Object = Object->IgnoreParenImpCasts();
         if (const auto *Temporary = dyn_cast<MaterializeTemporaryExpr>(Object))
@@ -9787,7 +9804,9 @@ std::vector<CRoot> rootsOf(ASTContext &Context, CExclusions *Exclusions,
         if (const auto *Assume = dyn_cast<CXXAssumeAttr>(Each)) {
           ++InUnevaluated;
           ++InAssumption;
+          ++InNeverRun;
           TraverseStmt(Assume->getAssumption());
+          --InNeverRun;
           --InAssumption;
           --InUnevaluated;
         }
@@ -9798,12 +9817,19 @@ std::vector<CRoot> rootsOf(ASTContext &Context, CExclusions *Exclusions,
         return true;
       const bool bUnevaluated = S && hasUnevaluatedOperands(S);
       InUnevaluated += bUnevaluated;
+      InNeverRun += bUnevaluated;
       // Its subtree now, not queued, so that the count holds for all of it.
       const bool bDone = RecursiveASTVisitor<CFinder>::TraverseStmt(
           S, bUnevaluated ? nullptr : Queue);
       InUnevaluated -= bUnevaluated;
+      InNeverRun -= bUnevaluated;
       return bDone;
     }
+    /// While in the operand of an expression that doesn't evaluate it
+    /// (hasUnevaluatedOperands): nothing written there runs, a closure neither,
+    /// called there or not, nor what is written in its body. Not in a
+    /// `decltype` there, whose closure type can be used elsewhere.
+    unsigned InNeverRun = 0;
     /// THE ONE PLACE that says why a definition isn't a root (CONTRACTS.md
     /// §2.5.0 after the ninth audit): a function, a lambda's class (with the
     /// lambda, when it is met), a block, a variable whose initializer would
@@ -9850,12 +9876,15 @@ std::vector<CRoot> rootsOf(ASTContext &Context, CExclusions *Exclusions,
         if (Lambda && isCalledInPlace(Lambda, Context))
           return InUnevaluated ? EExclusion::UnevaluatedOperand
                                : EExclusion::CalledInPlace;
+        if (Lambda && InNeverRun)
+          return EExclusion::UnevaluatedOperand;
         return std::nullopt;
       }
       if (const auto *Block = dyn_cast<BlockDecl>(Declared))
         return Block->isDependentContext()
                    ? std::optional(EExclusion::TemplatedPattern)
-                   : std::nullopt;
+               : InNeverRun ? std::optional(EExclusion::UnevaluatedOperand)
+                            : std::nullopt;
       // A variable's initializer, a default argument's or a default member
       // initializer's use in a pattern.
       if (const auto *Variable = dyn_cast<VarDecl>(Declared))
@@ -9933,17 +9962,23 @@ std::vector<CRoot> rootsOf(ASTContext &Context, CExclusions *Exclusions,
     // still a root when it isn't called in place: its closure type can be
     // used).
     bool TraverseDecltypeTypeLoc(DecltypeTypeLoc TL, bool Qualifier = true) {
+      const unsigned Around = InNeverRun;
+      InNeverRun = 0;
       ++InUnevaluated;
       const bool bDone =
           RecursiveASTVisitor<CFinder>::TraverseDecltypeTypeLoc(TL, Qualifier);
       --InUnevaluated;
+      InNeverRun = Around;
       return bDone;
     }
     bool TraverseDecltypeType(DecltypeType *T, bool Qualifier = true) {
+      const unsigned Around = InNeverRun;
+      InNeverRun = 0;
       ++InUnevaluated;
       const bool bDone =
           RecursiveASTVisitor<CFinder>::TraverseDecltypeType(T, Qualifier);
       --InUnevaluated;
+      InNeverRun = Around;
       return bDone;
     }
     bool VisitFunctionDecl(FunctionDecl *Function) {
@@ -10739,20 +10774,68 @@ std::vector<CForeignView> foreignViews(const Decl *Outer, ASTContext &Context) {
   return std::move(Walk.Views);
 }
 
-bool changedByOtherSpecialization(const FunctionDecl *Operator,
-                                  const VarDecl *Captured,
-                                  ASTContext &Context) {
-  const FunctionTemplateDecl *Template =
-      Operator ? Operator->getPrimaryTemplate() : nullptr;
-  if (!Template || !Captured)
+/// Whether \p Name, a name of a local variable in a closure's body, only reads
+/// it: it is loaded or discarded, through parentheses, conditionals, what adds
+/// const and a recognised move or forward. Everything else can change it out of
+/// sight: a local reference to it, its address, a call it is lent to by
+/// reference to const (whether that is one the cells pass lends a local to
+/// isn't asked here).
+static bool onlyReadsLocal(const Expr *Name, ASTContext &Context,
+                           unsigned Depth = 0) {
+  if (Depth >= 32)
     return false;
+  TraversalKindScope AsIs(Context, TK_AsIs);
+  // (Through every parent: a generic closure's specializations share what
+  // doesn't depend on its parameters.)
+  const auto Parents = parentsOf(Context, *Name);
+  if (Parents.empty())
+    return false;
+  const Expr *At = Name;
+  return llvm::all_of(Parents, [&](const DynTypedNode &Parent) {
+    const auto *Above = Parent.get<Stmt>();
+    if (!Above)
+      return false;
+    if (discardsChild(Above, At))
+      return true;
+    if (isa<ParenExpr, ExprWithCleanups, ConstantExpr>(Above))
+      return onlyReadsLocal(cast<Expr>(Above), Context, Depth + 1);
+    if (const auto *Conditional = dyn_cast<AbstractConditionalOperator>(Above);
+        Conditional && Conditional->isGLValue() &&
+        Conditional->getCond() != At)
+      return onlyReadsLocal(Conditional, Context, Depth + 1);
+    if (const auto *Cast = dyn_cast<ImplicitCastExpr>(Above)) {
+      if (Cast->getCastKind() == CK_LValueToRValue)
+        return true;
+      return Cast->getCastKind() == CK_NoOp &&
+             onlyReadsLocal(Cast, Context, Depth + 1);
+    }
+    // A recognised move or forward gives it back.
+    if (const auto *Call = dyn_cast<CallExpr>(Above);
+        Call && Call->getNumArgs() == 1 && Call->getArg(0) == At &&
+        isMoveOrForwardFunction(calleeName(Call)))
+      return onlyReadsLocal(Call, Context, Depth + 1);
+    const auto *Cast = dyn_cast<ExplicitCastExpr>(Above);
+    return Cast && Cast->getCastKind() == CK_ToVoid;
+  });
+}
+
+/// Whether the body of \p Function, or of a closure written in it, stores into
+/// \p Captured or forms a view of it that isn't const by the const-view
+/// condition; with \p bOnlyReads, does anything but read it (onlyReadsLocal).
+static bool changesCaptured(const FunctionDecl *Function,
+                            const VarDecl *Captured, ASTContext &Context,
+                            bool bOnlyReads = false) {
   // Each name of it, and whether one is stored into (an assignment, a step):
   // the left side of an assignment is a store, not a view.
   struct CNames : TCVisitOnce<CNames> {
     const VarDecl *Captured;
-    llvm::SmallVector<const DeclRefExpr *, 4> Found;
+    /// Each with the function whose body it is written in.
+    llvm::SmallVector<std::pair<const DeclRefExpr *, const FunctionDecl *>, 4>
+        Found;
+    const FunctionDecl *In;
     bool bStored = false;
-    explicit CNames(const VarDecl *Captured) : Captured(Captured) {}
+    CNames(const VarDecl *Captured, const FunctionDecl *In)
+        : Captured(Captured), In(In) {}
     bool shouldVisitImplicitCode() const { return true; }
     bool names(const Expr *E) const {
       const auto *Named = dyn_cast<DeclRefExpr>(E->IgnoreParenImpCasts());
@@ -10761,7 +10844,7 @@ bool changedByOtherSpecialization(const FunctionDecl *Operator,
     }
     bool VisitDeclRefExpr(DeclRefExpr *E) {
       if (names(E))
-        Found.push_back(E);
+        Found.push_back({E, In});
       return true;
     }
     bool VisitBinaryOperator(BinaryOperator *E) {
@@ -10774,21 +10857,83 @@ bool changedByOtherSpecialization(const FunctionDecl *Operator,
         bStored = true;
       return true;
     }
-  };
-  for (const FunctionDecl *Each : snapshotOf(Template->specializations())) {
-    if (Each->getCanonicalDecl() == Operator->getCanonicalDecl() ||
-        !Each->getBody())
-      continue;
-    CNames Names(Captured);
-    Names.TraverseStmt(const_cast<Stmt *>(Each->getBody()));
-    if (Names.bStored)
+    /// The names that only initialize a plain by-reference capture of a
+    /// closure written in it: what that closure does with it is told by the
+    /// names in its body.
+    llvm::DenseSet<const Expr *> Captures;
+    // A generic closure written in it: the bodies of its specializations.
+    bool VisitLambdaExpr(LambdaExpr *E) {
+      unsigned i = 0;
+      for (const LambdaCapture &Capture : E->captures()) {
+        const Expr *Init = E->capture_init_begin()[i++];
+        if (Init && Capture.capturesVariable() &&
+            Capture.getCaptureKind() == LCK_ByRef &&
+            !Capture.getCapturedVar()->isInitCapture())
+          Captures.insert(Init->IgnoreParenImpCasts());
+      }
+      if (const FunctionTemplateDecl *Template = E->getDependentCallOperator())
+        for (const FunctionDecl *Each : snapshotOf(Template->specializations()))
+          if (Each->getBody()) {
+            const FunctionDecl *const Around = In;
+            In = Each;
+            TraverseStmt(const_cast<Stmt *>(Each->getBody()));
+            In = Around;
+          }
       return true;
-    COldFormation Old(Context, Each);
-    for (const DeclRefExpr *Named : Names.Found)
-      if (!Old.isConst(Named, Captured))
-        return true;
-  }
-  return false;
+    }
+  };
+  if (!Function->getBody())
+    return false;
+  CNames Names(Captured, Function);
+  Names.TraverseStmt(const_cast<Stmt *>(Function->getBody()));
+  if (Names.bStored)
+    return true;
+  return llvm::any_of(Names.Found, [&](const auto &Named) {
+    if (Names.Captures.contains(Named.first))
+      return false;
+    return bOnlyReads ? !onlyReadsLocal(Named.first, Context)
+                      : !COldFormation(Context, Named.second)
+                             .isConst(Named.first, Captured);
+  });
+}
+
+bool changedByOtherSpecialization(const FunctionDecl *Operator,
+                                  const VarDecl *Captured,
+                                  ASTContext &Context) {
+  const FunctionTemplateDecl *Template =
+      Operator ? Operator->getPrimaryTemplate() : nullptr;
+  if (!Template || !Captured)
+    return false;
+  return llvm::any_of(
+      snapshotOf(Template->specializations()), [&](const FunctionDecl *Each) {
+        return Each->getCanonicalDecl() != Operator->getCanonicalDecl() &&
+               changesCaptured(Each, Captured, Context);
+      });
+}
+
+bool closureOnlyReads(const CXXRecordDecl *Closure, const VarDecl *Captured,
+                      ASTContext &Context) {
+  struct CReads {
+    std::map<std::pair<const Decl *, const Decl *>, bool> Of;
+  };
+  if (!Closure || !Closure->isLambda() || !Captured)
+    return false;
+  const auto [It, bNew] =
+      astCache<CReads>(Context).Of.try_emplace({Closure, Captured}, false);
+  if (!bNew)
+    return It->second;
+  if (const FunctionTemplateDecl *Template =
+          Closure->getDependentLambdaCallOperator())
+    It->second = llvm::none_of(
+        snapshotOf(Template->specializations()), [&](const FunctionDecl *Each) {
+          return changesCaptured(Each, Captured, Context,
+                                 /*bOnlyReads=*/true);
+        });
+  else if (const CXXMethodDecl *Operator = Closure->getLambdaCallOperator())
+    It->second = Operator->getBody() &&
+                 !changesCaptured(Operator, Captured, Context,
+                                  /*bOnlyReads=*/true);
+  return It->second;
 }
 
 /// The call \p Lambda is given to that runs it when the scope that makes it
@@ -12597,6 +12742,25 @@ llvm::SmallVector<const VarDecl *, 2> closureHolders(const LambdaExpr *Lambda,
   return Holders;
 }
 
+/// Whether the body of \p Operator, a call operator with an explicit object
+/// parameter, names that parameter.
+static bool namesExplicitObjectParameter(const CXXMethodDecl *Operator) {
+  struct CNames : TCVisitOnce<CNames> {
+    const ValueDecl *Object = nullptr;
+    bool bFound = false;
+    bool shouldVisitImplicitCode() const { return true; }
+    bool VisitDeclRefExpr(DeclRefExpr *E) {
+      bFound = bFound || E->getDecl() == Object;
+      return !bFound;
+    }
+  } Names;
+  if (Operator->getNumParams() == 0 || !Operator->getBody())
+    return true;
+  Names.Object = Operator->getParamDecl(0);
+  Names.TraverseStmt(Operator->getBody());
+  return Names.bFound;
+}
+
 const CXXMethodDecl *inPlaceOperator(const LambdaExpr *Lambda,
                                      ASTContext &Context) {
   if (!Lambda)
@@ -12605,10 +12769,9 @@ const CXXMethodDecl *inPlaceOperator(const LambdaExpr *Lambda,
   // pattern, whose specializations are what a call names.
   const CXXMethodDecl *Pattern = Lambda->getCallOperator();
   const FunctionTemplateDecl *Generic = Lambda->getDependentCallOperator();
-  // Not one with an explicit object parameter: its body can call the
-  // closure again through it, a call no splice of the body stands for.
-  if (!Pattern || Pattern->isExplicitObjectMemberFunction())
+  if (!Pattern)
     return nullptr;
+  const bool bExplicitObject = Pattern->isExplicitObjectMemberFunction();
   // The operator a call names: the call operator, or a specialization of the
   // generic one.
   auto Operator = [&](const Decl *Callee) -> const CXXMethodDecl * {
@@ -12658,7 +12821,7 @@ const CXXMethodDecl *inPlaceOperator(const LambdaExpr *Lambda,
             continue;
           }
           if (const auto *Member = dyn_cast<MemberExpr>(Parent)) {
-            if (Member->getBase() != Object ||
+            if (Member->getBase() != Object || bExplicitObject ||
                 !Names(Operator(Member->getMemberDecl())))
               return false;
             const auto Calls = parentsOf(Context, *Member);
@@ -12669,11 +12832,24 @@ const CXXMethodDecl *inPlaceOperator(const LambdaExpr *Lambda,
               return false;
             continue;
           }
+          // (`[](this auto &&) { ... }.operator()()`: a plain call given the
+          // object first.)
+          if (const auto *Call = dyn_cast<CallExpr>(Parent);
+              Call && bExplicitObject) {
+            if (!(Call->getNumArgs() > 0 && Call->getArg(0) == Object &&
+                  Names(Operator(Call->getDirectCallee()))))
+              return false;
+            continue;
+          }
           return false;
         }
         return true;
       };
   if (!Up(DynTypedNode::create(*Lambda), Lambda) || !Named)
+    return nullptr;
+  // Not one whose body names its explicit object parameter: it can call the
+  // closure again through it, a call no splice of the body stands for.
+  if (bExplicitObject && namesExplicitObjectParameter(Named))
     return nullptr;
   // Not a coroutine, which can outlive the call that starts it; not a
   // specialization clang didn't define.

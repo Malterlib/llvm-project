@@ -575,6 +575,11 @@ public:
   bool capturedRead(const CInstruction &Made) const;
 
 private:
+  /// Whether \p Register is used only as an argument of an actor call that
+  /// its target reads (boundArgumentRead).
+  bool onlyBoundArgument(unsigned Register);
+  /// The registers used otherwise, once asked.
+  std::optional<llvm::DenseSet<unsigned>> OtherwiseUsed;
   /// Whether \p Into is the object \p Key names or an element of it (an
   /// array of objects).
   static bool wholeOrElement(
@@ -1089,6 +1094,27 @@ void CCellPass::takeAll(const COperand &Operand, llvm::StringRef Row,
     take(Object, Row, Block, Index);
 }
 
+bool CCellPass::onlyBoundArgument(unsigned Register) {
+  if (!OtherwiseUsed) {
+    OtherwiseUsed.emplace();
+    auto Use = [&](const COperand &Operand) {
+      if (Operand.Kind == EOperand::Register)
+        OtherwiseUsed->insert(Operand.Id);
+    };
+    for (const CBlock &Each : IR.Blocks)
+      for (const CInstruction &Made : Each.Instructions) {
+        Use(Made.Target);
+        Use(Made.Callee);
+        for (unsigned iOperand = 0; iOperand < Made.Operands.size(); ++iOperand)
+          if (!boundArgumentRead(Made, iOperand))
+            Use(Made.Operands[iOperand]);
+        for (const CEnd &End : Made.Ends)
+          Use(End.Object);
+      }
+  }
+  return Register && !OtherwiseUsed->contains(Register);
+}
+
 bool CCellPass::capturedRead(const CInstruction &Made) const {
   if (!ClosureReads || static_cast<EStore>(Made.Kind) != EStore::Bind ||
       Made.Operands.size() != 1 ||
@@ -1163,8 +1189,15 @@ void CCellPass::classify(unsigned Block, unsigned Index) {
     // Rows 18 to 23 and 20b.
     return;
   case EOp::Addr:
-    // Row 6.
-    takeAll(Made.Target, "6 addr", Block, Index);
+    // Row 6. (Not of a glvalue a recognised move or forward gives, bound to
+    // an actor call's argument its target reads, `Actor(&C::f, fg_Move(v))`:
+    // the argument is `v` itself, read as `v` given is; of a scalar, which a
+    // move leaves as it was.)
+    for (const unsigned Object : mentioned(Made.Target))
+      if (Made.Target.Kind != EOperand::Register ||
+          Plan.Objects[Object].Kind != ECellKind::Scalar ||
+          !onlyBoundArgument(Made.Result))
+        take(Object, "6 addr", Block, Index);
     return;
   case EOp::Store:
     // Rows 2 and 3: the destination doesn't take; the value stored does.

@@ -173,7 +173,7 @@ struct CApp : CPhaseActor
 // CHECK-MESSAGES-BOTH-DAG: :[[@LINE-5]]:92: warning: const is taken away here from what 'pc2' points to, which it may have been given{{.*}}
 	//@ W i26-const-accessor-slot-ref
 	void i26() { const_cast<CEntry *&>(std::as_const(mp_Ptrs).f_Slot(0)) = &g_Foreign; }
-// CHECK-MESSAGES-NEW: :[[@LINE-1]]:15: warning: 'mp_pCur' is declared to point to an entry of 'mp_Pool' (DMibActorEntriesOf), but is changed or give{{.*}}
+// CHECK-MESSAGES-NEW: :[[@LINE-1]]:73: warning: 'mp_Ptrs' is declared to hold entries of 'mp_Pool' (DMibActorEntriesOf), but {{.*}}
 // CHECK-MESSAGES-BOTH-DAG: :[[@LINE-2]]:15: warning: const is taken away here from what 'f_Slot' returns, which isn't declared to be {{.*}}
 	//@ W i27-const-accessor-collection
 	TPC const &fp_PtrsC() const { return mp_Ptrs; }

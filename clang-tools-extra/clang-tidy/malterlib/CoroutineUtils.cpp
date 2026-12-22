@@ -14634,6 +14634,30 @@ EStatic staticValueOf(const Expr *E, ASTContext &Context) {
   return staticIn(E, Context, 0);
 }
 
+const Expr *pastOverloadSelection(const Expr *Given) {
+  while (Given) {
+    Given = Given->IgnoreParenImpCasts();
+    const auto *Cast = dyn_cast<ExplicitCastExpr>(Given);
+    if (!Cast || (Cast->getCastKind() != CK_NoOp &&
+                  Cast->getCastKind() != CK_BaseToDerivedMemberPointer))
+      return Given;
+    const Expr *Named = Cast->getSubExpr()->IgnoreParenImpCasts();
+    const auto *To = Cast->getType()->getAs<MemberPointerType>();
+    const auto *From = Named->getType()->getAs<MemberPointerType>();
+    if (!To || !From || !To->isMemberFunctionPointer() ||
+        !From->isMemberFunctionPointer())
+      return Given;
+    const auto *Method =
+        dyn_cast_or_null<CXXRecordDecl>(To->getMostRecentCXXRecordDecl());
+    if (!Method ||
+        !Method->getASTContext().hasSameFunctionTypeIgnoringExceptionSpec(
+            To->getPointeeType(), From->getPointeeType()))
+      return Given;
+    Given = Named;
+  }
+  return Given;
+}
+
 const FunctionDecl *actorCallTarget(const CallExpr *Call, unsigned &iFirst) {
   // `Actor(&CApp::f_Run, Args...)`, of a call operator, and `Actor.f_Call(
   // &CApp::f_Run, Args...)`: the member function, its arguments after it.
@@ -14663,7 +14687,7 @@ const FunctionDecl *actorCallTarget(const CallExpr *Call, unsigned &iFirst) {
     if (Call->getNumArgs() <= Offset)
       return nullptr;
     const auto *Address =
-        dyn_cast<UnaryOperator>(Call->getArg(Offset)->IgnoreParenImpCasts());
+        dyn_cast<UnaryOperator>(pastOverloadSelection(Call->getArg(Offset)));
     if (!Address || Address->getOpcode() != UO_AddrOf)
       return nullptr;
     const auto *Ref =

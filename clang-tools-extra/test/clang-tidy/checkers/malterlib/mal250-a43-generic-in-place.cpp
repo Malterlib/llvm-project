@@ -3,8 +3,8 @@
 // Assignment 43 item 6 (LOWERING.md "Side branch: generic lambdas in place"): a generic lambda called where it is
 // written is lowered in place, its body the specialization the call names, as a lambda that isn't generic is; the
 // old engine treats it as a closure that leaves (its by-reference captures let go where it is made), which reports
-// the correct forms too. `// W` reported, `// C` clean; `// LIMIT` a form that stays a closure that leaves (an explicit
-// object parameter, a generic lambda held in a local and called twice), reported as before.
+// the correct forms too. `// W` reported, `// C` clean; `// LIMIT` a form that stays a closure that leaves,
+// reported as before.
 #include "malterlib-actor-phase.h"
 #include "malterlib-not-given-back.h"
 using namespace NMib::NConcurrency;
@@ -47,10 +47,8 @@ struct CS21 { DMibStaticStorage TV m_q = nullptr; CS21() : m_q([&](auto) { retur
 struct CS22 { DMibStaticStorage TV m_q = [](auto x) { return x; }(&gc_C); CS22() {} }; // C a default member initializer
 struct CS23 { char m_c = 0; DMibStaticStorage TV m_q = [this](auto) { return &m_c; }(0); CS23() {} }; // W
 // CHECK-MESSAGES-NEW: :[[@LINE-1]]:56: warning: 'm_q' is declared to point to what has static storage durati{{.*}}
-void s24() { TV v = &gc_C; [&](this auto const &) { fg_Need(v); }(); } // LIMIT an explicit object parameter
-// CHECK-MESSAGES-NEW: :[[@LINE-1]]:61: warning: '_p' is declared to point to what has static storage duratio{{.*}}
-void s25() { TV v = &gc_C; auto l = [&](auto) { fg_Need(v); }; l(0); l(0.5); } // LIMIT held, two specializations
-// CHECK-MESSAGES-NEW: :[[@LINE-1]]:57: warning: '_p' is declared to point to what has static storage duratio{{.*}}
+void s24() { TV v = &gc_C; [&](this auto const &) { fg_Need(v); }(); } // C an explicit object parameter nothing names
+void s25() { TV v = &gc_C; auto l = [&](auto) { fg_Need(v); }; l(0); l(0.5); } // C held, two specializations, which only read it (R32)
 void s26() { TV v = &gc_C; (void)[&](auto) -> TCFuture<int> { fg_Need(v); co_return 0; }(0); } // LIMIT a coroutine
 // CHECK-MESSAGES-NEW: :[[@LINE-1]]:71: warning: '_p' is declared to point to what has static storage duratio{{.*}}
 
@@ -72,8 +70,7 @@ struct CA : CPhaseActor
 // CHECK-MESSAGES-NEW: :[[@LINE-1]]:61: warning: 'mp_Pool' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the authority of those phases on its own object (names rule N1a)
 	void e07() { [this](auto) { m_pCurrent = mp_Pool.f_GetFirst(); }(0); } // C this
 	TCFuture<int> e08() { CEntry *v = mp_Pool.f_GetFirst(); [&](auto) { m_pCurrent = v; }(0); co_return 0; } // C in a coroutine
-	void e09() { CEntry *v = mp_Pool.f_GetFirst(); [&](this auto const &) { m_pCurrent = v; }(); } // LIMIT
-// CHECK-MESSAGES-NEW: :[[@LINE-1]]:87: warning: 'm_pCurrent' is declared to point to an entry of 'mp_Pool' ({{.*}}
+	void e09() { CEntry *v = mp_Pool.f_GetFirst(); [&](this auto const &) { m_pCurrent = v; }(); } // C
 	DMibActorEntries(Destroy) TCLinkedList<CEntry> mp_Pool;
 	DMibActorEntriesOf(mp_Pool) CEntry *m_pCurrent = nullptr;
 	DMibActorEntriesOf(mp_Pool) CEntry *m_pOther = nullptr;

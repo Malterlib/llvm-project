@@ -16,6 +16,7 @@
 #include "clang/AST/ParentMapContext.h"
 #include "clang/Basic/SourceManager.h"
 #include "llvm/ADT/ScopeExit.h"
+#include <algorithm>
 #include <functional>
 #include <set>
 
@@ -1019,6 +1020,15 @@ void CFlowEngine::run(std::function<void(const CRowFinding &)> Report,
     Whole = rootsOf(Context, Exclusions, true, &AnnotatedDecls);
   if (!BodyDefinitions.empty() && (bWithin || Exclusions))
     InBodies = rootsOf(Context, nullptr, false, nullptr, BodyDefinitions);
+  // A closure's root is verified after the roots that make it, which record
+  // what its captures were made with. One written in a default member
+  // initializer is made in the constructors (or the braces) that use it, met
+  // after the member.
+  for (std::vector<CRoot> *Each : {&Whole, &InBodies})
+    std::stable_partition(Each->begin(), Each->end(), [](const CRoot &Root) {
+      return Root.Kind != ERootKind::Lambda || !Root.Function ||
+             !isa_and_nonnull<FieldDecl>(outermostDefinition(Root.Function));
+    });
   const std::vector<CRoot> &Roots = bWithin ? InBodies : Whole;
   if (Exclusions) {
     // The roots a body rule has, found both ways (CONTRACTS.md §2.5.0 point
