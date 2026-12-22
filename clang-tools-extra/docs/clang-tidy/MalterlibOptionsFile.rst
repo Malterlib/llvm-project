@@ -371,7 +371,11 @@ names:
   ``CCoroutineThreadLocalHandler``. None is built in.
 - ``ScopeExitHelpers``, of ``malterlib-thread-local-storage``: the helpers
   that make a local guard of a closure, ``g_OnScopeExit`` and
-  ``fg_OnScopeExit``. None is built in.
+  ``fg_OnScopeExit``. An entry with a whole qualified name, of a class whose
+  ``operator /`` makes the guard or of a function, ``::NMib::fg_OnScopeExit``,
+  also says that making the guard doesn't run the closure, which anything else
+  that makes one can, unless it is declared ``DMibKeepsGivenFunction``. Built
+  in are the framework's own by those names.
 
 These are all the options the file may have, one closed list
 (``OptionsFileKeys`` in ``MalterlibOptions.cpp``): a shared list by its plain

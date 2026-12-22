@@ -13,6 +13,7 @@
 #include "CoroutineUtils.h"
 #include "HeldData.h"
 #include "LibraryFunctions.h"
+#include "ListEffects.h"
 #include "MalterlibOptions.h"
 #include "NamingUtils.h"
 #include "RunsToCompletion.h"
@@ -1832,23 +1833,75 @@ const CWrapperFlow &CFlowCache::wrapperFlow(const Decl *Owner,
   return *Slot;
 }
 
+namespace {
+// One thing the uses of a closure value tell in the bodies it is followed in
+// (CClosureFound).
+struct CClosureItem {
+  enum class EKind {
+    // A use that calls it or gives it to what only calls it, Site.
+    Call,
+    // One that escapes, Site.
+    Escape,
+    // A local it is in, Local.
+    Local,
+    // A function object it is in can hold another value (CClosureUses).
+    Replaced,
+    // The closure Closure captures it, at Site; the next nUnder are what is
+    // found in the body of that.
+    Capture,
+  };
+  EKind Kind = EKind::Call;
+  CClosureSite Site;
+  CClosureLocal Local;
+  const LambdaExpr *Closure = nullptr;
+  size_t nUnder = 0;
+  bool operator==(const CClosureItem &Other) const {
+    return Kind == Other.Kind && Site == Other.Site && Local == Other.Local &&
+           Closure == Other.Closure && nUnder == Other.nUnder;
+  }
+};
+
+// What is found of a closure value itself, in order, without what the uses of
+// the closures that capture it tell, which closureUsesOf adds: kept in each of
+// those that they capture in turn, the uses of one closure were copied on
+// every way to it, and in closures that capture each other worked out again
+// until they settled.
+struct CClosureFound {
+  llvm::SmallVector<CClosureItem, 4> Items;
+  // Of a recursion that doesn't settle: anything can be done with it.
+  bool bUntold = false;
+  bool operator==(const CClosureFound &Other) const {
+    return Items == Other.Items && bUntold == Other.bUntold;
+  }
+};
+
+// A closure value or a declaration whose names hold one, of a body of an
+// owner, and whether it is a declaration.
+using CClosureKey =
+    std::tuple<const Decl *, const Stmt *, const void *, unsigned>;
+} // namespace
+
 // What each use of a closure value is (closureUseOf), \p Root of \p Body of
 // \p Owner, a statement, or a declaration whose names there it is, \p
-// bNamed: each use of an alias of it, by what is done with the alias, and in
-// the body of a closure that captures it, of the names of the capture, of
-// one that stays local itself, whose calls run it. Of a function object of
-// SynchronousFunctionTypes whose values are told (wrapperFlow), only the
-// names the definition that gives it the value reaches. The closure itself
-// captured through what it is in, `fVisit = [&] { fVisit(); };`, is a
-// recursion: the uses in its body are its own. Asked again while it is told,
-// it stays local, as what is told around it confirms or not
-// (CFlowSummaries::ClosureUses).
-static CClosureUses closureUsesUncached(const Decl *Owner, const Stmt *Body,
-                                        const void *Root, bool bNamed,
-                                        ASTContext &Context) {
+// bNamed: each use of an alias of it, by what is done with the alias, and of
+// the names of its capture in the body of a closure that captures it. Of a
+// function object of SynchronousFunctionTypes whose values are told
+// (wrapperFlow), only the names the definition that gives it the value
+// reaches. The closure itself captured through what it is in, `fVisit = [&] {
+// fVisit(); };`, is a recursion: the uses in its body are its own. Asked again
+// while it is told, nothing is found, as what is told around it confirms or
+// not (CFlowSummaries::ClosuresFound).
+static CClosureFound closureFoundUncached(const Decl *Owner, const Stmt *Body,
+                                          const void *Root, bool bNamed,
+                                          ASTContext &Context) {
   CFlowCache &Cache = sharedFlowCache();
-  CClosureUses Found;
-  CClosureUses *Uses = &Found;
+  CClosureFound Found;
+  using EKind = CClosureItem::EKind;
+  auto Add = [&](EKind Kind, const CClosureSite &Site,
+                 const CClosureLocal &Local = {},
+                 const LambdaExpr *Closure = nullptr) {
+    Found.Items.push_back({Kind, Site, Local, Closure});
+  };
   struct CIn {
     const Decl *Owner;
     const Stmt *Body;
@@ -1868,8 +1921,7 @@ static CClosureUses closureUsesUncached(const Decl *Owner, const Stmt *Body,
         // The root, an initializer outside a function, `auto g_fRead = [&]
         // { ... };`, is given to what the body doesn't tell.
         if (In.Index->usesOf(Value).empty()) {
-          Uses->bLocal = false;
-          Uses->Escapes.push_back({EClosureUse::Escape, In.Owner, In.Body, {}});
+          Add(EKind::Escape, {EClosureUse::Escape, In.Owner, In.Body, {}});
           return;
         }
         for (const CEffectIndex::CUse &Use : In.Index->consumersOf(Value)) {
@@ -1882,8 +1934,8 @@ static CClosureUses closureUsesUncached(const Decl *Owner, const Stmt *Body,
               *In.Index, Use,
               isa<Expr>(Value) ? cast<Expr>(Value)->getType() : QualType(),
               Context, Aliased, Local, Closure, Captured, Replaced);
-          Uses->bReplaced |=
-              Replaced && !(Held && Held->definitionOf(Use.Parent));
+          if (Replaced && !(Held && Held->definitionOf(Use.Parent)))
+            Add(EKind::Replaced, {});
           // Not past a depth of aliases, where it can't be followed.
           if (Depth >= 16 &&
               (Kind == EClosureUse::Alias || Kind == EClosureUse::Capture))
@@ -1892,7 +1944,7 @@ static CClosureUses closureUsesUncached(const Decl *Owner, const Stmt *Body,
           switch (Kind) {
           case EClosureUse::Call:
           case EClosureUse::Pass:
-            Uses->Calls.push_back(Site);
+            Add(EKind::Call, Site);
             break;
           case EClosureUse::Inspect:
             break;
@@ -1906,34 +1958,23 @@ static CClosureUses closureUsesUncached(const Decl *Owner, const Stmt *Body,
               FollowValue(In, Aliased, Depth + 1, nullptr);
             break;
           case EClosureUse::Capture: {
-            // Of a closure that stays local itself, whose calls run it, in
-            // its body, each operator it has (callOperatorsOf); of itself,
-            // the recursion, its body only.
-            if (static_cast<const void *>(Closure) != Root) {
-              const CClosureUses &Outer =
-                  Cache.closureUses(In.Owner, In.Body, Closure, Context);
-              if (!Outer.bLocal) {
-                Uses->bLocal = false;
-                Uses->Escapes.push_back(Site);
-                break;
-              }
-              Uses->Closures.push_back(Closure);
-              Uses->bReplaced |= Outer.bReplaced;
-              for (CClosureSite Called : Outer.Calls) {
-                if (!Called.Through)
-                  Called.Through = Closure;
-                Uses->Calls.push_back(Called);
-              }
-            }
+            // Of a closure that captures it, what its own uses tell
+            // (closureUsesOf), and in its body, each operator it has
+            // (callOperatorsOf); of itself, the recursion, its body only.
+            const size_t iCapture = Found.Items.size();
+            const bool bItself = static_cast<const void *>(Closure) == Root;
+            if (!bItself)
+              Add(EKind::Capture, Site, {}, Closure);
             for (const FunctionDecl *Operator : callOperatorsOf(Closure))
               FollowNames({Operator, Operator->getBody(),
                            &Cache.indexOf(Operator->getBody(), Context)},
                           Captured, Depth + 1);
+            if (!bItself)
+              Found.Items[iCapture].nUnder = Found.Items.size() - iCapture - 1;
             break;
           }
           case EClosureUse::Escape:
-            Uses->bLocal = false;
-            Uses->Escapes.push_back(Site);
+            Add(EKind::Escape, Site);
             break;
           }
         }
@@ -1960,18 +2001,19 @@ static CClosureUses closureUsesUncached(const Decl *Owner, const Stmt *Body,
     const std::optional<unsigned> Definition =
         Flow.bTold ? Flow.definitionOf(Given) : std::nullopt;
     if (!Definition) {
-      Uses->Locals.push_back({In.Owner, Local, nullptr});
+      Add(EKind::Local, {}, {In.Owner, Local, nullptr});
       FollowNames(In, Local, Depth);
       return;
     }
     if (!FollowedGiven.insert({Given, In.Body}).second)
       return;
-    Uses->Locals.push_back({In.Owner, Local, Given});
+    Add(EKind::Local, {}, {In.Owner, Local, Given});
     for (const DeclRefExpr *Name : Flow.Names) {
       const llvm::BitVector &Reaching = Flow.Reaching.find(Name)->second;
       if (!Reaching.test(*Definition))
         continue;
-      Uses->bReplaced |= Reaching.count() > 1;
+      if (Reaching.count() > 1)
+        Add(EKind::Replaced, {});
       FollowValue(In, Name, Depth, &Flow);
     }
   };
@@ -1981,6 +2023,106 @@ static CClosureUses closureUsesUncached(const Decl *Owner, const Stmt *Body,
   else
     FollowValue(In, static_cast<const Stmt *>(Root), 0, nullptr);
   return Found;
+}
+
+// What the uses of the closure value \p Root are (CFlowCache::closureUses):
+// what is found of it itself (CClosureFound, by \p FoundOf), and of each
+// closure that captures it and stays local what is found of that, once, its
+// calls through it; one that doesn't is where it escapes.
+static CClosureUses closureUsesOf(
+    const CClosureKey &Root,
+    llvm::function_ref<const CClosureFound &(const CClosureKey &)> FoundOf) {
+  using EKind = CClosureItem::EKind;
+  // The closures that capture it, and those that capture them, each once.
+  auto KeyOf = [](const CClosureItem &Item) {
+    return CClosureKey{Item.Site.Owner, Item.Site.Body, Item.Closure, 0u};
+  };
+  llvm::SmallVector<CClosureKey, 4> Keys{Root};
+  llvm::DenseMap<CClosureKey, unsigned> Indexes{{Root, 0}};
+  // Of each, those it is captured in, reversed.
+  llvm::SmallVector<llvm::SmallVector<unsigned, 2>, 4> CapturedBy(1);
+  llvm::SmallVector<unsigned, 4> Leaving;
+  for (unsigned iKey = 0; iKey < Keys.size(); ++iKey) {
+    const CClosureFound &Found = FoundOf(CClosureKey(Keys[iKey]));
+    bool bLeaves = Found.bUntold;
+    for (const CClosureItem &Item : Found.Items) {
+      bLeaves |= Item.Kind == EKind::Escape;
+      if (Item.Kind != EKind::Capture)
+        continue;
+      const auto [It, bNew] = Indexes.try_emplace(KeyOf(Item), Keys.size());
+      if (bNew) {
+        Keys.push_back(KeyOf(Item));
+        CapturedBy.emplace_back();
+      }
+      CapturedBy[It->second].push_back(iKey);
+    }
+    if (bLeaves)
+      Leaving.push_back(iKey);
+  }
+  // Those that leave, themselves or in one that does.
+  llvm::BitVector Leaves(Keys.size());
+  while (!Leaving.empty()) {
+    const unsigned iKey = Leaving.pop_back_val();
+    if (Leaves.test(iKey))
+      continue;
+    Leaves.set(iKey);
+    llvm::append_range(Leaving, CapturedBy[iKey]);
+  }
+  CClosureUses Uses;
+  Uses.bLocal = !Leaves.test(0);
+  // In the order they are found, those of a closure where it captures it.
+  struct CAt {
+    unsigned iKey;
+    const LambdaExpr *Through;
+    size_t iItem = 0;
+  };
+  llvm::BitVector Told(Keys.size());
+  llvm::SmallVector<CAt, 4> Work{{0, nullptr}};
+  while (!Work.empty()) {
+    const bool bOwn = Work.size() == 1;
+    CAt &At = Work.back();
+    const CClosureFound &Found = FoundOf(Keys[At.iKey]);
+    if (At.iItem >= Found.Items.size()) {
+      Work.pop_back();
+      continue;
+    }
+    const CClosureItem &Item = Found.Items[At.iItem++];
+    switch (Item.Kind) {
+    case EKind::Call: {
+      Uses.Calls.push_back(Item.Site);
+      Uses.Calls.back().Through = At.Through;
+      break;
+    }
+    case EKind::Escape:
+      if (bOwn)
+        Uses.Escapes.push_back(Item.Site);
+      break;
+    case EKind::Local:
+      if (bOwn)
+        Uses.Locals.push_back(Item.Local);
+      break;
+    case EKind::Replaced:
+      Uses.bReplaced = true;
+      break;
+    case EKind::Capture: {
+      const unsigned iCapturing = Indexes.lookup(KeyOf(Item));
+      if (Leaves.test(iCapturing)) {
+        if (bOwn)
+          Uses.Escapes.push_back(Item.Site);
+        At.iItem += Item.nUnder;
+        break;
+      }
+      if (bOwn)
+        Uses.Closures.push_back(Item.Closure);
+      if (!Told.test(iCapturing)) {
+        Told.set(iCapturing);
+        Work.push_back({iCapturing, Item.Closure});
+      }
+      break;
+    }
+    }
+  }
+  return Uses;
 }
 
 const CClosureUses &closureUses(const Decl *Owner, const Stmt *Body,
@@ -3519,11 +3661,8 @@ public:
 /// function gives back, and what an expression designates.
 struct CFlowSummaries {
   explicit CFlowSummaries(ASTContext &Context);
-  // A closure value or a declaration whose names hold one, \p Root, of \p
-  // Body of \p Owner, and whether it is a declaration (closureUsesOf).
-  using CClosureKey =
-      std::tuple<const Decl *, const Stmt *, const void *, unsigned>;
   TCSummaries<std::pair<const FunctionDecl *, unsigned>, bool> OnlyCalls;
+  TCSummaries<CClosureKey, CClosureFound> ClosuresFound;
   TCSummaries<CClosureKey, CClosureUses> ClosureUses;
   TCSummaries<const FunctionDecl *, CLocalFlow> LocalFlows;
   TCSummaries<CSlotKey, CFacts> Facts;
@@ -4152,11 +4291,32 @@ void CLocalFlow::initialize() {
   Ready = true;
 }
 
+// Whether what \p Use gives a closure to, to make a guard of it, can run it
+// there too, before the guard ends, by its declaration: one that is declared
+// to keep it (DMibKeepsGivenFunction) doesn't, nor does a scope exit
+// (listedScopeExit); one that declares nothing can.
+static bool guardMakerRuns(const CEffectIndex::CUse &Use) {
+  const CDestination &Into = Use.Effect->Into;
+  if (listedScopeExit(Into.Callee))
+    return false;
+  // Declared on the parameter, the function, or the class of a constructor or
+  // an operator.
+  const auto *Method = dyn_cast_or_null<CXXMethodDecl>(Into.Callee);
+  return !Into.Callee ||
+         !(keepsGivenFunctionParameter(Into.Callee, Into.Index) ||
+           keepsGivenFunctionItself(Into.Callee) ||
+           (Method &&
+            (isa<CXXConstructorDecl>(Method) ||
+             Method->isOverloadedOperator()) &&
+            keepsGivenFunction(Method->getParent())));
+}
+
 // The calls of \p Calls that can run the closure \p Lambda: of one only
 // called, also through the local it is copied or bound to, those calls; of
 // one given to what makes a local object, \p Guard, `auto Cleanup =
 // g_OnScopeExit / [&] { ... };`, each that can run after it is made while
-// that is alive, and where it ends (endsOf); else each that can run after it
+// that is alive, and where it ends (endsOf), and what makes it, when that can
+// run it too (guardMakerRuns); else each that can run after it
 // is made, which the closure can be given to. In \p Calling, those that
 // call it itself (closureUses).
 llvm::SmallVector<const Stmt *, 4>
@@ -4208,6 +4368,8 @@ CLocalFlow::callsOf(
         return false;
       Guard = Held;
       Making = Site.Use.Parent;
+      if (guardMakerRuns(Site.Use))
+        Direct.push_back(Making);
       return true;
     };
     for (const CClosureSite &Site : Uses.Calls)
@@ -11930,11 +12092,19 @@ CFlowSummaries::CFlowSummaries(ASTContext &Context)
                 .bLocal;
           },
           true, false),
-      ClosureUses(
+      ClosuresFound(
           [&Context](const CClosureKey &Key) {
-            return closureUsesUncached(std::get<0>(Key), std::get<1>(Key),
-                                       std::get<2>(Key), std::get<3>(Key) != 0,
-                                       Context);
+            return closureFoundUncached(std::get<0>(Key), std::get<1>(Key),
+                                        std::get<2>(Key), std::get<3>(Key) != 0,
+                                        Context);
+          },
+          CClosureFound(), CClosureFound{{}, true}),
+      ClosureUses(
+          [this](const CClosureKey &Key) {
+            return closureUsesOf(
+                Key, [this](const CClosureKey &Each) -> const CClosureFound & {
+                  return ClosuresFound.get(Each);
+                });
           },
           CClosureUses(),
           [] {

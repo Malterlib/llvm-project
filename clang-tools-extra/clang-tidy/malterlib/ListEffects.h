@@ -188,6 +188,11 @@ bool givesBackGiven(const FunctionDecl *Callee);
 /// keeps none: an entry of InPlaceCallees (`::std::apply`, `::std::invoke`,
 /// `::std::visit`, `::std::for_each=2`), each as written (isNamedAs).
 bool listedInPlaceCallee(const FunctionDecl *Callee, unsigned iParameter);
+
+/// Whether \p Maker, a function or the `operator /` of a class, makes a scope
+/// exit of the closure it is given, which it doesn't run itself: it, or its
+/// class, is one of ScopeExitHelpers by its whole qualified name.
+bool listedScopeExit(const FunctionDecl *Maker);
 bool listedMoveOrForward(const FunctionDecl *Callee);
 
 /// What an owner of OwnerTypes, of \p Record's type, owns, like `CState` of

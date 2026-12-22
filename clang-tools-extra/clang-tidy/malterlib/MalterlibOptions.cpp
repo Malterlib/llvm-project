@@ -608,6 +608,17 @@ constexpr std::pair<llvm::StringLiteral, llvm::StringLiteral> BuiltInLists[] = {
      "::std::find_if_not=2;::std::any_of=2;::std::all_of=2;"
      "::std::none_of=2;::std::count_if=2;::std::sort=2;"
      "::std::stable_sort=2;::std::remove_if=2;::std::partition=2"},
+    // The framework's scope exits (Core/Source/Malterlib_Core_OnScopeExit.h
+    // and its Catch and Shared ones,
+    // Concurrency/Source/Actor/Malterlib_Concurrency_Manager.hpp).
+    {"ScopeExitHelpers",
+     "::NMib::COnScopeExitHelper;::NMib::COnScopeExitHelperWithException;"
+     "::NMib::COnScopeExitCatchHelper;::NMib::COnScopeExitSharedHelper;"
+     "::NMib::COnScopeExitSharedWithExceptionHelper;"
+     "::NMib::NConcurrency::COnScopeExitActorHelper;"
+     "::NMib::NConcurrency::COnScopeExitActorHelperWithActor;"
+     "::NMib::fg_OnScopeExit;::NMib::fg_OnScopeExitCatch;"
+     "::NMib::fg_OnScopeExitShared"},
     {"EntryAddingMethods",
      "NMib::NContainer::TCMap::operator[]=entry;"
      "NMib::NContainer::TCMap::operator()=entry;"
@@ -708,7 +719,9 @@ CVocabulary::CVocabulary(
           "OwnerAccessMethods",
           Resolve("OwnerAccessMethods", builtIn("OwnerAccessMethods")))),
       InPlaceCallees(wellFormed(
-          "InPlaceCallees", Resolve("InPlaceCallees", builtIn("InPlaceCallees")))) {
+          "InPlaceCallees", Resolve("InPlaceCallees", builtIn("InPlaceCallees")))),
+      ScopeExitHelpers(
+          Resolve("ScopeExitHelpers", builtIn("ScopeExitHelpers"))) {
   for (StringRef Entry : ConstructionFunctions.names()) {
     const auto [Name, Kind] = Entry.split('=');
     CConstructionEntry Parsed;
@@ -752,6 +765,7 @@ void CVocabulary::forEachList(
   Each("EntryAddingMethods", EntryAddingMethods);
   Each("OwnerAccessMethods", OwnerAccessMethods);
   Each("InPlaceCallees", InPlaceCallees);
+  Each("ScopeExitHelpers", ScopeExitHelpers);
 }
 
 const CVocabulary &vocabulary() {

@@ -286,6 +286,12 @@ struct CVocabulary {
   /// is given at those parameters is run in place, as at a parameter declared
   /// so (runsInPlaceParameter, the one place both checks ask).
   CNameList InPlaceCallees;
+  /// What makes a guard that runs the closure it is given where the guard ends
+  /// and not before, ScopeExitHelpers: a class whose `operator /` does, or a
+  /// function. Only an entry with a whole qualified name, `::NMib::CHelper`,
+  /// is taken so (listedScopeExit); the others are names for the thread-local
+  /// checks.
+  CNameList ScopeExitHelpers;
 };
 
 /// The vocabulary of the configuration of the checks that run on this thread,

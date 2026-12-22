@@ -724,6 +724,20 @@ bool listedMoveOrForward(const FunctionDecl *Callee) {
                                 });
 }
 
+bool listedScopeExit(const FunctionDecl *Maker) {
+  const auto *Method = dyn_cast_or_null<CXXMethodDecl>(Maker);
+  if (!Maker || (Method && Method->getOverloadedOperator() != OO_Slash))
+    return false;
+  const NamedDecl *Named = Maker;
+  if (Method)
+    Named = Method->getParent();
+  return llvm::any_of(vocabulary().ScopeExitHelpers.names(),
+                      [&](StringRef Entry) {
+                        return Entry.starts_with("::") &&
+                               isNamedAs(Named, Entry);
+                      });
+}
+
 bool listedInPlaceCallee(const FunctionDecl *Callee, unsigned iParameter) {
   if (!Callee)
     return false;
