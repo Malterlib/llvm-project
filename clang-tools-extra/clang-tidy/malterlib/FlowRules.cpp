@@ -2997,11 +2997,13 @@ public:
   /// closure's returns designate.
   /// \p Own: what is kept of a parameter, \p Copied: what a copy of the value
   /// carries. With \p bCopyKept only that is kept of a local (given by
-  /// reference to an object that keeps it).
+  /// reference to an object that keeps it). \p bOwnStorage: by an object in this
+  /// root's own storage, a temporary or a local, which ends with the run: before
+  /// every variable of the bodies around.
   void makerVariablesKept(const CInstruction &Instruction, unsigned iOperand,
                           const CValue &Own, const CValue &Copied,
                           bool bCopyKept, bool bStored, bool bReturned,
-                          bool bGiven, CState &S);
+                          bool bGiven, bool bOwnStorage, CState &S);
   /// Of the names of this root's pointers and references: whether what one can
   /// hold there is what this root doesn't follow (makerVariablesKept).
   llvm::DenseMap<const DeclRefExpr *, bool> NamesNotFollowed;
@@ -6489,7 +6491,7 @@ void CVerification::constParameterKept(const CInstruction &Instruction,
       // solve's.)
       return makerVariablesKept(Instruction, iOperand, Carried, Carried,
                                 /*bCopyKept=*/true, bStored, bReturned, bGiven,
-                                S);
+                                bOwnHolders && !bFreeKeeps, S);
     break;
   }
   case EOp::RampRet:
@@ -6643,9 +6645,14 @@ void CVerification::constParameterKept(const CInstruction &Instruction,
   {
     CValue All = KeptValue;
     All.join(Carried);
-    makerVariablesKept(Instruction, iOperand, All, Carried,
+    // (Of an object that is given by reference also what it keeps, as for a
+    // local of this root below: a temporary moved into what outlives it.)
+    CValue Copied = Carried;
+    Copied.join(Designations);
+    makerVariablesKept(Instruction, iOperand, All, Copied,
                        /*bCopyKept=*/bGiven && !bHeldByResult && !bFreeKeeps,
-                       bStored, bReturned, bGiven, S);
+                       bStored, bReturned, bGiven, bOwnHolders && !bFreeKeeps,
+                       S);
   }
   // A local of the function (its address, a view of a part of it; given
   // back by a call that gives it back by its declaration, givenBackLocal;
@@ -6790,7 +6797,8 @@ void CVerification::makerVariablesKept(const CInstruction &Instruction,
                                        unsigned iOperand, const CValue &Own,
                                        const CValue &Copied, bool bCopyKept,
                                        bool bStored, bool bReturned,
-                                       bool bGiven, CState &S) {
+                                       bool bGiven, bool bOwnStorage,
+                                       CState &S) {
   // The expression that is kept: what it designates by the bindings of the
   // closures in place it goes through (ClosureBindings.h) that this root
   // doesn't see itself: in the root of a closure in place the variables of the
@@ -6984,7 +6992,8 @@ void CVerification::makerVariablesKept(const CInstruction &Instruction,
     // (One of this root's own is followed by the solve, but for what a
     // closure's result gives.)
     const bool bOwn = dyn_cast<Decl>(Variable->getDeclContext()) == IR.Owner;
-    if (!bOwn && !runsWithinFunctionOf(IR.Owner, Variable, Context))
+    if (!bOwn && (bOwnStorage ||
+                  !runsWithinFunctionOf(IR.Owner, Variable, Context)))
       continue;
     if (bOwn && !NotSolved.contains(Variable))
       continue;
