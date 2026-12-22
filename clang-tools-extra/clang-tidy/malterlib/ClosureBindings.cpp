@@ -1438,6 +1438,9 @@ struct CDesignationsAsked
   /// were found for what they point to.
   llvm::SmallPtrSet<const VarDecl *, 4> Places;
   llvm::SmallPtrSet<const VarDecl *, 4> PointedTo;
+  /// Whether what a function gives by declaration of its object or an argument
+  /// was gone through.
+  bool bPart = false;
 };
 } // namespace
 
@@ -1524,6 +1527,48 @@ static void designatedVariables(const Expr *Value, bool bPlace,
   if (const auto *Call = dyn_cast<CallExpr>(Value)) {
     CClosureCall Inner;
     const CXXMethodDecl *Operator = resultOfClosure(Call, Context, Inner);
+    // What a function gives by its declaration is a part of its object or of an
+    // argument (an element of a list, `v.f_Insert()`): it ends with that. (Not
+    // what is only reachable from it, nor what a pointer read out of the part
+    // points to.)
+    const FunctionDecl *Callee = Operator ? nullptr : Call->getDirectCallee();
+    if (Callee && (bPlace ? Callee->getReturnType()->isReferenceType()
+                          : Callee->getReturnType()->isPointerType())) {
+      const auto *Method = dyn_cast<CXXMethodDecl>(Callee);
+      const auto *Named = dyn_cast<CXXMemberCallExpr>(Call);
+      const bool bObjectFirst = !Named && isa<CXXOperatorCallExpr>(Call) &&
+                                Method &&
+                                Method->isImplicitObjectMemberFunction();
+      bool bDeclared = false;
+      if (returnsPartOfObject(Callee)) {
+        const Expr *Object = Named ? Named->getImplicitObjectArgument()
+                             : bObjectFirst && Call->getNumArgs() > 0
+                                 ? Call->getArg(0)
+                                 : nullptr;
+        if (Object) {
+          bDeclared = true;
+          designatedVariables(Object, !Object->getType()->isPointerType(),
+                              Context, Out, Through, Asked, bUntold);
+        }
+      }
+      for (unsigned i = 0; i < Callee->getNumParams(); ++i) {
+        const unsigned iArgument = i + (bObjectFirst ? 1 : 0);
+        if (iArgument >= Call->getNumArgs() ||
+            !resultRefersToParameter(Callee, i))
+          continue;
+        const QualType Type = Callee->getParamDecl(i)->getType();
+        bDeclared = true;
+        if (Type->isReferenceType() || Type->isPointerType())
+          designatedVariables(Call->getArg(iArgument), Type->isReferenceType(),
+                              Context, Out, Through, Asked, bUntold);
+        else
+          Untold();
+      }
+      if (bDeclared) {
+        Asked.bPart = true;
+        return;
+      }
+    }
     if (!Operator || (!Operator->getReturnType()->isReferenceType() &&
                       !Operator->getReturnType()->isPointerType()))
       return Untold();
@@ -1588,12 +1633,15 @@ static void designatedVariables(const Expr *Value, bool bPlace,
 void designatedVariables(const Expr *Value, bool bPlace, ASTContext &Context,
                          llvm::SmallVectorImpl<const VarDecl *> &Out,
                          bool *pUntold,
-                         llvm::SmallPtrSetImpl<const VarDecl *> *pPointedTo) {
+                         llvm::SmallPtrSetImpl<const VarDecl *> *pPointedTo,
+                         bool *pPart) {
   CDesignationsAsked Asked;
   bool bUntold = false;
   designatedVariables(Value, bPlace, Context, Out, nullptr, Asked, bUntold);
   if (pUntold)
     *pUntold = bUntold;
+  if (pPart)
+    *pPart = Asked.bPart;
   if (pPointedTo)
     for (const VarDecl *Each : Asked.PointedTo)
       if (!Asked.Places.contains(Each))

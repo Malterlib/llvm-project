@@ -162,12 +162,16 @@ const Expr *steppedPointer(const Expr *Value);
 /// variables, parameters and results of closures in place it goes through. A
 /// pointer parameter of a function stands for what its caller gave.
 /// In \p pPointedTo the pointer parameters that are designated only by what they
-/// point to, the caller's, not by the parameter itself.
+/// point to, the caller's, not by the parameter itself. In \p pPart whether
+/// what a function gives by its declaration, DMibReturnsPart(), of its object
+/// or of an argument is among them: that ends no later than the variable, but
+/// can end before it (an element that is removed).
 void designatedVariables(const Expr *Value, bool bPlace, ASTContext &Context,
                          llvm::SmallVectorImpl<const VarDecl *> &Out,
                          bool *pUntold = nullptr,
                          llvm::SmallPtrSetImpl<const VarDecl *> *pPointedTo =
-                             nullptr);
+                             nullptr,
+                         bool *pPart = nullptr);
 
 /// Whether what the parameter \p iParameter of \p Operator, the call operator of
 /// a closure, is given can be, or be in, what a call in the root \p Owner gives.

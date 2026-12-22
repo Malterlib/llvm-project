@@ -1255,7 +1255,20 @@ struct CHolderWalk {
     if (!bPointer && (!Parameter->isReferenceType() ||
                       withoutKeeping(Other)->isPRValue()))
       return !copySharesPointees(Object, Context) || pointsWithin(Other);
-    return objectNamedBy(Other, Context) == Holder;
+    return objectNamedBy(Other, Context) == Holder || partOfHolder(Other);
+  }
+  /// Whether \p Other is a part of the holder that a function of it gives by
+  /// its declaration, an element to remove from a list: the holder has it
+  /// already.
+  bool partOfHolder(const Expr *Other) const {
+    if (!Other->isGLValue())
+      return false;
+    llvm::SmallVector<const VarDecl *, 2> Of;
+    bool bUntold = false;
+    bool bPart = false;
+    designatedVariables(Other, /*bPlace=*/true, Context, Of, &bUntold,
+                        /*pPointedTo=*/nullptr, &bPart);
+    return !bUntold && bPart && Of.size() == 1 && Of[0] == Holder;
   }
 
   /// Whether nothing the holder is made with can keep its address: the closed
@@ -1317,6 +1330,38 @@ struct CHolderWalk {
         ++Made;
       }
       return true;
+    }
+    // What a closure of this function returns, made there.
+    if (const auto *Call = dyn_cast<CallExpr>(Init)) {
+      CClosureCall Through;
+      const CXXMethodDecl *Operator = resultOfClosure(Call, Context, Through);
+      // (What a function gives by value that declares what its result is of,
+      // DMibReturnsPart(), shares nothing with anything else: launch
+      // parameters made of a function object made there.)
+      if (const FunctionDecl *Callee = Call->getDirectCallee();
+          !Operator && Callee && !Call->isGLValue() &&
+          !returnsPartOfObject(Callee) && !returnsReachable(Callee) &&
+          !isa<CXXOperatorCallExpr>(Call)) {
+        bool bDeclared = false;
+        for (unsigned i = 0; i < Callee->getNumParams(); ++i) {
+          if (!resultRefersToParameter(Callee, i))
+            continue;
+          bDeclared = true;
+          if (i >= Call->getNumArgs() ||
+              !Call->getArg(i)
+                   ->getType()
+                   ->getBaseElementTypeUnsafe()
+                   ->isRecordType() ||
+              !partMadeAlone(Call->getArg(i), Depth + 1))
+            return false;
+        }
+        return bDeclared;
+      }
+      if (!Operator || Operator->getReturnType()->isReferenceType())
+        return false;
+      llvm::SmallVector<const Expr *, 4> Values;
+      returnedValues(Operator, Values);
+      return !Values.empty() && Each(Values);
     }
     const auto *Made = dyn_cast<CXXConstructExpr>(Init);
     if (!Made)
@@ -1469,6 +1514,8 @@ struct CHolderWalk {
       return closureReceives(Closure);
     if (asksParts() && partGivenTo(Other, Parameter))
       return false;
+    if (partOfHolder(Other))
+      return true;
     const QualType Given = Parameter.getNonReferenceType();
     const QualType Pointee = Given->getPointeeType();
     if (const auto *Function =
@@ -2014,6 +2061,14 @@ struct CHolderWalk {
         return Type->getParamType(i - Offset);
       return QualType();
     };
+    // (What the holder holds, or a part of it, given back to a function of the
+    // holder itself, an element to remove from its list: that has it already.
+    // The call is asked
+    // by the holder's own name there.)
+    if (!Construct && !bObject && bObjectFirst && Method &&
+        What != EWhat::Holding && Holds == EHolds::Kept &&
+        objectNamedBy(Operands[0], Context) == Holder)
+      return true;
     const QualType Parameter = ParameterOf(iOperand);
     const EGiven Given =
         givenAs(Made, Callee, bObject ? 0 : iOperand - Offset, Parameter, bObject);

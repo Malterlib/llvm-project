@@ -48,8 +48,7 @@ void c07() { CL L; CPa P; P.m_f = [&] { g_n = L.m_n; }; auto La = g_X.f_Create(P
 // CHECK-MESSAGES-ON: :[[@LINE-1]]:36: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that c{{.*}}
 void c08() { CL L; TCVector<FF> V; V.f_Insert([&] { g_n = L.m_n; }); V[0](); } // C|W known (right: C|C) direct twin of a10
 // CHECK-MESSAGES-ON: :[[@LINE-1]]:48: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that c{{.*}}
-void c09() { CL L; N(CPa P; P.m_f = [&] { g_n = L.m_n; }; P.m_f();) } // C|W known (right: C|C) a local alone
-// CHECK-MESSAGES-ON: :[[@LINE-1]]:38: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that c{{.*}}
+void c09() { CL L; N(CPa P; P.m_f = [&] { g_n = L.m_n; }; P.m_f();) } // C|C a local alone
 void c10() { CL L; N(TCUq<CTh> pT; pT = CTh::fs_StartT([&] { g_n = L.m_n; }, "A"); pT->f_Stop();) } // C assigned to a local
 void x01() { CL L; N(g_pT = CTh::fs_StartT([&] { g_n = L.m_n; }, "A");) } // C|W into a global
 // CHECK-MESSAGES-ON: :[[@LINE-1]]:29: warning: 'L' ends with its scope, but what is kept here refers to it (given to a parameter declared DMibKeepsArgument, {{.*}}

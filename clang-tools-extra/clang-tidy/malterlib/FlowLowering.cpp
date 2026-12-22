@@ -11309,8 +11309,20 @@ static const VarDecl *localKeepingObject(const Expr *Lambda,
         return nullptr;
       }
     // (Not a pointer variable, which is no holder: what it points to, when
-    // that is a local's own storage.)
-    return localObjectOf(Object, Context);
+    // that is a local's own storage, or by declaration a part of a local: an
+    // element of a list.)
+    if (const VarDecl *Local = localObjectOf(Object, Context))
+      return Local;
+    llvm::SmallVector<const VarDecl *, 2> Designated;
+    bool bUntold = !Object;
+    if (Object)
+      designatedVariables(Object, !Object->getType()->isPointerType(), Context,
+                          Designated, &bUntold);
+    return !bUntold && Designated.size() == 1 &&
+                   Designated[0]->hasLocalStorage() &&
+                   !isa<ParmVarDecl>(Designated[0])
+               ? Designated[0]
+               : nullptr;
   };
   TraversalKindScope AsIs(Context, TK_AsIs);
   DynTypedNode Node = DynTypedNode::create(*Lambda);
@@ -11323,8 +11335,15 @@ static const VarDecl *localKeepingObject(const Expr *Lambda,
     const auto *Made = Node.get<Expr>();
     // The parameter it is given to, of the object that keeps it.
     auto KeptAt = [&](const FunctionDecl *Callee, unsigned iParameter) {
+      const auto *Method = dyn_cast_or_null<CXXMethodDecl>(Callee);
       return Callee && iParameter < Callee->getNumParams() &&
-             keepsValueOf(Callee, iParameter);
+             (keepsValueOf(Callee, iParameter) ||
+              // (A function object that is listed keeps what it is made of or
+              // assigned, whatever its functions declare.)
+              ((isa_and_nonnull<CXXConstructorDecl>(Method) ||
+                (Method && Method->getOverloadedOperator() == OO_Equal)) &&
+               isSynchronousFunctionType(
+                   Context.getCanonicalTagType(Method->getParent()), Context)));
     };
     if (const auto *Construct = dyn_cast_or_null<CXXConstructExpr>(Made);
         Construct && !Construct->isElidable()) {
@@ -11408,6 +11427,93 @@ static const VarDecl *owningLocal(const Expr *Value, bool bPlace,
              : nullptr;
 }
 
+/// Whether \p Value, a pointer or with \p bPlace an lvalue, that isn't told
+/// what it designates, can't designate a local that \p Outlives doesn't say yes
+/// to:
+/// what is read out of the object of a member function, of what is global or of
+/// what a parameter points to isn't one, and what a function gives that
+/// declares nothing can only be of what it is given: no local at all then, as
+/// one that owns something can give it up before it ends.
+static bool noLocalButOutliving(
+    const Expr *Value, bool bPlace, ASTContext &Context,
+    llvm::function_ref<bool(const VarDecl *)> Outlives, unsigned Depth = 0) {
+  if (!Value || Depth > 12)
+    return false;
+  Value = withoutKeeping(Value);
+  auto Again = [&](const Expr *Each, bool bEachPlace) {
+    return noLocalButOutliving(Each, bEachPlace, Context, Outlives, Depth + 1);
+  };
+  // (What is read out of memory that no local of this function is.)
+  auto NoLocal = [&](const Expr *Each, bool bEachPlace) {
+    return noLocalButOutliving(
+        Each, bEachPlace, Context, [](const VarDecl *) { return false; },
+        Depth + 1);
+  };
+  if (isa<CXXThisExpr, CXXNullPtrLiteralExpr, StringLiteral>(Value))
+    return true;
+  if (const auto *Name = dyn_cast<DeclRefExpr>(Value)) {
+    if (isa<FunctionDecl>(Name->getDecl()))
+      return true;
+    const auto *Variable = dyn_cast<VarDecl>(Name->getDecl());
+    if (!Variable)
+      return false;
+    const bool bReference = Variable->getType()->isReferenceType();
+    if (!Variable->hasLocalStorage())
+      return true;
+    if (bPlace && !bReference)
+      return Outlives(Variable);
+    // (Of the function itself: the caller's, unless it is given another.)
+    const auto *Of = dyn_cast<FunctionDecl>(Variable->getDeclContext());
+    const bool bCallers =
+        isa<ParmVarDecl>(Variable) && !(Of && isLambdaFunction(Of));
+    llvm::SmallVector<const Expr *, 4> Values;
+    heldValues(Variable, Value, Context, Values);
+    return (bCallers || !Values.empty()) &&
+           (bReference ? bPlace : Variable->getType()->isPointerType()) &&
+           llvm::all_of(Values, [&](const Expr *Each) {
+             return Again(Each, bReference);
+           });
+  }
+  if (const auto *Unary = dyn_cast<UnaryOperator>(Value)) {
+    if (Unary->getOpcode() == UO_AddrOf)
+      return Again(Unary->getSubExpr(), /*bEachPlace=*/true);
+    if (Unary->getOpcode() == UO_Deref)
+      return bPlace ? Again(Unary->getSubExpr(), /*bEachPlace=*/false)
+                    : NoLocal(Unary->getSubExpr(), /*bEachPlace=*/false);
+    return false;
+  }
+  if (const auto *Member = dyn_cast<MemberExpr>(Value)) {
+    if (!isa<FieldDecl>(Member->getMemberDecl()))
+      return false;
+    return bPlace && !Member->getMemberDecl()->getType()->isReferenceType()
+               ? Again(Member->getBase(), !Member->isArrow())
+               : NoLocal(Member->getBase(), !Member->isArrow());
+  }
+  const auto *Call = dyn_cast<CallExpr>(Value);
+  CClosureCall Through;
+  if (!Call || resultOfClosure(Call, Context, Through))
+    return false;
+  auto Given = [&](const Expr *Each) {
+    const QualType Type = Each->getType();
+    if (Type->isPointerType())
+      return Type->isFunctionPointerType() || NoLocal(Each, false);
+    if (!Each->isGLValue())
+      return !canReferBack(Type, Context);
+    // (A number given by reference isn't what a result of another type is
+    // of, R221.)
+    return Type->isArithmeticType() || Type->isEnumeralType() ||
+           NoLocal(Each, true);
+  };
+  const auto *Object = dyn_cast<CXXMemberCallExpr>(Call);
+  if (!Object && !Call->getDirectCallee())
+    return false;
+  return (!Object || NoLocal(Object->getImplicitObjectArgument(),
+                             !Object->getImplicitObjectArgument()
+                                  ->getType()
+                                  ->isPointerType())) &&
+         llvm::all_of(Call->arguments(), Given);
+}
+
 /// Whether everything the closure \p Lambda refers to by its captures ends
 /// after the local \p Keeper, by any name: a capture by reference or of a
 /// pointer, what it designates (designatedVariables); a copy of an object that
@@ -11433,8 +11539,13 @@ static bool capturesOutlive(const LambdaExpr *Lambda, const VarDecl *Keeper,
       return VariableOutlives(Owner);
     llvm::SmallVector<const VarDecl *, 4> Designated;
     bool bUntold = false;
-    designatedVariables(Value, bPlace, Context, Designated, &bUntold);
-    return (bOnlyTold || !bUntold) &&
+    bool bPart = false;
+    designatedVariables(Value, bPlace, Context, Designated, &bUntold,
+                        /*pPointedTo=*/nullptr, &bPart);
+    // (A part that a function gives can end before what it is of.)
+    bUntold |= bPart;
+    return (bOnlyTold || !bUntold ||
+            noLocalButOutliving(Value, bPlace, Context, VariableOutlives)) &&
            llvm::all_of(Designated, [&](const VarDecl *Variable) {
              // (A pointer parameter pointed elsewhere designates more than
              // what the caller gave.)
@@ -11507,12 +11618,27 @@ static bool capturesOutlive(const LambdaExpr *Lambda, const VarDecl *Keeper,
     const QualType Copied = Type.getNonReferenceType();
     if (!canReferBack(Copied, Context))
       continue;
+    // (A copy of a shared owner keeps what it owns.)
+    if (const EOwnerKind Kind = ownerKindOf(Copied, Context);
+        Each.getCaptureKind() == LCK_ByCopy &&
+        (Kind == EOwnerKind::Shared || Kind == EOwnerKind::SharedBuffer))
+      continue;
     if (!(Copied->isPointerType()
               ? DesignatedOutlives(Value, /*bPlace=*/false, false)
               : CopyOutlives(Value)))
       return false;
   }
   return true;
+}
+
+bool keptByEndingLocals(const LambdaExpr *Lambda, ASTContext &Context) {
+  return Lambda &&
+         localsHoldingClosure(
+             Lambda, Context, [&](llvm::ArrayRef<const VarDecl *> Holders) {
+               return llvm::all_of(Holders, [&](const VarDecl *Holder) {
+                 return capturesOutlive(Lambda, Holder, Context);
+               });
+             });
 }
 
 std::optional<bool> localKeeperStays(const LambdaExpr *Lambda,
@@ -12235,25 +12361,56 @@ static bool givenToKeepingFunctionOfTemporary(const Expr *Name,
   return false;
 }
 
-bool localsHoldingClosure(const LambdaExpr *Lambda, ASTContext &Context,
+/// The locals that hold what \p Keeper is given at \p Since (null: at any
+/// time): it, and each that it is assigned to; false when it leaves one.
+static bool localsHolding(const VarDecl *Keeper, const Expr *Since,
+                          ASTContext &Context,
                           llvm::SmallVectorImpl<const VarDecl *> &Out) {
-  bool bGivenOut = false;
-  const VarDecl *Keeper = localKeepingObject(Lambda, Context, &bGivenOut);
-  if (!Keeper || bGivenOut)
-    return false;
   Out.push_back(Keeper);
   llvm::SmallPtrSet<const VarDecl *, 8> Asked{Keeper};
   for (unsigned i = 0; i < Out.size(); ++i) {
     llvm::SmallVector<const VarDecl *, 2> CopiedInto;
     // (Where the others are given it isn't one place: every use counts.)
     if (!holderStaysLocal(Out[i], Context, EHolds::Kept,
-                          i == 0 ? Lambda : nullptr, &CopiedInto))
+                          i == 0 ? Since : nullptr, &CopiedInto))
       return false;
     for (const VarDecl *Each : CopiedInto)
       if (Asked.insert(Each).second)
         Out.push_back(Each);
   }
   return true;
+}
+
+bool localsHoldingClosure(
+    const LambdaExpr *Lambda, ASTContext &Context,
+    llvm::function_ref<bool(llvm::ArrayRef<const VarDecl *>)> Allowed) {
+  bool bGivenOut = false;
+  const VarDecl *Keeper = localKeepingObject(Lambda, Context, &bGivenOut);
+  if (!Keeper || bGivenOut)
+    return false;
+  // (Whatever the order is, asked once for all the closures it is given; when
+  // that isn't allowed, by what is done with it after this one.)
+  struct CAtAnyTime {
+    struct CHolders {
+      bool bStays = false;
+      llvm::SmallVector<const VarDecl *, 2> Locals;
+    };
+    llvm::DenseMap<const VarDecl *, CHolders> Of;
+  };
+  auto &Known = astCache<CAtAnyTime>(Context).Of;
+  auto It = Known.find(Keeper);
+  if (It == Known.end()) {
+    CAtAnyTime::CHolders Holders;
+    Holders.bStays = localsHolding(Keeper, nullptr, Context, Holders.Locals);
+    It = Known.try_emplace(Keeper, std::move(Holders)).first;
+  }
+  if (It->second.bStays) {
+    const llvm::SmallVector<const VarDecl *, 2> Locals = It->second.Locals;
+    if (Allowed(Locals))
+      return true;
+  }
+  llvm::SmallVector<const VarDecl *, 4> Locals;
+  return localsHolding(Keeper, Lambda, Context, Locals) && Allowed(Locals);
 }
 
 // (No proof is taken yet that a local shared owner is the only one: a view of a

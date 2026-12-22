@@ -5342,44 +5342,6 @@ static bool outlivesLocal(const VarDecl *Holder, const VarDecl *Viewed,
   return false;
 }
 
-/// Whether the local \p Held ends no later than \p Viewed: in the same scope
-/// and declared after it, or in a scope within its (7.5.2).
-static bool endsNoLater(const VarDecl *Held, const VarDecl *Viewed,
-                        ASTContext &Context) {
-  if (outlivesLocal(Viewed, Held, Context))
-    return true;
-  const Stmt *Scope = localScope(Held, Context);
-  return Scope && !isa<ParmVarDecl>(Held) &&
-         Scope == localScope(Viewed, Context) &&
-         Context.getSourceManager().isBeforeInTranslationUnit(
-             Viewed->getLocation(), Held->getLocation());
-}
-
-bool keptByEndingLocals(const LambdaExpr *Lambda, ASTContext &Context) {
-  if (!Lambda)
-    return false;
-  // (What a copy holds can be a view of anything.)
-  llvm::SmallVector<const VarDecl *, 4> Viewed;
-  for (const LambdaCapture &Each : Lambda->captures()) {
-    if (Each.capturesThis() || Each.capturesVLAType())
-      continue;
-    const auto *Variable = dyn_cast<VarDecl>(Each.getCapturedVar());
-    if (!Variable || Each.getCaptureKind() != LCK_ByRef ||
-        Variable->isInitCapture() || Variable->getType()->isReferenceType() ||
-        Variable->getType()->isPointerType() || !Variable->hasLocalStorage())
-      return false;
-    Viewed.push_back(Variable);
-  }
-  llvm::SmallVector<const VarDecl *, 4> Holders;
-  if (!localsHoldingClosure(Lambda, Context, Holders))
-    return false;
-  return llvm::all_of(Holders, [&](const VarDecl *Holder) {
-    return llvm::all_of(Viewed, [&](const VarDecl *Each) {
-      return endsNoLater(Holder, Each, Context);
-    });
-  });
-}
-
 namespace {
 /// Whether what a closure keeps beside a copy of a local shared owner is kept
 /// alive by that copy: what the value points to, of the object the owner owns,

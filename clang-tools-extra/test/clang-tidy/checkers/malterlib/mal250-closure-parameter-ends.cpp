@@ -11,12 +11,9 @@ void a01() { FF q; auto f = [&](int _n) { q = [&] { ++_n; }; }; f(1); q(); } // 
 void a02() { CP q; auto f = [&](int _n) { q.m_f = [&] { ++_n; }; }; f(1); q.m_f(); } // C|W
 // CHECK-MESSAGES-ON: :[[@LINE-1]]:52: warning: '_n' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that {{.*}}
 void a03() { CP q; [&](CD2 _d) { q.m_f = [&] { ++_d.m_V; }; }(CD2()); q.m_f(); } // C|C known (right: C|W)
-void a04(int _n) { CP q; q.m_f = [&] { ++_n; }; q.m_f(); } // C|W known (right: C|C) the function's own ends after every local
-// CHECK-MESSAGES-ON: :[[@LINE-1]]:35: warning: '_n' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that {{.*}}
-void a05() { auto f = [&](int _n) { CP q; q.m_f = [&] { ++_n; }; q.m_f(); }; f(1); } // C|W known (right: C|C) a local of the same closure
-// CHECK-MESSAGES-ON: :[[@LINE-1]]:52: warning: '_n' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that {{.*}}
-void a06() { auto f = [&](int _n) { auto g = [&] { CP q; q.m_f = [&] { ++_n; }; q.m_f(); }; g(); }; f(1); } // C|W known (right: C|C) one of a closure within it
-// CHECK-MESSAGES-ON: :[[@LINE-1]]:67: warning: '_n' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that {{.*}}
+void a04(int _n) { CP q; q.m_f = [&] { ++_n; }; q.m_f(); } // C|C the function's own ends after every local
+void a05() { auto f = [&](int _n) { CP q; q.m_f = [&] { ++_n; }; q.m_f(); }; f(1); } // C|C a local of the same closure
+void a06() { auto f = [&](int _n) { auto g = [&] { CP q; q.m_f = [&] { ++_n; }; q.m_f(); }; g(); }; f(1); } // C|C one of a closure within it
 // A pointer that is stepped, in a class that keeps an argument, and lists in lists: linear.
 struct CNo { CNo *m_pLeft, *m_pRight, *m_pUp, *m_pNext, *m_pPrev, *m_pChild; int m_n; };
 struct CWalk { FF m_f; CNo *m_pRoot; void f_Set(DMibKeepsArgument FF const &_f) { m_f = _f; } void f_Walk(int k) { CNo *p = m_pRoot; while (p) { p->m_n = 1; switch (k) { case 1: p = p->m_pLeft; break; case 2: p = p->m_pRight; break; case 3: p = p->m_pUp; break; case 4: p = p->m_pNext; break; case 5: p = p->m_pPrev; break; case 6: p = p->m_pChild; break; } } } }; // C
