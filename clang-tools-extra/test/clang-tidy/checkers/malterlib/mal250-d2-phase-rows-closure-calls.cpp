@@ -80,8 +80,7 @@ namespace NL
 		{
 			CState Local;
 			auto fG = [&Local]() -> CMap & { return Local.m_Items; };
-			fG().f_Clear(); // W (the root's own local, by what the reference member refers to) [switch R3 D5]
-// CHECK-MESSAGES: :[[@LINE-1]]:4: warning: 'm_Items' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the authority of those phases on its own object (names rule N1a)
+			fG().f_Clear(); // C (the function's own storage, 5.3.9, also by the result of a closure in place, R163)
 		}
 		void f_L11()
 		{
