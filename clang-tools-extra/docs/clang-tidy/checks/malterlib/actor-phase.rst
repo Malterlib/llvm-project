@@ -2360,8 +2360,12 @@ rules of the checks analyse such a function as they do without this rule.
    local that ends no later, or kept by a call, when a call that is given the
    local by a reference or pointer that isn't to const is given something
    outside the function in the same way (a swap), and when any of that is done
-   through another name of it (a reference, a pointer, a structured binding).
-   Read, called, or lent to a reference or pointer to const, it stays. A
+   through another name of it (a reference, a pointer, a structured binding,
+   the parameter of a closure of the function that is given it); of the object
+   of a const member function too, which can write what it holds into what it
+   is given. What a call through a function pointer gives may be anything of
+   the local, given to it by a reference or pointer that isn't to const. Read, called, or lent to a function's reference or pointer to
+   const, it stays. An array of pointers isn't what its elements point to. A
    pointer variable isn't the object it points to: a closure kept through a
    pointer to anything but a local leaves.
 

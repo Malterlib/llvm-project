@@ -157,12 +157,11 @@ struct CNamesVisitor : TCVisitOnce<CNamesVisitor> {
   }
 };
 
-/// The function whose body \p Variable is declared in that is no lambda's
-/// call operator, or the outermost lambda's.
-const FunctionDecl *functionAround(const VarDecl *Variable) {
+/// The function \p Around is in that is no lambda's call operator, or the
+/// outermost lambda's.
+const FunctionDecl *functionAround(const DeclContext *Around) {
   const FunctionDecl *Outermost = nullptr;
-  for (const DeclContext *Around = Variable->getDeclContext(); Around;
-       Around = Around->getParent())
+  for (; Around; Around = Around->getParent())
     if (const auto *Function = dyn_cast<FunctionDecl>(Around)) {
       Outermost = Function;
       const auto *Method = dyn_cast<CXXMethodDecl>(Function);
@@ -174,7 +173,7 @@ const FunctionDecl *functionAround(const VarDecl *Variable) {
 
 std::shared_ptr<CNames> namesAround(const VarDecl *Variable,
                                     ASTContext &Context) {
-  const FunctionDecl *Function = functionAround(Variable);
+  const FunctionDecl *Function = functionAround(Variable->getDeclContext());
   if (!Function || !Function->getBody())
     return nullptr;
   auto &Known = astCache<CLocalHolders>(Context).Names;
@@ -213,44 +212,71 @@ bool onlyRead(const DeclRefExpr *Name, ASTContext &Context) {
   return false;
 }
 
+/// \p E without what only wraps it: parentheses, temporaries, and implicit
+/// conversions that load nothing. \p bLoaded: whether \p E is the value
+/// loaded from what is given back.
+const Expr *unwrapped(const Expr *E, bool &bLoaded) {
+  bLoaded = false;
+  while (E) {
+    if (const auto *Paren = dyn_cast<ParenExpr>(E))
+      E = Paren->getSubExpr();
+    else if (const auto *Full = dyn_cast<FullExpr>(E))
+      E = Full->getSubExpr();
+    else if (const auto *Temporary = dyn_cast<MaterializeTemporaryExpr>(E))
+      E = Temporary->getSubExpr();
+    else if (const auto *Bind = dyn_cast<CXXBindTemporaryExpr>(E))
+      E = Bind->getSubExpr();
+    else if (const auto *Cast = dyn_cast<ImplicitCastExpr>(E);
+             Cast && !bLoaded) {
+      bLoaded = Cast->getCastKind() == CK_LValueToRValue;
+      E = Cast->getSubExpr();
+    } else
+      return E;
+  }
+  return E;
+}
+
 const VarDecl *objectNamedBy(const Expr *Object, ASTContext &Context) {
-  for (unsigned Depth = 0; Object && Depth < 16; ++Depth) {
-    Object = Object->IgnoreParenImpCasts();
-    if (const auto *Operator = dyn_cast<UnaryOperator>(Object)) {
-      if (Operator->getOpcode() != UO_AddrOf && Operator->getOpcode() != UO_Deref)
+  for (unsigned Depth = 0; Object && Depth < 24; ++Depth) {
+    bool bLoaded;
+    Object = unwrapped(Object, bLoaded);
+    const auto *Named = dyn_cast_or_null<DeclRefExpr>(Object);
+    if (!Named) {
+      // (What a pointer that is loaded from an object points to isn't in that
+      // object: an element of an array of pointers, a pointer member.)
+      if (!Object || bLoaded)
         return nullptr;
-      Object = Operator->getSubExpr();
-      continue;
+      if (const auto *Operator = dyn_cast<UnaryOperator>(Object)) {
+        if (Operator->getOpcode() != UO_AddrOf &&
+            Operator->getOpcode() != UO_Deref)
+          return nullptr;
+        Object = Operator->getSubExpr();
+        continue;
+      }
+      if (const auto *Member = dyn_cast<MemberExpr>(Object)) {
+        // (Nor what a reference member refers to.)
+        const auto *Field = dyn_cast<FieldDecl>(Member->getMemberDecl());
+        if (!Field || Field->getType()->isReferenceType())
+          return nullptr;
+        Object = Member->getBase();
+        continue;
+      }
+      if (const auto *Element = dyn_cast<ArraySubscriptExpr>(Object)) {
+        Object = Element->getBase();
+        continue;
+      }
+      return nullptr;
     }
-    if (const auto *Member = dyn_cast<MemberExpr>(Object)) {
-      // (A member held by value: what a reference or pointer member refers
-      // to isn't in the object.)
-      const auto *Field = dyn_cast<FieldDecl>(Member->getMemberDecl());
-      if (!Field || Field->getType()->isReferenceType() ||
-          Field->getType()->isPointerType())
-        return nullptr;
-      Object = Member->getBase();
-      continue;
-    }
-    if (const auto *Element = dyn_cast<ArraySubscriptExpr>(Object)) {
-      if (!Element->getBase()->IgnoreParenImpCasts()->getType()->isArrayType())
-        return nullptr;
-      Object = Element->getBase();
-      continue;
-    }
-    const auto *Named = dyn_cast<DeclRefExpr>(Object);
-    const auto *Variable =
-        Named ? dyn_cast<VarDecl>(Named->getDecl()) : nullptr;
+    const auto *Variable = dyn_cast<VarDecl>(Named->getDecl());
     if (!Variable || !Variable->hasLocalStorage())
       return nullptr;
-    if (!Variable->getType()->isReferenceType() &&
-        !Variable->getType()->isPointerType())
+    // Another name: a reference, or the value of a pointer that always points
+    // where its initializer does.
+    if (!Variable->getType()->isReferenceType() && !bLoaded)
       return Variable;
-    // Another name: a reference, or a pointer that always points where its
-    // initializer does.
     if (isa<ParmVarDecl>(Variable) || !Variable->getInit())
       return nullptr;
-    if (Variable->getType()->isPointerType()) {
+    if (!Variable->getType()->isReferenceType()) {
       const auto pNames = namesAround(Variable, Context);
       if (!pNames)
         return nullptr;
@@ -260,6 +286,10 @@ const VarDecl *objectNamedBy(const Expr *Object, ASTContext &Context) {
             return onlyRead(Name, Context);
           }))
         return nullptr;
+    } else if (bLoaded) {
+      // (A pointer read through a reference to its slot: which value it has
+      // isn't told.)
+      return nullptr;
     }
     Object = Variable->getInit();
   }
@@ -272,6 +302,8 @@ struct CHolderWalk {
   const VarDecl *Holder;
   const EHolds Holds;
   std::shared_ptr<CNames> pNames;
+  /// The function that is walked.
+  const FunctionDecl *Function;
   /// What an expression is of the holder.
   enum class EWhat : uint8_t {
     /// A glvalue of it or of a part of it.
@@ -315,8 +347,9 @@ struct CHolderWalk {
     if (Variable == Holder && What != EWhat::Object)
       return true;
     // (What holds a copy of what it keeps ends no later than it.)
+    // (A closure's parameter ends with its call.)
     if (What == EWhat::Content && Variable != Holder &&
-        !Variable->isInitCapture() &&
+        !Variable->isInitCapture() && !isa<ParmVarDecl>(Variable) &&
         !holderEndsBefore(Variable, Holder, Context))
       return false;
     if (!Followed.insert({Variable, static_cast<uint8_t>(What)}).second)
@@ -331,18 +364,17 @@ struct CHolderWalk {
     });
   }
 
+  /// Whether the closure whose call operator \p Operator is is written in the
+  /// function that is walked.
+  bool writtenHere(const CXXMethodDecl *Operator) const {
+    return functionAround(Operator->getParent()->getDeclContext()) == Function;
+  }
+
   /// Whether what is stored into \p Into stays.
   bool storedStays(const Expr *Into, EWhat What) {
-    const Expr *Bare = Into->IgnoreParenImpCasts();
-    if (const VarDecl *Local = objectNamedBy(Into, Context))
-      return Local == Holder || variableStays(Local, What);
-    // (A local pointer variable that is given another address.)
-    if (const auto *Named = dyn_cast<DeclRefExpr>(Bare))
-      if (const auto *Pointer = dyn_cast<VarDecl>(Named->getDecl());
-          Pointer && Pointer->hasLocalStorage() &&
-          !Pointer->getType()->isReferenceType())
-        return variableStays(Pointer, What);
-    return false;
+    // (A pointer variable too, given another address.)
+    const VarDecl *Local = objectNamedBy(Into, Context);
+    return Local && (Local == Holder || variableStays(Local, What));
   }
 
   /// Whether \p Other, what a call is given beside the holder for a parameter
@@ -368,12 +400,7 @@ struct CHolderWalk {
       return true;
     if (Bare->isNullPointerConstant(Context, Expr::NPC_ValueDependentIsNotNull))
       return true;
-    if (Bare->isGLValue() && (bObject || !Bare->getType()->isPointerType() ||
-                              Other->isGLValue()))
-      return storedStays(Bare, EWhat::Content);
-    // (A pointer: what it points to.)
-    const VarDecl *Local = objectNamedBy(Bare, Context);
-    return Local && (Local == Holder || variableStays(Local, EWhat::Content));
+    return storedStays(Other, EWhat::Content);
   }
 
   /// Whether what \p Callee, called or constructing by \p Made, is given as
@@ -414,6 +441,13 @@ struct CHolderWalk {
         return false;
       return !carries(Construct->getType()) || stays(Construct, EWhat::Content);
     }
+    // A closure of this function: its parameter is another name of what the
+    // call gives it, followed in its body (each instantiation's).
+    if (!bObject && Method && Method->getParent()->isLambda() &&
+        iOperand - Offset < Callee->getNumParams())
+      if (const ParmVarDecl *Alias = Callee->getParamDecl(iOperand - Offset);
+          Callee->getBody() && writtenHere(Method))
+        return variableStays(Alias, What);
     if (bObject) {
       if (What != EWhat::Content && releasesOwned(Callee))
         return false;
@@ -427,10 +461,16 @@ struct CHolderWalk {
     }
     // What the call gives of it.
     const QualType Result = Made->getType();
-    const bool bGives =
-        Callee ? givesArgumentBack(Callee, iOperand) ||
-                     !givesNothingBack(Callee, iOperand)
-               : false;
+    // (Of a callee that isn't known, through a function pointer, too: what
+    // can't be told leaves, but for a parameter to const, which is trusted,
+    // R62, R66 Q3.)
+    const bool bToConst =
+        !Parameter.isNull() &&
+        (Parameter->isReferenceType() || Parameter->isPointerType()) &&
+        Parameter->getPointeeType().isConstQualified();
+    const bool bGives = Callee ? givesArgumentBack(Callee, iOperand) ||
+                                     !givesNothingBack(Callee, iOperand)
+                               : !bToConst;
     if (bGives && carries(Result) &&
         !stays(Made, valueOf(What, Result, Made->isGLValue())))
       return false;
@@ -449,7 +489,9 @@ struct CHolderWalk {
           Holds == EHolds::Kept)
         return false;
     }
-    if (bConst)
+    // (A parameter to const is checked in the callee. The object of a const
+    // member function isn't: it can copy what it holds into another argument.)
+    if (bConst && !bObject)
       return true;
     for (unsigned i = 0; i < Operands.size(); ++i) {
       if (i == iOperand)
@@ -713,6 +755,20 @@ struct CHolderWalk {
     if (Call->getCallee() == E) {
       const auto *Member = dyn_cast<MemberExpr>(E->IgnoreParens());
       const auto *MemberCall = dyn_cast<CXXMemberCallExpr>(Call);
+      // Called through a pointer to a member function: the object of a callee
+      // that isn't known.
+      if (const auto *Through = dyn_cast<BinaryOperator>(E->IgnoreParens());
+          Through && Through->isPtrMemOp()) {
+        llvm::SmallVector<const Expr *, 4> Operands{Through->getLHS()};
+        Operands.append(Call->arg_begin(), Call->arg_end());
+        const auto *Pointer =
+            Through->getRHS()->getType()->getAs<MemberPointerType>();
+        return givenStays(
+            Call, nullptr,
+            Pointer ? Pointer->getPointeeType()->getAs<FunctionProtoType>()
+                    : nullptr,
+            Operands, 0, true, What);
+      }
       // Called: a function pointer or a block it holds.
       if (!Member || !MemberCall)
         return true;
@@ -829,7 +885,8 @@ bool holderStaysLocal(const VarDecl *Holder, ASTContext &Context,
   if (!pNames)
     return false;
   TraversalKindScope AsIs(Context, TK_AsIs);
-  CHolderWalk Walk{Context, Holder, Holds, pNames};
+  CHolderWalk Walk{Context, Holder, Holds, pNames,
+                   functionAround(Holder->getDeclContext())};
   const bool bStays = Walk.variableStays(Holder, CHolderWalk::EWhat::Object);
   astCache<CLocalHolders>(Context)
       .Stays[Holds == EHolds::Kept ? 0 : 1][Holder] = bStays;
