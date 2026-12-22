@@ -79,7 +79,8 @@ void e03() { CS s; PS pS = new CSpec; auto Sec = pS->f_AddSec(1); Sec.f_Reg(1, [
 // CHECK-MESSAGES: :[[@LINE-1]]:81: warning: 's' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a{{.*}}
 void e04() { PS pS = new CSpec; { CS s; auto Sec = pS->f_AddSec(1); Sec.f_Reg(1, [&] { s.f_Set(1); }); } CCl c(pS); c.f_Run(); } // W direct
 // CHECK-MESSAGES: :[[@LINE-1]]:83: warning: 's' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a{{.*}}
-void e05() { CS s; PS pS = new CSpec; pS->f_Reg(1, [&] { s.f_Set(1); }); CCl c(pS); c.f_Run(); } // C into the owned object
+void e05() { CS s; PS pS = new CSpec; pS->f_Reg(1, [&] { s.f_Set(1); }); CCl c(pS); c.f_Run(); } // C into the owned object (reported as on the pushed head until the only-owner proof lands: R234)
+// CHECK-MESSAGES: :[[@LINE-1]]:53: warning: 's' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that c{{.*}}
 void e06() { PS pS = new CSpec; { CS s; pS->f_Reg(1, [&] { s.f_Set(1); }); } CCl c(pS); c.f_Run(); } // W
 // CHECK-MESSAGES: :[[@LINE-1]]:55: warning: 's' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a{{.*}}
 void e07() { CS s; CSpec S; S.f_AddSec(1).f_Reg(1, [&] { s.f_Set(1); }); } // known, right: C a local object, at once

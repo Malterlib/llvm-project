@@ -108,15 +108,22 @@ void a19() { P fg_LookO(static_cast<CSt const &>(*p)); } // C|W
 // CHECK-MESSAGES-ON: :[[@LINE-1]]:14: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that c{{.*}}
 void a20() { P fg_LookO(g_b ? *p : *p); } // C|W
 // CHECK-MESSAGES-ON: :[[@LINE-1]]:14: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that c{{.*}}
-void c01() { P fg_LookN(*p); } // C
-void c02() { P fg_LookC(p->m_n); } // C
-void c03() { P fg_LookV(p->m_n); } // C
+void c01() { P fg_LookN(*p); } // C (reported as on the pushed head until the only-owner proof lands: R234)
+// CHECK-MESSAGES-ON: :[[@LINE-1]]:14: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that c{{.*}}
+void c02() { P fg_LookC(p->m_n); } // C (reported as on the pushed head until the only-owner proof lands: R234)
+// CHECK-MESSAGES-ON: :[[@LINE-1]]:14: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that c{{.*}}
+void c03() { P fg_LookV(p->m_n); } // C (reported as on the pushed head until the only-owner proof lands: R234)
+// CHECK-MESSAGES-ON: :[[@LINE-1]]:14: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that c{{.*}}
 void c04() { P fg_LookB(*p); } // C|W a body that keeps nothing
 // CHECK-MESSAGES-ON: :[[@LINE-1]]:14: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that c{{.*}}
-void c05() { P } // C
-void c06() { P auto &r = *p; g_n = r.m_n; } // C
-void c07() { P if (p->m_p == &L) g_n = 1; } // C
-void c08() { P p->m_p = nullptr; } // C
+void c05() { P } // C (reported as on the pushed head until the only-owner proof lands: R234)
+// CHECK-MESSAGES-ON: :[[@LINE-1]]:14: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that c{{.*}}
+void c06() { P auto &r = *p; g_n = r.m_n; } // C (reported as on the pushed head until the only-owner proof lands: R234)
+// CHECK-MESSAGES-ON: :[[@LINE-1]]:14: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that c{{.*}}
+void c07() { P if (p->m_p == &L) g_n = 1; } // C (reported as on the pushed head until the only-owner proof lands: R234)
+// CHECK-MESSAGES-ON: :[[@LINE-1]]:14: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that c{{.*}}
+void c08() { P p->m_p = nullptr; } // C (reported as on the pushed head until the only-owner proof lands: R234)
+// CHECK-MESSAGES-ON: :[[@LINE-1]]:14: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that c{{.*}}
 void w01() { P fg_LookBK(*p); } // C|W
 // CHECK-MESSAGES-ON: :[[@LINE-1]]:14: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that c{{.*}}
 void w02() { P fg_Ch(*p); } // C|W

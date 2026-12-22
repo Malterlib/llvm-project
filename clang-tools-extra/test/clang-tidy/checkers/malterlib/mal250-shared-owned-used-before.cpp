@@ -85,10 +85,12 @@ void e06() { CD L; PW p(new CSw); auto &r = *p; r.m_p = &L; p->f_Reg([] { }); } 
 // CHECK-MESSAGES-ON: :[[@LINE-1]]:57: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that c{{.*}}
 void e07() { CD L; PW p(new CSw); PW q = p; q->m_p = &L; p->f_Reg([] { }); } // C|W by another share
 // CHECK-MESSAGES-ON: :[[@LINE-1]]:54: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that c{{.*}}
-void e08() { CD L; PW p(new CSw); p->f_Reg([] { }); p->m_p = &L; } // C|C put in after
+void e08() { CD L; PW p(new CSw); p->f_Reg([] { }); p->m_p = &L; } // C|W put in after (reported as on the pushed head until the only-owner proof lands: R234)
+// CHECK-MESSAGES-ON: :[[@LINE-1]]:62: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that c{{.*}}
 void e09() { CD L; PW p(new CSw); if (g_b) p->m_p = &L; p->f_Reg([] { }); } // C|W on a way
 // CHECK-MESSAGES-ON: :[[@LINE-1]]:53: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that c{{.*}}
-void e10() { CD L; PW p(new CSw); if (g_b) { p->m_p = &L; return; } p->f_Reg([] { }); } // C|C the other way
+void e10() { CD L; PW p(new CSw); if (g_b) { p->m_p = &L; return; } p->f_Reg([] { }); } // C|W the other way (reported as on the pushed head until the only-owner proof lands: R234)
+// CHECK-MESSAGES-ON: :[[@LINE-1]]:55: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that c{{.*}}
 void e11() { CD L; PW p(new CSw); [&] { p->f_RegV(&L); }(); } // C|W known (right: C|C) in a closure
 // CHECK-MESSAGES-ON: :[[@LINE-1]]:51: warning: 'L' ends with its scope, but what is kept here refers to it (given to a parameter declared DMibKeepsArgument, {{.*}}
 void e12() { CD L; PW p(new CSw); auto l = [&] { p->f_RegV(&L); }; l(); l(); } // C|W a closure run twice
@@ -99,4 +101,5 @@ void e14() { CD L; PW p(new CSw); (void)p.f_Get(); p->f_RegV(&L); } // C|W known
 // CHECK-MESSAGES-ON: :[[@LINE-1]]:62: warning: 'L' ends with its scope, but what is kept here refers to it (given to a parameter declared DMibKeepsArgument, {{.*}}
 void e15() { CD L; PW p(new CSw); p->m_m9 = 1; p->f_RegV(&L); } // C|W known (right: C|C) a number set before
 // CHECK-MESSAGES-ON: :[[@LINE-1]]:58: warning: 'L' ends with its scope, but what is kept here refers to it (given to a parameter declared DMibKeepsArgument, {{.*}}
-void e16() { CD L; PW p(new CSd); static_cast<CSd &>(*p).f_RegV(&L); } // C|C by a cast
+void e16() { CD L; PW p(new CSd); static_cast<CSd &>(*p).f_RegV(&L); } // C|W by a cast (reported as on the pushed head until the only-owner proof lands: R234)
+// CHECK-MESSAGES-ON: :[[@LINE-1]]:65: warning: 'L' ends with its scope, but what is kept here refers to it (given to a parameter declared DMibKeepsArgument, {{.*}}

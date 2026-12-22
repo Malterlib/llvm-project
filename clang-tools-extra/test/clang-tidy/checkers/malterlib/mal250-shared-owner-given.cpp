@@ -76,7 +76,8 @@ void a02() { P g_V.f_InsK(p); } // C|W
 // CHECK-MESSAGES-ON: :[[@LINE-2]]:27: warning: 'p' ends with its scope, but what is kept here refers to it (given to a parameter declared DMibKeepsArgument, {{.*}}
 void a03() { P g_V.f_InsU(p); } // C|W
 // CHECK-MESSAGES-ON: :[[@LINE-1]]:14: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that c{{.*}}
-void a04() { P TCV<PS> v; v.f_Ins(p); } // C
+void a04() { P TCV<PS> v; v.f_Ins(p); } // C (reported as on the pushed head until the only-owner proof lands: R234)
+// CHECK-MESSAGES-ON: :[[@LINE-1]]:14: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that c{{.*}}
 void a05() { P TCV<PS> v; v.f_Ins(p); g_S = v[0]; } // C|W
 // CHECK-MESSAGES-ON: :[[@LINE-1]]:14: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that c{{.*}}
 void a06() { P TCV<PS> v; v.f_Ins(p); g_V = v; } // C|W

@@ -58,7 +58,8 @@ void s1() { fg_C1([](int *_p) { return _p; }); }
 template <typename F> void fg_C2(F _f) { int *p = nullptr; { int L = 0; p = _f(&L); } fg_May(); (void)p; } // C|W by value
 // CHECK-MESSAGES-ON: :[[@LINE-1]]:77: warning: 'L' ends with its scope, but what refers to it is kept here in 'p', which is declared in a scope enclosing 'L'{{.*}}
 void s2() { fg_C2([](int *_p) { return _p; }); }
-template <typename F> void fg_C3(F const &_f) { int *p = nullptr; { int L = 0; p = _f(&L); } fg_May(); (void)p; } // C|C by const reference (known: right W)
+template <typename F> void fg_C3(F const &_f) { int *p = nullptr; { int L = 0; p = _f(&L); } fg_May(); (void)p; } // C|W by const reference
+// CHECK-MESSAGES-ON: :[[@LINE-1]]:84: warning: 'L' ends with its scope, but what refers to it is kept here in 'p', which is declared in a scope enclosing 'L'{{.*}}
 void s3() { auto l = [](int *_p) { return _p; }; fg_C3(l); }
 template <typename F> void fg_C4(DMibRunsGivenFunctionInPlace F &&_f) { int *p = nullptr; { int L = 0; p = _f(&L); } fg_May(); (void)p; } // C|W declared in place
 // CHECK-MESSAGES-ON: :[[@LINE-1]]:108: warning: 'L' ends with its scope, but what refers to it is kept here in 'p', which is declared in a scope enclosing 'L'{{.*}}

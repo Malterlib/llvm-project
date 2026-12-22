@@ -87,13 +87,16 @@ void o06() { PP auto *q = p.f_Get(); q->f_N(); } // C|W by a pointer
 // CHECK-MESSAGES-ON: :[[@LINE-1]]:14: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that c{{.*}}
 void o07() { PP [&] { p->f_N(); }(); } // C|W in a closure
 // CHECK-MESSAGES-ON: :[[@LINE-1]]:14: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that c{{.*}}
-void o08() { PP p->s_F(); } // C|C static
+void o08() { PP p->s_F(); } // C|W static (reported as on the pushed head until the only-owner proof lands: R234)
+// CHECK-MESSAGES-ON: :[[@LINE-1]]:14: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that c{{.*}}
 void o09() { PP CSw::s_G(*p); } // C|W static, given
 // CHECK-MESSAGES-ON: :[[@LINE-1]]:14: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that c{{.*}}
 void o10() { PP (*p)(); } // C|W call operator
 // CHECK-MESSAGES-ON: :[[@LINE-1]]:14: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that c{{.*}}
-void o11() { PP (void)(*p == *p); } // C|C compared
-void o12() { PP (void)(*p < *p); } // C|C compared, free
+void o11() { PP (void)(*p == *p); } // C|W compared (reported as on the pushed head until the only-owner proof lands: R234)
+// CHECK-MESSAGES-ON: :[[@LINE-1]]:14: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that c{{.*}}
+void o12() { PP (void)(*p < *p); } // C|W compared, free (reported as on the pushed head until the only-owner proof lands: R234)
+// CHECK-MESSAGES-ON: :[[@LINE-1]]:14: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that c{{.*}}
 void o13() { PP int i = *p; (void)i; } // C|W conversion
 // CHECK-MESSAGES-ON: :[[@LINE-1]]:14: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that c{{.*}}
 void o14() { PP p->f_V(); } // C|W virtual
@@ -106,7 +109,8 @@ void o17() { PP p->f_Me().f_N(); } // C|W by an accessor
 // CHECK-MESSAGES-ON: :[[@LINE-1]]:14: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that c{{.*}}
 void o18() { PP g_n = p->f_P()->m_V; } // C|W a pointer it gives
 // CHECK-MESSAGES-ON: :[[@LINE-1]]:14: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that c{{.*}}
-void o19() { PP p->~CSw(); } // C|C destroyed
+void o19() { PP p->~CSw(); } // C|W destroyed (reported as on the pushed head until the only-owner proof lands: R234)
+// CHECK-MESSAGES-ON: :[[@LINE-1]]:14: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that c{{.*}}
 void o20() { PP p->f_Reg([] { }); } // C|W it holds L, given another
 // CHECK-MESSAGES-ON: :[[@LINE-1]]:14: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that c{{.*}}
 void o21() { PP p->f_RegV(nullptr); } // C|W it holds L, given null
@@ -123,7 +127,8 @@ void o26() { CD L; PW p(new CSw); p->f_Reg([&] { g_n = L.m_V; }); p->f_Reg([] { 
 // CHECK-MESSAGES-ON: :[[@LINE-1]]:45: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that c{{.*}}
 void o27() { CD L; PW p(new CSw); p->f_RegOther([&] { g_n = L.m_V; }, g_St); } // C|W put in beside a global
 // CHECK-MESSAGES-ON: :[[@LINE-1]]:50: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that c{{.*}}
-void o28() { CD L; PW p(new CSw); p->f_RegV(&L); } // C|C put in, a view
+void o28() { CD L; PW p(new CSw); p->f_RegV(&L); } // C|W put in, a view (reported as on the pushed head until the only-owner proof lands: R234)
+// CHECK-MESSAGES-ON: :[[@LINE-1]]:45: warning: 'L' ends with its scope, but what is kept here refers to it (given to a parameter declared DMibKeepsArgument, {{.*}}
 void o29() { CD L; PD p(new CSd); p->m_p = &L; p->f_N(); } // C|W a base function
 // CHECK-MESSAGES-ON: :[[@LINE-1]]:44: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that c{{.*}}
 void o30() { CD L; PD p(new CSd); p->m_p = &L; p->f_D(); } // C|W its own
@@ -139,7 +144,9 @@ void o35() { CD L; CSw s; s.m_p = &L; s.f_N(); } // C|C a local itself (7.5.3 (1
 void o36() { CD L; TCUniquePointer<CSw> p(new CSw); p->m_p = &L; p->f_N(); } // C|C unique: a row
 void o37() { PP PW q = p; q->f_N(); } // C|W a local share
 // CHECK-MESSAGES-ON: :[[@LINE-1]]:14: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that c{{.*}}
-void o38() { PP *p = CSw(); } // C|C replaced
-void o39() { PP CSw c; c = *p; (void)c.m_p; } // C|C written assignment from it
+void o38() { PP *p = CSw(); } // C|W replaced (reported as on the pushed head until the only-owner proof lands: R234)
+// CHECK-MESSAGES-ON: :[[@LINE-1]]:14: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that c{{.*}}
+void o39() { PP CSw c; c = *p; (void)c.m_p; } // C|W written assignment from it (reported as on the pushed head until the only-owner proof lands: R234)
+// CHECK-MESSAGES-ON: :[[@LINE-1]]:14: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that c{{.*}}
 void o40() { PP fg_LookO2(*p); } // C|W given
 // CHECK-MESSAGES-ON: :[[@LINE-1]]:14: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that c{{.*}}

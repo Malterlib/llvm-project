@@ -155,7 +155,8 @@ inline auto g_fO = [](int *_p, int *_q) { return _q; };
 void e92() { int *p = nullptr; { int L = 0; p = g_fO(&L, nullptr); } fg_May(); (void)p; } // C|W a closure of the unit
 // CHECK-MESSAGES-ON: :[[@LINE-1]]:49: warning: 'L' ends with its scope, but what refers to it is kept here in 'p', which is declared in a scope enclosing 'L'{{.*}}
 void e93(int *(*_f)(int *, int *)) { int *p = nullptr; { int L = 0; p = _f(&L, nullptr); } fg_May(); (void)p; } // C|C a function pointer given (known: right W)
-struct CF9 { int *operator () (int *_p, int *_q) const; }; void e94(CF9 const &_f) { int *p = nullptr; { int L = 0; p = _f(&L, nullptr); } fg_May(); (void)p; } // C|C a functor given (known: right W)
+struct CF9 { int *operator () (int *_p, int *_q) const; }; void e94(CF9 const &_f) { int *p = nullptr; { int L = 0; p = _f(&L, nullptr); } fg_May(); (void)p; } // C|W a functor given
+// CHECK-MESSAGES-ON: :[[@LINE-1]]:121: warning: 'L' ends with its scope, but what refers to it is kept here in 'p', which is declared in a scope enclosing 'L'{{.*}}
 template <typename F> struct CH9 { F m_f; void f() { int *p = nullptr; { int L = 0; p = m_f(&L, nullptr); } fg_May(); (void)p; } }; // C|W held by a class
 // CHECK-MESSAGES-ON: :[[@LINE-1]]:89: warning: 'L' ends with its scope, but what refers to it is kept here in 'p', which is declared in a scope enclosing 'L'{{.*}}
 void e95() { CH9 h{[](int *_p, int *_q) { return _q; }}; h.f(); } // C|C

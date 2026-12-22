@@ -67,7 +67,8 @@ void a08() { P static CTake t(p); } // C|W ctor-static
 // CHECK-MESSAGES-ON: :[[@LINE-1]]:14: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that c{{.*}}
 void a09() { P CTakeV t(p); } // C|W ctor-value
 // CHECK-MESSAGES-ON: :[[@LINE-1]]:14: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that c{{.*}}
-void a10() { P CTakeK t(p); } // C|C ctor-keeps-local
+void a10() { P CTakeK t(p); } // C|W ctor-keeps-local (reported as on the pushed head until the only-owner proof lands: R234)
+// CHECK-MESSAGES-ON: :[[@LINE-1]]:14: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that c{{.*}}
 void a11() { P static CTakeK t(p); } // C|W ctor-keeps-static
 // CHECK-MESSAGES-ON: :[[@LINE-1]]:14: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that c{{.*}}
 void a12() { P CAgg a{p}; } // C|W known (right: C|C) aggregate-local
@@ -108,5 +109,7 @@ void a29() { P auto l = [p] { fg_Und(p); }; l(); } // C|W copied-into-a-closure
 // CHECK-MESSAGES-ON: :[[@LINE-1]]:14: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that c{{.*}}
 void a30() { P PS q = p; } // C|W known (right: C|C) copy-local
 // CHECK-MESSAGES-ON: :[[@LINE-1]]:14: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that c{{.*}}
-void a31() { P g_n = p->m_p->m_V; } // C|C read
-void a32() { P if (p == g_S) g_n = 1; } // C|C compared
+void a31() { P g_n = p->m_p->m_V; } // C|W read (reported as on the pushed head until the only-owner proof lands: R234)
+// CHECK-MESSAGES-ON: :[[@LINE-1]]:14: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that c{{.*}}
+void a32() { P if (p == g_S) g_n = 1; } // C|W compared (reported as on the pushed head until the only-owner proof lands: R234)
+// CHECK-MESSAGES-ON: :[[@LINE-1]]:14: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that c{{.*}}

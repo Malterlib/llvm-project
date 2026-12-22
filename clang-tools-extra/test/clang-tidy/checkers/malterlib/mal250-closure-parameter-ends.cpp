@@ -10,7 +10,8 @@ void a01() { FF q; auto f = [&](int _n) { q = [&] { ++_n; }; }; f(1); q(); } // 
 // CHECK-MESSAGES-ON: :[[@LINE-1]]:48: warning: '_n' ends with its scope, but what refers to it is kept here in 'q', which is declared in a scope enclosing '_{{.*}}
 void a02() { CP q; auto f = [&](int _n) { q.m_f = [&] { ++_n; }; }; f(1); q.m_f(); } // C|W
 // CHECK-MESSAGES-ON: :[[@LINE-1]]:52: warning: '_n' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that {{.*}}
-void a03() { CP q; [&](CD2 _d) { q.m_f = [&] { ++_d.m_V; }; }(CD2()); q.m_f(); } // C|C known (right: C|W)
+void a03() { CP q; [&](CD2 _d) { q.m_f = [&] { ++_d.m_V; }; }(CD2()); q.m_f(); } // C|W
+// CHECK-MESSAGES-ON: :[[@LINE-1]]:43: warning: a temporary made in this function ends with its full expression, but a view of it is kept here (stored where i{{.*}}
 void a04(int _n) { CP q; q.m_f = [&] { ++_n; }; q.m_f(); } // C|C the function's own ends after every local
 void a05() { auto f = [&](int _n) { CP q; q.m_f = [&] { ++_n; }; q.m_f(); }; f(1); } // C|C a local of the same closure
 void a06() { auto f = [&](int _n) { auto g = [&] { CP q; q.m_f = [&] { ++_n; }; q.m_f(); }; g(); }; f(1); } // C|C one of a closure within it
