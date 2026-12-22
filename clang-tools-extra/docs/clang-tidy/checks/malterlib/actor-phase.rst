@@ -2348,7 +2348,9 @@ rules of the checks analyse such a function as they do without this rule.
    read out of it stored: kept; returned: a returned part, answered by
    ``DMibReturnsPart()`` on the caller's parameter; given on: by the
    receiving declaration); the function's result object: returned; any other
-   object (a member of ``this``, a global): kept there. A copy or move the
+   object (a member of ``this``, a global): kept there. A static or
+   ``thread_local`` local variable never ends: what it keeps, a local given to
+   its constructor by reference too, is kept beyond the call. A copy or move the
    compiler makes copies what the object designates. A closure given to such
    a parameter of an object that is a local variable doesn't leave.
 

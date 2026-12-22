@@ -2811,6 +2811,9 @@ public:
   /// parameter that points or refers to them).
   void outerVariablesAt(unsigned Id,
                         llvm::SmallVectorImpl<const VarDecl *> &Out);
+  /// Whether \p Object is a static or thread_local variable declared in a body,
+  /// or a part of one held by value: it never ends (7.5.6).
+  bool neverEnds(const COperand &Object) const;
   /// The variable a closure in place of this body, or the one this root is of,
   /// holds its own copy of at \p Place (a by-copy or init capture), or null:
   /// that copy ends with the closure.
@@ -5049,6 +5052,19 @@ const VarDecl *CVerification::closureCopyAt(unsigned Place) const {
   return dyn_cast_or_null<VarDecl>(localCapturedVariable(Field));
 }
 
+bool CVerification::neverEnds(const COperand &Object) const {
+  if (Object.Kind != EOperand::Place && Object.Kind != EOperand::Object)
+    return false;
+  const CPlace &Place = Solver.place(Object.Id);
+  if (Place.Root != ERoot::Global && Place.Root != ERoot::ThreadLocal &&
+      Place.Root != ERoot::Local)
+    return false;
+  const auto *Variable = dyn_cast_or_null<VarDecl>(Place.anchorDecl());
+  return Variable && Variable->isLocalVarDecl() &&
+         !Variable->hasLocalStorage() &&
+         partOfItsRoot(Solver, Object.Id, 0, Context);
+}
+
 void CVerification::constParameterKept(const CInstruction &Instruction,
                                        unsigned iOperand, CState &S,
                                        const CValue &Own) {
@@ -5357,7 +5373,11 @@ void CVerification::constParameterKept(const CInstruction &Instruction,
     }
     const ParmVarDecl *Parameter = Callee->getParamDecl(iOperand - Offset);
     bKeptItself = !bCopy && keepsArgumentItself(Callee, iOperand - Offset);
-    bFreeKeeps = bKeptItself && !bObjectKeeps && !bIntoResult;
+    // (A static or thread_local variable made with it never ends, 7.5.6: what
+    // it keeps, a local given by reference too, is kept beyond the call.)
+    bFreeKeeps = bKeptItself && !bIntoResult &&
+                 (!bObjectKeeps || (Instruction.Op == EOp::Construct &&
+                                    neverEnds(Instruction.Target)));
     if (bCopy)
       Carried = Copied(Own);
     else if (canReferBack(Parameter->getType().getNonReferenceType(), Context))
