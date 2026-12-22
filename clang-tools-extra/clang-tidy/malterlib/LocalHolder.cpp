@@ -390,7 +390,8 @@ struct CHolderWalk {
   /// told: of a parameter of a closure (added to \p Parameters) what each call
   /// gives it, in turn.
   bool placeTold(const Expr *Into, bool bPointer,
-                 llvm::SmallVectorImpl<const VarDecl *> &Parameters) {
+                 llvm::SmallVectorImpl<const VarDecl *> &Parameters,
+                 llvm::SmallPtrSetImpl<const VarDecl *> &References) {
     for (int Steps = 0; Into && Steps < 32; ++Steps) {
       Into = withoutKeeping(Into);
       if (const auto *Member = dyn_cast<MemberExpr>(Into)) {
@@ -418,8 +419,10 @@ struct CHolderWalk {
         continue;
       }
       if (const auto *Either = dyn_cast<AbstractConditionalOperator>(Into))
-        return placeTold(Either->getTrueExpr(), bPointer, Parameters) &&
-               placeTold(Either->getFalseExpr(), bPointer, Parameters);
+        return placeTold(Either->getTrueExpr(), bPointer, Parameters,
+                         References) &&
+               placeTold(Either->getFalseExpr(), bPointer, Parameters,
+                         References);
       break;
     }
     const auto *Named = dyn_cast_or_null<DeclRefExpr>(Into);
@@ -434,10 +437,12 @@ struct CHolderWalk {
     if (llvm::is_contained(Parameters, Variable))
       return true;
     const auto *Parameter = dyn_cast<ParmVarDecl>(Variable);
-    // (What a local pointer holds isn't asked here: objectNamedBy.)
+    // (What a local pointer holds isn't asked here: objectNamedBy. Each
+    // reference is asked once: one that can't be told ends the question.)
     if (!Parameter)
       return !bPointer && Variable->getInit() &&
-             placeTold(Variable->getInit(), false, Parameters);
+             (!References.insert(Variable).second ||
+              placeTold(Variable->getInit(), false, Parameters, References));
     if (!closureParameter(Parameter))
       return false;
     Parameters.push_back(Parameter);
@@ -452,7 +457,7 @@ struct CHolderWalk {
           Called->getCanonicalDecl() != Operator->getCanonicalDecl())
         return true;
       const Expr *Given = argumentOf(Each, Parameter);
-      return Given && placeTold(Given, bPointer, Parameters);
+      return Given && placeTold(Given, bPointer, Parameters, References);
     });
   }
 
@@ -463,8 +468,9 @@ struct CHolderWalk {
       // give it; the parameter's own name is followed too.)
       llvm::SmallVector<const VarDecl *, 2> Locals;
       llvm::SmallVector<const VarDecl *, 2> Parameters;
+      llvm::SmallPtrSet<const VarDecl *, 8> References;
       designatedVariables(Into, /*bPlace=*/true, Context, Locals);
-      if (!Locals.empty() && placeTold(Into, /*bPointer=*/false, Parameters) &&
+      if (!Locals.empty() && placeTold(Into, /*bPointer=*/false, Parameters, References) &&
           llvm::all_of(Locals, [](const VarDecl *Each) {
             return Each->hasLocalStorage() && !isa<ParmVarDecl>(Each);
           })) {
@@ -512,6 +518,14 @@ struct CHolderWalk {
     return storedStays(Other, EWhat::Content);
   }
 
+  /// Whether \p What, given to an undeclared parameter to const, is a holder
+  /// that was assigned from another one (CopiedInto): the callee is asked only
+  /// whether it keeps the object, not what the object holds, so that leaves
+  /// (R75).
+  bool assignedCopyGiven(EWhat What) const {
+    return CopiedInto && What == EWhat::Content;
+  }
+
   /// Whether what \p Callee, called or constructing by \p Made, is given as
   /// its operand \p iOperand (the object first of a member function) stays.
   bool givenStays(const Expr *Made, const FunctionDecl *Callee,
@@ -542,7 +556,7 @@ struct CHolderWalk {
           !keepsArgument(Callee, iOperand) && !Parameter.isNull() &&
           (Parameter->isReferenceType() || Parameter->isPointerType()) &&
           Parameter->getPointeeType().isConstQualified())
-        return true;
+        return !assignedCopyGiven(What);
       // The whole holder copied or moved: another holder.
       if (Constructor->isCopyOrMoveConstructor() && What == EWhat::Object &&
           Context.hasSameUnqualifiedType(Construct->getType(),
@@ -601,7 +615,7 @@ struct CHolderWalk {
     // (A parameter to const is checked in the callee. The object of a const
     // member function isn't: it can copy what it holds into another argument.)
     if (bConst && !bObject)
-      return true;
+      return !assignedCopyGiven(What);
     for (unsigned i = 0; i < Operands.size(); ++i) {
       if (i == iOperand)
         continue;

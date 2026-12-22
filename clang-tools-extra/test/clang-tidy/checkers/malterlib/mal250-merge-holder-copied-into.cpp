@@ -52,3 +52,16 @@ void f_w15() { CD L; CVec C; auto f = [&](CVec *r) { CVec D; D.f_Insert([&] { (v
 // CHECK-MESSAGES: :[[@LINE-1]]:74: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that captures it){{.*}}
 void f_w16() { CD L; CVec C; auto f = [&](CVec *r) { CVec D; D.f_Insert([&] { (void)L; }); *r = D; }; f(&C); f(&g_Vec); } // W
 // CHECK-MESSAGES: :[[@LINE-1]]:74: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that captures it){{.*}}
+// A holder that was assigned from another, given to an undeclared parameter to const: what it holds can be copied out there (R75).
+struct CRegistry { CVec m_V; CRegistry(); CRegistry(CVec const &_v); void f_Set(CVec const &_x) { m_V = _x; } void f_SetPointer(CVec const *_p) { m_V = *_p; } };
+inline CRegistry g_Registry;
+void fg_Look(CVec const &);
+void f_w17() { CD L; CVec C; CVec D; D.f_Insert([&] { (void)L; }); C = D; g_Registry.f_Set(C); } // W
+// CHECK-MESSAGES: :[[@LINE-1]]:50: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that captures it){{.*}}
+void f_w18() { CD L; CVec C; CVec D; D.f_Insert([&] { (void)L; }); C = D; g_Registry.f_SetPointer(&C); } // W
+// CHECK-MESSAGES: :[[@LINE-1]]:50: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that captures it){{.*}}
+void f_w19() { CD L; CVec C; CVec D; D.f_Insert([&] { (void)L; }); C = D; fg_Look(C); } // W no body
+// CHECK-MESSAGES: :[[@LINE-1]]:50: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that captures it){{.*}}
+void f_w20() { CD L; CVec C; CVec D; D.f_Insert([&] { (void)L; }); C = D; g_Registry = CRegistry(C); } // W a constructor
+// CHECK-MESSAGES: :[[@LINE-1]]:50: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that captures it){{.*}}
+void f_c8() { CD L; CVec D; D.f_Insert([&] { (void)L; }); fg_Look(D); } // C not assigned from another
