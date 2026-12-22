@@ -2305,8 +2305,85 @@ bool holderEndsBefore(const VarDecl *Holder, const ValueDecl *Name,
   return false;
 }
 
+/// Whether a copy of an object of the class \p Type shares changeable state with
+/// it, so that what is put into either afterwards is in both: a shared or weak
+/// owner (OwnerTypes), or a class that has one as a base, a member, an element,
+/// or a template argument (what a container holds), or that the compiler copies
+/// and that points to what can hold what is kept. A class that isn't defined is
+/// told by its arguments; without any it can.
+static bool sharesState(QualType Type, const ASTContext &Context) {
+  llvm::SmallPtrSet<const CXXRecordDecl *, 8> Asked;
+  llvm::SmallVector<QualType, 8> Open{Type};
+  while (!Open.empty()) {
+    const QualType Of(Open.pop_back_val()->getBaseElementTypeUnsafe(), 0);
+    const CXXRecordDecl *Class = Of->getAsCXXRecordDecl();
+    if (!Class || !Asked.insert(Class->getCanonicalDecl()).second)
+      continue;
+    bool bString = false;
+    switch (ownerKindOf(Of, Context)) {
+    case EOwnerKind::Shared:
+    case EOwnerKind::Weak:
+      return true;
+    case EOwnerKind::SharedBuffer:
+      // (Copied when it is written to.)
+      bString = true;
+      break;
+    case EOwnerKind::Unique:
+    case EOwnerKind::Buffer:
+    case EOwnerKind::None:
+      break;
+    }
+    bool bArguments = false;
+    if (const auto *Instance = dyn_cast<ClassTemplateSpecializationDecl>(Class)) {
+      llvm::SmallVector<TemplateArgument, 8> Arguments(
+          Instance->getTemplateArgs().asArray());
+      while (!Arguments.empty()) {
+        const TemplateArgument Each = Arguments.pop_back_val();
+        if (Each.getKind() == TemplateArgument::Pack)
+          Arguments.append(Each.pack_begin(), Each.pack_end());
+        else if (Each.getKind() == TemplateArgument::Type) {
+          Open.push_back(Each.getAsType());
+          bArguments = true;
+        }
+      }
+    }
+    if (bString)
+      continue;
+    if (!Class->hasDefinition()) {
+      if (!bArguments)
+        return true;
+      continue;
+    }
+    Class = Class->getDefinition();
+    const bool bWritten =
+        llvm::any_of(Class->methods(), [](const CXXMethodDecl *Each) {
+          const auto *Constructor = dyn_cast<CXXConstructorDecl>(Each);
+          return Each->isUserProvided() &&
+                 (Each->isCopyAssignmentOperator() ||
+                  (Constructor && Constructor->isCopyConstructor()));
+        });
+    for (const CXXBaseSpecifier &Base : Class->bases())
+      Open.push_back(Base.getType());
+    for (const FieldDecl *Field : Class->fields()) {
+      const QualType Member(Field->getType()->getBaseElementTypeUnsafe(), 0);
+      const QualType Pointee = Member->getPointeeType();
+      if (Pointee.isNull())
+        Open.push_back(Member);
+      else if (Pointee->isRecordType()) {
+        if (!bWritten && !Pointee.isConstQualified() &&
+            canHoldKept(Pointee, Context))
+          return true;
+        Open.push_back(Pointee);
+      }
+    }
+  }
+  return false;
+}
+
 bool copiedByDeclaration(const CXXMethodDecl *Copy) {
-  if (Copy->isUserProvided())
+  const ASTContext &Shared = Copy->getASTContext();
+  if (Copy->isUserProvided() ||
+      sharesState(Shared.getCanonicalTagType(Copy->getParent()), Shared))
     return false;
   const bool bConstructs = isa<CXXConstructorDecl>(Copy);
   llvm::SmallPtrSet<const CXXRecordDecl *, 8> Asked;
