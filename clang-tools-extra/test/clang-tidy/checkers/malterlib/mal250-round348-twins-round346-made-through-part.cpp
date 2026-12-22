@@ -35,7 +35,7 @@ CHolder g_Holder{CInner(nullptr)};
 void fg_Direct() { g_Inner = CInner(&t_Plain); } // W
 void fg_Moved() { g_Inner = fg_Move(CInner(&t_Plain)); } // W
 void fg_Copied() { g_Inner = fg_CopyD(CInner(&t_Plain)); } // W (not reported by e2f688c08a3c)
-void fg_Passed() { g_Inner = fg_PassD(CInner(&t_Plain)); } // W (not reported by e2f688c08a3c)
+void fg_Passed() { g_Inner = fg_PassD(CInner(&t_Plain)); } // W (not reported by e2f688c08a3c); known silent real defect: waits for the shared type function
 void fg_Object() { g_Inner = CInner(&t_Plain).f_Self(); } // W (not reported by e2f688c08a3c): the object form
 // Other destinations.
 CInner *fg_Heap() { return new CInner(fg_CopyD(CInner(&t_Plain))); } // W (not reported by e2f688c08a3c)

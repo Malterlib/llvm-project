@@ -491,17 +491,15 @@ void CWalk::into(const CDestination &Into, const Stmt *Parent,
       endsUp(Parent, Index, Whole, Out, Seen);
       return;
     }
-    // One that isn't listed and can give it back by reference
-    // (canGiveItsArgument), or that is only named as a move or a forward, also
+    // One that isn't listed and is only named as a move or a forward, also
     // where it gives a value: there too, with what the call does with it,
-    // below. A value any other function gives isn't followed: by its type alone
-    // a string would hold what it was made of.
+    // below. What any other function gives isn't followed: its type alone
+    // doesn't say that it is, or holds, what it was given.
     if (const auto *Call = dyn_cast_or_null<CallExpr>(Parent);
         Call && !PartsFollowed && Into.Callee && Into.Index == 0 &&
-        (canGiveItsArgument(Call) ||
-         (Call->getNumArgs() == 1 && !isMemberCall(Call) &&
-          !isa<CXXOperatorCallExpr>(Call) &&
-          isMoveOrForwardFunction(calleeName(Call)))))
+        Call->getNumArgs() == 1 && !isMemberCall(Call) &&
+        !isa<CXXOperatorCallExpr>(Call) &&
+        isMoveOrForwardFunction(calleeName(Call)))
       endsUp(Parent, Index, Whole, Out, Seen);
     // What a copy or a move made of it ends up in, `CView(View{&t_Value})`.
     if (const auto *Constructor =

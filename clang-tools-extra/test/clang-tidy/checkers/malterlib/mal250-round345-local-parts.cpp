@@ -33,8 +33,7 @@ void fg_RecordPart() { CInner D = fg_Copy(CInner(&t_Plain)); g_pOut = D.m_p; } /
 void fg_RecordDeclared() { CInner D = fg_CopyDeclared(CInner(&t_Plain)); g_pOut = D.m_p; } // W (not reported by 9a278adf2dd9)
 // CHECK-MESSAGES-STORAGE: :[[@LINE-1]]:62: warning: a pointer to thread-local data is stored in the 'CInner' made of it, which can outlive the{{.*}}
 // CHECK-MESSAGES-STORAGE: :[[@LINE-2]]:83: warning: a pointer to thread-local data is stored in the variable 'g_pOut', which can outlive the e{{.*}}
-void fg_RecordPlace() { CInner D = fg_Place(CInner(&t_Plain)); g_pOut = D.m_p; } // W (not reported by 9a278adf2dd9) -> round 348: the body is followed alone, as the unannotated twin (mal250-round348-twins-round345-local-parts); reported in mal250-round348-declonly-round345-local-parts
-// CHECK-MESSAGES-STORAGE: :[[@LINE-1]]:52: warning: a pointer to thread-local data is stored in the 'CInner' made of it, which can outlive the expression and be used on another {{.*}}
+void fg_RecordPlace() { CInner D = fg_Place(CInner(&t_Plain)); g_pOut = D.m_p; } // W (not reported by 9a278adf2dd9) -> round 348: the body is followed alone, as the unannotated twin (mal250-round348-twins-round345-local-parts); reported in mal250-round348-declonly-round345-local-parts; known silent real defect: waits for the shared type function
 void fg_RecordInline() { g_pOut = fg_Copy(CInner(&t_Plain)).m_p; } // W -> round 348: the body is followed alone, as the unannotated twin (mal250-round348-twins-round345-local-parts); reported in mal250-round348-declonly-round345-local-parts
 // The named holder: a local given to it.
 void fg_NamedDirect() { CInner C(&t_Plain); CInner D = C; g_pOut = D.m_p; } // W

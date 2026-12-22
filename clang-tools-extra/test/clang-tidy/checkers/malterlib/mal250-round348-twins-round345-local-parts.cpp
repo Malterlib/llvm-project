@@ -36,7 +36,7 @@ CInner const &fg_Place(DMibReturnsPart() CInner const &_Inner) { return _Inner; 
 void fg_RecordDirect() { CInner D = CInner(&t_Plain); g_pOut = D.m_p; } // W
 void fg_RecordPart() { CInner D = fg_Copy(CInner(&t_Plain)); g_pOut = D.m_p; } // W (not reported by 9a278adf2dd9)
 void fg_RecordDeclared() { CInner D = fg_CopyDeclared(CInner(&t_Plain)); g_pOut = D.m_p; } // W (not reported by 9a278adf2dd9)
-void fg_RecordPlace() { CInner D = fg_Place(CInner(&t_Plain)); g_pOut = D.m_p; } // W (not reported by 9a278adf2dd9)
+void fg_RecordPlace() { CInner D = fg_Place(CInner(&t_Plain)); g_pOut = D.m_p; } // W (not reported by 9a278adf2dd9); known silent real defect: waits for the shared type function
 void fg_RecordInline() { g_pOut = fg_Copy(CInner(&t_Plain)).m_p; } // W
 // The named holder: a local given to it.
 void fg_NamedDirect() { CInner C(&t_Plain); CInner D = C; g_pOut = D.m_p; } // W
