@@ -1,4 +1,5 @@
 // RUN: %check_clang_tidy -std=c++20-or-later %s malterlib-runs-to-completion,malterlib-coroutine-reference-capture,malterlib-coroutine-reference-parameter,malterlib-coroutine-unsafe-this %t -- -config="{CheckOptions: {malterlib.OptionsFile: '%S/Inputs/ClangTidyOptions.yaml'}}" -- -I %S/Inputs
+// RUN: %python %S/Inputs/run-with-time-limit.py 100 clang-tidy %s '-checks=-*,malterlib-actor-phase' "-config={CheckOptions: {malterlib.OptionsFile: '%S/Inputs/ClangTidyOptions.yaml'}}" -- -std=c++20 -I %S/Inputs -Wno-everything > %t.phase
 
 #include "malterlib-runs-to-completion.h"
 #include "malterlib-actor-phase.h"

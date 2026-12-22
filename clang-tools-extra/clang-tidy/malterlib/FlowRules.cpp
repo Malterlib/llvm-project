@@ -10246,6 +10246,7 @@ CVerification::holderUse(const CInstruction &Instruction,
         Operator->getNumArgs() > 0)
       Object = Operator->getArg(0);
   }
+  bool bOtherName = false;
   for (int Depth = 0; Object && Depth < 16; ++Depth) {
     Object = Object->IgnoreParenImpCasts();
     if (const auto *Unary = dyn_cast<UnaryOperator>(Object);
@@ -10257,10 +10258,14 @@ CVerification::holderUse(const CInstruction &Instruction,
     const auto *Name = dyn_cast<DeclRefExpr>(Object);
     const auto *Variable = Name ? dyn_cast<VarDecl>(Name->getDecl()) : nullptr;
     if (Variable == Parameter)
-      return EHolderUse::CalledOnIt;
+      // (By another name of it, whose uses are told where it is made: when
+      // something else than a call lets the holder leave, it may be this one.)
+      return bOtherName && Leaving.contains(nullptr) ? EHolderUse::NotOne
+                                                     : EHolderUse::CalledOnIt;
     if (!Variable || isa<ParmVarDecl>(Variable) ||
         !Variable->getType()->isReferenceType())
       break;
+    bOtherName = true;
     Object = Variable->getInit();
   }
   return EHolderUse::NotOne;
@@ -19714,9 +19719,11 @@ static bool localRootWrittenOnce(ERootKind Kind, const Decl *Owner,
     if (const auto *Declared = dyn_cast<DeclStmt>(Each))
       for (const Decl *One : Declared->decls())
         if (const auto *Variable = dyn_cast<VarDecl>(One)) {
+          // (Its initializer is a child of the statement: pushed below, once.
+          // Twice doubled the time for each closure held in a local of
+          // another.)
           if (Named(Variable) || Holder(Variable->getType()))
             return true;
-          Work.push_back(Variable->getInit());
         }
     if (const auto *E = dyn_cast<Expr>(Each)) {
       if (Holder(E->getType()))

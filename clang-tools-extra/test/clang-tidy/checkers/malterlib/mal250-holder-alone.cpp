@@ -72,12 +72,10 @@ void l05() { CD L; CNd C; g_pLink = &C.f_Link(); IND; } // W stored by its gette
 // CHECK-MESSAGES: :[[@LINE-3]]:50: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that captures it){{.*}}
 void l06() { CD L; CNd C; g_n = C.m_n; IND; g_n = C.f_N(); } // C numbers read
 // 4 constructors declared to keep it
-void k01() { CD L; CV C; CKG g(C); INS; } // W keeps a reference, declared
-// CHECK-MESSAGES: :[[@LINE-1]]:36: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that captures it){{.*}}
+void k01() { CD L; CV C; CKG g(C); INS; } // C declared, kept by a local that ends first (R121)
 void k02() { CD L; CV C; CKGP g(&C); INS; } // W a pointer, declared
 // CHECK-MESSAGES: :[[@LINE-1]]:38: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that captures it){{.*}}
-void k03() { CD L; CV C; INS; CKG g(C); } // W after
-// CHECK-MESSAGES: :[[@LINE-1]]:26: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that captures it){{.*}}
+void k03() { CD L; CV C; INS; CKG g(C); } // C declared, kept by a local that ends first (R121)
 // 5 what the holder itself keeps is given the content
 void c01() { CD L; CCb C; C.f_SetCb([](CFo &f) { g_f = f; }); IND; C.f_Run(); } // W its callback stores it
 // CHECK-MESSAGES: :[[@LINE-1]]:63: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that captures it){{.*}}
