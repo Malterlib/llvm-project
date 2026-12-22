@@ -1,7 +1,7 @@
-// RUN: %check_clang_tidy -std=c++23-or-later %s malterlib-actor-phase %t -- -config="{CheckOptions: {malterlib.OptionsFile: '%S/Inputs/ClangTidyOptions.yaml'}}" -- -I %S/Inputs
+// RUN: %check_clang_tidy -std=c++23-or-later %s malterlib-actor-phase %t -- -config="{CheckOptions: {malterlib.OptionsFile: '%S/Inputs/ClangTidyOptions.yaml', MoveFunctions: '::NProject::fg_Move', ForwardFunctions: '::NProject::fg_Forward', ExchangeFunctions: '::NProject::fg_Exchange', SwapFunctions: '::NProject::fg_Swap'}}" -- -I %S/Inputs
 
-// A project's own move, forward, exchange and swap functions, of a namespace of its own, are what the options file lists
-// (MoveFunctions, ForwardFunctions, ExchangeFunctions, SwapFunctions: here `fg_Move` ... by their bare names): ONE
+// A project's own move, forward, exchange and swap functions, of a namespace of its own, are what the options list
+// (MoveFunctions, ForwardFunctions, ExchangeFunctions, SwapFunctions: here `::NProject::fg_Move` ..., qualified): ONE
 // predicate for each, read by every rule, so they act as the framework's do. A move alone moves nothing (D8); what is
 // made of it (a move construction or assignment from it) is the event; a forward keeps the designation of its argument
 // (D15); a swap and an exchange act on what they are given. A function that no list names is a boundary.

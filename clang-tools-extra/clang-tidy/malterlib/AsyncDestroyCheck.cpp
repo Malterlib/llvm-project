@@ -1282,7 +1282,7 @@ void AsyncDestroyCheck::checkAsyncDestroy(const CallExpr *Call,
         for (const CNameList *List :
              {&Names.MoveOrForwardFunctions, &Names.SwapFunctions,
               &Names.ExchangeFunctions})
-          llvm::append_range(Moving, namesOf(List->names()));
+          llvm::append_range(Moving, lastNamesOf(List->names()));
         return Moving;
       }());
       // Also through local references to it, `auto &Alias = Cleanup`, also

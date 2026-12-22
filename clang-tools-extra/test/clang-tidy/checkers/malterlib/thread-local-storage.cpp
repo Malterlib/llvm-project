@@ -4,6 +4,15 @@
 
 #include "malterlib-actor-phase.h"
 
+namespace NMib {
+template <typename t_CType> t_CType &&fg_Move(t_CType &_Value) {
+  return static_cast<t_CType &&>(_Value);
+}
+template <typename t_CType, typename t_CArgument>
+t_CType &&fg_Forward(t_CArgument &_Value) {
+  return static_cast<t_CType &&>(_Value);
+}
+}
 namespace NThreadLocals {
 TCFuture<int> fg_Work();
 TCFuture<int> fg_Index();
@@ -70,9 +79,7 @@ CSystemThreadLocal &fg_SystemThreadLocal();
 // Of the thread named, not of the thread that calls it.
 CSystemThreadLocal &fg_SystemThreadLocal(int _ThreadID);
 
-template <typename t_CType> t_CType &&fg_Move(t_CType &_Value) {
-  return static_cast<t_CType &&>(_Value);
-}
+using ::NMib::fg_Move;
 void fg_Throws();
 int fg_ReadPointer(int *const &_pValue);
 int fg_ReadAddress(int *_pValue);
@@ -3318,10 +3325,7 @@ inline TCFuture<int> fg_R112GuardInTry(bool _bRun) {
 // Round 113: a closure given to what only calls it, also through what only
 // gives it back; not what is loaded of what a holder refers to; what a local
 // holder is assigned, as what it is made with.
-template <typename t_CType, typename t_CArgument>
-t_CType &&fg_Forward(t_CArgument &_Value) {
-  return static_cast<t_CType &&>(_Value);
-}
+using ::NMib::fg_Forward;
 template <typename t_CValue, unsigned t_Size, typename t_FFunction>
 void fg_R113ForEach(t_CValue (&_Items)[t_Size], t_FFunction &&_fFunction) {
   for (t_CValue &Item : _Items)

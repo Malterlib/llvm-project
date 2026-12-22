@@ -1409,10 +1409,12 @@ static unsigned forwardedKeeping(const FunctionDecl *Function,
       const auto *Forward = dyn_cast<CallExpr>(Parent);
       const FunctionDecl *Forwarder =
           Forward ? Forward->getDirectCallee() : nullptr;
+      // (One that isn't listed too, where it can give it back: what the
+      // target does with it is what the caller is told.)
       if (!Forwarder || Forward->getNumArgs() != 1 ||
           Forward->getArg(0)->IgnoreParenImpCasts() != Use ||
           !(Forwarder->getBuiltinID() == Builtin::BIforward ||
-            isListedMoveOrForward(Forwarder)))
+            canGiveItsArgument(Forward)))
         return 0;
       Forwarded = Forward;
       break;

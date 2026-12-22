@@ -4778,10 +4778,17 @@ static CEscapes escapesOf(const FunctionDecl *Function,
         Effect.Into.Kind == EDestination::Parameter && Effect.Into.Callee &&
         (Effect.Into.Callee->getReturnType()->isReferenceType() ||
          Effect.Into.Callee->getReturnType()->isPointerType()) &&
-        !(Call && givesItsArgument(Call)) && !copiedFrom(S, Context) &&
+        !(Call && givesItsArgument(Call)) &&
+        !copiedFrom(S, Context) &&
         !(Effect.Into.Callee->getIdentifier() &&
           isExchangeFunction(identifierTextOf(Effect.Into.Callee))) &&
-        !DroppedResult(S, In);
+        !DroppedResult(S, In) &&
+        // (Nor of a project's own move or forward, by its name, whose reference
+        // is only copied at once, `[pKeep = NOwn::fg_Move(pJob)]`: nothing has
+        // it after that. A function of any other name may have changed the
+        // operand, which only this tells.)
+        !(Call && mayGiveUnseen(Call) &&
+          isMoveOrForwardFunction(calleeName(Call)) && CopiedOnly(S, In));
     // Nor what `co_return` gives, past which the function doesn't run.
     const bool Result = Effect.Into.Kind == EDestination::Return &&
                         effectsOf(S, Context).Statement == EStatement::Coreturn;
@@ -10027,6 +10034,13 @@ void CProvenance::step(
             Next(Operand, AtLevel, Part);
           break;
         }
+        // One that isn't listed and can't be seen may give it, or another: for
+        // a walk that asks what it may be (setMayGiveBack).
+        if (bMayGiveBack && mayGiveUnseen(Call)) {
+          Next(Operand, AtLevel, Part);
+          Next(nullptr, AtLevel, /*Part=*/true);
+          break;
+        }
         if (const Expr *Kept = keptPointerArgument(Call)) {
           if (Kept == Operand)
             Next(Operand, AtLevel, Part);
@@ -10050,11 +10064,8 @@ void CProvenance::step(
           const auto *Parameter =
               dyn_cast_or_null<ParmVarDecl>(Effect.Into.Declaration);
           const QualType Result = Call->getCallReturnType(Context);
-          if (!Parameter || Result.isNull() ||
-              !canReferBack(Result, Context) || returnsNew(Of.Callee) ||
-              returnsGivenThreadLocal(Of.Callee) ||
-              notGivenBackParameter(Of.Callee, Effect.Into.Index) ||
-              !walkParts(Call, Context).empty())
+          if (!Parameter ||
+              !resultMayBeArgument(Call, Of.Callee, Effect.Into.Index, Context))
             break;
           const bool Held = !Call->isGLValue() && !Result->isPointerType();
           if (Held && AtLevel == 0)
@@ -10064,8 +10075,11 @@ void CProvenance::step(
           const QualType Given = Type.getNonReferenceType();
           unsigned Level = Pointed;
           if (Type->isReferenceType()) {
-            // What a reference to a pointer is bound to holds the pointer.
-            if (Given->isPointerType())
+            // What a reference to a pointer is bound to holds the pointer;
+            // one it gives back is that one.
+            if (Given->isPointerType() &&
+                !(Call->isGLValue() &&
+                  Result.getNonReferenceType()->isPointerType()))
               Level = Pointed + 1;
           } else if (Type->isPointerType()) {
             // What it points to.
@@ -10078,6 +10092,10 @@ void CProvenance::step(
           Taking(EProject::Element);
           Next(Operand, Level, /*Part=*/true);
           Taking(EProject::None);
+          // (And as it is, not a part of it, by the types: what is taken of
+          // what the call gives is taken of it.)
+          if (mayGiveUnseen(Call))
+            Next(Operand, AtLevel, Part);
           // What it gives may also be what can't be told, as before: a way
           // that ends there (no proof through it).
           Next(nullptr, AtLevel, /*Part=*/true);

@@ -81,7 +81,7 @@ namespace NCopies
 		void f_Vector() { auto Copy = mp_Vector; (void)Copy; } // C
 
 		void f_Moved() { auto Taken = fg_Move(mp_Map); (void)Taken; } // W
-// CHECK-MESSAGES: :[[@LINE-1]]:33: warning: 'mp_Map' is declared to lose entries only in Destroy, but it is moved from here without the authority of those phases on its own object (names rule N1e)
+// CHECK-MESSAGES: :[[@LINE-1]]:41: warning: 'mp_Map' is declared to lose entries only in Destroy, but it is given here by non-const reference or pointer to 'fg_Move', whose parameter '_Value', which doesn't declare it DMibActorEntries; declare it, or hand it on explicitly b{{.*}}
 		void f_MovedCast() { CMap Taken(static_cast<CMap &&>(mp_Map)); (void)Taken; } // W
 // CHECK-MESSAGES: :[[@LINE-1]]:29: warning: 'mp_Map' is declared to lose entries only in Destroy, but it is moved from here without the authority of those phases on its own object (names rule N1e)
 		void f_MoveAssigned(CMap &_Out) { _Out = static_cast<CMap &&>(mp_Map); } // W

@@ -320,6 +320,17 @@ inline std::vector<std::string> namesOf(llvm::ArrayRef<StringRef> Names) {
   return std::vector<std::string>(Names.begin(), Names.end());
 }
 
+/// The last component of each of \p Names: every function of the name, for what
+/// is reported when a function MAY do it (moves, swaps or exchanges what it is
+/// given). What is trusted is matched as written.
+inline std::vector<std::string>
+lastNamesOf(llvm::ArrayRef<StringRef> Names) {
+  std::vector<std::string> Last;
+  for (const StringRef Name : Names)
+    Last.push_back(Name.substr(Name.rfind(':') + 1).str());
+  return Last;
+}
+
 /// Matches a declaration named one of \p Names as isNamedAs has it: the
 /// module's `hasName` / `hasAnyName`, which never prints a name.
 AST_MATCHER_P(NamedDecl, hasIdentifierName, std::vector<std::string>, Names) {

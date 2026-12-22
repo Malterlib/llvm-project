@@ -1164,6 +1164,10 @@ public:
   // can refer, as a part of that (the walk of the thread-local checks);
   // else only what its declaration tells is followed (the default).
   void setUnseenArguments(bool Arguments) { bUnseenArguments = Arguments; }
+  /// Follows what a function that isn't listed and can't be seen may give back
+  /// (mayGiveUnseen) to what it is given too, besides an end that can't be told:
+  /// what it gives can be another.
+  void setMayGiveBack(bool May) { bMayGiveBack = May; }
 
   // How a call declared DMibReturnsPart is followed: its parts on top of
   // the walk from before this work, its parts as well as what its bodies
@@ -1201,6 +1205,7 @@ private:
   bool bStopAtEnd = false;
   bool bUnseenObjectPart = true;
   bool bUnseenArguments = false;
+  bool bMayGiveBack = false;
   EParts Parts = EParts::OnTop;
   // Where the slot step reads next is read, the last read of the way (CReads).
   mutable const Stmt *ReadAt = nullptr;

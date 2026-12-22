@@ -590,7 +590,7 @@ void ActorPhaseCheck::registerMatchers(MatchFinder *Finder) {
   Finder->addMatcher(
       callExpr(
           argumentCountIs(2),
-          callee(functionDecl(hasIdentifierName(namesOf(vocabulary().SwapFunctions.names())))),
+          callee(functionDecl(hasIdentifierName(lastNamesOf(vocabulary().SwapFunctions.names())))),
           unless(isInUnevaluatedContext()))
           .bind("swap"),
       this);
@@ -606,7 +606,7 @@ void ActorPhaseCheck::registerMatchers(MatchFinder *Finder) {
   Finder->addMatcher(
       callExpr(argumentCountIs(2),
                callee(functionDecl(
-                   hasIdentifierName(namesOf(vocabulary().ExchangeFunctions.names())))),
+                   hasIdentifierName(lastNamesOf(vocabulary().ExchangeFunctions.names())))),
                unless(isInUnevaluatedContext()))
           .bind("exchange"),
       this);

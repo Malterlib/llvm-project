@@ -11080,10 +11080,10 @@ static bool onlyReadsLocal(const Expr *Name, ASTContext &Context,
       return Cast->getCastKind() == CK_NoOp &&
              onlyReadsLocal(Cast, Context, Depth + 1);
     }
-    // A recognised move or forward gives it back.
+    // A recognised move or forward gives it back (by its declaration: a
+    // function that only has the name can do anything).
     if (const auto *Call = dyn_cast<CallExpr>(Above);
-        Call && Call->getNumArgs() == 1 && Call->getArg(0) == At &&
-        isMoveOrForwardFunction(calleeName(Call)))
+        Call && isRecognisedMoveOrForward(Call) && Call->getArg(0) == At)
       return onlyReadsLocal(Call, Context, Depth + 1);
     const auto *Cast = dyn_cast<ExplicitCastExpr>(Above);
     return Cast && Cast->getCastKind() == CK_ToVoid;

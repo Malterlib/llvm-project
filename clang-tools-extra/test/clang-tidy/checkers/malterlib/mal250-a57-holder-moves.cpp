@@ -9,12 +9,17 @@
 
 #include "malterlib-actor-phase.h"
 
-namespace NHolderMoves
+namespace NMib
 {
 	template <typename t_CType>
 	t_CType &&fg_Move(t_CType &_Value);
 	template <typename t_CType>
 	t_CType &&fg_Move(t_CType &&_Value);
+}
+
+namespace NHolderMoves
+{
+	using NMib::fg_Move;
 
 	using CMap = NMib::NContainer::TCMap<int, int>;
 	bool fg_Cond();

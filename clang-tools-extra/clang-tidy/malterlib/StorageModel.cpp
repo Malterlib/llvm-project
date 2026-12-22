@@ -1112,6 +1112,7 @@ CStorageRoots storageRootsOf(const Expr *E, ASTContext &Context,
   CProvenance Walk(Context);
   // What a body that can't be seen gives is told below.
   Walk.setUnseenObjectPart(false);
+  Walk.setMayGiveBack(true);
   // What can't be told is anchored by the type of what \p E refers to.
   const std::optional<CAnchor> StartAnchor = referentAnchorAt(E, Level);
   // Each walk is of what a way reaches that is followed by itself, not deeper

@@ -9673,8 +9673,7 @@ private:
           const Expr *Called =
               skipWrappers(Safe->getArg(0))->IgnoreParenImpCasts();
           if (const auto *Move = dyn_cast<CallExpr>(Called);
-              Move && Move->getNumArgs() == 1 &&
-              isMoveOrForwardFunction(calleeName(Move)))
+              Move && canGiveItsArgument(Move))
             Called = Move->getArg(0);
           if (const LambdaExpr *Lambda = calledLambda(Called)) {
             CalledSafe = Lambda;
@@ -9682,8 +9681,7 @@ private:
           }
         }
         if (const auto *Move = dyn_cast<CallExpr>(Operand);
-            Move && Move->getNumArgs() == 1 &&
-            isMoveOrForwardFunction(calleeName(Move))) {
+            Move && canGiveItsArgument(Move)) {
           Operand = skipWrappers(Move->getArg(0))->IgnoreParenImpCasts();
           continue;
         }

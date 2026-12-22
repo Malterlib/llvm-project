@@ -7,6 +7,7 @@
 //===----------------------------------------------------------------------===//
 
 #include "ContinueRunningOnActorCheck.h"
+#include "AnnotationVerifier.h"
 #include "CheckedAccess.h"
 #include "../utils/OptionsUtils.h"
 #include "ActorAnnotations.h"
@@ -457,8 +458,7 @@ public:
       // `static_cast<decltype(Switch) &&>(Switch)`.
       for (int Level = 0; Level < 8; ++Level)
         if (const auto *Move = dyn_cast<CallExpr>(Inner);
-            Move && Move->getNumArgs() == 1 &&
-            isMoveOrForwardFunction(calleeName(Move)))
+            Move && isRecognisedMoveOrForward(Move))
           Inner = skipWrappers(Move->getArg(0))->IgnoreParenImpCasts();
         else if (const auto *Cast = dyn_cast<ExplicitCastExpr>(Inner);
                  Cast && Cast->isGLValue() &&
@@ -488,7 +488,7 @@ public:
         // it switches to.
         if (const CallExpr *Move = asCallTo(
                 Local->getInit(), vocabulary().MoveOrForwardFunctions.names());
-            Move && Move->getNumArgs() == 1 &&
+            Move && isRecognisedMoveOrForward(Move) &&
             isTransferOwnership(
                 Move->getArg(0)->getType().getNonReferenceType()))
           return switchOf(Move->getArg(0));

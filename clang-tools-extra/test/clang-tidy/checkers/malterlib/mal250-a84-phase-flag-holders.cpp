@@ -12,14 +12,19 @@
 // W: reported, C: not.
 #include "malterlib-actor-phase.h"
 
-void *operator new(decltype(sizeof(0)) _Size, void *_pWhere) noexcept;
-
-namespace NFlagHolders
+namespace NMib
 {
 	template <typename t_CType>
 	t_CType &&fg_Move(t_CType &_Value);
 	template <typename t_CType>
 	t_CType &&fg_Move(t_CType &&_Value);
+}
+
+void *operator new(decltype(sizeof(0)) _Size, void *_pWhere) noexcept;
+
+namespace NFlagHolders
+{
+	using NMib::fg_Move;
 
 	struct CFlagged
 	{

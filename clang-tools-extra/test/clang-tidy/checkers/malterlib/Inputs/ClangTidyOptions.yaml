@@ -15,26 +15,27 @@
 # plain name, like MoveFunctions, applies to every check; one of a check,
 # malterlib-no-zero-bit-scan.Functions, to that check only.
 
-# The functions that move what they are given, by unqualified name.
+# The functions that move what they are given. Qualified, here and in the lists
+# below: a plain name is any function of that name.
 MoveFunctions:
-  - fg_Move
+  - ::NMib::fg_Move
 # The functions that forward what they are given.
 ForwardFunctions:
-  - fg_Forward
+  - ::NMib::fg_Forward
 # The functions that set a value and give the one it had.
 ExchangeFunctions:
-  - fg_Exchange
+  - ::NMib::fg_Exchange
 # The function objects that call what they are made of where they are called,
 # before the call returns.
 SynchronousFunctionTypes:
   - TCFunction
 # The functions that swap two values.
 SwapFunctions:
-  - fg_Swap
-  - fg_Swap2
+  - ::NMib::fg_Swap
+  - ::NMib::fg_Swap2
 # The functions that give a copy of what they are given.
 CopyFunctions:
-  - fg_TempCopy
+  - ::NMib::fg_TempCopy
 
 # The functions and types that keep a closure alive while they run it, or that
 # only run it on an actor: what the closure of a lambda coroutine that uses its

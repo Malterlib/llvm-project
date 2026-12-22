@@ -44,7 +44,7 @@ of names, each written as a sequence or joined by ``;``:
 .. code-block:: yaml
 
   MoveFunctions:
-    - fg_Move
+    - ::NMib::fg_Move
   malterlib-no-zero-bit-scan.CheckMacros: 'DMibCheck;DMibFastCheck'
 
 A list edits the one built in: a name adds one, ``-Name`` removes one, and
@@ -70,7 +70,7 @@ check:
   ``SwapFunctions`` and ``CopyFunctions``: the functions that move, forward,
   exchange, swap or copy what they are given. Built in are ``::std::move``
   and ``::NMib::fg_Move``, ``::std::forward`` and ``::NMib::fg_Forward``,
-  ``exchange`` and ``swap``. An entry is matched as written by
+  ``::std::exchange`` and ``::std::swap``. An entry is matched as written by
   ``malterlib-actor-phase``'s phase rule: a qualified one names that function,
   a plain one every function of that name (the configuration's trust: qualify
   the entries to rule that out); the other checks match by the plain name,

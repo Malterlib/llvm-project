@@ -4378,8 +4378,7 @@ static UsePlace usePlace(const Stmt *Use, const CParents &Parents,
         (Conditional->isGLValue() || Conditional->getType()->isPointerType()))
       continue;
     if (const auto *Forward = dyn_cast<CallExpr>(Parent);
-        Forward && Forward->getNumArgs() == 1 && Forward->isGLValue() &&
-        isMoveOrForwardFunction(calleeName(Forward)))
+        Forward && canGiveItsArgument(Forward))
       continue;
     if (const auto *Address = dyn_cast<UnaryOperator>(Parent);
         Address && Address->getOpcode() == UO_AddrOf)
@@ -9583,10 +9582,10 @@ static bool isUnchangedWrapper(const VarDecl *Variable) {
         Allowed.insert(Ref);
     }
     bool visitCall(CallExpr *Call) {
-      if (const CallExpr *Move =
-              asCallTo(Call, vocabulary().MoveFunctions.names());
-          Move && Move->getNumArgs() == 1)
-        allow(Move->getArg(0));
+      // (One that isn't listed too: that the wrapper may still hold the lambda
+      // it is made with is what is reported.)
+      if (canGiveItsArgument(Call))
+        allow(Call->getArg(0));
       // Given to fg_CallSafe, which copies or moves it to call it.
       if (calleeName(Call).starts_with("fg_CallSafe"))
         for (const Expr *Argument : Call->arguments())
@@ -11377,6 +11376,13 @@ bool isCapturedAliasOfThis(const VarDecl *Variable, bool OwnObject) {
     return false;
   if (OwnObject)
     return refersToOwnObject(Variable->getInit(), &Variable->getASTContext());
+  // Given back by a function that isn't listed, which may give what it is
+  // given (mayGiveUnseen), `[pMoved = NOwn::fg_Move(pThis)]`.
+  if (const auto *Call = dyn_cast<CallExpr>(
+          skipWrappers(Variable->getInit())->IgnoreParenImpCasts());
+      Call && mayGiveUnseen(Call) &&
+      refersToThis(Call->getArg(0), Variable->getASTContext()))
+    return true;
   // Also a pointer or reference into it, `[pValue = &m_Value]`, which is of
   // the object, through its members and the elements of its arrays.
   // Not a copy of the value of a pointer member, `[pData = m_pData]`, which
@@ -11872,8 +11878,7 @@ handleObjectsUncached(const std::pair<const Expr *, ASTContext *> &Key) {
   }
   // Moved, `fg_Move(ThisActor)`, or forwarded, it is the handle it moves.
   if (const auto *Move = dyn_cast<CallExpr>(Inner);
-      Move && Move->getNumArgs() == 1 &&
-      isMoveOrForwardFunction(calleeName(Move))) {
+      Move && isRecognisedMoveOrForward(Move)) {
     Add(Move->getArg(0));
     return Found;
   }
@@ -14320,10 +14325,17 @@ static EStatic loadedStatic(const Expr *Loaded, ASTContext &Context, int Depth) 
       return loadedStatic(Address->getSubExpr(), Context, Depth + 1);
   if (const auto *Member = dyn_cast<MemberExpr>(Loaded))
     return staticStorageAt(Member, Context) ? EStatic::Static : EStatic::None;
-  // An element of an array of pointers declared so.
+  // An element of an array of pointers declared so: each step is into an array
+  // (its decay), never through a pointer an element holds, `mp_apT[0][1]`: what
+  // is there isn't declared.
   if (const Expr *Array = Loaded; isa<ArraySubscriptExpr>(Array)) {
-    while (const auto *Element = dyn_cast<ArraySubscriptExpr>(Array))
-      Array = Element->getBase()->IgnoreParenImpCasts();
+    while (const auto *Element = dyn_cast<ArraySubscriptExpr>(Array)) {
+      const auto *Decay =
+          dyn_cast<ImplicitCastExpr>(Element->getBase()->IgnoreParens());
+      if (!Decay || Decay->getCastKind() != CK_ArrayToPointerDecay)
+        return EStatic::None;
+      Array = Decay->getSubExpr()->IgnoreParens();
+    }
     return staticStorageArray(namedAt(Array, Context)) &&
                    !beforeItsValue(Array, Context)
                ? EStatic::Static
@@ -14780,12 +14792,44 @@ bindActorCallArguments(const CallExpr *Call,
   return Target;
 }
 
+bool canGiveItsArgument(const CallExpr *Call) {
+  if (isRecognisedMoveOrForward(Call))
+    return true;
+  // (A static member function too: only what is called on an object can give
+  // that instead.)
+  const FunctionDecl *Callee = Call->getDirectCallee();
+  const auto *Method = dyn_cast_or_null<CXXMethodDecl>(Callee);
+  return Callee && (!Method || Method->isStatic()) && Call->getNumArgs() == 1 &&
+         Callee->getNumParams() == 1 && Call->isGLValue() &&
+         Callee->getParamDecl(0)->getType()->isReferenceType() &&
+         !notGivenBackParameter(Callee, 0) && !returnsGivenThreadLocal(Callee) &&
+         Call->getType().getCanonicalType().getUnqualifiedType() ==
+             Call->getArg(0)->getType().getCanonicalType().getUnqualifiedType();
+}
+
+bool mayGiveUnseen(const CallExpr *Call) {
+  return !givesItsArgument(Call) && canGiveItsArgument(Call) &&
+         !Call->getDirectCallee()->hasBody() &&
+         !returnsPartOfParameter(Call->getDirectCallee(), 0);
+}
+
+bool resultMayBeArgument(const CallExpr *Call, const FunctionDecl *Callee,
+                         unsigned iParameter, ASTContext &Context) {
+  if (!Callee || iParameter >= Callee->getNumParams())
+    return false;
+  const QualType Result = Call->getCallReturnType(Context);
+  return !Result.isNull() && canReferBack(Result, Context) &&
+         !returnsNew(Callee) && !returnsGivenThreadLocal(Callee) &&
+         !notGivenBackParameter(Callee, iParameter) &&
+         walkParts(Call, Context).empty();
+}
+
 bool givesItsArgument(const CallExpr *Call) {
   if (!Call || Call->getNumArgs() != 1 || isMemberCall(Call) ||
       isa<CXXOperatorCallExpr>(Call))
     return false;
   const FunctionDecl *Callee = Call->getDirectCallee();
-  return isAddressOfCall(Call) || isMoveOrForwardFunction(calleeName(Call)) ||
+  return isAddressOfCall(Call) || isRecognisedMoveOrForward(Call) ||
          (Callee && Callee->getBuiltinID() && returnsItsParameter(Callee));
 }
 
@@ -15375,6 +15419,10 @@ static CObjectStorage storageOf(const Expr *E, unsigned Level,
              returnsUntold(cast<CallExpr>(At), Effects, Level, Walk))) {
           Of.bUnknown = true;
           MayKeep(cast<CallExpr>(At), Effects);
+          // (What it gives may be what it is given, too.)
+          if (mayGiveUnseen(cast<CallExpr>(At)))
+            Merge(storageOf(cast<CallExpr>(At)->getArg(0), Level, IsObject,
+                            OwnAt, Context, Reached));
           return EReach::Root;
         }
         // What the constructor of an object keeps in it of what it is given

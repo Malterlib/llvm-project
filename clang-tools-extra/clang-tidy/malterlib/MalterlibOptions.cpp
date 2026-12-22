@@ -517,8 +517,8 @@ constexpr std::pair<llvm::StringLiteral, llvm::StringLiteral> BuiltInLists[] = {
     // rows match each entry as written.)
     {"MoveFunctions", "::std::move;::NMib::fg_Move"},
     {"ForwardFunctions", "::std::forward;::NMib::fg_Forward"},
-    {"ExchangeFunctions", "exchange"},
-    {"SwapFunctions", "swap"},
+    {"ExchangeFunctions", "::std::exchange"},
+    {"SwapFunctions", "::std::swap"},
     {"CopyFunctions", ""},
     {"SafeCallees", ""},
     {"BlockingCallees", ""},

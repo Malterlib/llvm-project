@@ -70,8 +70,9 @@ void fg_StCopyRecord() { CRef L{nullptr, &t_X}; CRef M = L; g_p = fg_Rec(M).m_q;
 // CHECK-MESSAGES-STORAGE: :[[@LINE-2]]:67: warning: a pointer to thread-local data is stored in the variable 'g_p', which can outlive the expression and be used o{{.*}}
 TCFuture<int> fg_CoCopyRecord() { CRef L{nullptr, &t_X}; CRef M = L; CPlain *p = fg_Rec(M).m_q; co_await fg_Suspend(); co_return p->m_Value; } // C: 1: the record form, a limit against the direct access (STATE.md "Declaration-only DMibReturnsPart: limits against the direct access"), its Plain twin silent too
 // CHECK-MESSAGES-STORAGE: :[[@LINE-1]]:51: warning: a pointer to thread-local data is stored in the member 'm_q', which can outlive the expression and be used on {{.*}}
-void fg_StCopyRecordPlain() { CRef L{nullptr, &t_X}; CRef M = L; g_p = fg_RecPlain(M).m_q; } // C: 1: the record form
+void fg_StCopyRecordPlain() { CRef L{nullptr, &t_X}; CRef M = L; g_p = fg_RecPlain(M).m_q; } // W: 1: the record form (an unseen callee may give back what it is given)
 // CHECK-MESSAGES-STORAGE: :[[@LINE-1]]:47: warning: a pointer to thread-local data is stored in the member 'm_q', which can outlive the expression and be used on {{.*}}
+// CHECK-MESSAGES-STORAGE: :[[@LINE-2]]:72: warning: a pointer to thread-local data is stored in the variable 'g_p', which can outlive the expression and be used on another threa{{.*}}
 TCFuture<int> fg_CoCopyRecordPlain() { CRef L{nullptr, &t_X}; CRef M = L; CPlain *p = fg_RecPlain(M).m_q; co_await fg_Suspend(); co_return p->m_Value; } // C: 1: the record form
 // CHECK-MESSAGES-STORAGE: :[[@LINE-1]]:56: warning: a pointer to thread-local data is stored in the member 'm_q', which can outlive the expression and be used on {{.*}}
 void fg_StCopyRecordDirect() { CRef L{nullptr, &t_X}; CRef M = L; g_p = M.m_q; } // W: 1: the record form

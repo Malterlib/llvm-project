@@ -7,6 +7,7 @@
 //===----------------------------------------------------------------------===//
 
 #include "CoroutineReferenceCaptureCheck.h"
+#include "AnnotationVerifier.h"
 #include "CheckedAccess.h"
 #include "RunsToCompletion.h"
 #include "CoroutineUtils.h"
@@ -39,8 +40,7 @@ static bool isAsyncDestroyArgument(const Expr *E, ASTContext &Context) {
     if (Parents.empty())
       return false;
     if (const auto *Call = Parents[0].get<CallExpr>()) {
-      if (Call->getNumArgs() == 1 &&
-          asCallTo(Call, vocabulary().MoveFunctions.names())) {
+      if (isRecognisedMoveOrForward(Call)) {
         Node = Parents[0];
         continue;
       }

@@ -3,7 +3,7 @@
 // What a closure in a later local holder captures of what an earlier local owner owns ends with that owner (7.5.2), while the
 // owner keeps it. W: reported, C: clean.
 #include "malterlib-actor-phase.h"
-template <typename T> struct TCUniquePointer { TCUniquePointer(T *_p = nullptr); TCUniquePointer(TCUniquePointer &&); ~TCUniquePointer(); TCUniquePointer &operator = (TCUniquePointer &&); T &operator * () const; T *operator -> () const; T *m_p; }; template <typename T> constexpr T &&fg_Move(T &_o) noexcept { return static_cast<T &&>(_o); }
+template <typename T> struct TCUniquePointer { TCUniquePointer(T *_p = nullptr); TCUniquePointer(TCUniquePointer &&); ~TCUniquePointer(); TCUniquePointer &operator = (TCUniquePointer &&); T &operator * () const; T *operator -> () const; T *m_p; }; namespace NMib { template <typename T> constexpr T &&fg_Move(T &_o) noexcept { return static_cast<T &&>(_o); } } using NMib::fg_Move;
 struct CFo { CFo(); template <typename F> CFo(DMibKeepsArgument F &&_f) : m_p(new auto(_f)) {} CFo(CFo const &); CFo(CFo &&); CFo(CFo &); CFo &operator = (CFo const &); ~CFo(); void operator () () const; explicit operator bool () const; void *m_p; };
 struct CQ { CQ(); ~CQ(); void f_Push(DMibKeepsArgument CFo &&_f); CFo f_Pop(); }; struct CIn { int m_n = 0; int m_a[2]; void f_Add(int); DMibReturnsPart() int &f_N(); int &f_U(); };
 extern bool g_b; TCUniquePointer<CIn> fg_MakeU(); TCUniquePointer<int> fg_MakeI(); inline TCUniquePointer<CIn> g_U;

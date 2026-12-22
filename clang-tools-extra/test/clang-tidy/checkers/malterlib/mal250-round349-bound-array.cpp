@@ -104,8 +104,10 @@ TCFuture<int> fg_CoScalarRefRead() { CPlain *s = &t_X; CPlain *&r = fg_SlotOf(s)
 // CHECK-MESSAGES-COROUTINE: :[[@LINE-1]]:131: warning: 'p' refers to thread-local data of the thread that ran before the suspension; the coroutine can resume on anot{{.*}}
 void fg_StScalarRefRead() { CPlain *s = &t_X; CPlain *&r = fg_SlotOf(s); CPlain *p = r; g_p = p; } // W: a scalar slot read through a reference
 // CHECK-MESSAGES-STORAGE: :[[@LINE-1]]:95: warning: a pointer to thread-local data is stored in the variable 'g_p', which can outlive the expression and be used o{{.*}}
-TCFuture<int> fg_CoScalarRefReadPlain() { CPlain *s = &t_X; CPlain *&r = fg_SlotPlain(s); CPlain *p = r; co_await fg_Suspend(); co_return p->m_Value; } // C: a scalar slot read through a reference
-void fg_StScalarRefReadPlain() { CPlain *s = &t_X; CPlain *&r = fg_SlotPlain(s); CPlain *p = r; g_p = p; } // C: a scalar slot read through a reference
+TCFuture<int> fg_CoScalarRefReadPlain() { CPlain *s = &t_X; CPlain *&r = fg_SlotPlain(s); CPlain *p = r; co_await fg_Suspend(); co_return p->m_Value; } // W: a scalar slot read through a reference (an unseen callee may give back what it is given)
+// CHECK-MESSAGES-COROUTINE: :[[@LINE-1]]:139: warning: 'p' refers to thread-local data of the thread that ran before the suspension; the coroutine can resume on another thread; get{{.*}}
+void fg_StScalarRefReadPlain() { CPlain *s = &t_X; CPlain *&r = fg_SlotPlain(s); CPlain *p = r; g_p = p; } // W: a scalar slot read through a reference (an unseen callee may give back what it is given)
+// CHECK-MESSAGES-STORAGE: :[[@LINE-1]]:103: warning: a pointer to thread-local data is stored in the variable 'g_p', which can outlive the expression and be used on another threa{{.*}}
 TCFuture<int> fg_CoScalarPtrWrite() { CPlain *s = &t_X; CPlain **pr = &fg_SlotOf(s); *pr = &g_Other; CPlain *p = s; co_await fg_Suspend(); co_return p->m_Value; } // W: a scalar slot: a weak update through a pointer
 // CHECK-MESSAGES-COROUTINE: :[[@LINE-1]]:150: warning: 'p' refers to thread-local data of the thread that ran before the suspension; the coroutine can resume on anot{{.*}}
 void fg_StScalarPtrWrite() { CPlain *s = &t_X; CPlain **pr = &fg_SlotOf(s); *pr = &g_Other; CPlain *p = s; g_p = p; } // W: a scalar slot: a weak update through a pointer

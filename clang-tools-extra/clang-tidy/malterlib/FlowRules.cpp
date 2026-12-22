@@ -3056,8 +3056,9 @@ public:
   bool leavesBeyond(unsigned Place, const CHolders &Holders) const;
   /// Whether \p Operand, given to a parameter that is a reference to an array
   /// of pointers declared DMibStaticStorage, is an array declared so, or one
-  /// made for the call each element of which is proven.
-  bool arrayProven(const COperand &Operand, CState &S);
+  /// made for the call each element of which is proven. \p iOperand: which
+  /// operand of the instruction visited it is.
+  bool arrayProven(const COperand &Operand, unsigned iOperand, CState &S);
   /// A place and the steps from it that are asked about, as a key.
   using CConstantAsk =
       std::pair<unsigned, std::vector<std::tuple<int, const void *, int>>>;
@@ -3088,11 +3089,17 @@ public:
   bool elementsReaching(unsigned Array, CState &S);
   bool bLocalArrays = false;
   llvm::DenseMap<unsigned, llvm::SmallVector<COperand, 2>> ArrayStores;
-  llvm::DenseMap<unsigned, llvm::SmallVector<std::pair<unsigned, unsigned>, 1>>
-      ArraysTakenAt;
-  /// Whether such an instruction can run before the one visited: what it is
-  /// given can change the array from then on.
-  bool arrayTakenBefore(unsigned Array);
+  struct CTakenAt {
+    unsigned Block;
+    unsigned Index;
+    /// The operand that names it, ~0u its target.
+    unsigned iOperand;
+  };
+  llvm::DenseMap<unsigned, llvm::SmallVector<CTakenAt, 1>> ArraysTakenAt;
+  /// Whether such an instruction can run before what the one visited does with
+  /// its operand \p iOperand: what it is given can change the array from then
+  /// on. The visited one's other operands too: a call runs with all of them.
+  bool arrayTakenBefore(unsigned Array, unsigned iOperand);
   llvm::DenseMap<unsigned, llvm::BitVector> ArrayTakenBefore;
   llvm::DenseMap<unsigned, bool> ProvenArrays;
   /// Of each element of a local array written at a known index or not, the
@@ -3760,9 +3767,36 @@ bool CVerification::pointsIntoArray(const COperand &Pointer,
         ArrayPointers[Each] = true;
     return bPoints;
   }
-  default:
+  // Any other result isn't told to be one.
+  case EOp::Call:
+  case EOp::Construct:
+  case EOp::Store:
+  case EOp::Ret:
+  case EOp::RampRet:
+  case EOp::Unknown:
+  case EOp::MkClosure:
+  case EOp::Compute:
+  case EOp::Field:
+  case EOp::Base:
+  case EOp::Element:
+  case EOp::Move:
+  case EOp::Deref:
+  case EOp::Coret:
+  case EOp::Throw:
+  case EOp::Suspend:
+  case EOp::Default:
+  case EOp::InitDone:
+  case EOp::Decl:
+  case EOp::Ends:
+  case EOp::Unwound:
+  case EOp::EndLife:
+  case EOp::Param:
+  case EOp::CatchParam:
+  case EOp::FormFn:
+  case EOp::Point:
     return false;
   }
+  return false;
 }
 
 bool CVerification::loadProven(const COperand &Designated, CState &S,
@@ -4497,7 +4531,7 @@ void CVerification::call(const CInstruction &Instruction, CState &S) {
     // A reference to an array of pointers declared so.
     if (Annotation == EAnnotation::StaticStorage &&
         staticStorageArray(Parameter)) {
-      prove(Annotation, arrayProven(Operand, S), Instruction, iOperand,
+      prove(Annotation, arrayProven(Operand, iOperand, S), Instruction, iOperand,
             Parameter);
       continue;
     }
@@ -4796,7 +4830,7 @@ void CVerification::indexLocalArrays() {
         break;
       default:
         if (const int Array = Named(Each.Target); Array >= 0)
-          ArraysTakenAt[Array].push_back({iBlock, iMade});
+          ArraysTakenAt[Array].push_back({iBlock, iMade, ~0u});
         break;
       }
       for (unsigned i = 0; i < Each.Operands.size(); ++i) {
@@ -4821,12 +4855,12 @@ void CVerification::indexLocalArrays() {
                 staticStorageArray(Callee->getParamDecl(i - Offset)),
                 Each.Op == EOp::Call && !Used.contains(Each.Result), IR,
                 CDefaultContracts(Types), Context, Types))
-          ArraysTakenAt[Array].push_back({iBlock, iMade});
+          ArraysTakenAt[Array].push_back({iBlock, iMade, i});
       }
     }
 }
 
-bool CVerification::arrayTakenBefore(unsigned Array) {
+bool CVerification::arrayTakenBefore(unsigned Array, unsigned iOperand) {
   const auto Taken = ArraysTakenAt.find(Array);
   if (Taken == ArraysTakenAt.end())
     return false;
@@ -4848,9 +4882,9 @@ bool CVerification::arrayTakenBefore(unsigned Array) {
           });
     };
     llvm::SmallVector<unsigned, 16> Work;
-    for (const auto &[Block, Index] : Taken->second)
-      if (!Ends(Block, Index))
-        Work.push_back(Block);
+    for (const CTakenAt &At : Taken->second)
+      if (!Ends(At.Block, At.Index))
+        Work.push_back(At.Block);
     while (!Work.empty())
       for (const CEdge &Edge : IR.Blocks[Work.pop_back_val()].Successors)
         if (Edge.Block < IR.Blocks.size() && !After[Edge.Block]) {
@@ -4860,12 +4894,15 @@ bool CVerification::arrayTakenBefore(unsigned Array) {
         }
   }
   return After[CurrentBlock] ||
-         llvm::any_of(Taken->second, [&](const auto &At) {
-           return At.first == CurrentBlock && At.second < CurrentIndex;
+         llvm::any_of(Taken->second, [&](const CTakenAt &At) {
+           return At.Block == CurrentBlock &&
+                  (At.Index < CurrentIndex ||
+                   (At.Index == CurrentIndex && At.iOperand != iOperand));
          });
 }
 
-bool CVerification::arrayProven(const COperand &Operand, CState &S) {
+bool CVerification::arrayProven(const COperand &Operand, unsigned iOperand,
+                                CState &S) {
   // An array declared so.
   llvm::SmallVector<const Decl *, 2> Named;
   Solver.namedDeclarations(Operand, Named);
@@ -4887,17 +4924,20 @@ bool CVerification::arrayProven(const COperand &Operand, CState &S) {
   if (staticArrayOf(Array) == Array.anchorDecl() && Array.Path.empty() &&
       Array.Root == ERoot::ParamReferent)
     return true;
-  // One made for the call, `fg_Make({&g_A, &g_B})`, or a local that nothing
-  // but its elements' loads and stores and such calls names: every store into
-  // an element of it proven (an element without one is null).
-  const auto *Variable = dyn_cast_or_null<VarDecl>(Array.anchorDecl());
+  // One of the function's own storage, whichever: first that nothing but its
+  // elements' loads and stores and calls it is lent to names it before; then
+  // every store into an element of it proven (an element without one is null).
   if (!Array.Path.empty())
     return false;
   indexLocalArrays();
-  if (!(Array.Root == ERoot::Temporary ||
-        (Array.Root == ERoot::Local && Variable &&
-         !isa<ParmVarDecl>(Variable) && Variable->hasInit() &&
-         !arrayTakenBefore(Operand.Id))))
+  if (arrayTakenBefore(Operand.Id, iOperand))
+    return false;
+  // One made for the call, `fg_Make({&g_A, &g_B})`, or that a reference
+  // extends, or a local.
+  const auto *Variable = dyn_cast_or_null<VarDecl>(Array.anchorDecl());
+  if (Array.Root != ERoot::Temporary &&
+      !(Array.Root == ERoot::Local && Variable &&
+        !isa<ParmVarDecl>(Variable) && Variable->hasInit()))
     return false;
   if (const auto Found = ProvenArrays.find(Operand.Id);
       Found != ProvenArrays.end())
@@ -19931,8 +19971,7 @@ bool CVerification::localClearedOf(
       // A move or forward function (gives its argument back); a function of
       // the collection's own class called on it.
       const auto *Callee = dyn_cast_or_null<FunctionDecl>(Each.Declaration);
-      if (Callee && Callee->getIdentifier() &&
-          isMoveOrForwardFunction(Callee->getName()))
+      if (isListedMoveOrForward(Callee))
         return EEffect::Neither;
       if (const auto *Method = dyn_cast_or_null<CXXMethodDecl>(Callee);
           Method && Method->isImplicitObjectMemberFunction() &&

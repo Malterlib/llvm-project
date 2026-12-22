@@ -324,4 +324,4 @@ Options
 .. option:: MoveFunctions
 
    Semicolon-separated list of functions that move from their argument.
-   Default is the functions that move and forward of the vocabulary, `MoveFunctions` and `ForwardFunctions` of the Malterlib options file (:doc:`/clang-tidy/MalterlibOptionsFile`): `move` and `forward` of the standard library, and `fg_Move` and `fg_Forward` of Malterlib, by unqualified name. The option edits the functions that move, and the functions that forward are taken with them.
+   Default is the functions that move and forward of the vocabulary, `MoveFunctions` and `ForwardFunctions` of the Malterlib options file (:doc:`/clang-tidy/MalterlibOptionsFile`): `::std::move`, `::std::forward`, `::NMib::fg_Move` and `::NMib::fg_Forward`. The option edits the functions that move, and the functions that forward are taken with them.

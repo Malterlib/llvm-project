@@ -14,7 +14,8 @@
 // (a container's, a helper template's) isn't judged: nothing is reported in
 // it. W: reported, C: not.
 #include "malterlib-actor-phase.h"
-namespace NPh
+
+namespace NMib
 {
 	template <typename t_CType>
 	t_CType &&fg_Move(t_CType &_Value);
@@ -22,6 +23,11 @@ namespace NPh
 	t_CType &&fg_Move(t_CType &&_Value);
 	template <typename t_CType>
 	void fg_Swap(t_CType &_Left, t_CType &_Right);
+}
+namespace NPh
+{
+	using NMib::fg_Move;
+	using NMib::fg_Swap;
 	template <typename t_CType>
 	t_CType const &fg_Const(t_CType const &_Value);
 	struct CMapSet {};

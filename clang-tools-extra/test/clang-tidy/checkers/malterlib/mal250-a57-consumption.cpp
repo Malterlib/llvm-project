@@ -8,12 +8,17 @@
 
 #include "malterlib-actor-phase.h"
 
-namespace NConsumption
+namespace NMib
 {
 	template <typename t_CType>
 	t_CType &&fg_Move(t_CType &_Value);
 	template <typename t_CType>
 	t_CType &&fg_Move(t_CType &&_Value);
+}
+
+namespace NConsumption
+{
+	using NMib::fg_Move;
 
 	template <typename t_CKey, typename t_CValue>
 	struct TCMap

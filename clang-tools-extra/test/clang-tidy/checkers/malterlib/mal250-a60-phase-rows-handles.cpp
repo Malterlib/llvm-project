@@ -211,7 +211,7 @@ struct CA : NMib::NConcurrency::CActor
 		{ auto It = mp_M.f_GetIterator(); auto &rIt = It; rIt.f_Remove(); } // W
 // CHECK-MESSAGES: :[[@LINE-1]]:53: warning: 'mp_M' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Remove' here without the authority of those phases on its own object (names rule N1a)
 		{ auto It = mp_M.f_GetIterator(); auto It2 = fg_Move(It); It2.f_Remove(); } // W
-// CHECK-MESSAGES: :[[@LINE-1]]:61: warning: 'mp_M' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Remove' here without the authority of those phases on its own object (names rule N1a)
+// CHECK-MESSAGES: :[[@LINE-1]]:56: warning: 'mp_M' is declared to lose entries only in Destroy, but it is copied here, an iterator or view of it, into '_Value', which doesn't declare it DMibActorEntries; declare it, or hand it on explicitly by a function declared DMibDropsA{{.*}}
 		{ struct CS { CMap::CIterator m_It; } S{mp_M.f_GetIterator()}; S.m_It.f_Remove(); } // W
 // CHECK-MESSAGES: :[[@LINE-1]]:43: warning: 'mp_M' is declared to lose entries only in Destroy, but it is copied here, an iterator or view of it, into 'm_It', which doesn't declare it DMibActorEntries; declare it, or hand it on explicitly by a function declared DMibDropsAnnotation (fg_Unannotated) (names rule N1d)
 		{ auto It = mp_M.f_GetIterator(); [&] { It.f_Remove(); }(); } // W

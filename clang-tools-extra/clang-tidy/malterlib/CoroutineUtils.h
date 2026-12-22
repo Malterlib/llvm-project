@@ -1865,6 +1865,30 @@ bool isAddressOfCall(const CallExpr *Call);
 /// a call's result.
 bool isBuiltinAddressOf(const CallExpr *Call);
 
+/// Whether \p Call can give back the object it is given, for a use that is
+/// followed TO a report: a recognised move or forward, or another function, not
+/// called on an object, that takes only it, by reference, and gives a reference
+/// to its type: nothing says that it doesn't. (What is TRUSTED asks
+/// isRecognisedMoveOrForward or givesItsArgument.)
+bool canGiveItsArgument(const CallExpr *Call);
+
+/// Whether \p Call is such a function that isn't recognised and has no body
+/// here: its result MAY be the object it is given, or another. This is all it
+/// says, and it is only ever ADDED to what else is known of the call: that it
+/// can change, keep or use what it is given stays as of any call. Only
+/// givesItsArgument says that the result is the argument and that nothing
+/// happened to it.
+bool mayGiveUnseen(const CallExpr *Call);
+
+/// Whether what \p Call of \p Callee gives may be, or hold, what its parameter
+/// \p iParameter is given: by the type of its result, which can refer to
+/// something, where no declaration says what it gives (a new object, not that
+/// argument, the data of the thread it names, a part). The unsafe default of
+/// what is followed TO a report; what certainly gives it back is
+/// givesItsArgument.
+bool resultMayBeArgument(const CallExpr *Call, const FunctionDecl *Callee,
+                         unsigned iParameter, ASTContext &Context);
+
 /// Whether \p Call gives back what it is given, as it is: one of
 /// MoveFunctions or ForwardFunctions, also when its body can't be seen, and
 /// the builtins of `std::move` and `std::forward`, also an address taken

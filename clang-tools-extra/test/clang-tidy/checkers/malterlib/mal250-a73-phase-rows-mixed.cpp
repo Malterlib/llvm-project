@@ -78,7 +78,7 @@ namespace NA73MixedCleared
 		TCMap(TCMap &&);
 		~TCMap();
 	};
-	// A project's own move function: listed by the options file (MoveFunctions: fg_Move) like the framework's.
+	// A project's own move function, which no list names: what it is given is given to a function that can change it.
 	template <typename t_CType>
 	t_CType &&fg_Move(t_CType &_Value);
 	struct CEntry
@@ -107,7 +107,7 @@ namespace NA73MixedCleared
 
 		// Moved, not cleared: one report.
 		void f_Moved() { auto &I = *mp_pInternal; auto Taken = fg_Move(I.m_Map); } // W
-// CHECK-MESSAGES: :[[@LINE-1]]:58: warning: 'm_Map' loses an entry here, but 'm_pPrimary', declared to be cleared with the entry it points to (DMibActorEntryCleared), isn't set to null on every way to it with nothing that can set it again between, or on every way from it before anything can read it (names rule N4)
+// CHECK-MESSAGES: :[[@LINE-1]]:66: warning: 'm_Map' loses an entry here, but 'm_pPrimary', declared to be cleared with the entry it points to (DMibActorEntryCleared), isn't set to null on every way to it with nothing that can set it again between, or on every way from it be{{.*}}
 
 		// Cleared before the move: clean.
 		void f_Before() { auto &I = *mp_pInternal; I.m_pPrimary = nullptr; auto Taken = fg_Move(I.m_Map); } // C

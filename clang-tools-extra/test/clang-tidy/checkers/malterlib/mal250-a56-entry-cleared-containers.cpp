@@ -10,6 +10,12 @@
 
 #include "malterlib-actor-phase.h"
 
+namespace NMib
+{
+	template <typename t_CType>
+	t_CType &&fg_Move(t_CType &_Value);
+}
+
 namespace NClearedContainers
 {
 	struct CMapSet {};
@@ -29,8 +35,7 @@ namespace NClearedContainers
 	struct TCMapWithPool : TCMap<t_CKey, t_CValue>
 	{
 	};
-	template <typename t_CType>
-	t_CType &&fg_Move(t_CType &_Value);
+	using NMib::fg_Move;
 
 	struct CEntry
 	{

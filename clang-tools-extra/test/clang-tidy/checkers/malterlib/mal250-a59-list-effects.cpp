@@ -3,10 +3,15 @@
 // The calls on a collection whose container the options' lists describe (code that can't be annotated): each
 // judged by the list's effect at the call; a function the lists don't name that isn't const needs authority.
 #include "malterlib-actor-phase.h"
-namespace NL
+
+namespace NMib
 {
 	template <typename t_CType>
 	t_CType &&fg_Move(t_CType &_Value);
+}
+namespace NL
+{
+	using NMib::fg_Move;
 	template <typename t_CType>
 	void fg_TakeRef(t_CType &_Value);
 	template <typename t_CType>
