@@ -2253,7 +2253,13 @@ rules of the checks analyse such a function as they do without this rule.
    from is no view of it. Not reported either: what it only points to or owns, a
    copy of a part of it, a shared owner (its copies keep what it owns), and a
    function object, or a value given by rvalue reference, given to what keeps
-   it, which takes its value. The array behind a ``std::initializer_list`` that
+   it, which takes its value; nor a pointer or reference to a string (an owner
+   of characters of ``OwnerTypes``, ``sharedbuffer``) that the temporary has
+   none of, what a class that only refers to a value gives of that
+   (``fg_Comment(Value.f_Yaml())``): only of a class that is seen whole and owns
+   nothing (no destructor that does anything, no virtual function, no call
+   operator, no storage, no pointer to a string or to what isn't seen), made of
+   what is known to live on. The array behind a ``std::initializer_list`` that
    is copied, a temporary used in a closure that is run by its name, and the
    initializer of a variable outside functions aren't followed.
 

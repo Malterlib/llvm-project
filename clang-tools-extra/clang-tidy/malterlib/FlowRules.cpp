@@ -2992,6 +2992,15 @@ public:
   /// DMibKeepsArgument): reported there, in the callee.
   void constParameterKept(const CInstruction &Instruction, unsigned iOperand,
                           CState &S, const CValue &Own);
+  /// What the call or construction that makes each temporary is given, its
+  /// object too, by the anchor and the context of the temporary.
+  llvm::DenseMap<std::pair<const void *, unsigned>, CValue> MadeOf;
+  /// Whether what \p Target designates is known to live on while the local
+  /// \p Holder of the function does (null: beyond the function).
+  bool outlivesView(CTarget Target, const VarDecl *Holder) const;
+  /// The type of the pointer or reference that is stored or returned as the
+  /// operand \p iOperand; null of anything else.
+  QualType viewKept(const CInstruction &Instruction, unsigned iOperand) const;
   /// Whether the function forms a view of the temporary \p Place is of
   /// (viewedTemporaries).
   bool viewedTemporary(const CPlace &Place);
@@ -6437,6 +6446,132 @@ bool CVerification::viewedTemporary(const CPlace &Place) {
   return ViewedTemporaries->contains({Place.anchorKey(), Place.Context});
 }
 
+/// What an object can have of a type.
+enum class EHas {
+  No,
+  Yes,
+  /// It isn't told: it can.
+  Untold,
+};
+
+/// Whether an object of \p Type can have one of \p Of that ends with it: itself,
+/// a part by value, or one in storage of its own. No only for a class that is
+/// seen whole and owns nothing, by a closed list: it and every part of it is
+/// destroyed by doing nothing, isn't polymorphic and can't be called, and it is
+/// made of single numbers narrower than an address, enumerations, classes that
+/// are such, and pointers and references to what isn't of that type. (An array
+/// of numbers or characters is storage that anything can be made in; a number as
+/// wide as an address can be one; a pointer to that very type may be owned,
+/// whatever the class writes.)
+static EHas hasObjectOf(QualType Type, QualType Of, const ASTContext &Context) {
+  if (Type.isNull() || Of.isNull())
+    return EHas::Untold;
+  Of = Context.getBaseElementType(Of).getCanonicalType();
+  auto IsAsked = [&](QualType Each) {
+    Each = Context.getBaseElementType(Each).getCanonicalType();
+    if (Context.hasSameUnqualifiedType(Each, Of))
+      return true;
+    const CXXRecordDecl *One = Each->getAsCXXRecordDecl();
+    const CXXRecordDecl *Other = Of->getAsCXXRecordDecl();
+    return One && Other && One->hasDefinition() && Other->hasDefinition() &&
+           (One->isDerivedFrom(Other) || Other->isDerivedFrom(One));
+  };
+  llvm::SmallPtrSet<const CXXRecordDecl *, 8> Seen;
+  llvm::SmallVector<QualType, 8> Work{Type};
+  while (!Work.empty()) {
+    QualType Each = Work.pop_back_val().getCanonicalType();
+    if (IsAsked(Each))
+      return EHas::Yes;
+    if (Each->isArrayType()) {
+      Each = Context.getBaseElementType(Each).getCanonicalType();
+      if (Each->isArithmeticType() || Each->isEnumeralType())
+        return EHas::Untold;
+    }
+    if (Each->isBooleanType() || Each->isRealFloatingType() ||
+        Each->isEnumeralType() || Each->isNullPtrType() ||
+        Each->isMemberPointerType())
+      continue;
+    if (Each->isIntegerType()) {
+      if (Context.getTypeSize(Each) >= Context.getTypeSize(Context.VoidPtrTy))
+        return EHas::Untold;
+      continue;
+    }
+    if (Each->isPointerType() || Each->isReferenceType()) {
+      const QualType Pointee = Each->getPointeeType();
+      if (Pointee->isFunctionType())
+        continue;
+      if (Pointee->isVoidType() || Pointee->isIncompleteType() ||
+          Pointee->isAnyPointerType() || IsAsked(Pointee))
+        return EHas::Untold;
+      continue;
+    }
+    const CXXRecordDecl *Class = Each->getAsCXXRecordDecl();
+    Class = Class ? Class->getDefinition() : nullptr;
+    if (!Class || Class->isPolymorphic() || Class->getNumVBases() ||
+        !Class->hasTrivialDestructor() || callableObject(Each))
+      return EHas::Untold;
+    if (!Seen.insert(Class).second)
+      continue;
+    for (const CXXBaseSpecifier &Base : Class->bases())
+      Work.push_back(Base.getType());
+    for (const FieldDecl *Field : Class->fields())
+      Work.push_back(Field->getType());
+  }
+  return EHas::No;
+}
+
+bool CVerification::outlivesView(const CTarget Target,
+                                 const VarDecl *Holder) const {
+  if (Target.kind() == ETarget::Null)
+    return true;
+  if (Target.kind() != ETarget::Place)
+    return false;
+  const CPlace &Place = Solver.place(Target.id());
+  switch (Place.Root) {
+  // The object of the body, a member of it, a global.
+  case ERoot::This:
+  case ERoot::Global:
+  case ERoot::StaticLiteral:
+    return true;
+  // Its caller's: while the call runs.
+  case ERoot::ParamReferent:
+    return Holder;
+  case ERoot::Local: {
+    const auto *Local = dyn_cast_or_null<VarDecl>(Place.anchorDecl());
+    return Holder && shortLivedLocal(Local) &&
+           partOfItsRoot(Solver, Target.id(), 0, Context) &&
+           Holder != Local && !outlivesLocal(Holder, Local, Context);
+  }
+  case ERoot::Temporary:
+  case ERoot::ThreadLocal:
+  case ERoot::Captured:
+  case ERoot::Heap:
+  case ERoot::ReturnSlot:
+  case ERoot::Exception:
+  case ERoot::Synthetic:
+  case ERoot::MakerObject:
+    return false;
+  }
+  llvm_unreachable("unknown ERoot");
+}
+
+QualType CVerification::viewKept(const CInstruction &Instruction,
+                                 unsigned iOperand) const {
+  const auto *Function = dyn_cast_or_null<FunctionDecl>(IR.Owner);
+  if (Instruction.Op == EOp::Ret)
+    return Function ? Function->getReturnType() : QualType();
+  const auto *Stored =
+      Instruction.Op == EOp::Store &&
+              iOperand < Instruction.OperandSources.size()
+          ? dyn_cast_or_null<Expr>(Instruction.OperandSources[iOperand])
+          : nullptr;
+  if (!Stored)
+    return QualType();
+  if (static_cast<EStore>(Instruction.Kind) == EStore::Bind)
+    return Context.getLValueReferenceType(Stored->getType());
+  return Stored->getType()->isPointerType() ? Stored->getType() : QualType();
+}
+
 void CVerification::constParameterKept(const CInstruction &Instruction,
                                        unsigned iOperand, CState &S,
                                        const CValue &Own) {
@@ -7024,6 +7159,28 @@ void CVerification::constParameterKept(const CInstruction &Instruction,
           continue;
       } else if (bStored && !leavesBeyond(Target.id(), Holders))
         continue;
+      // (A pointer or reference to a string, or another listed owner of
+      // characters, that the temporary has none of: what a class that only
+      // refers to a value gives of that, and all it was made of lives on. A
+      // string can't refer to the temporary in turn.)
+      if (const QualType View = viewKept(Instruction, iOperand);
+          !View.isNull() && bItself &&
+          ownerKindOf(View->getPointeeType(), Context) ==
+              EOwnerKind::SharedBuffer &&
+          hasObjectOf(Made->getType(), View->getPointeeType(), Context) ==
+              EHas::No) {
+        const auto Of = MadeOf.find({Place.anchorKey(), Place.Context});
+        CValue Itself;
+        Itself.add(CTarget::make(ETarget::Place, Target.id(), false));
+        CValue From = Copied(Itself);
+        if (Of != MadeOf.end())
+          From.join(Of->second);
+        if (Of != MadeOf.end() && !From.Targets.empty() &&
+            llvm::all_of(From.Targets, [&](const CTarget Each) {
+              return outlivesView(Each, Holder);
+            }))
+          continue;
+      }
       report(bReturned ? CRowFinding::EKind::Unproven
                        : CRowFinding::EKind::Unfollowed,
              Instruction,
@@ -7503,6 +7660,13 @@ void CVerification::leavesAt(unsigned Block, unsigned Index,
       dropsAnnotation(dyn_cast_or_null<FunctionDecl>(Instruction.Declaration)))
     return;
   functionLeaves(Instruction, iOperand, S, Own);
+  if ((Instruction.Op == EOp::Call || Instruction.Op == EOp::Construct) &&
+      iOperand < Instruction.Operands.size() &&
+      (Instruction.Target.Kind == EOperand::Place ||
+       Instruction.Target.Kind == EOperand::Object))
+    if (const CPlace &Into = Solver.place(Instruction.Target.Id);
+        Into.Root == ERoot::Temporary)
+      MadeOf[{Into.anchorKey(), Into.Context}].join(Own);
   constParameterKept(Instruction, iOperand, S, Own);
   // A cast that removes const FORMS a non-const view where it is written
   // (CONTRACTS.md §2.5.0, "A cast that removes const forms a view"): of the
