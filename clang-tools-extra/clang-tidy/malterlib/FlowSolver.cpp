@@ -394,6 +394,50 @@ public:
       return Target.kind() == ETarget::Place && !hasItsValue(S, Target.id());
     });
   }
+  /// The objects of this root that \p Call, which gives what a closure in place
+  /// returns, designates by the bindings: a local, what a reference parameter
+  /// refers to. (Not one the closure has its own copy of; a pointer is what the
+  /// rules ask the bindings for.)
+  CValue givenByClosure(const CallExpr *Call) {
+    CValue Given;
+    CClosureCall Through;
+    const CXXMethodDecl *Operator = resultOfClosure(Call, Context, Through);
+    if (!Operator)
+      return Given;
+    llvm::SmallVector<const VarDecl *, 2> Variables;
+    const QualType Type = Operator->getReturnType();
+    if (Type->isReferenceType() || Type->isPointerType())
+      designatedVariables(Call, Type->isReferenceType(), Context, Variables);
+    else {
+      llvm::SmallVector<const Expr *, 2> Returned;
+      llvm::SmallVector<CView, 2> Views;
+      returnedValues(Operator, Returned);
+      for (const Expr *Each : Returned)
+        viewsMadeIn(Each, Views);
+      for (const CView &Each : Views)
+        designatedVariables(Each.Value, Each.bPlace, Context, Variables);
+    }
+    for (const VarDecl *Variable : Variables) {
+      const QualType Of = Variable->getType();
+      if (dyn_cast<Decl>(Variable->getDeclContext()) != IR.Owner ||
+          Of->isPointerType() || !Variable->hasLocalStorage() ||
+          llvm::any_of(Operator->getParent()->captures(),
+                       [&](const LambdaCapture &Each) {
+                         return Each.capturesVariable() &&
+                                Each.getCapturedVar() == Variable &&
+                                Each.getCaptureKind() == LCK_ByCopy;
+                       }))
+        continue;
+      if (Of->isReferenceType() && !isa<ParmVarDecl>(Variable))
+        continue;
+      CPlace Place;
+      Place.Root = Of->isReferenceType() ? ERoot::ParamReferent : ERoot::Local;
+      Place.setAnchor(Variable);
+      Given.add(CTarget::make(ETarget::Place, intern(Place),
+                              !Of.getNonReferenceType().isConstQualified()));
+    }
+    return Given;
+  }
   /// What the objects of a class that the closures \p Closures designates
   /// captured, by copy or by reference, hold: what they keep and their pointers
   /// and references, never the closure or the objects.
@@ -2106,6 +2150,9 @@ void CFlowSolver::CImpl::call(CState &S, const FunctionDecl *Callee,
         Result.add(CTarget::make(ETarget::Null, 0, false));
     } else
       Result.add(unknownTarget(CurrentSite));
+    if (IR.bLentByDeclaration && Form == ECallForm::Call)
+      Result.join(
+          givenByClosure(dyn_cast_or_null<CallExpr>(Instruction.Source)));
     QualType ResultType;
     if (Form == ECallForm::Construct && ResultObject &&
         ResultObject->Targets.size() == 1 &&
@@ -2234,7 +2281,7 @@ void CFlowSolver::CImpl::call(CState &S, const FunctionDecl *Callee,
             DeclaredIterator(Method->getParent());
         if (IR.bLentByDeclaration && Form == ECallForm::Call &&
             iArgument == 0 && Offset == 1 && Method->getParent()->isLambda() &&
-            givesWhatCaptureHolds(Method, Context)) {
+            closureGives(Method, Context) == EClosureGives::Held) {
           // (A closure in place that gives back what an object it captured
           // holds: that, never the closure or the object.)
           Result.join(heldByCaptures(S, Arguments[iArgument]));

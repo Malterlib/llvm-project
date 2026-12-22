@@ -12,6 +12,7 @@
 #include "AnnotationVerifier.h"
 #include "CoroutineUtils.h"
 #include "FlowLowering.h"
+#include "FlowRules.h"
 #include "ListEffects.h"
 #include "NamingUtils.h"
 #include "OncePerTypeVisitor.h"
@@ -806,62 +807,246 @@ void returnedValues(const FunctionDecl *Function,
 }
 
 namespace {
-struct CGivesHeld {
-  llvm::DenseMap<const CXXMethodDecl *, bool> Of;
+struct CGivesOfClosures {
+  llvm::DenseMap<const CXXMethodDecl *, EClosureGives> Of;
 };
-} // namespace
 
-bool givesWhatCaptureHolds(const CXXMethodDecl *Operator, ASTContext &Context) {
-  auto &Known = astCache<CGivesHeld>(Context).Of;
-  // (Asked again below itself, one that calls itself adds nothing.)
-  if (const auto [Found, bNew] = Known.try_emplace(Operator, false); !bNew)
-    return Found->second;
-  // (A variable given back whole, by reference or its address, is named by the
-  // bindings: designatedVariables.)
-  auto Holds = [&](const Expr *Value) {
-    if (Value->isGLValue() || Value->getType()->isPointerType()) {
-      Value = withoutKeeping(Value);
-      if (const auto *Address = dyn_cast<UnaryOperator>(Value);
-          Address && Address->getOpcode() == UO_AddrOf)
-        Value = withoutKeeping(Address->getSubExpr());
-      if (isa<DeclRefExpr>(Value))
-        return false;
-    }
+/// Whether every value a closure's returns give is one the bindings tell
+/// (EClosureGives::Bound): a walk that proves it, and says no to what it
+/// doesn't know.
+struct CToldValues {
+  ASTContext &Context;
+  llvm::DenseSet<
+      std::pair<llvm::PointerIntPair<const Expr *, 1, bool>, const CallExpr *>>
+      Asked = {};
+
+  /// Whether nothing in \p Value names a local of a body: what it gives can't
+  /// come from one.
+  static bool namesNoLocal(const Expr *Value) {
     llvm::SmallVector<const Stmt *, 16> Work{Value};
     llvm::SmallPtrSet<const Stmt *, 16> Seen;
     while (!Work.empty()) {
       const Stmt *Each = Work.pop_back_val();
-      if (!Each || isa<LambdaExpr, BlockExpr>(Each) ||
-          !Seen.insert(Each).second)
+      if (!Each || !Seen.insert(Each).second)
         continue;
-      // (Or what another closure gives so.)
-      if (const auto *Call = dyn_cast<CallExpr>(Each)) {
-        CClosureCall Through;
-        if (const CXXMethodDecl *Inner =
-                resultOfClosure(Call, Context, Through);
-            Inner && givesWhatCaptureHolds(Inner, Context))
-          return true;
+      if (isa<LambdaExpr, BlockExpr, StmtExpr, OpaqueValueExpr>(Each))
+        return false;
+      if (const auto *Name = dyn_cast<DeclRefExpr>(Each)) {
+        const auto *Variable = dyn_cast<VarDecl>(Name->getDecl());
+        if (isa<BindingDecl>(Name->getDecl()) ||
+            (Variable && Variable->hasLocalStorage()))
+          return false;
       }
-      if (const auto *Name = dyn_cast<DeclRefExpr>(Each))
-        if (const auto *Variable = dyn_cast<VarDecl>(Name->getDecl());
-            Variable && Variable->hasLocalStorage() &&
-            (Variable->isInitCapture() ||
-             dyn_cast<Decl>(Variable->getDeclContext()) != Operator)) {
-          const CXXRecordDecl *Class =
-              Variable->getType().getNonReferenceType()->getAsCXXRecordDecl();
-          if (Class && !Class->isLambda())
-            return true;
-        }
       for (const Stmt *Child : childrenOnce(Each))
         Work.push_back(Child);
     }
-    return false;
-  };
-  llvm::SmallVector<const Expr *, 2> Returned;
-  returnedValues(Operator, Returned);
-  const bool bHolds = llvm::any_of(Returned, Holds);
-  astCache<CGivesHeld>(Context).Of[Operator] = bHolds;
-  return bHolds;
+    return true;
+  }
+
+  /// The object of class type \p Value makes: every pointer, reference and
+  /// object it is made of.
+  bool object(const Expr *Value) {
+    if (!canReferBack(Value->getType(), Context) || namesNoLocal(Value))
+      return true;
+    Value = withoutKeeping(Value);
+    const auto *List = dyn_cast<InitListExpr>(Value);
+    const CXXRecordDecl *Class = Value->getType()->getAsCXXRecordDecl();
+    if (!List || !Class || Class->isUnion() || Class->getNumBases())
+      return false;
+    if (const InitListExpr *Semantic = List->getSemanticForm())
+      List = Semantic;
+    unsigned i = 0;
+    for (const FieldDecl *Field : Class->fields()) {
+      if (Field->isUnnamedBitField())
+        continue;
+      if (i >= List->getNumInits())
+        return true;
+      const Expr *Init = List->getInit(i++);
+      const QualType Type = Field->getType();
+      if (Type->isReferenceType() || Type->isPointerType()
+              ? !value(Init, Type->isReferenceType(), nullptr)
+              : !object(Init))
+        return false;
+    }
+    return true;
+  }
+
+  /// What the pointer \p Value holds, or with \p bPlace the object it names:
+  /// a variable named whole, or a part of one held by value; through the
+  /// variables, parameters and calls of closures in place between.
+  bool value(const Expr *Value, bool bPlace, const CClosureCall *Through) {
+    if (!Value)
+      return false;
+    if (!Asked.insert({{Value, bPlace}, Through ? Through->Site : nullptr})
+             .second)
+      return true;
+    while (true) {
+      Value = withoutKeeping(Value);
+      if (namesNoLocal(Value))
+        return true;
+      if (const auto *Unary = dyn_cast<UnaryOperator>(Value)) {
+        if (Unary->getOpcode() == UO_AddrOf) {
+          bPlace = true;
+          Value = Unary->getSubExpr();
+          continue;
+        }
+        if (Unary->isIncrementDecrementOp()) {
+          Value = Unary->getSubExpr();
+          continue;
+        }
+        if (Unary->getOpcode() != UO_Deref || !bPlace)
+          return false;
+        bPlace = false;
+        Value = Unary->getSubExpr();
+        continue;
+      }
+      if (const Expr *Stepped = steppedPointer(Value); Stepped && !bPlace) {
+        Value = Stepped;
+        continue;
+      }
+      if (const auto *Member = dyn_cast<MemberExpr>(Value)) {
+        if (!bPlace || !isa<FieldDecl>(Member->getMemberDecl()) ||
+            Member->getMemberDecl()->getType()->isReferenceType())
+          return false;
+        bPlace = !Member->isArrow();
+        Value = Member->getBase();
+        continue;
+      }
+      if (const auto *Subscript = dyn_cast<ArraySubscriptExpr>(Value)) {
+        const Expr *Array = Subscript->getBase()->IgnoreParenImpCasts();
+        if (!bPlace)
+          return false;
+        bPlace = Array->getType()->isArrayType();
+        Value = Array;
+        continue;
+      }
+      if (const auto *Comma = dyn_cast<BinaryOperator>(Value);
+          Comma && Comma->getOpcode() == BO_Comma) {
+        Value = Comma->getRHS();
+        continue;
+      }
+      break;
+    }
+    if (const auto *Either = dyn_cast<AbstractConditionalOperator>(Value))
+      return value(Either->getTrueExpr(), bPlace, Through) &&
+             value(Either->getFalseExpr(), bPlace, Through);
+    if (const auto *Call = dyn_cast<CallExpr>(Value))
+      return call(Call);
+    const auto *Name = dyn_cast<DeclRefExpr>(Value);
+    const auto *Variable = Name ? dyn_cast<VarDecl>(Name->getDecl()) : nullptr;
+    if (!Variable)
+      return false;
+    if (Variable->getType()->isArrayType())
+      bPlace = true;
+    const bool bReference = Variable->getType()->isReferenceType();
+    if (bPlace && !bReference)
+      return true;
+    if (!Variable->getType()->isPointerType() && !bReference)
+      return !canReferBack(Variable->getType(), Context);
+    llvm::SmallVector<const Expr *, 4> Values;
+    if (const auto *Parameter = dyn_cast<ParmVarDecl>(Variable)) {
+      const auto *Of =
+          dyn_cast_or_null<CXXMethodDecl>(Parameter->getDeclContext());
+      // (Of a function, what its caller gave: judged by its declaration.)
+      if (!Of || !Of->getParent()->isLambda() ||
+          !closureInPlace(Of->getParent(), Context))
+        return true;
+      if (Through && Through->Site) {
+        const Expr *Given = argumentOf(*Through, Parameter);
+        return Given && value(Given, bReference && bPlace, nullptr);
+      }
+      for (const CClosureCall &Call : closureCalls(Of->getParent(), Context))
+        if (!argumentOf(Call, Parameter))
+          return false;
+    }
+    heldValues(Variable, Value, Context, Values);
+    return !Values.empty() && llvm::all_of(Values, [&](const Expr *Each) {
+      return value(Each, bReference && bPlace, nullptr);
+    });
+  }
+
+  bool call(const CallExpr *Call) {
+    CClosureCall Inner;
+    if (const CXXMethodDecl *Operator = resultOfClosure(Call, Context, Inner))
+      return returned(Operator, &Inner);
+    // (What a function is given and can't give back is no source.)
+    const FunctionDecl *Callee = Call->getDirectCallee();
+    if (!Callee || isa<CXXOperatorCallExpr>(Call))
+      return false;
+    if (const auto *Member = dyn_cast<CXXMemberCallExpr>(Call);
+        Member && !namesNoLocal(Member->getImplicitObjectArgument()))
+      return false;
+    for (unsigned k = 0; k < Call->getNumArgs(); ++k) {
+      const bool bObject =
+          isa<CXXMemberCallExpr>(Call) &&
+          cast<CXXMethodDecl>(Callee)->isImplicitObjectMemberFunction();
+      if (!namesNoLocal(Call->getArg(k)) &&
+          !givesNothingBack(Callee, k + (bObject ? 1 : 0)))
+        return false;
+    }
+    return true;
+  }
+
+  bool returned(const CXXMethodDecl *Operator, const CClosureCall *Through) {
+    const QualType Type = Operator->getReturnType();
+    const bool bView = Type->isReferenceType() || Type->isPointerType();
+    if (!bView && !canReferBack(Type, Context))
+      return true;
+    llvm::SmallVector<const Expr *, 2> Returned;
+    returnedValues(Operator, Returned);
+    return llvm::all_of(Returned, [&](const Expr *Each) {
+      return bView ? value(Each, Type->isReferenceType(), Through)
+                   : object(Each);
+    });
+  }
+};
+} // namespace
+
+/// Whether \p Value reads a member of the class itself of an object a closure
+/// \p Operator is of captured (`K.m_p`), which what the object holds tells.
+static bool readsCapturedObject(const Expr *Value,
+                                const CXXMethodDecl *Operator) {
+  const auto *Member = dyn_cast<MemberExpr>(withoutKeeping(Value));
+  const auto *Field =
+      Member ? dyn_cast<FieldDecl>(Member->getMemberDecl()) : nullptr;
+  const auto *Name =
+      Field && !Member->isArrow()
+          ? dyn_cast<DeclRefExpr>(Member->getBase()->IgnoreParens())
+          : nullptr;
+  const auto *Variable = Name ? dyn_cast<VarDecl>(Name->getDecl()) : nullptr;
+  return Variable && Variable->hasLocalStorage() &&
+         (Variable->isInitCapture() ||
+          dyn_cast<Decl>(Variable->getDeclContext()) != Operator) &&
+         Variable->getType().getNonReferenceType()->getAsCXXRecordDecl() ==
+             Field->getParent();
+}
+
+EClosureGives closureGives(const CXXMethodDecl *Operator, ASTContext &Context) {
+  // (Asked again below itself, by one that calls itself: can't be told.)
+  if (const auto [Found, bNew] =
+          astCache<CGivesOfClosures>(Context).Of.try_emplace(
+              Operator, EClosureGives::Any);
+      !bNew)
+    return Found->second;
+  EClosureGives Gives = EClosureGives::Any;
+  if (CToldValues{Context}.returned(Operator, nullptr))
+    Gives = EClosureGives::Bound;
+  else {
+    llvm::SmallVector<const Expr *, 2> Returned;
+    returnedValues(Operator, Returned);
+    const auto Holds = [&](const Expr *Each) {
+      CClosureCall Inner;
+      const auto *Call = dyn_cast<CallExpr>(withoutKeeping(Each));
+      const CXXMethodDecl *Called =
+          Call ? resultOfClosure(Call, Context, Inner) : nullptr;
+      return Called ? closureGives(Called, Context) == EClosureGives::Held
+                    : readsCapturedObject(Each, Operator);
+    };
+    if (llvm::all_of(Returned, Holds))
+      Gives = EClosureGives::Held;
+  }
+  astCache<CGivesOfClosures>(Context).Of[Operator] = Gives;
+  return Gives;
 }
 
 const CXXMethodDecl *resultOfClosure(const CallExpr *Call, ASTContext &Context,

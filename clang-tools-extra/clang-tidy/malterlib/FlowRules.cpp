@@ -436,11 +436,16 @@ bool givesNothingBack(const FunctionDecl *Callee, unsigned iOperand) {
     return true;
   // What a closure in place gives is what its body returns (3.3.4), never the
   // closure by itself.
-  // (But for what an object it captured holds, which only the captures tell.)
-  if (iOperand == 0 && Method && Method->getParent()->isLambda() &&
-      closureInPlace(Method->getParent(), Callee->getASTContext()) &&
-      !givesWhatCaptureHolds(Method, Callee->getASTContext()))
-    return true;
+  // (Only where that is proven to be told by the bindings; else it can be a
+  // view of what the captures and the arguments hold.)
+  if (Method && Method->getParent()->isLambda() &&
+      closureInPlace(Method->getParent(), Callee->getASTContext())) {
+    const EClosureGives Gives = closureGives(Method, Callee->getASTContext());
+    if (Gives == EClosureGives::Bound && iOperand == 0)
+      return true;
+    if (Gives == EClosureGives::Any)
+      return false;
+  }
   if (iOperand < Offset || iOperand - Offset >= Callee->getNumParams())
     return false;
   const unsigned iParameter = iOperand - Offset;

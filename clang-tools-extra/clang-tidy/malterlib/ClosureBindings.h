@@ -94,11 +94,18 @@ void returnedValues(const FunctionDecl *Function,
 const CXXMethodDecl *resultOfClosure(const CallExpr *Call, ASTContext &Context,
                                      CClosureCall &Through);
 
-/// Whether \p Operator, the call operator of a closure, can give back what an
-/// object of a class of the bodies around holds (`[K] { return K.m_p; }`): the
-/// bindings name the variables a result designates, not what they hold, so the
-/// result is one of what the closure's captures hold.
-bool givesWhatCaptureHolds(const CXXMethodDecl *Operator, ASTContext &Context);
+/// What a call of a closure in place gives, by its returns.
+enum class EClosureGives : uint8_t {
+  /// Proven: only what the bindings tell (designatedVariables), which is what
+  /// the call gives (3.3.4), or nothing that can refer to an object.
+  Bound,
+  /// What members of objects it captured hold (`[K] { return K.m_p; }`).
+  Held,
+  /// Anything else: it can be a view of what the captures and the arguments
+  /// hold, as any call's result can of what it is given.
+  Any
+};
+EClosureGives closureGives(const CXXMethodDecl *Operator, ASTContext &Context);
 
 /// Whether a call of \p Callee, a function of InPlaceCallees that runs what it
 /// is given at \p iParameter, gives that callable back (`std::for_each`): its
