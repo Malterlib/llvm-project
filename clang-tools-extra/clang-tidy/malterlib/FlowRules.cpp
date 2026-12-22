@@ -2992,12 +2992,16 @@ public:
   /// DMibKeepsArgument): reported there, in the callee.
   void constParameterKept(const CInstruction &Instruction, unsigned iOperand,
                           CState &S, const CValue &Own);
-  /// What the call or construction that makes each temporary is given, its
-  /// object too, by the anchor and the context of the temporary.
+  /// What the call or construction that makes each temporary or local is given,
+  /// its object and default arguments too, by the anchor and the context.
   llvm::DenseMap<std::pair<const void *, unsigned>, CValue> MadeOf;
-  /// Whether what \p Target designates is known to live on while the local
-  /// \p Holder of the function does (null: beyond the function).
-  bool outlivesView(CTarget Target, const VarDecl *Holder) const;
+  /// The locals made by a constructor that is given nothing.
+  std::optional<llvm::DenseSet<const void *>> MadeWithNothing;
+  /// Whether what \p Target designates, and what that refers to, is known to
+  /// live on while the local \p Holder of the function does (null: beyond the
+  /// function). Anything that isn't told doesn't.
+  bool outlivesView(CTarget Target, const VarDecl *Holder, CState &S,
+                    unsigned Depth = 0);
   /// The type of the pointer or reference that is stored or returned as the
   /// operand \p iOperand; null of anything else.
   QualType viewKept(const CInstruction &Instruction, unsigned iOperand) const;
@@ -6520,27 +6524,65 @@ static EHas hasObjectOf(QualType Type, QualType Of, const ASTContext &Context) {
   return EHas::No;
 }
 
-bool CVerification::outlivesView(const CTarget Target,
-                                 const VarDecl *Holder) const {
+bool CVerification::outlivesView(const CTarget Target, const VarDecl *Holder,
+                                 CState &S, unsigned Depth) {
   if (Target.kind() == ETarget::Null)
     return true;
   if (Target.kind() != ETarget::Place)
     return false;
   const CPlace &Place = Solver.place(Target.id());
   switch (Place.Root) {
-  // The object of the body, a member of it, a global.
+  // The object of the body, a member of it, a global, and what these refer to.
   case ERoot::This:
   case ERoot::Global:
   case ERoot::StaticLiteral:
     return true;
-  // Its caller's: while the call runs.
+  // Its caller's, and what the caller put in it: while the call runs.
   case ERoot::ParamReferent:
     return Holder;
   case ERoot::Local: {
     const auto *Local = dyn_cast_or_null<VarDecl>(Place.anchorDecl());
-    return Holder && shortLivedLocal(Local) &&
-           partOfItsRoot(Solver, Target.id(), 0, Context) &&
-           Holder != Local && !outlivesLocal(Holder, Local, Context);
+    if (!Holder || !shortLivedLocal(Local) ||
+        !partOfItsRoot(Solver, Target.id(), 0, Context) || Holder == Local ||
+        outlivesLocal(Holder, Local, Context))
+      return false;
+    // What it refers to in turn: nothing, of a value all its own; of a
+    // parameter by value what the caller gave; of a local that is only read
+    // after it is made in one place, what it is made of and what the flow has
+    // in it.
+    const QualType Type = Local->getType();
+    if (isa<ParmVarDecl>(Local) || !canReferBack(Type, Context) ||
+        isIndependentType(Type, Context))
+      return true;
+    if (Depth > 4 || !ownsOneObject(Local, Context))
+      return false;
+    if (!MadeWithNothing) {
+      MadeWithNothing.emplace();
+      for (const CBlock &Block : IR.Blocks)
+        for (const CInstruction &Each : Block.Instructions)
+          if (Each.Op == EOp::Construct && Each.Operands.empty() &&
+              (Each.Target.Kind == EOperand::Place ||
+               Each.Target.Kind == EOperand::Object))
+            if (const CPlace &Into = Solver.place(Each.Target.Id);
+                Into.Root == ERoot::Local && Into.Path.empty())
+              MadeWithNothing->insert(Into.anchorKey());
+    }
+    const auto Of = MadeOf.find({Place.anchorKey(), Place.Context});
+    if (Of == MadeOf.end() && !MadeWithNothing->contains(Place.anchorKey()))
+      return false;
+    CValue Itself;
+    Itself.add(CTarget::make(ETarget::Place, Target.id(), false));
+    CValue Holds = Solver.carried(S, Itself);
+    for (int At = static_cast<int>(Target.id()); At >= 0;
+         At = Solver.parentOf(static_cast<unsigned>(At)))
+      if (const CValue *Kept = Solver.keptBy(static_cast<unsigned>(At)))
+        Holds.join(*Kept);
+    if (Of != MadeOf.end())
+      Holds.join(Of->second);
+    return llvm::all_of(Holds.Targets, [&](const CTarget Each) {
+      return Each.identity() == Target.identity() ||
+             outlivesView(Each, Holder, S, Depth + 1);
+    });
   }
   case ERoot::Temporary:
   case ERoot::ThreadLocal:
@@ -7177,7 +7219,7 @@ void CVerification::constParameterKept(const CInstruction &Instruction,
           From.join(Of->second);
         if (Of != MadeOf.end() && !From.Targets.empty() &&
             llvm::all_of(From.Targets, [&](const CTarget Each) {
-              return outlivesView(Each, Holder);
+              return outlivesView(Each, Holder, S);
             }))
           continue;
       }
@@ -7649,6 +7691,14 @@ void CVerification::leavesAt(unsigned Block, unsigned Index,
                                       ? Instruction.Callee
                                       : Instruction.Target)
                                : Instruction.Operands[iOperand];
+  if ((Instruction.Op == EOp::Call || Instruction.Op == EOp::Construct) &&
+      iOperand < Instruction.Operands.size() &&
+      (Instruction.Target.Kind == EOperand::Place ||
+       Instruction.Target.Kind == EOperand::Object))
+    if (const CPlace &Into = Solver.place(Instruction.Target.Id);
+        Into.Root == ERoot::Temporary ||
+        (Into.Root == ERoot::Local && Into.Path.empty()))
+      MadeOf[{Into.anchorKey(), Into.Context}].join(Own);
   // A default argument is judged where it is written; but a temporary it makes
   // ends here, with the call's full expression.
   if (Operand.Kind == EOperand::Register && Defaults.contains(Operand.Id))
@@ -7660,13 +7710,6 @@ void CVerification::leavesAt(unsigned Block, unsigned Index,
       dropsAnnotation(dyn_cast_or_null<FunctionDecl>(Instruction.Declaration)))
     return;
   functionLeaves(Instruction, iOperand, S, Own);
-  if ((Instruction.Op == EOp::Call || Instruction.Op == EOp::Construct) &&
-      iOperand < Instruction.Operands.size() &&
-      (Instruction.Target.Kind == EOperand::Place ||
-       Instruction.Target.Kind == EOperand::Object))
-    if (const CPlace &Into = Solver.place(Instruction.Target.Id);
-        Into.Root == ERoot::Temporary)
-      MadeOf[{Into.anchorKey(), Into.Context}].join(Own);
   constParameterKept(Instruction, iOperand, S, Own);
   // A cast that removes const FORMS a non-const view where it is written
   // (CONTRACTS.md §2.5.0, "A cast that removes const forms a view"): of the

@@ -75,3 +75,23 @@ void b02(CValue const &_v) { CKeepsView K(_v.f_Yaml()); K.f_Run(); } // W the te
 // CHECK-MESSAGES: :[[@LINE-1]]:43: warning: a temporary made in this function ends with its full expression, but a view of it is kept here in 'K', which can be read after that; keep it only in w{{.*}}
 void b03(CValue const &_v) { TCYamlConstView<CValue> const *p = &static_cast<TCYamlConstView<CValue> const &>(_v.f_Yaml()); fg_Use(p->f_LeadingComment()); } // W its address
 // CHECK-MESSAGES: :[[@LINE-1]]:65: warning: a temporary made in this function ends with its full expression, but a view of it is kept here in 'p', which can be read after that; keep it only in w{{.*}}
+// What a view is made of: default arguments too, and what a source itself refers to
+struct CEx { explicit CEx(CValue const &_v); DMibReturnsPart() CText const &f_T() const; private: CValue const &m_r; }; CEx fx(CValue const &_v); CEx fxD(CValue const &_v, CValue const &_d = CValue()); CEx fxE(CEx const &_e); CEx fxNull(CValue const &_v, CValue const *_p = nullptr);
+struct CHold { CValue const *m_p; }; CEx fxH(CHold const &_h); CValue *fg_Find();
+void c01(CValue const &_v) { CText const &r = fx(_v).f_T(); fg_Use(r); } // C
+void c02(CValue const &_v) { CText const &r = fxD(_v).f_T(); fg_Use(r); } // W a default argument is a temporary value
+// CHECK-MESSAGES: :[[@LINE-1]]:47: warning: a temporary made in this function ends with its full expression, but a view of it is kept here in 'r', which can be read after that; keep it only in w{{.*}}
+void c03(CValue const &_v) { CText const &r = fxD(_v, _v).f_T(); fg_Use(r); } // C
+void c04(CValue const &_v) { CText const &r = fxNull(_v).f_T(); fg_Use(r); } // C a null default
+void c05() { CEx e = fx(CValue()); CText const &r = fxE(e).f_T(); fg_Use(r); } // W a view that lives, of a value that is gone
+// CHECK-MESSAGES: :[[@LINE-1]]:53: warning: a temporary made in this function ends with its full expression, but a view of it is kept here in 'r', which can be read after that; keep it only in w{{.*}}
+void c06() { CHold h{fg_Find()}; CText const &r = fxH(h).f_T(); fg_Use(r); } // W a holder that lives, of what isn't told
+// CHECK-MESSAGES: :[[@LINE-1]]:51: warning: a temporary made in this function ends with its full expression, but a view of it is kept here in 'r', which can be read after that; keep it only in w{{.*}}
+void c07(CHold const &_h) { CText const &r = fxH(_h).f_T(); fg_Use(r); } // C a parameter's content is the caller's, as it is itself
+void c08(CValue const &_v) { CEx e(_v); for (int i = 0; i < 2; ++i) { CText const &r = fxE(e).f_T(); fg_Use(r); e.~CEx(); } } // W used for more than reading
+// CHECK-MESSAGES: :[[@LINE-1]]:88: warning: a temporary made in this function ends with its full expression, but a view of it is kept here in 'r', which can be read after that; keep it only in w{{.*}}
+void c09() { CValue Value; CValue &Other = Value; auto const &Comment = fg_LeadingComment(Value.f_Yaml()); fg_Use(Comment); (void)Other; } // W named otherwise: not told
+// CHECK-MESSAGES: :[[@LINE-1]]:73: warning: a temporary made in this function ends with its full expression, but a view of it is kept here in 'Comment', which can be read after that; keep it onl{{.*}}
+void c10() { CValue Value = fg_MkValue(); auto const &Comment = fg_LeadingComment(Value.f_Yaml()); fg_Use(Comment); } // W what the call puts in it isn't told
+// CHECK-MESSAGES: :[[@LINE-1]]:65: warning: a temporary made in this function ends with its full expression, but a view of it is kept here in 'Comment', which can be read after that; keep it onl{{.*}}
+void c11(CValue _Value) { auto const &Comment = fg_LeadingComment(_Value.f_Yaml()); fg_Use(Comment); } // C a parameter by value
