@@ -11333,6 +11333,11 @@ static const VarDecl *localKeepingObject(const Expr *Lambda,
       return nullptr;
     Node = Parents[0];
     const auto *Made = Node.get<Expr>();
+    // (A closure that a call gives, in a local of its own.)
+    if (const auto *Local = Node.get<VarDecl>();
+        Local && isa<CallExpr>(Lambda) && Local->hasLocalStorage() &&
+        !Local->getType()->isReferenceType())
+      return Local;
     // The parameter it is given to, of the object that keeps it.
     auto KeptAt = [&](const FunctionDecl *Callee, unsigned iParameter) {
       const auto *Method = dyn_cast_or_null<CXXMethodDecl>(Callee);
@@ -11631,14 +11636,77 @@ static bool capturesOutlive(const LambdaExpr *Lambda, const VarDecl *Keeper,
   return true;
 }
 
+/// The closure in place that returns \p Lambda, as it is, or null.
+static const CXXMethodDecl *returnedByClosureInPlace(const LambdaExpr *Lambda,
+                                                     ASTContext &Context) {
+  TraversalKindScope AsIs(Context, TK_AsIs);
+  DynTypedNode Node = DynTypedNode::create(*Lambda);
+  bool bReturned = false;
+  for (int Depth = 0; Depth < 64; ++Depth) {
+    const auto Parents = parentsOf(Context, Node);
+    if (Parents.empty())
+      return nullptr;
+    // (A closure's body is its call operator's and its expression's.)
+    if (bReturned)
+      for (const DynTypedNode &Each : Parents)
+        if (const auto *Operator = Each.get<CXXMethodDecl>())
+          return Operator->getParent()->isLambda() &&
+                         closureInPlace(Operator->getParent(), Context)
+                     ? Operator
+                     : nullptr;
+    if (Parents.size() != 1 && !bReturned)
+      return nullptr;
+    Node = Parents[0];
+    if (bReturned) {
+      if (!Node.get<Stmt>() || Node.get<LambdaExpr>())
+        return nullptr;
+      continue;
+    }
+    if (Node.get<ReturnStmt>())
+      bReturned = true;
+    else if (const auto *Above = Node.get<Expr>();
+             !Above || !isa<MaterializeTemporaryExpr, CXXBindTemporaryExpr,
+                            ImplicitCastExpr, ParenExpr, ExprWithCleanups>(
+                           Above))
+      return nullptr;
+  }
+  return nullptr;
+}
+
+namespace {
+/// Of each closure and local that holds it, whether everything the closure
+/// refers to ends after that local (capturesOutlive).
+struct COutlives {
+  llvm::DenseMap<std::pair<const LambdaExpr *, const VarDecl *>, bool> Of;
+};
+} // namespace
+
 bool keptByEndingLocals(const LambdaExpr *Lambda, ASTContext &Context) {
-  return Lambda &&
-         localsHoldingClosure(
-             Lambda, Context, [&](llvm::ArrayRef<const VarDecl *> Holders) {
-               return llvm::all_of(Holders, [&](const VarDecl *Holder) {
-                 return capturesOutlive(Lambda, Holder, Context);
-               });
-             });
+  if (!Lambda)
+    return false;
+  auto Kept = [&](const Expr *Object) {
+    return localsHoldingClosure(
+        Object, Context, [&](llvm::ArrayRef<const VarDecl *> Holders) {
+          return llvm::all_of(Holders, [&](const VarDecl *Holder) {
+            // (Each closure and local once: all its calls ask the same.)
+            auto &Known = astCache<COutlives>(Context).Of;
+            const std::pair<const LambdaExpr *, const VarDecl *> Key{Lambda,
+                                                                     Holder};
+            if (const auto It = Known.find(Key); It != Known.end())
+              return It->second;
+            const bool bOutlive = capturesOutlive(Lambda, Holder, Context);
+            astCache<COutlives>(Context).Of[Key] = bOutlive;
+            return bOutlive;
+          });
+        });
+  };
+  const CXXMethodDecl *Operator = returnedByClosureInPlace(Lambda, Context);
+  if (!Operator)
+    return Kept(Lambda);
+  const auto Calls = closureCalls(Operator->getParent(), Context);
+  return !Calls.empty() && llvm::all_of(Calls, [&](const CClosureCall &Each) {
+    return Each.Site && Kept(Each.Site);
+  });
 }
 
 std::optional<bool> localKeeperStays(const LambdaExpr *Lambda,
@@ -12382,7 +12450,7 @@ static bool localsHolding(const VarDecl *Keeper, const Expr *Since,
 }
 
 bool localsHoldingClosure(
-    const LambdaExpr *Lambda, ASTContext &Context,
+    const Expr *Lambda, ASTContext &Context,
     llvm::function_ref<bool(llvm::ArrayRef<const VarDecl *>)> Allowed) {
   bool bGivenOut = false;
   const VarDecl *Keeper = localKeepingObject(Lambda, Context, &bGivenOut);

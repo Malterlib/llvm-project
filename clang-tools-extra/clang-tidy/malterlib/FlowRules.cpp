@@ -5919,6 +5919,20 @@ static bool ownershipLeaves(const VarDecl *Owner, ASTContext &Context,
 
 void CVerification::holderOfPlace(unsigned Id, CHolders &Into) {
   const CPlace &Place = Solver.place(Id);
+  // A capture of a closure that this one, in place, returns: what the calls
+  // give is held by locals that end before what it refers to
+  // (keptByEndingLocals).
+  if (const int Up = Solver.parentOf(Id);
+      Place.Root == ERoot::ReturnSlot && Up >= 0 &&
+      Solver.parentOf(static_cast<unsigned>(Up)) < 0)
+    if (const auto Closure = ClosurePlaces.find(static_cast<unsigned>(Up));
+        Closure != ClosurePlaces.end() &&
+        !KeptLeavingClosures.contains(static_cast<unsigned>(Up)) &&
+        keptByEndingLocals(lambdaOfClosure(Closure->second, Context),
+                           Context)) {
+      Into.bOwn = true;
+      return;
+    }
   switch (Place.Root) {
   case ERoot::Local:
     // (A static or thread_local variable never ends: 7.5.6.)

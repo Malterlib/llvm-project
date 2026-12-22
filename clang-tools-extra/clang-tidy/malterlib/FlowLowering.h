@@ -467,11 +467,13 @@ std::optional<bool> localKeeperStays(const LambdaExpr *Lambda,
 /// assigned to, also of a body around that this one is in place in, stays local
 /// and is \p Allowed to hold it.
 bool localsHoldingClosure(
-    const LambdaExpr *Lambda, ASTContext &Context,
+    const Expr *Lambda, ASTContext &Context,
     llvm::function_ref<bool(llvm::ArrayRef<const VarDecl *>)> Allowed);
 
 /// Whether \p Lambda is held only by locals that end before everything it
-/// refers to by its captures (7.5.2), by scope and order of declaration.
+/// refers to by its captures (7.5.2), by scope and order of declaration. One
+/// that a closure in place returns is held by what holds the result of each of
+/// its calls.
 bool keptByEndingLocals(const LambdaExpr *Lambda, ASTContext &Context);
 
 /// Whether the local shared owner \p Owner is proven to be the only one of what
