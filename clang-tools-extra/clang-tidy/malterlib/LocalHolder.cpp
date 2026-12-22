@@ -2989,18 +2989,17 @@ struct CKeptFlow {
     llvm::SmallPtrSet<const Stmt *, 32> Seen;
     for (const DeclRefExpr *Mention : Mentions) {
       const Stmt *At = Mention;
+      bool bAddress = false;
       for (bool bOn = true; bOn;) {
         const Stmt *On = Parents.getParent(At);
         if (!On)
           break;
-        // (A number read from it.)
+        // (A number or a truth value got from it, unless it is its address.)
+        if (const auto *Cast = dyn_cast<CastExpr>(At))
+          bAddress |= Cast->getCastKind() == CK_PointerToIntegral;
         if (const auto *Value = dyn_cast<Expr>(At);
             Value && !Value->isGLValue() && !carries(Value->getType()) &&
-            !Value->getType()->isIntegerType())
-          break;
-        if (const auto *Cast = dyn_cast<CastExpr>(At);
-            Cast && Cast->getCastKind() == CK_LValueToRValue &&
-            !carries(Cast->getType()))
+            (!bAddress || Value->getType()->isBooleanType()))
           break;
         const Stmt *From = At;
         At = On;

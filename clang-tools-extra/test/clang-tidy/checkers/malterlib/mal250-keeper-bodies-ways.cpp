@@ -162,16 +162,16 @@ struct T23 { CV *m_p; CV m_Other; CPair m_o; void f_Set(KA CV &_r) { auto &[a, n
 // CHECK-MESSAGES: :[[@LINE-1]]:131: warning: 'm_p' can refer to what 'T23' is given to keep only as long as the object lives (DMibKeepsArgument), but here it, a part {{.*}}
 	void f_Oth() { g_V = m_Other; } }; // C T23 other
 struct B24 { union { CV *m_p; int m_u; }; CV m_Other;  B24(KA CV &_r) { m_p = &_r; } ~B24() { g_V = *m_p; } // W an anonymous union
-// CHECK-MESSAGES: :[[@LINE-1]]:101: warning: 'B24::(anonymous union at /opt/Source/mal244/agents/i1/wt-urg/clang-tools-extra/test/clang-tidy/checkers/malterlib/mal250{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:101: warning: 'B24::(anonymous union{{.*}}
 	void f_Oth() { g_V = m_Other; } }; // C B24 other
 struct T24 { union { CV *m_p; int m_u; }; CV m_Other;  void f_Set(KA CV &_r) { m_p = &_r; } ~T24() { g_V = *m_p; } // W an anonymous union
-// CHECK-MESSAGES: :[[@LINE-1]]:108: warning: 'T24::(anonymous union at /opt/Source/mal244/agents/i1/wt-urg/clang-tools-extra/test/clang-tidy/checkers/malterlib/mal250{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:108: warning: 'T24::(anonymous union{{.*}}
 	void f_Oth() { g_V = m_Other; } }; // C T24 other
 struct B25 { union { CV *m_q; void *m_v; }; CV m_Other;  B25(KA CV &_r) { m_q = &_r; } ~B25() { g_V = *static_cast<CV *>(m_v); } // W read by the other union member
-// CHECK-MESSAGES: :[[@LINE-1]]:103: warning: 'B25::(anonymous union at /opt/Source/mal244/agents/i1/wt-urg/clang-tools-extra/test/clang-tidy/checkers/malterlib/mal250{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:103: warning: 'B25::(anonymous union{{.*}}
 	void f_Oth() { g_V = m_Other; } }; // C B25 other
 struct T25 { union { CV *m_q; void *m_v; }; CV m_Other;  void f_Set(KA CV &_r) { m_q = &_r; } ~T25() { g_V = *static_cast<CV *>(m_v); } // W read by the other union member
-// CHECK-MESSAGES: :[[@LINE-1]]:110: warning: 'T25::(anonymous union at /opt/Source/mal244/agents/i1/wt-urg/clang-tools-extra/test/clang-tidy/checkers/malterlib/mal250{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:110: warning: 'T25::(anonymous union{{.*}}
 	void f_Oth() { g_V = m_Other; } }; // C T25 other
 struct B26 { CV *m_p; CV m_Other;  B26(KA CV &_r) { m_p = std::addressof(_r); } ~B26() { g_V = *m_p; } // W std::addressof
 // CHECK-MESSAGES: :[[@LINE-1]]:96: warning: 'm_p' can refer to what 'B26' is given to keep only as long as the object lives (DMibKeepsArgument), but here it, a part {{.*}}

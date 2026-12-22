@@ -167,7 +167,6 @@ struct R27 { CV *m_p; CV m_Other; void f_In(CV &_x) { m_p = &_x; } void f_Set(KA
 struct R28 { CV *m_p; CV m_Other; void f_In(CV &_x) { m_p = &_x; } void f_Set(KA CV &_r) { m_p = &_r == nullptr ? nullptr : &_r; } ~R28() { g_V = *m_p; } // W nested conditionals
 // CHECK-MESSAGES: :[[@LINE-1]]:147: warning: 'm_p' can refer to what 'R28' is given to keep only as long as the object lives (DMibKeepsArgument), but here it, a part {{.*}}
 	void f_Oth() { g_V = m_Other; } };  // C R28 other
-struct U01 { CV *m_p; CV m_Other; void f_Set(KA CV &_r) { if (&_r == g_pV) return; g_n = _r.m_n; (void)_r; _r.f_Run(); g_b = _r == g_V; } ~U01() { g_V = m_Other; } }; // W known false, by the type: only read, compared, run
-// CHECK-MESSAGES: :[[@LINE-1]]:154: warning: 'm_Other' can refer to what 'U01' is given to keep only as long as the object lives (DMibKeepsArgument), but here it, a p{{.*}}
+struct U01 { CV *m_p; CV m_Other; void f_Set(KA CV &_r) { if (&_r == g_pV) return; g_n = _r.m_n; (void)_r; _r.f_Run(); g_b = _r == g_V; } ~U01() { g_V = m_Other; } }; // C only read, compared, run
 struct U02 { CV *m_p; CV m_Other; void f_Set(KA CV &_r) { m_p = &_r; g_Lg.f_Log(_r); fg_UndC(_r); fg_NGB(_r); } ~U02() { g_V = m_Other; } }; // C followed, and logged
 struct U03 { CV *m_p; CV m_Other; void f_Set(KA CV &_r) { CV c = _r; c.f_Run(); m_p = &_r; } ~U03() { g_V = m_Other; } }; // C a local copy
