@@ -11651,9 +11651,12 @@ static bool capturesOutlive(const LambdaExpr *Lambda, const VarDecl *Keeper,
 }
 
 /// Whether what keeps \p Name, a name of a closure given to the object that
-/// keeps it (localKeepingObject), has a copy of the closure and not its address:
-/// the first function on the way that keeps it, one of a function object made of
-/// it too, keeps the value of its argument.
+/// keeps it (localKeepingObject), is told to have a copy of the closure and not
+/// its address, by the first function on the way that is given it: one that takes
+/// it by value or copies it, one that declares it (DMibKeepsCopyOfArgument), or
+/// the constructor or assignment of a listed function object. Any other can keep
+/// the closure itself, a parameter of a template's own type that is declared
+/// DMibKeepsArgument too.
 static bool keptAsCopy(const Expr *Name, ASTContext &Context) {
   TraversalKindScope AsIs(Context, TK_AsIs);
   const Expr *Given = Name;
@@ -11665,10 +11668,21 @@ static bool keptAsCopy(const Expr *Name, ASTContext &Context) {
     auto CopiedBy = [&](const FunctionDecl *Callee, const auto *Of,
                         unsigned Offset) {
       for (unsigned k = Offset; Callee && k < Of->getNumArgs(); ++k)
-        if (Of->getArg(k) == Given)
-          return k - Offset < Callee->getNumParams() &&
-                 !Callee->getParamDecl(k - Offset)->getType()->isPointerType() &&
-                 !keepsArgumentItself(Callee, k - Offset);
+        if (Of->getArg(k) == Given) {
+          if (k - Offset >= Callee->getNumParams())
+            return false;
+          const QualType Type = Callee->getParamDecl(k - Offset)->getType();
+          const auto *Method = dyn_cast<CXXMethodDecl>(Callee);
+          const auto *Constructor = dyn_cast<CXXConstructorDecl>(Callee);
+          return (!Type->isReferenceType() && !Type->isPointerType()) ||
+                 keepsCopyOfArgument(Callee, k - Offset) ||
+                 (Constructor && Constructor->isCopyOrMoveConstructor()) ||
+                 ((Constructor ||
+                   (Method && Method->getOverloadedOperator() == OO_Equal)) &&
+                  isSynchronousFunctionType(
+                      Context.getCanonicalTagType(Method->getParent()),
+                      Context));
+        }
       return false;
     };
     if (const auto *Construct = dyn_cast<CXXConstructExpr>(Made)) {
