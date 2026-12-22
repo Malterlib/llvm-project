@@ -1694,7 +1694,7 @@ void runOriginFlow(const FunctionDecl *Function, const LambdaExpr *Lambda,
       llvm::SmallVector<const CFGBlock *, 2> Into;
       for (const CFGBlock *Dispatch : Dispatches)
         if (inDispatchTry(Dispatch, Element, Context) &&
-            canThrow(eventOf(Element)))
+            canThrow(eventOf(Element), Context))
           Into.push_back(Dispatch);
       for (const CFGBlock *Dispatch : Into)
         Thrown->try_emplace(Dispatch, Empty()).first->second.merge(State);

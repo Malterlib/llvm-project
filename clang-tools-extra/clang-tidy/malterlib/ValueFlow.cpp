@@ -207,39 +207,69 @@ static bool destructorCanThrow(QualType Type, int Depth = 0) {
          });
 }
 
-/// Whether \p S itself, not what its operands do, can throw: a closed list of
-/// what can't, by its kind; what isn't on it can.
-static bool statementCanThrow(const Stmt *S);
+static bool statementCanThrow(const Stmt *S, ASTContext &Context);
 
-/// Whether what \p S evaluates that is no element of its own in the graph, a
-/// default argument or a default member initializer, can throw.
-static bool defaultsCanThrow(const Stmt *S) {
+/// Whether evaluating \p Whole can throw, with all that is in it: of what has no
+/// elements of its own in the graph where it is evaluated, a default argument, a
+/// default member initializer, or what fills the rest of an array. Told once for
+/// each, which defaults that use defaults reach along many paths.
+static bool wholeCanThrow(const Expr *Whole, ASTContext &Context) {
   if (stackNearlyExhausted())
-    return withStack([&] { return defaultsCanThrow(S); });
+    return withStack([&] { return wholeCanThrow(Whole, Context); });
+  struct CWholes {
+    // None while it is told: then it can.
+    llvm::DenseMap<const Expr *, std::optional<bool>> Of;
+  };
+  if (auto [It, bInserted] = astCache<CWholes>(Context).Of.try_emplace(Whole);
+      !bInserted)
+    return It->second.value_or(true);
+  bool bCan = false;
+  llvm::SmallVector<const Stmt *, 16> Work{Whole};
+  llvm::SmallPtrSet<const Stmt *, 16> Seen;
+  while (!Work.empty() && !bCan) {
+    const Stmt *S = Work.pop_back_val();
+    if (!S || !Seen.insert(S).second)
+      continue;
+    // The end of a temporary made there is in the graph elsewhere, if at all.
+    if (const auto *Made = dyn_cast<CXXBindTemporaryExpr>(S))
+      bCan = destructorCanThrow(Made->getType());
+    bCan = bCan || statementCanThrow(S, Context);
+    // (The defaults and the filler in it are asked by statementCanThrow; of a
+    // closure only what it captures is evaluated, of a block nothing.)
+    if (const auto *Lambda = dyn_cast<LambdaExpr>(S))
+      Work.append(Lambda->capture_init_begin(), Lambda->capture_init_end());
+    else if (!isa<BlockExpr>(S))
+      Work.append(S->child_begin(), S->child_end());
+  }
+  astCache<CWholes>(Context).Of[Whole] = bCan;
+  return bCan;
+}
+
+/// Whether what \p S evaluates that is no element of its own in the graph can
+/// throw: a default argument or a default member initializer among its
+/// operands, or what fills the rest of the array it makes.
+static bool unlistedCanThrow(const Stmt *S, ASTContext &Context) {
   for (const Stmt *Child : S->children()) {
     const Expr *Default = nullptr;
     if (const auto *Argument = dyn_cast_or_null<CXXDefaultArgExpr>(Child))
       Default = Argument->getExpr();
     else if (const auto *Init = dyn_cast_or_null<CXXDefaultInitExpr>(Child))
       Default = Init->getExpr();
-    if (!Default)
-      continue;
-    bool bCan = false;
-    forEachStmtOnce(Default, [&](const Stmt *Part) {
-      // (A closure made there doesn't run there.)
-      if (isa<LambdaExpr, BlockExpr>(Part))
-        return EWalk::Skip;
-      bCan = bCan || statementCanThrow(Part);
-      return bCan ? EWalk::Stop : EWalk::Descend;
-    });
-    if (bCan)
+    if (Default && wholeCanThrow(Default, Context))
       return true;
   }
-  return false;
+  const Expr *Filler = nullptr;
+  if (const auto *List = dyn_cast<InitListExpr>(S))
+    Filler = List->getArrayFiller();
+  else if (const auto *List = dyn_cast<CXXParenListInitExpr>(S))
+    Filler = List->getArrayFiller();
+  return Filler && wholeCanThrow(Filler, Context);
 }
 
-static bool statementCanThrow(const Stmt *S) {
-  if (defaultsCanThrow(S))
+/// Whether \p S itself, not what its operands do, can throw: a closed list of
+/// what can't, by its kind; what isn't on it can.
+static bool statementCanThrow(const Stmt *S, ASTContext &Context) {
+  if (unlistedCanThrow(S, Context))
     return true;
   switch (S->getStmtClass()) {
   // Calls, by the declaration of what they call.
@@ -335,7 +365,7 @@ static bool statementCanThrow(const Stmt *S) {
   case Stmt::LambdaExprClass:
   case Stmt::StmtExprClass:
   case Stmt::CXXPseudoDestructorExprClass:
-  // (Asked with what uses them, defaultsCanThrow.)
+  // (Asked with what uses them, unlistedCanThrow.)
   case Stmt::CXXDefaultArgExprClass:
   case Stmt::CXXDefaultInitExprClass:
   // Statements, whose parts are statements of their own.
@@ -365,10 +395,10 @@ static bool statementCanThrow(const Stmt *S) {
   }
 }
 
-bool canThrow(const CFlowEvent &Event) {
+bool canThrow(const CFlowEvent &Event, ASTContext &Context) {
   switch (Event.Kind) {
   case EEvent::Statement:
-    return !Event.Statement || statementCanThrow(Event.Statement);
+    return !Event.Statement || statementCanThrow(Event.Statement, Context);
   case EEvent::NewAllocator:
   case EEvent::CleanupFunction:
     return true;
@@ -1884,7 +1914,7 @@ const CFlowOrder *CFlowCache::orderOf(const Decl *Owner, const Stmt *Body,
       for (const CFGElement &Element : *Block) {
         // Where an exception can leave the block for it.
         if (inDispatchTry(Dispatch, Element, Context) &&
-            canThrow(eventOf(Element)))
+            canThrow(eventOf(Element), Context))
           InDispatch.set(At);
         ++At;
       }
@@ -4267,6 +4297,15 @@ void CLocalFlow::initialize() {
   // captures leaves: that is only called in it, by a call told here.
   bool bCapturedTold = true;
   for (const LambdaExpr *Lambda : Lambdas) {
+    // (Not of one captured by copy: the calls of the copy aren't told as its.)
+    for (const LambdaCapture &Capture : Lambda->captures())
+      if (Capture.capturesVariable() && Capture.getCaptureKind() == LCK_ByCopy)
+        if (const auto *Held = Capture.getCapturedVar()
+                                   ->getType()
+                                   .getNonReferenceType()
+                                   ->getAsCXXRecordDecl();
+            Held && Held->isLambda())
+          bCapturedTold = false;
     const CClosureUses &Uses = Cache.closureUses(Function, Body, Lambda, Context);
     for (const CClosureSite &Site : Uses.Calls)
       if (Site.Body != Body)
@@ -4760,7 +4799,7 @@ CLocalFlow::callsOf(
               Try->getTryBlock()->getEndLoc()))
         return false;
       for (unsigned At = From; At < *Cancelled; ++At)
-        if (canThrow(eventOf((*Block)[At])) &&
+        if (canThrow(eventOf((*Block)[At]), Context) &&
             inDispatchTry(Next, (*Block)[At], Context))
           return true;
       return false;
@@ -5080,7 +5119,7 @@ CLocalFlow::CExitWrites CLocalFlow::assignedOnEachWay(
       unsigned At = 0;
       for (const CFGElement &Element : *Block) {
         const CFlowEvent Event = eventOf(Element);
-        const bool Leaves = canThrow(Event) && !Caught(At);
+        const bool Leaves = canThrow(Event, Context) && !Caught(At);
         ++At;
         if (Leaves)
           Leaving |= ThrownAt(Out, Event);

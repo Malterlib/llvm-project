@@ -76,7 +76,7 @@ CFlowEvent eventOf(const CFGElement &Element);
 
 /// Whether an exception can leave \p Event: by a closed list of what can't, each
 /// kind by its declaration; what isn't told can.
-bool canThrow(const CFlowEvent &Event);
+bool canThrow(const CFlowEvent &Event, ASTContext &Context);
 
 /// The name of \p Kind, for what tests show.
 llvm::StringRef eventName(EEvent Kind);
