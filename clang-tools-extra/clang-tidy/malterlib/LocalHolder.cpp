@@ -83,6 +83,10 @@ struct CLocalHolders {
   /// (ownsOneObject).
   llvm::DenseMap<const VarDecl *, bool> OwnsOne;
   llvm::DenseMap<std::pair<const VarDecl *, const CXXRecordDecl *>, bool> Through;
+  /// Of a class and one that a part of it is of, whether a destructor written by
+  /// hand is around that part (destructorAround).
+  llvm::DenseMap<std::pair<const CXXRecordDecl *, const CXXRecordDecl *>, bool>
+      DestructorAround;
   /// The names of each variable in a function's body, by that function.
   llvm::DenseMap<const FunctionDecl *,
                  std::shared_ptr<llvm::DenseMap<
@@ -526,6 +530,112 @@ bool givenReaches(const Expr *Given, const Expr *Use, const VarDecl *Holder,
   }
   return false;
 }
+
+/// Whether an object of \p Class has a part of the class \p Part, a member, a
+/// base or an element at any depth, that a destructor written by hand of a class
+/// around it, \p Class or one between, can give out. Not that of \p Part itself.
+bool destructorAround(const CXXRecordDecl *Class, const CXXRecordDecl *Part,
+                      const ASTContext &Context) {
+  Class = Class ? Class->getDefinition() : nullptr;
+  if (!Class || Class->getCanonicalDecl() == Part->getCanonicalDecl())
+    return false;
+  const std::pair<const CXXRecordDecl *, const CXXRecordDecl *> Key{
+      Class, Part->getCanonicalDecl()};
+  const auto &Known = astCache<CLocalHolders>(Context).DestructorAround;
+  if (const auto It = Known.find(Key); It != Known.end())
+    return It->second;
+  // Whether it has such a part at all, for its own destructor.
+  llvm::SmallPtrSet<const CXXRecordDecl *, 8> Asked;
+  llvm::SmallVector<const CXXRecordDecl *, 8> Work{Class};
+  bool bHas = false;
+  bool bAround = false;
+  const auto Visit = [&](QualType Type, bool bBelow) {
+    const CXXRecordDecl *Of =
+        Type->getBaseElementTypeUnsafe()->getAsCXXRecordDecl();
+    if (!Of)
+      return;
+    if (Of->getCanonicalDecl() == Part->getCanonicalDecl())
+      bHas = true;
+    else if (bBelow)
+      Work.push_back(Of);
+    if (!bBelow)
+      bAround = bAround || destructorAround(Of, Part, Context);
+  };
+  const auto Parts = [&](const CXXRecordDecl *Of, bool bBelow) {
+    for (const CXXBaseSpecifier &Base : Of->bases())
+      Visit(Base.getType(), bBelow);
+    for (const FieldDecl *Field : Of->fields())
+      Visit(Field->getType(), bBelow);
+  };
+  Parts(Class, /*bBelow=*/false);
+  const CXXDestructorDecl *Destructor = Class->getDestructor();
+  if (!bAround && Destructor && Destructor->isUserProvided())
+    while (!bHas && !Work.empty()) {
+      const CXXRecordDecl *Each = Work.pop_back_val()->getDefinition();
+      if (Each && Asked.insert(Each).second)
+        Parts(Each, /*bBelow=*/true);
+    }
+  bAround = bAround || (bHas && Destructor && Destructor->isUserProvided());
+  astCache<CLocalHolders>(Context).DestructorAround[Key] = bAround;
+  return bAround;
+}
+
+} // namespace
+
+bool intoDestroyedByHand(const Expr *Into, ASTContext &Context) {
+  const auto ClassOf = [](QualType Type, bool bPointee) {
+    Type = Type.getNonReferenceType();
+    if (bPointee && Type->isPointerType())
+      Type = Type->getPointeeType();
+    return Type->getBaseElementTypeUnsafe()->getAsCXXRecordDecl();
+  };
+  // (As it is given: the base a member function of it is called on, by a
+  // pointer too. What isn't told leaves, R188 (c).)
+  const bool bPointer = Into->getType()->isPointerType();
+  const CXXRecordDecl *Part = ClassOf(Into->getType(), bPointer);
+  if (!Part)
+    return true;
+  // Every object it is written as a part of, whatever that is a part of.
+  const Expr *Place = Into->IgnoreParenImpCasts();
+  bool bPointee = bPointer;
+  while (true) {
+    if (destructorAround(ClassOf(Place->getType(), bPointee), Part, Context))
+      return true;
+    bPointee = false;
+    if (const auto *Element = dyn_cast<ArraySubscriptExpr>(Place))
+      Place = Element->getBase();
+    else if (const auto *Member = dyn_cast<MemberExpr>(Place)) {
+      Place = Member->getBase();
+      bPointee = Member->isArrow();
+    } else
+      break;
+    Place = Place->IgnoreParenImpCasts();
+  }
+  // In what a local owner owns: every object it is reached through.
+  llvm::SmallVector<const CXXRecordDecl *, 2> Through;
+  if (ownerNamedBy(Into, /*bPlace=*/!bPointer, Context, Through))
+    return llvm::any_of(Through, [&](const CXXRecordDecl *Each) {
+      return destructorAround(Each, Part, Context);
+    });
+  // Every local it is told to be in, by another name of it.
+  llvm::SmallVector<const VarDecl *, 2> Locals;
+  bool bUntold = false;
+  designatedVariables(Into, /*bPlace=*/!bPointer, Context, Locals, &bUntold);
+  return bUntold || Locals.empty() ||
+         llvm::any_of(Locals, [&](const VarDecl *Each) {
+           return destructorAround(ClassOf(Each->getType(), false), Part,
+                                   Context);
+         });
+}
+
+bool madeDestroyedByHand(const CXXConstructExpr *Made, ASTContext &Context) {
+  const CXXConstructorDecl *Inherited =
+      Made->getConstructor()->getInheritedConstructor().getConstructor();
+  return Inherited && destructorAround(Made->getConstructor()->getParent(),
+                                       Inherited->getParent(), Context);
+}
+
+namespace {
 
 /// The walk of holderStaysLocal.
 struct CHolderWalk {

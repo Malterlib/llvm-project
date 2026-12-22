@@ -25,6 +25,17 @@ enum class EHolds {
   Ownership,
 };
 
+/// Whether \p Into, what something is stored into, is a part of an object (a
+/// member, a base or an element at any depth) that a destructor written by hand
+/// around it can give out: what is stored leaves. Only the target decides: what
+/// is stored isn't asked about, whatever its form; one that can't be told
+/// counts as one with a destructor around it. The destructor of the class
+/// whose own function stores it isn't one: its declaration answers for it.
+bool intoDestroyedByHand(const Expr *Into, ASTContext &Context);
+
+/// The same of what \p Made is given: by a constructor that its class inherits.
+bool madeDestroyedByHand(const CXXConstructExpr *Made, ASTContext &Context);
+
 /// Whether what the local \p Holder holds stays in it, so that it ends with
 /// its scope. Every name of it is followed through what is done with it, and
 /// each other name of it (a reference, a pointer, a structured binding) in

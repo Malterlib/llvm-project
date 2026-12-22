@@ -11276,9 +11276,11 @@ bool runsAtScopeEnd(const LambdaExpr *Lambda, ASTContext &Context) {
 bool localOwnerStaysLocal(const VarDecl *Owner, ASTContext &Context);
 
 /// The local object that keeps \p Lambda (keptByLocalObject), itself or a part
-/// of it, or null.
+/// of it, or null. \p pGivenOut: whether a destructor written by hand can give
+/// it out of there; it says who holds it all the same, which other rules ask.
 static const VarDecl *localKeepingObject(const Expr *Lambda,
-                                         ASTContext &Context) {
+                                         ASTContext &Context,
+                                         bool *pGivenOut = nullptr) {
   if (!Lambda)
     return nullptr;
   auto LocalObject = [&](const Expr *Object) -> const VarDecl * {
@@ -11345,8 +11347,11 @@ static const VarDecl *localKeepingObject(const Expr *Lambda,
           const auto *Local =
               Holders.size() == 1 ? Holders[0].get<VarDecl>() : nullptr;
           if (Local && Local->hasLocalStorage() &&
-              !Local->getType()->isReferenceType())
+              !Local->getType()->isReferenceType()) {
+            if (pGivenOut)
+              *pGivenOut = madeDestroyedByHand(Construct, Context);
             return Local;
+          }
           // (A temporary holder that keeps it, a function object made of the
           // closure whose constructor declares so: what it is given to
           // decides, as for one that declares nothing.)
@@ -11369,8 +11374,14 @@ static const VarDecl *localKeepingObject(const Expr *Lambda,
         First = 1;
       }
       for (unsigned k = First; k < Call->getNumArgs(); ++k)
-        if (Call->getArg(k) == Given)
-          return KeptAt(Method, k - First) ? LocalObject(Object) : nullptr;
+        if (Call->getArg(k) == Given) {
+          if (!KeptAt(Method, k - First))
+            return nullptr;
+          const VarDecl *Local = LocalObject(Object);
+          if (Local && pGivenOut)
+            *pGivenOut = intoDestroyedByHand(Object, Context);
+          return Local;
+        }
       return nullptr;
     }
     if (!Made || !isa<MaterializeTemporaryExpr, CXXBindTemporaryExpr,
@@ -11514,9 +11525,11 @@ std::optional<bool> localKeeperStays(const LambdaExpr *Lambda,
 bool keptByLocalObject(const LambdaExpr *Lambda, ASTContext &Context) {
   // (A local that is returned, moved from, copied into another object or
   // assigned to keeps it beyond the function.)
-  const VarDecl *Keeper = localKeepingObject(Lambda, Context);
+  bool bGivenOut = false;
+  const VarDecl *Keeper = localKeepingObject(Lambda, Context, &bGivenOut);
   // (And it ends before what the closure refers to, 7.5.2.)
-  return Keeper && holderStaysLocal(Keeper, Context, EHolds::Kept, Lambda) &&
+  return Keeper && !bGivenOut &&
+         holderStaysLocal(Keeper, Context, EHolds::Kept, Lambda) &&
          capturesOutlive(Lambda, Keeper, Context);
 }
 
@@ -12223,8 +12236,9 @@ static bool givenToKeepingFunctionOfTemporary(const Expr *Name,
 
 bool localsHoldingClosure(const LambdaExpr *Lambda, ASTContext &Context,
                           llvm::SmallVectorImpl<const VarDecl *> &Out) {
-  const VarDecl *Keeper = localKeepingObject(Lambda, Context);
-  if (!Keeper)
+  bool bGivenOut = false;
+  const VarDecl *Keeper = localKeepingObject(Lambda, Context, &bGivenOut);
+  if (!Keeper || bGivenOut)
     return false;
   Out.push_back(Keeper);
   llvm::SmallPtrSet<const VarDecl *, 8> Asked{Keeper};
@@ -12784,9 +12798,11 @@ static CInPlaceOfFunction inPlaceOf(const FunctionDecl *Function,
         Use.bAccepted = true;
       if (!Use.bAccepted && givenToKeepingFunctionOfTemporary(E, Context))
         Use.bAccepted = true;
+      bool bGivenOut = false;
       if (!Use.bAccepted)
         if (const VarDecl *Keeper =
-                localKeepingObject(E, Context)) {
+                localKeepingObject(E, Context, &bGivenOut);
+            Keeper && !bGivenOut) {
           Use.bAccepted = true;
           Use.KeptBy = Keeper;
           Use.KeptAt = E;
