@@ -651,9 +651,11 @@ and implicit no-op conversions are looked through on the way into a proof:
   parameter that is an lvalue reference to one: what each element points to
   has static storage. Each element is a slot declared so: every store into
   one, each element an aggregate initialization gives and what the parameter
-  is given are verified; the parameter is given an array declared so, or a
-  temporary or local array each of whose stores is proven and which nothing
-  else can change. The array itself is where it is: a pointer to an element
+  is given are verified; the parameter is given an array declared so; a
+  constant array of static storage, each pointer of its initializer static or
+  null (``static constexpr char const *c_Names[] = {"a", "b"};``; an element of
+  one is proven too); or a temporary or local array into whose elements every
+  store that reaches the call is proven and which nothing else can change. The array itself is where it is: a pointer to an element
   that isn't to const is a view of the slot);
 - (an atomic pointer, ``std::atomic<T *>`` or ``T *_Atomic``, is a pointer
   slot and may be declared as one: ``store``, an assignment and the ``__atomic``

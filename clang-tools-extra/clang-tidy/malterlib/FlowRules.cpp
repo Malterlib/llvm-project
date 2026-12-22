@@ -3050,10 +3050,32 @@ public:
   /// than loads and stores of their elements, and calls that take them as an
   /// array of const pointers declared so.
   void indexLocalArrays();
+  /// Whether every store that reaches the instruction visited, of each element
+  /// of the local array \p Array, is proven.
+  bool elementsReaching(unsigned Array, CState &S);
   bool bLocalArrays = false;
   llvm::DenseMap<unsigned, llvm::SmallVector<COperand, 2>> ArrayStores;
   llvm::DenseSet<unsigned> ArraysUsedWhole;
   llvm::DenseMap<unsigned, bool> ProvenArrays;
+  /// Of each element of a local array written at a known index or not, the
+  /// stores that can write it, in order (as ReachingStoresOf): its own, which
+  /// replace what it held, and those at an index not known, which may.
+  llvm::DenseMap<unsigned, llvm::SmallVector<CReachingStore, 2>> ElementStores;
+  /// The elements of each array that ElementStores has.
+  llvm::DenseMap<unsigned, llvm::SmallVector<unsigned, 2>> ArrayElements;
+  /// The stores the reaching pass has of \p Place, an element of a local array
+  /// or a local.
+  const llvm::SmallVectorImpl<CReachingStore> *storesReaching(unsigned Place) {
+    if (const auto It = ElementStores.find(Place); It != ElementStores.end())
+      return &It->second;
+    const auto It = ReachingStoresOf.find(Place);
+    return It == ReachingStoresOf.end() ? nullptr : &It->second;
+  }
+  /// Whether \p Place is a constant array of pointers of static storage, or an
+  /// element of one, each pointer of its initializer static or null (R133).
+  bool constantArrayAt(unsigned Place);
+  llvm::DenseMap<const VarDecl *, bool> ConstantArrays;
+  bool elementOfConstantArray(const COperand &Designated);
   /// Whether every declaration the place operand \p Operand names carries
   /// \p Annotation (a slot a reference to an annotated slot may be bound to).
   bool slotsCarry(const COperand &Operand, EAnnotation Annotation) const;
@@ -3288,9 +3310,8 @@ bool CVerification::refersToNull(const COperand &Operand, CState &S) {
 bool CVerification::reachedByUnproven(const CReachingSolve::CLocal &Local,
                                       unsigned Place, unsigned Block,
                                       unsigned Index) {
-  const auto Found = ReachingStoresOf.find(Place);
-  if (Found != ReachingStoresOf.end()) {
-    const auto &Made = Found->second;
+  if (const auto *Stores = storesReaching(Place)) {
+    const auto &Made = *Stores;
     // (In block and instruction order.)
     unsigned i = llvm::partition_point(Made,
                                        [&](const CReachingStore &Each) {
@@ -3334,15 +3355,17 @@ CVerification::reachingLocal(CReachingSolve &Solve, unsigned Place) {
   if (Local)
     return *Local;
   Local = std::make_unique<CReachingSolve::CLocal>();
-  const auto Found = ReachingStoresOf.find(Place);
-  const unsigned nStores =
-      Found == ReachingStoresOf.end() ? 0 : Found->second.size();
+  const auto *Stores = storesReaching(Place);
+  const unsigned nStores = Stores ? Stores->size() : 0;
+  // (An element no store has reached is null: only an array with an
+  // initializer is asked about.)
+  const bool bElement = ElementStores.contains(Place);
   Local->Unproven.resize(nStores);
   Local->BadBefore.resize(IR.Blocks.size());
   llvm::SmallVector<unsigned, 16> From;
   for (unsigned Block = 0; Block < IR.Blocks.size(); ++Block)
     if (ReachingReached[Block] &&
-        (Block == 0 ||
+        ((Block == 0 && !bElement) ||
          llvm::any_of(ReachingPredecessors[Block], [&](const auto &Each) {
            return Each.second && ReachingReached[Each.first];
          }))) {
@@ -3351,7 +3374,7 @@ CVerification::reachingLocal(CReachingSolve &Solve, unsigned Place) {
     }
   spreadReaching(*Local, Place, From);
   for (unsigned i = 0; i < nStores; ++i)
-    if (ReachingReached[Found->second[i].Block])
+    if (ReachingReached[(*Stores)[i].Block])
       Solve.Work.push_back({Place, i});
   return *Local;
 }
@@ -3363,8 +3386,9 @@ bool CVerification::reachingProven(
   if (Loaded.Kind != EOperand::Place)
     return false;
   storesByPlace();
-  if (!threadLocalTracked(Loaded.Id) || At.first >= IR.Blocks.size() ||
-      !ReachingReached[At.first])
+  reachingIndex();
+  if ((!ElementStores.contains(Loaded.Id) && !threadLocalTracked(Loaded.Id)) ||
+      At.first >= IR.Blocks.size() || !ReachingReached[At.first])
     return false;
   // The question, and what is decided of it.
   const llvm::DenseSet<unsigned> *&Assumed =
@@ -3425,8 +3449,7 @@ bool CVerification::reachingProven(
       if (Into.Unproven[iStore])
         continue;
       Solve->Deciding = {Place, iStore};
-      const CReachingStore &Store =
-          ReachingStoresOf.find(Place)->second[iStore];
+      const CReachingStore &Store = (*storesReaching(Place))[iStore];
       if (Proven(Store.Made->Operands[0]))
         continue;
       Into.Unproven.set(iStore);
@@ -3645,6 +3668,8 @@ CVerification::localMovedArgument(const COperand &Operand) const {
 bool CVerification::pointsIntoArray(const COperand &Pointer,
                                     llvm::DenseSet<unsigned> &Seen) {
   auto InArray = [&](const COperand &Designated) {
+    if (elementOfConstantArray(Designated))
+      return true;
     llvm::SmallVector<const Decl *, 2> Named;
     Solver.namedDeclarations(Designated, Named);
     return !Named.empty() && llvm::all_of(Named, [](const Decl *Declared) {
@@ -3652,7 +3677,8 @@ bool CVerification::pointsIntoArray(const COperand &Pointer,
     });
   };
   if (Pointer.Kind == EOperand::Address)
-    return staticArrayOf(Solver.place(Pointer.Id)) != nullptr;
+    return staticArrayOf(Solver.place(Pointer.Id)) ||
+           constantArrayAt(Pointer.Id);
   const CInstruction *Made = definition(Pointer);
   if (!Made)
     return false;
@@ -3711,6 +3737,9 @@ bool CVerification::loadProven(const COperand &Designated, CState &S,
     if (pointsIntoArray(Made->Target, Locals))
       return true;
   }
+  if (hasRow(Rows, EAnnotation::StaticStorage, ECell::Source, ESite::Load) &&
+      elementOfConstantArray(Designated))
+    return true;
   // The address of a glvalue (what a binder's forwarding parameter is given)
   // designates it.
   if (const CInstruction *Made = definition(Designated);
@@ -4442,6 +4471,64 @@ void CVerification::call(const CInstruction &Instruction, CState &S) {
   }
 }
 
+/// Whether each pointer in \p Value, a constant, is null or points to what has
+/// static storage.
+static bool pointsToStatic(const APValue &Value) {
+  if (Value.isArray()) {
+    for (unsigned i = 0; i < Value.getArrayInitializedElts(); ++i)
+      if (!pointsToStatic(Value.getArrayInitializedElt(i)))
+        return false;
+    return !Value.hasArrayFiller() || pointsToStatic(Value.getArrayFiller());
+  }
+  if (!Value.isLValue())
+    return false;
+  if (Value.isNullPointer())
+    return true;
+  const APValue::LValueBase Base = Value.getLValueBase();
+  if (const auto *Named = Base.dyn_cast<const ValueDecl *>()) {
+    const auto *Variable = dyn_cast<VarDecl>(Named);
+    return isa<TemplateParamObjectDecl>(Named) ||
+           (Variable && Variable->hasGlobalStorage() &&
+            Variable->getTLSKind() == VarDecl::TLS_None);
+  }
+  const auto *Written = Base.dyn_cast<const Expr *>();
+  if (const auto *Made = dyn_cast_or_null<MaterializeTemporaryExpr>(Written))
+    return Made->getStorageDuration() == SD_Static;
+  return isa_and_nonnull<StringLiteral, PredefinedExpr>(Written);
+}
+
+bool CVerification::constantArrayAt(unsigned Place) {
+  const CPlace &Made = Solver.place(Place);
+  const auto *Variable = Made.Root == ERoot::Global
+                             ? dyn_cast_or_null<VarDecl>(Made.anchorDecl())
+                             : nullptr;
+  if (!Variable || llvm::any_of(Made.Path, [](const CStep &Step) {
+        return Step.Kind != EStep::Element;
+      }))
+    return false;
+  const auto [It, bNew] = ConstantArrays.try_emplace(Variable, false);
+  if (!bNew)
+    return It->second;
+  const QualType Element = Context.getBaseElementType(Variable->getType());
+  const VarDecl *Defined = nullptr;
+  const Expr *Init = Variable->getAnyInitializer(Defined);
+  if (!Variable->getType()->isArrayType() || !Element->isPointerType() ||
+      !Element.isConstQualified() || Element.isVolatileQualified() ||
+      Variable->getTLSKind() != VarDecl::TLS_None || !Init ||
+      Init->isValueDependent())
+    return false;
+  const APValue *Value = Defined->evaluateValue();
+  return It->second = Value && pointsToStatic(*Value);
+}
+
+bool CVerification::elementOfConstantArray(const COperand &Designated) {
+  const CInstruction *Made = definition(Designated);
+  const COperand &Of =
+      Made && Made->Op == EOp::Element ? Made->Target : Designated;
+  return (Of.Kind == EOperand::Place || Of.Kind == EOperand::Address) &&
+         constantArrayAt(Of.Id);
+}
+
 void CVerification::indexLocalArrays() {
   if (bLocalArrays)
     return;
@@ -4459,13 +4546,22 @@ void CVerification::indexLocalArrays() {
     return Root == ERoot::Local || Root == ERoot::Temporary ? At : -1;
   };
   for (const auto &[Place, Stored] : StoresInto)
-    if (const int Array = ArrayOf(Place); Array >= 0)
+    if (const int Array = ArrayOf(Place); Array >= 0) {
       ArrayStores[Array].append(Stored.begin(), Stored.end());
-  auto Named = [&](const COperand &Operand) {
+      ArrayElements[Array].push_back(Place);
+    }
+  auto AddsConst = [](const CInstruction &Made) {
+    return Made.Op == EOp::Pointer && !Made.Operands.empty() &&
+           static_cast<EPointer>(Made.Kind) == EPointer::Const;
+  };
+  auto Named = [&](COperand Operand) {
+    // (A pointer to an element made one to const is the array's still.)
+    const CInstruction *Made = definition(Operand);
+    for (; Made && AddsConst(*Made); Made = definition(Operand))
+      Operand = Made->Operands[0];
     if (Operand.Kind == EOperand::Place || Operand.Kind == EOperand::Address ||
         Operand.Kind == EOperand::Object)
       return ArrayOf(Operand.Id);
-    const CInstruction *Made = definition(Operand);
     return Made && Made->Op == EOp::Element &&
                    (Made->Target.Kind == EOperand::Place ||
                     Made->Target.Kind == EOperand::Address)
@@ -4474,6 +4570,8 @@ void CVerification::indexLocalArrays() {
   };
   for (const CBlock &Block : IR.Blocks)
     for (const CInstruction &Each : Block.Instructions) {
+      if (AddsConst(Each))
+        continue;
       switch (Each.Op) {
       case EOp::Decl:
       case EOp::Ends:
@@ -4495,20 +4593,31 @@ void CVerification::indexLocalArrays() {
         const int Array = Named(Each.Operands[i]);
         if (Array < 0)
           continue;
-        // (Given as an array of const pointers, which can't be changed.)
+        // (Given as an array of const pointers, or as a pointer to const
+        // ones, which can't be changed; or as one declared so, into which the
+        // function puts only what is static.)
         const auto *Callee = dyn_cast_or_null<FunctionDecl>(Each.Declaration);
         const auto *Method = dyn_cast_or_null<CXXMethodDecl>(Callee);
         const unsigned Offset = Each.Op == EOp::Call && Method &&
                                         Method->isImplicitObjectMemberFunction()
                                     ? 1
                                     : 0;
-        if ((Each.Op != EOp::Call && Each.Op != EOp::Construct) || !Callee ||
-            i < Offset || i - Offset >= Callee->getNumParams() ||
-            !staticStorageArray(Callee->getParamDecl(i - Offset)) ||
-            !Context.getBaseElementType(Callee->getParamDecl(i - Offset)
-                                            ->getType()
-                                            .getNonReferenceType())
-                 .isConstQualified())
+        const ParmVarDecl *Parameter =
+            (Each.Op == EOp::Call || Each.Op == EOp::Construct) && Callee &&
+                    i >= Offset && i - Offset < Callee->getNumParams()
+                ? Callee->getParamDecl(i - Offset)
+                : nullptr;
+        const QualType Type = Parameter ? Parameter->getType() : QualType();
+        const QualType Element =
+            Type.isNull()             ? QualType()
+            : Type->isReferenceType() ? Context.getBaseElementType(
+                                            Type.getNonReferenceType())
+            : Type->isPointerType()
+                ? Context.getBaseElementType(Type->getPointeeType())
+                : QualType();
+        if (!staticStorageArray(Parameter) &&
+            (Element.isNull() || !Element->isPointerType() ||
+             !Element.isConstQualified()))
           ArraysUsedWhole.insert(Array);
       }
     }
@@ -4525,6 +4634,9 @@ bool CVerification::arrayProven(const COperand &Operand, CState &S) {
   if (Operand.Kind != EOperand::Place && Operand.Kind != EOperand::Address &&
       Operand.Kind != EOperand::Object)
     return false;
+  // A constant one of static storage, by its initializer (R133).
+  if (constantArrayAt(Operand.Id))
+    return true;
   const CPlace &Array = Solver.place(Operand.Id);
   if (staticArrayOf(Array) == Array.anchorDecl() && Array.Path.empty() &&
       Array.Root == ERoot::ParamReferent)
@@ -4558,9 +4670,48 @@ bool CVerification::arrayProven(const COperand &Operand, CState &S) {
       return proven(Each, S);
     });
   }
+  // (Else by the stores that reach the call: 2.1.2.)
+  if (Array.Root == ERoot::Local && !bProven)
+    return elementsReaching(Operand.Id, S);
   if (Asked.empty())
     ProvenArrays[Operand.Id] = bProven;
   return bProven;
+}
+
+bool CVerification::elementsReaching(unsigned Array, CState &S) {
+  const llvm::SmallVectorImpl<unsigned> &Elements = ArrayElements[Array];
+  reachingIndex();
+  if (!ElementStores.contains(Elements.front())) {
+    auto Known = [&](unsigned Element) {
+      const CPlace &Made = Solver.place(Element);
+      return llvm::all_of(Made.Path,
+                          [](const CStep &Step) { return Step.Index >= 0; });
+    };
+    llvm::SmallVector<CReachingStore, 2> Anywhere;
+    for (const unsigned Element : Elements)
+      if (!Known(Element))
+        for (CReachingStore Each : ReachingStoresOf.lookup(Element)) {
+          Each.bReplaces = false;
+          Anywhere.push_back(Each);
+        }
+    for (const unsigned Element : Elements) {
+      auto &Stores = ElementStores[Element];
+      if (Known(Element))
+        Stores = ReachingStoresOf.lookup(Element);
+      Stores.append(Anywhere.begin(), Anywhere.end());
+      llvm::sort(Stores, [](const CReachingStore &A, const CReachingStore &B) {
+        return std::tie(A.Block, A.Index) < std::tie(B.Block, B.Index);
+      });
+    }
+  }
+  return llvm::all_of(Elements, [&](unsigned Element) {
+    return reachingProven({EOperand::Place, Element},
+                          {CurrentBlock, CurrentIndex}, S, nullptr,
+                          [&](const COperand &Stored) {
+                            CProofs OfStore;
+                            return proven(Stored, S, OfStore);
+                          });
+  });
 }
 
 bool CVerification::slotsCarry(const COperand &Operand,

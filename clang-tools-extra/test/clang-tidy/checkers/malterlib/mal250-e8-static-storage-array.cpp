@@ -151,3 +151,51 @@ void w41(CD const *_p) { CD const *Names[] = {&gc_A, &gc_B}; for (auto *&p : Nam
 void c15(CAggregate const &_A) { auto &[a, b] = _A.m_Names; fg_Need(a); CNested N{.m_A = {.m_Names = {nullptr, &gc_B}}}; fg_Need(N.m_A.m_Names[1]); } // C
 void c16(CAggregate const *_pA) { fg_Need(_pA->m_Grid[1][0]); [&] { fg_Need(_pA->m_Names[1]); }(); } // C
 void c17(bool _b, CAggregate const &_A, CAggregate const &_B) { fg_Need((_b ? _A : _B).m_Names[0]); fg_Need(_b ? _A.m_Names[0] : _B.m_Names[1]); } // C
+// A constant array of static storage is proven by its initializer, element by element, as one constant pointer is (R133).
+void fg_TakeS(DMibStaticStorage char const *const (&_a)[2]);
+void fg_NeedS(DMibStaticStorage char const *_p);
+void fg_ReadArray(CD const *const (&_r)[2]);
+void fg_TakeChanging(DMibStaticStorage CD const *(&_r)[2]);
+static constexpr char const *gc_Names[] = {"a", "b"};
+char const *const gc_Null[2] = {"a"};
+extern char const *const g_Declared[2];
+thread_local CD t_D;
+struct CLists { static constexpr char const *mc_Names[] = {"a", "b"}; static char const *const ms_Declared[2]; };
+void c18() { static constexpr char const *c_N[] = {"a", "b"}; fg_TakeS(c_N); fg_TakeS(gc_Names); fg_TakeS(CLists::mc_Names); } // C
+void c19() { static char const *const c_N[] = {__func__, "b"}; fg_TakeS(c_N); fg_TakeS(gc_Null); } // C
+void c20(int _i) { fg_NeedS(gc_Names[1]); fg_NeedS(gc_Names[_i]); for (auto p : gc_Names) fg_NeedS(p); } // C elements of one
+void c21() { char const *N[] = {gc_Names[0], gc_Names[1]}; fg_TakeS(N); } // C copied into a local array
+void c22() { static CD const *const s_N[] = {&gc_A, nullptr}; TCIndex<2> I(&gc_A, s_N); } // C
+void w42() { static char const *s_N[] = {"a", "b"}; fg_TakeS(s_N); } // W it can be changed
+// CHECK-MESSAGES: :[[@LINE-1]]:62: warning: '_a' is declared to point to what has static storage duration (DMibStaticStorage), bu{{.*}}
+void w43() { fg_TakeS(g_Declared); } // W only declared
+// CHECK-MESSAGES: :[[@LINE-1]]:23: warning: '_a' is declared to point to what has static storage duration (DMibStaticStorage), bu{{.*}}
+void w44() { fg_TakeS(CLists::ms_Declared); } // W only declared
+// CHECK-MESSAGES: :[[@LINE-1]]:23: warning: '_a' is declared to point to what has static storage duration (DMibStaticStorage), bu{{.*}}
+void w45(char const *_p) { static char const *const s_N[] = {"a", _p}; fg_TakeS(s_N); } // W set at run time
+// CHECK-MESSAGES: :[[@LINE-1]]:81: warning: '_a' is declared to point to what has static storage duration (DMibStaticStorage), bu{{.*}}
+void w46() { static CD const *const s_N[] = {&gc_A, &t_D}; TCIndex<2> I(&gc_A, s_N); } // W thread-local data
+// CHECK-MESSAGES: :[[@LINE-1]]:80: warning: '_Names' is declared to point to what has static storage duration (DMibStaticStorage){{.*}}
+void c27() { constexpr char const *c_N[] = {"a", "b"}; fg_TakeS(c_N); } // C a local one
+void w48() { static char const *const volatile s_N[] = {"a", "b"}; fg_NeedS(s_N[0]); } // W
+// CHECK-MESSAGES: :[[@LINE-1]]:77: warning: '_p' is declared to point to what has static storage duration (DMibStaticStorage), bu{{.*}}
+// A local array: read by another function before, given to a declared parameter that puts only what is static in it, and the
+// stores that reach the call (2.1.2).
+void c23() { CD const *N[] = {&gc_A, &gc_B}; fg_ReadArray(N); fg_Read(N); TCIndex<2> I(&gc_A, N); } // C
+void c24() { CD const *N[] = {&gc_A, &gc_B}; fg_TakeChanging(N); TCIndex<2> I(&gc_A, N); } // C
+void c25(CD const *_p) { CD const *N[] = {_p, &gc_B}; N[0] = &gc_A; TCIndex<2> I(&gc_A, N); } // C overwritten before the call
+void c26(CD const *_p) { CD const *N[] = {&gc_A, &gc_B}; TCIndex<2> I(&gc_A, N); N[1] = _p; } // C stored after it
+void w49(CD const *_p) { CD const *N[] = {_p, &gc_B}; if (fg_Next()) N[0] = &gc_A; TCIndex<2> I(&gc_A, N); } // W on one way
+// CHECK-MESSAGES: :[[@LINE-1]]:104: warning: '_Names' is declared to point to what has static storage duration (DMibStaticStorage){{.*}}
+void w50(CD const *_p, int _i) { CD const *N[] = {_p, &gc_B}; N[_i] = &gc_A; TCIndex<2> I(&gc_A, N); } // W which one isn't told
+// CHECK-MESSAGES: :[[@LINE-1]]:98: warning: '_Names' is declared to point to what has static storage duration (DMibStaticStorage){{.*}}
+void w51(CD const *_p) { CD const *N[] = {&gc_A, &gc_B}; while (fg_Next()) { TCIndex<2> I(&gc_A, N); N[1] = _p; } } // W the second round
+// CHECK-MESSAGES: :[[@LINE-1]]:98: warning: '_Names' is declared to point to what has static storage duration (DMibStaticStorage){{.*}}
+void w52(CD const *_p, int _i) { CD const *N[] = {&gc_A, &gc_B}; N[_i] = _p; N[0] = &gc_A; TCIndex<2> I(&gc_A, N); } // W the other element
+// CHECK-MESSAGES: :[[@LINE-1]]:112: warning: '_Names' is declared to point to what has static storage duration (DMibStaticStorage){{.*}}
+void w53(CD const *_p) { CD const *N[] = {&gc_A, &gc_B}; const_cast<CD const **>(static_cast<CD const *const *>(N))[0] = _p; TCIndex<2> I(&gc_A, N); } // W
+// CHECK-MESSAGES: :[[@LINE-1]]:146: warning: '_Names' is declared to point to what has static storage duration (DMibStaticStorage){{.*}}
+void w54(CD const *_p) { CD const *N[] = {&gc_A, &gc_B}; CD const *const *q = N; const_cast<CD const *&>(q[1]) = _p; TCIndex<2> I(&gc_A, N); } // W
+// CHECK-MESSAGES: :[[@LINE-1]]:138: warning: '_Names' is declared to point to what has static storage duration (DMibStaticStorage){{.*}}
+void w55(CD const *_p) { CD const *N[2][2] = {{&gc_A, &gc_B}, {_p}}; CAggregate A; A.m_Grid[0][0] = N[1][0]; } // W
+// CHECK-MESSAGES: :[[@LINE-1]]:101: warning: 'm_Grid' is declared to point to what has static storage duration (DMibStaticStorage){{.*}}
