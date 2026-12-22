@@ -34,6 +34,8 @@
 #include <algorithm>
 #include <deque>
 #include <map>
+#include <set>
+#include <unordered_map>
 
 namespace clang::tidy::malterlib::flow {
 
@@ -2087,6 +2089,14 @@ private:
              FromPosition == Other.FromPosition && From == Other.From &&
              FromMember == Other.FromMember;
     }
+    /// (Of what operator== compares.)
+    size_t hash() const {
+      return llvm::hash_combine(
+          Declared, static_cast<unsigned>(Kind), static_cast<unsigned>(Root),
+          static_cast<unsigned>(Receiver), bConst, Object, Through,
+          bClearedOnly, bOfMakerObject, EntryParameter, FromBlock, FromIndex,
+          FromPosition, static_cast<unsigned>(From), FromMember);
+    }
   };
   /// Whether an entry given to what unlinks it, a member function called on
   /// \p Receiving (at \p Block, \p Index), is linked within the collection it
@@ -2110,8 +2120,17 @@ private:
   std::optional<llvm::DenseMap<std::pair<unsigned, unsigned>,
                                llvm::SmallVector<CLocalFinding, 1>>>
       LocalFound;
-  /// Decides LocalFound once per root.
+  /// Decides LocalFound once per root. First two views that differ only in
+  /// where the entry was taken, or in how the object is written, are one: few
+  /// roots ask that (linking, a removal beside a pointer declared
+  /// DMibActorEntryCleared, a captured key), and one that does (bTakenAsked)
+  /// is decided again with each told from the other. (A local in a loop can
+  /// hold as many entries as there are places one is taken at, each at every
+  /// use.)
   void localUses();
+  void localUsesDecided();
+  bool bTakenLeftOut = false;
+  mutable bool bTakenAsked = false;
   /// Of a closure's root: the captured variables its maker made from `this`
   /// (localPlaceRoot).
   llvm::DenseMap<const Decl *, ELocalRoot> LocalCapturedRoots;
@@ -8645,8 +8664,9 @@ void CVerification::reachingIn(llvm::ArrayRef<CReachingStore> Stores,
   reachingIndex();
   if (At.first >= IR.Blocks.size() || !ReachingReached[At.first])
     return;
+  llvm::SmallPtrSet<const CInstruction *, 8> Added(Out.begin(), Out.end());
   auto Add = [&](const CInstruction *Each) {
-    if (!llvm::is_contained(Out, Each))
+    if (Added.insert(Each).second)
       Out.push_back(Each);
   };
   // The stores of the block before the instruction \p Limit, last first,
@@ -18655,6 +18675,7 @@ bool CVerification::localTakenFrom(
     const CLocalView &View, unsigned ThisRoot,
     llvm::SmallVectorImpl<std::pair<unsigned, const void *>> &Out,
     llvm::SmallVectorImpl<unsigned> &Slots) const {
+  bTakenAsked = true;
   // What the operand it was taken from designates, or a member of that
   // object.
   const COperand *TakenFrom = nullptr;
@@ -18879,7 +18900,8 @@ const char *CVerification::localOwnedKey(unsigned Block, unsigned Index,
     const auto *Member = dyn_cast<FieldDecl>(View.Declared);
     if (Call && Call->getParent()->isLambda() && Owned.Lists && Removed &&
         Member && Removed->getNumArgs() > 0 &&
-        closureInPlace(Call->getParent(), Context))
+        closureInPlace(Call->getParent(), Context)) {
+      bTakenAsked = true;
       if (const FunctionDecl *Maker =
               enclosingPhaseFunction(Removal.Source, Context);
           Maker &&
@@ -18887,6 +18909,7 @@ const char *CVerification::localOwnedKey(unsigned Block, unsigned Index,
                         Member, Maker, Owned.Lists->FreshKeyFunctions,
                         Context, View.Object))
         return "owned-key-in-place";
+    }
     bCaptured = true;
     return Fail(2);
   }
@@ -21146,6 +21169,17 @@ static bool localStepsFromTarget(EOp Op) {
 }
 
 void CVerification::localUses() {
+  // (The trace is of one walk.)
+  bTakenLeftOut = !localTracing();
+  bTakenAsked = false;
+  localUsesDecided();
+  if (!bTakenLeftOut || !bTakenAsked)
+    return;
+  bTakenLeftOut = false;
+  localUsesDecided();
+}
+
+void CVerification::localUsesDecided() {
   LocalFound.emplace();
   if (llvm::none_of(Rows, [](const CRow &Row) {
         return Row.Annotation == EAnnotation::LocalEntries;
@@ -21358,15 +21392,32 @@ void CVerification::localUses() {
     bool bSlot = false;
   };
   std::vector<CWork> Work;
-  llvm::DenseMap<unsigned, llvm::SmallVector<CLocalView, 1>> RegisterViews,
-      SlotRegisters, PlaceViews;
+  // Each view by its number: equal views have one (a place or register can
+  // hold as many as there are places an entry is taken at).
+  struct CViewHash {
+    size_t operator()(const CLocalView &View) const { return View.hash(); }
+  };
+  std::unordered_map<CLocalView, unsigned, CViewHash> ViewNumbers;
+  auto NumberOf = [&](CLocalView View) {
+    // (Where it was taken and how its object is written: localUses.)
+    if (bTakenLeftOut) {
+      View.Object = nullptr;
+      View.From = ELocalFrom::None;
+      View.FromMember = nullptr;
+      View.FromBlock = ~0u;
+      View.FromIndex = View.FromPosition = 0;
+    }
+    const unsigned Next = ViewNumbers.size();
+    return ViewNumbers.try_emplace(View, Next).first->second;
+  };
+  // (A register or place, and a view it holds.)
+  llvm::DenseSet<std::pair<unsigned, unsigned>> RegisterViews, SlotRegisters,
+      PlaceViews;
   auto AddRegister = [&](unsigned Register, const CLocalView &View) {
     if (!Register)
       return;
-    auto &Views = RegisterViews[Register];
-    if (llvm::is_contained(Views, View))
+    if (!RegisterViews.insert({Register, NumberOf(View)}).second)
       return;
-    Views.push_back(View);
     if (const auto Found = RegisterUses.find(Register);
         Found != RegisterUses.end())
       for (const CUse &Use : Found->second)
@@ -21376,10 +21427,8 @@ void CVerification::localUses() {
   auto AddSlotRegister = [&](unsigned Register, const CLocalView &View) {
     if (!Register)
       return;
-    auto &Views = SlotRegisters[Register];
-    if (llvm::is_contained(Views, View))
+    if (!SlotRegisters.insert({Register, NumberOf(View)}).second)
       return;
-    Views.push_back(View);
     if (const auto Found = RegisterUses.find(Register);
         Found != RegisterUses.end())
       for (const CUse &Use : Found->second)
@@ -21390,12 +21439,31 @@ void CVerification::localUses() {
   // loads give it; any other use of the variable is judged as one).
   // Of a variable holding a view: the stores that put each view there, and
   // the variables a view was put into otherwise.
-  llvm::DenseMap<unsigned,
-                 llvm::SmallVector<std::pair<CLocalView, const CInstruction *>, 2>>
+  // (By the variable and the view's number.)
+  llvm::DenseMap<std::pair<unsigned, unsigned>,
+                 llvm::SmallVector<const CInstruction *, 1>>
       ViewStores;
   llvm::DenseSet<unsigned> ViewsUnfiltered;
+  // Of a use of a variable or a handle: what reaches it, decided once (any
+  // view, or what these stores put there).
+  struct CReachingUse {
+    bool bAny = false;
+    llvm::DenseSet<const CInstruction *> Stores;
+  };
+  auto PutBy = [&](const CReachingUse &Use, unsigned Place,
+                   const CLocalView &View) {
+    if (Use.bAny)
+      return true;
+    const auto Found = ViewStores.find({Place, NumberOf(View)});
+    return Found != ViewStores.end() &&
+           llvm::any_of(Found->second, [&](const CInstruction *Each) {
+             return Use.Stores.contains(Each);
+           });
+  };
   // Whether a store that put \p View into \p Place reaches the load at
   // (\p Block, \p Index): the forward view follows the variable's value.
+  std::map<std::tuple<unsigned, unsigned, unsigned>, CReachingUse> LoadReached;
+  llvm::DenseSet<unsigned> UsesLookedAt;
   auto StoredReaches = [&](unsigned Place, const CLocalView &View,
                            unsigned Block, unsigned Index) {
     if (ViewsUnfiltered.contains(Place))
@@ -21403,30 +21471,35 @@ void CVerification::localUses() {
     // (A variable whose address is used otherwise than to load or store it,
     // captured by reference or given away: what is stored into it later can
     // be read through that address at any time.)
-    if (const auto Found = Uses.find(Place); Found != Uses.end())
-      for (const CUse &Use : Found->second) {
-        const CInstruction &At = IR.Blocks[Use.Block].Instructions[Use.Index];
-        const bool bPlain =
-            ((At.Op == EOp::Load || At.Op == EOp::Store) &&
-             At.Target.Kind == EOperand::Place && At.Target.Id == Place &&
-             Use.Operand == TargetOperand) ||
-            At.Op == EOp::Decl || At.Op == EOp::InitDone ||
-            At.Op == EOp::EndLife || At.Op == EOp::Ends ||
-            At.Op == EOp::Unwound || At.Op == EOp::Point;
-        if (!bPlain) {
-          ViewsUnfiltered.insert(Place);
-          return true;
+    if (UsesLookedAt.insert(Place).second)
+      if (const auto Found = Uses.find(Place); Found != Uses.end())
+        for (const CUse &Use : Found->second) {
+          const CInstruction &At = IR.Blocks[Use.Block].Instructions[Use.Index];
+          const bool bPlain =
+              ((At.Op == EOp::Load || At.Op == EOp::Store) &&
+               At.Target.Kind == EOperand::Place && At.Target.Id == Place &&
+               Use.Operand == TargetOperand) ||
+              At.Op == EOp::Decl || At.Op == EOp::InitDone ||
+              At.Op == EOp::EndLife || At.Op == EOp::Ends ||
+              At.Op == EOp::Unwound || At.Op == EOp::Point;
+          if (!bPlain) {
+            ViewsUnfiltered.insert(Place);
+            return true;
+          }
         }
-      }
-    llvm::SmallVector<const CInstruction *, 4> Reaching;
-    reachingStores(Place, {Block, Index}, Reaching);
-    if (UntrackedPlaces.contains(Place) || Reaching.empty() ||
-        llvm::is_contained(Reaching, ReachingEntry) ||
-        llvm::is_contained(Reaching, ReachingAll))
-      return true;
-    return llvm::any_of(ViewStores.lookup(Place), [&](const auto &Each) {
-      return Each.first == View && llvm::is_contained(Reaching, Each.second);
-    });
+    const auto [Found, bNew] =
+        LoadReached.try_emplace(std::make_tuple(Place, Block, Index));
+    CReachingUse &Load = Found->second;
+    if (bNew) {
+      llvm::SmallVector<const CInstruction *, 4> Reaching;
+      reachingStores(Place, {Block, Index}, Reaching);
+      Load.bAny = UntrackedPlaces.contains(Place) || Reaching.empty() ||
+                  llvm::is_contained(Reaching, ReachingEntry) ||
+                  llvm::is_contained(Reaching, ReachingAll);
+      if (!Load.bAny)
+        Load.Stores.insert(Reaching.begin(), Reaching.end());
+    }
+    return PutBy(Load, Place, View);
   };
   // Of a handle (an iterator, a view object, held by value): a whole
   // assignment of it (its copy or move assignment operator called on it)
@@ -21434,7 +21507,7 @@ void CVerification::localUses() {
   // from the use that meets no such assignment, or one that put that view
   // there (as a re-pointed pointer's stores). (The uses each view was given,
   // once.)
-  llvm::DenseMap<unsigned, llvm::SmallVector<std::pair<CLocalView, CUse>, 4>>
+  std::set<std::tuple<unsigned, unsigned, unsigned, unsigned, unsigned>>
       HandleUsesGiven;
   auto WholeAssignment = [&](const CInstruction &Made, unsigned Place) {
     const auto *Method = dyn_cast_or_null<CXXMethodDecl>(Made.Declaration);
@@ -21446,10 +21519,17 @@ void CVerification::localUses() {
             Made.Operands[0].Kind == EOperand::Object) &&
            Made.Operands[0].Id == Place;
   };
+  std::map<std::tuple<unsigned, unsigned, unsigned>, CReachingUse> HandleReached;
   auto HandleReaches = [&](unsigned Place, const CLocalView &View,
                            const CUse &Use) {
-    // Back from the use: true when a way meets the entry, or an assignment
-    // that put the view, before any other assignment of the handle.
+    const auto [Found, bNew] =
+        HandleReached.try_emplace(std::make_tuple(Place, Use.Block, Use.Index));
+    CReachingUse &Reached = Found->second;
+    if (!bNew)
+      return PutBy(Reached, Place, View);
+    // Back from the use: what each way meets first, the entry or an
+    // assignment of the handle.
+    reachingIndex();
     llvm::SmallVector<std::pair<unsigned, unsigned>, 8> Back{
         {Use.Block, Use.Index}};
     llvm::DenseSet<unsigned> Searched;
@@ -21460,60 +21540,50 @@ void CVerification::localUses() {
         const CInstruction &Made = IR.Blocks[Block].Instructions[I];
         if (!WholeAssignment(Made, Place))
           continue;
-        const auto &Stores = ViewStores.lookup(Place);
-        if (llvm::is_contained(Stores, std::make_pair(View, &Made)))
-          return true;
+        Reached.Stores.insert(&Made);
         bEnded = true;
         break;
       }
       if (bEnded)
         continue;
-      if (Block == 0)
-        return true;
-      bool bPredecessor = false;
-      for (unsigned Other = 0; Other < IR.Blocks.size(); ++Other)
-        for (const CEdge &Edge : IR.Blocks[Other].Successors)
-          if (Edge.Block == Block) {
-            bPredecessor = true;
-            if (Searched.insert(Other).second)
-              Back.push_back(
-                  {Other, static_cast<unsigned>(
-                              IR.Blocks[Other].Instructions.size())});
-          }
-      if (!bPredecessor)
-        return true;
+      if (Block == 0 || ReachingPredecessors[Block].empty()) {
+        Reached.bAny = true;
+        break;
+      }
+      for (const auto &[Other, bExceptional] : ReachingPredecessors[Block])
+        if (Searched.insert(Other).second)
+          Back.push_back({Other, static_cast<unsigned>(
+                                     IR.Blocks[Other].Instructions.size())});
     }
-    return false;
+    return PutBy(Reached, Place, View);
   };
   auto AddPlace = [&](unsigned Place, const CLocalView &View,
                       const CInstruction *By = nullptr) {
-    auto &Views = PlaceViews[Place];
-    const bool bNew = !llvm::is_contained(Views, View);
+    const unsigned Number = NumberOf(View);
+    const bool bNew = PlaceViews.insert({Place, Number}).second;
     // (The store that put the view into a variable: a load gets it only
     // where such a store reaches it; a variable pointed elsewhere before the
     // load holds what that store put there. A view put there by anything
     // else reaches every load.)
     bool bNewStore = false;
     if (By) {
-      auto &Stores = ViewStores[Place];
-      if (!llvm::is_contained(Stores, std::make_pair(View, By))) {
-        Stores.push_back({View, By});
+      auto &Stores = ViewStores[{Place, Number}];
+      if (!llvm::is_contained(Stores, By)) {
+        Stores.push_back(By);
         bNewStore = true;
       }
     } else if (bNew)
       ViewsUnfiltered.insert(Place);
     if (!bNew && !bNewStore)
       return;
-    if (bNew)
-      Views.push_back(View);
     // (A variable of a pointer or reference type holds the view; an object
     // of any other type is the handle.)
     const QualType Type = Solver.placeType(Place);
     const bool bSlot = View.Kind != ELocalKind::Handle ||
                        (!Type.isNull() && (Type->isPointerType() ||
                                            Type->isReferenceType()));
-    if (bSlot)
-      for (const auto &[LoadBlock, LoadIndex, Loaded] : LoadsAt.lookup(Place))
+    if (const auto Found = LoadsAt.find(Place); bSlot && Found != LoadsAt.end())
+      for (const auto &[LoadBlock, LoadIndex, Loaded] : Found->second)
         if (StoredReaches(Place, View, LoadBlock, LoadIndex))
           AddRegister(Loaded, View);
     // (A handle: each use the view reaches, once; a new assignment that
@@ -21521,15 +21591,11 @@ void CVerification::localUses() {
     if (!bSlot) {
       if (const auto Found = Uses.find(Place); Found != Uses.end())
         for (const CUse &Use : Found->second) {
-          auto &Given = HandleUsesGiven[Place];
-          if (llvm::any_of(Given, [&](const auto &Each) {
-                return Each.first == View && Each.second.Block == Use.Block &&
-                       Each.second.Index == Use.Index &&
-                       Each.second.Operand == Use.Operand;
-              }) ||
-              !HandleReaches(Place, View, Use))
+          const auto Given = std::make_tuple(Place, Number, Use.Block,
+                                             Use.Index, Use.Operand);
+          if (HandleUsesGiven.count(Given) || !HandleReaches(Place, View, Use))
             continue;
-          Given.push_back({View, Use});
+          HandleUsesGiven.insert(Given);
           Work.push_back({Use.Block, Use.Index, Use.Operand, View, bSlot});
         }
       return;
@@ -22172,6 +22238,8 @@ void CVerification::localUses() {
   };
   llvm::SmallVector<CPendingLink, 2> PendingLinks;
   while (!Work.empty()) {
+    if (bTakenLeftOut && bTakenAsked)
+      return;
     const CWork Each = Work.back();
     Work.pop_back();
     const unsigned Block = Each.Block, Index = Each.Index;

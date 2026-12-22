@@ -7,6 +7,8 @@
 // RUN: sh -c "%python %S/Inputs/run-with-time-limit.py 30 clang-tidy %t.chain.cpp '-checks=-*,malterlib-actor-phase' -config=\"{CheckOptions: {malterlib.OptionsFile: '%S/Inputs/ClangTidyOptions.yaml'}}\" -- -std=c++23 -I %S/Inputs" 2>&1 | FileCheck %s -check-prefix=CHAIN
 // RUN: %python %S/Inputs/reaching-stores.py arrays 4800 > %t.arrays.cpp
 // RUN: sh -c "%python %S/Inputs/run-with-time-limit.py 60 clang-tidy %t.arrays.cpp '-checks=-*,malterlib-actor-phase' -config=\"{CheckOptions: {malterlib.OptionsFile: '%S/Inputs/ClangTidyOptions.yaml'}}\" -- -std=c++23 -I %S/Inputs" 2>&1 | FileCheck %s -check-prefix=ARRAYS
+// RUN: %python %S/Inputs/reaching-stores.py entries 3200 > %t.entries.cpp
+// RUN: sh -c "%python %S/Inputs/run-with-time-limit.py 60 clang-tidy %t.entries.cpp '-checks=-*,malterlib-actor-phase' -config=\"{CheckOptions: {malterlib.OptionsFile: '%S/Inputs/ClangTidyOptions.yaml'}}\" -- -std=c++23 -I %S/Inputs" 2>&1 | FileCheck %s -check-prefix=ENTRIES
 
 // What a load of a local gives by the stores that reach it (DEFINITION-2 2.1.2) is decided once per store, not per load: the
 // walk back from every load took 12 seconds for 3,200 conditional stores and reads in a loop, growing with more than the
@@ -23,3 +25,8 @@
 // ARRAYS-NOT: warning:
 // ARRAYS: warning: '_a' is declared to point to what has static storage duration
 // ARRAYS-NOT: warning:
+// (The entries a local in a loop can hold, one for each place one is taken at: each use was judged for each of them, and each
+// looked for in a list of all; 1,600 took half a minute, growing with the cube.)
+// ENTRIES-NOT: warning:
+// ENTRIES: warning: '_p' is declared to point to an entry of 'mp_M' (DMibActorEntriesOf)
+// ENTRIES-NOT: warning:
