@@ -672,6 +672,9 @@ struct CHolderWalk {
   const Expr *Since = nullptr;
   /// The class of the object that the holder, an owner, owns (ownedStaysLocal).
   const CXXRecordDecl *Owned = nullptr;
+  /// Whether a part of the holder that is given out leaves too, not only what
+  /// the holder holds (usesThatLeave).
+  bool bPartsToo = false;
   /// Whether what is followed left by a use that is over when it returns
   /// (over): the only one that counts for nothing before Since.
   bool bOver = false;
@@ -699,6 +702,8 @@ struct CHolderWalk {
       return Kind == EOwnerKind::Shared || Kind == EOwnerKind::SharedBuffer ||
              Kind == EOwnerKind::Unique || Kind == EOwnerKind::Buffer;
     }
+    if (Holds == EHolds::Parts)
+      return !isIndependentType(Type.getNonReferenceType(), Context);
     return canHoldKept(Type, Context);
   }
 
@@ -1002,10 +1007,77 @@ struct CHolderWalk {
     return llvm::all_of(Operators, [&](const FunctionDecl *Each) {
       return Each->getBody() &&
              llvm::all_of(Each->parameters(), [&](const ParmVarDecl *Parameter) {
-               return !mayHold(Parameter->getType()) ||
-                      variableStays(Parameter, EWhat::Content);
+               // (In a walk of a part one question, or each callback within
+               // a callback asks twice what the one around it does.)
+               if (Holds == EHolds::Parts)
+                 return !mayReferToPart(Parameter->getType()) ||
+                        variableStays(Parameter, EWhat::Object);
+               return (!mayHold(Parameter->getType()) ||
+                       variableStays(Parameter, EWhat::Content)) &&
+                      (!bPartsToo || !mayReferToPart(Parameter->getType()) ||
+                       partStays(Parameter));
              });
     });
+  }
+
+  /// Whether a parameter of \p Type of what is called with something of the
+  /// holder can be given what must stay.
+  bool mayReceive(QualType Type) const {
+    return mayHold(Type) || (asksParts() && mayReferToPart(Type));
+  }
+
+  /// Whether a part that is given out leaves: of the holder too, or of what is
+  /// walked as a part itself.
+  bool asksParts() const { return bPartsToo || Holds == EHolds::Parts; }
+
+  /// Whether what \p E is can be, or can give, what must stay: by its type, and
+  /// of a part any place, whose address can be taken.
+  bool carriesAt(const Expr *E) const {
+    return carries(E->getType()) || (Holds == EHolds::Parts && E->isGLValue());
+  }
+
+  /// Whether a parameter of \p Type can be given a part of the holder, or what
+  /// refers to one.
+  bool mayReferToPart(QualType Type) const {
+    return Type->isReferenceType() || !isIndependentType(Type, Context);
+  }
+
+  /// Whether the part of the holder that \p Parameter, a parameter of a closure
+  /// written here, is given stays: what the body does with it, only reads.
+  bool partStays(const ParmVarDecl *Parameter) const {
+    CHolderWalk Walk{Context, Parameter, EHolds::Parts, pNames, Function};
+    return Walk.variableStays(Parameter, EWhat::Object);
+  }
+
+  /// Whether a member function called on the holder, which declares nothing of
+  /// it, can give a part of the holder out by \p Other, given for a parameter
+  /// of type \p Parameter: written to it, or as what \p Other is called with
+  /// (R184). A closure is asked by its body (closureReceives).
+  bool partGivenTo(const Expr *Other, QualType Parameter) {
+    const QualType Given = Parameter.getNonReferenceType();
+    const QualType Pointee = Given->getPointeeType();
+    const QualType Object = Pointee.isNull() ? Given : Pointee;
+    if (const auto *Called = Object->getAs<FunctionProtoType>())
+      return llvm::any_of(Called->param_types(), [&](QualType Each) {
+        return mayReferToPart(Each);
+      });
+    // (What is written to a temporary ends with it.)
+    if ((Given->isPointerType() || Parameter->isReferenceType()) &&
+        !Object.isConstQualified() && !isIndependentType(Object, Context) &&
+        !withoutKeeping(Other)->isPRValue())
+      return true;
+    // (`T *&`, `T const *&`: the pointer is written.)
+    if (Parameter->isReferenceType() && Given->isPointerType() &&
+        !Given.isConstQualified())
+      return true;
+    const CXXRecordDecl *Class = Object->getAsCXXRecordDecl();
+    if (!Class)
+      return false;
+    // (A function object; an object that points at something outside, which
+    // can be written through it, whatever way it is given.)
+    return !Class->hasDefinition() || callable(Object) ||
+           (!isIndependentType(Object, Context) &&
+            copySharesPointees(Object, Context) && !pointsWithin(Other));
   }
 
   /// Whether \p Type, a value's or what it refers or points to, can be given
@@ -1275,7 +1347,7 @@ struct CHolderWalk {
     if (const auto *Function =
             (Pointee.isNull() ? Type : Pointee)->getAs<FunctionProtoType>())
       return llvm::any_of(Function->param_types(),
-                          [&](QualType Each) { return mayHold(Each); });
+                          [&](QualType Each) { return mayReceive(Each); });
     // (A function object made of anything called, `TCFunction`: it only hands
     // on what it is called with.)
     QualType Object = Type;
@@ -1325,7 +1397,7 @@ struct CHolderWalk {
              llvm::any_of(Method->parameters(), [&](const ParmVarDecl *Given) {
                const unsigned i = Given->getFunctionScopeIndex();
                return (Given->getType()->isDependentType() ||
-                       mayHold(Given->getType())) &&
+                       mayReceive(Given->getType())) &&
                       !notGivenBackParameter(Method, i) &&
                       !runsInPlaceParameter(Method, i);
              });
@@ -1393,6 +1465,8 @@ struct CHolderWalk {
       return true;
     if (const CXXRecordDecl *Closure = closureGiven(Other))
       return closureReceives(Closure);
+    if (asksParts() && partGivenTo(Other, Parameter))
+      return false;
     const QualType Given = Parameter.getNonReferenceType();
     const QualType Pointee = Given->getPointeeType();
     if (const auto *Function =
@@ -2021,7 +2095,7 @@ struct CHolderWalk {
     const bool bGives =
         !Callee || givesArgumentBack(Callee, iOperand) ||
         (Given != EGiven::RunInPlace && !givesNothingBack(Callee, iOperand));
-    if (bGives && carries(Result)) {
+    if (bGives && carriesAt(Made)) {
       if (!stays(Made, valueOf(What, Result, Made->isGLValue()))) {
         // (Over by what is done with the result says nothing of the call.)
         if (!bOver)
@@ -2332,7 +2406,8 @@ struct CHolderWalk {
     if (const auto *Member = dyn_cast<MemberExpr>(Above)) {
       const ValueDecl *Named = Member->getMemberDecl();
       if (const auto *Field = dyn_cast<FieldDecl>(Named)) {
-        if (!carries(Field->getType()))
+        // (Of a part the address can be taken, whatever it holds.)
+        if (!carries(Field->getType()) && !carriesAt(Above))
           return true;
         // (What a reference member refers to is what it holds.)
         return stays(Above, What == EWhat::Content ||
@@ -2381,7 +2456,7 @@ struct CHolderWalk {
                                                    : EWhat::Address);
       case UO_Deref:
         // (A base of the holder, its bytes.)
-        return (What == EWhat::Content && !carries(Above->getType())) ||
+        return (What == EWhat::Content && !carriesAt(Above)) ||
                stays(Above, What == EWhat::Content ? EWhat::Content
                                                    : EWhat::Object);
       case UO_LNot:
@@ -2391,7 +2466,7 @@ struct CHolderWalk {
       }
     }
     case Stmt::ArraySubscriptExprClass:
-      return (What == EWhat::Content && !carries(Above->getType())) ||
+      return (What == EWhat::Content && !carriesAt(Above)) ||
              stays(Above,
                    What == EWhat::Content ? EWhat::Content : EWhat::Object);
     case Stmt::BinaryOperatorClass:
@@ -2442,8 +2517,9 @@ struct CHolderWalk {
     case Stmt::LambdaExprClass: {
       // Captured: by reference its names in the body are followed; by copy
       // the closure holds it.
+      // (A closure that refers to a part carries it where it goes.)
       if (What != EWhat::Content)
-        return true;
+        return Holds != EHolds::Parts || stays(Above, EWhat::Content);
       const auto *Lambda = cast<LambdaExpr>(Above);
       auto Init = Lambda->capture_init_begin();
       for (const LambdaCapture &Capture : Lambda->captures()) {
@@ -2566,7 +2642,7 @@ struct CHolderWalk {
         Method->getOverloadedOperator() == OO_Equal) {
       // (The result is the object assigned to: what is done with it.)
       auto ResultStays = [&](EWhat Made) {
-        return !carries(Call->getType()) ||
+        return !carriesAt(Call) ||
                stays(Call, valueOf(Made, Call->getType(), Call->isGLValue()));
       };
       const bool bCopy = Method->isCopyAssignmentOperator() ||
@@ -3008,6 +3084,7 @@ void usesThatLeave(const ParmVarDecl *Parameter, ASTContext &Context,
   for (const DeclRefExpr *Name : It->second) {
     CHolderWalk Walk{Context, Parameter, EHolds::Kept, pNames,
                      functionAround(Parameter->getDeclContext())};
+    Walk.bPartsToo = true;
     if (!Walk.stays(Name, Parameter->getType()->isPointerType()
                               ? CHolderWalk::EWhat::Address
                               : CHolderWalk::EWhat::Object))

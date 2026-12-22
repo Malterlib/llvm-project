@@ -23,6 +23,9 @@ enum class EHolds {
   /// The ownership of what it owns, a shared owner: whether no other owner
   /// is made of it by what is done with it or another name of it.
   Ownership,
+  /// Every part of it, and what that refers to: whether no address of it, and
+  /// nothing read out of it that can refer to anything, is taken beyond it.
+  Parts,
 };
 
 /// Whether \p Into, what something is stored into, is a part of an object (a
