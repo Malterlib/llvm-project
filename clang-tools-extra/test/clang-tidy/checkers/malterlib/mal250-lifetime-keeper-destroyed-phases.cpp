@@ -205,8 +205,10 @@ struct CMp { void f_Clear(); int m_n; }; struct CAc : NMib::NConcurrency::CActor
 // CHECK-MESSAGES: :[[@LINE-1]]:25: warning: 'mp_M' is declared to lose entries only in Destroy, but it l{{.*}}
 	CAc(int) { auto F = [&] { mp_M.f_Clear(); }; XNo B; B.f_Set(F); } // ? constructor named-fn none
 // CHECK-MESSAGES: :[[@LINE-1]]:28: warning: 'mp_M' is declared to lose entries only in Destroy, but it l{{.*}}
-	CAc(char) { XHm B; B.f_Set([&] { mp_M.f_Clear(); }); } // ? constructor unnamed-fn member
-	CAc(long) { XNo B; B.f_Set([&] { mp_M.f_Clear(); }); } // ? constructor unnamed-fn none
+	CAc(char) { XHm B; B.f_Set([&] { mp_M.f_Clear(); }); } // W known false until 7.2.1g: constructor unnamed-fn member
+// CHECK-MESSAGES: :[[@LINE-1]]:35: warning: 'mp_M' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without th{{.*}}
+	CAc(long) { XNo B; B.f_Set([&] { mp_M.f_Clear(); }); } // W known false until 7.2.1g: constructor unnamed-fn none
+// CHECK-MESSAGES: :[[@LINE-1]]:35: warning: 'mp_M' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without th{{.*}}
 	CAc(short) { auto F = [&] { mp_M.f_Clear(); }; XHm B(F); } // ? constructor named-ctor member
 // CHECK-MESSAGES: :[[@LINE-1]]:30: warning: 'mp_M' is declared to lose entries only in Destroy, but it l{{.*}}
 };

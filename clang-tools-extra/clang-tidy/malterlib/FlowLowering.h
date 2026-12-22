@@ -471,8 +471,9 @@ bool runsAtScopeEnd(const LambdaExpr *Lambda, ASTContext &Context);
 /// function (KeptConstParameters).
 bool keptByLocalObject(const LambdaExpr *Lambda, ASTContext &Context);
 /// Of a closure that a local object is given to keep: whether that object stays
-/// local (holderStaysLocal), so that the closure runs only while the function
-/// does. Nothing of any other closure.
+/// local (holderStaysLocal); when it doesn't, the closure can run after the
+/// function. That it does says nothing of what the class of the object does with
+/// the closure (R249). Nothing of any other closure.
 std::optional<bool> localKeeperStays(const LambdaExpr *Lambda,
                                      ASTContext &Context);
 

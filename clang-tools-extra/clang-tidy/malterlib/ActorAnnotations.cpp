@@ -2142,14 +2142,14 @@ std::string phaseNames(unsigned Phases) {
 }
 
 bool inDeferredLambda(const Stmt *Site, ASTContext &Context) {
-  // (Of a closure that a local object is given to keep, whether that object
-  // stays local: the one answer of every rule, R153.)
+  // (A closure that a local object is given to keep runs later when that object
+  // leaves, R153. That it stays local doesn't tell that the closure does: a
+  // function or the destructor of its class can give it out, until 7.2.1g holds
+  // the class to what it keeps, R249.)
   auto RunsInCall = [&](const FunctionDecl *Function,
                         const LambdaExpr *Lambda) {
-    if (const std::optional<bool> Stays =
-            flow::localKeeperStays(Lambda, Context))
-      return *Stays;
-    return closureRunsInCall(Function, Lambda, Context);
+    return flow::localKeeperStays(Lambda, Context).value_or(true) &&
+           closureRunsInCall(Function, Lambda, Context);
   };
   DynTypedNode Node = DynTypedNode::create(*Site);
   const Stmt *Child = Site;

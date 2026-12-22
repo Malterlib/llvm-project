@@ -8,8 +8,9 @@
 using CMap = TCMap<int, int>; struct CD { int m_V = 0; ~CD(); };
 struct CKeeper { CKeeper(); template <typename tf_F> CKeeper(DMibKeepsArgument tf_F &&_f) { m_p = new auto(_f); } CKeeper(CKeeper const &); CKeeper &operator = (CKeeper const &); ~CKeeper(); void *m_p; }; extern CKeeper g_K;
 void tp(CKeeper const *_p); void tr(CKeeper const &_f); CKeeper fp(CKeeper const *_p);
-struct C1 : NMib::NConcurrency::CActor { DMibActorEntries(Destroy) CMap mp_M; C1() { CKeeper K([this] { mp_M.f_Clear(); }); tp(&K); } }; // C|W authority pointer
-// CHECK-MESSAGES-ON: :[[@LINE-1]]:105: warning: 'mp_M' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without th{{.*}}
+struct C1 : NMib::NConcurrency::CActor { DMibActorEntries(Destroy) CMap mp_M; C1() { CKeeper K([this] { mp_M.f_Clear(); }); tp(&K); } }; // W authority pointer, with the option off known false until 7.2.1g
+// CHECK-MESSAGES-OFF: :[[@LINE-1]]:105: warning: 'mp_M' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without th{{.*}}
+// CHECK-MESSAGES-ON: :[[@LINE-2]]:105: warning: 'mp_M' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without th{{.*}}
 struct C2 : NMib::NConcurrency::CActor { DMibActorEntries(Destroy) CMap mp_M; C2() { CKeeper K([this] { mp_M.f_Clear(); }); g_K = fp(&K); } }; // W authority pointer result
 // CHECK-MESSAGES-OFF: :[[@LINE-1]]:105: warning: 'mp_M' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without th{{.*}}
 // CHECK-MESSAGES-ON: :[[@LINE-2]]:105: warning: 'mp_M' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without th{{.*}}

@@ -142,8 +142,9 @@ struct X47 : NMib::NConcurrency::CActor { DMibActorEntries(Destroy) CMap mp_M; C
 struct X48 : NMib::NConcurrency::CActor { DMibActorEntries(Destroy) CMap mp_M; CMap mp_O; X48() { CGuard G([this] { mp_M.f_Clear(); }); NLog S(G); c_Free(G); } }; // W|W direct mixed
 // CHECK-MESSAGES-OFF: :[[@LINE-1]]:117: warning: 'mp_M' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without th{{.*}}
 // CHECK-MESSAGES-ON: :[[@LINE-2]]:117: warning: 'mp_M' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without th{{.*}}
-struct X49 : NMib::NConcurrency::CActor { DMibActorEntries(Destroy) CMap mp_M; CMap mp_O; X49() { CGuard G([this] { mp_M.f_Clear(); }); CGuard H = G; NLog S(H); } }; // C|W direct copyfirst
-// CHECK-MESSAGES-ON: :[[@LINE-1]]:117: warning: 'mp_M' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without th{{.*}}
+struct X49 : NMib::NConcurrency::CActor { DMibActorEntries(Destroy) CMap mp_M; CMap mp_O; X49() { CGuard G([this] { mp_M.f_Clear(); }); CGuard H = G; NLog S(H); } }; // W direct copyfirst, with the option off known false until 7.2.1g
+// CHECK-MESSAGES-OFF: :[[@LINE-1]]:117: warning: 'mp_M' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without th{{.*}}
+// CHECK-MESSAGES-ON: :[[@LINE-2]]:117: warning: 'mp_M' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without th{{.*}}
 struct X50 : NMib::NConcurrency::CActor { DMibActorEntries(Destroy) CMap mp_M; CMap mp_O; X50() { CGuard G([this] { auto f = [&](CMap &r) { r.f_Clear(); }; f(mp_M); });  } }; // C|C one none
 struct X51 : NMib::NConcurrency::CActor { DMibActorEntries(Destroy) CMap mp_M; CMap mp_O; X51() { CGuard G([this] { auto f = [&](CMap &r) { r.f_Clear(); }; f(mp_M); }); n_Free(G); } }; // C|W one free_n
 // CHECK-MESSAGES-ON: :[[@LINE-1]]:141: warning: 'mp_M' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without th{{.*}}
@@ -271,8 +272,9 @@ struct X96 : NMib::NConcurrency::CActor { DMibActorEntries(Destroy) CMap mp_M; C
 struct X97 : NMib::NConcurrency::CActor { DMibActorEntries(Destroy) CMap mp_M; CMap mp_O; X97() { CGuard G([this] { auto f = [&](CMap &r) { r.f_Clear(); }; f(mp_M); }); NLog S(G); c_Free(G); } }; // W|W one mixed
 // CHECK-MESSAGES-OFF: :[[@LINE-1]]:141: warning: 'mp_M' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without th{{.*}}
 // CHECK-MESSAGES-ON: :[[@LINE-2]]:141: warning: 'mp_M' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without th{{.*}}
-struct X98 : NMib::NConcurrency::CActor { DMibActorEntries(Destroy) CMap mp_M; CMap mp_O; X98() { CGuard G([this] { auto f = [&](CMap &r) { r.f_Clear(); }; f(mp_M); }); CGuard H = G; NLog S(H); } }; // C|W one copyfirst
-// CHECK-MESSAGES-ON: :[[@LINE-1]]:141: warning: 'mp_M' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without th{{.*}}
+struct X98 : NMib::NConcurrency::CActor { DMibActorEntries(Destroy) CMap mp_M; CMap mp_O; X98() { CGuard G([this] { auto f = [&](CMap &r) { r.f_Clear(); }; f(mp_M); }); CGuard H = G; NLog S(H); } }; // W one copyfirst, with the option off known false until 7.2.1g
+// CHECK-MESSAGES-OFF: :[[@LINE-1]]:141: warning: 'mp_M' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without th{{.*}}
+// CHECK-MESSAGES-ON: :[[@LINE-2]]:141: warning: 'mp_M' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without th{{.*}}
 struct X99 : NMib::NConcurrency::CActor { DMibActorEntries(Destroy) CMap mp_M; CMap mp_O; X99() { CGuard G([this] { auto f = [&](CMap &r) { r.f_Clear(); }; f(mp_M); f(mp_O); });  } }; // C|C two none
 struct X100 : NMib::NConcurrency::CActor { DMibActorEntries(Destroy) CMap mp_M; CMap mp_O; X100() { CGuard G([this] { auto f = [&](CMap &r) { r.f_Clear(); }; f(mp_M); f(mp_O); }); n_Free(G); } }; // C|W two free_n
 // CHECK-MESSAGES-ON: :[[@LINE-1]]:143: warning: 'mp_M' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without th{{.*}}
@@ -400,5 +402,6 @@ struct X145 : NMib::NConcurrency::CActor { DMibActorEntries(Destroy) CMap mp_M; 
 struct X146 : NMib::NConcurrency::CActor { DMibActorEntries(Destroy) CMap mp_M; CMap mp_O; X146() { CGuard G([this] { auto f = [&](CMap &r) { r.f_Clear(); }; f(mp_M); f(mp_O); }); NLog S(G); c_Free(G); } }; // W|W two mixed
 // CHECK-MESSAGES-OFF: :[[@LINE-1]]:143: warning: 'mp_M' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without th{{.*}}
 // CHECK-MESSAGES-ON: :[[@LINE-2]]:143: warning: 'mp_M' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without th{{.*}}
-struct X147 : NMib::NConcurrency::CActor { DMibActorEntries(Destroy) CMap mp_M; CMap mp_O; X147() { CGuard G([this] { auto f = [&](CMap &r) { r.f_Clear(); }; f(mp_M); f(mp_O); }); CGuard H = G; NLog S(H); } }; // C|W two copyfirst
-// CHECK-MESSAGES-ON: :[[@LINE-1]]:143: warning: 'mp_M' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without th{{.*}}
+struct X147 : NMib::NConcurrency::CActor { DMibActorEntries(Destroy) CMap mp_M; CMap mp_O; X147() { CGuard G([this] { auto f = [&](CMap &r) { r.f_Clear(); }; f(mp_M); f(mp_O); }); CGuard H = G; NLog S(H); } }; // W two copyfirst, with the option off known false until 7.2.1g
+// CHECK-MESSAGES-OFF: :[[@LINE-1]]:143: warning: 'mp_M' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without th{{.*}}
+// CHECK-MESSAGES-ON: :[[@LINE-2]]:143: warning: 'mp_M' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without th{{.*}}

@@ -2,7 +2,7 @@
 // RUN: %check_clang_tidy -check-suffixes=ON -std=c++23-or-later %s malterlib-actor-phase %t -- -config="{CheckOptions: {malterlib.OptionsFile: '%S/Inputs/ClangTidyOptions.yaml', malterlib-actor-phase.KeptConstParameters: true}}" -- -fblocks -I %S/Inputs
 
 // Whether a closure given to a local keeper stays in place is one answer for every rule (R153): the authority of a constructor
-// holds in it only while the keeper stays local or is lent. With KeptConstParameters on a parameter to const takes it; with the
+// holds in it only while the keeper stays local or is lent. (That it stays local doesn't tell that its class keeps the closure, R249.) With KeptConstParameters on a parameter to const takes it; with the
 // option off only one of a function that has a body in the translation unit does (2.1.7a). The labels: with the option off, on.
 #include "malterlib-actor-phase.h"
 #include "malterlib-not-given-back.h"
@@ -59,7 +59,9 @@ struct C_direct_ref : NMib::NConcurrency::CActor
 struct C_direct_notback : NMib::NConcurrency::CActor
 {
 	DMibActorEntries(Destroy) CMap mp_M; CMap mp_Other;
-	C_direct_notback() { CKeeper K([this] { mp_M.f_Clear(); }); fg_TakeNotBack(K); } // C, C
+	C_direct_notback() { CKeeper K([this] { mp_M.f_Clear(); }); fg_TakeNotBack(K); } // W, W known false until 7.2.1g
+// CHECK-MESSAGES-OFF: :[[@LINE-1]]:42: warning: 'mp_M' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without th{{.*}}
+// CHECK-MESSAGES-ON: :[[@LINE-2]]:42: warning: 'mp_M' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without th{{.*}}
 };
 struct C_direct_moved : NMib::NConcurrency::CActor
 {
@@ -299,7 +301,9 @@ struct C_one_ref : NMib::NConcurrency::CActor
 struct C_one_notback : NMib::NConcurrency::CActor
 {
 	DMibActorEntries(Destroy) CMap mp_M; CMap mp_Other;
-	C_one_notback() { CKeeper K([this] { auto f = [&](CMap &_r) { _r.f_Clear(); }; f(mp_M); }); fg_TakeNotBack(K); } // C, C
+	C_one_notback() { CKeeper K([this] { auto f = [&](CMap &_r) { _r.f_Clear(); }; f(mp_M); }); fg_TakeNotBack(K); } // W, W known false until 7.2.1g
+// CHECK-MESSAGES-OFF: :[[@LINE-1]]:64: warning: 'mp_M' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without th{{.*}}
+// CHECK-MESSAGES-ON: :[[@LINE-2]]:64: warning: 'mp_M' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without th{{.*}}
 };
 struct C_one_moved : NMib::NConcurrency::CActor
 {
@@ -539,7 +543,9 @@ struct C_two_ref : NMib::NConcurrency::CActor
 struct C_two_notback : NMib::NConcurrency::CActor
 {
 	DMibActorEntries(Destroy) CMap mp_M; CMap mp_Other;
-	C_two_notback() { CKeeper K([this] { auto f = [&](CMap &_r) { _r.f_Clear(); }; f(mp_M); f(mp_Other); }); fg_TakeNotBack(K); } // C, C
+	C_two_notback() { CKeeper K([this] { auto f = [&](CMap &_r) { _r.f_Clear(); }; f(mp_M); f(mp_Other); }); fg_TakeNotBack(K); } // W, W known false until 7.2.1g
+// CHECK-MESSAGES-OFF: :[[@LINE-1]]:64: warning: 'mp_M' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without th{{.*}}
+// CHECK-MESSAGES-ON: :[[@LINE-2]]:64: warning: 'mp_M' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without th{{.*}}
 };
 struct C_two_moved : NMib::NConcurrency::CActor
 {
