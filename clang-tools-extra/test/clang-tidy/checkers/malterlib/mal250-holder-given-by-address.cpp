@@ -39,8 +39,10 @@ X(a14, (void)cpP(&f)) // C|W
 // CHECK-MESSAGES-ON: :[[@LINE-1]]:1: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that c{{.*}}
 #define Y(N, S) void N() { int L = 0; auto l = [&] { ++L; }; S; }
 template <typename T> void ct(T const *_p) { (void)_p; } template <typename T> T const *cg(DMibReturnsPart() T const *_p) { return _p; } template <typename T> int cn(T const *_p) { return _p != nullptr; } inline void const *g_pv;
-Y(b01, ct(&l)) // C a closure itself, lent by its address (R55)
+Y(b01, ct(&l)) // C|W a closure itself, by its address: it can be copied out (R168 (a))
+// CHECK-MESSAGES-ON: :[[@LINE-1]]:1: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that c{{.*}}
 Y(b02, g_pv = cg(&l)) // C|W what the call gives is it
-// CHECK-MESSAGES-ON: :[[@LINE-1]]:15: warning: 'L' ends with its scope, but what is kept here refers to it (given to a parameter declared DMibKeepsArgument, {{.*}}
-// CHECK-MESSAGES-ON: :[[@LINE-2]]:15: warning: 'l' ends with its scope, but what is kept here refers to it (given to a parameter declared DMibKeepsArgument, {{.*}}
-Y(b03, g_i = cn(&l)) // C
+// CHECK-MESSAGES-ON: :[[@LINE-1]]:1: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that c{{.*}}
+// CHECK-MESSAGES-ON: :[[@LINE-2]]:15: warning: 'l' ends with its scope, but what a call gives back of it by its declaration (a parameter declared DMibReturns{{.*}}
+Y(b03, g_i = cn(&l)) // C|W the same
+// CHECK-MESSAGES-ON: :[[@LINE-1]]:1: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that c{{.*}}

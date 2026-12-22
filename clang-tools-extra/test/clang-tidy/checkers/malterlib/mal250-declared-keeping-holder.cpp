@@ -6,6 +6,7 @@
 // ends no later than what the closure captures. The address of a closure given to a pointer to const parameter that isn't
 // declared to keep it isn't kept either (the local's address, as for any local). W: reported, C: clean.
 #include "malterlib-actor-phase.h"
+#include "malterlib-not-given-back.h"
 #include "malterlib-concurrency.h"
 #include "malterlib-runs-in-place.h"
 struct CFnK
@@ -54,8 +55,17 @@ void fg_Address()
 {
 	int V = 0;
 	auto fTest = [&]() { ++V; };
+// CHECK-MESSAGES: :[[@LINE-1]]:16: warning: 'V' ends with its scope, but a view of it (its address, a reference to it or to a par{{.*}}
 	fTest();
-	fg_MakeActive((void const *)__builtin_addressof(fTest)); // C: a pointer to const the call isn't declared to keep
+	fg_MakeActive((void const *)__builtin_addressof(fTest)); // W: to a parameter that declares nothing a closure leaves, also by its address (R168 (a))
+}
+void fg_LookAt(DMibNotGivenBack void const *_p);
+void fg_AddressLent()
+{
+	int V = 0;
+	auto fTest = [&]() { ++V; };
+	fTest();
+	fg_LookAt((void const *)__builtin_addressof(fTest)); // C: declared not to give it back
 }
 void fg_AddressKept()
 {

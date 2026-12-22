@@ -5252,15 +5252,23 @@ static const Stmt *localScope(const VarDecl *Variable, ASTContext &Context) {
 
 /// Whether the local \p Holder of the same function can be read after the
 /// local \p Viewed ended: it is declared in a scope that encloses
-/// \p Viewed's (a parameter by value encloses every local). Declared in the
+/// \p Viewed's (a parameter by value encloses every local of its body). Declared in the
 /// same scope or an inner one, it ends no later (only its destructor runs
 /// after a local declared after it ends).
 static bool outlivesLocal(const VarDecl *Holder, const VarDecl *Viewed,
                           ASTContext &Context) {
-  if (!Holder || !Viewed || Holder == Viewed || isa<ParmVarDecl>(Viewed))
+  if (!Holder || !Viewed || Holder == Viewed)
     return false;
+  // (A closure's parameter ends with its call: before what is declared around
+  // the closure. One by reference is the caller's object.)
+  auto EndsBefore = [](const VarDecl *Parameter, const VarDecl *Other) {
+    return !Parameter->getType()->isReferenceType() &&
+           !Parameter->getDeclContext()->Encloses(Other->getDeclContext());
+  };
+  if (isa<ParmVarDecl>(Viewed))
+    return EndsBefore(Viewed, Holder);
   if (isa<ParmVarDecl>(Holder))
-    return true;
+    return !EndsBefore(Holder, Viewed);
   const Stmt *Outer = localScope(Holder, Context);
   const Stmt *Inner = localScope(Viewed, Context);
   if (!Outer || !Inner || Outer == Inner)

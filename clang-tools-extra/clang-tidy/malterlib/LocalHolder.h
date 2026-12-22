@@ -46,6 +46,11 @@ bool holderStaysLocal(const VarDecl *Holder, ASTContext &Context,
                       llvm::SmallVectorImpl<const VarDecl *> *CopiedInto =
                           nullptr);
 
+/// Whether what the object that the local owner \p Owner owns is given to keep
+/// stays with it: every use of the owner and of the object. That the object is
+/// made here, and that no share of it leaves, is asked apart.
+bool ownedStaysLocal(const VarDecl *Owner, ASTContext &Context);
+
 /// Whether no function that \p Made, a call or construction of \p Callee, can
 /// run has a body in the translation unit: the callee, or what it is
 /// instantiated from, and with \p bDispatches every override the object can be

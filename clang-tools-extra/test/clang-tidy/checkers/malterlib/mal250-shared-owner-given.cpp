@@ -96,7 +96,7 @@ void a12() { CD L; PS p(new CSt); g_V.f_Ins(p); p->m_p = &L; } // C|W
 // CHECK-MESSAGES-ON: :[[@LINE-1]]:58: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that c{{.*}}
 void a13() { P PS const &r = p; g_V.f_Ins(r); } // C|W
 // CHECK-MESSAGES-ON: :[[@LINE-1]]:14: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that c{{.*}}
-void a14() { P fg_Und(p); } // ?
+void a14() { P fg_Und(p); } // C|W
 // CHECK-MESSAGES-ON: :[[@LINE-1]]:14: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that c{{.*}}
 void b01() { P fg_RefPS(p); } // C|W
 // CHECK-MESSAGES-ON: :[[@LINE-1]]:14: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that c{{.*}}
@@ -105,17 +105,21 @@ void b02() { P fg_RefPSP(&p); } // C|W
 void b03() { P g_pv = &p; } // C|W
 // CHECK-MESSAGES-ON: :[[@LINE-1]]:14: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that c{{.*}}
 // CHECK-MESSAGES-ON: :[[@LINE-2]]:23: warning: 'p' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that c{{.*}}
-void b04() { P CGd g(p); } // ?
+void b04() { P CGd g(p); } // C|W
+// CHECK-MESSAGES-ON: :[[@LINE-1]]:14: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that c{{.*}}
 void b05() { P static CGd g(p); } // C|W
 // CHECK-MESSAGES-ON: :[[@LINE-1]]:14: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that c{{.*}}
 void b06() { P new CGd(p); } // C|W
 // CHECK-MESSAGES-ON: :[[@LINE-1]]:14: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that c{{.*}}
 void b07() { P g_pSt = p.f_Get(); } // C|W
-// CHECK-MESSAGES-ON: :[[@LINE-1]]:24: warning: 'p' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that c{{.*}}
+// CHECK-MESSAGES-ON: :[[@LINE-1]]:14: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that c{{.*}}
+// CHECK-MESSAGES-ON: :[[@LINE-2]]:24: warning: 'p' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that c{{.*}}
 void b08() { P g_pSt = &*p; } // C|W
-// CHECK-MESSAGES-ON: :[[@LINE-1]]:24: warning: 'p' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that c{{.*}}
+// CHECK-MESSAGES-ON: :[[@LINE-1]]:14: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that c{{.*}}
+// CHECK-MESSAGES-ON: :[[@LINE-2]]:24: warning: 'p' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that c{{.*}}
 void b09() { P fg_RawKeep(*p); } // C|W
-// CHECK-MESSAGES-ON: :[[@LINE-1]]:27: warning: 'p' ends with its scope, but what is kept here refers to it (given to a parameter declared DMibKeepsArgument, {{.*}}
+// CHECK-MESSAGES-ON: :[[@LINE-1]]:14: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that c{{.*}}
+// CHECK-MESSAGES-ON: :[[@LINE-2]]:27: warning: 'p' ends with its scope, but what is kept here refers to it (given to a parameter declared DMibKeepsArgument, {{.*}}
 void b10() { P auto q = new PS(p); g_pv = q; } // C|W
 // CHECK-MESSAGES-ON: :[[@LINE-1]]:14: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that c{{.*}}
 void b11() { P PS a[2] = {p, p}; g_S = a[1]; } // C|W

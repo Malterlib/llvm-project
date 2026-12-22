@@ -11394,7 +11394,12 @@ static bool capturesOutlive(const LambdaExpr *Lambda, const VarDecl *Keeper,
   if (Depth > 8)
     return false;
   auto VariableOutlives = [&](const VarDecl *Variable) {
-    return !Variable->hasLocalStorage() || isa<ParmVarDecl>(Variable) ||
+    // (A parameter ends after every local of its function; a closure's ends
+    // with its call, before what is declared around the closure.)
+    if (isa<ParmVarDecl>(Variable) &&
+        Variable->getDeclContext()->Encloses(Keeper->getDeclContext()))
+      return true;
+    return !Variable->hasLocalStorage() ||
            holderEndsBefore(Keeper, Variable, Context);
   };
   auto DesignatedOutlives = [&](const Expr *Value, bool bPlace,
@@ -12027,17 +12032,13 @@ static bool coroutineLambda(const LambdaExpr *Lambda) {
   return false;
 }
 
-/// Whether \p Name, a name of a closure object, has its ADDRESS given (taken
+/// Whether \p Name, a name of a closure object, has its address given (taken
 /// with `&` or `__builtin_addressof`, cast to another pointer) to a parameter
-/// that is a pointer or a reference to const and isn't declared to keep it
-/// (DMibKeepsArgument): the address of a local given so isn't kept beyond the
-/// call (KeptConstParameters), as for any local, so the closure doesn't leave
-/// by that. Not of an object that holds one, whose content can be copied out of
-/// it (R153, as by a reference: holderStaysLocal), and not where what the call
-/// gives can carry it and no declaration says where that comes from (4.3.4a).
+/// that is a pointer or a reference to const and declares that it isn't given
+/// back (DMibNotGivenBack) or is run in place. To one that declares nothing the
+/// closure leaves, as by a reference: it can be copied out, and no body reports
+/// that (R168 (a)). Not of an object that holds one (holderStaysLocal).
 static bool addressGivenToConstParameter(const Expr *Name, ASTContext &Context) {
-  // (Only where every body is verified not to keep it: with the option off a
-  // closure given so leaves, R55.)
   if (!vocabulary().KeptConstParameters)
     return false;
   if (const CXXRecordDecl *Class =
@@ -12089,15 +12090,11 @@ static bool addressGivenToConstParameter(const Expr *Name, ASTContext &Context) 
         if (k - Offset >= Callee->getNumParams())
           return false;
         const QualType Type = Callee->getParamDecl(k - Offset)->getType();
-        const QualType Gives = Callee->getReturnType();
         return (Type->isPointerType() || Type->isReferenceType()) &&
                Type->getPointeeType().isConstQualified() &&
                !keepsArgument(Callee, k - Offset) &&
-               (freshStorageFunction(Callee) ||
-                declaresResultSources(Callee) ||
-                // (Run in place: what the callable gives.)
-                runsInPlaceParameter(Callee, k - Offset) ||
-                !(Gives->isReferenceType() || canReferBack(Gives, Context)));
+               (notGivenBackParameter(Callee, k - Offset) ||
+                runsInPlaceParameter(Callee, k - Offset));
       }
     return false;
   }
@@ -12218,6 +12215,7 @@ bool localsHoldingClosure(const LambdaExpr *Lambda, ASTContext &Context,
   if (!Keeper)
     return false;
   Out.push_back(Keeper);
+  llvm::SmallPtrSet<const VarDecl *, 8> Asked{Keeper};
   for (unsigned i = 0; i < Out.size(); ++i) {
     llvm::SmallVector<const VarDecl *, 2> CopiedInto;
     // (Where the others are given it isn't one place: every use counts.)
@@ -12225,7 +12223,7 @@ bool localsHoldingClosure(const LambdaExpr *Lambda, ASTContext &Context,
                           i == 0 ? Lambda : nullptr, &CopiedInto))
       return false;
     for (const VarDecl *Each : CopiedInto)
-      if (!llvm::is_contained(Out, Each))
+      if (Asked.insert(Each).second)
         Out.push_back(Each);
   }
   return true;
@@ -12238,6 +12236,11 @@ bool localsHoldingClosure(const LambdaExpr *Lambda, ASTContext &Context,
 /// then ends with its scope.
 bool localOwnerStaysLocal(const VarDecl *Owner, ASTContext &Context) {
   if (!holderStaysLocal(Owner, Context, EHolds::Ownership))
+    return false;
+  // (And the object it owns, as any local that holds something: lent to an
+  // undeclared parameter, what it holds can be copied out, R200 (d).)
+  if (vocabulary().KeptConstParameters &&
+      !ownedStaysLocal(Owner, Context))
     return false;
   // Made here: the owner's initializer is a new object (`= new CType`, a
   // constructor given one) or the result of a function declared to give fresh

@@ -26,7 +26,9 @@ namespace clang::tidy::malterlib {
 /// argument or a default member initializer is one, shared by every use of it:
 /// within the one a use in the code leads to, each is gone through once; a
 /// chain where each uses the one before twice would be a number of times
-/// exponential in its length. Every visitor of the module
+/// exponential in its length. Of a brace list the form that is made: the one as
+/// it is written names the same expressions, twice as often at each level of
+/// lists in lists. Every visitor of the module
 /// that visits implicit code derives from it (as a walk of `children()`
 /// uses childrenOnce).
 template <typename Derived>
@@ -49,6 +51,13 @@ public:
     if (!this->getDerived().shouldVisitImplicitCode())
       return CBase::TraverseCoreturnStmt(S);
     return this->getDerived().WalkUpFromCoreturnStmt(S) && traverseOnce(S);
+  }
+
+  bool TraverseInitListExpr(InitListExpr *S, DataRecursionQueue *Q = nullptr) {
+    InitListExpr *const Made = S->isSemanticForm() ? S : S->getSemanticForm();
+    if (!this->getDerived().shouldVisitImplicitCode() || !Made)
+      return CBase::TraverseInitListExpr(S, Q);
+    return this->getDerived().TraverseSynOrSemInitListExpr(Made);
   }
 
   bool TraverseCXXDefaultArgExpr(CXXDefaultArgExpr *S,
