@@ -1002,10 +1002,105 @@ struct CToldValues {
 };
 } // namespace
 
+/// Whether \p Name, a name of an object, only reads it or a part of it where it
+/// stands: loads a member, calls a const member function, or gives it as const.
+static bool onlyReads(const DeclRefExpr *Name, ASTContext &Context) {
+  const Expr *Object = Name;
+  while (true) {
+    if (Object->getType().isConstQualified())
+      return true;
+    const auto Parents = parentsOf(Context, *Object);
+    if (Parents.size() != 1)
+      return false;
+    const auto *Parent = Parents[0].get<Stmt>();
+    if (!Parent)
+      return false;
+    if (const auto *Lambda = dyn_cast<LambdaExpr>(Parent)) {
+      // (A capture; by a reference of its own it is another name.)
+      for (const auto &[Capture, Init] :
+           llvm::zip(Lambda->captures(), Lambda->capture_inits()))
+        if (Init == Object && Capture.capturesVariable())
+          if (const auto *Variable =
+                  dyn_cast<VarDecl>(Capture.getCapturedVar());
+              !Variable || (Variable->isInitCapture() &&
+                            Variable->getType()->isReferenceType()))
+            return false;
+      return true;
+    }
+    if (const auto *Cast = dyn_cast<ImplicitCastExpr>(Parent);
+        Cast && Cast->getCastKind() == CK_LValueToRValue)
+      return true;
+    if (const auto *Cast = dyn_cast<ExplicitCastExpr>(Parent);
+        Cast && Cast->getType()->isVoidType())
+      return true;
+    if (const auto *Member = dyn_cast<MemberExpr>(Parent)) {
+      if (const auto *Method = dyn_cast<CXXMethodDecl>(Member->getMemberDecl()))
+        return Method->isConst() || Method->isStatic();
+      if (!isa<FieldDecl>(Member->getMemberDecl()) ||
+          Member->getMemberDecl()->getType()->isReferenceType())
+        return isa<FieldDecl>(Member->getMemberDecl());
+    } else if (!isa<ImplicitCastExpr, ParenExpr>(Parent))
+      return false;
+    Object = cast<Expr>(Parent);
+  }
+}
+
+/// Whether what \p Variable, an object of a class, holds is what the body it is
+/// declared in put there: no closure's body does more than read it, and that
+/// body gives no closure another way to it (a reference or its address, an
+/// argument of a closure that can change it).
+static bool changedInItsBodyOnly(const VarDecl *Variable, ASTContext &Context) {
+  const DeclContext *Around = Variable->getParentFunctionOrMethod();
+  const auto *Function = dyn_cast_or_null<FunctionDecl>(Around);
+  if (!Function || !Function->getBody())
+    return false;
+  TraversalKindScope AsIs(Context, TK_AsIs);
+  llvm::SmallVector<std::pair<const Stmt *, const LambdaExpr *>, 32> Work{
+      {Function->getBody(), nullptr}};
+  llvm::SmallPtrSet<const Stmt *, 32> Seen;
+  while (!Work.empty()) {
+    const auto [Each, Within] = Work.pop_back_val();
+    if (!Each || !Seen.insert(Each).second)
+      continue;
+    pushEvaluated(Each, Within, Work);
+    const auto *Name = dyn_cast<DeclRefExpr>(Each);
+    if (!Name || Name->getDecl() != Variable || onlyReads(Name, Context))
+      continue;
+    // (The closure's own member is its own body's: the maker's doesn't see it.)
+    if (Within || Variable->isInitCapture())
+      return false;
+    // A store to it or to a member, or a member function called on it, in the
+    // body itself.
+    const Expr *Object = Name;
+    while (true) {
+      const auto Parents = parentsOf(Context, *Object);
+      const auto *Parent =
+          Parents.size() == 1 ? Parents[0].get<Expr>() : nullptr;
+      if (!Parent)
+        return false;
+      if (const auto *Assign = dyn_cast<BinaryOperator>(Parent);
+          Assign && Assign->isAssignmentOp() && Assign->getLHS() == Object)
+        break;
+      if (const auto *Operator = dyn_cast<CXXOperatorCallExpr>(Parent);
+          Operator && Operator->isAssignmentOp() &&
+          Operator->getArg(0) == Object)
+        break;
+      if (const auto *Member = dyn_cast<MemberExpr>(Parent)) {
+        if (isa<CXXMethodDecl>(Member->getMemberDecl()))
+          break;
+      } else if (!isa<ImplicitCastExpr, ParenExpr>(Parent))
+        return false;
+      Object = Parent;
+    }
+  }
+  return true;
+}
+
 /// Whether \p Value reads a member of the class itself of an object a closure
 /// \p Operator is of captured (`K.m_p`), which what the object holds tells.
 static bool readsCapturedObject(const Expr *Value,
-                                const CXXMethodDecl *Operator) {
+                                const CXXMethodDecl *Operator,
+                                ASTContext &Context) {
   const auto *Member = dyn_cast<MemberExpr>(withoutKeeping(Value));
   const auto *Field =
       Member ? dyn_cast<FieldDecl>(Member->getMemberDecl()) : nullptr;
@@ -1017,8 +1112,14 @@ static bool readsCapturedObject(const Expr *Value,
   return Variable && Variable->hasLocalStorage() &&
          (Variable->isInitCapture() ||
           dyn_cast<Decl>(Variable->getDeclContext()) != Operator) &&
+         // (A reference is another name, but a function's parameter.)
+         (!Variable->getType()->isReferenceType() ||
+          (isa<ParmVarDecl>(Variable) &&
+           !isLambdaFunction(
+               dyn_cast<FunctionDecl>(Variable->getDeclContext())))) &&
          Variable->getType().getNonReferenceType()->getAsCXXRecordDecl() ==
-             Field->getParent();
+             Field->getParent() &&
+         changedInItsBodyOnly(Variable, Context);
 }
 
 EClosureGives closureGives(const CXXMethodDecl *Operator, ASTContext &Context) {
@@ -1040,7 +1141,7 @@ EClosureGives closureGives(const CXXMethodDecl *Operator, ASTContext &Context) {
       const CXXMethodDecl *Called =
           Call ? resultOfClosure(Call, Context, Inner) : nullptr;
       return Called ? closureGives(Called, Context) == EClosureGives::Held
-                    : readsCapturedObject(Each, Operator);
+                    : readsCapturedObject(Each, Operator, Context);
     };
     if (llvm::all_of(Returned, Holds))
       Gives = EClosureGives::Held;

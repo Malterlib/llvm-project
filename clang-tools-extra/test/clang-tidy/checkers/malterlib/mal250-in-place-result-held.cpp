@@ -60,6 +60,25 @@ void f_k08() { CD L; CKeeper *K = new CKeeper(L); auto f = [K] { return K->m_p; 
 void f_k09() { CD L; auto f = [&] { return &g_D; }; g_pD = f(); (void)L; } // C a global
 void f_k10() { CD L; CKeeper K(L); auto f = [K] { return K.m_p != nullptr; }; g_D.m_V = f(); } // C no view
 void f_k11() { CD L; auto f = [&] { return fg_Count(L); }; g_D.m_V = f(); } // C a number
+// What a closure writes into the object isn't what the body around put there: any call's result again.
+struct CKeeps { CKeeps(); void f_Set(DMibKeepsArgument CD const &_D); CD const *m_p; };
+void f_l1() { CD L; CView V; auto f = [&] { V.m_p = &L; return V.m_p; }; g_pD = f(); } // W stored and given in one
+// CHECK-MESSAGES: :[[@LINE-1]]:81: warning: 'L' ends with its scope, but what is kept here refers to it (given to a parameter declared DMibKeepsArgument, {{.*}}
+// CHECK-MESSAGES: :[[@LINE-2]]:81: warning: 'V' ends with its scope, but what is kept here refers to it (given to a parameter declared DMibKeepsArgument, {{.*}}
+// CHECK-MESSAGES: :[[@LINE-3]]:81: warning: 'f' ends with its scope, but what is kept here refers to it (given to a parameter declared DMibKeepsArgument, {{.*}}
+void f_l2() { CD L; CView V; auto s = [&] { V.m_p = &L; }; s(); auto f = [&] { return V.m_p; }; g_pD = f(); } // W stored by another closure
+// CHECK-MESSAGES: :[[@LINE-1]]:104: warning: 'V' ends with its scope, but what is kept here refers to it (given to a parameter declared DMibKeepsArgument, {{.*}}
+// CHECK-MESSAGES: :[[@LINE-2]]:104: warning: 'f' ends with its scope, but what is kept here refers to it (given to a parameter declared DMibKeepsArgument, {{.*}}
+void f_l4() { CD L; CKeeps K; auto f = [&] { K.f_Set(L); return K.m_p; }; g_pD = f(); } // W kept in the closure
+// CHECK-MESSAGES: :[[@LINE-1]]:82: warning: 'K' ends with its scope, but what is kept here refers to it (given to a parameter declared DMibKeepsArgument, {{.*}}
+// CHECK-MESSAGES: :[[@LINE-2]]:82: warning: 'L' ends with its scope, but what is kept here refers to it (given to a parameter declared DMibKeepsArgument, {{.*}}
+// CHECK-MESSAGES: :[[@LINE-3]]:82: warning: 'f' ends with its scope, but what is kept here refers to it (given to a parameter declared DMibKeepsArgument, {{.*}}
+void f_l5() { CD L; CView V; auto s = [&](CView &x) { x.m_p = &L; }; s(V); auto f = [&] { return V.m_p; }; g_pD = f(); } // W by a parameter
+// CHECK-MESSAGES: :[[@LINE-1]]:115: warning: 'V' ends with its scope, but what is kept here refers to it (given to a parameter declared DMibKeepsArgument, {{.*}}
+// CHECK-MESSAGES: :[[@LINE-2]]:115: warning: 'f' ends with its scope, but what is kept here refers to it (given to a parameter declared DMibKeepsArgument, {{.*}}
+void f_l6() { CD L; CView V; V.m_p = &L; auto f = [&] { return V.m_p; }; g_pD = f(); } // W stored in the body itself
+// CHECK-MESSAGES: :[[@LINE-1]]:81: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that c{{.*}}
+void f_l7() { CD L; CView V; V.m_p = &g_D; auto f = [&] { return V.m_p; }; g_pD = f(); (void)L; } // C
 inline NMib::NFunction::TCFunction<void ()> g_fKept;
 void fg_KeepClosure(DMibKeepsArgument NMib::NFunction::TCFunction<void ()> &&_f);
 void f_j1() { CD L; auto l = [&] { return &L; }; g_fKept = [p = l()] { (void)p; }; } // W the result captured by a closure that leaves
