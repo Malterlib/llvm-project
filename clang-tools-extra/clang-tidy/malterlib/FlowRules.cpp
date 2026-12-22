@@ -6770,6 +6770,10 @@ void CVerification::outerVariablesAt(
     return;
   const bool bThrough =
       Place.Path.size() > First && Place.Path[First].Kind == EStep::Deref;
+  // (Of an object that isn't a pointer, like a map of pointers: what one that is
+  // read out of it points to is none of what is in it.)
+  if (bThrough && !Variable->getType().getNonReferenceType()->isPointerType())
+    return;
   if (!partOfItsRoot(Solver, Id, First + (bThrough ? 1 : 0), Context))
     return;
   // (The closure's own copy, closureCopyAt; a reference it holds is what it is
