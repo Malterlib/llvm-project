@@ -23,11 +23,7 @@ void f_c7(int _n) { auto l = [&] { g_pNode = fg_ByPointer(&_n); }; l(); } // C a
 void f_c8() { int x = 1; auto l = [&] { auto m = [&] { g_pNode = fg_ByReference(x); }; m(); }; l(); } // C two deep
 void f_c9() { int x = 1; [&r = x] { g_pNode = fg_ByReference(r); }(); } // C an init capture by reference of a whole local
 void f_w1() { int x = 1; auto l = [&] { g_pMemory = fg_Memory(x); }; l(); } // C (R221: as on the pushed head; a function that returns the bytes of its number declares DMibReturnsPart())
-void f_w2() { CPair P; int &r = P.m_a; auto l = [&] { g_pNode = fg_ByReference(r); }; l(); } // W a member by its name
-// CHECK-MESSAGES: :[[@LINE-1]]:65: warning: 'P' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that captures it){{.*}}
-void f_w3() { CPair P; [&c = P.m_b[1]] { g_pNode = fg_ByReference(c); }(); } // W an element
-// CHECK-MESSAGES: :[[@LINE-1]]:52: warning: 'P' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that captures it){{.*}}
-void f_w4() { CPair P; auto l = [&] { g_pNode = fg_ByReference(P.m_a); }; l(); } // W
-// CHECK-MESSAGES: :[[@LINE-1]]:49: warning: 'P' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that captures it){{.*}}
-void f_w5() { CPair P; [P]() mutable { g_pNode = fg_ByReference(P.m_a); }(); } // W a member of the closure's copy
-// CHECK-MESSAGES: :[[@LINE-1]]:50: warning: 'P' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that captures it){{.*}}
+void f_w2() { CPair P; int &r = P.m_a; auto l = [&] { g_pNode = fg_ByReference(r); }; l(); } // C (R221, R237: as on the pushed head; a function that gives a view of its number, or of what that is a part of, declares DMibReturnsPart())
+void f_w3() { CPair P; [&c = P.m_b[1]] { g_pNode = fg_ByReference(c); }(); } // C (R221, R237: as on the pushed head; a function that gives a view of its number, or of what that is a part of, declares DMibReturnsPart())
+void f_w4() { CPair P; auto l = [&] { g_pNode = fg_ByReference(P.m_a); }; l(); } // C (R221, R237: as on the pushed head; a function that gives a view of its number, or of what that is a part of, declares DMibReturnsPart())
+void f_w5() { CPair P; [P]() mutable { g_pNode = fg_ByReference(P.m_a); }(); } // C (R221, R237: as on the pushed head; a function that gives a view of its number, or of what that is a part of, declares DMibReturnsPart())

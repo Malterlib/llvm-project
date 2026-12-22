@@ -14,6 +14,7 @@ void a02(CPc &_C, char const *_pParse) { auto f = [&] { _C.f_SetStart(_pParse); 
 void a03(CPc &_C, char const *&_pParse) { char const *pParse = _pParse; auto f = [&] { _C.f_SetStart(pParse); }; f(); _pParse = pParse; } // C|C a reference to a pointer
 void a04(void *_p) { auto f = [&] { g_pv = _p; }; f(); } // C|C a pointer to void
 struct CSe { CSs *mp_p; CCx *mp_c; CSe(CCx *_pC) : mp_p(nullptr), mp_c(_pC) { fg_Prot([&]() -> decltype(auto) { mp_p = fg_SslNew(_pC); }); } }; // C|C a new object
+struct CPt; struct CTl { void *m_pv; CPt *m_pO; umint const *m_pn; }; template <typename T> struct TCPool { template <typename... P> T *f_New(P &&..._P); }; struct CPt { TCPool<CTl> m_Pool; CTl *f_Get(umint _Id) { CTl *p = m_Pool.f_New(_Id, this); if (!p) return nullptr; return p; } }; // C|C a new object beside a number
 void w01(void *_p) { auto f = [&] { g_ppv = &_p; }; f(); } // C|W its own address
 // CHECK-MESSAGES-ON: :[[@LINE-1]]:45: warning: '_p' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that {{.*}}
 void w02(void *_p) { auto f = [&] { g_pv = &_p; }; f(); } // C|W the same as void

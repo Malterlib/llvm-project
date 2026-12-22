@@ -2241,17 +2241,14 @@ void CFlowSolver::CImpl::call(CState &S, const FunctionDecl *Callee,
               Referent->isChar32Type())))
           return false;
         // (Given by reference it is beside what is made, `void *f_Alloc(umint
-        // &_Size)`, whatever it is a part of: bytes that are the number's own are
-        // declared so, R221. Also a pointer to such a pointer.)
-        QualType Gives =
-            ResultType->getPointeeType().getCanonicalType().getUnqualifiedType();
-        while (Gives->isPointerType())
-          Gives = Gives->getPointeeType().getCanonicalType().getUnqualifiedType();
-        if (Given->isReferenceType() &&
-            Gives != Referent.getCanonicalType().getUnqualifiedType() &&
-            (Gives->isVoidType() || Gives->isCharType() ||
-             Gives->isChar8Type() || Gives->isStdByteType()))
-          return true;
+        // &_Size)`, `m_Pool.f_New(_ID, this)`, whatever it is a part of: only a
+        // pointer to its own type can be a view of it. Anything else that is one
+        // is declared so. R221, R237.)
+        if (Given->isReferenceType())
+          return ResultType->getPointeeType()
+                     .getCanonicalType()
+                     .getUnqualifiedType() !=
+                 Referent.getCanonicalType().getUnqualifiedType();
         // Of a WHOLE local (or temporary) integer alone: a member, a base, an
         // element or a decayed array also gives the object around it back (a
         // container-of, an object placed in a buffer of integers).

@@ -158,14 +158,10 @@ void r2() { int x = 1; g_pKeptSigned = fR_Signed(x); } // C (R221: as on the pus
 void r3() { int x = 1; g_pKeptUnsigned = fR_Unsigned(x); } // C (R221: as on the pushed head; a function that returns the bytes of its number declares DMibReturnsPart())
 void r4() { int x = 1; g_pKeptChar8 = fR_Char8(x); } // C (R221: as on the pushed head; a function that returns the bytes of its number declares DMibReturnsPart())
 void r5() { int x = 1; g_pKeptByte = fR_Byte(x); } // C (R221: as on the pushed head; a function that returns the bytes of its number declares DMibReturnsPart())
-void r6() { int x = 1; g_pKeptSame = fR_SameUnsigned(x); } // W
-// CHECK-MESSAGES: :[[@LINE-1]]:38: warning: 'x' ends with its scope, but a view of it (its address, a reference to it or to a par{{.*}}
-void r7() { int x = 1; g_pKeptCarries = fR_Carries(x); } // W
-// CHECK-MESSAGES: :[[@LINE-1]]:41: warning: 'x' ends with its scope, but a view of it (its address, a reference to it or to a par{{.*}}
-void r8() { int x = 1; g_pKeptErased = fR_Erased(x); } // W
-// CHECK-MESSAGES: :[[@LINE-1]]:40: warning: 'x' ends with its scope, but a view of it (its address, a reference to it or to a par{{.*}}
-void r9() { int x = 1; g_pKeptUntold = fR_Untold(x); } // W
-// CHECK-MESSAGES: :[[@LINE-1]]:40: warning: 'x' ends with its scope, but a view of it (its address, a reference to it or to a par{{.*}}
+void r6() { int x = 1; g_pKeptSame = fR_SameUnsigned(x); } // C (R221, R237: as on the pushed head; a function that gives a view of its number, or of what that is a part of, declares DMibReturnsPart())
+void r7() { int x = 1; g_pKeptCarries = fR_Carries(x); } // C (R221, R237: as on the pushed head; a function that gives a view of its number, or of what that is a part of, declares DMibReturnsPart())
+void r8() { int x = 1; g_pKeptErased = fR_Erased(x); } // C (R221, R237: as on the pushed head; a function that gives a view of its number, or of what that is a part of, declares DMibReturnsPart())
+void r9() { int x = 1; g_pKeptUntold = fR_Untold(x); } // C (R221, R237: as on the pushed head; a function that gives a view of its number, or of what that is a part of, declares DMibReturnsPart())
 void rc() { int x = 1; g_pKeptOther = fR_Other(x); } // C another object type
 void rk() { int x = 1; g_pKeptConst = fR_ConstReference(x); } // C by reference to const: only by declaration
 void rh() { int x = 1; g_pKeptCharConst = fR_CharOfReference(x); } // C (R221: as on the pushed head; a function that returns the bytes of its number declares DMibReturnsPart())

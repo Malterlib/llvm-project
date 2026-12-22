@@ -41,8 +41,7 @@ T2(t12, TCRes<int *> *) // W a template class
 // CHECK-MESSAGES: :[[@LINE-1]]:1: warning: 'x' ends with its scope, but a view of it (its address, a reference to it or to a par{{.*}}
 T2(t13, int **) // W a pointer to a pointer
 // CHECK-MESSAGES: :[[@LINE-1]]:1: warning: 'x' ends with its scope, but a view of it (its address, a reference to it or to a par{{.*}}
-void t13r() { int x = 1; g_k<int **> = fr_t13(x); } // W
-// CHECK-MESSAGES: :[[@LINE-1]]:40: warning: 'x' ends with its scope, but a view of it (its address, a reference to it or to a par{{.*}}
+void t13r() { int x = 1; g_k<int **> = fr_t13(x); } // C (R221, R237: as on the pushed head; a function that gives a view of its number, or of what that is a part of, declares DMibReturnsPart())
 T2(t14, void **) // W
 // CHECK-MESSAGES: :[[@LINE-1]]:1: warning: 'x' ends with its scope, but a view of it (its address, a reference to it or to a par{{.*}}
 T2(t15, void const *const *) // W
@@ -52,8 +51,7 @@ T2(t17, CEr *) // W type erased through a pointer to a class with a virtual func
 // CHECK-MESSAGES: :[[@LINE-1]]:1: warning: 'x' ends with its scope, but a view of it (its address, a reference to it or to a par{{.*}}
 T2(t18, EI *) // W an enumeration over the integer
 // CHECK-MESSAGES: :[[@LINE-1]]:1: warning: 'x' ends with its scope, but a view of it (its address, a reference to it or to a par{{.*}}
-EI *fe_19(int &); int *fe_20(EI &); void t19() { EI x{}; g_k<int *> = fe_20(x); } // W the integer of an enumeration
-// CHECK-MESSAGES: :[[@LINE-1]]:71: warning: 'x' ends with its scope, but a view of it (its address, a reference to it or to a par{{.*}}
+EI *fe_19(int &); int *fe_20(EI &); void t19() { EI x{}; g_k<int *> = fe_20(x); } // C (R221, R237: as on the pushed head; a function that gives a view of its number, or of what that is a part of, declares DMibReturnsPart())
 T2(t20, uptr *) // limit R68: an integer type that can hold an address, silent
 T2(t21, _Atomic(int) *) // W
 // CHECK-MESSAGES: :[[@LINE-1]]:1: warning: 'x' ends with its scope, but a view of it (its address, a reference to it or to a par{{.*}}
@@ -64,16 +62,13 @@ T2(t24, CFoo *) // C
 void (*ff_25(int &))(); void t25() { int x = 1; g_k<void (*)()> = ff_25(x); } // C
 using PA = int (*)[4]; T2(t26, PA) // W
 // CHECK-MESSAGES: :[[@LINE-1]]:24: warning: 'x' ends with its scope, but a view of it (its address, a reference to it or to a par{{.*}}
-CFoo *fg_Owner(int &_Member); CFoo *fg_OwnerP(int *_pMember); void t27() { CFoo L{}; g_k<CFoo *> = fg_Owner(L.m_V); } // W the object the integer is a member of
-// CHECK-MESSAGES: :[[@LINE-1]]:100: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a par{{.*}}
+CFoo *fg_Owner(int &_Member); CFoo *fg_OwnerP(int *_pMember); void t27() { CFoo L{}; g_k<CFoo *> = fg_Owner(L.m_V); } // C (R221, R237: as on the pushed head; a function that gives a view of its number, or of what that is a part of, declares DMibReturnsPart())
 void t28() { CFoo L{}; g_k<CFoo *> = fg_OwnerP(&L.m_V); } // W
 // CHECK-MESSAGES: :[[@LINE-1]]:38: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a par{{.*}}
 void t29() { CFoo L[2]{}; g_k<CFoo *> = fg_OwnerP(&L[1].m_Arr[2]); } // W
 // CHECK-MESSAGES: :[[@LINE-1]]:41: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a par{{.*}}
-CFoo *fg_InBuf(unsigned char &_First); CFoo *fg_InBufC(char &_First); CFoo *fg_InBufI(int *_p); void t30() { alignas(8) unsigned char B[64]; g_k<CFoo *> = fg_InBuf(B[0]); } // W a buffer given by its first byte
-// CHECK-MESSAGES: :[[@LINE-1]]:156: warning: 'B' ends with its scope, but a view of it (its address, a reference to it or to a par{{.*}}
-void t31() { char B[64]; g_k<CFoo *> = fg_InBufC(*B); } // W
-// CHECK-MESSAGES: :[[@LINE-1]]:40: warning: 'B' ends with its scope, but a view of it (its address, a reference to it or to a par{{.*}}
+CFoo *fg_InBuf(unsigned char &_First); CFoo *fg_InBufC(char &_First); CFoo *fg_InBufI(int *_p); void t30() { alignas(8) unsigned char B[64]; g_k<CFoo *> = fg_InBuf(B[0]); } // C (R221, R237: as on the pushed head; a function that gives a view of its number, or of what that is a part of, declares DMibReturnsPart())
+void t31() { char B[64]; g_k<CFoo *> = fg_InBufC(*B); } // C (R221, R237: as on the pushed head; a function that gives a view of its number, or of what that is a part of, declares DMibReturnsPart())
 void t32() { int B[64]; g_k<CFoo *> = fg_InBufI(B); } // W a buffer of integers
 // CHECK-MESSAGES: :[[@LINE-1]]:39: warning: 'B' ends with its scope, but a view of it (its address, a reference to it or to a par{{.*}}
 umint &fg_Ref(umint &); CFoo &fg_RefF(umint &); void t33() { umint x = 1; g_k<umint *> = &fg_Ref(x); } // W a reference result
