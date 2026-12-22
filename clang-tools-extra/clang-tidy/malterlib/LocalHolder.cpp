@@ -1634,6 +1634,8 @@ struct CHolderWalk {
   /// a reference and an owner don't pass on. \p bCalled: it can be called.
   ETakes takes(QualType Type, bool bExact, bool bChangeable, bool bCalled,
                llvm::SmallPtrSetImpl<const CXXRecordDecl *> &Asked) const {
+    if (Type.isNull())
+      return ETakes::Untold;
     Type = QualType(Type->getBaseElementTypeUnsafe(), 0);
     if (const auto *Atomic = Type->getAs<AtomicType>())
       Type = Atomic->getValueType();

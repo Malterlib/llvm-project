@@ -1667,6 +1667,43 @@ struct CReached : TCVisitOnce<CReached> {
   bool bMore = false;
   explicit CReached(ASTContext &Context) : Context(Context) {}
   bool shouldVisitImplicitCode() const { return true; }
+  // (The pattern of a generic closure or of a member template isn't code that
+  // runs: its specializations are, each with its types. One without any can do
+  // anything with what it names.)
+  bool TraverseLambdaExpr(LambdaExpr *E) {
+    for (Expr *Init : E->capture_inits())
+      if (Init && !TraverseStmt(Init))
+        return false;
+    // (`[q = _p]` declares a variable.)
+    for (const LambdaCapture &Each : E->captures())
+      if (E->isInitCapture(&Each))
+        if (auto *Variable = dyn_cast<VarDecl>(Each.getCapturedVar()))
+          VisitVarDecl(Variable);
+    if (const FunctionTemplateDecl *Generic = E->getDependentCallOperator()) {
+      bool bMade = false;
+      for (const FunctionDecl *Each : snapshotOf(Generic->specializations()))
+        if (Stmt *Body = Each->getBody()) {
+          bMade = true;
+          if (!TraverseStmt(Body))
+            return false;
+        }
+      if (!bMade && has(E)) {
+        bOutside = true;
+        give(E);
+      }
+      return true;
+    }
+    const CXXMethodDecl *Operator = E->getCallOperator();
+    return !Operator || !Operator->getBody() || TraverseStmt(Operator->getBody());
+  }
+  bool TraverseFunctionTemplateDecl(FunctionTemplateDecl *Template) {
+    for (const FunctionDecl *Each : snapshotOf(Template->specializations()))
+      if (Stmt *Body = Each->getBody())
+        if (!TraverseStmt(Body))
+          return false;
+    return true;
+  }
+  bool TraverseClassTemplateDecl(ClassTemplateDecl *) { return true; }
 
   static const VarDecl *variableOf(const Expr *E) {
     const auto *Name = dyn_cast<DeclRefExpr>(E);
@@ -1676,11 +1713,15 @@ struct CReached : TCVisitOnce<CReached> {
       return dyn_cast_or_null<VarDecl>(Binding->getDecomposedDecl());
     return dyn_cast<VarDecl>(Name->getDecl());
   }
-  /// Whether a value of \p Type is all its own: a number, a string.
+  /// Whether a value of \p Type is all its own: a number, a string. Of no type,
+  /// or one that isn't told yet, it isn't known: no.
   bool independent(QualType Type) const {
+    if (Type.isNull())
+      return false;
     Type = Type.getNonReferenceType();
-    return !Type->isDependentType() && !Type->isPointerType() &&
-           !Type->isVoidType() && isIndependentType(Type, Context);
+    return !Type->isDependentType() && !Type->isPlaceholderType() &&
+           !Type->isPointerType() && !Type->isVoidType() &&
+           isIndependentType(Type, Context);
   }
   /// The parameter that operand \p iOperand of \p Call, or of a construction, is
   /// given for, with the function it is of; null for the object and what isn't
@@ -1713,6 +1754,8 @@ struct CReached : TCVisitOnce<CReached> {
   /// Whether \p E is the pointer or the reference itself, or a part of what it
   /// leads to; not the address of, or a reference to, a variable that has it.
   static bool itself(const Expr *E) {
+    if (E->getType().isNull() || E->isInstantiationDependent())
+      return false;
     bool bPlace = E->isGLValue();
     for (int Depth = 0; Depth < 64; ++Depth) {
       E = withoutKeeping(E);
@@ -1748,20 +1791,29 @@ struct CReached : TCVisitOnce<CReached> {
   /// Whether what argument \p iArgument of \p Made has is told to stay with the
   /// caller by the declaration of the parameter it is given for: one that isn't
   /// given back (DMibNotGivenBack), and a pointer or a reference to const, which
-  /// keeps nothing of the argument itself (4.3.4; its body is held to that).
-  static bool harmless(const Expr *Made, unsigned iArgument) {
+  /// keeps nothing of the argument itself (4.3.4; its body is held to that). What
+  /// that leads to can be copied: only where it can't hold a pointer in turn.
+  bool harmless(const Expr *Made, unsigned iArgument) const {
     const auto [Callee, iParameter] = parameterOf(Made, iArgument);
     if (!Callee)
       return false;
     if (notGivenBackParameter(Callee, iParameter))
       return true;
     const QualType Type = Callee->getParamDecl(iParameter)->getType();
-    return (Type->isPointerType() || Type->isReferenceType()) &&
-           Type->getPointeeType().isConstQualified() &&
-           !keepsArgument(Callee, iParameter) &&
-           itself(argumentsOf(Made)[iArgument]);
+    if ((!Type->isPointerType() && !Type->isReferenceType()) ||
+        !Type->getPointeeType().isConstQualified() ||
+        keepsArgument(Callee, iParameter))
+      return false;
+    const Expr *Given = argumentsOf(Made)[iArgument];
+    // (Of a pointer to void what is given.)
+    QualType Leads = Type->getPointeeType();
+    if (Leads->isVoidType())
+      Leads = Given->IgnoreParenImpCasts()->getType()->getPointeeType();
+    return !Leads.isNull() && independent(Leads) && itself(Given);
   }
   bool wideNumber(QualType Type) const {
+    if (Type.isNull())
+      return false;
     Type = Type.getNonReferenceType();
     return !Type->isDependentType() && Type->isIntegralOrEnumerationType() &&
            Context.getTypeSize(Type) >= Context.getTypeSize(Context.VoidPtrTy);
@@ -1799,7 +1851,8 @@ struct CReached : TCVisitOnce<CReached> {
       if (!At)
         continue;
       if (const auto *Value = dyn_cast<Expr>(At)) {
-        if (Value->isPRValue() && independent(Value->getType()))
+        if (!Value->getType().isNull() && Value->isPRValue() &&
+            independent(Value->getType()))
           continue;
         if (const VarDecl *Variable = variableOf(Value);
             Variable && Has.contains(Variable))
@@ -1856,6 +1909,23 @@ struct CReached : TCVisitOnce<CReached> {
       const Stmt *At = Open.pop_back_val();
       if (!At)
         continue;
+      // (Of a closure what it captures.)
+      if (const auto *Lambda = dyn_cast<LambdaExpr>(At)) {
+        for (const LambdaCapture &Each : Lambda->captures()) {
+          const auto *Variable =
+              Each.capturesVariable()
+                  ? dyn_cast<VarDecl>(Each.getCapturedVar())
+                  : nullptr;
+          if (!Variable)
+            bOutside = true;
+          else if (!independent(Variable->getType()))
+            add(Variable);
+          bNamed = true;
+        }
+        for (const Expr *Init : Lambda->capture_inits())
+          Open.push_back(Init);
+        continue;
+      }
       if (const auto *Value = dyn_cast<Expr>(At))
         if (const VarDecl *Variable = variableOf(Value)) {
           bNamed = true;
@@ -1902,13 +1972,12 @@ struct CReached : TCVisitOnce<CReached> {
                 E->getCastKind() == CK_IntegralToPointer ||
                 E->getCastKind() == CK_LValueBitCast ||
                 E->getCastKind() == CK_LValueToRValueBitCast;
-    // (The address of what holds a pointer, as one of something else, or of
-    // something else as one of that.)
+    // (The address of what holds a pointer, or of what isn't told, `void *`, as
+    // one of something else, or of something else as one of that.)
     if (E->getCastKind() == CK_BitCast && isa<ExplicitCastExpr>(E)) {
       auto Holds = [&](QualType Pointer) {
         const QualType To = Pointer->getPointeeType();
-        return !To.isNull() && !To->isVoidType() && !To->isFunctionType() &&
-               !independent(To);
+        return !To.isNull() && !To->isFunctionType() && !independent(To);
       };
       bRetyped |= Holds(E->getSubExpr()->getType()) || Holds(E->getType());
     }
