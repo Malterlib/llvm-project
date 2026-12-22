@@ -62,11 +62,11 @@ bool usedBeforeGiven(const Expr *Use, ASTContext &Context);
 
 /// Where the member function \p Method of a class that keeps what it is given
 /// puts what it keeps into static storage: each expression that is stored.
-/// A class keeps when a constructor or a member function of it, or of a base,
-/// has a parameter declared to keep its argument; what it keeps is then every
-/// member, also of a base, that can refer to such an argument or hold what it
-/// holds, however it is bound. The callers trust the declaration not to let it
-/// go beyond the object (R121), so the body is asked here (R123, R126).
+/// What a constructor or a member function of it, or of a base, is given by a
+/// parameter declared to keep it is followed to the members that get it; where
+/// a body isn't seen, every member that can refer to it or hold it counts. The
+/// callers trust the declaration not to let it go beyond the object (R121), so
+/// the body is asked here (R123, R126).
 /// \p Out gets the member with each.
 void keptMemberStores(
     const CXXMethodDecl *Method, ASTContext &Context,

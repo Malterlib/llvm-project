@@ -49,8 +49,7 @@ template <typename T> struct TK { TK(DMibKeepsArgument T &_r) : m_r(_r) {} T &m_
 struct K25 { K25 KR(void f_Go(K25 &_o) { g_V = _o.m_r; }) }; // W another object's
 // CHECK-MESSAGES: :[[@LINE-1]]:48: warning: 'm_r' can refer to what 'K25' is given to keep only as long as the object lives (DMibKeepsArgument), but here it, a part {{.*}}
 struct K26 { K26 KR(void f_Go() { m_r = CV(); m_r.f_Insert([] {}); }) }; // C put into it
-struct K27 { K27 KR(void f_Go() { m_r.f_Link(g_V); }) }; // W linked to a global
-// CHECK-MESSAGES: :[[@LINE-1]]:35: warning: 'm_r' can refer to what 'K27' is given to keep only as long as the object lives (DMibKeepsArgument), but here it, a part {{.*}}
+struct K27 { K27 KR(void f_Go() { m_r.f_Link(g_V); }) }; // C second line: given on, undeclared (R126)
 struct K28 { K28 KR(void f_Go(CV &_o) { _o = m_r; }) }; // C second line: into a parameter, not reported here yet (R126)
 struct K29 { K29 KR(CV m_Old; ~K29() { m_r = m_Old; }) }; // C written into what it refers to
 struct K30 { K30(DMibKeepsArgument CV *_p) : m_p(_p) {} CV *m_p; K30 &operator++() { m_p = m_p + 1; ++m_p; return *this; } }; // C the pointer moved on in its own member
@@ -66,5 +65,4 @@ struct K35 { K35 KR(void f_Go() { g_Has.m_V = m_r; }) }; // W a part of a global
 // CHECK-MESSAGES: :[[@LINE-1]]:47: warning: 'm_r' can refer to what 'K35' is given to keep only as long as the object lives (DMibKeepsArgument), but here it, a part {{.*}}
 struct K36 { K36 KR(void f_Go() { g_aHas[1].m_p = &m_r; }) }; // W an element of one
 // CHECK-MESSAGES: :[[@LINE-1]]:51: warning: 'm_r' can refer to what 'K36' is given to keep only as long as the object lives (DMibKeepsArgument), but here it, a part {{.*}}
-struct K37 { CV m_Own; K37 KR(void f_Go() { g_V = m_Own; }) }; // W its own member can hold what it was given
-// CHECK-MESSAGES: :[[@LINE-1]]:51: warning: 'm_Own' can refer to what 'K37' is given to keep only as long as the object lives (DMibKeepsArgument), but here it, a par{{.*}}
+struct K37 { CV m_Own; K37 KR(void f_Go() { g_V = m_Own; }) }; // C its own member: nothing kept gets there

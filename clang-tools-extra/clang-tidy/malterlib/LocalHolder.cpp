@@ -23,6 +23,7 @@
 #include "clang/Analysis/CFG.h"
 #include "clang/Basic/Builtins.h"
 #include "llvm/ADT/DenseSet.h"
+#include <map>
 
 namespace clang::tidy::malterlib {
 
@@ -34,6 +35,16 @@ using namespace flow;
 static bool replacedByDeclaration(const CXXMethodDecl *Assign);
 
 namespace {
+
+/// What a class does with what its functions are given to keep (keptBy).
+struct CKeptBy {
+  /// The members that are bound to it, or given it or something made from it.
+  llvm::SmallPtrSet<const FieldDecl *, 4> Bound;
+  /// The types of what is given where that can't be followed, with the class of
+  /// the function that is: every member of it or of a base of it that can refer
+  /// to or hold one can have it.
+  llvm::SmallVector<std::pair<QualType, const CXXRecordDecl *>, 2> Lost;
+};
 
 /// Of the types and locals asked about, what was told.
 struct CLocalHolders {
@@ -58,8 +69,8 @@ struct CLocalHolders {
   /// Those whose use is a way out that is over when it returns, whatever else is
   /// asked: only the order counts (CHolderWalk::over).
   llvm::DenseSet<const DeclRefExpr *> OverOnly[3];
-  /// Of each class, whether it keeps what it is given (keepsWhatItIsGiven).
-  llvm::DenseMap<const CXXRecordDecl *, bool> Keepers;
+  /// Of each class, what keeps what it is given (keptBy).
+  std::map<const CXXRecordDecl *, CKeptBy> Keepers;
   llvm::DenseMap<std::pair<const VarDecl *, const Expr *>, bool> Stays[3];
   /// Of each local owner, whether it owns one object all its life
   /// (ownsOneObject).
@@ -2544,38 +2555,404 @@ void usesThatLeave(const ParmVarDecl *Parameter, ASTContext &Context,
   }
 }
 
-/// Whether \p Class, or a base of it, has a constructor or a member function with
-/// a parameter that is declared to keep an argument that can hold something.
-static bool keepsWhatItIsGiven(const CXXRecordDecl *Class, ASTContext &Context) {
-  if (!Class || !Class->hasDefinition())
-    return false;
+/// Whether an object of \p Type can refer to or hold one of \p Given, or a part
+/// of it: a pointer or reference to it, a member, an element or a template
+/// argument, to nothing told (`void *`), a class only named.
+static bool leadsTo(QualType Type, QualType Given, ASTContext &Context) {
+  auto Classes = [&](QualType From,
+                     llvm::SmallPtrSetImpl<const CXXRecordDecl *> &Out) {
+    // (Whether something in it isn't told.)
+    bool bUntold = false;
+    llvm::SmallVector<QualType, 8> Open{From};
+    while (!Open.empty()) {
+      QualType Of(Open.pop_back_val().getNonReferenceType()
+                      ->getBaseElementTypeUnsafe(), 0);
+      while (!Of->getPointeeType().isNull())
+        Of = QualType(Of->getPointeeType()->getBaseElementTypeUnsafe(), 0);
+      bUntold |= Of->isVoidType() || Of->isDependentType();
+      const CXXRecordDecl *Class = Of->getAsCXXRecordDecl();
+      if (!Class || !canHoldKept(Of, Context) ||
+          !Out.insert(Class->getCanonicalDecl()).second)
+        continue;
+      if (const auto *Instance = dyn_cast<ClassTemplateSpecializationDecl>(Class))
+        for (const TemplateArgument &Each : Instance->getTemplateArgs().asArray())
+          if (Each.getKind() == TemplateArgument::Type)
+            Open.push_back(Each.getAsType());
+      if (!Class->hasDefinition()) {
+        bUntold = true;
+        continue;
+      }
+      for (const CXXBaseSpecifier &Base : Class->getDefinition()->bases())
+        Open.push_back(Base.getType());
+      for (const FieldDecl *Field : Class->getDefinition()->fields())
+        Open.push_back(Field->getType());
+    }
+    return bUntold;
+  };
+  llvm::SmallPtrSet<const CXXRecordDecl *, 8> Of, Parts;
+  if (Classes(Type, Of) || Given->isDependentType())
+    return true;
+  Classes(Given, Parts);
+  return llvm::any_of(Parts, [&](const CXXRecordDecl *Each) {
+    return Of.contains(Each) ||
+           llvm::any_of(Of, [&](const CXXRecordDecl *Held) {
+             return Held->hasDefinition() && Each->hasDefinition() &&
+                    (Held->isDerivedFrom(Each) || Each->isDerivedFrom(Held));
+           });
+  });
+}
+
+namespace {
+
+/// Follows what the functions of a class are given to keep to its members
+/// (keptBy): from each parameter, by everything that is made with an expression
+/// that names it, a local made so or a member that has it.
+struct CKeptFlow {
+  ASTContext &Context;
+  CKeptBy &Kept;
+  llvm::SmallPtrSet<const ParmVarDecl *, 8> Asked;
+  llvm::SmallVector<const ParmVarDecl *, 8> Open;
+
+  /// The member of the object that \p Into is or is a part of.
+  static const FieldDecl *ownMember(const Expr *Into) {
+    const FieldDecl *Field = nullptr;
+    for (int Depth = 0; Into && Depth < 32; ++Depth) {
+      Into = Into->IgnoreParenCasts();
+      if (const auto *Named = dyn_cast<MemberExpr>(Into)) {
+        if (const auto *Of = dyn_cast<FieldDecl>(Named->getMemberDecl()))
+          Field = Of;
+        Into = Named->getBase();
+      } else if (const auto *Element = dyn_cast<ArraySubscriptExpr>(Into))
+        Into = Element->getBase();
+      else if (const auto *Unary = dyn_cast<UnaryOperator>(Into))
+        Into = Unary->getSubExpr();
+      else if (const auto *Call = dyn_cast<CXXMemberCallExpr>(Into))
+        Into = Call->getImplicitObjectArgument();
+      else if (const auto *Operator = dyn_cast<CXXOperatorCallExpr>(Into))
+        Into = Operator->getNumArgs() ? Operator->getArg(0) : nullptr;
+      else
+        break;
+    }
+    return isa_and_nonnull<CXXThisExpr>(Into) ? Field : nullptr;
+  }
+
+  /// What an expression names.
+  struct CNamed : TCVisitOnce<CNamed> {
+    const llvm::SmallPtrSetImpl<const VarDecl *> &Locals;
+    const llvm::SmallPtrSetImpl<const FieldDecl *> &Members;
+    bool bGiven = false, bThis = false;
+    CNamed(const llvm::SmallPtrSetImpl<const VarDecl *> &Locals,
+           const llvm::SmallPtrSetImpl<const FieldDecl *> &Members)
+        : Locals(Locals), Members(Members) {}
+    bool shouldVisitImplicitCode() const { return true; }
+    bool VisitDeclRefExpr(DeclRefExpr *E) {
+      const auto *Variable = dyn_cast<VarDecl>(E->getDecl());
+      if (const auto *Binding = dyn_cast<BindingDecl>(E->getDecl()))
+        Variable = dyn_cast_or_null<VarDecl>(Binding->getDecomposedDecl());
+      bGiven |= Variable && Locals.contains(Variable);
+      return true;
+    }
+    bool VisitMemberExpr(MemberExpr *E) {
+      const auto *Field = dyn_cast<FieldDecl>(E->getMemberDecl());
+      bGiven |= Field && Members.contains(Field);
+      return true;
+    }
+  };
+
+  /// The object itself, or its address.
+  static bool isObject(const Expr *E) {
+    E = E->IgnoreParenImpCasts();
+    if (const auto *Unary = dyn_cast<UnaryOperator>(E);
+        Unary && (Unary->getOpcode() == UO_Deref ||
+                  Unary->getOpcode() == UO_AddrOf))
+      return isObject(Unary->getSubExpr());
+    return isa<CXXThisExpr>(E);
+  }
+
+  /// The members and locals that an expression for a place names, and whether
+  /// the object is used in another way (a function of it that gives a place).
+  struct CPlaces : TCVisitOnce<CPlaces> {
+    llvm::SmallVector<const FieldDecl *, 4> Members;
+    llvm::SmallVector<const VarDecl *, 4> Locals;
+    unsigned nObject = 0, nOfMembers = 0;
+    bool shouldVisitImplicitCode() const { return true; }
+    bool VisitDeclRefExpr(DeclRefExpr *E) {
+      const auto *Variable = dyn_cast<VarDecl>(E->getDecl());
+      if (const auto *Binding = dyn_cast<BindingDecl>(E->getDecl()))
+        Variable = dyn_cast_or_null<VarDecl>(Binding->getDecomposedDecl());
+      if (Variable && Variable->hasLocalStorage())
+        Locals.push_back(Variable);
+      return true;
+    }
+    bool VisitMemberExpr(MemberExpr *E) {
+      if (const auto *Field = dyn_cast<FieldDecl>(E->getMemberDecl());
+          Field && isObject(E->getBase()->IgnoreParenCasts())) {
+        Members.push_back(Field);
+        ++nOfMembers;
+      }
+      return true;
+    }
+    bool VisitCXXThisExpr(CXXThisExpr *) {
+      ++nObject;
+      return true;
+    }
+  };
+
+  /// Each thing a body does that can put a value somewhere.
+  struct CEvents : TCVisitOnce<CEvents> {
+    llvm::SmallVector<std::pair<const Expr *, const Expr *>, 16> Stored;
+    llvm::SmallVector<std::pair<const VarDecl *, const Expr *>, 16> Made;
+    llvm::SmallVector<const Expr *, 16> Calls;
+    bool shouldVisitImplicitCode() const { return true; }
+    bool VisitVarDecl(VarDecl *Variable) {
+      if (Variable->getInit())
+        Made.push_back({Variable, Variable->getInit()});
+      return true;
+    }
+    bool VisitBinaryOperator(BinaryOperator *E) {
+      if (E->isAssignmentOp())
+        Stored.push_back({E->getLHS(), E->getRHS()});
+      return true;
+    }
+    bool VisitCallExpr(CallExpr *E) {
+      Calls.push_back(E);
+      return true;
+    }
+    bool VisitCXXConstructExpr(CXXConstructExpr *E) {
+      Calls.push_back(E);
+      return true;
+    }
+    bool VisitCXXNewExpr(CXXNewExpr *E) {
+      if (E->getInitializer())
+        for (const Expr *Place : E->placement_arguments())
+          Given.push_back({Place, E->getInitializer()});
+      return true;
+    }
+    /// Where something is made at an address that is given.
+    llvm::SmallVector<std::pair<const Expr *, const Expr *>, 2> Given;
+  };
+
+  void ask(const FunctionDecl *Callee, unsigned i) {
+    if (Callee && i < Callee->getNumParams() &&
+        Asked.insert(Callee->getParamDecl(i)).second)
+      Open.push_back(Callee->getParamDecl(i));
+  }
+  void lost(QualType Type, const FunctionDecl *Function) {
+    Type = Type.getNonReferenceType();
+    if (Type->isPointerType())
+      Type = Type->getPointeeType();
+    if (const auto *Method = dyn_cast<CXXMethodDecl>(Function))
+      if (const std::pair Each(Type, Method->getParent());
+          !llvm::is_contained(Kept.Lost, Each))
+        Kept.Lost.push_back(Each);
+  }
+
+  /// What \p Defined, a body, does with what \p Locals (a parameter) and the
+  /// members that are kept have. \p bThis: it is a function of the object.
+  void follow(const FunctionDecl *Defined, const ParmVarDecl *Parameter) {
+    llvm::SmallPtrSet<const VarDecl *, 8> Locals;
+    if (Parameter)
+      Locals.insert(Parameter);
+    CEvents Events;
+    Events.TraverseStmt(Defined->getBody());
+    const auto *Constructor = dyn_cast<CXXConstructorDecl>(Defined);
+    if (Constructor)
+      for (const CXXCtorInitializer *Init : Constructor->inits())
+        if (Init->getInit())
+          Events.TraverseStmt(Init->getInit());
+    auto Names = [&](const Expr *E) {
+      CNamed Named(Locals, Kept.Bound);
+      Named.TraverseStmt(const_cast<Expr *>(E));
+      return Named.bGiven;
+    };
+    for (bool bMore = true; bMore;) {
+      bMore = false;
+      for (const auto &[Variable, Value] : Events.Made)
+        if (!Locals.contains(Variable) && Names(Value)) {
+          Locals.insert(Variable);
+          bMore = true;
+        }
+      if (Constructor)
+        for (const CXXCtorInitializer *Init : Constructor->inits())
+          if (const FieldDecl *Field = Init->getAnyMember();
+              Field && !Kept.Bound.contains(Field) && Init->getInit() &&
+              Names(Init->getInit())) {
+            Kept.Bound.insert(Field);
+            bMore = true;
+          }
+      // \p bGiven: \p Place is given on, so that what it points to can be
+      // written; else it is what is written.
+      auto Into = [&](const Expr *Place, const Expr *Value, bool bGiven) {
+        if (const FieldDecl *Field = ownMember(Place)) {
+          bMore |= Kept.Bound.insert(Field).second;
+          return;
+        }
+        const Expr *Written = Place->IgnoreParenImpCasts();
+        while (const auto *Named = dyn_cast<MemberExpr>(Written)) {
+          if (Named->isArrow())
+            break;
+          Written = Named->getBase()->IgnoreParenImpCasts();
+        }
+        const auto *Name = dyn_cast<DeclRefExpr>(Written);
+        const auto *Local = Name ? dyn_cast<VarDecl>(Name->getDecl()) : nullptr;
+        if (Local && Local->hasLocalStorage()) {
+          bMore |= Locals.insert(Local).second;
+          if (!Local->getType()->isReferenceType() && !bGiven)
+            return;
+        }
+        // (Through a name of it, a pointer or an iterator to it, or what a
+        // function of the object gives: what they are made from.)
+        CPlaces Places;
+        Places.TraverseStmt(const_cast<Expr *>(Place));
+        llvm::SmallPtrSet<const VarDecl *, 8> Followed;
+        for (size_t i = 0; i < Places.Locals.size(); ++i) {
+          const VarDecl *From = Places.Locals[i];
+          if (!Followed.insert(From).second)
+            continue;
+          const size_t nMembers = Places.Members.size();
+          for (const auto &[Variable, Init] : Events.Made)
+            if (Variable == From)
+              Places.TraverseStmt(const_cast<Expr *>(Init));
+          for (const auto &[Into, Init] : Events.Stored)
+            if (const auto *Named =
+                    dyn_cast<DeclRefExpr>(Into->IgnoreParenImpCasts());
+                Named && Named->getDecl() == From)
+              Places.TraverseStmt(const_cast<Expr *>(Init));
+          // (A local of the member's own type is a copy of it.)
+          const QualType Type = From->getType();
+          if (!Type->isReferenceType() && !Type->isPointerType())
+            Places.Members.erase(
+                std::remove_if(Places.Members.begin() + nMembers,
+                               Places.Members.end(),
+                               [&](const FieldDecl *Each) {
+                                 return Context.hasSameUnqualifiedType(
+                                     Each->getType().getNonReferenceType(),
+                                     Type);
+                               }),
+                Places.Members.end());
+        }
+        for (const FieldDecl *Field : Places.Members)
+          bMore |= Kept.Bound.insert(Field).second;
+        if (Places.nObject > Places.nOfMembers)
+          lost(Parameter ? Parameter->getType() : Value->getType(), Defined);
+      };
+      for (const auto &[Place, Value] : Events.Stored)
+        if (Names(Value))
+          Into(Place, Value, false);
+      for (const auto &[Place, Value] : Events.Given)
+        if (Names(Value))
+          Into(Place, Value, true);
+      for (const Expr *Use : Events.Calls) {
+        llvm::SmallVector<const Expr *, 4> Arguments;
+        const Expr *Object = nullptr;
+        const FunctionDecl *Callee = nullptr;
+        if (const auto *Made = dyn_cast<CXXConstructExpr>(Use)) {
+          Arguments.append(Made->arg_begin(), Made->arg_end());
+          Callee = Made->getConstructor();
+        } else {
+          const auto *Call = cast<CallExpr>(Use);
+          Callee = Call->getDirectCallee();
+          Arguments.append(Call->arg_begin(), Call->arg_end());
+          if (const auto *Member = dyn_cast<CXXMemberCallExpr>(Call))
+            Object = Member->getImplicitObjectArgument();
+          else if (isa<CXXOperatorCallExpr>(Call) &&
+                   isa_and_nonnull<CXXMethodDecl>(Callee) &&
+                   !Arguments.empty()) {
+            Object = Arguments.front();
+            Arguments.erase(Arguments.begin());
+          }
+        }
+        const bool bObjectGiven = Object && Names(Object);
+        bool bAny = bObjectGiven;
+        for (unsigned i = 0; i < Arguments.size(); ++i)
+          if (Names(Arguments[i])) {
+            bAny = true;
+            // (On to a function of the object: what that does with it.)
+            if ((Object && isObject(Object)) ||
+                (isa<CXXConstructExpr>(Use) && Constructor &&
+                 llvm::any_of(Constructor->inits(),
+                              [&](const CXXCtorInitializer *Init) {
+                                return !Init->isAnyMemberInitializer() &&
+                                       Init->getInit() &&
+                                       Init->getInit()->IgnoreImplicit() == Use;
+                              })))
+              ask(Callee, i);
+          }
+        if (!bAny)
+          continue;
+        // (What the call is made on, or is given beside it, can get it.)
+        if (Object && !bObjectGiven && !isObject(Object))
+          Into(Object, Use, Object->getType()->isPointerType());
+        for (const Expr *Argument : Arguments) {
+          if (isObject(Argument)) {
+            // (The object itself: anything can be done to its members.)
+            if (Parameter)
+              lost(Parameter->getType(), Defined);
+          } else if (!Names(Argument))
+            Into(Argument, Use, true);
+        }
+      }
+    }
+  }
+};
+
+} // namespace
+
+/// What \p Class and its bases do with what their constructors and member
+/// functions are given by a parameter that is declared to keep it and can hold
+/// something: the members that get it, followed through the bodies that are
+/// seen; where one isn't, the type, for every member that can have it.
+static const CKeptBy &keptBy(const CXXRecordDecl *Class, ASTContext &Context) {
   Class = Class->getDefinition();
   auto &Known = astCache<CLocalHolders>(Context).Keepers;
   if (const auto It = Known.find(Class); It != Known.end())
     return It->second;
-  auto Keeps = [&](const FunctionDecl *Function) {
-    return llvm::any_of(Function->parameters(), [&](const ParmVarDecl *Each) {
-      if (!keepsValueOf(Function, Each->getFunctionScopeIndex()))
-        return false;
+  CKeptBy Kept;
+  CKeptFlow Flow{Context, Kept, {}, {}};
+  llvm::SmallVector<const FunctionDecl *, 16> Functions;
+  llvm::SmallPtrSet<const CXXRecordDecl *, 4> Asked;
+  llvm::SmallVector<const CXXRecordDecl *, 4> Classes{Class};
+  while (!Classes.empty()) {
+    const CXXRecordDecl *Of = Classes.pop_back_val();
+    if (!Of || !Of->hasDefinition() ||
+        !Asked.insert(Of->getCanonicalDecl()).second)
+      continue;
+    for (const Decl *Each : Of->getDefinition()->decls())
+      if (const auto *Template = dyn_cast<FunctionTemplateDecl>(Each))
+        for (const FunctionDecl *Made : snapshotOf(Template->specializations()))
+          Functions.push_back(Made);
+      else if (const auto *Method = dyn_cast<CXXMethodDecl>(Each))
+        Functions.push_back(Method);
+    for (const CXXBaseSpecifier &Base : Of->getDefinition()->bases())
+      Classes.push_back(Base.getType()->getAsCXXRecordDecl());
+  }
+  for (const FunctionDecl *Function : Functions)
+    for (const ParmVarDecl *Each : Function->parameters()) {
       const QualType Type = Each->getType().getNonReferenceType();
-      return Type->isDependentType() ||
-             canHoldKept(Type->isPointerType() ? Type->getPointeeType() : Type,
-                         Context);
-    });
-  };
-  const bool bKeeps =
-      llvm::any_of(Class->decls(),
-                   [&](const Decl *Each) {
-                     if (const auto *Template =
-                             dyn_cast<FunctionTemplateDecl>(Each))
-                       return Keeps(Template->getTemplatedDecl());
-                     const auto *Method = dyn_cast<CXXMethodDecl>(Each);
-                     return Method && Keeps(Method);
-                   }) ||
-      llvm::any_of(Class->bases(), [&](const CXXBaseSpecifier &Base) {
-        return keepsWhatItIsGiven(Base.getType()->getAsCXXRecordDecl(), Context);
-      });
-  return astCache<CLocalHolders>(Context).Keepers[Class] = bKeeps;
+      if (keepsValueOf(Function, Each->getFunctionScopeIndex()) &&
+          canHoldKept(Type->isPointerType() ? Type->getPointeeType() : Type,
+                      Context))
+        Flow.ask(Function, Each->getFunctionScopeIndex());
+    }
+  while (!Flow.Open.empty()) {
+    const ParmVarDecl *Parameter = Flow.Open.pop_back_val();
+    const auto *Function = cast<FunctionDecl>(Parameter->getDeclContext());
+    const FunctionDecl *Defined = nullptr;
+    if (Function->hasBody(Defined) && !Defined->isDependentContext())
+      Flow.follow(Defined,
+                  Defined->getParamDecl(Parameter->getFunctionScopeIndex()));
+    else if (!Function->isDefaulted() && !Function->isDeleted())
+      Flow.lost(Parameter->getType(), Function);
+  }
+  // (One member's to another, in any function of the class.)
+  for (size_t nBound = 0; !Kept.Bound.empty() && nBound != Kept.Bound.size();) {
+    nBound = Kept.Bound.size();
+    for (const FunctionDecl *Function : Functions)
+      if (const FunctionDecl *Defined = nullptr;
+          Function->hasBody(Defined) && !Defined->isDependentContext())
+        Flow.follow(Defined, nullptr);
+  }
+  return astCache<CLocalHolders>(Context).Keepers[Class] = std::move(Kept);
 }
 
 namespace {
@@ -2585,6 +2962,7 @@ namespace {
 struct CKeeperBody : TCVisitOnce<CKeeperBody> {
   ASTContext &Context;
   const CXXRecordDecl *Class;
+  const CKeptBy &Kept;
   /// The locals that have, or refer to, what the object keeps, with the member.
   llvm::DenseMap<const VarDecl *, const FieldDecl *> Derived;
   /// Each value given to a local, and to the parameters of a closure by what the
@@ -2594,8 +2972,9 @@ struct CKeeperBody : TCVisitOnce<CKeeperBody> {
   llvm::SmallVector<const Expr *, 16> Uses;
   llvm::SmallVector<const VarDecl *, 4> Statics;
 
-  CKeeperBody(ASTContext &Context, const CXXRecordDecl *Class)
-      : Context(Context), Class(Class) {}
+  CKeeperBody(ASTContext &Context, const CXXRecordDecl *Class,
+              const CKeptBy &Kept)
+      : Context(Context), Class(Class), Kept(Kept) {}
   bool shouldVisitImplicitCode() const { return true; }
 
   /// Whether a value of \p Type can be what is kept or lead to it.
@@ -2612,7 +2991,15 @@ struct CKeeperBody : TCVisitOnce<CKeeperBody> {
   bool memberKept(const FieldDecl *Field) const {
     const QualType Type(Field->getType()->getBaseElementTypeUnsafe(), 0);
     const QualType Pointee = Type->getPointeeType();
-    return canHoldKept(Pointee.isNull() ? Type : Pointee, Context);
+    return canHoldKept(Pointee.isNull() ? Type : Pointee, Context) &&
+           !staticStorageOfDeclaration(Field) &&
+           (Kept.Bound.contains(Field) ||
+            llvm::any_of(Kept.Lost, [&](const auto &Each) {
+              const auto *Of = cast<CXXRecordDecl>(Field->getParent());
+              return (Each.second->getCanonicalDecl() == Of->getCanonicalDecl() ||
+                      Each.second->isDerivedFrom(Of)) &&
+                     leadsTo(Field->getType(), Each.first, Context);
+            }));
   }
   /// Whether \p E is an object of the class, `this` or another, or its address.
   bool ownObject(const Expr *E) const {
@@ -2707,8 +3094,8 @@ struct CKeeperBody : TCVisitOnce<CKeeperBody> {
   }
 
   /// Whether \p Into is, or points to, a variable with static or thread storage,
-  /// a part of it or what it leads to, or what a call that is given nothing
-  /// gives.
+  /// a part of it or what it leads to, what a function called on it gives, or
+  /// what one that is given nothing gives.
   bool inStatic(const Expr *Into, int Depth = 0) const {
     if (!Into || Depth > 24)
       return false;
@@ -2749,11 +3136,18 @@ struct CKeeperBody : TCVisitOnce<CKeeperBody> {
     if (const auto *Call = dyn_cast<CallExpr>(Into)) {
       if (!Call->isGLValue() && !Call->getType()->isPointerType())
         return false;
+      // (A part of what it is called on, or of what it is declared to give a
+      // part of; not of what it is only given, a key.)
+      const FunctionDecl *Callee = Call->getDirectCallee();
+      if (isa<CXXOperatorCallExpr>(Call) &&
+          isa_and_nonnull<CXXMethodDecl>(Callee))
+        return Call->getNumArgs() > 0 && inStatic(Call->getArg(0), Depth + 1);
       if (Call->getNumArgs() == 0)
         return true;
-      return llvm::any_of(Call->arguments(), [&](const Expr *Each) {
-        return inStatic(Each, Depth + 1);
-      });
+      for (unsigned i = 0; Callee && i < Call->getNumArgs(); ++i)
+        if (givesArgumentBack(Callee, i) && inStatic(Call->getArg(i), Depth + 1))
+          return true;
+      return false;
     }
     return false;
   }
@@ -2835,31 +3229,33 @@ struct CKeeperBody : TCVisitOnce<CKeeperBody> {
                 Method->isImplicitObjectMemberFunction();
     Operands.append(Call->arg_begin(), Call->arg_end());
     const unsigned Offset = bObject ? 1 : 0;
-    // (An operand that is written to by what its parameter says.)
-    auto Written = [&](unsigned i) {
-      if (i < Offset)
-        return Method && !Method->isConst();
-      if (!Callee || i - Offset >= Callee->getNumParams())
-        return true;
-      const QualType Type = Callee->getParamDecl(i - Offset)->getType();
-      return (Type->isLValueReferenceType() || Type->isPointerType()) &&
-             !Type->getPointeeType().isConstQualified() &&
-             !notGivenBackParameter(Callee, i - Offset);
-    };
-    // (What it is given that it is declared to do nothing with.)
-    auto Harmless = [&](unsigned i) {
-      return Callee && i >= Offset && i - Offset < Callee->getNumParams() &&
-             (notGivenBackParameter(Callee, i - Offset) ||
-              runsInPlaceParameter(Callee, i - Offset));
-    };
-    for (unsigned Into = 0; Into < Operands.size(); ++Into) {
-      if (!Operands[Into] || !Written(Into) || !inStatic(Operands[Into]))
-        continue;
-      for (unsigned i = 0; i < Operands.size(); ++i)
-        if (i != Into && Operands[i] && !Harmless(i))
-          Store(Operands[i]);
+    // By its form: an assignment, a recognised swap or exchange, a copy of
+    // bytes. By its declaration: a parameter declared to keep what it is given,
+    // of a function called on it. (What any other call does isn't told: R126.)
+    if (bObject && Callee && Callee->getOverloadedOperator() == OO_Equal) {
+      if (Operands.size() == 2 && inStatic(Operands[0]))
+        Store(Operands[1]);
       return;
     }
+    if (const auto [First, Second] = swappedArguments(Call); First && Second) {
+      if (inStatic(First))
+        Store(Second);
+      else if (inStatic(Second))
+        Store(First);
+      return;
+    }
+    if (Callee && Operands.size() >= 2 && !bObject &&
+        ((Callee->getIdentifier() && isExchangeFunction(Callee->getName())) ||
+         Callee->getMemoryFunctionKind() == Builtin::BImemcpy ||
+         Callee->getMemoryFunctionKind() == Builtin::BImemmove)) {
+      if (inStatic(Operands[0]))
+        Store(Operands[1]);
+      return;
+    }
+    if (bObject && Callee && inStatic(Operands[0]))
+      for (unsigned i = Offset; i < Operands.size(); ++i)
+        if (keepsValueOf(Callee, i - Offset))
+          Store(Operands[i]);
   }
 };
 
@@ -2869,11 +3265,13 @@ void keptMemberStores(
     const CXXMethodDecl *Method, ASTContext &Context,
     llvm::SmallVectorImpl<std::pair<const FieldDecl *, const Expr *>> &Out) {
   if (!Method->doesThisDeclarationHaveABody() || Method->isDependentContext() ||
-      Method->getParent()->isLambda() || unverifiedFunction(Method) ||
-      !keepsWhatItIsGiven(Method->getParent(), Context))
+      Method->getParent()->isLambda() || unverifiedFunction(Method))
+    return;
+  const CKeptBy &Kept = keptBy(Method->getParent(), Context);
+  if (Kept.Bound.empty() && Kept.Lost.empty())
     return;
   TraversalKindScope AsIs(Context, TK_AsIs);
-  CKeeperBody Body(Context, Method->getParent());
+  CKeeperBody Body(Context, Method->getParent(), Kept);
   Body.TraverseStmt(Method->getBody());
   if (Body.Uses.empty() && Body.Statics.empty())
     return;
