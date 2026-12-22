@@ -879,12 +879,15 @@ void runOriginFlow(const FunctionDecl *Function, const LambdaExpr *Lambda,
   // What each statement does, once, by its effects, also of a declaration
   // the CFG makes for each variable of one of several.
   llvm::DenseMap<const Stmt *, CStep> Steps;
+  // Of a call, what the closures it runs leave only where an exception leaves
+  // it (CClosureWrite::Thrown).
+  llvm::DenseMap<const Stmt *, CStep> LeftSteps;
   // What \p Writes, of local closures, give tracked variables, the
   // definitions of \p Step, only maybe unless one is assigned each time the
   // closure runs there (CClosureWrite::Definite), by what each value is where
   // the closure runs (closureWritesAt).
   auto ClosureDefinitions = [&](llvm::ArrayRef<CClosureWrite> Writes,
-                                CStep &Step) {
+                                CStep &Step, CStep *Left = nullptr) {
     for (const CClosureWrite &Write : Writes) {
       const auto It = Tracked.find(Write.Slot.Variable);
       const Expr *Value = Write.Value.Value;
@@ -897,7 +900,10 @@ void runOriginFlow(const FunctionDecl *Function, const LambdaExpr *Lambda,
           AddElsewhere(Value, Value, Level, Written.From[Level]);
         Steps[Value] = std::move(Written);
       }
-      Step.Definitions.push_back({It->second, Value, !Write.Definite});
+      if (!Write.Thrown)
+        Step.Definitions.push_back({It->second, Value, !Write.Definite});
+      else if (Left)
+        Left->Definitions.push_back({It->second, Value, true});
     }
   };
   auto MakeStep = [&](const Stmt *S, const CEffects &Effects) {
@@ -1148,7 +1154,10 @@ void runOriginFlow(const FunctionDecl *Function, const LambdaExpr *Lambda,
     // What the local closures a call can run assign to tracked variables,
     // only maybe, by what each value is where the closure runs, there
     // (closureWritesAt).
-    ClosureDefinitions(closureWritesAt(Function, S, Context), Step);
+    CStep Left;
+    ClosureDefinitions(closureWritesAt(Function, S, Context), Step, &Left);
+    if (!Left.Definitions.empty())
+      LeftSteps[S] = std::move(Left);
     for (const Decl *Declared : Effects.Declares)
       if (const auto *Variable = dyn_cast<VarDecl>(Declared)) {
         if (auto It = Tracked.find(Variable);
@@ -1688,6 +1697,16 @@ void runOriginFlow(const FunctionDecl *Function, const LambdaExpr *Lambda,
           Into.push_back(Dispatch);
       for (const CFGBlock *Dispatch : Into)
         Thrown->try_emplace(Dispatch, Empty()).first->second.merge(State);
+      // Also what the closures a call runs leave only where it throws.
+      if (const CFlowEvent Event = eventOf(Element);
+          !Into.empty() && Event.Kind == EEvent::Statement && Event.Statement)
+        if (const auto It = LeftSteps.find(Event.Statement);
+            It != LeftSteps.end()) {
+          CState Left = State;
+          ApplyStep(nullptr, It->second, Left, OnUse, OnScope, nullptr);
+          for (const CFGBlock *Dispatch : Into)
+            Thrown->find(Dispatch)->second.merge(Left);
+        }
       Apply(Block, Position++, Element, State, OnUse, OnScope);
       for (const CFGBlock *Dispatch : Into)
         Thrown->find(Dispatch)->second.merge(State);

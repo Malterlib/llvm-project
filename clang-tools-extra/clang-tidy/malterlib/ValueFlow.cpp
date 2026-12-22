@@ -1436,6 +1436,18 @@ CFlowCache::namesIn(const Decl *Owner, const Stmt *Body,
   return {};
 }
 
+/// Whether \p Definition, of any kind reachingIn takes, is what an exception
+/// leaves only: a handler can get it, what comes after it in its block can't.
+template <typename t_CDefinition>
+static auto onlyThrown(const t_CDefinition &Definition, int)
+    -> decltype(Definition.Thrown) {
+  return Definition.Thrown;
+}
+template <typename t_CDefinition>
+static bool onlyThrown(const t_CDefinition &, long) {
+  return false;
+}
+
 // Of \p Definitions, each at its Block and Index, Weak when it only adds to
 // what reaches, those that can reach the start of each block of \p Graph: a
 // may analysis over the blocks of \p Order, into the handlers of each `try`
@@ -1458,6 +1470,8 @@ reachingIn(const CFG &Graph, const llvm::BitVector &Reachable,
       return Definitions[Left].Index < Definitions[Right].Index;
     });
   auto Apply = [&](llvm::BitVector &State, unsigned iDefinition) {
+    if (onlyThrown(Definitions[iDefinition], 0))
+      return;
     if (!Definitions[iDefinition].Weak)
       State.reset();
     State.set(iDefinition);
@@ -1482,8 +1496,13 @@ reachingIn(const CFG &Graph, const llvm::BitVector &Reachable,
           if (InTryOf[iTry].second.test(At))
             Thrown[iTry] |= Out;
         for (; Next < Here.size() && Definitions[Here[Next]].Index <= At;
-             ++Next)
+             ++Next) {
           Apply(Out, Here[Next]);
+          if (onlyThrown(Definitions[Here[Next]], 0))
+            for (size_t iTry = 0; iTry < InTryOf.size(); ++iTry)
+              if (InTryOf[iTry].second.test(At))
+                Thrown[iTry].set(Here[Next]);
+        }
         for (size_t iTry = 0; iTry < InTryOf.size(); ++iTry)
           if (InTryOf[iTry].second.test(At))
             Thrown[iTry] |= Out;
@@ -1527,6 +1546,8 @@ static llvm::BitVector reachingBefore(const std::vector<llvm::BitVector> &In,
     return Definitions[Left].Index < Definitions[Right].Index;
   });
   for (unsigned iDefinition : Before) {
+    if (onlyThrown(Definitions[iDefinition], 0))
+      continue;
     if (!Definitions[iDefinition].Weak)
       Reaching.reset();
     Reaching.set(iDefinition);
@@ -2070,12 +2091,16 @@ struct CDefinition {
   // object of the function or what a parameter refers to, which a caller
   // can give where such code reaches it or not (CFlowFact::Reached).
   bool Unseen = false;
+  // Whether it is what the slot holds only where an exception leaves the call
+  // (CAssign::Thrown).
+  bool Thrown = false;
   bool operator==(const CDefinition &Other) const {
     return Block == Other.Block && Index == Other.Index &&
            Value == Other.Value && Known == Other.Known && Weak == Other.Weak &&
            Target == Other.Target && Whole == Other.Whole &&
            Changed == Other.Changed && Infeasible == Other.Infeasible &&
-           Element == Other.Element && Unseen == Other.Unseen;
+           Element == Other.Element && Unseen == Other.Unseen &&
+           Thrown == Other.Thrown;
   }
 };
 
@@ -3277,12 +3302,14 @@ private:
     // Of what a call leaves (summaryWrites), whether it is a write of storage
     // only code that can't be seen gives in the callee (CDefinition::Unseen).
     bool Unseen = false;
+    // Of a closure, whether it holds it only where an exception leaves it.
+    bool Thrown = false;
     bool operator==(const CWrite &Other) const {
       return Kind == Other.Kind && Block == Other.Block &&
              Index == Other.Index && Variable == Other.Variable &&
              Target == Other.Target && Value == Other.Value &&
              Known == Other.Known && Definite == Other.Definite &&
-             Maybe == Other.Maybe && MembersTold == Other.MembersTold &&
+             Thrown == Other.Thrown && Maybe == Other.Maybe && MembersTold == Other.MembersTold &&
              Members == Other.Members && Path == Other.Path &&
              PathElement == Other.PathElement &&
              PathIndex == Other.PathIndex &&
@@ -3418,10 +3445,14 @@ private:
     // that isn't const called on what Target designates, or Target given
     // where it can be changed, not an assignment.
     bool Changed = false;
+    // Whether the slot holds what it assigns only where an exception leaves
+    // the closure: overwritten on each way to its exit, not on one that
+    // throws before that.
+    bool Thrown = false;
     bool operator==(const CAssign &Other) const {
       return Target == Other.Target && Value == Other.Value &&
              Definite == Other.Definite && Overwritten == Other.Overwritten &&
-             Changed == Other.Changed;
+             Thrown == Other.Thrown && Changed == Other.Changed;
     }
   };
   /// What the closures each call can run assign.
@@ -3444,8 +3475,12 @@ private:
   // slot held, the first that reaches the exit of each slot assigned on
   // each way there, and what is overwritten on each way there.
   struct CExitWrites {
+    // Whether the ways were told at all.
+    bool Told = false;
     llvm::SmallVector<size_t, 2> Definite;
     llvm::SmallVector<size_t, 2> Overwritten;
+    // Those of them that reach where an exception leaves it.
+    llvm::SmallVector<size_t, 2> Thrown;
   };
   CExitWrites
   assignedOnEachWay(const FunctionDecl *Operator,
@@ -3900,9 +3935,10 @@ void CLocalFlow::initialize() {
                   if (const auto It = Inner.ClosureCalls.find(Each);
                       It != Inner.ClosureCalls.end())
                     for (const CAssign &Called : It->second)
-                      if (Called.Definite) {
+                      if (Called.Definite || Called.Thrown) {
                         Candidates.push_back({Each, Assigned.size()});
                         Assigned.push_back({Called.Target, Called.Value});
+                        Assigned.back().Thrown = Called.Thrown;
                       }
                   if (const auto It = CapturedCalls.find(Each);
                       It != CapturedCalls.end())
@@ -3910,9 +3946,10 @@ void CLocalFlow::initialize() {
                       if (const CByOperator &Of = SummaryOf(Captured);
                           Of.size() == 1)
                         for (const CAssign &Called : Of.front().second)
-                          if (Called.Definite) {
+                          if (Called.Definite || Called.Thrown) {
                             Candidates.push_back({Each, Assigned.size()});
                             Assigned.push_back({Called.Target, Called.Value});
+                            Assigned.back().Thrown = Called.Thrown;
                           }
                 }
                 if (Effects.Statement == EStatement::Lambda && Depth < 8)
@@ -3976,11 +4013,28 @@ void CLocalFlow::initialize() {
             Assigned[iAssigned].Definite = true;
           for (const size_t iAssigned : Exit.Overwritten)
             Assigned[iAssigned].Overwritten = true;
+          // Of each: what reaches the exit is held after it returns, else
+          // what reaches where an exception leaves it is held there only.
+          if (Exit.Told)
+            for (const auto &[At, iAssigned] : Candidates)
+              Assigned[iAssigned].Thrown =
+                  llvm::is_contained(Exit.Thrown, iAssigned);
           }
         };
     Collect(Lambda, 0);
     for (auto &[Operator, Each] : ByOperator)
-      llvm::erase_if(Each, [](const CAssign &Assign) { return Assign.Overwritten; });
+      llvm::erase_if(Each, [](const CAssign &Assign) {
+        return Assign.Overwritten && !Assign.Thrown;
+      });
+    // What an exception leaves once, however many calls in it leave it: the
+    // calls of a closure in it each add what that leaves.
+    for (auto &[Operator, Each] : ByOperator) {
+      llvm::DenseSet<std::pair<const Expr *, const Expr *>> Left;
+      llvm::erase_if(Each, [&](const CAssign &Assign) {
+        return Assign.Thrown &&
+               !Left.insert({Assign.Target, Assign.Value.Value}).second;
+      });
+    }
     Summarizing.erase(Lambda);
     return *Summaries.try_emplace(Lambda, std::move(Made)).first->second;
   };
@@ -4030,10 +4084,20 @@ void CLocalFlow::initialize() {
                      It->second.second, nullptr, Each.Target, Each.Value};
         Write.Definite = Calls && Each.Definite;
         Write.Known = !Each.Changed;
-        Writes.push_back(Write);
-        if (!Each.Changed)
+        Write.Thrown = Each.Thrown;
+        // (What it holds only where an exception leaves the call is held here
+        // only in a handler around it.)
+        if (!Each.Thrown ||
+            (FlowOrder && llvm::any_of(FlowOrder->InTry[Write.Block],
+                                       [&](const auto &InTry) {
+                                         return InTry.second.test(Write.Index);
+                                       })))
+          Writes.push_back(Write);
+        if (!Each.Changed) {
           ClosureCalls[Call].push_back(
               {Each.Target, Each.Value, Write.Definite});
+          ClosureCalls[Call].back().Thrown = Each.Thrown;
+        }
       }
     }
     // Where the object it is given to ends, which runs it, a scope exit; of
@@ -4054,6 +4118,9 @@ void CLocalFlow::initialize() {
       for (const auto &[Block, Index] : GuardEnds) {
         EndsRunning.insert({Block, Index});
         for (const CAssign &Each : Assigned) {
+          // (An exception that leaves a destructor ends the program.)
+          if (Each.Thrown)
+            continue;
           CWrite Write{CWrite::EKind::Closure, Block, Index, nullptr,
                        Each.Target, Each.Value};
           Write.Definite = Runs && Each.Definite;
@@ -4228,6 +4295,8 @@ CLocalFlow::callsOf(
   while (!Work.empty()) {
     auto [Block, From] = Work.pop_back_val();
     bool Ended = false;
+    // Where the guard is cancelled.
+    std::optional<unsigned> Cancelled;
     for (unsigned At = From; At < Block->size() && !Ended; ++At) {
       const CFlowEvent Event = eventOf((*Block)[At]);
       Ended = Guard && !Anywhere && Event.Variable == Guard &&
@@ -4240,6 +4309,7 @@ CLocalFlow::callsOf(
       if (Guard && !Anywhere && Event.Kind == EEvent::Statement &&
           cancelsGuard(Event.Statement, Guard)) {
         Ended = true;
+        Cancelled = At;
         break;
       }
       if (const auto It = CallAt.find({Block->getBlockID(), At});
@@ -4247,11 +4317,30 @@ CLocalFlow::callsOf(
           !llvm::is_contained(Later, It->second))
         Later.push_back(It->second);
     }
-    if (Ended)
-      continue;
+    // Past where it is cancelled only a handler that an exception thrown before
+    // that is caught by, of a `try` the guard outlives: there it still runs.
+    auto Uncancelled = [&](const CFGBlock *Next) {
+      if (!Cancelled || !isHandlerDispatch(Next))
+        return false;
+      const auto *Try = cast<CXXTryStmt>(Next->getTerminatorStmt());
+      if (Context.getSourceManager().isPointWithin(
+              Guard->getLocation(), Try->getTryLoc(),
+              Try->getTryBlock()->getEndLoc()))
+        return false;
+      for (unsigned At = From; At < *Cancelled; ++At)
+        if (const CFlowEvent Event = eventOf((*Block)[At]);
+            Event.Kind == EEvent::Statement &&
+            isa_and_nonnull<CallExpr, CXXConstructExpr, CXXNewExpr,
+                            CXXThrowExpr, CoroutineSuspendExpr>(
+                Event.Statement) &&
+            inDispatchTry(Next, (*Block)[At], Context))
+          return true;
+      return false;
+    };
     for (const CFGBlock::AdjacentBlock &Successor : Block->succs())
       if (const CFGBlock *Next = Successor.getReachableBlock();
-          Next && !Seen.test(Next->getBlockID())) {
+          Next && !Seen.test(Next->getBlockID()) &&
+          (!Ended || Uncancelled(Next))) {
         Seen.set(Next->getBlockID());
         Work.push_back({Next, 0});
       }
@@ -4331,16 +4420,84 @@ CLocalFlow::closureWritesAt(const Stmt *Call) const {
     for (const CSlot &Slot : Slots)
       Written.push_back({Slot, Each.Value,
                          Each.Definite && Told && Slots.size() == 1 &&
-                             !Slot.Element});
+                             !Slot.Element,
+                         Each.Thrown});
   }
   return Written;
+}
+
+/// Whether an exception can leave \p Event: a call, a construction or a
+/// destruction of what isn't declared not to throw, `new`, `throw`, a cast that
+/// can fail, or a suspension, which resumes with one.
+static bool canThrow(const CFlowEvent &Event) {
+  auto Nothrow = [](QualType Type) {
+    if (Type->isFunctionPointerType() || Type->isMemberFunctionPointerType() ||
+        Type->isReferenceType())
+      Type = Type->getPointeeType();
+    const auto *Called = Type->getAs<FunctionProtoType>();
+    return Called && !isUnresolvedExceptionSpec(Called->getExceptionSpecType()) &&
+           Called->isNothrow();
+  };
+  switch (Event.Kind) {
+  case EEvent::Statement: {
+    const Stmt *S = Event.Statement;
+    if (const auto *Call = dyn_cast_or_null<CallExpr>(S)) {
+      const FunctionDecl *Callee = Call->getDirectCallee();
+      if (Callee)
+        return !Callee->hasAttr<NoThrowAttr>() && !Nothrow(Callee->getType());
+      return isa<CXXPseudoDestructorExpr>(Call->getCallee()->IgnoreParens())
+                 ? false
+                 : !Nothrow(Call->getCallee()->getType());
+    }
+    if (const auto *Made = dyn_cast_or_null<CXXConstructExpr>(S))
+      return !Made->getConstructor()->isTrivial() &&
+             !Nothrow(Made->getConstructor()->getType());
+    if (const auto *Cast = dyn_cast_or_null<CXXDynamicCastExpr>(S))
+      return Cast->isGLValue();
+    return isa_and_nonnull<CXXNewExpr, CXXThrowExpr, CoroutineSuspendExpr>(S);
+  }
+  case EEvent::Initializer:
+  case EEvent::NewAllocator:
+  case EEvent::LoopExit:
+  case EEvent::FullExpressionCleanup:
+  case EEvent::ScopeBegin:
+  case EEvent::ScopeEnd:
+  case EEvent::LifetimeEnds:
+    return false;
+  case EEvent::AutomaticDestructor:
+  case EEvent::DeleteDestructor:
+  case EEvent::BaseDestructor:
+  case EEvent::MemberDestructor:
+  case EEvent::TemporaryDestructor:
+  case EEvent::CleanupFunction: {
+    // Not to throw unless it is declared so.
+    const QualType Type =
+        Event.Variable ? Event.Variable->getType()
+        : Event.Field  ? Event.Field->getType()
+        : isa_and_nonnull<Expr>(Event.Statement)
+            ? cast<Expr>(Event.Statement)->getType()
+            : QualType();
+    const auto *Record =
+        Type.isNull() ? nullptr
+                      : Type->getBaseElementTypeUnsafe()->getAsCXXRecordDecl();
+    const CXXDestructorDecl *Destructor =
+        Record && Record->hasDefinition() ? Record->getDestructor() : nullptr;
+    const auto *Proto =
+        Destructor ? Destructor->getType()->getAs<FunctionProtoType>() : nullptr;
+    return Proto &&
+           !isUnresolvedExceptionSpec(Proto->getExceptionSpecType()) &&
+           !Proto->isNothrow();
+  }
+  }
+  llvm_unreachable("an event of a kind that isn't listed");
 }
 
 // Of \p Candidates, the assignments of \p Assigned by the statements of the
 // body of the closure's \p Operator to whole slots (namedSlots), what the
 // slots hold where it returns (CExitWrites), also by the edges to handlers:
 // a must-assigned analysis over its CFG, the slots assigned on every way
-// into a block, then by its elements, of each of which the first assignment
+// into a block (of a handler, on every way out of its `try`), then by its
+// elements, of each of which the first assignment
 // that reaches the exit replaces what the slot held and the others add to
 // it, what is assigned on each branch of an `if` too; and a may analysis of
 // the assignments that reach the exit, without what each way assigns again.
@@ -4374,7 +4531,9 @@ CLocalFlow::CExitWrites CLocalFlow::assignedOnEachWay(
     if (It == Keys.end())
       Keys.push_back(Key);
     KeyOf.back() = iKey;
-    AssignsAt[At].push_back(iKey);
+    // (What holds only where a call throws isn't assigned after it.)
+    if (!Assigned[iAssigned].Thrown)
+      AssignsAt[At].push_back(iKey);
   }
   if (Keys.empty())
     return Found;
@@ -4385,8 +4544,9 @@ CLocalFlow::CExitWrites CLocalFlow::assignedOnEachWay(
   // this one a pass gets as far as the loops let it, not one block, as the
   // order of the graph, its exit first, did.
   llvm::SmallVector<const CFGBlock *, 16> Blocks;
-  if (const CFlowOrder *Order =
-          Cache.orderOf(Operator, Operator->getBody(), Context))
+  const CFlowOrder *Order =
+      Cache.orderOf(Operator, Operator->getBody(), Context);
+  if (Order)
     Blocks.assign(Order->Order.begin(), Order->Order.end());
   {
     llvm::BitVector Listed(nBlocks);
@@ -4397,30 +4557,69 @@ CLocalFlow::CExitWrites CLocalFlow::assignedOnEachWay(
       if (Block && !Listed.test(Block->getBlockID()))
         Blocks.push_back(Block);
   }
+  // The dispatches to handlers of which one catches everything.
+  llvm::BitVector CatchesAll(nBlocks);
+  for (const CFGBlock *Block : *Of)
+    if (const auto *Try =
+            Block ? dyn_cast_or_null<CXXTryStmt>(Block->getTerminatorStmt())
+                  : nullptr)
+      for (unsigned i = 0; i < Try->getNumHandlers(); ++i)
+        if (!Try->getHandler(i)->getExceptionDecl())
+          CatchesAll.set(Block->getBlockID());
   // What each block is entered with: each slot, until a way says otherwise.
   std::vector<llvm::BitVector> In(nBlocks, llvm::BitVector(nKeys, true));
   In[Of->getEntry().getBlockID()].reset();
   llvm::BitVector Reached(nBlocks);
   Reached.set(Of->getEntry().getBlockID());
-  auto Through = [&](const CFGBlock *Block) {
-    llvm::BitVector Out = In[Block->getBlockID()];
-    for (const CFGElement &Element : *Block)
-      if (const CFlowEvent Event = eventOf(Element);
-          Event.Kind == EEvent::Statement && Event.Statement)
-        if (const auto It = AssignsAt.find(Event.Statement);
-            It != AssignsAt.end())
-          for (const unsigned iKey : It->second)
-            Out.set(iKey);
-    return Out;
+  // Goes through the elements of \p Block, each of which \p Apply is given;
+  // \p Thrown gives a dispatch to handlers what holds before and after each
+  // element in its `try`, where an exception can leave the block (reachingIn).
+  auto Walk = [&](const CFGBlock *Block,
+                  llvm::function_ref<void(const Stmt *)> Apply,
+                  llvm::function_ref<void(unsigned, const CFlowEvent &)>
+                      Thrown) {
+    unsigned At = 0;
+    for (const CFGElement &Element : *Block) {
+      const CFlowEvent Event = eventOf(Element);
+      auto Throws = [&] {
+        if (Order)
+          for (const auto &[Dispatch, InTry] :
+               Order->InTry[Block->getBlockID()])
+            if (InTry.test(At))
+              Thrown(Dispatch, Event);
+      };
+      Throws();
+      if (Event.Kind == EEvent::Statement && Event.Statement)
+        Apply(Event.Statement);
+      Throws();
+      ++At;
+    }
   };
   for (bool Changed = true; Changed;) {
     Changed = false;
     for (const CFGBlock *Block : Blocks) {
       if (!Block || !Reached.test(Block->getBlockID()))
         continue;
-      const llvm::BitVector Out = Through(Block);
+      llvm::BitVector Out = In[Block->getBlockID()];
+      llvm::SmallDenseMap<unsigned, llvm::BitVector, 1> Thrown;
+      Walk(
+          Block,
+          [&](const Stmt *Each) {
+            if (const auto It = AssignsAt.find(Each); It != AssignsAt.end())
+              for (const unsigned iKey : It->second)
+                Out.set(iKey);
+          },
+          [&](unsigned Dispatch, const CFlowEvent &) {
+            if (auto [It, bInserted] = Thrown.try_emplace(Dispatch, Out);
+                !bInserted)
+              It->second &= Out;
+          });
+      const llvm::BitVector AtEnd = Out;
       for (const CFGBlock::AdjacentBlock &Successor : Block->succs())
         if (const CFGBlock *To = Successor.getReachableBlock()) {
+          Out = AtEnd;
+          if (const auto It = Thrown.find(To->getBlockID()); It != Thrown.end())
+            Out &= It->second;
           // A block reached the first time is a change, whatever it is
           // entered with, so that what is after it is worked out too.
           llvm::BitVector &Into = In[To->getBlockID()];
@@ -4451,39 +4650,107 @@ CLocalFlow::CExitWrites CLocalFlow::assignedOnEachWay(
       OfKey[*KeyOf[iCandidate]].set(iCandidate);
     }
   std::vector<llvm::BitVector> Reaching(nBlocks, llvm::BitVector(nCandidates));
+  // What is held where \p Event throws, of \p Out there: also what the
+  // closures it calls hold only then.
+  auto ThrownAt = [&](llvm::BitVector Out, const CFlowEvent &Event) {
+    if (Event.Kind == EEvent::Statement)
+      if (const auto It = CandidatesAt.find(Event.Statement);
+          It != CandidatesAt.end())
+        for (const unsigned iCandidate : It->second)
+          if (Assigned[Candidates[iCandidate].second].Thrown)
+            Out.set(iCandidate);
+    return Out;
+  };
   for (bool Changed = true; Changed;) {
     Changed = false;
     for (const CFGBlock *Block : Blocks) {
       if (!Block || !Reached.test(Block->getBlockID()))
         continue;
       llvm::BitVector Out = Reaching[Block->getBlockID()];
-      for (const CFGElement &Element : *Block)
-        if (const CFlowEvent Event = eventOf(Element);
-            Event.Kind == EEvent::Statement && Event.Statement)
-          if (const auto It = CandidatesAt.find(Event.Statement);
-              It != CandidatesAt.end())
-            for (const unsigned iCandidate : It->second) {
-              Out.reset(OfKey[*KeyOf[iCandidate]]);
-              Out.set(iCandidate);
-            }
+      llvm::SmallDenseMap<unsigned, llvm::BitVector, 1> Thrown;
+      Walk(
+          Block,
+          [&](const Stmt *Each) {
+            if (const auto It = CandidatesAt.find(Each);
+                It != CandidatesAt.end())
+              for (const unsigned iCandidate : It->second) {
+                if (Assigned[Candidates[iCandidate].second].Thrown)
+                  continue;
+                Out.reset(OfKey[*KeyOf[iCandidate]]);
+                Out.set(iCandidate);
+              }
+          },
+          [&](unsigned Dispatch, const CFlowEvent &Event) {
+            const llvm::BitVector At = ThrownAt(Out, Event);
+            if (auto [It, bInserted] = Thrown.try_emplace(Dispatch, At);
+                !bInserted)
+              It->second |= At;
+          });
       for (const CFGBlock::AdjacentBlock &Successor : Block->succs())
         if (const CFGBlock *To = Successor.getReachableBlock()) {
           llvm::BitVector &Into = Reaching[To->getBlockID()];
           const llvm::BitVector Before = Into;
           Into |= Out;
+          if (const auto It = Thrown.find(To->getBlockID()); It != Thrown.end())
+            Into |= It->second;
           Changed |= Into != Before;
         }
     }
   }
+  // What is held where an exception leaves the closure: before and after each
+  // element that can throw and that no `try` around it catches everything of.
+  llvm::BitVector Leaving(nCandidates);
+  const auto *Proto = Operator->getType()->getAs<FunctionProtoType>();
+  if (!Proto || isUnresolvedExceptionSpec(Proto->getExceptionSpecType()) ||
+      !Proto->isNothrow())
+    for (const CFGBlock *Block : Blocks) {
+      if (!Block || !Reached.test(Block->getBlockID()))
+        continue;
+      auto Caught = [&](unsigned At) {
+        return Order &&
+               llvm::any_of(
+                   Order->InTry[Block->getBlockID()], [&](const auto &InTry) {
+                     return InTry.second.test(At) &&
+                            CatchesAll.test(InTry.first);
+                   });
+      };
+      llvm::BitVector Out = Reaching[Block->getBlockID()];
+      unsigned At = 0;
+      for (const CFGElement &Element : *Block) {
+        const CFlowEvent Event = eventOf(Element);
+        const bool Leaves = canThrow(Event) && !Caught(At);
+        ++At;
+        if (Leaves)
+          Leaving |= ThrownAt(Out, Event);
+        if (Event.Kind != EEvent::Statement || !Event.Statement)
+          continue;
+        if (const auto It = CandidatesAt.find(Event.Statement);
+            It != CandidatesAt.end())
+          for (const unsigned iCandidate : It->second)
+            if (!Assigned[Candidates[iCandidate].second].Thrown) {
+              Out.reset(OfKey[*KeyOf[iCandidate]]);
+              Out.set(iCandidate);
+            }
+        if (Leaves)
+          Leaving |= Out;
+      }
+    }
   const llvm::BitVector &ReachExit = Reaching[Of->getExit().getBlockID()];
+  Found.Told = true;
   llvm::BitVector First(nKeys);
   for (unsigned iCandidate = 0; iCandidate < nCandidates; ++iCandidate) {
     const std::optional<unsigned> iKey = KeyOf[iCandidate];
-    if (!iKey)
+    if (!iKey) {
+      // (Of a place that isn't told, as the call it is of has it.)
+      if (Assigned[Candidates[iCandidate].second].Thrown)
+        Found.Thrown.push_back(Candidates[iCandidate].second);
       continue;
-    if (!ReachExit.test(iCandidate))
+    }
+    if (!ReachExit.test(iCandidate)) {
       Found.Overwritten.push_back(Candidates[iCandidate].second);
-    else if (AtExit.test(*iKey) && !First.test(*iKey)) {
+      if (Leaving.test(iCandidate))
+        Found.Thrown.push_back(Candidates[iCandidate].second);
+    } else if (AtExit.test(*iKey) && !First.test(*iKey)) {
       First.set(*iKey);
       Found.Definite.push_back(Candidates[iCandidate].second);
     }
@@ -5503,7 +5770,9 @@ llvm::BitVector CLocalFlow::reachingAt(const CFacts &Facts, unsigned Block,
                                  : Facts.In[Block];
   for (unsigned iDefinition :
        Before.drop_front(Replacing > 0 ? Replacing - 1 : 0))
-    Reaching.set(iDefinition);
+    // (What only an exception leaves isn't held after it in the block.)
+    if (!Facts.Definitions[iDefinition].Thrown)
+      Reaching.set(iDefinition);
   for (unsigned iDefinition : Reaching.set_bits())
     if (Facts.Definitions[iDefinition].Infeasible)
       Reaching.reset(iDefinition);
@@ -6552,6 +6821,13 @@ CFacts CLocalFlow::makeFacts(const CSlot &Slot) const {
   auto Apply = [&](const CWrite &Write, unsigned iWrite, bool Composed,
                    bool Infeasible) {
     At = &Write;
+    // What it gives of a write only an exception leaves is only that.
+    const size_t nBefore = Facts->Definitions.size();
+    const llvm::scope_exit Mark([&] {
+      if (Write.Thrown)
+        for (size_t i = nBefore; i < Facts->Definitions.size(); ++i)
+          Facts->Definitions[i].Thrown = true;
+    });
     // Of the object of the function or what a parameter refers to, a
     // write of another such place that can be the same object (mayAlias),
     // or of a place that can't be told that can be it (untoldWrites), gives
@@ -7378,6 +7654,7 @@ struct CFlowMark {
   unsigned Block = 0;
   unsigned Index = 0;
   bool Weak = false;
+  bool Thrown = false;
 };
 } // namespace
 
@@ -7485,7 +7762,8 @@ CLocalFlow::definitionsReaching(
     for (const CDefinition &Each : Facts.Definitions)
       Marks.push_back(
           {Each.Block, Each.Index,
-           Each.Weak || !Ends({Each.Value, Each.Known, Each.Changed})});
+           Each.Weak || !Ends({Each.Value, Each.Known, Each.Changed}),
+           Each.Thrown});
     const unsigned nDefinitions = Marks.size();
     Marks.append(StopMarks.begin(), StopMarks.end());
     const std::vector<llvm::BitVector> In =
@@ -7591,7 +7869,7 @@ CLocalFlow::objectReaching(const CSlot &Slot, const Stmt *At) const {
   const llvm::SmallVector<CDefinition, 8> Changes = objectChanges(Slot);
   llvm::SmallVector<CFlowMark, 8> Marks;
   for (const CDefinition &Each : Changes)
-    Marks.push_back({Each.Block, Each.Index, Each.Weak});
+    Marks.push_back({Each.Block, Each.Index, Each.Weak, Each.Thrown});
   // Where a way leaves other than by a return, the same for each slot.
   if (!Leaving) {
     Leaving.emplace();

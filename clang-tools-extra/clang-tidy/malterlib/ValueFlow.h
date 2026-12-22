@@ -953,6 +953,8 @@ struct CClosureWrite {
   // Whether it is assigned there each time, the slot only: of a closure only
   // called, one write of its own that runs each time it runs.
   bool Definite = false;
+  // Whether the slot holds it only where an exception leaves the call.
+  bool Thrown = false;
 };
 
 // What the local closures that \p Call, a call in \p Function, can run assign
