@@ -58,7 +58,7 @@ struct CApp : CPhaseActor
 			pNode->m_Direct[Key];
 			pNode = pNode->m_pNext;
 			pNode->m_Direct.f_Remove(Key); // W
-// CHECK-MESSAGES: :[[@LINE-1]]:4: warning: 'm_Direct' is declared to lose entries only in Destroy and by the calls that added them, but it loses or moves entries by 'f_Remove' here by a key that isn't proven the fresh key this call added the entry by; declare the key where it crosses a boundary DMibActorEntryKey(m_Direct) (names rule N5)
+// CHECK-MESSAGES: :[[@LINE-1]]:4: warning: 'm_Direct' is declared to lose entries only in Destroy and by the calls that added them, but it loses or moves entries by 'f_Remove' here by a key that isn't proven the fresh key this call added the entry by; declare the key where it crosses a boundary DMibActorEntryKey(m_Direct); that declaration isn't checked: what is given to it must be the key of an entry that this code added (names rule N5)
 		}
 	}
 	void f_OtherKey(CNode *_pOther)
@@ -68,7 +68,7 @@ struct CApp : CPhaseActor
 			auto Key = fg_RandomID(pNode->m_Direct);
 			pNode->m_Direct[Key];
 			_pOther->m_Direct.f_Remove(Key); // W
-// CHECK-MESSAGES: :[[@LINE-1]]:4: warning: 'm_Direct' is declared to lose entries only in Destroy and by the calls that added them, but it loses or moves entries by 'f_Remove' here by a key that isn't proven the fresh key this call added the entry by; declare the key where it crosses a boundary DMibActorEntryKey(m_Direct) (names rule N5)
+// CHECK-MESSAGES: :[[@LINE-1]]:4: warning: 'm_Direct' is declared to lose entries only in Destroy and by the calls that added them, but it loses or moves entries by 'f_Remove' here by a key that isn't proven the fresh key this call added the entry by; declare the key where it crosses a boundary DMibActorEntryKey(m_Direct); that declaration isn't checked: what is given to it must be the key of an entry that this code added (names rule N5)
 		}
 	}
 };

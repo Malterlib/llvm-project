@@ -81,9 +81,9 @@ struct CApp : CPhaseActor
 	{
 		m_pCurrent = *mp_Pool.f_IterateSlots(); // W (not reported by 2cf11641e6c3) a pointer Member stores
 // CHECK-MESSAGES-PHASE: :[[@LINE-1]]:16: warning: 'm_pCurrent' is declared to point to an entry of 'mp_Pool' (DMibActorEntriesOf), but what {{.*}}
-// CHECK-MESSAGES-PHASE: :[[@LINE-2]]:17: warning: 'mp_Pool' is declared to lose entries only in Destroy, but 'f_IterateSlots' isn't declared to keep entries (DMibAddsEntry, DMibGivesEntry, DMibKeepsEntries) or to remove them (DMibRemovesEntries); declare it, list it (EntryGivingMethods, EntryAddingMethods, RemovingMethods), or call it in a function of those phases (names rule N1a)
+// CHECK-MESSAGES-PHASE: :[[@LINE-2]]:17: warning: 'mp_Pool' is declared to lose entries only in Destroy, but 'f_IterateSlots' isn't declared to keep entries (DMibAddsEntry, DMibGivesEntry, DMibKeepsEntries) or to remove them (DMibRemovesEntries); declare it (its body isn't checked against that), list it (EntryGivingMethods, EntryAddingMethods, RemovingMethods), or call it in a function of those phases (names rule N1a)
 		auto It = mp_Pool.f_IterateSlots();
-// CHECK-MESSAGES-PHASE: :[[@LINE-1]]:13: warning: 'mp_Pool' is declared to lose entries only in Destroy, but 'f_IterateSlots' isn't declared to keep entries (DMibAddsEntry, DMibGivesEntry, DMibKeepsEntries) or to remove them (DMibRemovesEntries); declare it, list it (EntryGivingMethods, EntryAddingMethods, RemovingMethods), or call it in a function of those phases (names rule N1a)
+// CHECK-MESSAGES-PHASE: :[[@LINE-1]]:13: warning: 'mp_Pool' is declared to lose entries only in Destroy, but 'f_IterateSlots' isn't declared to keep entries (DMibAddsEntry, DMibGivesEntry, DMibKeepsEntries) or to remove them (DMibRemovesEntries); declare it (its body isn't checked against that), list it (EntryGivingMethods, EntryAddingMethods, RemovingMethods), or call it in a function of those phases (names rule N1a)
 		m_pCurrent = *It; // W (not reported by 2cf11641e6c3)
 // CHECK-MESSAGES-PHASE: :[[@LINE-1]]:16: warning: 'm_pCurrent' is declared to point to an entry of 'mp_Pool' (DMibActorEntriesOf), but what {{.*}}
 		for (CEntry *p : mp_Pool)
@@ -91,9 +91,9 @@ struct CApp : CPhaseActor
 // CHECK-MESSAGES-PHASE: :[[@LINE-1]]:17: warning: 'm_pCurrent' is declared to point to an entry of 'mp_Pool' (DMibActorEntriesOf), but what {{.*}}
 		m_pCurrent = mp_Pool.f_Slot(); // W
 // CHECK-MESSAGES-PHASE: :[[@LINE-1]]:16: warning: 'm_pCurrent' is declared to point to an entry of 'mp_Pool' (DMibActorEntriesOf), but what {{.*}}
-// CHECK-MESSAGES-PHASE: :[[@LINE-2]]:16: warning: 'mp_Pool' is declared to lose entries only in Destroy, but 'f_Slot' isn't declared to keep entries (DMibAddsEntry, DMibGivesEntry, DMibKeepsEntries) or to remove them (DMibRemovesEntries); declare it, list it (EntryGivingMethods, EntryAddingMethods, RemovingMethods), or call it in a function of those phases (names rule N1a)
+// CHECK-MESSAGES-PHASE: :[[@LINE-2]]:16: warning: 'mp_Pool' is declared to lose entries only in Destroy, but 'f_Slot' isn't declared to keep entries (DMibAddsEntry, DMibGivesEntry, DMibKeepsEntries) or to remove them (DMibRemovesEntries); declare it (its body isn't checked against that), list it (EntryGivingMethods, EntryAddingMethods, RemovingMethods), or call it in a function of those phases (names rule N1a)
 		m_pCurrent = &*mp_Pool.f_Iterate(); // W [impl88 D17: an unclassified non-const function of a listed container; C before] was: C an element
-// CHECK-MESSAGES-PHASE: :[[@LINE-1]]:18: warning: 'mp_Pool' is declared to lose entries only in Destroy, but 'f_Iterate' isn't declared to keep entries (DMibAddsEntry, DMibGivesEntry, DMibKeepsEntries) or to remove them (DMibRemovesEntries); declare it, list it (EntryGivingMethods, EntryAddingMethods, RemovingMethods), or call it in a function of those phases (names rule N1a)
+// CHECK-MESSAGES-PHASE: :[[@LINE-1]]:18: warning: 'mp_Pool' is declared to lose entries only in Destroy, but 'f_Iterate' isn't declared to keep entries (DMibAddsEntry, DMibGivesEntry, DMibKeepsEntries) or to remove them (DMibRemovesEntries); declare it (its body isn't checked against that), list it (EntryGivingMethods, EntryAddingMethods, RemovingMethods), or call it in a function of those phases (names rule N1a)
 		m_pCurrent = mp_Pool.f_GetFirst(); // C
 	}
 	void f_Keys()

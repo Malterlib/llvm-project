@@ -46,6 +46,6 @@ struct CApp : CDistributedAppActor
 		auto Key = fg_RandomID(m_pStates[0xFFi8].m_Items);
 		m_pStates[0xFFi8].m_Items[Key];
 		m_pStates[255].m_Items.f_Remove(Key);
-// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'm_Items' is declared to never lose entries and by the calls that added them, but it loses or moves entries by 'f_Remove' here by a key that isn't proven the fresh key this call added the entry by; declare the key where it crosses a boundary DMibActorEntryKey(m_Items) (names rule N5)
+// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'm_Items' is declared to never lose entries and by the calls that added them, but it loses or moves entries by 'f_Remove' here by a key that isn't proven the fresh key this call added the entry by; declare the key where it crosses a boundary DMibActorEntryKey(m_Items); that declaration isn't checked: what is given to it must be the key of an entry that this code added (names rule N5)
 	}
 };

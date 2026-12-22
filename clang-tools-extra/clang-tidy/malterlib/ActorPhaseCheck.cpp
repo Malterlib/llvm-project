@@ -462,6 +462,30 @@ bool staticParametersCarried(const FunctionDecl *Function, const Expr *Site,
 }
 } // namespace
 
+/// How a parameter to const whose function keeps what it designates can be
+/// declared so that its callers are judged by it: as it is
+/// (DMibKeepsArgument), or another way where that declaration isn't read.
+enum class EKeptAdvice { Declare, Template, Member, MemberByPointer, Lambda };
+
+static EKeptAdvice keptAdviceOf(const ParmVarDecl *Parameter) {
+  const auto *Function = dyn_cast_or_null<FunctionDecl>(
+      Parameter ? Parameter->getDeclContext() : nullptr);
+  if (!Function)
+    return EKeptAdvice::Declare;
+  const bool bPointer = Parameter->getType()->isPointerType();
+  const auto *Method = dyn_cast<CXXMethodDecl>(Function);
+  if (Method && Method->getParent()->isLambda())
+    return bPointer ? EKeptAdvice::Declare : EKeptAdvice::Lambda;
+  if (Method && Method->isImplicitObjectMemberFunction())
+    return bPointer ? EKeptAdvice::MemberByPointer : EKeptAdvice::Member;
+  const FunctionDecl *Pattern = Function->getTemplateInstantiationPattern();
+  const unsigned iParameter = Parameter->getFunctionScopeIndex();
+  return !bPointer && Pattern && iParameter < Pattern->getNumParams() &&
+                 Pattern->getParamDecl(iParameter)->getType()->isDependentType()
+             ? EKeptAdvice::Template
+             : EKeptAdvice::Declare;
+}
+
 void ActorPhaseCheck::checkLostAtConversion(const DeclRefExpr *Ref,
                                             const FunctionDecl *Function,
                                             ASTContext &Context) {
@@ -479,7 +503,7 @@ void ActorPhaseCheck::checkLostAtConversion(const DeclRefExpr *Ref,
   // annotations, parameter by parameter.)
   const llvm::SmallVector<const ParmVarDecl *, 4> Written =
       declaredPointerParameters(dyn_cast_or_null<ValueDecl>(Receiver));
-  llvm::SmallVector<const CReliedOn *, 4> Lost;
+  llvm::SmallVector<CReliedAt, 4> Lost;
   for (const CReliedAt &Each : Relied) {
     const bool bCarried =
         declaresAnnotation(Receiver, Each.On->Annotation) ||
@@ -487,7 +511,7 @@ void ActorPhaseCheck::checkLostAtConversion(const DeclRefExpr *Ref,
          static_cast<size_t>(Each.iParameter) < Written.size() &&
          declaresAnnotation(Written[Each.iParameter], Each.On->Annotation));
     if (!bCarried)
-      Lost.push_back(Each.On);
+      Lost.push_back(Each);
   }
   if (Lost.empty())
     return;
@@ -495,10 +519,14 @@ void ActorPhaseCheck::checkLostAtConversion(const DeclRefExpr *Ref,
        "%0 is declared %1, which its callers rely on, but it is converted "
        "here to what carries no declaration (a pointer, a pointer to member, a "
        "type-erased callable), so a call through it is no longer judged as "
-       "that declaration says; declare the receiving pointer, parameter or "
-       "member %1 too, or hand it on explicitly by a function declared "
-       "DMibDropsAnnotation (fg_Unannotated) (names rule N1d)")
-      << Function << Lost.front()->Name;
+       "that declaration says; %select{call it directly|declare that parameter "
+       "%1 in the pointer's own declaration, 'void (*p)(%1 T const &)'}2, or "
+       "hand it on explicitly by a function declared DMibDropsAnnotation "
+       "(fg_Unannotated) (names rule N1d)")
+      << Function << Lost.front().On->Name
+      // (The one of these that a call through a pointer reads.)
+      << (Lost.front().iParameter >= 0 &&
+          Lost.front().On->Annotation == AnnotationKeepsArgument);
 }
 
 void ActorPhaseCheck::registerMatchers(MatchFinder *Finder) {
@@ -3258,17 +3286,40 @@ void ActorPhaseCheck::reportStatic(const CStaticFinding &Each,
                       "leaves)}1; keep that result only in local variables, "
                       "or give the call what outlives the result")
             << Each.Declared << (Each.Kind == EStaticKind::Unfollowed ? 1 : 0);
-      else if (Each.Kind == EStaticKind::Unfollowed)
+      else if (Each.Kind == EStaticKind::Unfollowed) {
+        const auto *Method = dyn_cast_or_null<CXXMethodDecl>(
+            Parameter ? Parameter->getDeclContext() : nullptr);
+        const CXXMethodDecl *Overridden =
+            Method && Method->size_overridden_methods()
+                ? *Method->begin_overridden_methods()
+                : nullptr;
         diag(Each.At, "%0 is given by %select{reference|pointer}1 to const, "
                       "which callers trust not to be kept beyond the call, but "
                       "what it designates is kept here (stored where it can be "
                       "read after the call, given to a parameter declared "
                       "DMibKeepsArgument, or captured by a closure that "
-                      "leaves); keep it only in local variables, or declare "
-                      "the parameter DMibKeepsArgument")
+                      "leaves); keep it only in local variables, or "
+                      "%select{declare the parameter DMibKeepsArgument|keep a "
+                      "copy of it, or take it by pointer and declare that "
+                      "parameter DMibKeepsArgument (by reference to a type "
+                      "that names a template parameter, the declaration says "
+                      "only that what a copy of it refers to is kept)|in the "
+                      "object it is called on or makes: take it by pointer "
+                      "then and declare that parameter DMibKeepsArgument; no "
+                      "declaration says that it is kept anywhere else|in the "
+                      "object it is called on or makes, and declare the "
+                      "parameter DMibKeepsArgument then; no declaration says "
+                      "that it is kept anywhere else|take it by pointer and "
+                      "declare that parameter DMibKeepsArgument}2%select{|; "
+                      "declare the same parameter of %4, which it overrides, "
+                      "too}3")
             << Each.Declared
-            << (Parameter && Parameter->getType()->isPointerType() ? 1 : 0);
-      else
+            << (Parameter && Parameter->getType()->isPointerType() ? 1 : 0)
+            << static_cast<unsigned>(keptAdviceOf(Parameter))
+            << (Overridden ? 1 : 0)
+            << (Overridden ? static_cast<const NamedDecl *>(Overridden)
+                           : Each.Declared);
+      } else
         diag(Each.At, "%0 is given by %select{reference|pointer}1 to const, "
                       "which callers trust not to be kept beyond the call, but "
                       "what it designates is returned here; declare it "

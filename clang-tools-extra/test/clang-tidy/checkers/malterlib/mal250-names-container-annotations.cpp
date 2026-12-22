@@ -44,8 +44,8 @@ struct CApp : CPhaseActor
 		mp_Pool.f_Drain();
 		// CHECK-BOTH: :[[@LINE-1]]:3: warning: 'mp_Pool' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Drain' here
 		mp_Pool.f_Undeclared();
-		// CHECK-DECLARED: :[[@LINE-1]]:3: warning: 'mp_Pool' is declared to lose entries only in Destroy, but 'f_Undeclared' isn't declared to keep entries (DMibAddsEntry, DMibGivesEntry, DMibKeepsEntries) or to remove them (DMibRemovesEntries); declare it, list it (EntryGivingMethods, EntryAddingMethods, RemovingMethods), or call it in a function of those phases
-		// CHECK-CONFLICT: :[[@LINE-2]]:3: warning: 'mp_Pool' is declared to lose entries only in Destroy, but 'f_Undeclared' isn't declared to keep entries (DMibAddsEntry, DMibGivesEntry, DMibKeepsEntries) or to remove them (DMibRemovesEntries); declare it, list it (EntryGivingMethods, EntryAddingMethods, RemovingMethods), or call it in a function of those phases
+		// CHECK-DECLARED: :[[@LINE-1]]:3: warning: 'mp_Pool' is declared to lose entries only in Destroy, but 'f_Undeclared' isn't declared to keep entries (DMibAddsEntry, DMibGivesEntry, DMibKeepsEntries) or to remove them (DMibRemovesEntries); declare it (its body isn't checked against that), list it (EntryGivingMethods, EntryAddingMethods, RemovingMethods), or call it in a function of those phases
+		// CHECK-CONFLICT: :[[@LINE-2]]:3: warning: 'mp_Pool' is declared to lose entries only in Destroy, but 'f_Undeclared' isn't declared to keep entries (DMibAddsEntry, DMibGivesEntry, DMibKeepsEntries) or to remove them (DMibRemovesEntries); declare it (its body isn't checked against that), list it (EntryGivingMethods, EntryAddingMethods, RemovingMethods), or call it in a function of those phases
 #ifdef CONFLICT
 		mp_Pool.f_ClearCache();
 #endif

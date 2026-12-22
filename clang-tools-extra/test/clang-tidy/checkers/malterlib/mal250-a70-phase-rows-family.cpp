@@ -41,9 +41,9 @@ namespace NR
 // CHECK-MESSAGES: :[[@LINE-1]]:41: warning: 'mp_pRef' is declared to lose entries only in Destroy, but a data member of it is named here, its representation (names rule N1f)
 		void f_R6() { *mp_pRef->f_Unlisted() = 0; } // W (a write through a view of its representation)
 // CHECK-MESSAGES: :[[@LINE-1]]:17: warning: 'mp_pRef' is declared to lose entries only in Destroy, but it is assigned here without the authority of those phases on its own object (names rule N1e)
-// CHECK-MESSAGES: :[[@LINE-2]]:18: warning: 'mp_pRef' is declared to lose entries only in Destroy, but 'f_Unlisted' isn't declared to keep entries (DMibAddsEntry, DMibGivesEntry, DMibKeepsEntries) or to remove them (DMibRemovesEntries); declare it, list it (EntryGivingMethods, EntryAddingMethods, RemovingMethods), or call it in a function of those phases (names rule N1a)
+// CHECK-MESSAGES: :[[@LINE-2]]:18: warning: 'mp_pRef' is declared to lose entries only in Destroy, but 'f_Unlisted' isn't declared to keep entries (DMibAddsEntry, DMibGivesEntry, DMibKeepsEntries) or to remove them (DMibRemovesEntries); declare it (its body isn't checked against that), list it (EntryGivingMethods, EntryAddingMethods, RemovingMethods), or call it in a function of those phases (names rule N1a)
 		void f_R7() { mp_pKept = mp_pRef->f_Unlisted(); } // W (kept)
-// CHECK-MESSAGES: :[[@LINE-1]]:28: warning: 'mp_pRef' is declared to lose entries only in Destroy, but 'f_Unlisted' isn't declared to keep entries (DMibAddsEntry, DMibGivesEntry, DMibKeepsEntries) or to remove them (DMibRemovesEntries); declare it, list it (EntryGivingMethods, EntryAddingMethods, RemovingMethods), or call it in a function of those phases (names rule N1a)
+// CHECK-MESSAGES: :[[@LINE-1]]:28: warning: 'mp_pRef' is declared to lose entries only in Destroy, but 'f_Unlisted' isn't declared to keep entries (DMibAddsEntry, DMibGivesEntry, DMibKeepsEntries) or to remove them (DMibRemovesEntries); declare it (its body isn't checked against that), list it (EntryGivingMethods, EntryAddingMethods, RemovingMethods), or call it in a function of those phases (names rule N1a)
 	};
 }
 
@@ -71,7 +71,7 @@ namespace NK
 				mp_pCur->m_Owned[Key];
 				*mp_ppCur = mp_pNext;
 				mp_pCur->m_Owned.f_Remove(Key); // W
-// CHECK-MESSAGES: :[[@LINE-1]]:5: warning: 'm_Owned' is declared to lose entries only in Destroy and by the calls that added them, but it loses or moves entries by 'f_Remove' here by a key that isn't proven the fresh key this call added the entry by; declare the key where it crosses a boundary DMibActorEntryKey(m_Owned) (names rule N5)
+// CHECK-MESSAGES: :[[@LINE-1]]:5: warning: 'm_Owned' is declared to lose entries only in Destroy and by the calls that added them, but it loses or moves entries by 'f_Remove' here by a key that isn't proven the fresh key this call added the entry by; declare the key where it crosses a boundary DMibActorEntryKey(m_Owned); that declaration isn't checked: what is given to it must be the key of an entry that this code added (names rule N5)
 			}
 		}
 		void f_K2()
@@ -82,7 +82,7 @@ namespace NK
 				mp_pCur->m_Owned[Key];
 				mp_pCur = mp_pNext;
 				mp_pCur->m_Owned.f_Remove(Key); // W
-// CHECK-MESSAGES: :[[@LINE-1]]:5: warning: 'm_Owned' is declared to lose entries only in Destroy and by the calls that added them, but it loses or moves entries by 'f_Remove' here by a key that isn't proven the fresh key this call added the entry by; declare the key where it crosses a boundary DMibActorEntryKey(m_Owned) (names rule N5)
+// CHECK-MESSAGES: :[[@LINE-1]]:5: warning: 'm_Owned' is declared to lose entries only in Destroy and by the calls that added them, but it loses or moves entries by 'f_Remove' here by a key that isn't proven the fresh key this call added the entry by; declare the key where it crosses a boundary DMibActorEntryKey(m_Owned); that declaration isn't checked: what is given to it must be the key of an entry that this code added (names rule N5)
 			};
 			fRun();
 		}
@@ -108,7 +108,7 @@ namespace NK
 			mp_pCur->m_Owned[Key];
 			*mp_ppCur = mp_pNext;
 			mp_pCur->m_Owned.f_Remove(Key); // W
-// CHECK-MESSAGES: :[[@LINE-1]]:4: warning: 'm_Owned' is declared to lose entries only in Destroy and by the calls that added them, but it loses or moves entries by 'f_Remove' here by a key that isn't proven the fresh key this call added the entry by; declare the key where it crosses a boundary DMibActorEntryKey(m_Owned) (names rule N5)
+// CHECK-MESSAGES: :[[@LINE-1]]:4: warning: 'm_Owned' is declared to lose entries only in Destroy and by the calls that added them, but it loses or moves entries by 'f_Remove' here by a key that isn't proven the fresh key this call added the entry by; declare the key where it crosses a boundary DMibActorEntryKey(m_Owned); that declaration isn't checked: what is given to it must be the key of an entry that this code added (names rule N5)
 		}
 	};
 	template struct TCApp<int>;
@@ -230,7 +230,7 @@ namespace NL
 				pNode->m_Owned[Key];
 				pNode = pNode->m_pNext;
 				pNode->m_Owned.f_Remove(Key); // W
-// CHECK-MESSAGES: :[[@LINE-1]]:5: warning: 'm_Owned' is declared to lose entries only in Destroy and by the calls that added them, but it loses or moves entries by 'f_Remove' here by a key that isn't proven the fresh key this call added the entry by; declare the key where it crosses a boundary DMibActorEntryKey(m_Owned) (names rule N5)
+// CHECK-MESSAGES: :[[@LINE-1]]:5: warning: 'm_Owned' is declared to lose entries only in Destroy and by the calls that added them, but it loses or moves entries by 'f_Remove' here by a key that isn't proven the fresh key this call added the entry by; declare the key where it crosses a boundary DMibActorEntryKey(m_Owned); that declaration isn't checked: what is given to it must be the key of an entry that this code added (names rule N5)
 			}
 		}
 	};

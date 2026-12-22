@@ -104,7 +104,7 @@ namespace NA3
 		DMibActorPhase(Destroy) void f_O2() { mp_pState->m_Owned.f_Clear(); } // C
 		DMibActorPhase(Destroy) void f_O3() { mp_pState.f_Get()->m_Owned.f_Clear(); } // C (OwnerAccessMethods)
 		void f_O4() { auto K = fg_RandomID(mp_pState->m_Owned); mp_pState->m_Owned[K]; mp_pState.f_GetFallback()->m_Owned.f_Remove(K); } // W
-// CHECK-MESSAGES: :[[@LINE-1]]:{{[0-9]+}}: warning: 'm_Owned' is declared to lose entries only in Destroy and by the calls that added them, but it loses or moves entries by 'f_Remove' here by a key that isn't proven the fresh key this call added the entry by; declare the key where it crosses a boundary DMibActorEntryKey(m_Owned) (names rule N5)
+// CHECK-MESSAGES: :[[@LINE-1]]:{{[0-9]+}}: warning: 'm_Owned' is declared to lose entries only in Destroy and by the calls that added them, but it loses or moves entries by 'f_Remove' here by a key that isn't proven the fresh key this call added the entry by; declare the key where it crosses a boundary DMibActorEntryKey(m_Owned); that declaration isn't checked: what is given to it must be the key of an entry that this code added (names rule N5)
 		void f_O5() { auto K = fg_RandomID(mp_pState->m_Owned); (*mp_pState).m_Owned[K]; mp_pState.f_Get()->m_Owned.f_Remove(K); } // C
 	};
 }
@@ -159,7 +159,7 @@ namespace NBb
 	{
 		DMibActorEntries(Destroy, Owner) NA69B::TCMap<CStr, int> mp_Owned;
 		void f_L1() { auto K = fg_RandomID(mp_Owned); auto const &rOwned = mp_Owned; (void)rOwned[K]; mp_Owned.f_Remove(K); } // W (never added)
-// CHECK-MESSAGES: :[[@LINE-1]]:{{[0-9]+}}: warning: 'mp_Owned' is declared to lose entries only in Destroy and by the calls that added them, but it loses or moves entries by 'f_Remove' here by a key that isn't proven the fresh key this call added the entry by; declare the key where it crosses a boundary DMibActorEntryKey(mp_Owned) (names rule N5)
+// CHECK-MESSAGES: :[[@LINE-1]]:{{[0-9]+}}: warning: 'mp_Owned' is declared to lose entries only in Destroy and by the calls that added them, but it loses or moves entries by 'f_Remove' here by a key that isn't proven the fresh key this call added the entry by; declare the key where it crosses a boundary DMibActorEntryKey(mp_Owned); that declaration isn't checked: what is given to it must be the key of an entry that this code added (names rule N5)
 		void f_L2() { auto K = fg_RandomID(mp_Owned); mp_Owned.f_TryEmplace(nullptr, K); mp_Owned.f_Remove(K); } // C (the key second)
 		void f_L3() { auto K = fg_RandomID(mp_Owned); mp_Owned.f_TryEmplace(K); mp_Owned.f_Remove(K); } // C
 		void f_L4() { auto K = fg_RandomID(mp_Owned); mp_Owned[K]; mp_Owned.f_Remove(K); } // C
@@ -194,9 +194,9 @@ namespace NBc
 		COwnedState *CCursor2::*mp_pmCur = &CCursor2::m_pCur;
 		void f_T1() { auto &[rCur] = mp_Cursor; mp_ppKept = &rCur; } // C
 		void f_W1() { auto K = fg_RandomID(mp_Cursor.m_pCur->m_Owned); mp_Cursor.m_pCur->m_Owned[K]; *mp_ppKept = mp_pOther; mp_Cursor.m_pCur->m_Owned.f_Remove(K); } // W
-// CHECK-MESSAGES: :[[@LINE-1]]:{{[0-9]+}}: warning: 'm_Owned' is declared to lose entries only in Destroy and by the calls that added them, but it loses or moves entries by 'f_Remove' here by a key that isn't proven the fresh key this call added the entry by; declare the key where it crosses a boundary DMibActorEntryKey(m_Owned) (names rule N5)
+// CHECK-MESSAGES: :[[@LINE-1]]:{{[0-9]+}}: warning: 'm_Owned' is declared to lose entries only in Destroy and by the calls that added them, but it loses or moves entries by 'f_Remove' here by a key that isn't proven the fresh key this call added the entry by; declare the key where it crosses a boundary DMibActorEntryKey(m_Owned); that declaration isn't checked: what is given to it must be the key of an entry that this code added (names rule N5)
 		void f_W2() { auto K = fg_RandomID(mp_Cursor2.m_pCur->m_Owned); mp_Cursor2.m_pCur->m_Owned[K]; *mp_ppKept = mp_pOther; mp_Cursor2.m_pCur->m_Owned.f_Remove(K); } // W
-// CHECK-MESSAGES: :[[@LINE-1]]:{{[0-9]+}}: warning: 'm_Owned' is declared to lose entries only in Destroy and by the calls that added them, but it loses or moves entries by 'f_Remove' here by a key that isn't proven the fresh key this call added the entry by; declare the key where it crosses a boundary DMibActorEntryKey(m_Owned) (names rule N5)
+// CHECK-MESSAGES: :[[@LINE-1]]:{{[0-9]+}}: warning: 'm_Owned' is declared to lose entries only in Destroy and by the calls that added them, but it loses or moves entries by 'f_Remove' here by a key that isn't proven the fresh key this call added the entry by; declare the key where it crosses a boundary DMibActorEntryKey(m_Owned); that declaration isn't checked: what is given to it must be the key of an entry that this code added (names rule N5)
 		void f_W3() { auto K = fg_RandomID(mp_Cursor.m_pCur->m_Owned); mp_Cursor.m_pCur->m_Owned[K]; mp_Cursor.m_pCur->m_Owned.f_Remove(K); } // C
 	};
 }
@@ -225,13 +225,13 @@ namespace NBd
 		CHelper mp_Helper{this};
 		CBase *mp_pBase = this;
 		void f_A1() { auto K = fg_RandomID(mp_pCur->m_Owned); mp_pCur->m_Owned[K]; mp_pSelf->mp_pCur = mp_pOther; mp_pCur->m_Owned.f_Remove(K); } // W
-// CHECK-MESSAGES: :[[@LINE-1]]:{{[0-9]+}}: warning: 'm_Owned' is declared to lose entries only in Destroy and by the calls that added them, but it loses or moves entries by 'f_Remove' here by a key that isn't proven the fresh key this call added the entry by; declare the key where it crosses a boundary DMibActorEntryKey(m_Owned) (names rule N5)
+// CHECK-MESSAGES: :[[@LINE-1]]:{{[0-9]+}}: warning: 'm_Owned' is declared to lose entries only in Destroy and by the calls that added them, but it loses or moves entries by 'f_Remove' here by a key that isn't proven the fresh key this call added the entry by; declare the key where it crosses a boundary DMibActorEntryKey(m_Owned); that declaration isn't checked: what is given to it must be the key of an entry that this code added (names rule N5)
 		void f_A2() { auto K = fg_RandomID(mp_pCur->m_Owned); mp_pCur->m_Owned[K]; mp_Helper.f_Advance(); mp_pCur->m_Owned.f_Remove(K); } // W [impl85 R3 section 5, the coordinator's Q-A: a call given an object whose declared type reaches what holds the variables the collection is reached through disturbs (CHelper holds CApp *)]
-// CHECK-MESSAGES: :[[@LINE-1]]:{{[0-9]+}}: warning: 'm_Owned' is declared to lose entries only in Destroy and by the calls that added them, but it loses or moves entries by 'f_Remove' here by a key that isn't proven the fresh key this call added the entry by; declare the key where it crosses a boundary DMibActorEntryKey(m_Owned) (names rule N5)
+// CHECK-MESSAGES: :[[@LINE-1]]:{{[0-9]+}}: warning: 'm_Owned' is declared to lose entries only in Destroy and by the calls that added them, but it loses or moves entries by 'f_Remove' here by a key that isn't proven the fresh key this call added the entry by; declare the key where it crosses a boundary DMibActorEntryKey(m_Owned); that declaration isn't checked: what is given to it must be the key of an entry that this code added (names rule N5)
 		void f_A3() { auto K = fg_RandomID(mp_pCur->m_Owned); mp_pCur->m_Owned[K]; mp_pBase->mp_pCur = mp_pOther; mp_pCur->m_Owned.f_Remove(K); } // W
-// CHECK-MESSAGES: :[[@LINE-1]]:{{[0-9]+}}: warning: 'm_Owned' is declared to lose entries only in Destroy and by the calls that added them, but it loses or moves entries by 'f_Remove' here by a key that isn't proven the fresh key this call added the entry by; declare the key where it crosses a boundary DMibActorEntryKey(m_Owned) (names rule N5)
+// CHECK-MESSAGES: :[[@LINE-1]]:{{[0-9]+}}: warning: 'm_Owned' is declared to lose entries only in Destroy and by the calls that added them, but it loses or moves entries by 'f_Remove' here by a key that isn't proven the fresh key this call added the entry by; declare the key where it crosses a boundary DMibActorEntryKey(m_Owned); that declaration isn't checked: what is given to it must be the key of an entry that this code added (names rule N5)
 		void f_A4() { auto K = fg_RandomID(mp_pCur->m_Owned); mp_pCur->m_Owned[K]; mp_Helper.f_Nothing(); mp_pCur->m_Owned.f_Remove(K); } // W [impl85 R3 section 5, the coordinator's Q-A: a call given an object whose declared type reaches what holds the variables the collection is reached through disturbs (CHelper holds CApp *); f_Nothing's declaration is f_Advance's; C before]
-// CHECK-MESSAGES: :[[@LINE-1]]:{{[0-9]+}}: warning: 'm_Owned' is declared to lose entries only in Destroy and by the calls that added them, but it loses or moves entries by 'f_Remove' here by a key that isn't proven the fresh key this call added the entry by; declare the key where it crosses a boundary DMibActorEntryKey(m_Owned) (names rule N5)
+// CHECK-MESSAGES: :[[@LINE-1]]:{{[0-9]+}}: warning: 'm_Owned' is declared to lose entries only in Destroy and by the calls that added them, but it loses or moves entries by 'f_Remove' here by a key that isn't proven the fresh key this call added the entry by; declare the key where it crosses a boundary DMibActorEntryKey(m_Owned); that declaration isn't checked: what is given to it must be the key of an entry that this code added (names rule N5)
 		void f_A5() { auto K = fg_RandomID(mp_pCur->m_Owned); mp_pCur->m_Owned[K]; mp_pCur->m_Owned.f_Remove(K); } // C
 	};
 	inline void CHelper::f_Advance() { m_pApp->mp_pCur = m_pApp->mp_pOther; }

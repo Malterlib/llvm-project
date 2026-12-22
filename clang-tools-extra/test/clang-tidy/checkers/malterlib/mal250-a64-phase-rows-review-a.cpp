@@ -78,9 +78,9 @@ struct CFresh : CPhaseActor
 	CState *mp_pOther = nullptr;
 	void fp_Advance();
 	void f_Called() { auto Key = fg_RandomID(mp_pCur->m_Owned); mp_pCur->m_Owned[Key]; fp_Advance(); mp_pCur->m_Owned.f_Remove(Key); } // W
-// CHECK-MESSAGES: :[[@LINE-1]]:99: warning: 'm_Owned' is declared to lose entries only in Destroy and by the calls that added them, but it loses or moves entries by 'f_Remove' here by a key that isn't proven the fresh key this call added the entry by; declare the key where it crosses a boundary DMibActorEntryKey(m_Owned) (names rule N5)
+// CHECK-MESSAGES: :[[@LINE-1]]:99: warning: 'm_Owned' is declared to lose entries only in Destroy and by the calls that added them, but it loses or moves entries by 'f_Remove' here by a key that isn't proven the fresh key this call added the entry by; declare the key where it crosses a boundary DMibActorEntryKey(m_Owned); that declaration isn't checked: what is given to it must be the key of an entry that this code added (names rule N5)
 	void f_Stored() { auto Key = fg_RandomID(mp_pCur->m_Owned); mp_pCur->m_Owned[Key]; mp_pCur = mp_pOther; mp_pCur->m_Owned.f_Remove(Key); } // W
-// CHECK-MESSAGES: :[[@LINE-1]]:106: warning: 'm_Owned' is declared to lose entries only in Destroy and by the calls that added them, but it loses or moves entries by 'f_Remove' here by a key that isn't proven the fresh key this call added the entry by; declare the key where it crosses a boundary DMibActorEntryKey(m_Owned) (names rule N5)
+// CHECK-MESSAGES: :[[@LINE-1]]:106: warning: 'm_Owned' is declared to lose entries only in Destroy and by the calls that added them, but it loses or moves entries by 'f_Remove' here by a key that isn't proven the fresh key this call added the entry by; declare the key where it crosses a boundary DMibActorEntryKey(m_Owned); that declaration isn't checked: what is given to it must be the key of an entry that this code added (names rule N5)
 	void f_Unchanged() { auto Key = fg_RandomID(mp_pCur->m_Owned); mp_pCur->m_Owned[Key]; mp_pCur->m_Owned.f_Remove(Key); } // C
 	void f_InStruct() { CKeyBox Box; Box.m_Key = fg_RandomID(mp_Owned); mp_Owned[Box.m_Key]; mp_Owned.f_Remove(Box.m_Key); } // C
 };

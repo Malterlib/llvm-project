@@ -31,7 +31,7 @@ struct CApp : CPhaseActor
 
 	void f_Added() { auto K = fg_RandomID(mp_OwnedMap); mp_OwnedMap[K]; mp_OwnedMap.f_Remove(K); } // C
 	void f_LookupOnly() { auto K = fg_RandomID(mp_OwnedMap); (void)mp_OwnedMap.f_FindEqual(K); mp_OwnedMap.f_Remove(K); } // W (a lookup adds nothing)
-// CHECK: :[[@LINE-1]]:93: warning: 'mp_OwnedMap' is declared to lose entries only in Destroy and by the calls that added them, but it loses or moves entries by 'f_Remove' here by a key that isn't proven the fresh key this call added the entry by; declare the key where it crosses a boundary DMibActorEntryKey(mp_OwnedMap) (names rule N5)
+// CHECK: :[[@LINE-1]]:93: warning: 'mp_OwnedMap' is declared to lose entries only in Destroy and by the calls that added them, but it loses or moves entries by 'f_Remove' here by a key that isn't proven the fresh key this call added the entry by; declare the key where it crosses a boundary DMibActorEntryKey(mp_OwnedMap); that declaration isn't checked: what is given to it must be the key of an entry that this code added (names rule N5)
 	void f_OneBranch(bool _bAdd) { auto K = fg_RandomID(mp_OwnedMap); if (_bAdd) mp_OwnedMap[K]; mp_OwnedMap.f_Remove(K); } // W (added on one way only)
 // CHECK: :[[@LINE-1]]:95: warning: 'mp_OwnedMap' is declared to lose entries only in Destroy and by the calls that added them, but it loses or moves entries by 'f_Remove' here by a key that isn't proven{{.*}} (names rule N5)
 	void f_Twice() { auto K = fg_RandomID(mp_OwnedMap); mp_OwnedMap[K]; mp_OwnedMap.f_Remove(K); mp_OwnedMap.f_Remove(K); } // C: L13 (the entry is gone; not looked at)

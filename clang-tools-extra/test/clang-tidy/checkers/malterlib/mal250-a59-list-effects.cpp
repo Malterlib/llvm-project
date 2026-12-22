@@ -68,7 +68,7 @@ void CActorA::f_Calls()
 	mp_M.f_ForEach([](auto &) {});
 // CHECK: :[[@LINE-1]]:2: warning: 'mp_M' is declared to lose entries only in Destroy, but 'f_ForEach' is called on it here, which the lists don't say keeps its entries (names rule N1a)
 	(void)mp_M.f_Xor(CMap());
-// CHECK: :[[@LINE-1]]:8: warning: 'mp_M' is declared to lose entries only in Destroy, but 'f_Xor' isn't declared to keep entries (DMibAddsEntry, DMibGivesEntry, DMibKeepsEntries) or to remove them (DMibRemovesEntries); declare it, list it (EntryGivingMethods, EntryAddingMethods, RemovingMethods), or call it in a function of those phases (names rule N1a)
+// CHECK: :[[@LINE-1]]:8: warning: 'mp_M' is declared to lose entries only in Destroy, but 'f_Xor' isn't declared to keep entries (DMibAddsEntry, DMibGivesEntry, DMibKeepsEntries) or to remove them (DMibRemovesEntries); declare it (its body isn't checked against that), list it (EntryGivingMethods, EntryAddingMethods, RemovingMethods), or call it in a function of those phases (names rule N1a)
 	(void)NL::fg_Move(mp_M).f_Xor(CMap());
 // CHECK: :[[@LINE-1]]:8: warning: 'mp_M' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Xor' here without the authority of those phases on its own object (names rule N1a)
 	auto Copy = mp_M;

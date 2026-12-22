@@ -38,7 +38,7 @@ inline TCFuture<int> CApp::CImpl::f_O1(CApp *_pOther)
 	m_pThis->mp_Uploads[ID];
 	m_pThis = _pOther;
 	m_pThis->mp_Uploads.f_Remove(ID); // W (another actor's collection by this call's key)
-// CHECK-MESSAGES: :[[@LINE-1]]:2: warning: 'mp_Uploads' is declared to lose entries only in Destroy and by the calls that added them, but it loses or moves entries by 'f_Remove' here by a key that isn't proven the fresh key this call added the entry by; declare the key where it crosses a boundary DMibActorEntryKey(mp_Uploads) (names rule N5)
+// CHECK-MESSAGES: :[[@LINE-1]]:2: warning: 'mp_Uploads' is declared to lose entries only in Destroy and by the calls that added them, but it loses or moves entries by 'f_Remove' here by a key that isn't proven the fresh key this call added the entry by; declare the key where it crosses a boundary DMibActorEntryKey(mp_Uploads); that declaration isn't checked: what is given to it must be the key of an entry that this code added (names rule N5)
 	co_return 0;
 }
 // O2: the same written by a call.
@@ -48,7 +48,7 @@ inline TCFuture<int> CApp::CImpl::f_O2(CApp *_pOther)
 	m_pThis->mp_Uploads[ID];
 	fp_Switch(_pOther);
 	m_pThis->mp_Uploads.f_Remove(ID); // W
-// CHECK-MESSAGES: :[[@LINE-1]]:2: warning: 'mp_Uploads' is declared to lose entries only in Destroy and by the calls that added them, but it loses or moves entries by 'f_Remove' here by a key that isn't proven the fresh key this call added the entry by; declare the key where it crosses a boundary DMibActorEntryKey(mp_Uploads) (names rule N5)
+// CHECK-MESSAGES: :[[@LINE-1]]:2: warning: 'mp_Uploads' is declared to lose entries only in Destroy and by the calls that added them, but it loses or moves entries by 'f_Remove' here by a key that isn't proven the fresh key this call added the entry by; declare the key where it crosses a boundary DMibActorEntryKey(mp_Uploads); that declaration isn't checked: what is given to it must be the key of an entry that this code added (names rule N5)
 	co_return 0;
 }
 // O3: a closure writes the key through a pointer to it.
@@ -61,7 +61,7 @@ inline TCFuture<int> CApp::CImpl::f_O3()
 	auto fChange = [pKey] { *pKey = "x"; };
 	fChange();
 	pThis->mp_Uploads.f_Remove(ID); // W [impl85 R3 section 5, Q-A: a closure called between whose captures reach the key]
-// CHECK-MESSAGES: :[[@LINE-1]]:2: warning: 'mp_Uploads' is declared to lose entries only in Destroy and by the calls that added them, but it loses or moves entries by 'f_Remove' here by a key that isn't proven the fresh key this call added the entry by; declare the key where it crosses a boundary DMibActorEntryKey(mp_Uploads) (names rule N5)
+// CHECK-MESSAGES: :[[@LINE-1]]:2: warning: 'mp_Uploads' is declared to lose entries only in Destroy and by the calls that added them, but it loses or moves entries by 'f_Remove' here by a key that isn't proven the fresh key this call added the entry by; declare the key where it crosses a boundary DMibActorEntryKey(mp_Uploads); that declaration isn't checked: what is given to it must be the key of an entry that this code added (names rule N5)
 	co_return 0;
 }
 // O4a: the key copied, the copy changed, the copy removed.
@@ -73,7 +73,7 @@ inline TCFuture<int> CApp::CImpl::f_O4a()
 	NMib::NStr::CStr ID2 = ID;
 	ID2 = "x";
 	pThis->mp_Uploads.f_Remove(ID2); // W
-// CHECK-MESSAGES: :[[@LINE-1]]:2: warning: 'mp_Uploads' is declared to lose entries only in Destroy and by the calls that added them, but it loses or moves entries by 'f_Remove' here by a key that isn't proven the fresh key this call added the entry by; declare the key where it crosses a boundary DMibActorEntryKey(mp_Uploads) (names rule N5)
+// CHECK-MESSAGES: :[[@LINE-1]]:2: warning: 'mp_Uploads' is declared to lose entries only in Destroy and by the calls that added them, but it loses or moves entries by 'f_Remove' here by a key that isn't proven the fresh key this call added the entry by; declare the key where it crosses a boundary DMibActorEntryKey(mp_Uploads); that declaration isn't checked: what is given to it must be the key of an entry that this code added (names rule N5)
 	co_return 0;
 }
 // O4b: the key copied, the original changed, the copy removed.
@@ -85,7 +85,7 @@ inline TCFuture<int> CApp::CImpl::f_O4b()
 	NMib::NStr::CStr ID2 = ID;
 	ID = "x";
 	pThis->mp_Uploads.f_Remove(ID2); // W [switch R3 section 5 and section 10]
-// CHECK-MESSAGES: :[[@LINE-1]]:2: warning: 'mp_Uploads' is declared to lose entries only in Destroy and by the calls that added them, but it loses or moves entries by 'f_Remove' here by a key that isn't proven the fresh key this call added the entry by; declare the key where it crosses a boundary DMibActorEntryKey(mp_Uploads) (names rule N5)
+// CHECK-MESSAGES: :[[@LINE-1]]:2: warning: 'mp_Uploads' is declared to lose entries only in Destroy and by the calls that added them, but it loses or moves entries by 'f_Remove' here by a key that isn't proven the fresh key this call added the entry by; declare the key where it crosses a boundary DMibActorEntryKey(mp_Uploads); that declaration isn't checked: what is given to it must be the key of an entry that this code added (names rule N5)
 	co_return 0;
 }
 // O5: the key captured by reference by a reading closure, written by the maker after, removed in a later closure by copy.
@@ -100,7 +100,7 @@ inline TCFuture<int> CApp::CImpl::f_O5()
 	auto Cleanup = g_ActorSubscription / [pThis, ID]() -> TCFuture<int>
 		{
 			pThis->mp_Uploads.f_Remove(ID); // W
-// CHECK-MESSAGES: :[[@LINE-1]]:4: warning: 'mp_Uploads' is declared to lose entries only in Destroy and by the calls that added them, but it loses or moves entries by 'f_Remove' here by the fresh key a closure that can run later captured; declare the captured key DMibActorEntryKey(mp_Uploads) (names rule N5)
+// CHECK-MESSAGES: :[[@LINE-1]]:4: warning: 'mp_Uploads' is declared to lose entries only in Destroy and by the calls that added them, but it loses or moves entries by 'f_Remove' here by the fresh key a closure that can run later captured; declare the variable it captures DMibActorEntryKey(mp_Uploads); that declaration isn't checked: what is given to it must be the key of an entry that this code added (names rule N5)
 			co_return 0;
 		}
 	;
@@ -113,7 +113,7 @@ inline TCFuture<int> CApp::CImpl::f_O6()
 	m_pAlso->mp_Uploads[ID];
 	co_await fg_Suspend();
 	m_pAlso->mp_Uploads.f_Remove(ID); // W (m_pAlso may be another actor, or re-pointed during the suspension)
-// CHECK-MESSAGES: :[[@LINE-1]]:2: warning: 'mp_Uploads' is declared to lose entries only in Destroy and by the calls that added them, but it loses or moves entries by 'f_Remove' here by a key that isn't proven the fresh key this call added the entry by; declare the key where it crosses a boundary DMibActorEntryKey(mp_Uploads) (names rule N5)
+// CHECK-MESSAGES: :[[@LINE-1]]:2: warning: 'mp_Uploads' is declared to lose entries only in Destroy and by the calls that added them, but it loses or moves entries by 'f_Remove' here by a key that isn't proven the fresh key this call added the entry by; declare the key where it crosses a boundary DMibActorEntryKey(mp_Uploads); that declaration isn't checked: what is given to it must be the key of an entry that this code added (names rule N5)
 	co_return 0;
 }
 // O7: a closure capturing this writes m_pThis, called between.
@@ -124,7 +124,7 @@ inline TCFuture<int> CApp::CImpl::f_O7(CApp *_pOther)
 	auto fSwitch = [this, _pOther] { m_pThis = _pOther; };
 	fSwitch();
 	m_pThis->mp_Uploads.f_Remove(ID); // W [impl85 R3 section 5, Q-A: a closure called between whose captures reach this]
-// CHECK-MESSAGES: :[[@LINE-1]]:2: warning: 'mp_Uploads' is declared to lose entries only in Destroy and by the calls that added them, but it loses or moves entries by 'f_Remove' here by a key that isn't proven the fresh key this call added the entry by; declare the key where it crosses a boundary DMibActorEntryKey(mp_Uploads) (names rule N5)
+// CHECK-MESSAGES: :[[@LINE-1]]:2: warning: 'mp_Uploads' is declared to lose entries only in Destroy and by the calls that added them, but it loses or moves entries by 'f_Remove' here by a key that isn't proven the fresh key this call added the entry by; declare the key where it crosses a boundary DMibActorEntryKey(mp_Uploads); that declaration isn't checked: what is given to it must be the key of an entry that this code added (names rule N5)
 	co_return 0;
 }
 // O8: the own-actor member written in a guard that runs at the scope's end, before the removal in a subscription that runs later.
@@ -135,7 +135,7 @@ inline TCFuture<int> CApp::CImpl::f_O8(CApp *_pOther)
 	auto Cleanup = g_ActorSubscription / [this, ID]() -> TCFuture<int>
 		{
 			m_pThis->mp_Uploads.f_Remove(ID); // W (m_pThis re-pointed below before it runs)
-// CHECK-MESSAGES: :[[@LINE-1]]:4: warning: 'mp_Uploads' is declared to lose entries only in Destroy and by the calls that added them, but it loses or moves entries by 'f_Remove' here by the fresh key a closure that can run later captured; declare the captured key DMibActorEntryKey(mp_Uploads) (names rule N5)
+// CHECK-MESSAGES: :[[@LINE-1]]:4: warning: 'mp_Uploads' is declared to lose entries only in Destroy and by the calls that added them, but it loses or moves entries by 'f_Remove' here by the fresh key a closure that can run later captured; declare the variable it captures DMibActorEntryKey(mp_Uploads); that declaration isn't checked: what is given to it must be the key of an entry that this code added (names rule N5)
 			co_return 0;
 		}
 	;
@@ -154,12 +154,12 @@ struct CApp2 : CPhaseActor
 	{
 		auto ID = fg_RandomID(mp_Subscriptions);
 		auto Rollback = g_OnScopeExit / [&] { mp_Subscriptions.f_RemoveKey(ID); }; // W (the real TCMap::f_Remove takes a forwarding reference) [switch R3 section 5 and section 10]
-// CHECK-MESSAGES: :[[@LINE-1]]:41: warning: 'mp_Subscriptions' is declared to lose entries only in Destroy and by the calls that added them, but it loses or moves entries by 'f_RemoveKey' here by a key that isn't proven the fresh key this call added the entry by; declare the key where it crosses a boundary DMibActorEntryKey(mp_Subscriptions) (names rule N5)
+// CHECK-MESSAGES: :[[@LINE-1]]:41: warning: 'mp_Subscriptions' is declared to lose entries only in Destroy and by the calls that added them, but it loses or moves entries by 'f_RemoveKey' here by a key that isn't proven the fresh key this call added the entry by; declare the key where it crosses a boundary DMibActorEntryKey(mp_Subscriptions); that declaration isn't checked: what is given to it must be the key of an entry that this code added (names rule N5)
 		mp_Subscriptions[ID];
 		auto Cleanup = g_ActorSubscription / [this, ID]() -> TCFuture<int>
 			{
 				mp_Subscriptions.f_Remove(ID); // W [switch R3 section 5 / D3]
-// CHECK-MESSAGES: :[[@LINE-1]]:5: warning: 'mp_Subscriptions' is declared to lose entries only in Destroy and by the calls that added them, but it loses or moves entries by 'f_Remove' here by the fresh key a closure that can run later captured; declare the captured key DMibActorEntryKey(mp_Subscriptions) (names rule N5)
+// CHECK-MESSAGES: :[[@LINE-1]]:5: warning: 'mp_Subscriptions' is declared to lose entries only in Destroy and by the calls that added them, but it loses or moves entries by 'f_Remove' here by the fresh key a closure that can run later captured; declare the variable it captures DMibActorEntryKey(mp_Subscriptions); that declaration isn't checked: what is given to it must be the key of an entry that this code added (names rule N5)
 				co_return 0;
 			}
 		;
@@ -169,12 +169,12 @@ struct CApp2 : CPhaseActor
 	{
 		auto ID = fg_RandomID(mp_Subscriptions);
 		auto Rollback = g_OnScopeExit / [&] { ID = "x"; mp_Subscriptions.f_Remove(ID); }; // W (another key)
-// CHECK-MESSAGES: :[[@LINE-1]]:51: warning: 'mp_Subscriptions' is declared to lose entries only in Destroy and by the calls that added them, but it loses or moves entries by 'f_Remove' here by a key that isn't proven the fresh key this call added the entry by; declare the key where it crosses a boundary DMibActorEntryKey(mp_Subscriptions) (names rule N5)
+// CHECK-MESSAGES: :[[@LINE-1]]:51: warning: 'mp_Subscriptions' is declared to lose entries only in Destroy and by the calls that added them, but it loses or moves entries by 'f_Remove' here by a key that isn't proven the fresh key this call added the entry by; declare the key where it crosses a boundary DMibActorEntryKey(mp_Subscriptions); that declaration isn't checked: what is given to it must be the key of an entry that this code added (names rule N5)
 		mp_Subscriptions[ID];
 		auto Cleanup = g_ActorSubscription / [this, ID]() -> TCFuture<int>
 			{
 				mp_Subscriptions.f_Remove(ID); // W
-// CHECK-MESSAGES: :[[@LINE-1]]:5: warning: 'mp_Subscriptions' is declared to lose entries only in Destroy and by the calls that added them, but it loses or moves entries by 'f_Remove' here by the fresh key a closure that can run later captured; declare the captured key DMibActorEntryKey(mp_Subscriptions) (names rule N5)
+// CHECK-MESSAGES: :[[@LINE-1]]:5: warning: 'mp_Subscriptions' is declared to lose entries only in Destroy and by the calls that added them, but it loses or moves entries by 'f_Remove' here by the fresh key a closure that can run later captured; declare the variable it captures DMibActorEntryKey(mp_Subscriptions); that declaration isn't checked: what is given to it must be the key of an entry that this code added (names rule N5)
 				co_return 0;
 			}
 		;

@@ -54,7 +54,7 @@ struct CSet {
 struct CApp : CActor {
   DMibActorEntries(Destroy) CSet mp_Items;
   CSet f_Copy(CSet const &_Other) { return mp_Items.f_Difference(_Other); }
-// CHECK-MESSAGES: :[[@LINE-1]]:44: warning: 'mp_Items' is declared to lose entries only in Destroy, but 'f_Difference' isn't declared to keep entries (DMibAddsEntry, DMibGivesEntry, DMibKeepsEntries) or to remove them (DMibRemovesEntries); declare it, list it (EntryGivingMethods, EntryAddingMethods, RemovingMethods), or call it in a function of those phases (names rule N1a)
+// CHECK-MESSAGES: :[[@LINE-1]]:44: warning: 'mp_Items' is declared to lose entries only in Destroy, but 'f_Difference' isn't declared to keep entries (DMibAddsEntry, DMibGivesEntry, DMibKeepsEntries) or to remove them (DMibRemovesEntries); declare it (its body isn't checked against that), list it (EntryGivingMethods, EntryAddingMethods, RemovingMethods), or call it in a function of those phases (names rule N1a)
   void f_Clear() { mp_Items.f_Clear(); }
 // CHECK-MESSAGES: :[[@LINE-1]]:20: warning: 'mp_Items' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the authority of those phases on its own object (names rule N1a)
   int f_Remove() { return mp_Items.f_Remove(1); }

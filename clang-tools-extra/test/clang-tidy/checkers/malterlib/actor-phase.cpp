@@ -54,7 +54,7 @@ struct CApp : CDistributedAppActor
 // CHECK-MESSAGES: :[[@LINE-1]]:19: warning: 'fp_DestroyAll' runs only in the Destroy and StopApp phases of its actor, but a pointer to it is taken here, {{.*}}
 		(void)pMember;
 		mp_Downloads.f_Remove("Key");
-// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Downloads' is declared to lose entries only in Destroy and StopApp and by the calls that added them, but it loses or moves entries by 'f_Remove' here by a key that isn't proven the fresh key this call added the entry by; declare the key where it crosses a boundary DMibActorEntryKey(mp_Downloads) (names rule N5)
+// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Downloads' is declared to lose entries only in Destroy and StopApp and by the calls that added them, but it loses or moves entries by 'f_Remove' here by a key that isn't proven the fresh key this call added the entry by; declare the key where it crosses a boundary DMibActorEntryKey(mp_Downloads); that declaration isn't checked: what is given to it must be the key of an entry that this code added (names rule N5)
 		for (auto iEntry = mp_Cache.f_GetIterator(); iEntry; )
 			iEntry.f_Remove();
 // CHECK-MESSAGES: :[[@LINE-1]]:4: warning: 'mp_Cache' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Remove' here without the authority of those phases on its own object (names rule N1a)
@@ -96,7 +96,7 @@ struct CApp : CDistributedAppActor
 		CStr Other = "Other";
 		mp_Downloads[Other];
 		mp_Downloads.f_Remove(Other);
-// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Downloads' is declared to lose entries only in Destroy and StopApp and by the calls that added them, but it loses or moves entries by 'f_Remove' here by a key that isn't proven the fresh key this call added the entry by; declare the key where it crosses a boundary DMibActorEntryKey(mp_Downloads) (names rule N5)
+// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Downloads' is declared to lose entries only in Destroy and StopApp and by the calls that added them, but it loses or moves entries by 'f_Remove' here by a key that isn't proven the fresh key this call added the entry by; declare the key where it crosses a boundary DMibActorEntryKey(mp_Downloads); that declaration isn't checked: what is given to it must be the key of an entry that this code added (names rule N5)
 		mp_Cache[DownloadID];
 		mp_Cache.f_Remove(DownloadID);
 // CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Cache' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Remove' here without the authority of those phases on its own object (names rule N1a)
@@ -126,7 +126,7 @@ struct CApp : CDistributedAppActor
 		mp_Downloads[DownloadID];
 		mp_Downloads.f_Remove(DownloadID);
 		mp_Downloads.f_Remove(ID);
-// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Downloads' is declared to lose entries only in Destroy and StopApp and by the calls that added them, but it loses or moves entries by 'f_Remove' here by a key that isn't proven the fresh key this call added the entry by; declare the key where it crosses a boundary DMibActorEntryKey(mp_Downloads) (names rule N5)
+// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Downloads' is declared to lose entries only in Destroy and StopApp and by the calls that added them, but it loses or moves entries by 'f_Remove' here by a key that isn't proven the fresh key this call added the entry by; declare the key where it crosses a boundary DMibActorEntryKey(mp_Downloads); that declaration isn't checked: what is given to it must be the key of an entry that this code added (names rule N5)
 		(void)ID;
 		co_return 0;
 	}
@@ -240,11 +240,11 @@ struct CRound22 : CDistributedAppActor
 		mp_Owned[Key];
 		Key = _Existing;
 		mp_Owned.f_Remove(Key);
-// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Owned' is declared to never lose entries and by the calls that added them, but it loses or moves entries by 'f_Remove' here by a key that isn't proven the fresh key this call added the entry by; declare the key where it crosses a boundary DMibActorEntryKey(mp_Owned) (names rule N5)
+// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Owned' is declared to never lose entries and by the calls that added them, but it loses or moves entries by 'f_Remove' here by a key that isn't proven the fresh key this call added the entry by; declare the key where it crosses a boundary DMibActorEntryKey(mp_Owned); that declaration isn't checked: what is given to it must be the key of an entry that this code added (names rule N5)
 		auto Fresh = fg_RandomID(mp_Owned);
 		mp_Owned[Fresh];
 		_pOther->mp_Owned.f_Remove(Fresh);
-// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Owned' is declared to never lose entries and by the calls that added them, but it loses or moves entries by 'f_Remove' here by a key that isn't proven the fresh key this call added the entry by; declare the key where it crosses a boundary DMibActorEntryKey(mp_Owned) (names rule N5)
+// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Owned' is declared to never lose entries and by the calls that added them, but it loses or moves entries by 'f_Remove' here by a key that isn't proven the fresh key this call added the entry by; declare the key where it crosses a boundary DMibActorEntryKey(mp_Owned); that declaration isn't checked: what is given to it must be the key of an entry that this code added (names rule N5)
 		auto Copy = Fresh;
 		mp_Owned.f_Remove(Copy);
 	}
@@ -327,7 +327,7 @@ struct CRound23 : CDistributedAppActor
 		auto Key = fg_RandomID(m_Left.m_Items);
 		m_Left.m_Items[Key];
 		m_Right.m_Items.f_Remove(Key);
-// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'm_Items' is declared to never lose entries and by the calls that added them, but it loses or moves entries by 'f_Remove' here by a key that isn't proven the fresh key this call added the entry by; declare the key where it crosses a boundary DMibActorEntryKey(m_Items) (names rule N5)
+// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'm_Items' is declared to never lose entries and by the calls that added them, but it loses or moves entries by 'f_Remove' here by a key that isn't proven the fresh key this call added the entry by; declare the key where it crosses a boundary DMibActorEntryKey(m_Items); that declaration isn't checked: what is given to it must be the key of an entry that this code added (names rule N5)
 		m_Left.m_Items.f_Remove(Key);
 	}
 
@@ -454,7 +454,7 @@ struct CRound26 : CDistributedAppActor
 		_pApp->mp_Owned[Key];
 		_pApp = _pVictim;
 		_pApp->mp_Owned.f_Remove(Key);
-// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Owned' is declared to never lose entries and by the calls that added them, but it loses or moves entries by 'f_Remove' here by a key that isn't proven the fresh key this call added the entry by; declare the key where it crosses a boundary DMibActorEntryKey(mp_Owned) (names rule N5)
+// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Owned' is declared to never lose entries and by the calls that added them, but it loses or moves entries by 'f_Remove' here by a key that isn't proven the fresh key this call added the entry by; declare the key where it crosses a boundary DMibActorEntryKey(mp_Owned); that declaration isn't checked: what is given to it must be the key of an entry that this code added (names rule N5)
 	}
 
 	DMibActorEntries(Destroy) TCMap<CStr, CDownload> mp_Items;
@@ -502,7 +502,7 @@ struct CRound27 : CDistributedAppActor
 		pThis->mp_Owned[Key];
 		pThis = _pOther;
 		pThis->mp_Owned.f_Remove(Key);
-// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Owned' is declared to never lose entries and by the calls that added them, but it loses or moves entries by 'f_Remove' here by a key that isn't proven the fresh key this call added the entry by; declare the key where it crosses a boundary DMibActorEntryKey(mp_Owned) (names rule N5)
+// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Owned' is declared to never lose entries and by the calls that added them, but it loses or moves entries by 'f_Remove' here by a key that isn't proven the fresh key this call added the entry by; declare the key where it crosses a boundary DMibActorEntryKey(mp_Owned); that declaration isn't checked: what is given to it must be the key of an entry that this code added (names rule N5)
 	}
 
 	void f_Escapes()
@@ -874,7 +874,7 @@ struct CRound35 : CDistributedAppActor
 		CRound35KeyReplace Replace(Key, _Existing);
 		mp_Owned[Key];
 		mp_Owned.f_Remove(Key); // W [impl85 R3 section 5: the key it adds by is changed after it is made fresh, by a constructor given it changeably]
-// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Owned' is declared to never lose entries and by the calls that added them, but it loses or moves entries by 'f_Remove' here by a key that isn't proven the fresh key this call added the entry by; declare the key where it crosses a boundary DMibActorEntryKey(mp_Owned) (names rule N5)
+// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Owned' is declared to never lose entries and by the calls that added them, but it loses or moves entries by 'f_Remove' here by a key that isn't proven the fresh key this call added the entry by; declare the key where it crosses a boundary DMibActorEntryKey(mp_Owned); that declaration isn't checked: what is given to it must be the key of an entry that this code added (names rule N5)
 	}
 
 	void f_OtherRemovals(CRound35Stream &_Stream)
@@ -1525,7 +1525,7 @@ struct CRound63Actor : CActor
 		CStr Spare;
 		(_bChoose ? Key : Spare) = _Existing;
 		mp_Items.f_Remove(Key);
-// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Items' is declared to never lose entries and by the calls that added them, but it loses or moves entries by 'f_Remove' here by a key that isn't proven the fresh key this call added the entry by; declare the key where it crosses a boundary DMibActorEntryKey(mp_Items) (names rule N5)
+// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Items' is declared to never lose entries and by the calls that added them, but it loses or moves entries by 'f_Remove' here by a key that isn't proven the fresh key this call added the entry by; declare the key where it crosses a boundary DMibActorEntryKey(mp_Items); that declaration isn't checked: what is given to it must be the key of an entry that this code added (names rule N5)
 	}
 };
 
@@ -2137,7 +2137,7 @@ struct CRound86Key : CPhaseActor
 		mp_Items[Key] = 1;
 		static_cast<CStr &>(Key) = _OtherKey;
 		mp_Items.f_Remove(Key);
-// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Items' is declared to never lose entries and by the calls that added them, but it loses or moves entries by 'f_Remove' here by a key that isn't proven the fresh key this call added the entry by; declare the key where it crosses a boundary DMibActorEntryKey(mp_Items) (names rule N5)
+// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Items' is declared to never lose entries and by the calls that added them, but it loses or moves entries by 'f_Remove' here by a key that isn't proven the fresh key this call added the entry by; declare the key where it crosses a boundary DMibActorEntryKey(mp_Items); that declaration isn't checked: what is given to it must be the key of an entry that this code added (names rule N5)
 	}
 };
 
@@ -2862,7 +2862,7 @@ struct CMyActor : CActor {
   void f_Add() {
     Model::TCMap source;
     m_Items.f_ExtractAndInsert(source, source.f_FindEqual(0));
-// CHECK-MESSAGES: :[[@LINE-1]]:5: warning: 'm_Items' is declared to lose entries only in Destroy, but 'f_ExtractAndInsert' isn't declared to keep entries (DMibAddsEntry, DMibGivesEntry, DMibKeepsEntries) or to remove them (DMibRemovesEntries); declare it, list it (EntryGivingMethods, EntryAddingMethods, RemovingMethods), or call it in a function of those phases (names rule N1a)
+// CHECK-MESSAGES: :[[@LINE-1]]:5: warning: 'm_Items' is declared to lose entries only in Destroy, but 'f_ExtractAndInsert' isn't declared to keep entries (DMibAddsEntry, DMibGivesEntry, DMibKeepsEntries) or to remove them (DMibRemovesEntries); declare it (its body isn't checked against that), list it (EntryGivingMethods, EntryAddingMethods, RemovingMethods), or call it in a function of those phases (names rule N1a)
   }
 };
 }
@@ -4406,7 +4406,7 @@ struct CApp : CDistributedAppActor
 		m_States[0x0ull].m_Items[Key2];
 		m_States[00].m_Items.f_Remove(Key2);
 		m_States[1].m_Items.f_Remove(Key);
-// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'm_Items' is declared to never lose entries and by the calls that added them, but it loses or moves entries by 'f_Remove' here by a key that isn't proven the fresh key this call added the entry by; declare the key where it crosses a boundary DMibActorEntryKey(m_Items) (names rule N5)
+// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'm_Items' is declared to never lose entries and by the calls that added them, but it loses or moves entries by 'f_Remove' here by a key that isn't proven the fresh key this call added the entry by; declare the key where it crosses a boundary DMibActorEntryKey(m_Items); that declaration isn't checked: what is given to it must be the key of an entry that this code added (names rule N5)
 	}
 };
 } // namespace NLandingIndexWidths

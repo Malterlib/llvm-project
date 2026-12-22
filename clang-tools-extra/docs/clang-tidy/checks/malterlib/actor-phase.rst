@@ -2333,9 +2333,12 @@ rules of the checks analyse such a function as they do without this rule.
    pointer-to-member-function type) carry the parameter annotations,
    parameter by parameter: the conversion loses nothing when each annotation of
    the function's parameters is repeated on the same parameter there
-   (``void (*m_fAlloc)(DMibKeepsArgument char const *_pFile, int _Line)``),
-   and a call through such a pointer reads them as a declared function's (an
-   argument given to a parameter declared ``DMibKeepsArgument`` is kept). A
+   (``void (*m_fAlloc)(DMibKeepsArgument char const *_pFile, int _Line)``).
+   A call through such a pointer reads only ``DMibKeepsArgument`` and
+   ``DMibStaticStorage`` of them as a declared function's (an argument given to
+   a parameter declared ``DMibKeepsArgument`` is kept); the others, and any of
+   them on the pointer itself, aren't read there, so such a function is called
+   directly or handed on through ``fg_Unannotated``. A
    result annotation can't be written on a pointer: ``DMibReturnsPart()`` and
    the others on a variable are a misuse of their own (an attribute on the
    declarator would name the variable, not the function type, and clang's
@@ -2432,7 +2435,10 @@ rules of the checks analyse such a function as they do without this rule.
    read out of it stored: kept; returned: a returned part, answered by
    ``DMibReturnsPart()`` on the caller's parameter; given on: by the
    receiving declaration); the function's result object: returned; any other
-   object (a member of ``this``, a global): kept there. A static or
+   object (a member of ``this``, a global): kept there, when the parameter is
+   a pointer. A local given to it by reference isn't told there: take what the
+   object keeps by pointer. What such a function keeps outside its object no
+   declaration tells its callers. A static or
    ``thread_local`` local variable never ends: what it keeps, a local given to
    its constructor by reference too, is kept beyond the call. A copy or move the
    compiler makes copies what the object designates. A closure given to such

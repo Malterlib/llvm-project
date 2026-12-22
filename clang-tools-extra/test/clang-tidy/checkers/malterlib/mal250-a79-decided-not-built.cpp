@@ -100,7 +100,7 @@ namespace NNY6
 			co_await fg_Work();
 			// NY6: a fresh key read by a by-reference capture keeps the Owner credit: silent.
 			mp_Uploads.f_Remove(ID); // NY6
-// CHECK-MESSAGES: :[[@LINE-1]]:4: warning: 'mp_Uploads' is declared to lose entries only in Destroy and by the calls that added them, but it loses or moves entries by 'f_Remove' here by a key that isn't proven the fresh key this call added the entry by; declare the key where it crosses a boundary DMibActorEntryKey(mp_Uploads) (names rule N5)
+// CHECK-MESSAGES: :[[@LINE-1]]:4: warning: 'mp_Uploads' is declared to lose entries only in Destroy and by the calls that added them, but it loses or moves entries by 'f_Remove' here by a key that isn't proven the fresh key this call added the entry by; declare the key where it crosses a boundary DMibActorEntryKey(mp_Uploads); that declaration isn't checked: what is given to it must be the key of an entry that this code added (names rule N5)
 			co_return 0;
 		}
 	};
@@ -129,7 +129,7 @@ namespace NNY7
 		co_await fg_Work();
 		// NY7: the own object's pointer keeps its identity across a suspension: silent.
 		m_pThis->mp_Jobs.f_Remove(ID); // NY7 a
-// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Jobs' is declared to lose entries only in Destroy and by the calls that added them, but it loses or moves entries by 'f_Remove' here by a key that isn't proven the fresh key this call added the entry by; declare the key where it crosses a boundary DMibActorEntryKey(mp_Jobs) (names rule N5)
+// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Jobs' is declared to lose entries only in Destroy and by the calls that added them, but it loses or moves entries by 'f_Remove' here by a key that isn't proven the fresh key this call added the entry by; declare the key where it crosses a boundary DMibActorEntryKey(mp_Jobs); that declaration isn't checked: what is given to it must be the key of an entry that this code added (names rule N5)
 		co_return 0;
 	} // W [switch R3 section 5 / D3]
 	TCFuture<int> CServerApp::CInternal::f_Run()
@@ -138,7 +138,7 @@ namespace NNY7
 		m_pThis->mp_Jobs[ID];
 		co_await fg_Work();
 		m_pThis->mp_Jobs.f_Remove(ID); // NY7 b
-// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Jobs' is declared to lose entries only in Destroy and by the calls that added them, but it loses or moves entries by 'f_Remove' here by a key that isn't proven the fresh key this call added the entry by; declare the key where it crosses a boundary DMibActorEntryKey(mp_Jobs) (names rule N5)
+// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Jobs' is declared to lose entries only in Destroy and by the calls that added them, but it loses or moves entries by 'f_Remove' here by a key that isn't proven the fresh key this call added the entry by; declare the key where it crosses a boundary DMibActorEntryKey(mp_Jobs); that declaration isn't checked: what is given to it must be the key of an entry that this code added (names rule N5)
 		co_return 0;
 	}
 }
@@ -243,7 +243,7 @@ namespace NNY15
 			auto ID = fg_RandomID(mp_Owned);
 			// NY16: a fresh key never added: reported, also by the rows.
 			mp_Owned.f_Remove(ID); // NY16
-// CHECK-MESSAGES: :[[@LINE-1]]:4: warning: 'mp_Owned' is declared to lose entries only in Destroy and by the calls that added them, but it loses or moves entries by 'f_Remove' here by a key that isn't proven the fresh key this call added the entry by; declare the key where it crosses a boundary DMibActorEntryKey(mp_Owned) (names rule N5)
+// CHECK-MESSAGES: :[[@LINE-1]]:4: warning: 'mp_Owned' is declared to lose entries only in Destroy and by the calls that added them, but it loses or moves entries by 'f_Remove' here by a key that isn't proven the fresh key this call added the entry by; declare the key where it crosses a boundary DMibActorEntryKey(mp_Owned); that declaration isn't checked: what is given to it must be the key of an entry that this code added (names rule N5)
 		}
 	};
 }
@@ -437,7 +437,7 @@ namespace NDesign1
 			co_await fg_Work();
 			// Design 1: the pimpl's unique owner read on the own object is the same object across a suspension: silent (these shapes).
 			mp_pInternal->m_Owned.f_Remove(Key); // design 1 a
-// CHECK-MESSAGES: :[[@LINE-1]]:4: warning: 'm_Owned' is declared to lose entries only in Destroy and by the calls that added them, but it loses or moves entries by 'f_Remove' here by a key that isn't proven the fresh key this call added the entry by; declare the key where it crosses a boundary DMibActorEntryKey(m_Owned) (names rule N5)
+// CHECK-MESSAGES: :[[@LINE-1]]:4: warning: 'm_Owned' is declared to lose entries only in Destroy and by the calls that added them, but it loses or moves entries by 'f_Remove' here by a key that isn't proven the fresh key this call added the entry by; declare the key where it crosses a boundary DMibActorEntryKey(m_Owned); that declaration isn't checked: what is given to it must be the key of an entry that this code added (names rule N5)
 			co_return 0;
 		}
 		TCFuture<int> f_RunLocal() // W [switch R3 section 5 / D3]
@@ -447,7 +447,7 @@ namespace NDesign1
 			Internal.m_Owned[Key];
 			co_await fg_Work();
 			Internal.m_Owned.f_Remove(Key); // design 1 b
-// CHECK-MESSAGES: :[[@LINE-1]]:4: warning: 'm_Owned' is declared to lose entries only in Destroy and by the calls that added them, but it loses or moves entries by 'f_Remove' here by a key that isn't proven the fresh key this call added the entry by; declare the key where it crosses a boundary DMibActorEntryKey(m_Owned) (names rule N5)
+// CHECK-MESSAGES: :[[@LINE-1]]:4: warning: 'm_Owned' is declared to lose entries only in Destroy and by the calls that added them, but it loses or moves entries by 'f_Remove' here by a key that isn't proven the fresh key this call added the entry by; declare the key where it crosses a boundary DMibActorEntryKey(m_Owned); that declaration isn't checked: what is given to it must be the key of an entry that this code added (names rule N5)
 			co_return 0;
 		}
 	};

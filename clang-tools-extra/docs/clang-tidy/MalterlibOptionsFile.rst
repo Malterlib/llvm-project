@@ -515,7 +515,11 @@ then rely on it.
   ``DMibActorEntryKey(Member)`` on
   a variable, parameter or member holding an Owner collection's key; and
   ``DMibDropsAnnotation`` on an identity function (``fg_Unannotated``). Each
-  says what the code does; the rule judges each call by it, never the body.
+  says what the code does; the rule judges each call by it, never the body:
+  a function declared to add, give or keep entries that removes one isn't
+  reported. ``DMibActorEntryKey(Member)`` isn't verified either: what is given
+  to such a variable, parameter or member must be the key of an entry that the
+  code added.
 
 Verified and crediting checks
 -----------------------------

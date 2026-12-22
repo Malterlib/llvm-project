@@ -68,7 +68,7 @@ namespace NA48
 // CHECK-MESSAGES-CALLEE: :[[@LINE-2]]:36: warning: 'mp_pOwned' is declared to hold entries of 'mp_Owned' (DMibActorEntriesOf), but 'mp_Owned' loses entries in normal operation{{.*}}
 #ifndef CALLEE_UNIT
 		void x3() { auto Key = fg_RandomID(mp_Owned); CE *p = &mp_Owned[Key]; fg_Visit([&](int) { mp_Owned.f_Remove(Key); mp_pOwned = p; }); } // C X-o3 (the misuse) [switch: W, R3 section 5 / D3]
-// CHECK-MESSAGES-STORE: :[[@LINE-1]]:93: warning: 'mp_Owned' is declared to lose entries only in Destroy and by the calls that added them, but it loses or moves entries by 'f_Remove' here by a key that isn't proven the fresh key this call added the entry by; declare the key where it crosses a boundary DMibActorEntryKey(mp_Owned) (names rule N5)
+// CHECK-MESSAGES-STORE: :[[@LINE-1]]:93: warning: 'mp_Owned' is declared to lose entries only in Destroy and by the calls that added them, but it loses or moves entries by 'f_Remove' here by a key that isn't proven the fresh key this call added the entry by; declare the key where it crosses a boundary DMibActorEntryKey(mp_Owned); that declaration isn't checked: what is given to it must be the key of an entry that this code added (names rule N5)
 		void x4() { auto Key = fg_RandomID(mp_Owned); mp_pOwned = &mp_Owned[Key]; mp_Owned.f_Remove(Key); } // W X-o4 (the misuse)
 #endif
 	};

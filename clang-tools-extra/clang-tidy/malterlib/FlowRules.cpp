@@ -24986,13 +24986,15 @@ void CVerification::localUsesDecided() {
                        Method->getNameAsString() + "' here by " +
                        (bCaptured
                             ? "the fresh key a closure that can run later "
-                              "captured; declare the captured key "
+                              "captured; declare the variable it captures "
                               "DMibActorEntryKey("
                             : "a key that isn't proven the fresh key this "
                               "call added the entry by; declare the key where "
                               "it crosses a boundary DMibActorEntryKey(") +
                        View.Declared->getNameAsString() +
-                       ") (names rule N5)");
+                       "); that declaration isn't checked: what is given to it "
+                       "must be the key of an entry that this code added "
+                       "(names rule N5)");
             break;
           }
           NeedsAuthority(Made.Source,
@@ -25041,7 +25043,8 @@ void CVerification::localUsesDecided() {
                    "'" + Method->getNameAsString() +
                        "' isn't declared to keep entries (DMibAddsEntry, "
                        "DMibGivesEntry, DMibKeepsEntries) or to remove them "
-                       "(DMibRemovesEntries); declare it, list it "
+                       "(DMibRemovesEntries); declare it (its body isn't "
+                       "checked against that), list it "
                        "(EntryGivingMethods, EntryAddingMethods, "
                        "RemovingMethods), or call it in a function of those "
                        "phases (names rule N1a)");

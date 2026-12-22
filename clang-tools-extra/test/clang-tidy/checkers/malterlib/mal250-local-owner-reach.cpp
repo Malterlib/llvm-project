@@ -37,13 +37,13 @@ struct CApp : CActor
 
 	// The key changed between its making and the addition.
 	void f_KeyChangedBefore() { auto Key = fg_RandomID(mp_Owned); fg_Modify(Key); mp_Owned[Key]; mp_Owned.f_Remove(Key); } // W
-// CHECK-MESSAGES: :[[@LINE-1]]:95: warning: 'mp_Owned' is declared to lose entries only in Destroy and by the calls that added them, but it loses or moves entries by 'f_Remove' here by a key that isn't proven the fresh key this call added the entry by; declare the key where it crosses a boundary DMibActorEntryKey(mp_Owned) (names rule N5)
+// CHECK-MESSAGES: :[[@LINE-1]]:95: warning: 'mp_Owned' is declared to lose entries only in Destroy and by the calls that added them, but it loses or moves entries by 'f_Remove' here by a key that isn't proven the fresh key this call added the entry by; declare the key where it crosses a boundary DMibActorEntryKey(mp_Owned); that declaration isn't checked: what is given to it must be the key of an entry that this code added (names rule N5)
 	// Made fresh for one collection, added to another.
 	void f_RepointedBefore() { auto Key = fg_RandomID(mp_pCur->m_Owned); mp_pCur = mp_pOther; mp_pCur->m_Owned[Key]; mp_pCur->m_Owned.f_Remove(Key); } // W
-// CHECK-MESSAGES: :[[@LINE-1]]:115: warning: 'm_Owned' is declared to lose entries only in Destroy and by the calls that added them, but it loses or moves entries by 'f_Remove' here by a key that isn't proven the fresh key this call added the entry by; declare the key where it crosses a boundary DMibActorEntryKey(m_Owned) (names rule N5)
+// CHECK-MESSAGES: :[[@LINE-1]]:115: warning: 'm_Owned' is declared to lose entries only in Destroy and by the calls that added them, but it loses or moves entries by 'f_Remove' here by a key that isn't proven the fresh key this call added the entry by; declare the key where it crosses a boundary DMibActorEntryKey(m_Owned); that declaration isn't checked: what is given to it must be the key of an entry that this code added (names rule N5)
 	// A helper whose declared type reaches the actor, changeably.
 	void f_HelperStep() { auto Key = fg_RandomID(mp_pCur->m_Owned); mp_pCur->m_Owned[Key]; fg_Step(mp_Helper); mp_pCur->m_Owned.f_Remove(Key); } // W
-// CHECK-MESSAGES: :[[@LINE-1]]:109: warning: 'm_Owned' is declared to lose entries only in Destroy and by the calls that added them, but it loses or moves entries by 'f_Remove' here by a key that isn't proven the fresh key this call added the entry by; declare the key where it crosses a boundary DMibActorEntryKey(m_Owned) (names rule N5)
+// CHECK-MESSAGES: :[[@LINE-1]]:109: warning: 'm_Owned' is declared to lose entries only in Destroy and by the calls that added them, but it loses or moves entries by 'f_Remove' here by a key that isn't proven the fresh key this call added the entry by; declare the key where it crosses a boundary DMibActorEntryKey(m_Owned); that declaration isn't checked: what is given to it must be the key of an entry that this code added (names rule N5)
 	// The answers by declaration: a const member function, a reference to const.
 	void f_HelperLook() { auto Key = fg_RandomID(mp_pCur->m_Owned); mp_pCur->m_Owned[Key]; mp_Helper.f_Look(); mp_pCur->m_Owned.f_Remove(Key); } // C
 	void f_HelperGivenConst() { auto Key = fg_RandomID(mp_pCur->m_Owned); mp_pCur->m_Owned[Key]; fg_Look(mp_Helper); mp_pCur->m_Owned.f_Remove(Key); } // C

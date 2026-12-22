@@ -118,7 +118,7 @@ namespace NA82Subscribe
 				{
 					auto &Internal = *mp_pInternal;
 					Internal.m_Owned.f_Remove(Key); // W: the call's own fresh key, the pimpl unchanged [switch R3 section 5 / D3]
-// CHECK-MESSAGES: :[[@LINE-1]]:6: warning: 'm_Owned' is declared to lose entries only in Destroy and by the calls that added them, but it loses or moves entries by 'f_Remove' here by the fresh key a closure that can run later captured; declare the captured key DMibActorEntryKey(m_Owned) (names rule N5)
+// CHECK-MESSAGES: :[[@LINE-1]]:6: warning: 'm_Owned' is declared to lose entries only in Destroy and by the calls that added them, but it loses or moves entries by 'f_Remove' here by the fresh key a closure that can run later captured; declare the variable it captures DMibActorEntryKey(m_Owned); that declaration isn't checked: what is given to it must be the key of an entry that this code added (names rule N5)
 					co_return {};
 				}
 			;
@@ -131,7 +131,7 @@ namespace NA82Subscribe
 			auto Subscription = g_ActorSubscription / [this, Key]() -> TCFuture<void>
 				{
 					mp_pInternal->m_Owned.f_Remove(Key); // W: the pimpl replaced below before it runs
-// CHECK-MESSAGES: :[[@LINE-1]]:{{[0-9]+}}: warning: 'm_Owned' is declared to lose entries only in Destroy and by the calls that added them, but it loses or moves entries by 'f_Remove' here by the fresh key a closure that can run later captured; declare the captured key DMibActorEntryKey(m_Owned) (names rule N5)
+// CHECK-MESSAGES: :[[@LINE-1]]:{{[0-9]+}}: warning: 'm_Owned' is declared to lose entries only in Destroy and by the calls that added them, but it loses or moves entries by 'f_Remove' here by the fresh key a closure that can run later captured; declare the variable it captures DMibActorEntryKey(m_Owned); that declaration isn't checked: what is given to it must be the key of an entry that this code added (names rule N5)
 					co_return {};
 				}
 			;

@@ -27,7 +27,7 @@ struct CApp : CPhaseActor
 		mp_pInternal->m_Owned[Key];
 		co_await fg_Dispatch([] {});
 		mp_pInternal->m_Owned.f_Remove(Key); // W [switch R3 section 5 and section 10]
-// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'm_Owned' is declared to lose entries only in Destroy and by the calls that added them, but it loses or moves entries by 'f_Remove' here by a key that isn't proven the fresh key this call added the entry by; declare the key where it crosses a boundary DMibActorEntryKey(m_Owned) (names rule N5)
+// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'm_Owned' is declared to lose entries only in Destroy and by the calls that added them, but it loses or moves entries by 'f_Remove' here by a key that isn't proven the fresh key this call added the entry by; declare the key where it crosses a boundary DMibActorEntryKey(m_Owned); that declaration isn't checked: what is given to it must be the key of an entry that this code added (names rule N5)
 		co_return 0;
 	}
 	// (The real-code audit's A20 AuthActor :50, seen once the owner's access gives the owned object: a `co_return`
@@ -50,7 +50,7 @@ struct CApp : CPhaseActor
 		mp_pInternal = {}; // W: replaces the pimpl
 // CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'm_Owned' is declared to lose entries only in Destroy, but what holds it is ended by its owner's reset here without the authority of those phases on its own object (names rule N2)
 		mp_pInternal->m_Owned.f_Remove(Key); // W
-// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'm_Owned' is declared to lose entries only in Destroy and by the calls that added them, but it loses or moves entries by 'f_Remove' here by a key that isn't proven the fresh key this call added the entry by; declare the key where it crosses a boundary DMibActorEntryKey(m_Owned) (names rule N5)
+// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'm_Owned' is declared to lose entries only in Destroy and by the calls that added them, but it loses or moves entries by 'f_Remove' here by a key that isn't proven the fresh key this call added the entry by; declare the key where it crosses a boundary DMibActorEntryKey(m_Owned); that declaration isn't checked: what is given to it must be the key of an entry that this code added (names rule N5)
 		co_return 0;
 	}
 };

@@ -75,7 +75,7 @@ struct CApp : CPhaseActor
 			mp_pOwned = {}; // W: the owner's reset ends what it owns (N2)
 // CHECK-MESSAGES: :[[@LINE-1]]:4: warning: 'm_M' is declared to lose entries only in Destroy, but what holds it is ended by its owner's reset here without the authority of those phases on its own object (names rule N2)
 			(void)mp_pOwned->m_M.f_Remove(K); // W: the owner is replaced between
-// CHECK-MESSAGES: :[[@LINE-1]]:10: warning: 'm_M' is declared to lose entries only in Destroy and by the calls that added them, but it loses or moves entries by 'f_Remove' here by a key that isn't proven the fresh key this call added the entry by; declare the key where it crosses a boundary DMibActorEntryKey(m_M) (names rule N5)
+// CHECK-MESSAGES: :[[@LINE-1]]:10: warning: 'm_M' is declared to lose entries only in Destroy and by the calls that added them, but it loses or moves entries by 'f_Remove' here by a key that isn't proven the fresh key this call added the entry by; declare the key where it crosses a boundary DMibActorEntryKey(m_M); that declaration isn't checked: what is given to it must be the key of an entry that this code added (names rule N5)
 		};
 	}
 	void f_LeavesOther()
@@ -83,7 +83,7 @@ struct CApp : CPhaseActor
 		mp_fKept = [this]
 		{
 			auto K = fg_RandomID(mp_pOwned->m_M); (void)mp_pOwned->m_M[K]; (void)mp_pOwned2->m_M.f_Remove(K); // W: another owner's collection
-// CHECK-MESSAGES: :[[@LINE-1]]:73: warning: 'm_M' is declared to lose entries only in Destroy and by the calls that added them, but it loses or moves entries by 'f_Remove' here by a key that isn't proven the fresh key this call added the entry by; declare the key where it crosses a boundary DMibActorEntryKey(m_M) (names rule N5)
+// CHECK-MESSAGES: :[[@LINE-1]]:73: warning: 'm_M' is declared to lose entries only in Destroy and by the calls that added them, but it loses or moves entries by 'f_Remove' here by a key that isn't proven the fresh key this call added the entry by; declare the key where it crosses a boundary DMibActorEntryKey(m_M); that declaration isn't checked: what is given to it must be the key of an entry that this code added (names rule N5)
 		};
 	}
 	// D24 in a default member initializer: it is the constructors' code, so the own object has authority there.
