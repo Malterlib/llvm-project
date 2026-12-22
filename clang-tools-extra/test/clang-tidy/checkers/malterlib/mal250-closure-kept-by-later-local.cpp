@@ -63,6 +63,7 @@ void fg_HolderFirst(int _Flags)
 	auto fColor = [&](int _S) { return fg_Color(_S, _Flags); };
 // CHECK-MESSAGES: :[[@LINE-1]]:17: warning: '_Flags' ends with its scope, but a view of it (its address, a reference to it or to {{.*}}
 	Checks.f_Insert([&fColor] { fColor(1); }); // W: the holder is declared before the closure it captures
+// CHECK-MESSAGES: :[[@LINE-1]]:20: warning: 'fColor' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that capture{{.*}}
 }
 void fg_Global(int _Flags)
 {
@@ -85,7 +86,7 @@ void fg_EnclosingScope(int _Flags)
 		auto fColor = [&](int _S) { return fg_Color(_S, _Flags); };
 // CHECK-MESSAGES: :[[@LINE-1]]:18: warning: '_Flags' ends with its scope, but a view of it (its address, a reference to it or to {{.*}}
 		Checks.f_Insert([&fColor] { fColor(1); }); // W: the holder is in an enclosing scope
-// CHECK-MESSAGES: :[[@LINE-1]]:21: warning: 'fColor' ends with its scope, but what refers to it is kept here in 'Checks', which i{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:21: warning: 'fColor' ends with its scope, but a view of it (its address, a reference to it or to {{.*}}
 	}
 }
 CVec fg_Returned(int _Flags)

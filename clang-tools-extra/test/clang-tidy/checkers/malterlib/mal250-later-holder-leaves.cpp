@@ -3,8 +3,8 @@
 // A local object that keeps a closure keeps it no longer than itself only while the closure stays in it. What it keeps leaves by
 // more than a copy of its own name: a member of it copied or moved out, what a call gives of it by its declaration, another name
 // of it (a reference, a pointer, a structured binding) or a call that is given it and what is outside by reference (a swap). What
-// is only read, called, copied into a local that ends no later, or lent to a reference to const stays. A pointer variable isn't
-// the object it points to. W: reported, C: clean.
+// is only read, called or copied into a local that ends no later stays; lent to an undeclared parameter it leaves
+// (R86). A pointer variable isn't the object it points to. W: reported, C: clean.
 #include "malterlib-actor-phase.h"
 #include "malterlib-concurrency.h"
 struct CD { int m_V = 0; };
@@ -86,12 +86,16 @@ void fg_Reseated() { CD L; CVec C; CVec *p = &C; p = &g_Vec; p->f_Insert([&] { (
 // CHECK-MESSAGES: :[[@LINE-2]]:75: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a par{{.*}}
 void fg_Stays() { CD L; CVec C; C.f_Insert([&] { (void)L; }); C.m_f(); g_n = C.m_n + C.f_GetLen(); } // C
 void fg_CalledThroughPart() { CD L; CVec C; C.f_Insert([&] { (void)L; }); if (C.f_First()) C.f_First()(); } // C
-void fg_ReferenceStays() { CD L; CVec C; C.f_Insert([&] { (void)L; }); CVec &r = C; r.m_f(); fg_Look(r); } // C
+void fg_ReferenceStays() { CD L; CVec C; C.f_Insert([&] { (void)L; }); CVec &r = C; r.m_f(); fg_Look(r); } // W known false (R86): to const, undeclared
+// CHECK-MESSAGES: :[[@LINE-1]]:54: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that captures it){{.*}}
 void fg_PointerToLocal() { CD L; CVec C; CVec *p = &C; p->f_Insert([&] { (void)L; }); } // C: what it points to is the later local
 void fg_LocalCopy() { CD L; CVec C; C.f_Insert([&] { (void)L; }); CFo F = C.m_f; F(); } // C: the copy ends first
-void fg_SwappedLocal() { CD L; CVec C; C.f_Insert([&] { (void)L; }); CVec D; fg_Exchange2(C, D); C.f_Swap(D); } // C: both end before L
-void fg_Lent() { CD L; CVec C; C.f_Insert([&] { (void)L; }); fg_Look(C); fg_LookFo(C.m_f); g_Vec.f_Append(C); } // C: to references to const
-void fg_Filled() { CD L; CVec C; C.f_Insert([&] { (void)L; }); fg_Fill(C); } // C: given nothing else that could take it (the stated limit of parameters that aren't const)
+void fg_SwappedLocal() { CD L; CVec C; C.f_Insert([&] { (void)L; }); CVec D; fg_Exchange2(C, D); C.f_Swap(D); } // W known false (R86): both end before L, but fg_Exchange2 isn't declared a swap
+// CHECK-MESSAGES: :[[@LINE-1]]:52: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that captures it){{.*}}
+void fg_Lent() { CD L; CVec C; C.f_Insert([&] { (void)L; }); fg_Look(C); fg_LookFo(C.m_f); g_Vec.f_Append(C); } // W known false (R86): to references to const, undeclared
+// CHECK-MESSAGES: :[[@LINE-1]]:44: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that captures it){{.*}}
+void fg_Filled() { CD L; CVec C; C.f_Insert([&] { (void)L; }); fg_Fill(C); } // W known false (R86): a changeable reference, undeclared
+// CHECK-MESSAGES: :[[@LINE-1]]:46: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that captures it){{.*}}
 void fg_MemberHolder() { CD L; CHas H; H.m_Vec.f_Insert([&] { (void)L; }); g_n = H.m_n; } // C: a member of the later local
 void fg_MemberHolderOut() { CD L; CHas H; H.m_Vec.f_Insert([&] { (void)L; }); g_Vec = H.m_Vec; } // W
 // CHECK-MESSAGES: :[[@LINE-1]]:61: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a par{{.*}}

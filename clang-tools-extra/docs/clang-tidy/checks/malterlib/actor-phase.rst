@@ -2202,7 +2202,11 @@ rules of the checks analyse such a function as they do without this rule.
    by value, what that object designates, a closure what it captures). A
    temporary result used within the full expression keeps it no longer; a
    local holder is judged by what is done with it; stored, returned or given
-   to a keeping parameter, the argument is kept there. A closure given so
+   to a keeping parameter, the argument is kept there. The holder keeps
+   it local while it is only called on, compared, read, swapped with another
+   local that does, or given to a parameter that runs it in place or is
+   declared ``DMibNotGivenBack``, and ends before what the argument refers to;
+   given to any other parameter, to const too, what it holds can be taken out. A closure given so
    doesn't leave by that alone: ``fg_GetLambdaExpression([&] { ... })`` used
    in the assertion's full expression keeps nothing. A result awaited
    (``auto Scope = co_await fg_OnResume([&] { ... });``) is followed into
@@ -2359,14 +2363,19 @@ rules of the checks analyse such a function as they do without this rule.
    local (a swap before it) takes nothing of it out. It leaves when the local, a part of it, or what a call gives of it
    by its declaration is returned, thrown, moved, copied into anything but a
    local that ends no later, or kept by a call, when a call that is given the
-   local by a reference or pointer that isn't to const is given something
-   outside the function in the same way (a swap), and when any of that is done
+   local by a member function or a swap is given something outside the
+   function by a reference or pointer that isn't to const, and when any of that is done
    through another name of it (a reference, a pointer, a structured binding,
    the parameter of a closure of the function that is given it); of the object
    of a const member function too, which can write what it holds into what it
-   is given. What a call through a function pointer gives may be anything of
-   the local, given to it by a reference or pointer that isn't to const. Read, called, or lent to a function's reference or pointer to
-   const, it stays. An array of pointers isn't what its elements point to. A
+   is given; and when it is given to a call that doesn't declare what it does
+   with it, by a changeable reference or pointer, or to const, where what it
+   holds can be copied out: a function, a constructor (what is made of it can
+   use it as long as it lives), a call through a function pointer or a pointer
+   to member. In a function that calls one that can return twice (``setjmp``)
+   every use counts as reachable. It stays while it is only read, compared,
+   called, or given to a parameter that runs it in place or is declared
+   ``DMibNotGivenBack``. An array of pointers isn't what its elements point to. A
    pointer variable isn't the object it points to: a closure kept through a
    pointer to anything but a local leaves.
 

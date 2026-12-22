@@ -10867,11 +10867,10 @@ bool runsAtScopeEnd(const LambdaExpr *Lambda, ASTContext &Context) {
 
 bool localOwnerStaysLocal(const VarDecl *Owner, ASTContext &Context);
 
-/// The local object that keeps \p Lambda (keptByLocalObject), or null; whether
-/// a part of it does in \p Holds.
+/// The local object that keeps \p Lambda (keptByLocalObject), itself or a part
+/// of it, or null.
 static const VarDecl *localKeepingObject(const Expr *Lambda,
-                                         ASTContext &Context,
-                                         EHolds *Holds = nullptr) {
+                                         ASTContext &Context) {
   if (!Lambda)
     return nullptr;
   auto LocalObject = [&](const Expr *Object) -> const VarDecl * {
@@ -10900,11 +10899,7 @@ static const VarDecl *localKeepingObject(const Expr *Lambda,
       }
     // (Not a pointer variable, which is no holder: what it points to, when
     // that is a local's own storage.)
-    bool bPart = false;
-    const VarDecl *Local = localObjectOf(Object, Context, &bPart);
-    if (Holds)
-      *Holds = bPart ? EHolds::KeptInPart : EHolds::Kept;
-    return Local;
+    return localObjectOf(Object, Context);
   };
   TraversalKindScope AsIs(Context, TK_AsIs);
   DynTypedNode Node = DynTypedNode::create(*Lambda);
@@ -11081,13 +11076,9 @@ static bool capturesOutlive(const LambdaExpr *Lambda, const VarDecl *Keeper,
 bool keptByLocalObject(const LambdaExpr *Lambda, ASTContext &Context) {
   // (A local that is returned, moved from, copied into another object or
   // assigned to keeps it beyond the function.)
-  EHolds Holds = EHolds::Kept;
-  const VarDecl *Keeper = localKeepingObject(Lambda, Context, &Holds);
-  if (!Keeper || !holderStaysLocal(Keeper, Context, Holds, Lambda))
-    return false;
-  // (A part of a local ends with it: not after what the closure refers to,
-  // 7.5.2.)
-  return Holds != EHolds::KeptInPart ||
+  const VarDecl *Keeper = localKeepingObject(Lambda, Context);
+  // (And it ends before what the closure refers to, 7.5.2.)
+  return Keeper && holderStaysLocal(Keeper, Context, EHolds::Kept, Lambda) &&
          capturesOutlive(Lambda, Keeper, Context);
 }
 
@@ -11538,7 +11529,6 @@ struct CInPlaceUse {
   /// is accepted when that object is destroyed before the closure named is
   /// and stays local.
   const VarDecl *KeptBy = nullptr;
-  EHolds KeptHow = EHolds::Kept;
   /// The name given to it.
   const Expr *KeptAt = nullptr;
   /// The closures written in the body the name is declared in whose body or
@@ -11560,7 +11550,7 @@ struct CInPlaceOfFunction {
   /// Of each closure given to a keeping parameter of a LOCAL object
   /// (keptByLocalObject): that object, which ends no later than a local
   /// declared before it.
-  llvm::DenseMap<const LambdaExpr *, std::pair<const VarDecl *, EHolds>> KeptBy;
+  llvm::DenseMap<const LambdaExpr *, const VarDecl *> KeptBy;
   /// Of each closure held by a local (EInPlaceHolder::Local), the local
   /// variables that are names of it: the one it initializes or is assigned
   /// to, and each one a name of it is assigned to (closureHolders).
@@ -11791,15 +11781,14 @@ static bool givenToKeepingFunctionOfTemporary(const Expr *Name,
 
 bool localsHoldingClosure(const LambdaExpr *Lambda, ASTContext &Context,
                           llvm::SmallVectorImpl<const VarDecl *> &Out) {
-  EHolds Holds = EHolds::Kept;
-  const VarDecl *Keeper = localKeepingObject(Lambda, Context, &Holds);
+  const VarDecl *Keeper = localKeepingObject(Lambda, Context);
   if (!Keeper)
     return false;
   Out.push_back(Keeper);
   for (unsigned i = 0; i < Out.size(); ++i) {
     llvm::SmallVector<const VarDecl *, 2> CopiedInto;
     // (Where the others are given it isn't one place: every use counts.)
-    if (!holderStaysLocal(Out[i], Context, i == 0 ? Holds : EHolds::Kept,
+    if (!holderStaysLocal(Out[i], Context, EHolds::Kept,
                           i == 0 ? Lambda : nullptr, &CopiedInto))
       return false;
     for (const VarDecl *Each : CopiedInto)
@@ -12349,7 +12338,7 @@ static CInPlaceOfFunction inPlaceOf(const FunctionDecl *Function,
         Use.bAccepted = true;
       if (!Use.bAccepted)
         if (const VarDecl *Keeper =
-                localKeepingObject(E, Context, &Use.KeptHow)) {
+                localKeepingObject(E, Context)) {
           Use.bAccepted = true;
           Use.KeptBy = Keeper;
           Use.KeptAt = E;
@@ -12413,9 +12402,8 @@ static CInPlaceOfFunction inPlaceOf(const FunctionDecl *Function,
     if (Holder == EInPlaceHolder::GivenToClosure)
       Result.GivenTo[Lambda] = calleeClosureVariable(Lambda, Context);
     if (Holder == EInPlaceHolder::None)
-      if (EHolds Holds = EHolds::Kept;
-          const VarDecl *Keeper = localKeepingObject(Lambda, Context, &Holds))
-        Result.KeptBy[Lambda] = {Keeper, Holds};
+      if (const VarDecl *Keeper = localKeepingObject(Lambda, Context))
+        Result.KeptBy[Lambda] = Keeper;
     Result.Referred[Lambda] = Holder == EInPlaceHolder::GivenToResult;
     if (Holder == EInPlaceHolder::None ||
         Holder == EInPlaceHolder::GivenToResult ||
@@ -12484,7 +12472,7 @@ static CInPlaceOfFunction inPlaceOf(const FunctionDecl *Function,
                    (!Use.GivenTo || GivenToInPlaceClosure(Use.GivenTo)) &&
                    (!Use.KeptBy ||
                     (holderEndsBefore(Use.KeptBy, Held, Context) &&
-                     holderStaysLocal(Use.KeptBy, Context, Use.KeptHow,
+                     holderStaysLocal(Use.KeptBy, Context, EHolds::Kept,
                                       Use.KeptAt))) &&
                    llvm::none_of(Use.Within, [&](const LambdaExpr *Within) {
                      if (Result.InPlace.lookup(Within) ||
@@ -12494,9 +12482,9 @@ static CInPlaceOfFunction inPlaceOf(const FunctionDecl *Function,
                      // than what is named: nothing it keeps outlives it.)
                      const auto Keeper = Result.KeptBy.find(Within);
                      return !(Keeper != Result.KeptBy.end() &&
-                              holderEndsBefore(Keeper->second.first, Held, Context) &&
-                              holderStaysLocal(Keeper->second.first, Context,
-                                               Keeper->second.second, Within));
+                              holderEndsBefore(Keeper->second, Held, Context) &&
+                              holderStaysLocal(Keeper->second, Context,
+                                               EHolds::Kept, Within));
                    });
           });
       if (bAccepted)

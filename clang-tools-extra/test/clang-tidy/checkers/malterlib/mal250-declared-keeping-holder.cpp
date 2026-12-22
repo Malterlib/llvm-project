@@ -45,7 +45,8 @@ void fg_HolderFirst(int _Value)
 {
 	CVecK Checks;
 	int Local = _Value;
-	Checks.f_Insert([&] { (void)Local; }); // C (not reported, as before: the vector filled later only holds it; a holder that runs it when destroyed is judged where it is made)
+	Checks.f_Insert([&] { (void)Local; }); // W: the holder is declared before what it holds, and ends after it (R86)
+// CHECK-MESSAGES: :[[@LINE-1]]:19: warning: 'Local' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that captures{{.*}}
 }
 void fg_MakeActive(void const *_p);
 void fg_Keeper(DMibKeepsArgument void const *_p);

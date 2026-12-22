@@ -14,6 +14,7 @@
 #include "CoroutineUtils.h"
 #include "FlowLowering.h"
 #include "FlowRules.h"
+#include "NamingUtils.h"
 #include "OncePerTypeVisitor.h"
 #include "StorageModel.h"
 #include "clang/AST/ExprCXX.h"
@@ -36,6 +37,9 @@ struct CLocalHolders {
   struct CFlowOfBody {
     const FunctionDecl *Of = nullptr;
     std::unique_ptr<CFG> pGraph;
+    /// Whether it calls a function that can return twice (setjmp): the graph
+    /// has no way back to that call.
+    bool bReturnsTwice = false;
     llvm::DenseMap<const Stmt *, std::pair<const CFGBlock *, unsigned>> At;
   } Flow;
   llvm::DenseMap<const void *, bool> CanHoldKept;
@@ -245,8 +249,7 @@ const Expr *unwrapped(const Expr *E, bool &bLoaded) {
   return E;
 }
 
-const VarDecl *objectNamedBy(const Expr *Object, ASTContext &Context,
-                             bool *bPart = nullptr) {
+const VarDecl *objectNamedBy(const Expr *Object, ASTContext &Context) {
   for (unsigned Depth = 0; Object && Depth < 24; ++Depth) {
     bool bLoaded;
     Object = unwrapped(Object, bLoaded);
@@ -268,14 +271,10 @@ const VarDecl *objectNamedBy(const Expr *Object, ASTContext &Context,
         const auto *Field = dyn_cast<FieldDecl>(Member->getMemberDecl());
         if (!Field || Field->getType()->isReferenceType())
           return nullptr;
-        if (bPart)
-          *bPart = true;
         Object = Member->getBase();
         continue;
       }
       if (const auto *Element = dyn_cast<ArraySubscriptExpr>(Object)) {
-        if (bPart)
-          *bPart = true;
         Object = Element->getBase();
         continue;
       }
@@ -330,13 +329,25 @@ const FunctionDecl *bodyOf(const Expr *At, const FunctionDecl *Function,
   return nullptr;
 }
 
+/// Whether \p Call can return twice: a function declared `returns_twice`, a
+/// builtin that is (`setjmp`).
+bool returnsTwice(const CallExpr *Call, const ASTContext &Context) {
+  const FunctionDecl *Callee = Call->getDirectCallee();
+  if (!Callee)
+    return false;
+  const unsigned Builtin = Callee->getBuiltinID();
+  return Callee->hasAttr<ReturnsTwiceAttr>() ||
+         (Builtin && Context.BuiltinInfo.isReturnsTwice(Builtin));
+}
+
 /// Whether what \p Holder is given at \p Given can be in it when \p Use is
 /// evaluated: \p Use's full expression can run after it, on some way of the
 /// body's flow that doesn't make the holder anew. Asked of clang's flow graph
 /// (buildGraph, the one a function is lowered from): whether a closure is in
 /// place decides how its maker is lowered, so the lowered form can't be asked.
 /// True when it can't be told: another body (a closure can run at any time
-/// after it is made, and more than once), or no graph.
+/// after it is made, and more than once), no graph, or a body that calls a
+/// function that can return twice.
 bool givenReaches(const Expr *Given, const Expr *Use, const VarDecl *Holder,
                   ASTContext &Context) {
   const FunctionDecl *Function = functionAround(Holder->getDeclContext());
@@ -359,18 +370,22 @@ bool givenReaches(const Expr *Given, const Expr *Use, const VarDecl *Holder,
     Flow.Of = Body;
     Flow.At.clear();
     Flow.pGraph = std::move(pGraph);
+    Flow.bReturnsTwice = false;
     if (Flow.pGraph)
       for (const CFGBlock *Block : *Flow.pGraph) {
         unsigned Index = 0;
         for (const CFGElement &Element : *Block) {
-          if (const auto Statement = Element.getAs<CFGStmt>())
+          if (const auto Statement = Element.getAs<CFGStmt>()) {
             Flow.At.try_emplace(Statement->getStmt(),
                                 std::pair{Block, Index});
+            if (const auto *Call = dyn_cast<CallExpr>(Statement->getStmt()))
+              Flow.bReturnsTwice |= returnsTwice(Call, Context);
+          }
           ++Index;
         }
       }
   }
-  if (!Flow.pGraph)
+  if (!Flow.pGraph || Flow.bReturnsTwice)
     return true;
   const auto From = Flow.At.find(Given);
   if (From == Flow.At.end())
@@ -451,13 +466,6 @@ struct CHolderWalk {
   /// Of variableStays: whether what is followed leaves by a use that isn't
   /// before Since.
   bool bLeavesLater = false;
-  /// Whether the holder, or what it is copied into, is given to an undeclared
-  /// parameter to const (contentGiven): by the name that is followed, and by
-  /// any that isn't before Since.
-  bool bGivenHere = false;
-  bool bGivenToConst = false;
-  /// Whether it is assigned from, or to, another local holder.
-  bool bAssigned = false;
 
   /// Whether a value of \p Type can be what must stay.
   bool carries(QualType Type) const {
@@ -513,15 +521,10 @@ struct CHolderWalk {
       // (What leaves by a use before it was given to it isn't it; unless the
       // use makes another name of the holder, which one after it uses.)
       const bool bOuterLater = bLeavesLater;
-      const bool bOuterGiven = bGivenHere;
       bLeavesLater = false;
-      bGivenHere = false;
       const bool bStays =
           stays(Name, What) || (!bLeavesLater && beforeGiven(Name));
       bLeavesLater = !bStays || bOuterLater;
-      if (bGivenHere && !beforeGiven(Name))
-        bGivenToConst = true;
-      bGivenHere = bOuterGiven;
       return bStays;
     });
   }
@@ -670,17 +673,121 @@ struct CHolderWalk {
     return storedStays(Other, EWhat::Content);
   }
 
-  /// Whether what is given to an undeclared parameter to const of type
-  /// \p Parameter takes out what the holder holds there: the callee is asked
-  /// only whether it keeps the object, not what the object holds (R75). So of
-  /// a holder that keeps it in a part; of one that takes part in an assignment
-  /// between holders that is asked after the walk (bGivenToConst).
-  bool contentGiven(QualType Parameter) {
-    const QualType Pointee = Parameter->getPointeeType();
-    if (!Pointee->isVoidType() && !carries(Pointee))
+  /// What is done with the holder, a part of it or what it holds by giving it
+  /// to a call: the one list of what a call can do with it. Only what a
+  /// declaration or the language says is harmless keeps it local (givenStays);
+  /// everything else leaves.
+  enum class EGiven : uint8_t {
+    /// The object a named member function is called on: a use of the holder
+    /// by its own class.
+    CalledOn,
+    /// To a parameter declared to run it in place.
+    RunInPlace,
+    /// To a parameter declared DMibNotGivenBack, verified in its body.
+    NotGivenBack,
+    /// To a comparison operator, to const.
+    Compared,
+    /// To a swap: with the other object, which must stay too.
+    Swapped,
+    /// Its value (a closure, a function object, a view) to a parameter
+    /// declared to keep it: held by the object that is called on.
+    ValueKept,
+    /// By value: the callee's own copy.
+    ByValue,
+    /// To a parameter to const that nothing of the above is said of: what the
+    /// holder holds can be copied out of it, and no body reports that.
+    ToConst,
+    /// By a changeable reference or pointer, declared to keep it or not.
+    Changeable,
+    /// What can't be told: a variadic argument, the object of a pointer to
+    /// member.
+    Unknown,
+  };
+  static bool comparison(const FunctionDecl *Callee) {
+    switch (Callee ? Callee->getOverloadedOperator() : OO_None) {
+    case OO_EqualEqual:
+    case OO_ExclaimEqual:
+    case OO_Less:
+    case OO_LessEqual:
+    case OO_Greater:
+    case OO_GreaterEqual:
+    case OO_Spaceship:
+      return true;
+    default:
       return false;
-    bGivenHere = true;
-    return Holds == EHolds::KeptInPart;
+    }
+  }
+  /// \p iParameter of \p Callee (null: not told), of type \p Parameter (null:
+  /// none), of the call or construction \p Made; \p bObject: the object.
+  EGiven givenAs(const Expr *Made, const FunctionDecl *Callee,
+                 unsigned iParameter, QualType Parameter, bool bObject) const {
+    if (bObject)
+      return Callee ? EGiven::CalledOn : EGiven::Unknown;
+    if (Parameter.isNull())
+      return EGiven::Unknown;
+    if (Callee && runsInPlaceParameter(Callee, iParameter))
+      return EGiven::RunInPlace;
+    const bool bIndirect =
+        Parameter->isReferenceType() || Parameter->isPointerType();
+    const bool bConst =
+        bIndirect && Parameter->getPointeeType().isConstQualified();
+    // (An object kept itself by a changeable name of it is one that what keeps
+    // it can take the content out of later, a guard's destructor.)
+    if (Callee && keepsArgument(Callee, iParameter) &&
+        (!bIndirect || bConst || Parameter->isRValueReferenceType() ||
+         !keepsArgumentItself(Callee, iParameter)))
+      return EGiven::ValueKept;
+    if (!bIndirect)
+      return EGiven::ByValue;
+    if (Callee && notGivenBackParameter(Callee, iParameter))
+      return EGiven::NotGivenBack;
+    if (bConst)
+      return comparison(Callee) ? EGiven::Compared : EGiven::ToConst;
+    if (const auto *Call = dyn_cast<CallExpr>(Made);
+        Call && swappedArguments(Call).first)
+      return EGiven::Swapped;
+    return EGiven::Changeable;
+  }
+
+  /// Whether what a parameter of type \p Parameter, by reference or pointer,
+  /// is given can't be, or hold, what must stay.
+  bool nothingGiven(QualType Parameter) const {
+    const QualType Pointee = Parameter->getPointeeType();
+    return !Pointee->isVoidType() && !carries(Pointee);
+  }
+
+  /// Of \p Call, a call of a function that calls a closure of this function
+  /// with what it is given (closureCalls): whether \p Given stays by what the
+  /// closure does with the parameters that name it; nothing when it isn't one,
+  /// or gives it to none of them.
+  std::optional<bool> handedOnStays(const CallExpr *Call, const Expr *Given,
+                                    EWhat What) {
+    std::optional<bool> Stays;
+    for (const Expr *Argument : Call->arguments()) {
+      const CXXRecordDecl *Closure =
+          Argument->getType().getNonReferenceType()->getAsCXXRecordDecl();
+      if (Argument == Given || !Closure || !Closure->isLambda())
+        continue;
+      const CXXMethodDecl *Written = Closure->getLambdaCallOperator();
+      if (!Written || !writtenHere(Written))
+        continue;
+      llvm::SmallVector<const CXXMethodDecl *, 2> Operators{Written};
+      if (const FunctionTemplateDecl *Generic =
+              Closure->getDependentLambdaCallOperator()) {
+        Operators.clear();
+        for (const FunctionDecl *Each : snapshotOf(Generic->specializations()))
+          Operators.push_back(cast<CXXMethodDecl>(Each));
+      }
+      for (const CClosureCall &Each : closureCalls(Closure, Context)) {
+        if (Each.Site != Call)
+          continue;
+        for (const CXXMethodDecl *Operator : Operators)
+          for (const ParmVarDecl *Parameter : Operator->parameters())
+            if (argumentOf(Each, Parameter) == Given)
+              Stays = Stays.value_or(true) && variableStays(Parameter, What);
+      }
+    }
+    return Stays;
   }
 
   /// Whether what \p Callee, called or constructing by \p Made, is given as
@@ -703,22 +810,40 @@ struct CHolderWalk {
       return QualType();
     };
     const QualType Parameter = ParameterOf(iOperand);
+    const EGiven Given =
+        givenAs(Made, Callee, bObject ? 0 : iOperand - Offset, Parameter, bObject);
     // What it is made: of a constructor the object.
     if (Construct) {
-      if (Holds == EHolds::Ownership)
-        return !Construct->getConstructor()->isCopyOrMoveConstructor() ||
-               !carries(Construct->getType());
       const CXXConstructorDecl *Constructor = Construct->getConstructor();
-      if (!Constructor->isCopyOrMoveConstructor() &&
-          !keepsArgument(Callee, iOperand) && !Parameter.isNull() &&
-          (Parameter->isReferenceType() || Parameter->isPointerType()) &&
-          Parameter->getPointeeType().isConstQualified())
-        return !contentGiven(Parameter);
+      if (Holds == EHolds::Ownership)
+        return !Constructor->isCopyOrMoveConstructor() ||
+               !carries(Construct->getType());
       // The whole holder copied or moved: another holder.
       if (Constructor->isCopyOrMoveConstructor() && What == EWhat::Object &&
           Context.hasSameUnqualifiedType(Construct->getType(),
                                          Holder->getType()))
         return false;
+      if (!Constructor->isCopyOrMoveConstructor()) {
+        switch (Given) {
+        case EGiven::ToConst:
+        case EGiven::Changeable:
+          // (What is made can use it as long as it lives.)
+          if (!nothingGiven(Parameter)) {
+            bLeavesLater = true;
+            return false;
+          }
+          break;
+        case EGiven::RunInPlace:
+        case EGiven::NotGivenBack:
+        case EGiven::Compared:
+        case EGiven::CalledOn:
+        case EGiven::Swapped:
+        case EGiven::ValueKept:
+        case EGiven::ByValue:
+        case EGiven::Unknown:
+          break;
+        }
+      }
       return !carries(Construct->getType()) || stays(Construct, EWhat::Content);
     }
     // A closure of this function: its parameter is another name of what the
@@ -728,51 +853,55 @@ struct CHolderWalk {
       if (const ParmVarDecl *Alias = Callee->getParamDecl(iOperand - Offset);
           Callee->getBody() && writtenHere(Method))
         return variableStays(Alias, What);
-    if (bObject) {
-      if (What != EWhat::Content && releasesOwned(Callee))
-        return false;
-    } else if (Callee && runsInPlaceParameter(Callee, iOperand - Offset))
+    // Handed on to such a closure by what calls it (`std::invoke(f, Holder)`):
+    // the same, of each parameter that is given it.
+    if (const auto *Call = dyn_cast<CallExpr>(Made); Call && !bObject)
+      if (const std::optional<bool> Stays =
+              handedOnStays(Call, Operands[iOperand], What))
+        return *Stays;
+    if (bObject && What != EWhat::Content && releasesOwned(Callee))
+      return false;
+    if (Given == EGiven::RunInPlace)
       return true;
-    else if (Holds != EHolds::Ownership && Callee &&
-               keepsArgument(Callee, iOperand - Offset)) {
-      // Kept by the object it is called on; by nothing but the call of a free
-      // function (what it gives ends with the expression, or it leaves).
+    // Kept by the object it is called on; by nothing but the call of a free
+    // function (what it gives ends with the expression, or it leaves).
+    if (Given == EGiven::ValueKept && Holds != EHolds::Ownership)
       return bObjectFirst && storedStays(Operands[0], EWhat::Content);
-    }
-    // What the call gives of it.
+    // What the call gives of it: by its declaration; of a callee that isn't
+    // told, anything (R62).
     const QualType Result = Made->getType();
-    // (Of a callee that isn't known, through a function pointer, too: what
-    // can't be told leaves, but for a parameter to const, which is trusted,
-    // R62, R66 Q3.)
-    const bool bToConst =
-        !Parameter.isNull() &&
-        (Parameter->isReferenceType() || Parameter->isPointerType()) &&
-        Parameter->getPointeeType().isConstQualified();
-    const bool bGives = Callee ? givesArgumentBack(Callee, iOperand) ||
-                                     !givesNothingBack(Callee, iOperand)
-                               : !bToConst;
+    const bool bGives = !Callee || givesArgumentBack(Callee, iOperand) ||
+                        !givesNothingBack(Callee, iOperand);
     if (bGives && carries(Result) &&
         !stays(Made, valueOf(What, Result, Made->isGLValue())))
       return false;
-    // What it is lent as, by its type: to what is const it is only read.
-    bool bConst = false;
-    if (bObject)
-      bConst = Method && (Method->isConst() || Method->isStatic());
-    else {
-      if (Parameter.isNull())
-        return Holds == EHolds::Ownership;
-      // (By value: the function's own copy of what it holds.)
-      if (!Parameter->isReferenceType() && !Parameter->isPointerType())
-        return !carries(Parameter);
-      bConst = Parameter->getPointeeType().isConstQualified();
-      if (!bConst && Parameter->isRValueReferenceType() &&
-          Holds != EHolds::Ownership)
-        return false;
+    switch (Given) {
+    case EGiven::RunInPlace:
+    case EGiven::ValueKept:
+    case EGiven::NotGivenBack:
+    case EGiven::Compared:
+      return true;
+    case EGiven::ByValue:
+      return !carries(Parameter);
+    case EGiven::Changeable:
+      // (To a member function of the holder itself, beside which it was given
+      // what the holder holds: back into it.)
+      if (bObjectFirst && What == EWhat::Content &&
+          objectNamedBy(Operands[0], Context) == Holder)
+        return true;
+      return nothingGiven(Parameter);
+    case EGiven::ToConst:
+      // (An owner lent to const keeps what it owns, 7.6.3.)
+      return Holds == EHolds::Ownership || nothingGiven(Parameter);
+    case EGiven::Unknown:
+      return Holds == EHolds::Ownership;
+    case EGiven::CalledOn:
+    case EGiven::Swapped:
+      break;
     }
-    // (A parameter to const is checked in the callee. The object of a const
-    // member function isn't: it can copy what it holds into another argument.)
-    if (bConst && !bObject)
-      return !contentGiven(Parameter);
+    // What it holds can get into what the call is given besides it. (The
+    // object of a const member function too: it can copy what it holds into
+    // another argument.)
     for (unsigned i = 0; i < Operands.size(); ++i) {
       if (i == iOperand)
         continue;
@@ -1088,9 +1217,6 @@ struct CHolderWalk {
     // An assignment: what its right side holds is stored into its object.
     if (Method && bObjectFirst && Operands.size() == 2 &&
         Method->getOverloadedOperator() == OO_Equal) {
-      if (wholeHolder(E) && objectNamedBy(Operands[0], Context) &&
-          objectNamedBy(Operands[1], Context))
-        bAssigned = true;
       // (The result is the object assigned to: what is done with it.)
       auto ResultStays = [&](EWhat Made) {
         return !carries(Call->getType()) ||
@@ -1127,9 +1253,8 @@ struct CHolderWalk {
 
 } // namespace
 
-const VarDecl *localObjectOf(const Expr *Object, ASTContext &Context,
-                             bool *bPart) {
-  return objectNamedBy(Object, Context, bPart);
+const VarDecl *localObjectOf(const Expr *Object, ASTContext &Context) {
+  return objectNamedBy(Object, Context);
 }
 
 bool holderEndsBefore(const VarDecl *Holder, const ValueDecl *Name,
@@ -1186,12 +1311,7 @@ bool holderStaysLocal(const VarDecl *Holder, ASTContext &Context,
   CHolderWalk Walk{Context, Holder, Holds, pNames,
                    functionAround(Holder->getDeclContext()), CopiedInto};
   Walk.Since = Since;
-  // (An undeclared parameter to const, given a holder that takes part in an
-  // assignment between holders, before or after it: a way out, R75 (a).)
-  const bool bStays =
-      Walk.variableStays(Holder, CHolderWalk::EWhat::Object) &&
-      !(Walk.bGivenToConst &&
-        (Walk.bAssigned || (CopiedInto && !CopiedInto->empty())));
+  const bool bStays = Walk.variableStays(Holder, CHolderWalk::EWhat::Object);
   if (CopiedInto)
     return bStays;
   astCache<CLocalHolders>(Context)

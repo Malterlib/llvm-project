@@ -3,8 +3,8 @@
 // What a later local keeps leaves also through the parameter of a closure of the function that is given it (by reference, by
 // pointer, to const, generic, through a second closure: a parameter is another name of what the call gives), through an array of
 // pointers (what an element points to isn't in the array), through a const member function that is given something outside to
-// write into, and through a call of a function pointer, whose result can be anything it was given (R62). A parameter to const is
-// trusted: it is checked in the function, also through a pointer (R66 Q3). W: reported, C: clean.
+// write into, and through a call of a function pointer, whatever is done with its result (R62, DEFINITION-2 7.5.3a). To a
+// parameter to const too: what it holds can be copied out (R86). W: reported, C: clean.
 #include "malterlib-actor-phase.h"
 #include "malterlib-concurrency.h"
 struct CD { int m_V = 0; };
@@ -37,6 +37,9 @@ void fg_SwapF(CFo &, CFo &);
 void fg_FromConst(CVec const &_v, CVec &_o);
 CFo &fg_Undeclared(CVec &_v);
 CFo fg_UndeclaredConst(CVec const &_v);
+void fg_Leak(CVec &_v);
+void fg_LeakPointer(CVec *_p);
+void fg_LeakMember(CFo &_f);
 // A closure's parameter.
 void fg_Called() { CD L; CVec C; C.f_Insert([&] { (void)L; }); [](CVec &x) { g_f = x.m_f; }(C); } // W
 // CHECK-MESSAGES: :[[@LINE-1]]:46: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a par{{.*}}
@@ -78,15 +81,25 @@ void fg_CopiedToPointer() { CD L; CVec C; C.f_Insert([&] { (void)L; }); C.f_Copy
 // CHECK-MESSAGES: :[[@LINE-1]]:55: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a par{{.*}}
 void fg_CopiedToLocal() { CD L; CVec C; C.f_Insert([&] { (void)L; }); CVec D; C.f_CopyTo(D); } // C
 void fg_Counted(int &o_n) { CD L; CVec C; C.f_Insert([&] { (void)L; }); (void)C.f_Count(o_n); } // C: a number can't hold it
-void fg_LentToConst() { CD L; CVec C; C.f_Insert([&] { (void)L; }); fg_FromConst(C, g_Vec); } // C: the callee is checked
+void fg_LentToConst() { CD L; CVec C; C.f_Insert([&] { (void)L; }); fg_FromConst(C, g_Vec); } // W: it can copy what C holds into the other (R86)
+// CHECK-MESSAGES: :[[@LINE-1]]:51: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that captures it){{.*}}
 // A function pointer.
 void fg_ThroughFunctionPointer() { CD L; CVec C; C.f_Insert([&] { (void)L; }); CFo &(*pf)(CVec &) = &fg_Undeclared; g_f = pf(C); } // W
 // CHECK-MESSAGES: :[[@LINE-1]]:62: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a par{{.*}}
-void fg_ThroughFunctionPointerRead() { CD L; CVec C; C.f_Insert([&] { (void)L; }); CFo &(*pf)(CVec &) = &fg_Undeclared; pf(C)(); } // C
-void fg_ThroughFunctionPointerConst() { CD L; CVec C; C.f_Insert([&] { (void)L; }); CFo (*pf)(CVec const &) = &fg_UndeclaredConst; g_f = pf(C); } // C: a parameter to const is trusted
+void fg_ThroughFunctionPointerRead() { CD L; CVec C; C.f_Insert([&] { (void)L; }); CFo &(*pf)(CVec &) = &fg_Undeclared; pf(C)(); } // W: it leaves by being given, whatever is done with the result (7.5.3a)
+// CHECK-MESSAGES: :[[@LINE-1]]:66: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that captures it){{.*}}
+void fg_ThroughFunctionPointerConst() { CD L; CVec C; C.f_Insert([&] { (void)L; }); CFo (*pf)(CVec const &) = &fg_UndeclaredConst; g_f = pf(C); } // W: to const too, what it holds can be copied out (R86)
+// CHECK-MESSAGES: :[[@LINE-1]]:67: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that captures it){{.*}}
+void fg_ThroughFunctionPointerVoid() { CD L; CVec C; C.f_Insert([&] { (void)L; }); void (*pf)(CVec &) = &fg_Leak; pf(C); } // W
+// CHECK-MESSAGES: :[[@LINE-1]]:66: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that captures it){{.*}}
+void fg_ThroughFunctionPointerAddress() { CD L; CVec C; C.f_Insert([&] { (void)L; }); void (*pf)(CVec *) = &fg_LeakPointer; pf(&C); } // W
+// CHECK-MESSAGES: :[[@LINE-1]]:69: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that captures it){{.*}}
+void fg_ThroughFunctionPointerMember() { CD L; CVec C; C.f_Insert([&] { (void)L; }); void (*pf)(CFo &) = &fg_LeakMember; pf(C.m_f); } // W
+// CHECK-MESSAGES: :[[@LINE-1]]:68: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that captures it){{.*}}
 void fg_ThroughMemberPointer() { CD L; CVec C; C.f_Insert([&] { (void)L; }); CFo &(CVec::*pm)() = &CVec::f_Undeclared; g_f = (C.*pm)(); } // W
 // CHECK-MESSAGES: :[[@LINE-1]]:60: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a par{{.*}}
-void fg_ThroughMemberPointerRead() { CD L; CVec C; C.f_Insert([&] { (void)L; }); CFo &(CVec::*pm)() = &CVec::f_Undeclared; (C.*pm)()(); } // C
+void fg_ThroughMemberPointerRead() { CD L; CVec C; C.f_Insert([&] { (void)L; }); CFo &(CVec::*pm)() = &CVec::f_Undeclared; (C.*pm)()(); } // W
+// CHECK-MESSAGES: :[[@LINE-1]]:64: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that captures it){{.*}}
 // What left before the closure was given to the holder wasn't the closure.
 void fg_SwappedBefore() { CD L; CVec C; fg_Swap2(C, g_Vec); C.f_Insert([&] { (void)L; }); } // C
 void fg_SwappedBeforeAndAfter() { CD L; CVec C; fg_Swap2(C, g_Vec); C.f_Insert([&] { (void)L; }); fg_Swap2(C, g_Vec); } // W

@@ -20,8 +20,6 @@ enum class EHolds {
   /// A closure or a view it was given to keep: whether that stays in it, by
   /// everything that is done with it, a part of it, or another name of it.
   Kept,
-  /// The same, given to a part of it: a member or an element.
-  KeptInPart,
   /// The ownership of what it owns, a shared owner: whether no other owner
   /// is made of it by what is done with it or another name of it.
   Ownership,
@@ -33,7 +31,10 @@ enum class EHolds {
 /// turn: what is returned, thrown, copied or moved out of it (itself, a member,
 /// an element, what a call gives of it by its declaration), assigned to what
 /// isn't a local that ends no later, kept by a call, or exchanged with what a
-/// call is given besides it, leaves. What can't be told leaves.
+/// call is given besides it, leaves. So does the holder given to a call that
+/// doesn't declare what it does with it: by a changeable reference or pointer,
+/// or to const, where what it holds can be copied out. What can't be told
+/// leaves: the uses that keep it local are listed (CHolderWalk::EGiven, stays).
 /// \p Since, when given, is what it is given to keep, where it is written: a
 /// use of the holder that isn't reachable from there takes nothing of it out.
 ///
@@ -48,11 +49,9 @@ bool holderStaysLocal(const VarDecl *Holder, ASTContext &Context,
 /// The local variable whose own storage \p Object is (a glvalue, or a pointer
 /// to it): the variable, a member or an array element of it held by value,
 /// also through a local reference, or a local pointer that is never changed,
-/// to such. \p bPart is set when it is a part, not the variable itself. Null
-/// for anything else: a pointer variable isn't the object it
+/// to such. Null for anything else: a pointer variable isn't the object it
 /// points to.
-const VarDecl *localObjectOf(const Expr *Object, ASTContext &Context,
-                             bool *bPart = nullptr);
+const VarDecl *localObjectOf(const Expr *Object, ASTContext &Context);
 
 /// Whether the local \p Holder is destroyed no later than the local \p Name:
 /// declared after it in the same scope, or in a scope nested in the scope of
