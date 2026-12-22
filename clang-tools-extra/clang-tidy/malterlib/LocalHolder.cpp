@@ -7,6 +7,7 @@
 //===----------------------------------------------------------------------===//
 
 #include "LocalHolder.h"
+#include "ClosureBindings.h"
 #include "ASTSnapshot.h"
 #include "ActorAnnotations.h"
 #include "AnnotationVerifier.h"
@@ -385,13 +386,67 @@ struct CHolderWalk {
            writtenHere(Operator);
   }
 
+  /// Whether every object \p Into names can be told: of a parameter of a
+  /// closure (added to \p Parameters) what each call gives it, in turn.
+  bool placeTold(const Expr *Into,
+                 llvm::SmallVectorImpl<const VarDecl *> &Parameters) {
+    const Expr *Value = withoutKeeping(Into);
+    while (const auto *Member = dyn_cast_or_null<MemberExpr>(Value)) {
+      if (Member->isArrow())
+        return false;
+      Value = withoutKeeping(Member->getBase());
+    }
+    const auto *Named = dyn_cast_or_null<DeclRefExpr>(Value);
+    const auto *Variable = Named ? dyn_cast<VarDecl>(Named->getDecl()) : nullptr;
+    if (!Variable || !Variable->getType()->isReferenceType())
+      return Variable != nullptr;
+    if (llvm::is_contained(Parameters, Variable))
+      return true;
+    const auto *Parameter = dyn_cast<ParmVarDecl>(Variable);
+    if (!Parameter)
+      return Variable->getInit() && placeTold(Variable->getInit(), Parameters);
+    if (!closureParameter(Parameter))
+      return false;
+    Parameters.push_back(Parameter);
+    const auto *Operator = cast<CXXMethodDecl>(Parameter->getDeclContext());
+    const auto Calls = closureCalls(Operator->getParent(), Context);
+    return !Calls.empty() && llvm::all_of(Calls, [&](const CClosureCall &Each) {
+      // (Of a generic closure, a call of another instantiation gives another
+      // parameter.)
+      if (const auto *Called =
+              dyn_cast_or_null<CXXMethodDecl>(Each.Site->getDirectCallee());
+          Called && Called->getParent() == Operator->getParent() &&
+          Called->getCanonicalDecl() != Operator->getCanonicalDecl())
+        return true;
+      const Expr *Given = argumentOf(Each, Parameter);
+      return Given && placeTold(Given, Parameters);
+    });
+  }
+
   /// Whether what is stored into \p Into stays.
   bool storedStays(const Expr *Into, EWhat What) {
-    if (CopiedInto && What == EWhat::Content)
-      if (const VarDecl *Local = objectNamedBy(Into, Context);
-          Local && Local != Holder && !isa<ParmVarDecl>(Local) &&
-          !llvm::is_contained(*CopiedInto, Local))
-        CopiedInto->push_back(Local);
+    if (CopiedInto && What == EWhat::Content) {
+      // (Through the parameters of closures in place, each what its calls
+      // give it; the parameter's own name is followed too.)
+      llvm::SmallVector<const VarDecl *, 2> Locals;
+      llvm::SmallVector<const VarDecl *, 2> Parameters;
+      designatedVariables(Into, /*bPlace=*/true, Context, Locals);
+      if (!Locals.empty() && placeTold(Into, Parameters) &&
+          llvm::all_of(Locals, [](const VarDecl *Each) {
+            return Each->hasLocalStorage() && !isa<ParmVarDecl>(Each);
+          })) {
+        for (const VarDecl *Each : Locals)
+          if (Each != Holder && !llvm::is_contained(*CopiedInto, Each))
+            CopiedInto->push_back(Each);
+        return llvm::all_of(Parameters,
+                            [&](const VarDecl *Each) {
+                              return variableStays(Each, What);
+                            }) &&
+               llvm::all_of(Locals, [&](const VarDecl *Each) {
+                 return Each == Holder || variableStays(Each, What);
+               });
+      }
+    }
     // (A pointer variable too, given another address.)
     const VarDecl *Local = objectNamedBy(Into, Context);
     return Local && (Local == Holder || variableStays(Local, What));
@@ -828,13 +883,19 @@ struct CHolderWalk {
     // An assignment: what its right side holds is stored into its object.
     if (Method && bObjectFirst && Operands.size() == 2 &&
         Method->getOverloadedOperator() == OO_Equal) {
+      // (The result is the object assigned to: what is done with it.)
+      auto ResultStays = [&](EWhat Made) {
+        return !carries(Call->getType()) ||
+               stays(Call, valueOf(Made, Call->getType(), Call->isGLValue()));
+      };
       if (Operands[0] == E)
-        return true;
+        return ResultStays(What);
       if (Operands[1] != E)
         return false;
       if (What == EWhat::Object && wholeHolder(E) && !CopiedInto)
         return false;
-      return storedStays(Operands[0], EWhat::Content);
+      return storedStays(Operands[0], EWhat::Content) &&
+             ResultStays(EWhat::Content);
     }
     const auto *Prototype =
         Callee ? nullptr
