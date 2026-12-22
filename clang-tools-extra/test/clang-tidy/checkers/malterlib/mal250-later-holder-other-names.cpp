@@ -79,7 +79,8 @@ void fg_CopiedTo() { CD L; CVec C; C.f_Insert([&] { (void)L; }); C.f_CopyTo(g_Ve
 // CHECK-MESSAGES: :[[@LINE-1]]:48: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that captures it){{.*}}
 void fg_CopiedToPointer() { CD L; CVec C; C.f_Insert([&] { (void)L; }); C.f_CopyTo2(&g_f); } // W
 // CHECK-MESSAGES: :[[@LINE-1]]:55: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that captures it){{.*}}
-void fg_CopiedToLocal() { CD L; CVec C; C.f_Insert([&] { (void)L; }); CVec D; C.f_CopyTo(D); } // C
+void fg_CopiedToLocal() { CD L; CVec C; C.f_Insert([&] { (void)L; }); CVec D; C.f_CopyTo(D); } // W the other local gets its address
+// CHECK-MESSAGES: :[[@LINE-1]]:53: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that captures it){{.*}}
 void fg_Counted(int &o_n) { CD L; CVec C; C.f_Insert([&] { (void)L; }); (void)C.f_Count(o_n); } // C: a number can't hold it
 void fg_LentToConst() { CD L; CVec C; C.f_Insert([&] { (void)L; }); fg_FromConst(C, g_Vec); } // W: it can copy what C holds into the other (R86)
 // CHECK-MESSAGES: :[[@LINE-1]]:51: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that captures it){{.*}}

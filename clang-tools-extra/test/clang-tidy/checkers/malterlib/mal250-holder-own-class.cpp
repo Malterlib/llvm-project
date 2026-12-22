@@ -35,14 +35,16 @@ void a08() { CD L; INW; CV D; C.f_Both(D, g_V); } // W beside a global
 // CHECK-MESSAGES: :[[@LINE-1]]:20: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that captures it){{.*}}
 void a09() { CD L; INW; CV D; C.f_CopyTo(D); auto l = [&] { g_V = D; }; l(); } // W in a closure
 // CHECK-MESSAGES: :[[@LINE-1]]:20: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that captures it){{.*}}
-void a10() { CD L; INW; CV D; C.f_CopyTo(D); D.f_Run(); } // C
+void a10() { CD L; INW; CV D; C.f_CopyTo(D); D.f_Run(); } // W the other local gets its address
+// CHECK-MESSAGES: :[[@LINE-1]]:20: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that captures it){{.*}}
 void a11() { CD L; INW; CV D; for (int i = 0; i < 2; ++i) { g_V = D; C.f_CopyTo(D); } } // W the next round
 // CHECK-MESSAGES: :[[@LINE-1]]:20: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that captures it){{.*}}
 void a12() { CD L; INW; CV D; C.f_CopyTo(D); throw D; } // W
 // CHECK-MESSAGES: :[[@LINE-1]]:20: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that captures it){{.*}}
 void a13(CV &_o) { CD L; INW; C.f_CopyTo(_o); } // W a parameter
 // CHECK-MESSAGES: :[[@LINE-1]]:26: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that captures it){{.*}}
-void a14() { CD L; INW; C.f_CopyC(g_V); } // C the holder is given another's
+void a14() { CD L; INW; C.f_CopyC(g_V); } // W given another object of its class by reference
+// CHECK-MESSAGES: :[[@LINE-1]]:20: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that captures it){{.*}}
 // Visitors.
 void v01() { CD L; INA; CVisD V; C.f_1(V); } // W by an interface
 // CHECK-MESSAGES: :[[@LINE-1]]:20: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that captures it){{.*}}

@@ -103,7 +103,8 @@ void g05() { CD L; CVec C; INS; g_n = fg_Compares(C); } // C declared not to giv
 void g06() { CD L; CVec C; INS; fg_InPlace([&] { C.f_Run(); }); } // C
 void g07() { CD L; CVec C; INS; fg_InPlace([&] { fg_Leak(C); }); } // W
 // CHECK-MESSAGES: :[[@LINE-1]]:28: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that captures it){{.*}}
-void g08() { CD L; CVec C; CVec D; INS; C.f_CopyTo(D); } // C into a local that stays
+void g08() { CD L; CVec C; CVec D; INS; C.f_CopyTo(D); } // W the other local gets its address
+// CHECK-MESSAGES: :[[@LINE-1]]:36: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that captures it){{.*}}
 void g09() { CD L; CVec C; INS; C.f_CopyTo(g_Vec); } // W
 // CHECK-MESSAGES: :[[@LINE-1]]:28: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that captures it){{.*}}
 void g11() { CD L; CVec C; INS; std::invoke([&](CVec &r) { g_Vec = r; }, C); } // W

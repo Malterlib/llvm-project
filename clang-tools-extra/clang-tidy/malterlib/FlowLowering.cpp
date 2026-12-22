@@ -10977,8 +10977,15 @@ static const VarDecl *localKeepingObject(const Expr *Lambda,
 /// ownerNamedBy of an owner that owns it until its scope ends; else null.
 static const VarDecl *owningLocal(const Expr *Value, bool bPlace,
                                   ASTContext &Context) {
-  const VarDecl *Owner = ownerNamedBy(Value, bPlace, Context);
-  return Owner && ownsOneObject(Owner, Context) ? Owner : nullptr;
+  llvm::SmallVector<const CXXRecordDecl *, 2> Through;
+  const VarDecl *Owner = ownerNamedBy(Value, bPlace, Context, Through);
+  return Owner && ownsOneObject(Owner, Context) &&
+                 llvm::all_of(Through,
+                              [&](const CXXRecordDecl *Class) {
+                                return onlyReachedThrough(Owner, Class, Context);
+                              })
+             ? Owner
+             : nullptr;
 }
 
 /// Whether everything the closure \p Lambda refers to by its captures ends

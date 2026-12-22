@@ -5402,8 +5402,17 @@ void CVerification::constParameterKept(const CInstruction &Instruction,
     bFreeKeeps = bKeptItself && !bIntoResult &&
                  (!bObjectKeeps || (Instruction.Op == EOp::Construct &&
                                     neverEnds(Instruction.Target)));
-    if (bCopy)
-      Carried = Copied(Own);
+    if (bCopy) {
+      // (What the object is given later isn't in the copy: the solver's keptBy
+      // has no order.)
+      if (const auto *Given =
+              iOperand < Instruction.OperandSources.size()
+                  ? dyn_cast_or_null<Expr>(Instruction.OperandSources[iOperand])
+                  : nullptr;
+          !copiedByDeclaration(cast<CXXMethodDecl>(Callee)) ||
+          !usedBeforeGiven(Given, Context))
+        Carried = Copied(Own);
+    }
     else if (canReferBack(Parameter->getType().getNonReferenceType(), Context))
       Carried =
           Parameter->getType()->isReferenceType() ? Solver.load(S, Own) : Own;

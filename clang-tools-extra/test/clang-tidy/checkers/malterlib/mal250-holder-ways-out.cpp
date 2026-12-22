@@ -116,4 +116,5 @@ inline void b03() { CD L; CVec C; INS; g_f = fg_RunGives(C.m_f); } // W run in p
 // CHECK-MESSAGES: :[[@LINE-1]]:35: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that captures it){{.*}}
 inline void p01() { CD L; CVec C; INS; g_n = fg_NGBx(C); } // C
 inline void p02() { CD L; CVec C; INS; C.f_Run(); C.f_Get()(); } // C
-inline void p03() { CD L; CVec C; INS; CVec D; C.f_CopyTo(D); D.f_Run(); } // C
+inline void p03() { CD L; CVec C; INS; CVec D; C.f_CopyTo(D); D.f_Run(); } // W the other local gets its address
+// CHECK-MESSAGES: :[[@LINE-1]]:35: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that captures it){{.*}}

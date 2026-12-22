@@ -46,6 +46,17 @@ bool holderStaysLocal(const VarDecl *Holder, ASTContext &Context,
                       llvm::SmallVectorImpl<const VarDecl *> *CopiedInto =
                           nullptr);
 
+/// Whether \p Copy, a constructor or an assignment that copies or moves, is
+/// known by its declaration to copy only values, then and there: one the
+/// compiler makes, of a class all of whose bases and members, at any depth, are
+/// copied so. One that is written, a member's too, can do anything.
+bool copiedByDeclaration(const CXXMethodDecl *Copy);
+
+/// Whether \p Use, an expression that is a local object by its name, comes
+/// before every other use of that object, on every way, and the object is made
+/// with nothing: it can hold nothing yet.
+bool usedBeforeGiven(const Expr *Use, ASTContext &Context);
+
 /// Whether the local owner \p Owner owns one object all its life: it is only
 /// accessed (`*`, `->`, a const member function, a test), by its own name; any
 /// other use may give it another, or take it away.
@@ -54,8 +65,18 @@ bool ownsOneObject(const VarDecl *Owner, ASTContext &Context);
 /// lvalue, designates, or a part of it held by value: by its own access (`*A`,
 /// `A->m_Part`), a member function declared to give a part of what it is
 /// called on, and through local references, and pointers that hold one value.
-/// Null for anything else.
-const VarDecl *ownerNamedBy(const Expr *Value, bool bPlace, ASTContext &Context);
+/// Also what is reached from it by accessors declared `DMibReturnsReachable()`,
+/// as an actor's own object is from the actor: the classes of the objects
+/// these are called on, but the owner's, are added to \p Through
+/// (onlyReachedThrough). Null for anything else.
+const VarDecl *ownerNamedBy(const Expr *Value, bool bPlace, ASTContext &Context,
+                            llvm::SmallVectorImpl<const CXXRecordDecl *> &Through);
+/// Whether the object of the class \p Class that is reached from the local
+/// owner \p Owner is only passed through: const member functions and declared
+/// accessors are called on it, so nothing ends what it leads to. The owner is
+/// neither copied nor given away: another could do that.
+bool onlyReachedThrough(const VarDecl *Owner, const CXXRecordDecl *Class,
+                        ASTContext &Context);
 
 /// Whether \p Parameter refers or points to an object that isn't const and can
 /// hold a closure or a view (R88): declared DMibNotGivenBack, its body is
