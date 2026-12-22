@@ -304,6 +304,9 @@ struct CHolderWalk {
   std::shared_ptr<CNames> pNames;
   /// The function that is walked.
   const FunctionDecl *Function;
+  /// The other locals it is assigned to, whatever their scope (null: one that
+  /// ends later is a way out).
+  llvm::SmallVectorImpl<const VarDecl *> *CopiedInto = nullptr;
   /// What an expression is of the holder.
   enum class EWhat : uint8_t {
     /// A glvalue of it or of a part of it.
@@ -349,7 +352,8 @@ struct CHolderWalk {
     // (What holds a copy of what it keeps ends no later than it.)
     // (A closure's parameter ends with its call.)
     if (What == EWhat::Content && Variable != Holder &&
-        !Variable->isInitCapture() && !isa<ParmVarDecl>(Variable) &&
+        !Variable->isInitCapture() && !closureParameter(Variable) &&
+        !(CopiedInto && llvm::is_contained(*CopiedInto, Variable)) &&
         !holderEndsBefore(Variable, Holder, Context))
       return false;
     if (!Followed.insert({Variable, static_cast<uint8_t>(What)}).second)
@@ -370,8 +374,24 @@ struct CHolderWalk {
     return functionAround(Operator->getParent()->getDeclContext()) == Function;
   }
 
+  /// Whether \p Variable is a parameter of a closure written in the function
+  /// that is walked (one of the function itself ends after its locals).
+  bool closureParameter(const VarDecl *Variable) const {
+    const auto *Operator =
+        isa<ParmVarDecl>(Variable)
+            ? dyn_cast<CXXMethodDecl>(Variable->getDeclContext())
+            : nullptr;
+    return Operator && Operator->getParent()->isLambda() &&
+           writtenHere(Operator);
+  }
+
   /// Whether what is stored into \p Into stays.
   bool storedStays(const Expr *Into, EWhat What) {
+    if (CopiedInto && What == EWhat::Content)
+      if (const VarDecl *Local = objectNamedBy(Into, Context);
+          Local && Local != Holder && !isa<ParmVarDecl>(Local) &&
+          !llvm::is_contained(*CopiedInto, Local))
+        CopiedInto->push_back(Local);
     // (A pointer variable too, given another address.)
     const VarDecl *Local = objectNamedBy(Into, Context);
     return Local && (Local == Holder || variableStays(Local, What));
@@ -812,7 +832,7 @@ struct CHolderWalk {
         return true;
       if (Operands[1] != E)
         return false;
-      if (What == EWhat::Object && wholeHolder(E))
+      if (What == EWhat::Object && wholeHolder(E) && !CopiedInto)
         return false;
       return storedStays(Operands[0], EWhat::Content);
     }
@@ -874,20 +894,24 @@ bool holderEndsBefore(const VarDecl *Holder, const ValueDecl *Name,
 }
 
 bool holderStaysLocal(const VarDecl *Holder, ASTContext &Context,
-                      EHolds Holds) {
+                      EHolds Holds,
+                      llvm::SmallVectorImpl<const VarDecl *> *CopiedInto) {
   if (!Holder || !Holder->hasLocalStorage())
     return false;
   auto &Known =
       astCache<CLocalHolders>(Context).Stays[Holds == EHolds::Kept ? 0 : 1];
-  if (const auto It = Known.find(Holder); It != Known.end())
+  if (const auto It = Known.find(Holder);
+      It != Known.end() && (It->second || !CopiedInto))
     return It->second;
   const auto pNames = namesAround(Holder, Context);
   if (!pNames)
     return false;
   TraversalKindScope AsIs(Context, TK_AsIs);
   CHolderWalk Walk{Context, Holder, Holds, pNames,
-                   functionAround(Holder->getDeclContext())};
+                   functionAround(Holder->getDeclContext()), CopiedInto};
   const bool bStays = Walk.variableStays(Holder, CHolderWalk::EWhat::Object);
+  if (CopiedInto)
+    return bStays;
   astCache<CLocalHolders>(Context)
       .Stays[Holds == EHolds::Kept ? 0 : 1][Holder] = bStays;
   return bStays;

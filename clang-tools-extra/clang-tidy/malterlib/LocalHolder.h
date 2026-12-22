@@ -32,8 +32,14 @@ enum class EHolds {
 /// an element, what a call gives of it by its declaration), assigned to what
 /// isn't a local that ends no later, kept by a call, or exchanged with what a
 /// call is given besides it, leaves. What can't be told leaves.
+///
+/// With \p CopiedInto, what is assigned to another local (in a closure too)
+/// stays also when that one ends later: the walk goes on through its names, and
+/// it is added there for the caller to ask when it ends.
 bool holderStaysLocal(const VarDecl *Holder, ASTContext &Context,
-                      EHolds Holds = EHolds::Kept);
+                      EHolds Holds = EHolds::Kept,
+                      llvm::SmallVectorImpl<const VarDecl *> *CopiedInto =
+                          nullptr);
 
 /// The local variable whose own storage \p Object is (a glvalue, or a pointer
 /// to it): the variable, a member or an array element of it held by value,
