@@ -19,25 +19,40 @@ inline thread_local CV t_V; inline CV g_aV[2]; struct CGl { CV m_v; CV *m_p; CFo
 #define R(N) CV &m_r; N(KA CV &_r) : m_r(_r) {}
 #define PT(N) CV *m_p; N(KA CV &_r) : m_p(&_r) {}
 struct COut { CV m_v; void f_Put(CV const &_v); void f_Look(CV const &_v) const; }; inline COut g_Out; template <typename T> void fg_UndTo(CV *_p, T const &_v); CV fg_Made(CV const &_v); void fg_Count(int &_n, CV const &_v); void fg_Look(CV &_o, DMibNotGivenBack CV const &_v); bool fg_Same(CV const &_a, CV const &_b);
-struct G01 { R(G01) ~G01() { fg_Assign(g_V, m_r); } }; USE(G01) // C|W into a global given changeably (R215 (b))
+struct G01 { R(G01) ~G01() { fg_Assign(g_V, m_r); } }; USE(G01) // C|W into a global given changeably (R215 (b)) (reported as on the pushed head until 7.2.1g: R248)
 // CHECK-MESSAGES-ON: :[[@LINE-1]]:45: warning: 'm_r' can refer to what 'G01' is given to keep only as long as the object lives (DMibKeepsArgument), but here {{.*}}
-struct G02 { R(G02) ~G02() { fg_UndTo(&g_V, m_r); } }; USE(G02) // C|W by its address
+// CHECK-MESSAGES-ON: :[[@LINE-2]]:56: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that c{{.*}}
+struct G02 { R(G02) ~G02() { fg_UndTo(&g_V, m_r); } }; USE(G02) // C|W by its address (reported as on the pushed head until 7.2.1g: R248)
 // CHECK-MESSAGES-ON: :[[@LINE-1]]:45: warning: 'm_r' can refer to what 'G02' is given to keep only as long as the object lives (DMibKeepsArgument), but here {{.*}}
-struct G03 { R(G03) ~G03() { fg_UndTo(g_pV, m_r.m_f); } }; USE(G03) // C|W a part of it
+// CHECK-MESSAGES-ON: :[[@LINE-2]]:56: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that c{{.*}}
+struct G03 { R(G03) ~G03() { fg_UndTo(g_pV, m_r.m_f); } }; USE(G03) // C|W a part of it (reported as on the pushed head until 7.2.1g: R248)
 // CHECK-MESSAGES-ON: :[[@LINE-1]]:45: warning: 'm_r' can refer to what 'G03' is given to keep only as long as the object lives (DMibKeepsArgument), but here {{.*}}
-struct G04 { R(G04) ~G04() { g_Out.f_Put(m_r); } }; USE(G04) // C|W into the global it is called on
+// CHECK-MESSAGES-ON: :[[@LINE-2]]:60: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that c{{.*}}
+struct G04 { R(G04) ~G04() { g_Out.f_Put(m_r); } }; USE(G04) // C|W into the global it is called on (reported as on the pushed head until 7.2.1g: R248)
 // CHECK-MESSAGES-ON: :[[@LINE-1]]:42: warning: 'm_r' can refer to what 'G04' is given to keep only as long as the object lives (DMibKeepsArgument), but here {{.*}}
-struct G05 { R(G05) ~G05() { CV &r = g_V; fg_Assign(r, m_r); } }; USE(G05) // C|W by a local name
+// CHECK-MESSAGES-ON: :[[@LINE-2]]:53: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that c{{.*}}
+struct G05 { R(G05) ~G05() { CV &r = g_V; fg_Assign(r, m_r); } }; USE(G05) // C|W by a local name (reported as on the pushed head until 7.2.1g: R248)
 // CHECK-MESSAGES-ON: :[[@LINE-1]]:56: warning: 'm_r' can refer to what 'G05' is given to keep only as long as the object lives (DMibKeepsArgument), but here {{.*}}
-struct G06 { R(G06) ~G06() { CV D = m_r; fg_Assign(g_V, D); } }; USE(G06) // C|W by a copy
+// CHECK-MESSAGES-ON: :[[@LINE-2]]:67: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that c{{.*}}
+struct G06 { R(G06) ~G06() { CV D = m_r; fg_Assign(g_V, D); } }; USE(G06) // C|W by a copy (reported as on the pushed head until 7.2.1g: R248)
 // CHECK-MESSAGES-ON: :[[@LINE-1]]:57: warning: 'm_r' can refer to what 'G06' is given to keep only as long as the object lives (DMibKeepsArgument), but here {{.*}}
-struct G07 { R(G07) ~G07() { fg_UndTo(&g_V, *m_r.f_Ptr()); } }; USE(G07) // C|W by its pointer getter
+// CHECK-MESSAGES-ON: :[[@LINE-2]]:66: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that c{{.*}}
+struct G07 { R(G07) ~G07() { fg_UndTo(&g_V, *m_r.f_Ptr()); } }; USE(G07) // C|W by its pointer getter (reported as on the pushed head until 7.2.1g: R248)
 // CHECK-MESSAGES-ON: :[[@LINE-1]]:45: warning: 'm_r' can refer to what 'G07' is given to keep only as long as the object lives (DMibKeepsArgument), but here {{.*}}
-struct C08 { R(C08) ~C08() { CV D = fg_Made(m_r); fg_Assign(g_V, D); } }; USE(C08) // C a value that a call gave: not told
-struct C01 { R(C01) ~C01() { fg_UndC(m_r); } }; USE(C01) // C given on alone (R126)
-struct C02 { R(C02) ~C02() { fg_Count(g_n, m_r); } }; USE(C02) // C a number holds none of it
-struct C03 { R(C03) ~C03() { fg_Look(g_V, m_r); } }; USE(C03) // C declared not to give it back
-struct C04 { R(C04) ~C04() { CV D; fg_Assign(D, m_r); } }; USE(C04) // C into a local
-struct C05 { R(C05) ~C05() { fg_Same(g_V, m_r); } }; USE(C05) // C the global by const
-struct C06 { R(C06) ~C06() { g_Out.f_Look(m_r); } }; USE(C06) // C a const member function
-struct C07 { R(C07) ~C07() { fg_Assign(m_r, g_V); } }; USE(C07) // C the other way
+// CHECK-MESSAGES-ON: :[[@LINE-2]]:65: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that c{{.*}}
+struct C08 { R(C08) ~C08() { CV D = fg_Made(m_r); fg_Assign(g_V, D); } }; USE(C08) // C a value that a call gave: not told (reported as on the pushed head until 7.2.1g: R248)
+// CHECK-MESSAGES-ON: :[[@LINE-1]]:75: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that c{{.*}}
+struct C01 { R(C01) ~C01() { fg_UndC(m_r); } }; USE(C01) // C given on alone (R126) (reported as on the pushed head until 7.2.1g: R248)
+// CHECK-MESSAGES-ON: :[[@LINE-1]]:49: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that c{{.*}}
+struct C02 { R(C02) ~C02() { fg_Count(g_n, m_r); } }; USE(C02) // C a number holds none of it (reported as on the pushed head until 7.2.1g: R248)
+// CHECK-MESSAGES-ON: :[[@LINE-1]]:55: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that c{{.*}}
+struct C03 { R(C03) ~C03() { fg_Look(g_V, m_r); } }; USE(C03) // C declared not to give it back (reported as on the pushed head until 7.2.1g: R248)
+// CHECK-MESSAGES-ON: :[[@LINE-1]]:54: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that c{{.*}}
+struct C04 { R(C04) ~C04() { CV D; fg_Assign(D, m_r); } }; USE(C04) // C into a local (reported as on the pushed head until 7.2.1g: R248)
+// CHECK-MESSAGES-ON: :[[@LINE-1]]:60: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that c{{.*}}
+struct C05 { R(C05) ~C05() { fg_Same(g_V, m_r); } }; USE(C05) // C the global by const (reported as on the pushed head until 7.2.1g: R248)
+// CHECK-MESSAGES-ON: :[[@LINE-1]]:54: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that c{{.*}}
+struct C06 { R(C06) ~C06() { g_Out.f_Look(m_r); } }; USE(C06) // C a const member function (reported as on the pushed head until 7.2.1g: R248)
+// CHECK-MESSAGES-ON: :[[@LINE-1]]:54: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that c{{.*}}
+struct C07 { R(C07) ~C07() { fg_Assign(m_r, g_V); } }; USE(C07) // C the other way (reported as on the pushed head until 7.2.1g: R248)
+// CHECK-MESSAGES-ON: :[[@LINE-1]]:56: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that c{{.*}}

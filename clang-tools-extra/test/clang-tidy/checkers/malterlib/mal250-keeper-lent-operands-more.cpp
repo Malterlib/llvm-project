@@ -105,12 +105,15 @@ struct K017 : CActor { DE CMap mp_M; K017() { CG G(F); static_cast<CSinkD &>(g_S
 struct K018 : CActor { DE CMap mp_M; K018() { CG G(F); CSink *q = &g_S; q->f_V(G); } }; // W|W virtual-pointer ctor
 // CHECK-MESSAGES-OFF: :[[@LINE-1]]:52: warning: 'mp_M' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without th{{.*}}
 // CHECK-MESSAGES-ON: :[[@LINE-2]]:52: warning: 'mp_M' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without th{{.*}}
-struct K019 : CActor { DE CMap mp_M; K019() { CG G(TCFunction<void ()>{}); G.f_Add(F); fg_Log2(G, CLogArg{&g_n}); } }; // C|W by-value-number-pointer add
+struct K019 : CActor { DE CMap mp_M; K019() { CG G(TCFunction<void ()>{}); G.f_Add(F); fg_Log2(G, CLogArg{&g_n}); } }; // W|W by-value-number-pointer add (reported as on the pushed head: R249)
 // CHECK-MESSAGES-ON: :[[@LINE-1]]:84: warning: 'mp_M' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without th{{.*}}
-struct K020 : CActor { DE CMap mp_M; K020() { CG G(TCFunction<void ()>{}); G.f_Add(F); fg_OutC(G, g_G); } }; // C|W const-other add
+// CHECK-MESSAGES-OFF: :[[@LINE-2]]:84: warning: 'mp_M' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without th{{.*}}
+struct K020 : CActor { DE CMap mp_M; K020() { CG G(TCFunction<void ()>{}); G.f_Add(F); fg_OutC(G, g_G); } }; // W|W const-other add (reported as on the pushed head: R249)
 // CHECK-MESSAGES-ON: :[[@LINE-1]]:84: warning: 'mp_M' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without th{{.*}}
-struct K021 : CActor { DE CMap mp_M; K021() { CG G(TCFunction<void ()>{}); G.f_Add(F); fg_OutF(G, TCFunction<void (CG const &)>()); } }; // C|W empty-function add
+// CHECK-MESSAGES-OFF: :[[@LINE-2]]:84: warning: 'mp_M' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without th{{.*}}
+struct K021 : CActor { DE CMap mp_M; K021() { CG G(TCFunction<void ()>{}); G.f_Add(F); fg_OutF(G, TCFunction<void (CG const &)>()); } }; // W|W empty-function add (reported as on the pushed head: R249)
 // CHECK-MESSAGES-ON: :[[@LINE-1]]:84: warning: 'mp_M' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without th{{.*}}
+// CHECK-MESSAGES-OFF: :[[@LINE-2]]:84: warning: 'mp_M' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without th{{.*}}
 struct K022 : CActor { DE CMap mp_M; K022() { CG G(TCFunction<void ()>{}); G.f_Add(F); auto l = [&] { auto &r = G; fg_KeepB(^{ fg_Obs(r); }); }; l(); } }; // W|W block-in-closure-reference add
 // CHECK-MESSAGES-OFF: :[[@LINE-1]]:84: warning: 'mp_M' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without th{{.*}}
 // CHECK-MESSAGES-ON: :[[@LINE-2]]:84: warning: 'mp_M' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without th{{.*}}

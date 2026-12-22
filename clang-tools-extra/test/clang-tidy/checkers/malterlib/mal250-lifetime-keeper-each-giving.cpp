@@ -92,10 +92,12 @@ void a15() { CLock L; C1 B; B += USE; } // ? operator
 void a16() { CLock L; C1 B; B.f_Ch(USE).f_Ch(USE); } // ? chain
 // CHECK-MESSAGES: :[[@LINE-1]]:36: warning: 'L' ends with its scope, but a view of it (its address, a re{{.*}}
 // CHECK-MESSAGES: :[[@LINE-2]]:46: warning: 'L' ends with its scope, but a view of it (its address, a re{{.*}}
-void a17() { CLock L; C1 B; (void)B.f_InN(USE, B.f_Num(1)); } // ? asked in its own arguments
+void a17() { CLock L; C1 B; (void)B.f_InN(USE, B.f_Num(1)); } // ? asked in its own arguments (the temporary it is given is kept too, by the declaration)
 // CHECK-MESSAGES: :[[@LINE-1]]:43: warning: 'L' ends with its scope, but a view of it (its address, a re{{.*}}
-void a18() { CLock L; C1 B; (B.f_InC(USE), B.f_Num(1)); } // W comma
+// CHECK-MESSAGES: :[[@LINE-2]]:56: warning: a temporary made in this function ends with its full expression, but a view of it is kept here in 'B', which c{{.*}}
+void a18() { CLock L; C1 B; (B.f_InC(USE), B.f_Num(1)); } // W comma (the temporary it is given is kept too, by the declaration)
 // CHECK-MESSAGES: :[[@LINE-1]]:38: warning: 'L' ends with its scope, but a view of it (its address, a re{{.*}}
+// CHECK-MESSAGES: :[[@LINE-2]]:52: warning: a temporary made in this function ends with its full expression, but a view of it is kept here in 'B', which c{{.*}}
 void a19() { CLock L; C1 B; again: B.f_InC(USE); if (g_b) goto again; } // W? goto
 // CHECK-MESSAGES: :[[@LINE-1]]:44: warning: 'L' ends with its scope, but a view of it (its address, a re{{.*}}
 void a20() { CLock L; C1 B; do { B.f_InC(USE); } while (g_b); } // W? loop
@@ -152,7 +154,8 @@ void b07() {
 // CHECK-MESSAGES: :[[@LINE-1]]:10: warning: 'L' ends with its scope, but a view of it (its address, a re{{.*}}
 }
 void b08() { 
-	CLock L; C1 B; B.f_Num(1);
+	CLock L; C1 B; B.f_Num(1); // (the temporary it is given is kept too, by the declaration)
+// CHECK-MESSAGES: :[[@LINE-1]]:25: warning: a temporary made in this function ends with its full expression, but a view of it is kept here in 'B', which c{{.*}}
 	B.f_InC(USE); // ? called before only
 // CHECK-MESSAGES: :[[@LINE-1]]:10: warning: 'L' ends with its scope, but a view of it (its address, a re{{.*}}
 }

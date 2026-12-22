@@ -14,7 +14,8 @@ struct CD { int m_V = 0; }; using FFn = TCFunction<void ()>; extern bool g_b;
 struct CVec { FFn m_f; CVec(); CVec(CVec const &); CVec &operator = (CVec const &); ~CVec(); template <typename F> void f_Insert(DMibKeepsArgument F &&_f) {} };
 inline CVec g_P; inline FFn g_f;
 #define S CD L; CVec A; CVec &r0 = A; CVec &r1 = g_b ? r0 : r0; CVec D; D.f_Insert([&] { (void)L; }); r1 = D;
-void a01() { S } // C
+void a01() { S } // C (reported as on the pushed head until 7.2.1g: R248)
+// CHECK-MESSAGES-ON: :[[@LINE-1]]:14: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that c{{.*}}
 void a02() { S g_P = A; } // C|W
 // CHECK-MESSAGES-ON: :[[@LINE-1]]:14: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that c{{.*}}
 void a03() { S g_P = r1; } // C|W
@@ -25,10 +26,12 @@ void a05() { S g_f = r1.m_f; } // C|W
 // CHECK-MESSAGES-ON: :[[@LINE-1]]:14: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that c{{.*}}
 void a06() { S CVec E; E = A; g_P = E; } // C|W
 // CHECK-MESSAGES-ON: :[[@LINE-1]]:14: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that c{{.*}}
-void a07() { S CVec E; E = r1; } // C
+void a07() { S CVec E; E = r1; } // C (reported as on the pushed head until 7.2.1g: R248)
+// CHECK-MESSAGES-ON: :[[@LINE-1]]:14: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that c{{.*}}
 void a08() { S CVec E; CVec F; E = A; F = E; g_P = F; } // C|W
 // CHECK-MESSAGES-ON: :[[@LINE-1]]:14: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that c{{.*}}
-void a09() { S CVec E; CVec F; E = A; F = E; } // C
+void a09() { S CVec E; CVec F; E = A; F = E; } // C (reported as on the pushed head until 7.2.1g: R248)
+// CHECK-MESSAGES-ON: :[[@LINE-1]]:14: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that c{{.*}}
 void a10() { CVec Z; { S Z = A; } } // C|W
 // CHECK-MESSAGES-ON: :[[@LINE-1]]:24: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that c{{.*}}
 void a11() { CVec Z; { S CVec E; E = A; Z = E; } } // C|W
@@ -41,7 +44,8 @@ void a14() { S CVec E; auto l = [&](CVec &_x) { _x = A; }; l(E); g_P = E; } // C
 // CHECK-MESSAGES-ON: :[[@LINE-1]]:14: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that c{{.*}}
 void a15() { S static CVec s; s = A; } // C|W
 // CHECK-MESSAGES-ON: :[[@LINE-1]]:14: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that c{{.*}}
-void a16() { S CVec E; E = A; A = E; } // C
+void a16() { S CVec E; E = A; A = E; } // C (reported as on the pushed head until 7.2.1g: R248)
+// CHECK-MESSAGES-ON: :[[@LINE-1]]:14: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that c{{.*}}
 void a17() { S CVec E; E = A; A = E; g_P = E; } // C|W
 // CHECK-MESSAGES-ON: :[[@LINE-1]]:14: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that c{{.*}}
 CVec a18() { S CVec E; E = A; return E; } // C|W

@@ -45,8 +45,9 @@ struct CN { void *m_p; template <typename U> void f_Ref(KA CRefH _r, KCopy U &&_
 template <typename T> struct TS { T &m_r; TS(KA CRefH _r, KCopy T const &_v); TS(KA CIt _r, KCopy T const &_v, int); };
 void a01() { CD L; CN T; T.f_Ref(CRefH{g_St.m_fAdd}, USE); } // W an object with a reference
 // CHECK-MESSAGES: :[[@LINE-1]]:54: warning: 'L' ends with its scope, but a view of it (its address, a re{{.*}}
-void a02() { CD L; CN T; T.f_RefC(CRefH{g_St.m_fAdd}, USE); } // W by a const reference to such
-// CHECK-MESSAGES: :[[@LINE-1]]:55: warning: 'L' ends with its scope, but a view of it (its address, a re{{.*}}
+void a02() { CD L; CN T; T.f_RefC(CRefH{g_St.m_fAdd}, USE); } // W by a const reference to such (the temporary it is given is kept too, by the declaration)
+// CHECK-MESSAGES: :[[@LINE-1]]:35: warning: a temporary made in this function ends with its full expression, but a view of it is kept here in 'T', which c{{.*}}
+// CHECK-MESSAGES: :[[@LINE-2]]:55: warning: 'L' ends with its scope, but a view of it (its address, a re{{.*}}
 void a03() { CD L; CN T; T.f_It(CIt{&g_St.m_fAdd}, USE); } // W an object with a pointer
 // CHECK-MESSAGES: :[[@LINE-1]]:52: warning: 'L' ends with its scope, but a view of it (its address, a re{{.*}}
 void a04(CIt _i) { CD L; CN T; T.f_It(_i, USE); } // W a parameter
@@ -55,18 +56,22 @@ void a05(CIt0 _i) { CD L; CN T; T.f_It0(_i, USE); } // W a parameter
 // CHECK-MESSAGES: :[[@LINE-1]]:45: warning: 'L' ends with its scope, but a view of it (its address, a re{{.*}}
 void a06() { CD L; CN T; T.f_V(g_St.m_fAdd, USE); } // W converted to a view
 // CHECK-MESSAGES: :[[@LINE-1]]:45: warning: 'L' ends with its scope, but a view of it (its address, a re{{.*}}
-void a07() { CD L; CN T; T.f_CP(CIt{&g_St.m_fAdd}, USE); } // W its body puts it there
-// CHECK-MESSAGES: :[[@LINE-1]]:52: warning: 'L' ends with its scope, but a view of it (its address, a re{{.*}}
+void a07() { CD L; CN T; T.f_CP(CIt{&g_St.m_fAdd}, USE); } // W its body puts it there (the temporary it is given is kept too, by the declaration)
+// CHECK-MESSAGES: :[[@LINE-1]]:33: warning: a temporary made in this function ends with its full expression, but a view of it is kept here in 'T', which c{{.*}}
+// CHECK-MESSAGES: :[[@LINE-2]]:52: warning: 'L' ends with its scope, but a view of it (its address, a re{{.*}}
 void a08() { CD L; NAMED; CN T; T.f_Ref(CRefH{g_St.m_fAdd}, fAdd); } // W named
 // CHECK-MESSAGES: :[[@LINE-1]]:20: warning: 'L' ends with its scope, but a view of it (its address, a re{{.*}}
-void a09() { CD L; NAMED; CN T; T.f_CP(CIt{&g_St.m_fAdd}, fAdd); } // W named, its body
+void a09() { CD L; NAMED; CN T; T.f_CP(CIt{&g_St.m_fAdd}, fAdd); } // W named, its body (the temporary it is given is kept too, by the declaration)
 // CHECK-MESSAGES: :[[@LINE-1]]:20: warning: 'L' ends with its scope, but a view of it (its address, a re{{.*}}
+// CHECK-MESSAGES: :[[@LINE-2]]:40: warning: a temporary made in this function ends with its full expression, but a view of it is kept here in 'T', which c{{.*}}
 void a10() { CD L; NAMED; TS<CFo> S(CRefH{g_St.m_fAdd}, fAdd); } // W a constructor
 // CHECK-MESSAGES: :[[@LINE-1]]:20: warning: 'L' ends with its scope, but a view of it (its address, a re{{.*}}
-void a11() { CD L; CFo f; CN T; T.f_CP(CIt{&f}, USE); } // W known false until 7.2.1g: a local target
-// CHECK-MESSAGES: :[[@LINE-1]]:49: warning: 'L' ends with its scope, but a view of it (its address, a re{{.*}}
-void a12() { CD L; NAMED; CFo f; CN T; T.f_CP(CIt{&f}, fAdd); } // W known false until 7.2.1g: a local target
+void a11() { CD L; CFo f; CN T; T.f_CP(CIt{&f}, USE); } // W known false until 7.2.1g: a local target (the temporary it is given is kept too, by the declaration)
+// CHECK-MESSAGES: :[[@LINE-1]]:40: warning: a temporary made in this function ends with its full expression, but a view of it is kept here in 'T', which c{{.*}}
+// CHECK-MESSAGES: :[[@LINE-2]]:49: warning: 'L' ends with its scope, but a view of it (its address, a re{{.*}}
+void a12() { CD L; NAMED; CFo f; CN T; T.f_CP(CIt{&f}, fAdd); } // W known false until 7.2.1g: a local target (the temporary it is given is kept too, by the declaration)
 // CHECK-MESSAGES: :[[@LINE-1]]:20: warning: 'L' ends with its scope, but a view of it (its address, a re{{.*}}
+// CHECK-MESSAGES: :[[@LINE-2]]:47: warning: a temporary made in this function ends with its full expression, but a view of it is kept here in 'T', which c{{.*}}
 void a13() { CD L; NAMED; CTo T; T.f_PutK(g_St.m_fAdd, fAdd); } // W known miss of every head: also declared to keep
 template <typename T> struct TInl { alignas(T) unsigned char m_Data[sizeof(T)]; TInl(T const &_v); T &operator * (); };
 struct CNumV { int const *m_p; int m_n; };

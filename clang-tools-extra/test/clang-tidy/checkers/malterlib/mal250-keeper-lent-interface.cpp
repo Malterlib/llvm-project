@@ -77,8 +77,9 @@ struct N004 : CActor { DE CMap mp_M; N004() { CG G(TCFunction<void ()>{}); G.f_A
 struct N005 : CActor { DE CMap mp_M; N005() { CG G(TCFunction<void ()>{}); G.f_Add(F); g_Ip.f_Q(G); } }; // W|W a plain const function of an interface
 // CHECK-MESSAGES-OFF: :[[@LINE-1]]:84: warning: 'mp_M' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without th{{.*}}
 // CHECK-MESSAGES-ON: :[[@LINE-2]]:84: warning: 'mp_M' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without th{{.*}}
-struct N006 : CActor { DE CMap mp_M; N006() { CG G(TCFunction<void ()>{}); G.f_Add(F); g_If.f_P(G); } }; // C|W a final class with a number
+struct N006 : CActor { DE CMap mp_M; N006() { CG G(TCFunction<void ()>{}); G.f_Add(F); g_If.f_P(G); } }; // W|W a final class with a number (reported as on the pushed head: R249)
 // CHECK-MESSAGES-ON: :[[@LINE-1]]:84: warning: 'mp_M' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without th{{.*}}
+// CHECK-MESSAGES-OFF: :[[@LINE-2]]:84: warning: 'mp_M' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without th{{.*}}
 struct N007 : CActor { DE CMap mp_M; N007() { CG G(TCFunction<void ()>{}); G.f_Add(F); g_LogI.f_P(G); } }; // W|W an open class with a number
 // CHECK-MESSAGES-OFF: :[[@LINE-1]]:84: warning: 'mp_M' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without th{{.*}}
 // CHECK-MESSAGES-ON: :[[@LINE-2]]:84: warning: 'mp_M' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without th{{.*}}

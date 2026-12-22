@@ -60,8 +60,9 @@ struct GI { void *m_p; ~GI(); template <typename F> void f_In(K F &&_f) { fg_CF(
 struct GN { void *m_p; template <typename F> void f_In(K F &&_f) { fg_CF(&m_p, sizeof(_f)); } void f_Give(); template <typename F> void f_InC(KC F &&_f) { fg_CF(&m_p, sizeof(_f)); } void f_GiveK(K int const &_n); };
 struct GNo { GN m_g; GN m_h; ~GNo(); }; struct GNp { GN m_g; };
 struct M1 { void *m_p; template <typename F> void f_InC(KC F &&_f) { fg_CF(&m_p, sizeof(_f)); } void f_InF(K CFn const &_f); void f_Num(K int const &_n); void f_NumC(KC int const &_n); void f_Name(int _n, K CLock const *_p); void f_Give(); void f_GiveTo(K CFn &_o); static void fs_K(K int const &_n); template <typename F> void f_Too(K F &&_f) { fg_CF(&m_p, sizeof(_f)); } };
-void a01() { CLock L; M1 B; B.f_InC(USE); B.f_Num(1); } // W keeps a number, can give the closure out
+void a01() { CLock L; M1 B; B.f_InC(USE); B.f_Num(1); } // W keeps a number, can give the closure out (the temporary it is given is kept too, by the declaration)
 // CHECK-MESSAGES: :[[@LINE-1]]:37: warning: 'L' ends with its scope, but a view of it (its address, a re{{.*}}
+// CHECK-MESSAGES: :[[@LINE-2]]:51: warning: a temporary made in this function ends with its full expression, but a view of it is kept here in 'B', which c{{.*}}
 void a02() { CLock L; M1 B; B.f_InC(USE); B.f_NumC(1); } // W a copy of a number
 // CHECK-MESSAGES: :[[@LINE-1]]:37: warning: 'L' ends with its scope, but a view of it (its address, a re{{.*}}
 void a03() { CLock L; M1 B; B.f_InC(USE); B.f_Name(1, nullptr); } // W a pointer
@@ -78,14 +79,18 @@ void a07() { CLock L; M1 B; B.f_InC(USE); B.f_Too(1); } // W the closure's own k
 // CHECK-MESSAGES: :[[@LINE-1]]:37: warning: 'L' ends with its scope, but a view of it (its address, a re{{.*}}
 void a08() { CLock L; M1 B; B.f_InC(USE); B.f_Give(); } // W
 // CHECK-MESSAGES: :[[@LINE-1]]:37: warning: 'L' ends with its scope, but a view of it (its address, a re{{.*}}
-void a09() { CLock L; M1 B; B.f_InC(USE); B.fs_K(1); } // W known false until 7.2.1g: a static function, told nothing
+void a09() { CLock L; M1 B; B.f_InC(USE); B.fs_K(1); } // W known false until 7.2.1g: a static function, told nothing (the temporary it is given is kept too, by the declaration)
 // CHECK-MESSAGES: :[[@LINE-1]]:37: warning: 'L' ends with its scope, but a view of it (its address, a re{{.*}}
-void a10() { CLock L; auto F = USE; M1 B; B.f_InC(F); B.f_Num(1); } // W named
+// CHECK-MESSAGES: :[[@LINE-2]]:50: warning: a temporary made in this function ends with its full expression, but a view of it is kept here (stored where i{{.*}}
+void a10() { CLock L; auto F = USE; M1 B; B.f_InC(F); B.f_Num(1); } // W named (the temporary it is given is kept too, by the declaration)
 // CHECK-MESSAGES: :[[@LINE-1]]:32: warning: 'L' ends with its scope, but a view of it (its address, a re{{.*}}
-void a11() { CLock L; M1 B; B.f_InF(USE); B.f_Num(1); } // W converted
+// CHECK-MESSAGES: :[[@LINE-2]]:63: warning: a temporary made in this function ends with its full expression, but a view of it is kept here in 'B', which c{{.*}}
+void a11() { CLock L; M1 B; B.f_InF(USE); B.f_Num(1); } // W converted (the temporary it is given is kept too, by the declaration)
 // CHECK-MESSAGES: :[[@LINE-1]]:37: warning: 'L' ends with its scope, but a view of it (its address, a re{{.*}}
-void a12() { CLock L; M1 B; auto &r = B; r.f_InC(USE); r.f_Num(1); } // W a reference
+// CHECK-MESSAGES: :[[@LINE-2]]:51: warning: a temporary made in this function ends with its full expression, but a view of it is kept here in 'B', which c{{.*}}
+void a12() { CLock L; M1 B; auto &r = B; r.f_InC(USE); r.f_Num(1); } // W a reference (the temporary it is given is kept too, by the declaration)
 // CHECK-MESSAGES: :[[@LINE-1]]:50: warning: 'L' ends with its scope, but a view of it (its address, a re{{.*}}
+// CHECK-MESSAGES: :[[@LINE-2]]:64: warning: a temporary made in this function ends with its full expression, but a view of it is kept here in 'B', which c{{.*}}
 void a13() { CLock L; M1 B; for (int i = 0; i < 2; ++i) B.f_InC(USE); } // W known false until 7.2.1g: in a loop
 // CHECK-MESSAGES: :[[@LINE-1]]:65: warning: 'L' ends with its scope, but a view of it (its address, a re{{.*}}
 void a14() { CLock L; M1 B; B.f_InF(USE); B.f_InF(USE); } // W known false until 7.2.1g: converted twice
@@ -96,5 +101,6 @@ void a15() { CLock L; M1 B; [&] { CLock N; M1 C; C.f_InC([&] { N.f_Use(); }); C.
 struct R1 { void *m_p; template <typename F> void f_InC(KC F &&_f) { fg_CF(&m_p, sizeof(_f)); g_f = CFn(_f); } CFn m_f; void f_Put(KC CFn const &_f) { m_f = _f; } void f_Num(K int const &_n) { g_f = m_f; } };
 // CHECK-MESSAGES: :[[@LINE-1]]:200: warning: 'm_f' can refer to what 'R1' is given to keep only as long as the object lives (DMibKeepsArgument),{{.*}}
 struct R2 { void *m_p; template <typename F> void f_InC(KC F &&_f) { fg_CF(&m_p, sizeof(_f)); } void f_Num(K int const &_n) { g_p = m_p; } static inline void *g_p; };
-void b01() { CLock L; R2 B; B.f_InC(USE); B.f_Num(1); } // W its body gives it out
+void b01() { CLock L; R2 B; B.f_InC(USE); B.f_Num(1); } // W its body gives it out (the temporary it is given is kept too, by the declaration)
 // CHECK-MESSAGES: :[[@LINE-1]]:37: warning: 'L' ends with its scope, but a view of it (its address, a re{{.*}}
+// CHECK-MESSAGES: :[[@LINE-2]]:51: warning: a temporary made in this function ends with its full expression, but a view of it is kept here in 'B', which c{{.*}}

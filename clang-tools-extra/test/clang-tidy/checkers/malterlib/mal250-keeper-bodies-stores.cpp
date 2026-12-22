@@ -110,10 +110,12 @@ struct S30 { R(S30) ~S30() { fg_Gl().m_v = m_r; } }; USE(S30) // W into what a c
 struct S31 { R(S31) ~S31() { fg_GV() = m_r; } }; USE(S31) // W into a reference a call gives
 // CHECK-MESSAGES: :[[@LINE-1]]:40: warning: 'm_r' can refer to what 'S31' is given to keep only as long as the object lives (DMibKeepsArgument), but here it, a part {{.*}}
 // CHECK-MESSAGES: :[[@LINE-2]]:50: warning: 'L' ends with its scope, but a view of it (its address, a re{{.*}}
-struct S32 { R(S32) ~S32() { m_r.f_ForEach([](CFo &f) { g_f = f; }); } }; USE(S32) // W a visitor that stores it
+struct S32 { R(S32) ~S32() { m_r.f_ForEach([](CFo &f) { g_f = f; }); } }; USE(S32) // W a visitor that stores it (reported as on the pushed head until 7.2.1g: R248)
 // CHECK-MESSAGES: :[[@LINE-1]]:63: warning: 'm_r' can refer to what 'S32' is given to keep only as long as the object lives (DMibKeepsArgument), but here it, a part {{.*}}
-struct S33 { R(S33) ~S33() { fg_Assign(g_V, m_r); } }; USE(S33) // W given on beside a global that is given changeably (R215 (b))
+// CHECK-MESSAGES: :[[@LINE-2]]:75: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that c{{.*}}
+struct S33 { R(S33) ~S33() { fg_Assign(g_V, m_r); } }; USE(S33) // W given on beside a global that is given changeably (R215 (b)) (reported as on the pushed head until 7.2.1g: R248)
 // CHECK-MESSAGES: :[[@LINE-1]]:{{[0-9]+}}: warning: 'm_r' can refer to what 'S33' is given to keep only as long as the object lives {{.*}}
+// CHECK-MESSAGES: :[[@LINE-2]]:56: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that c{{.*}}
 struct S34 { R(S34) ~S34() { __builtin_memcpy(&g_V, &m_r, sizeof(CV)); } }; USE(S34) // W its bytes
 // CHECK-MESSAGES: :[[@LINE-1]]:53: warning: 'm_r' can refer to what 'S34' is given to keep only as long as the object lives (DMibKeepsArgument), but here it, a part {{.*}}
 // CHECK-MESSAGES: :[[@LINE-2]]:77: warning: 'L' ends with its scope, but a view of it (its address, a re{{.*}}

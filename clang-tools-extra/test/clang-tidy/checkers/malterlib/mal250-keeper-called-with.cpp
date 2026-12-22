@@ -88,9 +88,15 @@ struct U007 : CActor { DE CMap mp_M; U007() { CG G(TCFunction<void ()>{}); G.f_A
 struct U008 : CActor { DE CMap mp_M; U008() { CG G(TCFunction<void ()>{}); G.f_Add(F); G.f_GFc(g_Fctr); } }; // W|W a functor
 // CHECK-MESSAGES-OFF: :[[@LINE-1]]:84: warning: 'mp_M' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without th{{.*}}
 // CHECK-MESSAGES-ON: :[[@LINE-2]]:84: warning: 'mp_M' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without th{{.*}}
-struct U009 : CActor { DE CMap mp_M; U009() { CG G(TCFunction<void ()>{}); G.f_Add(F); G.f_GFn(g_FctrN); } }; // C|C a functor of a number
-struct U010 : CActor { DE CMap mp_M; U010() { CG G(TCFunction<void ()>{}); G.f_Add(F); G.f_GEf(g_EvF); } }; // C|C final
-struct U011 : CActor { DE CMap mp_M; U011() { CG G(TCFunction<void ()>{}); G.f_Add(F); G.f_GI(g_i9); } }; // C|C
+struct U009 : CActor { DE CMap mp_M; U009() { CG G(TCFunction<void ()>{}); G.f_Add(F); G.f_GFn(g_FctrN); } }; // W|W a functor of a number (reported as on the pushed head: R249)
+// CHECK-MESSAGES-OFF: :[[@LINE-1]]:84: warning: 'mp_M' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without th{{.*}}
+// CHECK-MESSAGES-ON: :[[@LINE-2]]:84: warning: 'mp_M' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without th{{.*}}
+struct U010 : CActor { DE CMap mp_M; U010() { CG G(TCFunction<void ()>{}); G.f_Add(F); G.f_GEf(g_EvF); } }; // W|W final (reported as on the pushed head: R249)
+// CHECK-MESSAGES-OFF: :[[@LINE-1]]:84: warning: 'mp_M' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without th{{.*}}
+// CHECK-MESSAGES-ON: :[[@LINE-2]]:84: warning: 'mp_M' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without th{{.*}}
+struct U011 : CActor { DE CMap mp_M; U011() { CG G(TCFunction<void ()>{}); G.f_Add(F); G.f_GI(g_i9); } }; // W|W (reported as on the pushed head: R249)
+// CHECK-MESSAGES-OFF: :[[@LINE-1]]:84: warning: 'mp_M' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without th{{.*}}
+// CHECK-MESSAGES-ON: :[[@LINE-2]]:84: warning: 'mp_M' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without th{{.*}}
 struct U012 : CActor { DE CMap mp_M; U012() { CG G(TCFunction<void ()>{}); G.f_Add(F); G.f_GIp(g_Ip); } }; // W|W an interface
 // CHECK-MESSAGES-OFF: :[[@LINE-1]]:84: warning: 'mp_M' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without th{{.*}}
 // CHECK-MESSAGES-ON: :[[@LINE-2]]:84: warning: 'mp_M' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without th{{.*}}

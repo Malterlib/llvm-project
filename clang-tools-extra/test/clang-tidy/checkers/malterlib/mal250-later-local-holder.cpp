@@ -35,18 +35,23 @@ struct CDI { template <typename F> TCFuture<int> operator / (DMibRunsGivenFuncti
 struct CDN { template <typename F> TCFuture<int> operator / ( F &&_f) const; }; template <typename F> TCFuture<int> CDN::operator / (F &&_f) const { _f(); return {}; }
 namespace NAKK { using FF = TFK<void ()>; template <typename T> using TV = TVK<T>;
 struct COpt { FF m_fCheck; int m_n = 0; }; int fg_Find(COpt const &_o); CS fs_Man(int _n, FF const &_f); struct CPar { CPar(); CPar(CPar const &); ~CPar(); FF m_f; FF m_g; }; CPar fs_L(int _n, FF const &_f); struct CH { CH(); ~CH(); void *f_Add(CPar const &_p); void *f_AddC(KC CPar const &_p); void f_Block(); };
-void a01() { CS s; TV<FF> v; v.f_Insert([&] { s.f_Set(1); }); for (auto &f : v) f(); } // C a later vector, direct
+void a01() { CS s; TV<FF> v; v.f_Insert([&] { s.f_Set(1); }); for (auto &f : v) f(); } // C a later vector, direct (reported as on the pushed head until 7.2.1g: R248)
+// CHECK-MESSAGES: :[[@LINE-1]]:42: warning: 's' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that c{{.*}}
 void a02() { TV<FF> v; { CS s; v.f_Insert([&] { s.f_Set(1); }); } for (auto &f : v) f(); } // W an earlier one
 // CHECK-MESSAGES: :[[@LINE-1]]:44: warning: 's' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a{{.*}}
-void a03() { fg_InPl([&] { CS s; TV<FF> v; v.f_Insert([&] { s.f_Set(1); }); for (auto &f : v) f(); }); } // C nested
+void a03() { fg_InPl([&] { CS s; TV<FF> v; v.f_Insert([&] { s.f_Set(1); }); for (auto &f : v) f(); }); } // C nested (reported as on the pushed head until 7.2.1g: R248)
+// CHECK-MESSAGES: :[[@LINE-1]]:56: warning: 's' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that c{{.*}}
 void a04() { fg_InPl([&] { TV<FF> v; { CS s; v.f_Insert([&] { s.f_Set(1); }); } for (auto &f : v) f(); }); } // W nested
 // CHECK-MESSAGES: :[[@LINE-1]]:58: warning: 's' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a{{.*}}
-void a05(CS *_p) { CS *p = _p; TV<FF> v; v.f_Insert([&p] { p->f_Set(1); }); for (auto &f : v) f(); } // C a pointer by reference
+void a05(CS *_p) { CS *p = _p; TV<FF> v; v.f_Insert([&p] { p->f_Set(1); }); for (auto &f : v) f(); } // C a pointer by reference (reported as on the pushed head until 7.2.1g: R248)
+// CHECK-MESSAGES: :[[@LINE-1]]:55: warning: 'p' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that c{{.*}}
 void a06(CS *_p) { TV<FF> v; { CS *p = _p; v.f_Insert([&p] { p->f_Set(1); }); } for (auto &f : v) f(); } // W
 // CHECK-MESSAGES: :[[@LINE-1]]:57: warning: 'p' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a{{.*}}
-void a07() { CS s; CS t; TV<FF> v; v.f_Insert([t, &s] { s.f_Set(t.f_Get()); }); for (auto &f : v) f(); } // C one by copy
-void a08() { CS s; TV<FF> v; v.f_Insert(); for (auto &f : v) f = [&] { s.f_Set(1); }; for (auto &f : v) f(); } // known, right: C an element assigned
+void a07() { CS s; CS t; TV<FF> v; v.f_Insert([t, &s] { s.f_Set(t.f_Get()); }); for (auto &f : v) f(); } // C one by copy (reported as on the pushed head until 7.2.1g: R248)
+// CHECK-MESSAGES: :[[@LINE-1]]:52: warning: 's' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that c{{.*}}
+void a08() { CS s; TV<FF> v; v.f_Insert(); for (auto &f : v) f = [&] { s.f_Set(1); }; for (auto &f : v) f(); } // known, right: C an element assigned (reported as on the pushed head until 7.2.1g: R248)
 // CHECK-MESSAGES: :[[@LINE-1]]:66: warning: 's' ends with its scope, but what is kept here refers to it (given to a parameter declared DMib{{.*}}
+// CHECK-MESSAGES: :[[@LINE-2]]:67: warning: 's' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that c{{.*}}
 void a09() { TV<FF> v; v.f_Insert(); { CS s; for (auto &f : v) f = [&] { s.f_Set(1); }; } for (auto &f : v) f(); } // W
 // CHECK-MESSAGES: :[[@LINE-1]]:68: warning: 's' ends with its scope, but what is kept here refers to it (given to a parameter declared DMib{{.*}}
 // CHECK-MESSAGES: :[[@LINE-2]]:69: warning: 's' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a{{.*}}
@@ -86,23 +91,28 @@ void a27() { fg_InPl([&] { auto fC = [](CS *_p) { return [_p] { _p->f_Set(1); };
 // CHECK-MESSAGES: :[[@LINE-1]]:59: warning: 's' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a{{.*}}
 void a28() { fg_InPl([&] { CS s; COpt o; o.m_fCheck = [&] { s.f_Set(1); }; fg_Find(o); }); } // known, right: C nested member
 // CHECK-MESSAGES: :[[@LINE-1]]:56: warning: 's' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a{{.*}}
-void a29() { fg_InPl([&] { CS s; TV<FF> v; v.f_Insert(); for (auto &f : v) f = [&] { s.f_Set(1); }; for (auto &f : v) f(); }); } // known, right: C nested element
+void a29() { fg_InPl([&] { CS s; TV<FF> v; v.f_Insert(); for (auto &f : v) f = [&] { s.f_Set(1); }; for (auto &f : v) f(); }); } // known, right: C nested element (reported as on the pushed head until 7.2.1g: R248)
 // CHECK-MESSAGES: :[[@LINE-1]]:80: warning: 's' ends with its scope, but what is kept here refers to it (given to a parameter declared DMib{{.*}}
+// CHECK-MESSAGES: :[[@LINE-2]]:81: warning: 's' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that c{{.*}}
 void a30() { fg_InPl([&] { CS s; CH h; CPar p; p.m_f = [&] { s.f_Set(1); }; h.f_AddC(p); h.f_Block(); }); } // C nested handler (reported, known false until a destructor's body is asked: R211)
 // CHECK-MESSAGES: :[[@LINE-1]]:57: warning: 's' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that c{{.*}}
 }
 namespace NAKU { using FF = TFU<void ()>; template <typename T> using TV = TVK<T>;
 struct COpt { FF m_fCheck; int m_n = 0; }; int fg_Find(COpt const &_o); CS fs_Man(int _n, FF const &_f); struct CPar { CPar(); CPar(CPar const &); ~CPar(); FF m_f; FF m_g; }; CPar fs_L(int _n, FF const &_f); struct CH { CH(); ~CH(); void *f_Add(CPar const &_p); void *f_AddC(KC CPar const &_p); void f_Block(); };
-void a01() { CS s; TV<FF> v; v.f_Insert([&] { s.f_Set(1); }); for (auto &f : v) f(); } // C a later vector, direct
+void a01() { CS s; TV<FF> v; v.f_Insert([&] { s.f_Set(1); }); for (auto &f : v) f(); } // C a later vector, direct (reported as on the pushed head until 7.2.1g: R248)
+// CHECK-MESSAGES: :[[@LINE-1]]:42: warning: 's' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that c{{.*}}
 void a02() { TV<FF> v; { CS s; v.f_Insert([&] { s.f_Set(1); }); } for (auto &f : v) f(); } // W an earlier one
 // CHECK-MESSAGES: :[[@LINE-1]]:44: warning: 's' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a{{.*}}
-void a03() { fg_InPl([&] { CS s; TV<FF> v; v.f_Insert([&] { s.f_Set(1); }); for (auto &f : v) f(); }); } // C nested
+void a03() { fg_InPl([&] { CS s; TV<FF> v; v.f_Insert([&] { s.f_Set(1); }); for (auto &f : v) f(); }); } // C nested (reported as on the pushed head until 7.2.1g: R248)
+// CHECK-MESSAGES: :[[@LINE-1]]:56: warning: 's' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that c{{.*}}
 void a04() { fg_InPl([&] { TV<FF> v; { CS s; v.f_Insert([&] { s.f_Set(1); }); } for (auto &f : v) f(); }); } // W nested
 // CHECK-MESSAGES: :[[@LINE-1]]:58: warning: 's' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a{{.*}}
-void a05(CS *_p) { CS *p = _p; TV<FF> v; v.f_Insert([&p] { p->f_Set(1); }); for (auto &f : v) f(); } // C a pointer by reference
+void a05(CS *_p) { CS *p = _p; TV<FF> v; v.f_Insert([&p] { p->f_Set(1); }); for (auto &f : v) f(); } // C a pointer by reference (reported as on the pushed head until 7.2.1g: R248)
+// CHECK-MESSAGES: :[[@LINE-1]]:55: warning: 'p' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that c{{.*}}
 void a06(CS *_p) { TV<FF> v; { CS *p = _p; v.f_Insert([&p] { p->f_Set(1); }); } for (auto &f : v) f(); } // W
 // CHECK-MESSAGES: :[[@LINE-1]]:57: warning: 'p' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a{{.*}}
-void a07() { CS s; CS t; TV<FF> v; v.f_Insert([t, &s] { s.f_Set(t.f_Get()); }); for (auto &f : v) f(); } // C one by copy
+void a07() { CS s; CS t; TV<FF> v; v.f_Insert([t, &s] { s.f_Set(t.f_Get()); }); for (auto &f : v) f(); } // C one by copy (reported as on the pushed head until 7.2.1g: R248)
+// CHECK-MESSAGES: :[[@LINE-1]]:52: warning: 's' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that c{{.*}}
 void a08() { CS s; TV<FF> v; v.f_Insert(); for (auto &f : v) f = [&] { s.f_Set(1); }; for (auto &f : v) f(); } // known, right: C an element assigned
 // CHECK-MESSAGES: :[[@LINE-1]]:67: warning: 's' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a{{.*}}
 void a09() { TV<FF> v; v.f_Insert(); { CS s; for (auto &f : v) f = [&] { s.f_Set(1); }; } for (auto &f : v) f(); } // W
@@ -152,8 +162,7 @@ namespace NCP { using FF = TFP<void ()>; template <typename T> using TV = TVP<T>
 void c01(CS *_p, int _n) { CS s; TV<FF> v; auto f = [&] { v.f_Insert([&] { s.f_Set(1); }); }; f(); for (auto &x : v) x(); } // C vector
 void c02(CS *_p, int _n) { TV<FF> v; { CS s; auto f = [&] { v.f_Insert([&] { s.f_Set(1); }); }; f(); } for (auto &x : v) x(); } // W
 // CHECK-MESSAGES: :[[@LINE-1]]:73: warning: 's' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a{{.*}}
-void c03(CS *_p, int _n) { CS *p = _p; auto g = [&](int _i) { return _i + _n; }; TV<FF> v; auto f = [&](CS *_q) { v.f_Insert([_q, &p, &g] { if (p) _q->f_Set(g(1)); }); }; f(_p); for (auto &x : v) x(); } // W known false until 7.2.1g: the command line, by what the named closure captures (R248)
-// CHECK-MESSAGES: :[[@LINE-1]]:50: warning: '_n' ends with its scope, but a view of it (its address, a re{{.*}}
+void c03(CS *_p, int _n) { CS *p = _p; auto g = [&](int _i) { return _i + _n; }; TV<FF> v; auto f = [&](CS *_q) { v.f_Insert([_q, &p, &g] { if (p) _q->f_Set(g(1)); }); }; f(_p); for (auto &x : v) x(); } // C (known false before): the command line, by what the named closure captures (R248)
 void c04(CS *_p, int _n) { TV<FF> v; { CS *p = _p; auto g = [&](int _i) { return _i + _n; }; auto f = [&](CS *_q) { v.f_Insert([_q, &p, &g] { if (p) _q->f_Set(g(1)); }); }; f(_p); } for (auto &x : v) x(); } // W
 // CHECK-MESSAGES: :[[@LINE-1]]:62: warning: '_n' ends with its scope, but a view of it (its address, a reference to it or to a part of it, {{.*}}
 // CHECK-MESSAGES: :[[@LINE-2]]:134: warning: 'p' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a{{.*}}
@@ -202,7 +211,8 @@ namespace NCK { using FF = TFK<void ()>; template <typename T> using TV = TVK<T>
 void c01(CS *_p, int _n) { CS s; TV<FF> v; auto f = [&] { v.f_Insert([&] { s.f_Set(1); }); }; f(); for (auto &x : v) x(); } // C vector
 void c02(CS *_p, int _n) { TV<FF> v; { CS s; auto f = [&] { v.f_Insert([&] { s.f_Set(1); }); }; f(); } for (auto &x : v) x(); } // W
 // CHECK-MESSAGES: :[[@LINE-1]]:73: warning: 's' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a{{.*}}
-void c03(CS *_p, int _n) { CS *p = _p; auto g = [&](int _i) { return _i + _n; }; TV<FF> v; auto f = [&](CS *_q) { v.f_Insert([_q, &p, &g] { if (p) _q->f_Set(g(1)); }); }; f(_p); for (auto &x : v) x(); } // C the command line
+void c03(CS *_p, int _n) { CS *p = _p; auto g = [&](int _i) { return _i + _n; }; TV<FF> v; auto f = [&](CS *_q) { v.f_Insert([_q, &p, &g] { if (p) _q->f_Set(g(1)); }); }; f(_p); for (auto &x : v) x(); } // C the command line (reported as on the pushed head until 7.2.1g: R248)
+// CHECK-MESSAGES: :[[@LINE-1]]:50: warning: '_n' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that {{.*}}
 void c04(CS *_p, int _n) { TV<FF> v; { CS *p = _p; auto g = [&](int _i) { return _i + _n; }; auto f = [&](CS *_q) { v.f_Insert([_q, &p, &g] { if (p) _q->f_Set(g(1)); }); }; f(_p); } for (auto &x : v) x(); } // W
 // CHECK-MESSAGES: :[[@LINE-1]]:62: warning: '_n' ends with its scope, but a view of it (its address, a reference to it or to a part of it, {{.*}}
 // CHECK-MESSAGES: :[[@LINE-2]]:134: warning: 'p' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a{{.*}}
@@ -346,7 +356,8 @@ namespace NBPD { using FF = TFP<void ()>; template <typename T> using TV = TVP<T
 void b01(CS *_p, int _n) { CS s; TV<FF> v; v.f_Insert([&] { s.f_Set(1); }); for (auto &f : v) f(); } // C vector
 void b02(CS *_p, int _n) { TV<FF> v; { CS s; v.f_Insert([&] { s.f_Set(1); }); } for (auto &f : v) f(); } // W vector
 // CHECK-MESSAGES: :[[@LINE-1]]:58: warning: 's' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a{{.*}}
-void b03(CS *_p, int _n) { CS s; TV<FF> v; v.f_Insert(); for (auto &f : v) f = [&] { s.f_Set(1); }; for (auto &f : v) f(); } // C element
+void b03(CS *_p, int _n) { CS s; TV<FF> v; v.f_Insert(); for (auto &f : v) f = [&] { s.f_Set(1); }; for (auto &f : v) f(); } // C element (reported as on the pushed head until 7.2.1g: R248)
+// CHECK-MESSAGES: :[[@LINE-1]]:81: warning: 's' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that c{{.*}}
 void b04(CS *_p, int _n) { TV<FF> v; v.f_Insert(); { CS s; for (auto &f : v) f = [&] { s.f_Set(1); }; } for (auto &f : v) f(); } // W element
 // CHECK-MESSAGES: :[[@LINE-1]]:83: warning: 's' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a{{.*}}
 void b05(CS *_p, int _n) { CS s; COpt o; o.m_fCheck = [&] { s.f_Set(1); }; fg_Find(o); } // known, right: C member
@@ -369,7 +380,8 @@ namespace NBPL { using FF = TFP<void ()>; template <typename T> using TV = TVP<T
 void b01(CS *_p, int _n) { auto l = [&] { CS s; TV<FF> v; v.f_Insert([&] { s.f_Set(1); }); for (auto &f : v) f(); }; l(); } // C vector
 void b02(CS *_p, int _n) { auto l = [&] { TV<FF> v; { CS s; v.f_Insert([&] { s.f_Set(1); }); } for (auto &f : v) f(); }; l(); } // W vector
 // CHECK-MESSAGES: :[[@LINE-1]]:73: warning: 's' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a{{.*}}
-void b03(CS *_p, int _n) { auto l = [&] { CS s; TV<FF> v; v.f_Insert(); for (auto &f : v) f = [&] { s.f_Set(1); }; for (auto &f : v) f(); }; l(); } // C element
+void b03(CS *_p, int _n) { auto l = [&] { CS s; TV<FF> v; v.f_Insert(); for (auto &f : v) f = [&] { s.f_Set(1); }; for (auto &f : v) f(); }; l(); } // C element (reported as on the pushed head until 7.2.1g: R248)
+// CHECK-MESSAGES: :[[@LINE-1]]:96: warning: 's' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that c{{.*}}
 void b04(CS *_p, int _n) { auto l = [&] { TV<FF> v; v.f_Insert(); { CS s; for (auto &f : v) f = [&] { s.f_Set(1); }; } for (auto &f : v) f(); }; l(); } // W element
 // CHECK-MESSAGES: :[[@LINE-1]]:98: warning: 's' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a{{.*}}
 void b05(CS *_p, int _n) { auto l = [&] { CS s; COpt o; o.m_fCheck = [&] { s.f_Set(1); }; fg_Find(o); }; l(); } // known, right: C member
