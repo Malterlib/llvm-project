@@ -32,6 +32,7 @@
 #include "llvm/ADT/ScopeExit.h"
 #include "llvm/Support/SaveAndRestore.h"
 #include <algorithm>
+#include <array>
 #include <deque>
 #include <map>
 #include <set>
@@ -18805,6 +18806,59 @@ localClosureParameterNames(const CXXMethodDecl *Operator, ASTContext &Context,
   }
 }
 
+namespace {
+/// Of each call operator and the lists it is asked with, once: what
+/// localClosureParameterNames tells, which gathers the names of every call of
+/// the closure, and the names all its returns designate, as a view and as an
+/// iterator.
+struct CLocalGivenNames {
+  using CKey = std::pair<const CXXMethodDecl *, const void *>;
+  llvm::DenseMap<CKey,
+                 std::unique_ptr<const llvm::SmallVector<CLocalGiven, 2>>>
+      Parameters;
+  llvm::DenseMap<CKey, std::unique_ptr<const std::array<CLocalNames, 2>>>
+      Results;
+};
+} // namespace
+
+/// localClosureParameterNames of \p Operator with \p Config, kept for the unit.
+/// Only for what judges a body (CVerification::localUses), where whether a
+/// closure runs in place and the order of a body are settled, not being worked
+/// out.
+static llvm::ArrayRef<CLocalGiven>
+localGivenNames(const CXXMethodDecl *Operator, ASTContext &Context,
+                const CLocalEntriesConfig &Config) {
+  const CLocalGivenNames::CKey Key{Operator, Config.Lists};
+  const auto &Known = astCache<CLocalGivenNames>(Context).Parameters;
+  if (const auto It = Known.find(Key); It != Known.end())
+    return *It->second;
+  // Made before it is added: making it can add others.
+  auto Given = std::make_unique<llvm::SmallVector<CLocalGiven, 2>>();
+  localClosureParameterNames(Operator, Context, *Given, &Config);
+  return *(astCache<CLocalGivenNames>(Context).Parameters[Key] =
+               std::move(Given));
+}
+
+/// The names the returns of \p Operator designate, as a view and as an
+/// iterator, kept as localGivenNames.
+static const std::array<CLocalNames, 2> &
+localReturnedNames(const CXXMethodDecl *Operator, ASTContext &Context,
+                   const CLocalEntriesConfig &Config) {
+  const CLocalGivenNames::CKey Key{Operator, Config.Lists};
+  const auto &Known = astCache<CLocalGivenNames>(Context).Results;
+  if (const auto It = Known.find(Key); It != Known.end())
+    return *It->second;
+  llvm::SmallVector<const Expr *, 2> Returned;
+  returnedValues(Operator, Returned);
+  bool bIterator;
+  auto Names = std::make_unique<std::array<CLocalNames, 2>>();
+  for (const bool bView : {true, false})
+    (*Names)[bView ? 0 : 1] =
+        localNamesOfAll(Returned, bView, Context, &Config, bIterator);
+  return *(astCache<CLocalGivenNames>(Context).Results[Key] =
+               std::move(Names));
+}
+
 /// The names the variable \p Variable captured by the closure \p Lambda that
 /// runs in place can be there: of a reference or a pointer the collection's, of
 /// an object an iterator's (\p bIterator). With \p bEver also what it held
@@ -21893,9 +21947,7 @@ void CVerification::localUsesDecided() {
             IteratorCaptures.insert(Of);
         }
       }
-      llvm::SmallVector<CLocalGiven, 2> Given;
-      localClosureParameterNames(Call, Context, Given, &Config);
-      for (const CLocalGiven &Each : Given) {
+      for (const CLocalGiven &Each : localGivenNames(Call, Context, Config)) {
         AddCaptured(Each.Parameter, Each.Names);
         if (Each.bIterator)
           IteratorParameters.insert(Each.Parameter);
@@ -22935,22 +22987,17 @@ void CVerification::localUsesDecided() {
       };
       if (!Parameter) {
         // (Its own parameter given back is what each call follows.)
-        llvm::SmallVector<const Expr *, 2> Returned;
-        returnedValues(Closure, Returned);
-        bool bNames, bIterators;
-        return Has(localNamesOfAll(Returned, true, Context, &Config, bNames)) ||
-               Has(localNamesOfAll(Returned, false, Context, &Config,
-                                   bIterators));
+        return llvm::any_of(localReturnedNames(Closure, Context, Config), Has);
       }
       // (Left in its own reference parameter: what the maker follows where it
       // calls the closure.)
       if (Closure == IR.Owner)
         return true;
-      llvm::SmallVector<CLocalGiven, 2> Given;
-      localClosureParameterNames(Closure, Context, Given, &Config);
-      return llvm::any_of(Given, [&](const CLocalGiven &Each) {
-        return Each.Parameter == Parameter && Has(Each.Names);
-      });
+      return llvm::any_of(localGivenNames(Closure, Context, Config),
+                          [&](const CLocalGiven &Each) {
+                            return Each.Parameter == Parameter &&
+                                   Has(Each.Names);
+                          });
     };
     auto CaptureBound = [&](const CXXRecordDecl *Closure,
                             const ValueDecl *Captured) {
