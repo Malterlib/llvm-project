@@ -475,8 +475,9 @@ bool localsHoldingClosure(const LambdaExpr *Lambda, ASTContext &Context,
 /// declaration.
 bool keptByEndingLocals(const LambdaExpr *Lambda, ASTContext &Context);
 
-/// Whether the local shared owner \p Owner stays local (localOwnerStaysLocal): what it
-/// owns ends no later than the last of the locals that share it.
+/// Whether the local shared owner \p Owner is proven to be the only one of what
+/// it owns, which then ends with its scope as a unique owner's does. Never yet
+/// (R234): other code can have a share of it.
 bool localOwnerStaysLocal(const VarDecl *Owner, ASTContext &Context);
 
 /// Whether \p Lambda is given (as it is, or copied or moved into a parameter

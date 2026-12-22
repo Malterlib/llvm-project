@@ -71,9 +71,10 @@ int fg_Specification()
 {
 	int RunParams = 0;
 	NMib::NStorage::TCSharedPointer<CSpecification> pSpecification = new CSpecification;
-	pSpecification->f_Register([&]() -> int { return RunParams; });
+	pSpecification->f_Register([&]() -> int { return RunParams; }); // W as on the pushed head until the only-owner proof lands (R234)
+// CHECK-MESSAGES: :[[@LINE-1]]:30: warning: 'RunParams' ends with its scope, but a view of it {{.*}}
 	CClient Client(pSpecification);
-	return Client.f_Run(); // C: both owners are locals declared after RunParams
+	return Client.f_Run(); // (Both owners are locals declared after RunParams.)
 }
 CClient *fg_ClientStored()
 {

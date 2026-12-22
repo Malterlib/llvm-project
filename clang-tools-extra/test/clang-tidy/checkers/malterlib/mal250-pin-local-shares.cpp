@@ -10,9 +10,10 @@ struct CHolder { CShared m_p; };
 CShared fg_GetShared();
 void fg_Look(CShared const &_p);
 inline CShared g_pShared;
-void f_1() { CD L; CShared p(new CSlot); p->m_p = &L; } // C [7.6.3] made here, no other owner
-void f_4() { CD L; CShared p(new CSlot); p->m_p = &L; fg_Look(p); } // W [R197] a share can be taken: undeclared, with KeptConstParameters
-// CHECK-MESSAGES: :[[@LINE-1]]:{{[0-9]+}}: warning: 'L' ends with its scope, but a view of it {{.*}}
+void f_1() { CD L; CShared p(new CSlot); p->m_p = &L; } // W as on the pushed head until the only-owner proof lands (R234)
+// CHECK-MESSAGES: :[[@LINE-1]]:51: warning: 'L' ends with its scope, but a view of it {{.*}}
+void f_4() { CD L; CShared p(new CSlot); p->m_p = &L; fg_Look(p); } // W [R197] a share can be taken; as on the pushed head until the only-owner proof lands (R234)
+// CHECK-MESSAGES: :[[@LINE-1]]:51: warning: 'L' ends with its scope, but a view of it {{.*}}
 void f_11() { CD L; auto p = fg_GetShared(); p->m_p = &L; } // W [7.6.3] a call gave it
 // CHECK-MESSAGES: :[[@LINE-1]]:55: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that captures it) is kept here (stor{{.*}}
 void f_12() { CD L; CShared p(new CSlot); p->m_p = &L; g_pShared = p; } // W [7.6.3] a copy leaves
@@ -22,7 +23,7 @@ void f_13() { CD L; CShared p(new CSlot); g_pShared = p; p->m_p = &L; } // W [7.
 CShared f_14() { CD L; CShared p(new CSlot); p->m_p = &L; return p; } // W [7.6.3] returned
 // CHECK-MESSAGES: :[[@LINE-1]]:55: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that captures it) is kept here (stor{{.*}}
 void f_15() { CShared p(new CSlot); { CD L; p->m_p = &L; } } // W [7.5.2] an enclosing scope's
-// CHECK-MESSAGES: :[[@LINE-1]]:54: warning: 'L' ends with its scope, but what refers to it is kept here in 'p', which is declared in a scope enclosing 'L''s and can be read after 'L' e{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:54: warning: 'L' ends with its scope, but a view of it {{.*}}
 void f_16() { CD L; CShared p(new CSlot); auto q = p; q->m_p = &L; g_pShared = fg_Move(p); } // W [7.6.3] one of the two leaves
 // CHECK-MESSAGES: :[[@LINE-1]]:64: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that captures it) is kept here (stor{{.*}}
 CHolder f_17() { CD L; CShared p(new CSlot); CHolder H; H.m_p = p; p->m_p = &L; return H; } // W [7.6.3] the local that shares it is returned
