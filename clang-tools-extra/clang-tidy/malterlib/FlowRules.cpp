@@ -3000,8 +3000,23 @@ public:
   /// Whether what \p Target designates, and what that refers to, is known to
   /// live on while the local \p Holder of the function does (null: beyond the
   /// function). Anything that isn't told doesn't.
+  /// \p Asked: the places asked for the same question.
   bool outlivesView(CTarget Target, const VarDecl *Holder, CState &S,
-                    unsigned Depth = 0);
+                    llvm::DenseSet<unsigned> &Asked, unsigned Depth = 0);
+  /// Whether this body only reads the object at the place \p Id, which it didn't
+  /// make: it nowhere assigns it or what it is a part of, gives it something to
+  /// keep, replaces what it holds or ends it, and the flow has nothing in it
+  /// that ends with this function. What isn't named may be it, where the types
+  /// allow that. (An undeclared call that is given it changes nothing: its own
+  /// body is asked.)
+  bool onlyReadHere(unsigned Id, CState &S);
+  struct CChanges {
+    /// The places changed, by their anchor.
+    llvm::DenseMap<const void *, llvm::SmallVector<unsigned, 2>> Named;
+    /// The types of what is changed without a name; null: not told.
+    llvm::SmallVector<QualType, 4> Unnamed;
+  };
+  std::optional<CChanges> Changes;
   /// The type of the pointer or reference that is stored or returned as the
   /// operand \p iOperand; null of anything else.
   QualType viewKept(const CInstruction &Instruction, unsigned iOperand) const;
@@ -6524,22 +6539,253 @@ static EHas hasObjectOf(QualType Type, QualType Of, const ASTContext &Context) {
   return EHas::No;
 }
 
+/// Whether an object of \p Type has an array of characters or bytes in it, at
+/// any depth by value: what is made in that isn't told by its type.
+static bool hasByteStorage(QualType Type, const ASTContext &Context) {
+  llvm::SmallPtrSet<const CXXRecordDecl *, 8> Seen;
+  llvm::SmallVector<QualType, 8> Work{Type};
+  while (!Work.empty()) {
+    const QualType Each = Work.pop_back_val().getCanonicalType();
+    const QualType Of = Context.getBaseElementType(Each);
+    if (Each->isArrayType() && (Of->isAnyCharacterType() || Of->isStdByteType()))
+      return true;
+    const CXXRecordDecl *Class = Of->getAsCXXRecordDecl();
+    Class = Class ? Class->getDefinition() : nullptr;
+    if (!Class || !Seen.insert(Class).second)
+      continue;
+    for (const CXXBaseSpecifier &Base : Class->bases())
+      Work.push_back(Base.getType());
+    for (const FieldDecl *Field : Class->fields())
+      Work.push_back(Field->getType());
+  }
+  return false;
+}
+
+bool CVerification::onlyReadHere(unsigned Id, CState &S) {
+  // The place an operand designates; of a pointer that is loaded, where that is
+  // (what it points to is within it); none when it isn't named.
+  auto PlaceOf = [&](COperand Given) -> std::optional<unsigned> {
+    for (int Depth = 0; Depth < 64; ++Depth) {
+      if (Given.Kind == EOperand::Place || Given.Kind == EOperand::Address ||
+          Given.Kind == EOperand::Object) {
+        // (A local pointer or reference names something else.)
+        const CPlace &Place = Solver.place(Given.Id);
+        const auto *Local = Place.Root == ERoot::Local
+                                ? dyn_cast_or_null<VarDecl>(Place.anchorDecl())
+                                : nullptr;
+        return Local && !isa<ParmVarDecl>(Local) &&
+                       (Local->getType()->isReferenceType() ||
+                        Local->getType()->isPointerType())
+                   ? std::nullopt
+                   : std::optional<unsigned>(Given.Id);
+      }
+      const CInstruction *Made = definition(Given);
+      if (!Made)
+        return std::nullopt;
+      if (Made->Op == EOp::Addr || Made->Op == EOp::Deref ||
+          Made->Op == EOp::Field || Made->Op == EOp::Base ||
+          Made->Op == EOp::Element || Made->Op == EOp::Load)
+        Given = Made->Target;
+      else if ((Made->Op == EOp::Pointer || Made->Op == EOp::PtrAdd) &&
+               !Made->Operands.empty())
+        Given = Made->Operands[0];
+      else
+        return std::nullopt;
+    }
+    return std::nullopt;
+  };
+  if (!Changes) {
+    Changes.emplace();
+    auto Change = [&](const COperand &Given, QualType Type) {
+      if (const std::optional<unsigned> Place = PlaceOf(Given))
+        Changes->Named[Solver.place(*Place).anchorKey()].push_back(*Place);
+      else
+        Changes->Unnamed.push_back(Type);
+    };
+    for (const CBlock &Block : IR.Blocks)
+      for (const CInstruction &Each : Block.Instructions) {
+        // (What a scope ends has its own name; an object ended by a pointer is
+        // what that points to.)
+        for (const CEnd &End : Each.Ends)
+          if (End.Object.Kind == EOperand::Register) {
+            const auto *Destructor =
+                dyn_cast_or_null<CXXDestructorDecl>(End.Destructor);
+            Change(End.Object,
+                   Destructor ? Context.getCanonicalTagType(
+                                    Destructor->getParent())
+                              : QualType());
+          }
+        switch (Each.Op) {
+        case EOp::Store:
+          // (What a reference is bound to isn't changed.)
+          if (static_cast<EStore>(Each.Kind) != EStore::Bind)
+            Change(Each.Target, Each.Type);
+          break;
+        case EOp::EndLife:
+          if (Each.Target.Kind != EOperand::None)
+            Change(Each.Target, Each.Type);
+          break;
+        case EOp::Construct: {
+          const auto *Constructor =
+              dyn_cast_or_null<CXXConstructorDecl>(Each.Declaration);
+          Change(Each.Target, Constructor ? Context.getCanonicalTagType(
+                                                Constructor->getParent())
+                                          : QualType());
+          break;
+        }
+        case EOp::Call: {
+          const auto *Callee = dyn_cast_or_null<FunctionDecl>(Each.Declaration);
+          const auto *Method = dyn_cast_or_null<CXXMethodDecl>(Callee);
+          const unsigned Offset =
+              Method && Method->isImplicitObjectMemberFunction() ? 1 : 0;
+          if (!Callee)
+            break;
+          bool bKeeps = false;
+          for (unsigned i = 0; i < Callee->getNumParams(); ++i)
+            bKeeps = bKeeps || keepsValueOf(Callee, i) ||
+                     sharesStateWithArgument(Callee, i);
+          for (unsigned k = 0; k < Each.Operands.size(); ++k) {
+            QualType Type;
+            if (k < Offset) {
+              // (Assigned, given something to keep, emptied or ended.)
+              if (Method->isConst() ||
+                  !(bKeeps || Method->getOverloadedOperator() == OO_Equal ||
+                    isa<CXXDestructorDecl>(Method) ||
+                    replacesHeldValueDeclared(Method)))
+                continue;
+              Type = Method->getFunctionObjectParameterType();
+            } else {
+              // (Changeable beside what is kept: that can go into it.)
+              if (!bKeeps || k - Offset >= Callee->getNumParams())
+                continue;
+              const QualType Parameter =
+                  Callee->getParamDecl(k - Offset)->getType();
+              if ((!Parameter->isReferenceType() &&
+                   !Parameter->isPointerType()) ||
+                  Parameter->getPointeeType().isConstQualified())
+                continue;
+              Type = Parameter->getPointeeType();
+            }
+            Change(Each.Operands[k], Type);
+          }
+          break;
+        }
+        default:
+          break;
+        }
+      }
+  }
+  const CPlace &Of = Solver.place(Id);
+  // By its name: it, a part of it, or what it is a part of or reached through.
+  if (const auto Named = Changes->Named.find(Of.anchorKey());
+      Named != Changes->Named.end())
+    for (const unsigned Changed : Named->second) {
+      const CPlace &Into = Solver.place(Changed);
+      if (Into.Root != Of.Root)
+        continue;
+      bool bWithin = true;
+      for (size_t k = 0; k < std::min(Into.Path.size(), Of.Path.size()); ++k)
+        if (Into.Path[k].Kind != EStep::Any && Of.Path[k].Kind != EStep::Any &&
+            (Into.Path[k].Kind != Of.Path[k].Kind ||
+             (Into.Path[k].Kind != EStep::Element &&
+              Into.Path[k].Declaration != Of.Path[k].Declaration)))
+          bWithin = false;
+      if (bWithin)
+        return false;
+    }
+  // Without a name, where it can be of that type, have one in it or be in one;
+  // and by another name the caller can have given it.
+  QualType Type = Solver.placeType(Id);
+  if (Type.isNull())
+    return false;
+  Type = Type.getNonReferenceType();
+  llvm::SmallPtrSet<const clang::Type *, 16> Parts;
+  partTypes(Type, Context, Parts);
+  auto CanBe = [&](QualType Changed) {
+    if (Changed.isNull())
+      return true;
+    Changed = Context.getBaseElementType(Changed.getNonReferenceType())
+                  .getCanonicalType()
+                  .getUnqualifiedType();
+    if (Changed->isVoidType() || Changed->isIncompleteType())
+      return true;
+    // (A number in it refers to nothing.)
+    if (Changed->isArithmeticType() || Changed->isEnumeralType())
+      return false;
+    llvm::SmallPtrSet<const clang::Type *, 16> In;
+    partTypes(Changed, Context, In);
+    auto Related = [&](const clang::Type *One, const clang::Type *Other) {
+      const CXXRecordDecl *Left = One->getAsCXXRecordDecl();
+      const CXXRecordDecl *Right = Other->getAsCXXRecordDecl();
+      return One == Other ||
+             (Left && Right && Left->hasDefinition() &&
+              Right->hasDefinition() &&
+              (Left->isDerivedFrom(Right) || Right->isDerivedFrom(Left)));
+    };
+    const clang::Type *Whole =
+        Type.getCanonicalType().getUnqualifiedType().getTypePtr();
+    return llvm::any_of(In,
+                        [&](const clang::Type *Each) {
+                          return Related(Each, Whole);
+                        }) ||
+           llvm::any_of(Parts, [&](const clang::Type *Each) {
+             return Related(Changed.getTypePtr(), Each);
+           });
+  };
+  if (llvm::any_of(Changes->Unnamed, CanBe))
+    return false;
+  for (const auto &[Key, Others] : Changes->Named)
+    if (Key != Of.anchorKey())
+      for (const unsigned Changed : Others) {
+        const CPlace &Into = Solver.place(Changed);
+        const bool bAnyones =
+            Into.Root == ERoot::ParamReferent || Into.Root == ERoot::Captured ||
+            llvm::any_of(Into.Path, [](const CStep &Step) {
+              return Step.Kind == EStep::Deref;
+            });
+        if (bAnyones && CanBe(Solver.placeType(Changed)))
+          return false;
+      }
+  // What the flow has in it now.
+  CValue Itself;
+  Itself.add(CTarget::make(ETarget::Place, Id, false));
+  CValue Holds = Solver.carried(S, Itself);
+  for (int At = static_cast<int>(Id); At >= 0;
+       At = Solver.parentOf(static_cast<unsigned>(At)))
+    if (const CValue *Kept = Solver.keptBy(static_cast<unsigned>(At)))
+      Holds.join(*Kept);
+  return llvm::none_of(Holds.Targets, [&](const CTarget Each) {
+    if (Each.kind() != ETarget::Place)
+      return false;
+    const CPlace &In = Solver.place(Each.id());
+    return In.Root == ERoot::Temporary ||
+           (In.Root == ERoot::Local && shortLivedLocal(In.anchorDecl()) &&
+            In.anchorKey() != Of.anchorKey());
+  });
+}
+
 bool CVerification::outlivesView(const CTarget Target, const VarDecl *Holder,
-                                 CState &S, unsigned Depth) {
+                                 CState &S, llvm::DenseSet<unsigned> &Asked,
+                                 unsigned Depth) {
   if (Target.kind() == ETarget::Null)
     return true;
   if (Target.kind() != ETarget::Place)
     return false;
+  // (Each place once: what is asked already holds with the rest or not at all.)
+  if (!Asked.insert(Target.id()).second)
+    return true;
   const CPlace &Place = Solver.place(Target.id());
   switch (Place.Root) {
-  // The object of the body, a member of it, a global, and what these refer to.
-  case ERoot::This:
-  case ERoot::Global:
   case ERoot::StaticLiteral:
     return true;
-  // Its caller's, and what the caller put in it: while the call runs.
+  // The object of the body, a member of it, a global, and what these refer to:
+  // as valid as they are while this body only reads them.
+  case ERoot::This:
+  case ERoot::Global:
+    return onlyReadHere(Target.id(), S);
+  // Its caller's, and what the caller put in it: while the call runs, the same.
   case ERoot::ParamReferent:
-    return Holder;
+    return Holder && onlyReadHere(Target.id(), S);
   case ERoot::Local: {
     const auto *Local = dyn_cast_or_null<VarDecl>(Place.anchorDecl());
     if (!Holder || !shortLivedLocal(Local) ||
@@ -6551,8 +6797,10 @@ bool CVerification::outlivesView(const CTarget Target, const VarDecl *Holder,
     // after it is made in one place, what it is made of and what the flow has
     // in it.
     const QualType Type = Local->getType();
-    if (isa<ParmVarDecl>(Local) || !canReferBack(Type, Context) ||
-        isIndependentType(Type, Context))
+    if (isa<ParmVarDecl>(Local))
+      return onlyReadHere(Target.id(), S);
+    // (By its elements too: a container of pointers isn't.)
+    if (isIndependentType(Type, Context) && !hasByteStorage(Type, Context))
       return true;
     if (Depth > 4 || !ownsOneObject(Local, Context))
       return false;
@@ -6581,7 +6829,7 @@ bool CVerification::outlivesView(const CTarget Target, const VarDecl *Holder,
       Holds.join(Of->second);
     return llvm::all_of(Holds.Targets, [&](const CTarget Each) {
       return Each.identity() == Target.identity() ||
-             outlivesView(Each, Holder, S, Depth + 1);
+             outlivesView(Each, Holder, S, Asked, Depth + 1);
     });
   }
   case ERoot::Temporary:
@@ -7212,6 +7460,7 @@ void CVerification::constParameterKept(const CInstruction &Instruction,
           hasObjectOf(Made->getType(), View->getPointeeType(), Context) ==
               EHas::No) {
         const auto Of = MadeOf.find({Place.anchorKey(), Place.Context});
+        llvm::DenseSet<unsigned> Asked;
         CValue Itself;
         Itself.add(CTarget::make(ETarget::Place, Target.id(), false));
         CValue From = Copied(Itself);
@@ -7219,7 +7468,7 @@ void CVerification::constParameterKept(const CInstruction &Instruction,
           From.join(Of->second);
         if (Of != MadeOf.end() && !From.Targets.empty() &&
             llvm::all_of(From.Targets, [&](const CTarget Each) {
-              return outlivesView(Each, Holder, S);
+              return outlivesView(Each, Holder, S, Asked);
             }))
           continue;
       }

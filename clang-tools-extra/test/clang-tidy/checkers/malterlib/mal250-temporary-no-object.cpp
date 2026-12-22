@@ -95,3 +95,37 @@ void c09() { CValue Value; CValue &Other = Value; auto const &Comment = fg_Leadi
 void c10() { CValue Value = fg_MkValue(); auto const &Comment = fg_LeadingComment(Value.f_Yaml()); fg_Use(Comment); } // W what the call puts in it isn't told
 // CHECK-MESSAGES: :[[@LINE-1]]:65: warning: a temporary made in this function ends with its full expression, but a view of it is kept here in 'Comment', which can be read after that; keep it onl{{.*}}
 void c11(CValue _Value) { auto const &Comment = fg_LeadingComment(_Value.f_Yaml()); fg_Use(Comment); } // C a parameter by value
+// What the caller, a member or a global has is as valid as itself only while this body just reads it
+struct CKept { CKept(); CKept(DMibKeepsArgument CValue const &_v); CKept(CKept const &); CKept &operator = (CKept const &); void f_Set(DMibKeepsArgument CValue const &_v); void f_Fill(CValue const &_v); int f_N() const; CValue const *m_p; }; CEx fxK(CKept const &_k); inline CKept g_Kept; inline CValue *g_pValue;
+void f01() { auto const &C = fg_LeadingComment(g_pValue->f_Yaml()); delete g_pValue; fg_Use(C); } // W ended here
+// CHECK-MESSAGES: :[[@LINE-1]]:30: warning: a temporary made in this function ends with its full expression, but a view of it is kept here in 'C', which can be read after that; keep it only in w{{.*}}
+void f02() { auto const &C = fg_LeadingComment(g_pValue->f_Yaml()); fg_Use(C); } // C only read
+void f03(CKept &_c, CValue const &_v) { CText const *p; { CValue y; _c.f_Set(y); p = &fxK(_c).f_T(); _c.f_Set(_v); } fg_Use(*p); } // W given something to keep
+// CHECK-MESSAGES: :[[@LINE-1]]:86: warning: a temporary made in this function ends with its full expression, but a view of it is kept here in 'p', which can be read after that; keep it only in w{{.*}}
+// CHECK-MESSAGES: :[[@LINE-2]]:111: warning: '_v' is given by reference to const, which callers trust not to be kept beyond the call, but what it designates is kept here (stored where it can be r{{.*}}
+void f04(CKept &_c, CValue const &_v) { CText const *p; { CValue y; _c = CKept(y); p = &fxK(_c).f_T(); _c = CKept(_v); } fg_Use(*p); } // W assigned
+// CHECK-MESSAGES: :[[@LINE-1]]:88: warning: a temporary made in this function ends with its full expression, but a view of it is kept here in 'p', which can be read after that; keep it only in w{{.*}}
+void f05(CKept _c) { CText const *p; { CValue y; _c.f_Set(y); p = &fxK(_c).f_T(); } fg_Use(*p); } // W a parameter by value
+// CHECK-MESSAGES: :[[@LINE-1]]:67: warning: a temporary made in this function ends with its full expression, but a view of it is kept here in 'p', which can be read after that; keep it only in w{{.*}}
+void f06(CValue const &_v) { CText const *p; { CValue y; g_Kept = CKept(y); p = &fxK(g_Kept).f_T(); g_Kept = CKept(_v); } fg_Use(*p); } // W a global
+// CHECK-MESSAGES: :[[@LINE-1]]:81: warning: a temporary made in this function ends with its full expression, but a view of it is kept here in 'p', which can be read after that; keep it only in w{{.*}}
+void f07(CKept &_c) { CText const &r = fxK(_c).f_T(); if (_c.f_N()) fg_Use(r); } // C only read
+void f08(CKept &_c, CValue const &_v) { CKept &r = _c; CText const *p; { CValue y; r = CKept(y); p = &fxK(_c).f_T(); } fg_Use(*p); } // W by another name
+// CHECK-MESSAGES: :[[@LINE-1]]:102: warning: a temporary made in this function ends with its full expression, but a view of it is kept here in 'p', which can be read after that; keep it only in w{{.*}}
+void f09(CKept &_c, CKept &_o, CValue const &_v) { CText const *p; { CValue y; _o.f_Set(y); p = &fxK(_c).f_T(); } fg_Use(*p); } // W the other parameter can be the same object
+// CHECK-MESSAGES: :[[@LINE-1]]:97: warning: a temporary made in this function ends with its full expression, but a view of it is kept here in 'p', which can be read after that; keep it only in w{{.*}}
+void f10(CKept &_c, CValue const &_v) { _c.f_Fill(_v); CText const &r = fxK(_c).f_T(); fg_Use(r); } // C an undeclared function keeps nothing: its own body is asked
+struct CHasKept { CKept m_k; CValue *m_pV; int m_n; CValue const &m_r; void f_01() { CText const *p; { CValue y; m_k.f_Set(y); p = &fxK(m_k).f_T(); } fg_Use(*p); } // W a member
+// CHECK-MESSAGES: :[[@LINE-1]]:132: warning: a temporary made in this function ends with its full expression, but a view of it is kept here in 'p', which can be read after that; keep it only in w{{.*}}
+	void f_02() { auto const &C = fg_LeadingComment(m_pV->f_Yaml()); delete m_pV; fg_Use(C); } // W what a member points to, ended
+// CHECK-MESSAGES: :[[@LINE-1]]:32: warning: a temporary made in this function ends with its full expression, but a view of it is kept here in 'C', which can be read after that; keep it only in w{{.*}}
+	void f_03() { auto const &C = fg_LeadingComment(m_pV->f_Yaml()); m_n = 1; fg_Use(C); } // C another member is changed
+	void f_04() { auto const &C = fg_LeadingComment(m_pV->f_Yaml()); m_pV = nullptr; fg_Use(C); } }; // W (limit) the pointer given another
+// CHECK-MESSAGES: :[[@LINE-1]]:32: warning: a temporary made in this function ends with its full expression, but a view of it is kept here in 'C', which can be read after that; keep it only in w{{.*}}
+template <typename T> struct TCInline; template <typename R> struct TCInline<R ()> { template <typename F> TCInline(F &&_f) { } ~TCInline(); int f_N() const; alignas(8) char m_Data[24]; }; CEx fxI(TCInline<int ()> const &_f);
+void f11() { TCInline<int ()> f = [k = CKept(CValue())] { return k.f_N(); }; CText const &r = fxI(f).f_T(); fg_Use(r); } // W what it keeps in its bytes isn't told
+// CHECK-MESSAGES: :[[@LINE-1]]:46: warning: a temporary made in this function ends with its full expression, but a view of it is kept here (stored where it can be read after that); keep it only {{.*}}
+// CHECK-MESSAGES: :[[@LINE-2]]:95: warning: a temporary made in this function ends with its full expression, but a view of it is kept here in 'r', which can be read after that; keep it only in w{{.*}}
+CEx fxV(NMib::NContainer::TCVector<CValue const *> const &_v);
+void f12() { NMib::NContainer::TCVector<CValue const *> v; { CValue y; v.f_Insert(&y); } CText const &r = fxV(v).f_T(); fg_Use(r); } // W a container of what ended
+// CHECK-MESSAGES: :[[@LINE-1]]:107: warning: a temporary made in this function ends with its full expression, but a view of it is kept here in 'r', which can be read after that; keep it only in w{{.*}}

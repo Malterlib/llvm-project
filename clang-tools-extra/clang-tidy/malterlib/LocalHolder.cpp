@@ -55,6 +55,8 @@ struct CLocalHolders {
   llvm::DenseSet<const DeclRefExpr *> InBlocks;
   /// Those of them whose block is in a closure that is made where the variable is.
   llvm::DenseSet<const DeclRefExpr *> InBlocksOfClosures;
+  /// What each function ends by hand (endedByHand).
+  llvm::DenseMap<const FunctionDecl *, std::vector<const Expr *>> Ended;
   /// The flow graph of the last body asked (givenReaches), with where each
   /// statement is in it.
   struct CFlowOfBody {
@@ -3008,6 +3010,53 @@ bool onlyReachedThrough(const VarDecl *Owner, const CXXRecordDecl *Class,
   return bOnly;
 }
 
+/// What the body of \p Function ends by hand: deleted, its destructor called,
+/// given to a parameter declared to end it. Collected once for each function.
+static const std::vector<const Expr *> &endedByHand(const FunctionDecl *Function,
+                                                    ASTContext &Context) {
+  auto &Known = astCache<CLocalHolders>(Context).Ended;
+  if (const auto It = Known.find(Function); It != Known.end())
+    return It->second;
+  struct CEnds : TCVisitOnce<CEnds> {
+    llvm::SmallVector<const Expr *, 2> Ended;
+    bool shouldVisitImplicitCode() const { return true; }
+    bool VisitCXXDeleteExpr(CXXDeleteExpr *E) {
+      Ended.push_back(E->getArgument());
+      return true;
+    }
+    bool VisitCXXPseudoDestructorExpr(CXXPseudoDestructorExpr *E) {
+      Ended.push_back(E->getBase());
+      return true;
+    }
+    bool VisitCallExpr(CallExpr *E) {
+      if (const auto *Member = dyn_cast<CXXMemberCallExpr>(E);
+          Member &&
+          isa_and_nonnull<CXXDestructorDecl>(Member->getMethodDecl()))
+        Ended.push_back(Member->getImplicitObjectArgument());
+      const FunctionDecl *Callee = E->getDirectCallee();
+      const unsigned Offset =
+          isa<CXXOperatorCallExpr>(E) && isa_and_nonnull<CXXMethodDecl>(Callee)
+              ? 1
+              : 0;
+      for (unsigned i = Offset; Callee && i < E->getNumArgs() &&
+                                i - Offset < Callee->getNumParams();
+           ++i)
+        for (const FunctionDecl *Each : Callee->redecls())
+          if (llvm::any_of(
+                  Each->getParamDecl(i - Offset)->specific_attrs<AnnotateAttr>(),
+                  [](const AnnotateAttr *Attribute) {
+                    return Attribute->getAnnotation() ==
+                           "malterlib-ends-argument";
+                  }))
+            Ended.push_back(E->getArg(i));
+      return true;
+    }
+  } Ends;
+  Ends.TraverseStmt(Function->getBody());
+  return astCache<CLocalHolders>(Context).Ended[Function] =
+             std::vector<const Expr *>(Ends.Ended.begin(), Ends.Ended.end());
+}
+
 bool ownsOneObject(const VarDecl *Owner, ASTContext &Context) {
   auto &Known = astCache<CLocalHolders>(Context).OwnsOne;
   if (const auto It = Known.find(Owner); It != Known.end())
@@ -3022,45 +3071,8 @@ bool ownsOneObject(const VarDecl *Owner, ASTContext &Context) {
       });
   if (const FunctionDecl *Function = functionAround(Owner->getDeclContext());
       bOne && Function && Function->getBody()) {
-    // (What it owns ended by hand: deleted, its destructor called, given to a
-    // parameter declared to end it.)
-    struct CEnds : TCVisitOnce<CEnds> {
-      llvm::SmallVector<const Expr *, 2> Ended;
-      bool shouldVisitImplicitCode() const { return true; }
-      bool VisitCXXDeleteExpr(CXXDeleteExpr *E) {
-        Ended.push_back(E->getArgument());
-        return true;
-      }
-      bool VisitCXXPseudoDestructorExpr(CXXPseudoDestructorExpr *E) {
-        Ended.push_back(E->getBase());
-        return true;
-      }
-      bool VisitCallExpr(CallExpr *E) {
-        if (const auto *Member = dyn_cast<CXXMemberCallExpr>(E);
-            Member &&
-            isa_and_nonnull<CXXDestructorDecl>(Member->getMethodDecl()))
-          Ended.push_back(Member->getImplicitObjectArgument());
-        const FunctionDecl *Callee = E->getDirectCallee();
-        const unsigned Offset =
-            isa<CXXOperatorCallExpr>(E) && isa_and_nonnull<CXXMethodDecl>(Callee)
-                ? 1
-                : 0;
-        for (unsigned i = Offset; Callee && i < E->getNumArgs() &&
-                                  i - Offset < Callee->getNumParams();
-             ++i)
-          for (const FunctionDecl *Each : Callee->redecls())
-            if (llvm::any_of(
-                    Each->getParamDecl(i - Offset)->specific_attrs<AnnotateAttr>(),
-                    [](const AnnotateAttr *Attribute) {
-                      return Attribute->getAnnotation() ==
-                             "malterlib-ends-argument";
-                    }))
-              Ended.push_back(E->getArg(i));
-        return true;
-      }
-    } Ends;
-    Ends.TraverseStmt(Function->getBody());
-    bOne = llvm::none_of(Ends.Ended, [&](const Expr *Each) {
+    // (What it owns ended by hand.)
+    bOne = llvm::none_of(endedByHand(Function, Context), [&](const Expr *Each) {
       return reachedFrom(Each, Owner, Context);
     });
   }
