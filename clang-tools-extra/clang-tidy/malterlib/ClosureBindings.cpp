@@ -445,7 +445,6 @@ static bool ofAnotherBody(const CAssigned &Assigned, const Decl *Owner) {
          !(Method && Assigned.Within->getLambdaClass() == Method->getParent());
 }
 
-namespace {
 /// Where the statements of one body are evaluated in its IR (FlowLowering.h):
 /// the control flow is the engine's, of every construct it lowers.
 struct CBodyOrder {
@@ -456,9 +455,17 @@ struct CBodyOrder {
   llvm::DenseMap<const Stmt *, llvm::SmallVector<CPosition, 1>> Of;
   /// Of each block those it is reached from, and whether by an exception.
   std::vector<llvm::SmallVector<std::pair<unsigned, bool>, 2>> Before;
+  /// Of each block those it goes on to.
+  std::vector<llvm::SmallVector<unsigned, 2>> After;
   std::vector<unsigned> Sizes;
+  /// Of the positions that are in one, the groups of unsequenced operands
+  /// (CInstruction::Unsequenced).
+  llvm::DenseMap<std::pair<unsigned, unsigned>,
+                 llvm::SmallVector<std::pair<unsigned, unsigned>, 2>>
+      Unsequenced;
 };
 
+namespace {
 struct COrdersOfBodies {
   llvm::DenseMap<const FunctionDecl *, std::unique_ptr<CBodyOrder>> Of;
 };
@@ -485,19 +492,26 @@ static const CBodyOrder *orderOf(const FunctionDecl *Function,
   if (IR) {
     Order = std::make_unique<CBodyOrder>();
     Order->Before.resize(IR->Blocks.size());
+    Order->After.resize(IR->Blocks.size());
     for (unsigned Block = 0; Block < IR->Blocks.size(); ++Block) {
       const CBlock &Made = IR->Blocks[Block];
       Order->Sizes.push_back(Made.Instructions.size());
       for (const CEdge &Edge : Made.Successors)
-        if (Edge.Block < IR->Blocks.size())
+        if (Edge.Block < IR->Blocks.size()) {
           Order->Before[Edge.Block].push_back(
               {Block, Edge.Kind == EEdge::Exception});
+          Order->After[Block].push_back(Edge.Block);
+        }
       // (Where something ends is no evaluation of the expression it ends at.)
       for (unsigned Index = 0; Index < Made.Instructions.size(); ++Index)
         if (const CInstruction &Each = Made.Instructions[Index];
             Each.Source && Each.Op != EOp::Ends && Each.Op != EOp::Unwound &&
-            Each.Op != EOp::EndLife)
+            Each.Op != EOp::EndLife) {
           Order->Of[Each.Source].push_back({Block, Index});
+          if (!Each.Unsequenced.empty())
+            Order->Unsequenced[{Block, Index}].assign(Each.Unsequenced.begin(),
+                                                      Each.Unsequenced.end());
+        }
     }
   }
   return (astCache<COrdersOfBodies>(Context).Of[Function] = std::move(Order))
@@ -574,6 +588,222 @@ static bool sitesOf(const LambdaExpr *Lambda, const FunctionDecl *Function,
       return false;
   }
   return true;
+}
+
+/// Where in the body of \p Function itself what is written in the closures
+/// \p Around, innermost first, runs: the calls that run the innermost, when each
+/// of them runs in place, so that there are no others. False when it can't be
+/// told.
+static bool runsAt(llvm::ArrayRef<const LambdaExpr *> Around,
+                   const FunctionDecl *Function, ASTContext &Context,
+                   llvm::SmallVectorImpl<const Stmt *> &Out) {
+  llvm::SmallPtrSet<const CXXRecordDecl *, 4> Seen;
+  return llvm::all_of(Around,
+                      [&](const LambdaExpr *Each) {
+                        return closureInPlace(Each->getLambdaClass(), Context);
+                      }) &&
+         sitesOf(Around.front(), Function, Context, Out, Seen) && !Out.empty();
+}
+
+/// Where \p Each, written in the body itself, is evaluated: the closest
+/// expression that is an instruction, or the declaration it initializes.
+static llvm::ArrayRef<CBodyOrder::CPosition>
+positionsOf(const Stmt *Each, const CBodyOrder &Order, ASTContext &Context) {
+  while (Each) {
+    if (const auto Found = Order.Of.find(Each); Found != Order.Of.end())
+      return Found->second;
+    if (!isa<Expr, DeclStmt, ReturnStmt, CoreturnStmt>(Each))
+      return {};
+    const auto Parents = parentsOf(Context, *Each);
+    if (Parents.size() != 1)
+      return {};
+    Each = Parents[0].get<Stmt>();
+    if (!Each)
+      if (const auto *Variable = Parents[0].get<VarDecl>())
+        if (const auto Outer = parentsOf(Context, *Variable);
+            Outer.size() == 1)
+          Each = Outer[0].get<Stmt>();
+  }
+  return {};
+}
+
+/// From where the change \p Each makes, written in the body itself, can have run:
+/// where that is evaluated (positionsOf). A call that is none itself, of a
+/// closure whose body is in the IR in its place, has run before what is around
+/// it is: from the first of what is written in it. False when it can't be told.
+static bool changedFrom(const Stmt *Each, const CBodyOrder &Order,
+                        ASTContext &Context,
+                        llvm::SmallVectorImpl<CBodyOrder::CPosition> &Out) {
+  for (const Stmt *At = Each; At;) {
+    if (Order.Of.contains(At))
+      break;
+    if (isa<CallExpr>(At)) {
+      llvm::SmallVector<const Stmt *, 16> Work{At};
+      while (!Work.empty()) {
+        const Stmt *In = Work.pop_back_val();
+        if (!In)
+          continue;
+        if (const auto Found = Order.Of.find(In); Found != Order.Of.end())
+          Out.append(Found->second.begin(), Found->second.end());
+        // (A closure's captures, not its body.)
+        if (const auto *Lambda = dyn_cast<LambdaExpr>(In))
+          Work.append(Lambda->capture_init_begin(), Lambda->capture_init_end());
+        else
+          for (const Stmt *Child : childrenOnce(In))
+            Work.push_back(Child);
+      }
+      return !Out.empty();
+    }
+    const auto Parents = parentsOf(Context, *At);
+    At = Parents.size() == 1 ? Parents[0].get<Expr>() : nullptr;
+  }
+  const llvm::ArrayRef<CBodyOrder::CPosition> Positions =
+      positionsOf(Each, Order, Context);
+  Out.append(Positions.begin(), Positions.end());
+  return !Out.empty();
+}
+
+/// Calls \p fEach with each compound assignment around \p Each, written in the
+/// body itself, and whether it is on its right side.
+static void
+compoundAround(const Stmt *Each, ASTContext &Context,
+               llvm::function_ref<void(const CompoundAssignOperator *, bool)>
+                   fEach) {
+  while (isa_and_nonnull<Expr>(Each)) {
+    const auto Parents = parentsOf(Context, *Each);
+    const Stmt *Parent =
+        Parents.size() == 1 ? Parents[0].get<Stmt>() : nullptr;
+    if (const auto *Assign = dyn_cast_or_null<CompoundAssignOperator>(Parent))
+      fEach(Assign, Assign->getRHS() == Each);
+    Each = Parent;
+  }
+}
+
+CChangedBefore::CChangedBefore(const VarDecl *Variable,
+                               const FunctionDecl *Function,
+                               llvm::ArrayRef<const Stmt *> Changes,
+                               ASTContext &Context)
+    : Variable(Variable), Function(Function), Context(Context),
+      Order(orderOf(Function, Context)) {
+  bAnytime = !Order;
+  if (bAnytime)
+    return;
+  TraversalKindScope AsIs(Context, TK_AsIs);
+  Reached.resize(Order->Sizes.size());
+  llvm::SmallVector<unsigned, 16> Work;
+  llvm::DenseSet<const Stmt *> Added;
+  for (const Stmt *Each : Changes) {
+    llvm::SmallVector<const LambdaExpr *, 4> Around;
+    if (!closuresAround(Each, Function, Context, Around)) {
+      bAnytime = true;
+      return;
+    }
+    // (In a closure: where that runs; when it isn't told, from where the
+    // outermost is made on.)
+    llvm::SmallVector<const Stmt *, 4> Places;
+    if (Around.empty())
+      Places.push_back(Each);
+    else {
+      Closures.insert(Around.back());
+      llvm::SmallVector<CBodyOrder::CPosition, 4> Told;
+      if (!runsAt(Around, Function, Context, Places) ||
+          !llvm::all_of(Places, [&](const Stmt *Place) {
+            Told.clear();
+            return changedFrom(Place, *Order, Context, Told);
+          }))
+        Places.assign(1, Around.back());
+    }
+    for (const Stmt *Place : Places) {
+      if (!Added.insert(Place).second)
+        continue;
+      llvm::SmallVector<CBodyOrder::CPosition, 4> Positions;
+      if (!changedFrom(Place, *Order, Context, Positions)) {
+        bAnytime = true;
+        return;
+      }
+      for (const CBodyOrder::CPosition &At : Positions) {
+        const auto [It, bNew] = First.try_emplace(At.Block, At.Index);
+        It->second = std::min(It->second, At.Index);
+        if (bNew)
+          Work.push_back(At.Block);
+        for (const auto &[Group, Operand] : Order->Unsequenced.lookup({At.Block, At.Index}))
+          if (auto &Operands = Groups[Group];
+              !llvm::is_contained(Operands, Operand))
+            Operands.push_back(Operand);
+      }
+      // (R199: the lowering still runs a compound assignment's left side first
+      // where a side has a closure or a conditional. This goes when it doesn't.)
+      compoundAround(Place, Context,
+                     [&](const CompoundAssignOperator *Assign, bool bRight) {
+                       if (bRight)
+                         RightOf.insert(Assign);
+                     });
+    }
+  }
+  while (!Work.empty())
+    for (const unsigned Next : Order->After[Work.pop_back_val()])
+      if (!Reached.test(Next)) {
+        Reached.set(Next);
+        Work.push_back(Next);
+      }
+}
+
+bool CChangedBefore::before(const Stmt *Use) const {
+  llvm::SmallVector<const LambdaExpr *, 4> Around;
+  if (bAnytime || !Use || !closuresAround(Use, Function, Context, Around))
+    return true;
+  llvm::SmallVector<const Stmt *, 4> Uses;
+  if (Around.empty()) {
+    // (A closure that changes its own copy: before its next run.)
+    if (const auto *Lambda = dyn_cast<LambdaExpr>(Use);
+        Lambda && Closures.contains(Lambda))
+      return true;
+    Uses.push_back(Use);
+  } else {
+    const LambdaExpr *Outermost = Around.back();
+    if (Closures.contains(Outermost))
+      return true;
+    const auto *Captured =
+        llvm::find_if(Outermost->captures(), [&](const LambdaCapture &Each) {
+          return Each.capturesVariable() && Each.getCapturedVar() == Variable;
+        });
+    if (Captured == Outermost->capture_end())
+      return true;
+    if (Captured->getCaptureKind() == LCK_ByCopy)
+      Uses.push_back(Outermost);
+    // (Also where the outermost runs: one in it that has a copy took it there.)
+    else if (!runsAt(Around, Function, Context, Uses) ||
+             !runsAt(Outermost, Function, Context, Uses))
+      return true;
+  }
+  TraversalKindScope AsIs(Context, TK_AsIs);
+  return llvm::any_of(Uses, [&](const Stmt *Each) {
+    const llvm::ArrayRef<CBodyOrder::CPosition> Positions =
+        positionsOf(Each, *Order, Context);
+    if (Positions.empty())
+      return true;
+    for (const CBodyOrder::CPosition &At : Positions) {
+      if (Reached.test(At.Block))
+        return true;
+      if (const auto Found = First.find(At.Block);
+          Found != First.end() && Found->second < At.Index)
+        return true;
+      for (const auto &[Group, Operand] : Order->Unsequenced.lookup({At.Block, At.Index}))
+        if (const auto Found = Groups.find(Group);
+            Found != Groups.end() &&
+            llvm::any_of(Found->second,
+                         [&, Operand = Operand](unsigned Other) {
+                           return Other != Operand;
+                         }))
+          return true;
+    }
+    bool bRightFirst = false;
+    compoundAround(Each, Context,
+                   [&](const CompoundAssignOperator *Assign, bool bRight) {
+                     bRightFirst |= !bRight && RightOf.contains(Assign);
+                   });
+    return bRightFirst;
+  });
 }
 
 void heldValues(const VarDecl *Variable, const Stmt *At, ASTContext &Context,

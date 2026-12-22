@@ -13,6 +13,9 @@
 #include "clang/AST/DeclCXX.h"
 #include "clang/AST/ExprCXX.h"
 #include "llvm/ADT/ArrayRef.h"
+#include "llvm/ADT/BitVector.h"
+#include "llvm/ADT/DenseMap.h"
+#include "llvm/ADT/DenseSet.h"
 #include "llvm/ADT/SmallVector.h"
 
 /// What crosses into and out of the closures that run in place. A closure in
@@ -71,6 +74,41 @@ const Expr *argumentOf(const CClosureCall &Call, const ParmVarDecl *Parameter);
 void heldValues(const VarDecl *Variable, const Stmt *At, ASTContext &Context,
                 llvm::SmallVectorImpl<const Expr *> &Out,
                 const Decl *NotOf = nullptr);
+
+struct CBodyOrder;
+
+/// WHETHER A CHANGE CAN HAVE RUN (R178). Of a variable of a function and the
+/// expressions that can change it (what is written in a closure, where that runs,
+/// in place, or from where it is made on), one forward fact of the flow of the
+/// function's IR: whether one of them can have run. The order is the flow's, not the text's: the right side
+/// of an assignment runs before the left, and what the language doesn't sequence
+/// (CInstruction::Unsequenced) can run before the other.
+class CChangedBefore {
+public:
+  CChangedBefore(const VarDecl *Variable, const FunctionDecl *Function,
+                 llvm::ArrayRef<const Stmt *> Changes, ASTContext &Context);
+  /// Whether one can have run before \p Use is evaluated; also where that can't
+  /// be told. In a closure the variable is what it was where the outermost
+  /// closure around was made, when that has a copy of it, or where that runs, in
+  /// place; what that closure's own body changes can be before its next run.
+  bool before(const Stmt *Use) const;
+
+private:
+  const VarDecl *Variable = nullptr;
+  const FunctionDecl *Function = nullptr;
+  ASTContext &Context;
+  const CBodyOrder *Order = nullptr;
+  /// One can run at any time.
+  bool bAnytime = false;
+  /// The blocks one can have run before the start of; of each block, the first.
+  llvm::BitVector Reached;
+  llvm::DenseMap<unsigned, unsigned> First;
+  /// Of the groups of unsequenced operands, those one is in; the compound
+  /// assignments one is on the right side of; the closures one is in.
+  llvm::DenseMap<unsigned, llvm::SmallVector<unsigned, 2>> Groups;
+  llvm::DenseSet<const Stmt *> RightOf;
+  llvm::DenseSet<const LambdaExpr *> Closures;
+};
 
 /// What is assigned to \p Variable (not its initializer, nor what a call gives
 /// it) in the body of \p Function, itself.

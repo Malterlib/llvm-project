@@ -18370,8 +18370,749 @@ CLocalNames CLocalNameQuery::names() const {
   return Any;
 }
 
+/// The parameter that \p Call, a call of a closure's call operator, gives its
+/// argument \p Argument to, or null.
+static const ParmVarDecl *localClosureParameterOf(const Expr *Call,
+                                                  const Expr *Argument) {
+  const auto *Made = dyn_cast_or_null<CallExpr>(Call);
+  const auto *Operator =
+      Made ? dyn_cast_or_null<CXXMethodDecl>(Made->getDirectCallee()) : nullptr;
+  if (!Operator || !Operator->getParent()->isLambda())
+    return nullptr;
+  const unsigned Offset =
+      isa<CXXOperatorCallExpr>(Made) &&
+              Operator->isImplicitObjectMemberFunction()
+          ? 1
+          : 0;
+  for (unsigned i = Offset; i < Made->getNumArgs(); ++i)
+    if (Made->getArg(i) == Argument && i - Offset < Operator->getNumParams())
+      return Operator->getParamDecl(i - Offset);
+  return nullptr;
+}
+
+namespace {
+/// What an expression that names a pointer or a shared owner does with it: only
+/// reads it, gives it another name, or anything else, which can point it
+/// elsewhere.
+struct CNameUse {
+  enum EKind { Reads, Changes, Named } Kind = Changes;
+  /// Of Named: the reference or the pointer to it, a local's or the parameter of
+  /// a closure in place.
+  const VarDecl *Name = nullptr;
+  /// Of Reads: the call that a view of it was given to beside one narrow number
+  /// (ECarries::Number).
+  const Expr *Made = nullptr;
+};
+
+/// NAMES POINTED ELSEWHERE (R178). Of a variable, a pointer or a shared owner,
+/// what in its function can point it elsewhere: each use of it, and of each
+/// other name of it, that isn't in the closed list of those that only read it
+/// (localNameUse). Found once for each variable; where in the flow one of them
+/// can have run, once too (CChangedBefore).
+struct CNameChanges {
+  struct COf {
+    /// By more than At: anything can point it elsewhere at any time.
+    bool bUntold = false;
+    llvm::SmallVector<const Stmt *, 2> At;
+    /// The calls it was given to beside one narrow number (CNameUse::Made).
+    llvm::SmallVector<const Expr *, 0> Numbers;
+    std::unique_ptr<CChangedBefore> Before;
+    /// Of each use asked, whether one can have run before.
+    llvm::DenseMap<const Stmt *, bool> Uses;
+
+    bool never() const { return At.empty() && !bUntold; }
+  };
+  /// The uses of each variable in the body of a function, in the closures
+  /// written there too.
+  using CUsesOf =
+      llvm::DenseMap<const ValueDecl *, llvm::SmallVector<const Expr *, 4>>;
+  std::map<const FunctionDecl *, CUsesOf> Functions;
+  /// The functions with a label, where any statement can run again.
+  llvm::DenseSet<const FunctionDecl *> Labels;
+  std::map<const VarDecl *, COf> Variables;
+  /// Of each class, whether localConstTakes answered that it can't.
+  llvm::DenseMap<const CXXRecordDecl *, bool> CannotTake;
+};
+} // namespace
+
+/// Whether what \p E gives leads to a pointer or a shared owner it designates or
+/// points to: a name of one, or a pointer to one.
+static bool localLeadsToName(const Expr *E, ASTContext &Context) {
+  auto Slot = [&](QualType Type) {
+    return Type->isPointerType() || isSharedPointerType(Type, Context);
+  };
+  const QualType Type = E->getType();
+  return E->isGLValue() ? Slot(Type)
+                        : Type->isPointerType() && Slot(Type->getPointeeType());
+}
+
+static CNameUse localOtherName(const VarDecl *Name) {
+  return Name && Name->hasLocalStorage() &&
+                 (Name->getType()->isReferenceType() ||
+                  Name->getType()->isPointerType())
+             ? CNameUse{CNameUse::Named, Name}
+             : CNameUse{};
+}
+
+/// Whether something that a call is given to const, or by value, can take an
+/// address away: it can't, it can, or it isn't told. Can't is only for what is
+/// seen whole.
+enum class ETakes { Cannot, Can, NotTold };
+
+/// The same of a class or a type that is seen whole, \p Type: a number narrower
+/// than an address, a floating one, a text or another pointer to const of such
+/// numbers; a class that is complete, not open (not polymorphic, or final), with
+/// nothing that can be called in it or that it converts to but a number, no
+/// mutable member, and only bases and members of these. What a pointer or a
+/// reference in one points to is seen whole only when it is final. One search,
+/// each class once.
+static ETakes localConstTakes(QualType Type, ASTContext &Context) {
+  auto &Known = astCache<CNameChanges>(Context).CannotTake;
+  // (Each, and whether it is reached through a pointer.)
+  llvm::SmallVector<std::pair<QualType, bool>, 16> Work{{Type, false}};
+  llvm::SmallVector<const CXXRecordDecl *, 16> Classes;
+  llvm::DenseSet<const CXXRecordDecl *> Seen;
+  auto One = [&](QualType Each, bool bThrough) {
+    if (Each.isNull() || Each->isDependentType())
+      return ETakes::NotTold;
+    Each = Each.getCanonicalType();
+    if (Each->isArrayType())
+      Each = Context.getBaseElementType(Each).getCanonicalType();
+    if (Each->isPointerType() || Each->isReferenceType()) {
+      const QualType To = Each->getPointeeType();
+      if (To->isFunctionType() || !To.isConstQualified())
+        return ETakes::Can;
+      Work.push_back({To, true});
+      return ETakes::Cannot;
+    }
+    if (Each->isFloatingType() || Each->isNullPtrType())
+      return ETakes::Cannot;
+    if (Each->isIntegralOrEnumerationType())
+      return Each->isIncompleteType() ? ETakes::NotTold
+             : Context.getTypeSize(Each) >=
+                     Context.getTypeSize(Context.VoidPtrTy)
+                 ? ETakes::Can
+                 : ETakes::Cannot;
+    const auto *Class = Each->getAsCXXRecordDecl();
+    Class = Class ? Class->getDefinition() : nullptr;
+    if (!Class || Class->isDependentContext() || Class->isLambda())
+      return ETakes::NotTold;
+    // (An owner leads to what it owns.)
+    if (!ownedType(Class).isNull() || isSharedPointerType(Each, Context))
+      return ETakes::Can;
+    if ((Class->isPolymorphic() || bThrough) && !Class->isEffectivelyFinal())
+      return ETakes::NotTold;
+    if (const auto Found = Known.find(Class); Found != Known.end())
+      return Found->second ? ETakes::Cannot : ETakes::NotTold;
+    if (!Seen.insert(Class).second)
+      return ETakes::Cannot;
+    Classes.push_back(Class);
+    // (A function template is one of any type.)
+    for (const Decl *Each : Class->decls()) {
+      const auto *Generic = dyn_cast<FunctionTemplateDecl>(Each);
+      const auto *Function = dyn_cast<CXXMethodDecl>(
+          Generic ? static_cast<const Decl *>(Generic->getTemplatedDecl())
+                  : Each);
+      if (!Function)
+        continue;
+      if (Function->getOverloadedOperator() == OO_Call)
+        return ETakes::Can;
+      if (const auto *Conversion = dyn_cast<CXXConversionDecl>(Function);
+          Conversion &&
+          (Generic || !Conversion->getConversionType()->isArithmeticType()))
+        return ETakes::NotTold;
+    }
+    for (const CXXBaseSpecifier &Base : Class->bases())
+      Work.push_back({Base.getType(), false});
+    for (const FieldDecl *Field : Class->fields()) {
+      if (Field->isMutable())
+        return ETakes::Can;
+      Work.push_back({Field->getType(), false});
+    }
+    return ETakes::Cannot;
+  };
+  while (!Work.empty()) {
+    const auto [Each, bThrough] = Work.pop_back_val();
+    if (const ETakes Takes = One(Each, bThrough); Takes != ETakes::Cannot) {
+      // (The first led to all of the others.)
+      if (!Classes.empty())
+        Known[Classes.front()] = false;
+      return Takes;
+    }
+  }
+  for (const CXXRecordDecl *Each : Classes)
+    Known[Each] = true;
+  return ETakes::Cannot;
+}
+
+/// The same of \p Given, given to a parameter of type \p Type, or the object a
+/// const member function of the class \p Type is called on: a reference to a class
+/// that isn't final can be to the base of a wider object unless what it is given
+/// is an object by its name.
+static ETakes localConstTakes(const Expr *Given, QualType Type,
+                              ASTContext &Context) {
+  if (Type->isReferenceType())
+    Type = Type->getPointeeType();
+  else if (!Type->isRecordType() || Given->isPRValue())
+    return localConstTakes(Type, Context);
+  const auto *Class = Type->getAsCXXRecordDecl();
+  if (Class && !(Class->hasDefinition() && Class->isEffectivelyFinal())) {
+    const Expr *Object = Given->IgnoreParens();
+    while (const auto *Cast = dyn_cast<ImplicitCastExpr>(Object)) {
+      if (Cast->getCastKind() != CK_NoOp)
+        return ETakes::NotTold;
+      Object = Cast->getSubExpr()->IgnoreParens();
+    }
+    const auto *Ref = dyn_cast<DeclRefExpr>(Object);
+    const auto *Member = dyn_cast<MemberExpr>(Object);
+    const ValueDecl *Named = Ref      ? Ref->getDecl()
+                             : Member ? Member->getMemberDecl()
+                                      : nullptr;
+    if (!isa<MaterializeTemporaryExpr>(Object) &&
+        (!isa_and_nonnull<VarDecl, FieldDecl>(Named) ||
+         Named->getType()->isReferenceType()))
+      return ETakes::NotTold;
+  }
+  return localConstTakes(Type, Context);
+}
+
+/// Whether \p Argument names one narrow number by itself, a variable of such a
+/// type or a local reference to one: not a member, an element, or anything that
+/// isn't told, from which more can be reached.
+static bool localOneNumber(const Expr *Argument, ASTContext &Context) {
+  for (int Steps = 0; Steps < 16; ++Steps) {
+    const auto *Ref = dyn_cast<DeclRefExpr>(Argument->IgnoreParens());
+    const auto *Variable = Ref ? dyn_cast<VarDecl>(Ref->getDecl()) : nullptr;
+    if (!Variable)
+      return false;
+    const QualType Type = Variable->getType();
+    if (!Type->isReferenceType())
+      return (Type->isArithmeticType() || Type->isEnumeralType()) &&
+             !Type->isIncompleteType() &&
+             Context.getTypeSize(Type) < Context.getTypeSize(Context.VoidPtrTy);
+    if (!Variable->hasLocalStorage() || isa<ParmVarDecl>(Variable) ||
+        !Variable->getInit())
+      return false;
+    Argument = Variable->getInit();
+  }
+  return false;
+}
+
+static bool localRunsAgain(const Stmt *Made, ASTContext &Context);
+
+/// Whether the truth value that \p Made gives is only tested or dropped. What it
+/// says can be kept by what is done then, a bit each time: where \p Made can run
+/// again only a value that is dropped as it is, or the condition of a loop that
+/// doesn't itself run again.
+static bool localOnlyTested(const Expr *Made, ASTContext &Context) {
+  bool bAsItIs = true;
+  for (const Expr *Value = Made;;) {
+    const auto Parents = parentsOf(Context, *Value);
+    const auto *Parent = Parents.size() == 1 ? Parents[0].get<Stmt>() : nullptr;
+    if (!Parent)
+      return false;
+    const auto Dropped = [&] {
+      return bAsItIs || !localRunsAgain(Made, Context);
+    };
+    // (The last of a statement expression is what that gives.)
+    if (isa<CompoundStmt>(Parent)) {
+      const auto Around = parentsOf(Context, *Parent);
+      return (Around.size() != 1 || !Around[0].get<StmtExpr>()) && Dropped();
+    }
+    const Stmt *Condition = nullptr;
+    if (const auto *While = dyn_cast<WhileStmt>(Parent))
+      Condition = While->getCond();
+    else if (const auto *Do = dyn_cast<DoStmt>(Parent))
+      Condition = Do->getCond();
+    else if (const auto *For = dyn_cast<ForStmt>(Parent))
+      Condition = For->getCond();
+    if (isa<WhileStmt, DoStmt, ForStmt>(Parent))
+      return Condition == Value ? !localRunsAgain(Parent, Context) : Dropped();
+    if (const auto *If = dyn_cast<IfStmt>(Parent))
+      return If->getCond() == Value ? !localRunsAgain(Made, Context)
+                                    : Dropped();
+    if (const auto *Conditional = dyn_cast<ConditionalOperator>(Parent))
+      return Conditional->getCond() == Value && !localRunsAgain(Made, Context);
+    if (const auto *Cast = dyn_cast<CastExpr>(Parent)) {
+      if (Cast->getCastKind() == CK_ToVoid)
+        return Dropped();
+      if (Cast->getCastKind() != CK_NoOp)
+        return false;
+      Value = Cast;
+      continue;
+    }
+    if (const auto *Unary = dyn_cast<UnaryOperator>(Parent);
+        Unary && Unary->getOpcode() == UO_LNot) {
+      Value = Unary;
+      bAsItIs = false;
+      continue;
+    }
+    if (const auto *Binary = dyn_cast<BinaryOperator>(Parent)) {
+      if (Binary->isCommaOp() && Binary->getLHS() == Value)
+        return Dropped();
+      if (!Binary->isLogicalOp())
+        return false;
+      Value = Binary;
+      bAsItIs = false;
+      continue;
+    }
+    if (!isa<ParenExpr, ExprWithCleanups>(Parent))
+      return false;
+    Value = cast<Expr>(Parent);
+  }
+}
+
+/// Whether \p Made, a call or a construction, can carry the address of a name
+/// away that it is given as \p Given, seen as const, in what it makes or gives
+/// back or in what else it is given. It can (R228: a collection named on a
+/// parameter whose address was given to a call was of any object for the rule
+/// before 5.3.4), but for the exemptions, one by one: nothing given back, or a
+/// truth value that is only tested or dropped (localOnlyTested); the other
+/// operands what can't take an address (localConstTakes), as a comparison's; and
+/// one of them, a narrow number by reference that is alone
+/// (localOneNumber): no other in the body and no other round.
+enum class ECarries { No, Number, Yes };
+static ECarries localCarriesAway(const Expr *Made, const Expr *Given,
+                                 ASTContext &Context) {
+  const auto *Call = dyn_cast<CallExpr>(Made);
+  const FunctionDecl *Callee = Call ? Call->getDirectCallee() : nullptr;
+  if (!Callee || (!Made->getType()->isVoidType() &&
+                  !(Made->getType()->isBooleanType() && !Made->isGLValue() &&
+                    localOnlyTested(Made, Context))))
+    return ECarries::Yes;
+  llvm::ArrayRef<const Expr *> Arguments{Call->getArgs(), Call->getNumArgs()};
+  if (const auto *Method = dyn_cast<CXXMethodDecl>(Callee);
+      Method && Method->isImplicitObjectMemberFunction()) {
+    const Expr *Object = nullptr;
+    if (const auto *Member = dyn_cast<CXXMemberCallExpr>(Call))
+      Object = Member->getImplicitObjectArgument();
+    else if (!Arguments.empty()) {
+      Object = Arguments.front();
+      Arguments = Arguments.drop_front();
+    }
+    if (Object == Given || !Method->isConst() ||
+        localConstTakes(Object,
+                        Context.getLValueReferenceType(
+                            Context.getCanonicalTagType(Method->getParent())),
+                        Context) != ETakes::Cannot)
+      return ECarries::Yes;
+  }
+  bool bGiven = false, bNumber = false;
+  for (unsigned i = 0; i < Arguments.size(); ++i) {
+    if (i >= Callee->getNumParams())
+      return ECarries::Yes;
+    if (Arguments[i] == Given) {
+      if (keepsArgument(Callee, i))
+        return ECarries::Yes;
+      bGiven = true;
+      continue;
+    }
+    const QualType Type = Callee->getParamDecl(i)->getType();
+    if (Type->isReferenceType() && !Type->getPointeeType().isConstQualified()) {
+      if (bNumber || !localOneNumber(Arguments[i], Context))
+        return ECarries::Yes;
+      bNumber = true;
+    } else if (localConstTakes(Arguments[i], Type, Context) != ETakes::Cannot)
+      return ECarries::Yes;
+  }
+  return !bGiven ? ECarries::Yes : bNumber ? ECarries::Number : ECarries::No;
+}
+
+/// What a call or a construction does with the name whose view \p View it is
+/// given: only reads it where it can't carry its address away.
+static CNameUse localGivenToConst(const Expr *View, ASTContext &Context) {
+  const auto Around = parentsOf(Context, *View);
+  const auto *Made = Around.size() == 1 ? Around[0].get<Expr>() : nullptr;
+  if (!isa_and_nonnull<CXXConstructExpr, CallExpr>(Made))
+    return {};
+  // (A closure's parameter is another name; one to `void` isn't followed.)
+  if (const ParmVarDecl *Into = localClosureParameterOf(Made, View))
+    return localLeadsToName(View, Context) ? localOtherName(Into) : CNameUse{};
+  switch (localCarriesAway(Made, View, Context)) {
+  case ECarries::No:
+    return {CNameUse::Reads, nullptr, nullptr};
+  case ECarries::Number:
+    return {CNameUse::Reads, nullptr, Made};
+  case ECarries::Yes:
+    return {};
+  }
+  return {};
+}
+
+/// What is done with \p View, by which such a one is seen as const: it is only
+/// read, unless the const is cast away or what isn't listed here is done.
+static CNameUse localConstViewUse(const Expr *View, ASTContext &Context) {
+  const CNameUse Reads{CNameUse::Reads, nullptr};
+  while (localLeadsToName(View, Context)) {
+    const auto Parents = parentsOf(Context, *View);
+    if (Parents.size() != 1)
+      return {};
+    if (const auto *Name = Parents[0].get<VarDecl>())
+      return localOtherName(Name);
+    const auto *Parent = Parents[0].get<Stmt>();
+    if (!Parent)
+      return {};
+    if (const auto *Cast = dyn_cast<ExplicitCastExpr>(Parent)) {
+      if (Cast->getCastKind() == CK_ToVoid ||
+          Cast->getCastKind() == CK_PointerToBoolean)
+        return Reads;
+      const QualType Type = Cast->getType();
+      const QualType Seen = Cast->isGLValue() ? Type
+                            : Type->isPointerType() ? Type->getPointeeType()
+                                                    : QualType();
+      if (Seen.isNull() || !Seen.isConstQualified() ||
+          !localLeadsToName(Cast, Context))
+        return {};
+      View = Cast;
+      continue;
+    }
+    if (const auto *Cast = dyn_cast<ImplicitCastExpr>(Parent)) {
+      switch (Cast->getCastKind()) {
+      case CK_LValueToRValue:
+      case CK_NoOp:
+        View = Cast;
+        continue;
+      case CK_PointerToBoolean:
+        return Reads;
+      // (A pointer to `void`: only as an argument, whose parameter is to const
+      // too.)
+      default:
+        return localGivenToConst(Cast, Context);
+      }
+    }
+    if (isa<ParenExpr, ExprWithCleanups, MaterializeTemporaryExpr>(Parent)) {
+      View = cast<Expr>(Parent);
+      continue;
+    }
+    if (const auto *Unary = dyn_cast<UnaryOperator>(Parent)) {
+      if (Unary->getOpcode() == UO_LNot)
+        return Reads;
+      if (Unary->getOpcode() != UO_Deref && Unary->getOpcode() != UO_AddrOf)
+        return {};
+      View = Unary;
+      continue;
+    }
+    if (const auto *Element = dyn_cast<ArraySubscriptExpr>(Parent)) {
+      View = Element;
+      continue;
+    }
+    if (const auto *Binary = dyn_cast<BinaryOperator>(Parent)) {
+      if (Binary->isComparisonOp() || Binary->isLogicalOp() ||
+          (Binary->isCommaOp() && Binary->getLHS() == View))
+        return Reads;
+      if (!Binary->isCommaOp() && !Binary->isAdditiveOp())
+        return {};
+      View = Binary;
+      continue;
+    }
+    if (const auto *Conditional = dyn_cast<ConditionalOperator>(Parent)) {
+      if (Conditional->getCond() == View)
+        return Reads;
+      View = Conditional;
+      continue;
+    }
+    // (A member of it, const as it is. A closure that captures it: its body has
+    // its uses.)
+    if (isa<MemberExpr, LambdaExpr>(Parent))
+      return Reads;
+    // (Given to a parameter, whose type makes it const, D16.)
+    return localGivenToConst(View, Context);
+  }
+  return Reads;
+}
+
+/// What the expression \p Named, which names a pointer or a shared owner, does
+/// with it, so also with what it points to that is one (`*_pp`, `_pp[i]`): the
+/// closed list of what only reads it, and of its other names (2.2.1). A pointer
+/// that is given on, by which such a one can be pointed elsewhere, isn't only
+/// read.
+static CNameUse localNameUse(const Expr *Named, ASTContext &Context) {
+  const CNameUse Reads{CNameUse::Reads, nullptr}, Changes;
+  auto Slot = [&](QualType Type) {
+    return Type->isPointerType() || isSharedPointerType(Type, Context);
+  };
+  auto Holds = [&](QualType Type) {
+    return !Type.isConstQualified() && Slot(Type);
+  };
+  auto Read = [&](bool bReads) { return bReads ? Reads : Changes; };
+  while (true) {
+    const Expr *Used = Named;
+    DynTypedNode Around;
+    bool bAround = false;
+    auto Up = [&]() -> const Expr * {
+      const auto Parents = parentsOf(Context, *Used);
+      // (An init capture's is its variable's and the closure's.)
+      const auto *Of = llvm::find_if(Parents, [](const DynTypedNode &Each) {
+        return Each.get<VarDecl>() != nullptr;
+      });
+      bAround = Of != Parents.end() || Parents.size() == 1;
+      if (!bAround)
+        return nullptr;
+      Around = Of != Parents.end() ? *Of : Parents[0];
+      return Around.get<Expr>();
+    };
+    const Expr *Parent = Up();
+    auto PastParens = [&] {
+      while (isa_and_nonnull<ParenExpr>(Parent))
+        Used = Parent, Parent = Up();
+    };
+    PastParens();
+    if (isa_and_nonnull<LambdaExpr>(Parent))
+      return Reads;
+    if (const auto *Cast = dyn_cast_or_null<CastExpr>(Parent);
+        Cast && Cast->getCastKind() == CK_ToVoid)
+      return Reads;
+    // (Another name: a local reference, a closure in place's reference
+    // parameter.)
+    if (const auto *Name = bAround ? Around.get<VarDecl>() : nullptr;
+        Name && Name->getType()->isReferenceType())
+      return localOtherName(Name);
+    if (const ParmVarDecl *Name = localClosureParameterOf(Parent, Used);
+        Name && Name->getType()->isReferenceType())
+      return localOtherName(Name);
+    // Of a pointer to it, what the one that has it does: another name, a test,
+    // what it points to.
+    auto OfPointer = [&]() -> std::optional<CNameUse> {
+      PastParens();
+      if (const auto *Cast = dyn_cast_or_null<ImplicitCastExpr>(Parent)) {
+        if (Cast->getCastKind() == CK_PointerToBoolean)
+          return Reads;
+        if (Cast->getCastKind() == CK_BitCast &&
+            Cast->getType()->isPointerType() &&
+            Cast->getType()->getPointeeType().isConstQualified())
+          return localGivenToConst(Cast, Context);
+        return Cast->getCastKind() == CK_NoOp &&
+                       Cast->getType()->isPointerType() &&
+                       Cast->getType()->getPointeeType().isConstQualified()
+                   ? localConstViewUse(Cast, Context)
+                   : Changes;
+      }
+      if (const auto *Cast = dyn_cast_or_null<CastExpr>(Parent))
+        return Read(Cast->getCastKind() == CK_ToVoid);
+      if (isa_and_nonnull<LambdaExpr>(Parent))
+        return Reads;
+      if (const auto *Binary = dyn_cast_or_null<BinaryOperator>(Parent);
+          Binary && Binary->isComparisonOp())
+        return Reads;
+      if (const auto *Name = bAround ? Around.get<VarDecl>() : nullptr)
+        return localOtherName(Name);
+      if (const ParmVarDecl *Name = localClosureParameterOf(Parent, Used))
+        return localOtherName(Name);
+      const auto *Deref = dyn_cast_or_null<UnaryOperator>(Parent);
+      const auto *Element = dyn_cast_or_null<ArraySubscriptExpr>(Parent);
+      if ((Deref && Deref->getOpcode() == UO_Deref) ||
+          (Element &&
+           Element->getBase()->IgnoreParens() == Used->IgnoreParens())) {
+        Named = Parent;
+        return std::nullopt;
+      }
+      return Changes;
+    };
+    if (const auto *Address = dyn_cast_or_null<UnaryOperator>(Parent);
+        Address && Address->getOpcode() == UO_AddrOf) {
+      Used = Address;
+      Parent = Up();
+      if (const std::optional<CNameUse> Known = OfPointer())
+        return *Known;
+      continue;
+    }
+    if (Used->getType().isConstQualified() &&
+        !(Used->getType()->isPointerType() &&
+          Holds(Used->getType()->getPointeeType())))
+      return localConstViewUse(Used, Context);
+    // Whether \p Expression names a function that only reads a shared owner.
+    auto ReadsBy = [](const Expr *Expression) {
+      const auto *Member = dyn_cast_or_null<MemberExpr>(Expression);
+      const auto *Method =
+          Member ? dyn_cast<CXXMethodDecl>(Member->getMemberDecl()) : nullptr;
+      return Method && (Method->isConst() || !ownerAccessOf(Method).isNull());
+    };
+    if (!Used->getType()->isPointerType()) {
+      // A shared owner: seen as const, what it owns, its const functions.
+      if (const auto *Cast = dyn_cast_or_null<ImplicitCastExpr>(Parent))
+        return Cast->getType().isConstQualified()
+                   ? localConstViewUse(Cast, Context)
+                   : Changes;
+      if (const auto *Call = dyn_cast_or_null<CXXOperatorCallExpr>(Parent))
+        return Read(Call->getNumArgs() && Call->getArg(0) == Used &&
+                    (Call->getOperator() == OO_Star ||
+                     Call->getOperator() == OO_Arrow));
+      return Read(ReadsBy(Parent));
+    }
+    const auto *Loaded = dyn_cast_or_null<ImplicitCastExpr>(Parent);
+    if (Loaded && Loaded->getCastKind() == CK_NoOp && Loaded->isGLValue() &&
+        Loaded->getType().isConstQualified())
+      return localConstViewUse(Loaded, Context);
+    if (!Loaded || Loaded->getCastKind() != CK_LValueToRValue)
+      return Changes;
+    const QualType Pointee = Used->getType()->getPointeeType();
+    if (!Slot(Pointee))
+      return Reads;
+    if (Pointee.isConstQualified())
+      return localConstViewUse(Loaded, Context);
+    Used = Loaded;
+    Parent = Up();
+    PastParens();
+    if (ReadsBy(Parent))
+      return Reads;
+    if (const std::optional<CNameUse> Known = OfPointer())
+      return *Known;
+  }
+}
+
+/// The function whose body \p Variable and all of its uses are in: the one the
+/// closures around it are made in (of a generic closure's instantiation, that).
+static const FunctionDecl *localFunctionAround(const VarDecl *Variable) {
+  const FunctionDecl *Function = nullptr;
+  for (const DeclContext *Around = Variable->getDeclContext(); Around;) {
+    const auto *Each = dyn_cast<FunctionDecl>(Around);
+    if (!Each) {
+      Around = isa<BlockDecl, CapturedDecl>(Around) ? Around->getParent()
+                                                    : nullptr;
+      continue;
+    }
+    Function = Each;
+    if (!isLambdaFunction(Each) || Each->isTemplateInstantiation())
+      break;
+    Around = cast<CXXMethodDecl>(Each)->getParent()->getDeclContext();
+  }
+  return Function;
+}
+
+/// Whether \p Made can run more than once in its function: in a loop, in a function
+/// with a label, or in a closure or a block, which can be called again.
+static bool localRunsAgain(const Stmt *Made, ASTContext &Context) {
+  DynTypedNode Node = DynTypedNode::create(*Made);
+  while (true) {
+    const auto Parents = parentsOf(Context, Node);
+    if (Parents.empty())
+      return true;
+    Node = Parents[0];
+    if (Node.get<ForStmt>() || Node.get<WhileStmt>() || Node.get<DoStmt>() ||
+        Node.get<CXXForRangeStmt>() || Node.get<LambdaExpr>() ||
+        Node.get<BlockDecl>())
+      return true;
+    if (const auto *Function = Node.get<FunctionDecl>())
+      return isLambdaFunction(Function) ||
+             astCache<CNameChanges>(Context).Labels.contains(Function);
+  }
+}
+
+/// What can point \p Variable elsewhere, found once (CNameChanges).
+static CNameChanges::COf &localChangesOf(const VarDecl *Variable,
+                                         ASTContext &Context) {
+  auto &All = astCache<CNameChanges>(Context);
+  const auto [It, bNew] = All.Variables.try_emplace(Variable);
+  CNameChanges::COf &Of = It->second;
+  if (!bNew)
+    return Of;
+  const FunctionDecl *Function = localFunctionAround(Variable);
+  // (Asked for itself, by a closure that gives it to itself: untold.)
+  Of.bUntold = true;
+  if (!Function)
+    return Of;
+  const auto [Found, bNewFunction] = All.Functions.try_emplace(Function);
+  if (bNewFunction) {
+    llvm::SmallVector<const Stmt *, 32> Work{Function->getBody()};
+    if (const auto *Constructor = dyn_cast<CXXConstructorDecl>(Function))
+      for (const CXXCtorInitializer *Each : Constructor->inits())
+        Work.push_back(Each->getInit());
+    while (!Work.empty()) {
+      const Stmt *Each = Work.pop_back_val();
+      if (!Each || isUnevaluatedNode(Each))
+        continue;
+      // (What holds code that isn't among its children: a closure, a block and
+      // a captured statement. The body of a local class, a default argument and
+      // a default member initializer can't name a variable of the function.)
+      if (const auto *Block = dyn_cast<BlockExpr>(Each)) {
+        Work.push_back(Block->getBody());
+        continue;
+      }
+      if (const auto *Captured = dyn_cast<CapturedStmt>(Each))
+        Work.push_back(Captured->getCapturedStmt());
+      if (const auto *Lambda = dyn_cast<LambdaExpr>(Each)) {
+        // (A capture by reference is no use: what the body does is.)
+        for (const auto &[Capture, Init] :
+             llvm::zip(Lambda->captures(), Lambda->capture_inits()))
+          if (!Capture.capturesVariable() ||
+              Capture.getCapturedVar()->isInitCapture() ||
+              Capture.getCaptureKind() != LCK_ByRef)
+            Work.push_back(Init);
+        Work.push_back(Lambda->getBody());
+        continue;
+      }
+      if (const auto *Ref = dyn_cast<DeclRefExpr>(Each))
+        Found->second[Ref->getDecl()].push_back(Ref);
+      if (isa<LabelStmt>(Each))
+        All.Labels.insert(Function);
+      for (const Stmt *Child : childrenOnce(Each))
+        Work.push_back(Child);
+    }
+  }
+  if (const auto Used = Found->second.find(Variable);
+      Used != Found->second.end())
+    for (const Expr *Each : Used->second) {
+      const CNameUse Use = localNameUse(Each, Context);
+      if (Use.Made)
+        Of.Numbers.push_back(Use.Made);
+      if (Use.Kind == CNameUse::Reads)
+        continue;
+      const auto *Parameter = dyn_cast_or_null<ParmVarDecl>(Use.Name);
+      const auto *Operator = dyn_cast_or_null<CXXMethodDecl>(
+          Parameter ? Parameter->getDeclContext() : nullptr);
+      if (Use.Kind == CNameUse::Changes ||
+          (Parameter &&
+           (!Operator || !Operator->getParent()->isLambda() ||
+            !closureInPlace(Operator->getParent(), Context)))) {
+        Of.At.push_back(Each);
+        continue;
+      }
+      const CNameChanges::COf &Other = localChangesOf(Use.Name, Context);
+      // (What a closure does with what it is given, it does where it is called.)
+      if (Other.bUntold || (Parameter && !Other.never()))
+        Of.At.push_back(Each);
+      else
+        Of.At.append(Other.At.begin(), Other.At.end());
+      Of.Numbers.append(Other.Numbers.begin(), Other.Numbers.end());
+    }
+  // (Beside one narrow number that isn't alone: pieces of it.)
+  llvm::sort(Of.Numbers);
+  Of.Numbers.erase(llvm::unique(Of.Numbers), Of.Numbers.end());
+  if (Of.Numbers.size() > 1 ||
+      (Of.Numbers.size() == 1 &&
+       localRunsAgain(Of.Numbers.front(), Context)))
+    Of.At.append(Of.Numbers.begin(), Of.Numbers.end());
+  llvm::sort(Of.At);
+  Of.At.erase(llvm::unique(Of.At), Of.At.end());
+  Of.bUntold = false;
+  return Of;
+}
+
+/// Whether \p Local can have been pointed elsewhere before \p Use, in the
+/// function it is of or a closure written there (CChangedBefore).
+static bool localRepointedBefore(const VarDecl *Local, const Stmt *Use,
+                                 ASTContext &Context) {
+  CNameChanges::COf &Of = localChangesOf(Local, Context);
+  if (Of.never())
+    return false;
+  if (Of.bUntold || !Use)
+    return true;
+  if (!Of.Before)
+    Of.Before = std::make_unique<CChangedBefore>(
+        Local,
+        dyn_cast_or_null<FunctionDecl>(isa<ParmVarDecl>(Local)
+                                           ? Local->getDeclContext()
+                                           : Local->getParentFunctionOrMethod()),
+        Of.At, Context);
+  const auto [Known, bNew] = Of.Uses.try_emplace(Use, true);
+  if (bNew)
+    Known->second = Of.Before->before(Use);
+  return Known->second;
+}
+
 /// The parameter of a function that isn't a closure's that \p Object, what a
-/// member is named on, designates by members held by value, or null.
+/// member is named on, designates by members held by value, or null. A pointer
+/// that can have been pointed elsewhere before designates any object (R178).
 static const ParmVarDecl *localObjectParameter(const Expr *Object) {
   for (int Steps = 0; Object && Steps < 16; ++Steps) {
     Object = Object->IgnoreParenImpCasts();
@@ -18396,7 +19137,10 @@ static const ParmVarDecl *localObjectParameter(const Expr *Object) {
                    (Parameter->getType()->isPointerType() ||
                     Parameter->getType()->isReferenceType()) &&
                    !isLambdaFunction(dyn_cast_or_null<FunctionDecl>(
-                       Parameter->getDeclContext()))
+                       Parameter->getDeclContext())) &&
+                   !(Parameter->getType().getNonReferenceType()->isPointerType() &&
+                     localRepointedBefore(Parameter, Name,
+                                          Parameter->getASTContext()))
                ? Parameter
                : nullptr;
   }
