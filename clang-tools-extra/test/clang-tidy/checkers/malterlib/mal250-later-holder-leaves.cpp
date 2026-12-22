@@ -84,20 +84,26 @@ void fg_ThroughParameter(CVec *_p) { CD L; auto *p = _p; p->f_Insert([&] { (void
 void fg_Reseated() { CD L; CVec C; CVec *p = &C; p = &g_Vec; p->f_Insert([&] { (void)L; }); } // W
 // CHECK-MESSAGES: :[[@LINE-1]]:74: warning: 'L' ends with its scope, but what is kept here refers to it (given to a parameter dec{{.*}}
 // CHECK-MESSAGES: :[[@LINE-2]]:75: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a par{{.*}}
-void fg_Stays() { CD L; CVec C; C.f_Insert([&] { (void)L; }); C.m_f(); g_n = C.m_n + C.f_GetLen(); } // C
-void fg_CalledThroughPart() { CD L; CVec C; C.f_Insert([&] { (void)L; }); if (C.f_First()) C.f_First()(); } // C
+void fg_Stays() { CD L; CVec C; C.f_Insert([&] { (void)L; }); C.m_f(); g_n = C.m_n + C.f_GetLen(); } // W known false until 7.2.1g
+// CHECK-MESSAGES: :[[@LINE-1]]:45: warning: 'L' ends with its scope, but a view of it (its address, a re{{.*}}
+void fg_CalledThroughPart() { CD L; CVec C; C.f_Insert([&] { (void)L; }); if (C.f_First()) C.f_First()(); } // W known false until 7.2.1g
+// CHECK-MESSAGES: :[[@LINE-1]]:57: warning: 'L' ends with its scope, but a view of it (its address, a re{{.*}}
 void fg_ReferenceStays() { CD L; CVec C; C.f_Insert([&] { (void)L; }); CVec &r = C; r.m_f(); fg_Look(r); } // W undeclared, what C holds can leave (7.5.3a, 7.5.3c): to const, undeclared
 // CHECK-MESSAGES: :[[@LINE-1]]:54: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that captures it){{.*}}
-void fg_PointerToLocal() { CD L; CVec C; CVec *p = &C; p->f_Insert([&] { (void)L; }); } // C: what it points to is the later local
-void fg_LocalCopy() { CD L; CVec C; C.f_Insert([&] { (void)L; }); CFo F = C.m_f; F(); } // C: the copy ends first
+void fg_PointerToLocal() { CD L; CVec C; CVec *p = &C; p->f_Insert([&] { (void)L; }); } // W known false until 7.2.1g: what it points to is the later local
+// CHECK-MESSAGES: :[[@LINE-1]]:69: warning: 'L' ends with its scope, but a view of it (its address, a re{{.*}}
+void fg_LocalCopy() { CD L; CVec C; C.f_Insert([&] { (void)L; }); CFo F = C.m_f; F(); } // W known false until 7.2.1g: the copy ends first
+// CHECK-MESSAGES: :[[@LINE-1]]:49: warning: 'L' ends with its scope, but a view of it (its address, a re{{.*}}
 void fg_SwappedLocal() { CD L; CVec C; C.f_Insert([&] { (void)L; }); CVec D; fg_Exchange2(C, D); C.f_Swap(D); } // W undeclared, what C holds can leave (7.5.3a, 7.5.3c): both end before L, but fg_Exchange2 isn't declared a swap
 // CHECK-MESSAGES: :[[@LINE-1]]:52: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that captures it){{.*}}
 void fg_Lent() { CD L; CVec C; C.f_Insert([&] { (void)L; }); fg_Look(C); fg_LookFo(C.m_f); g_Vec.f_Append(C); } // W undeclared, what C holds can leave (7.5.3a, 7.5.3c): to references to const, undeclared
 // CHECK-MESSAGES: :[[@LINE-1]]:44: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that captures it){{.*}}
 void fg_Filled() { CD L; CVec C; C.f_Insert([&] { (void)L; }); fg_Fill(C); } // W undeclared, what C holds can leave (7.5.3a, 7.5.3c): a changeable reference, undeclared
 // CHECK-MESSAGES: :[[@LINE-1]]:46: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that captures it){{.*}}
-void fg_MemberHolder() { CD L; CHas H; H.m_Vec.f_Insert([&] { (void)L; }); g_n = H.m_n; } // C: a member of the later local
+void fg_MemberHolder() { CD L; CHas H; H.m_Vec.f_Insert([&] { (void)L; }); g_n = H.m_n; } // W known false until 7.2.1g: a member of the later local
+// CHECK-MESSAGES: :[[@LINE-1]]:58: warning: 'L' ends with its scope, but a view of it (its address, a re{{.*}}
 void fg_MemberHolderOut() { CD L; CHas H; H.m_Vec.f_Insert([&] { (void)L; }); g_Vec = H.m_Vec; } // W
 // CHECK-MESSAGES: :[[@LINE-1]]:61: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a par{{.*}}
 // CHECK-MESSAGES: :[[@LINE-2]]:87: warning: 'L' ends with its scope, but what is kept here refers to it (given to a parameter dec{{.*}}
-void fg_CapturedStays() { CD L; CVec C; C.f_Insert([&] { (void)L; }); auto f = [&] { C.m_f(); }; f(); } // C
+void fg_CapturedStays() { CD L; CVec C; C.f_Insert([&] { (void)L; }); auto f = [&] { C.m_f(); }; f(); } // W known false until 7.2.1g
+// CHECK-MESSAGES: :[[@LINE-1]]:53: warning: 'L' ends with its scope, but a view of it (its address, a re{{.*}}

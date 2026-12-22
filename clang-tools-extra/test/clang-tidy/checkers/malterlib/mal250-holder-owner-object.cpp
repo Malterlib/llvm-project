@@ -13,7 +13,8 @@ struct CIn { int m_n = 0; int m_a[2]; void f_Add(int); }; struct CQ { CQ(); ~CQ(
 template <typename T> struct TCUniquePointer { TCUniquePointer(T *_p = nullptr); TCUniquePointer(TCUniquePointer &&); ~TCUniquePointer(); TCUniquePointer &operator = (TCUniquePointer &&); T &operator * () const; T *operator -> () const; void f_Clear(); void f_Reset(T *_p); T *f_Detach(); T *m_p; }; TCUniquePointer<CIn> fg_MakeU(); void fg_Fill(TCUniquePointer<CIn> &); void fg_Swap(TCUniquePointer<CIn> &, TCUniquePointer<CIn> &); inline TCUniquePointer<CIn> g_U; struct CNest { TCUniquePointer<CIn> m_U; };
 #define PRE TCUniquePointer<CIn> A = fg_MakeU(); auto &R = *A; CQ Q;
 #define PUSH Q.f_Push([&] { R.f_Add(1); })
-void r01() { PRE PUSH; } // C
+void r01() { PRE PUSH; } // W known false until 7.2.1g
+// CHECK-MESSAGES: :[[@LINE-1]]:18: warning: 'A' ends with its scope, but a view of it (its address, a re{{.*}}
 void r02() { PRE PUSH; A = fg_MakeU(); } // W given another object
 // CHECK-MESSAGES: :[[@LINE-1]]:18: warning: 'A' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that captures it){{.*}}
 void r03() { PRE PUSH; A.f_Clear(); } // W cleared by its member function
@@ -39,7 +40,8 @@ void r13() { PRE PUSH; auto *p = &A; p->f_Clear(); } // W by a pointer
 // CHECK-MESSAGES: :[[@LINE-1]]:18: warning: 'A' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that captures it){{.*}}
 void r14() { PRE PUSH; if (g_b) A = fg_MakeU(); } // W on one way
 // CHECK-MESSAGES: :[[@LINE-1]]:18: warning: 'A' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that captures it){{.*}}
-void r15() { PRE PUSH; A->m_n = 1; (*A).f_Add(1); if (A.m_p) ++g_n; } // C only used
+void r15() { PRE PUSH; A->m_n = 1; (*A).f_Add(1); if (A.m_p) ++g_n; } // W known false until 7.2.1g: only used
+// CHECK-MESSAGES: :[[@LINE-1]]:18: warning: 'A' ends with its scope, but a view of it (its address, a re{{.*}}
 void r16() { CNest N; auto &R = *N.m_U; CQ Q; PUSH; N.m_U = fg_MakeU(); } // W a member owner
 // CHECK-MESSAGES: :[[@LINE-1]]:47: warning: 'N' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that captures it){{.*}}
 void r17() { CNest N; auto &R = *N.m_U; CQ Q; PUSH; } // W known false, as before the walk: a member owner

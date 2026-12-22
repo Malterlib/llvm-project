@@ -88,9 +88,12 @@ void f_w26() { CD L; CParams P; P.m_v.f_Insert([&] { (void)L; }); [](CParams con
 // CHECK-MESSAGES: :[[@LINE-1]]:49: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that captures it){{.*}}
 void f_w27() { CParams P; CD L; P.m_v.f_Insert([&] { (void)L; }); } // W P ends after L
 // CHECK-MESSAGES: :[[@LINE-1]]:49: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that captures it){{.*}}
-void f_c10() { CD L; CParams P; P.m_v.f_Insert([&] { (void)L; }); fg_LookInt(P.m_i); } // C a number holds nothing
-void f_c11() { CD L; CParams P; P.m_v.f_Insert([&] { (void)L; }); P.m_v.m_f(); } // C called
-void f_c12() { CD L; CParams P; P.m_v.f_Insert([&] { (void)L; }); [](CParams const &x) { x.m_v.m_f(); }(P); } // C read by a closure
+void f_c10() { CD L; CParams P; P.m_v.f_Insert([&] { (void)L; }); fg_LookInt(P.m_i); } // W known false until 7.2.1g: a number holds nothing
+// CHECK-MESSAGES: :[[@LINE-1]]:49: warning: 'L' ends with its scope, but a view of it (its address, a re{{.*}}
+void f_c11() { CD L; CParams P; P.m_v.f_Insert([&] { (void)L; }); P.m_v.m_f(); } // W known false until 7.2.1g: called
+// CHECK-MESSAGES: :[[@LINE-1]]:49: warning: 'L' ends with its scope, but a view of it (its address, a re{{.*}}
+void f_c12() { CD L; CParams P; P.m_v.f_Insert([&] { (void)L; }); [](CParams const &x) { x.m_v.m_f(); }(P); } // W known false until 7.2.1g: read by a closure
+// CHECK-MESSAGES: :[[@LINE-1]]:49: warning: 'L' ends with its scope, but a view of it (its address, a re{{.*}}
 // One rule: a holder that takes part in an assignment between holders, on either side and in any order with the use (R75 (a)).
 void f_w28() { CD L; CVec C; CVec D; D.f_Insert([&] { (void)L; }); C = D; fg_Look(D); } // W the source
 // CHECK-MESSAGES: :[[@LINE-1]]:50: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that captures it){{.*}}

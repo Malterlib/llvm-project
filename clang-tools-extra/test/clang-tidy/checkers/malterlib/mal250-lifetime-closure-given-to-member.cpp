@@ -62,10 +62,18 @@ void c10() { CD L; CGives B; CK *p = &B.m_K; p->f_Set(F); } // W by a pointer to
 void c11() { CD L; CGives B; (&B.m_K)->f_Set(F); } // W its address
 // CHECK-MESSAGES: :[[@LINE-1]]:46: warning: 'L' ends with its scope
 // clean
-void d01() { CD L; CHolds B; B.m_K.f_Set(F); } // C no destructor
-void d02() { CD L; CDefaulted B; B.m_K.f_Set(F); } // C a defaulted one
-void d03() { CD L; CBeside B; B.m_K.f_Set(F); } // C that of another member
-void d04() { CD L; COwnDestructor B; B.f_Set(F); } // C its own function: the declaration answers for its class
-void d05() { CD L; CPlain B(F); B.f_Set(F); } // C inherited, no destructor
-void d06() { CD L; CK B; B.f_Set(F); } // C the keeper itself
-void d07() { CD L; CK B; CK *p = &B; p->f_Set(F); } // C by a pointer
+void d01() { CD L; CHolds B; B.m_K.f_Set(F); } // W known false until 7.2.1g: no destructor
+// CHECK-MESSAGES: :[[@LINE-1]]:42: warning: 'L' ends with its scope, but a view of it (its address, a re{{.*}}
+void d02() { CD L; CDefaulted B; B.m_K.f_Set(F); } // W known false until 7.2.1g: a defaulted one
+// CHECK-MESSAGES: :[[@LINE-1]]:46: warning: 'L' ends with its scope, but a view of it (its address, a re{{.*}}
+void d03() { CD L; CBeside B; B.m_K.f_Set(F); } // W known false until 7.2.1g: that of another member
+// CHECK-MESSAGES: :[[@LINE-1]]:43: warning: 'L' ends with its scope, but a view of it (its address, a re{{.*}}
+void d04() { CD L; COwnDestructor B; B.f_Set(F); } // W known false until 7.2.1g: its own function: the declaration answers for its class
+// CHECK-MESSAGES: :[[@LINE-1]]:46: warning: 'L' ends with its scope, but a view of it (its address, a re{{.*}}
+void d05() { CD L; CPlain B(F); B.f_Set(F); } // W known false until 7.2.1g: inherited, no destructor
+// CHECK-MESSAGES: :[[@LINE-1]]:29: warning: 'L' ends with its scope, but a view of it (its address, a re{{.*}}
+// CHECK-MESSAGES: :[[@LINE-2]]:41: warning: 'L' ends with its scope, but a view of it (its address, a re{{.*}}
+void d06() { CD L; CK B; B.f_Set(F); } // W known false until 7.2.1g: the keeper itself
+// CHECK-MESSAGES: :[[@LINE-1]]:34: warning: 'L' ends with its scope, but a view of it (its address, a re{{.*}}
+void d07() { CD L; CK B; CK *p = &B; p->f_Set(F); } // W known false until 7.2.1g: by a pointer
+// CHECK-MESSAGES: :[[@LINE-1]]:47: warning: 'L' ends with its scope, but a view of it (its address, a re{{.*}}

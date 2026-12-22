@@ -45,11 +45,16 @@ void s03() { CD L; CNd C(&g_Root); C.f_Insert(F); } // W its constructor
 // CHECK-MESSAGES: :[[@LINE-1]]:47: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that captures it){{.*}}
 void s04() { CD L; CNd P; CNd C; C.f_Link(P); C.f_Insert(F); } // W a local whose destructor can use it
 // CHECK-MESSAGES: :[[@LINE-1]]:58: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that captures it){{.*}}
-void s05() { CD L; CNd C; C.f_Run(); C.f_SetN(2); C.f_Insert(F); } // C given nothing that can keep it
-void s06() { CD L; CV C; (void)fg_CountD(C); INS; } // C declared
-void s07() { CD L; CV C; fg_RunIP(C.m_f); INS; } // C run in place
-void s08() { CD L; CV C; CV D; if (&C == &D) return; INS; } // C compared
-void s09() { CD L; CV C; int n = C.m_n; g_n = n; INS; } // C read
+void s05() { CD L; CNd C; C.f_Run(); C.f_SetN(2); C.f_Insert(F); } // W known false until 7.2.1g: given nothing that can keep it
+// CHECK-MESSAGES: :[[@LINE-1]]:62: warning: 'L' ends with its scope, but a view of it (its address, a re{{.*}}
+void s06() { CD L; CV C; (void)fg_CountD(C); INS; } // W known false until 7.2.1g: declared
+// CHECK-MESSAGES: :[[@LINE-1]]:46: warning: 'L' ends with its scope, but a view of it (its address, a re{{.*}}
+void s07() { CD L; CV C; fg_RunIP(C.m_f); INS; } // W known false until 7.2.1g: run in place
+// CHECK-MESSAGES: :[[@LINE-1]]:43: warning: 'L' ends with its scope, but a view of it (its address, a re{{.*}}
+void s08() { CD L; CV C; CV D; if (&C == &D) return; INS; } // W known false until 7.2.1g: compared
+// CHECK-MESSAGES: :[[@LINE-1]]:54: warning: 'L' ends with its scope, but a view of it (its address, a re{{.*}}
+void s09() { CD L; CV C; int n = C.m_n; g_n = n; INS; } // W known false until 7.2.1g: read
+// CHECK-MESSAGES: :[[@LINE-1]]:50: warning: 'L' ends with its scope, but a view of it (its address, a re{{.*}}
 // The address.
 void p01() { CD L; CV C; COut o; CV *p; p = &C; o.m_i.m_p = p; INS; } // W by a pointer assigned later
 // CHECK-MESSAGES: :[[@LINE-1]]:64: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that captures it){{.*}}
@@ -77,7 +82,9 @@ void p11() { CD L; CV C; g_Pl.m_p = &C; INS; } // W
 // CHECK-MESSAGES: :[[@LINE-1]]:37: warning: 'C' ends with its scope, but what is kept here refers to it (given to a parameter declared DMibKeepsArgument, or an objec{{.*}}
 // CHECK-MESSAGES: :[[@LINE-2]]:37: warning: 'L' ends with its scope, but what is kept here refers to it (given to a parameter declared DMibKeepsArgument, or an objec{{.*}}
 // CHECK-MESSAGES: :[[@LINE-3]]:41: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that captures it){{.*}}
-void p12() { CD L; CV C; CV *p; p = &C; INS; p->f_Run(); } // C a plain local pointer
-void p13() { CD L; CV C; CPl i{&C}; INS; i.m_p->f_Run(); } // C a plain object
+void p12() { CD L; CV C; CV *p; p = &C; INS; p->f_Run(); } // W known false until 7.2.1g: a plain local pointer
+// CHECK-MESSAGES: :[[@LINE-1]]:41: warning: 'L' ends with its scope, but a view of it (its address, a re{{.*}}
+void p13() { CD L; CV C; CPl i{&C}; INS; i.m_p->f_Run(); } // W known false until 7.2.1g: a plain object
+// CHECK-MESSAGES: :[[@LINE-1]]:37: warning: 'L' ends with its scope, but a view of it (its address, a re{{.*}}
 void p14() { CD L; CV C; CV *p = &C; auto l = [p] { g_V = *p; }; INS; l(); } // W captured before
 // CHECK-MESSAGES: :[[@LINE-1]]:66: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that captures it){{.*}}

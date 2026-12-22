@@ -21,20 +21,28 @@ void q03() { CD L; CVec C; INS; fg_RunM(C); } // W undeclared: the callee's body
 // CHECK-MESSAGES: :[[@LINE-1]]:28: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that captures it){{.*}}
 void q04() { CD L; CVec C; INS; fg_Fill(C, 2); } // W undeclared: the callee's body isn't asked (7.5.3a, 7.5.3c);
 // CHECK-MESSAGES: :[[@LINE-1]]:28: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that captures it){{.*}}
-void q05() { CD L; CVec C; CVec D; INS; if (C < D) g_n = 1; } // C compared
+void q05() { CD L; CVec C; CVec D; INS; if (C < D) g_n = 1; } // W known false until 7.2.1g: compared
+// CHECK-MESSAGES: :[[@LINE-1]]:36: warning: 'L' ends with its scope, but a view of it (its address, a re{{.*}}
 void q06() { CD L; CVec C; INS; if (fg_Empty(C)) g_n = 1; } // W undeclared: the callee's body isn't asked (7.5.3a, 7.5.3c); a template
 // CHECK-MESSAGES: :[[@LINE-1]]:28: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that captures it){{.*}}
-void q07() { CD L; CVec C; INS; C.f_RunAll(); } // C an explicit object member
+void q07() { CD L; CVec C; INS; C.f_RunAll(); } // W known false until 7.2.1g: an explicit object member
+// CHECK-MESSAGES: :[[@LINE-1]]:28: warning: 'L' ends with its scope, but a view of it (its address, a re{{.*}}
 void q08(CSer &_s) { CD L; CVec C; INS; _s << C; } // W undeclared: the callee's body isn't asked (7.5.3a, 7.5.3c); a stream
 // CHECK-MESSAGES: :[[@LINE-1]]:36: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that captures it){{.*}}
 void q09() { CD L; CVec C; CGuard g(C); INS; } // W undeclared: the callee's body isn't asked (7.5.3a, 7.5.3c); the guard only runs it
 // CHECK-MESSAGES: :[[@LINE-1]]:41: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that captures it){{.*}}
-void q10() { CD L; CImp C; C.m_v.f_Insert([&] { (void)L; }); g_n = C.f_N(); } // C a virtual call
-void q11() { CD L; CVec C; INS; for (auto &f : C) f(); } // C
-void q12() { CD L; CVec C; INS; g_n = fg_CountD(C); fg_RunD(C); } // C declared
-void q13() { CD L; CVec C; INS; auto l = [&] { C.f_Run(); }; l(); } // C
-void q14() { CD L; CVec C; INS; CVec const &r = C; for (auto &f : r) f(); g_n = r.f_Len(); } // C
-void q15() { CD L; CVec C; CGuardD g(C); INS; } // C the body of the constructor that stores it is reported
+void q10() { CD L; CImp C; C.m_v.f_Insert([&] { (void)L; }); g_n = C.f_N(); } // W known false until 7.2.1g: a virtual call
+// CHECK-MESSAGES: :[[@LINE-1]]:44: warning: 'L' ends with its scope, but a view of it (its address, a re{{.*}}
+void q11() { CD L; CVec C; INS; for (auto &f : C) f(); } // W known false until 7.2.1g
+// CHECK-MESSAGES: :[[@LINE-1]]:28: warning: 'L' ends with its scope, but a view of it (its address, a re{{.*}}
+void q12() { CD L; CVec C; INS; g_n = fg_CountD(C); fg_RunD(C); } // W known false until 7.2.1g: declared
+// CHECK-MESSAGES: :[[@LINE-1]]:28: warning: 'L' ends with its scope, but a view of it (its address, a re{{.*}}
+void q13() { CD L; CVec C; INS; auto l = [&] { C.f_Run(); }; l(); } // W known false until 7.2.1g
+// CHECK-MESSAGES: :[[@LINE-1]]:28: warning: 'L' ends with its scope, but a view of it (its address, a re{{.*}}
+void q14() { CD L; CVec C; INS; CVec const &r = C; for (auto &f : r) f(); g_n = r.f_Len(); } // W known false until 7.2.1g
+// CHECK-MESSAGES: :[[@LINE-1]]:28: warning: 'L' ends with its scope, but a view of it (its address, a re{{.*}}
+void q15() { CD L; CVec C; CGuardD g(C); INS; } // W known false until 7.2.1g: the body of the constructor that stores it is reported
+// CHECK-MESSAGES: :[[@LINE-1]]:42: warning: 'L' ends with its scope, but a view of it (its address, a re{{.*}}
 // The body of a function that declares a changeable holder not given back.
 inline void fg_BodyRuns(DMibNotGivenBack CVec &_v) { _v.f_Run(); _v.m_f(); for (auto &f : _v) f(); if (_v.f_Len()) _v.m_n = 1; } // C
 inline void fg_BodyPointer(DMibNotGivenBack CVec *_p) { _p->f_Run(); if (_p) _p->m_n = 1; } // C

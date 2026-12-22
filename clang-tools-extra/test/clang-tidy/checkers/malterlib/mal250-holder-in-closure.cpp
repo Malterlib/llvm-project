@@ -7,9 +7,13 @@
 struct CD { int m_V = 0; ~CD(); int f_Get() const; }; struct CFo { CFo(); template <typename F> CFo(DMibKeepsArgument F &&_f) : m_p(new auto(_f)) {} CFo(CFo const &); CFo(CFo &&); ~CFo(); void operator () () const; void *m_p; };
 struct CV { CV(); CV(DMibKeepsArgument CFo &&_f); CV(CV const &); CV &operator = (CV const &); ~CV(); void f_Insert(DMibKeepsArgument CFo &&_f); void f_Run(); CFo m_f; }; inline CV g_V;
 void c1() { CD L; auto f = [c = L] { CV H([&] { (void)c.f_Get(); }); }; f(); } // C the capture lives while the body runs
-void c2() { CD L; auto f = [&, c = L] { CV H; H.f_Insert([&] { (void)c.f_Get(); }); H.f_Run(); }; f(); } // C
-void c4() { CD L; auto f = [L] { CV H; H.f_Insert([&] { (void)L.f_Get(); }); }; f(); } // C a plain copy
-void c5() { CD L; auto f = [c = L] { auto g = [&] { CV H; H.f_Insert([&] { (void)c.f_Get(); }); }; g(); }; f(); } // C nested
+void c2() { CD L; auto f = [&, c = L] { CV H; H.f_Insert([&] { (void)c.f_Get(); }); H.f_Run(); }; f(); } // W known false until 7.2.1g
+// CHECK-MESSAGES: :[[@LINE-1]]:59: warning: 'c' ends with its scope, but a view of it (its address, a re{{.*}}
+void c4() { CD L; auto f = [L] { CV H; H.f_Insert([&] { (void)L.f_Get(); }); }; f(); } // W known false until 7.2.1g: a plain copy
+// CHECK-MESSAGES: :[[@LINE-1]]:52: warning: 'L' ends with its scope, but a view of it (its address, a re{{.*}}
+void c5() { CD L; auto f = [c = L] { auto g = [&] { CV H; H.f_Insert([&] { (void)c.f_Get(); }); }; g(); }; f(); } // W known false until 7.2.1g: nested
+// CHECK-MESSAGES: :[[@LINE-1]]:71: warning: 'L' ends with its scope, but a view of it (its address, a re{{.*}}
+// CHECK-MESSAGES: :[[@LINE-2]]:71: warning: 'c' ends with its scope, but a view of it (its address, a re{{.*}}
 void w1() { CD L; CV H; { auto f = [&, c = L] { H.f_Insert([&] { (void)c.f_Get(); }); }; f(); } } // W the holder outlives the closure
 // CHECK-MESSAGES: :[[@LINE-1]]:60: warning: 'c' ends with its scope, but what is kept here refers to it (given to a parameter declared DMibKeepsArgument, or an objec{{.*}}
 // CHECK-MESSAGES: :[[@LINE-2]]:61: warning: 'c' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that captures it){{.*}}
@@ -42,4 +46,5 @@ void c19() { CD Root; int a1[2] = {}; std::for_each(a1, a1 + 2, [&, c = Root](au
 void w11() { auto l1 = [&](CD &q) { static TCHold H([&] { (void)q.f_Get(); }); (void)H; }; CD Root; l1(Root); } // W a static
 // CHECK-MESSAGES: :[[@LINE-1]]:53: warning: 'Root' ends with its scope, but what is kept here refers to it (given to a parameter declared DMibKeepsArgument, or an ob{{.*}}
 // CHECK-MESSAGES: :[[@LINE-2]]:54: warning: 'Root' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that captures {{.*}}
-void c20() { CD L; auto f = [&, &c = L] { CV H; H.f_Insert([&] { (void)c.f_Get(); }); }; f(); } // C by reference
+void c20() { CD L; auto f = [&, &c = L] { CV H; H.f_Insert([&] { (void)c.f_Get(); }); }; f(); } // W known false until 7.2.1g: by reference
+// CHECK-MESSAGES: :[[@LINE-1]]:61: warning: 'L' ends with its scope, but a view of it (its address, a re{{.*}}

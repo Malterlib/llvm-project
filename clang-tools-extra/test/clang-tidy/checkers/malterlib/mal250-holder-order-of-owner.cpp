@@ -8,14 +8,22 @@ struct CFo { CFo(); template <typename F> CFo(DMibKeepsArgument F &&_f) : m_p(ne
 struct CQ { CQ(); ~CQ(); void f_Push(DMibKeepsArgument CFo &&_f); CFo f_Pop(); }; struct CIn { int m_n = 0; int m_a[2]; void f_Add(int); DMibReturnsPart() int &f_N(); int &f_U(); };
 extern bool g_b; TCUniquePointer<CIn> fg_MakeU(); TCUniquePointer<int> fg_MakeI(); inline TCUniquePointer<CIn> g_U;
 #define DRAIN while (auto f = Q.f_Pop()) f()
-void q6() { TCUniquePointer<int> A = fg_MakeI(); auto &R = *A; CQ Q; Q.f_Push([&] { ++R; }); DRAIN; } // C what a unique pointer owns
-void q2() { TCUniquePointer<int> A = fg_MakeI(); auto &R = *A; CQ Q; Q.f_Push([&] { ++R; }); } // C never popped
-void q3() { TCUniquePointer<CIn> A = fg_MakeU(); auto &R = *A; CQ Q; for (int i = 0; i < 3; ++i) { Q.f_Push([&] { R.f_Add(1); }); DRAIN; } } // C in a loop
-void q5() { [&] { TCUniquePointer<CIn> A = fg_MakeU(); auto &R = *A; CQ Q; Q.f_Push([&] { R.f_Add(1); }); DRAIN; }(); } // C in a closure in place
-void r1() { TCUniquePointer<CIn> A = fg_MakeU(); auto &R = A->m_n; CQ Q; Q.f_Push([&] { ++R; }); } // C a part of it
-void r2() { TCUniquePointer<CIn> A = fg_MakeU(); auto *p = &*A; CQ Q; Q.f_Push([p] { p->f_Add(1); }); } // C a pointer to it
-void r3() { TCUniquePointer<CIn> A = fg_MakeU(); auto &R = A->f_N(); CQ Q; Q.f_Push([&] { ++R; }); } // C a declared part of it
-void r4() { TCUniquePointer<CIn> A = fg_MakeU(); CQ Q; Q.f_Push([&r = *A] { r.f_Add(1); }); } // C an init capture
+void q6() { TCUniquePointer<int> A = fg_MakeI(); auto &R = *A; CQ Q; Q.f_Push([&] { ++R; }); DRAIN; } // W known false until 7.2.1g: what a unique pointer owns
+// CHECK-MESSAGES: :[[@LINE-1]]:80: warning: 'A' ends with its scope, but a view of it (its address, a re{{.*}}
+void q2() { TCUniquePointer<int> A = fg_MakeI(); auto &R = *A; CQ Q; Q.f_Push([&] { ++R; }); } // W known false until 7.2.1g: never popped
+// CHECK-MESSAGES: :[[@LINE-1]]:80: warning: 'A' ends with its scope, but a view of it (its address, a re{{.*}}
+void q3() { TCUniquePointer<CIn> A = fg_MakeU(); auto &R = *A; CQ Q; for (int i = 0; i < 3; ++i) { Q.f_Push([&] { R.f_Add(1); }); DRAIN; } } // W known false until 7.2.1g: in a loop
+// CHECK-MESSAGES: :[[@LINE-1]]:110: warning: 'A' ends with its scope, but a view of it (its address, a re{{.*}}
+void q5() { [&] { TCUniquePointer<CIn> A = fg_MakeU(); auto &R = *A; CQ Q; Q.f_Push([&] { R.f_Add(1); }); DRAIN; }(); } // W known false until 7.2.1g: in a closure in place
+// CHECK-MESSAGES: :[[@LINE-1]]:86: warning: 'A' ends with its scope, but a view of it (its address, a re{{.*}}
+void r1() { TCUniquePointer<CIn> A = fg_MakeU(); auto &R = A->m_n; CQ Q; Q.f_Push([&] { ++R; }); } // W known false until 7.2.1g: a part of it
+// CHECK-MESSAGES: :[[@LINE-1]]:84: warning: 'A' ends with its scope, but a view of it (its address, a re{{.*}}
+void r2() { TCUniquePointer<CIn> A = fg_MakeU(); auto *p = &*A; CQ Q; Q.f_Push([p] { p->f_Add(1); }); } // W known false until 7.2.1g: a pointer to it
+// CHECK-MESSAGES: :[[@LINE-1]]:81: warning: 'A' ends with its scope, but a view of it (its address, a re{{.*}}
+void r3() { TCUniquePointer<CIn> A = fg_MakeU(); auto &R = A->f_N(); CQ Q; Q.f_Push([&] { ++R; }); } // W known false until 7.2.1g: a declared part of it
+// CHECK-MESSAGES: :[[@LINE-1]]:86: warning: 'A' ends with its scope, but what a call gives back of it by{{.*}}
+void r4() { TCUniquePointer<CIn> A = fg_MakeU(); CQ Q; Q.f_Push([&r = *A] { r.f_Add(1); }); } // W known false until 7.2.1g: an init capture
+// CHECK-MESSAGES: :[[@LINE-1]]:71: warning: 'A' ends with its scope, but a view of it (its address, a re{{.*}}
 void w1() { CQ Q; TCUniquePointer<CIn> A = fg_MakeU(); auto &R = *A; Q.f_Push([&] { R.f_Add(1); }); } // W the owner ends first
 // CHECK-MESSAGES: :[[@LINE-1]]:80: warning: 'A' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that captures it){{.*}}
 void w2() { CQ Q; { TCUniquePointer<CIn> A = fg_MakeU(); auto &R = *A; Q.f_Push([&] { R.f_Add(1); }); } DRAIN; } // W the owner's scope is within

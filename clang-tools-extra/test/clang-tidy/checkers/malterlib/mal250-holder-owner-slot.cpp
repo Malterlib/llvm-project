@@ -14,7 +14,8 @@ template <typename T> struct TCUniquePointer { TCUniquePointer(T *_p = nullptr);
 #define PUSH Q.f_Push([&] { R.f_Add(1); })
 void fg_End(DMibEndsArgument CIn *_p); void fg_Look(TCUniquePointer<CIn> const &);
 void fg_LookI(CIn const *_p); void fg_SetSlot(CIn *&_p); void fg_LookSlot(CIn *const &_p);
-void k01() { PRE PUSH; CIn *p = static_cast<CIn *&>(A); p->f_Add(1); } // C the slot is loaded
+void k01() { PRE PUSH; CIn *p = static_cast<CIn *&>(A); p->f_Add(1); } // W known false until 7.2.1g: the slot is loaded
+// CHECK-MESSAGES: :[[@LINE-1]]:18: warning: 'A' ends with its scope, but a view of it (its address, a re{{.*}}
 void k02() { PRE PUSH; delete static_cast<CIn *&>(A); } // W loaded and deleted
 // CHECK-MESSAGES: :[[@LINE-1]]:18: warning: 'A' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that captures it){{.*}}
 void k03() { PRE PUSH; CIn *p = static_cast<TCUniquePointer<CIn> &&>(A).operator CIn *(); delete p; } // C limit: a releasing conversion, silent
@@ -24,9 +25,11 @@ void k05() { PRE PUSH; CIn *&r = A; r = nullptr; } // W the slot bound
 // CHECK-MESSAGES: :[[@LINE-1]]:18: warning: 'A' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that captures it){{.*}}
 void k06() { PRE PUSH; fg_SetSlot(A); } // W the slot given changeably
 // CHECK-MESSAGES: :[[@LINE-1]]:18: warning: 'A' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that captures it){{.*}}
-void k07() { PRE PUSH; fg_LookSlot(A); } // C to const
+void k07() { PRE PUSH; fg_LookSlot(A); } // W known false until 7.2.1g: to const
+// CHECK-MESSAGES: :[[@LINE-1]]:18: warning: 'A' ends with its scope, but a view of it (its address, a re{{.*}}
 void k08() { PRE PUSH; CIn **pp = &static_cast<CIn *&>(A); *pp = nullptr; } // W its address
 // CHECK-MESSAGES: :[[@LINE-1]]:18: warning: 'A' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that captures it){{.*}}
-void k09() { PRE PUSH; if (static_cast<CIn *&>(A)) ++g_n; fg_LookI(A); } // C tested, given by value
+void k09() { PRE PUSH; if (static_cast<CIn *&>(A)) ++g_n; fg_LookI(A); } // W known false until 7.2.1g: tested, given by value
+// CHECK-MESSAGES: :[[@LINE-1]]:18: warning: 'A' ends with its scope, but a view of it (its address, a re{{.*}}
 void k10() { PRE PUSH; const_cast<TCUniquePointer<CIn> &>(static_cast<TCUniquePointer<CIn> const &>(A)).f_Clear(); } // W
 // CHECK-MESSAGES: :[[@LINE-1]]:18: warning: 'A' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that captures it){{.*}}

@@ -11276,12 +11276,42 @@ bool runsAtScopeEnd(const LambdaExpr *Lambda, ASTContext &Context) {
 
 bool localOwnerStaysLocal(const VarDecl *Owner, ASTContext &Context);
 
+namespace {
+/// How the local object that localKeepingObject gives keeps the closure.
+struct CHowKept {
+  /// It gets the closure itself: by its own name, a parameter declared to keep
+  /// its argument of a function or constructor of its own, with no conversion on
+  /// the way that keeps it. As far as is told it stays there, whatever the
+  /// object's destructor and functions are (R230 (a), until 7.2.1g).
+  bool bItself = false;
+  /// Else a destructor written by hand can give it out of there.
+  bool bGivenOut = false;
+  /// What a copy of it can be put into beside that: what the same call is given
+  /// for a changeable parameter that it is declared to keep, when it is given to
+  /// one that is declared to keep only a copy (R239).
+  llvm::SmallVector<const Expr *, 1> Targets;
+  void addTargets(const FunctionDecl *Callee,
+                  llvm::ArrayRef<const Expr *> Arguments, unsigned iGiven) {
+    if (keepsArgument(Callee, iGiven) || !keepsCopyOfArgument(Callee, iGiven))
+      return;
+    for (unsigned i = 0; i < Arguments.size() && i < Callee->getNumParams();
+         ++i) {
+      const QualType Type = Callee->getParamDecl(i)->getType();
+      if (i != iGiven && (Type->isReferenceType() || Type->isPointerType()) &&
+          !Type->getPointeeType().isConstQualified() &&
+          keepsArgument(Callee, i))
+        Targets.push_back(Arguments[i]);
+    }
+  }
+};
+} // namespace
+
 /// The local object that keeps \p Lambda (keptByLocalObject), itself or a part
-/// of it, or null. \p pGivenOut: whether a destructor written by hand can give
-/// it out of there; it says who holds it all the same, which other rules ask.
+/// of it, or null. \p pHow: how, which only the question whether it stays there
+/// asks; it says who holds it all the same, which other rules ask.
 static const VarDecl *localKeepingObject(const Expr *Lambda,
                                          ASTContext &Context,
-                                         bool *pGivenOut = nullptr) {
+                                         CHowKept *pHow = nullptr) {
   if (!Lambda)
     return nullptr;
   auto LocalObject = [&](const Expr *Object) -> const VarDecl * {
@@ -11327,6 +11357,8 @@ static const VarDecl *localKeepingObject(const Expr *Lambda,
   TraversalKindScope AsIs(Context, TK_AsIs);
   DynTypedNode Node = DynTypedNode::create(*Lambda);
   const Expr *Given = Lambda;
+  // Whether what is given on is made of it by a conversion that keeps it.
+  bool bConverted = false;
   for (int Depth = 0; Depth < 8; ++Depth) {
     const auto Parents = parentsOf(Context, Node);
     if (Parents.size() != 1)
@@ -11373,13 +11405,25 @@ static const VarDecl *localKeepingObject(const Expr *Lambda,
               Holders.size() == 1 ? Holders[0].get<VarDecl>() : nullptr;
           if (Local && Local->hasLocalStorage() &&
               !Local->getType()->isReferenceType()) {
-            if (pGivenOut)
-              *pGivenOut = madeDestroyedByHand(Construct, Context);
+            if (pHow) {
+              pHow->bItself =
+                  !bConverted && keepsArgument(Construct->getConstructor(), k);
+              pHow->addTargets(Construct->getConstructor(),
+                               llvm::ArrayRef<const Expr *>(
+                                   Construct->getArgs(),
+                                   Construct->getNumArgs()),
+                               k);
+              pHow->bGivenOut =
+                  !pHow->bItself &&
+                  (madeDestroyedByHand(Construct, Context) ||
+                   keeperDestroyedByHand(Local->getType(), Context));
+            }
             return Local;
           }
           // (A temporary holder that keeps it, a function object made of the
           // closure whose constructor declares so: what it is given to
           // decides, as for one that declares nothing.)
+          bConverted |= keepsArgument(Construct->getConstructor(), k);
           break;
         }
       Given = Construct;
@@ -11403,8 +11447,22 @@ static const VarDecl *localKeepingObject(const Expr *Lambda,
           if (!KeptAt(Method, k - First))
             return nullptr;
           const VarDecl *Local = LocalObject(Object);
-          if (Local && pGivenOut)
-            *pGivenOut = intoDestroyedByHand(Object, Context);
+          if (Local && pHow) {
+            const auto *Named =
+                dyn_cast<DeclRefExpr>(Object->IgnoreParenImpCasts());
+            pHow->bItself = !bConverted && Named &&
+                            !Named->getDecl()->getType()->isReferenceType() &&
+                            keepsArgument(Method, k - First);
+            pHow->addTargets(
+                Method,
+                llvm::ArrayRef<const Expr *>(Call->getArgs() + First,
+                                             Call->getNumArgs() - First),
+                k - First);
+            pHow->bGivenOut =
+                !pHow->bItself &&
+                (intoDestroyedByHand(Object, Context) ||
+                 keeperDestroyedByHand(Object->getType(), Context));
+          }
           return Local;
         }
       return nullptr;
@@ -11643,14 +11701,37 @@ std::optional<bool> localKeeperStays(const LambdaExpr *Lambda,
   return holderStaysLocal(Keeper, Context, EHolds::Kept, Lambda);
 }
 
+/// Whether each of \p Targets, what a copy of \p Lambda can be put into
+/// (CHowKept), is told to be only locals in which it stays, and that end no
+/// later than what it refers to.
+static bool staysInTargets(const LambdaExpr *Lambda,
+                           llvm::ArrayRef<const Expr *> Targets,
+                           ASTContext &Context) {
+  return llvm::all_of(Targets, [&](const Expr *Target) {
+    llvm::SmallVector<const VarDecl *, 2> Locals;
+    bool bUntold = false;
+    designatedVariables(Target, /*bPlace=*/Target->isGLValue(), Context, Locals,
+                        &bUntold);
+    return !bUntold && !Locals.empty() &&
+           llvm::all_of(Locals, [&](const VarDecl *Each) {
+             return Each->hasLocalStorage() &&
+                    holderStaysLocal(Each, Context) &&
+                    capturesOutlive(Lambda, Each, Context);
+           });
+  });
+}
+
 bool keptByLocalObject(const LambdaExpr *Lambda, ASTContext &Context) {
   // (A local that is returned, moved from, copied into another object or
   // assigned to keeps it beyond the function.)
-  bool bGivenOut = false;
-  const VarDecl *Keeper = localKeepingObject(Lambda, Context, &bGivenOut);
+  CHowKept How;
+  const VarDecl *Keeper = localKeepingObject(Lambda, Context, &How);
   // (And it ends before what the closure refers to, 7.5.2.)
-  return Keeper && !bGivenOut &&
-         holderStaysLocal(Keeper, Context, EHolds::Kept, Lambda) &&
+  return Keeper && !How.bGivenOut &&
+         staysInTargets(Lambda, How.Targets, Context) &&
+         holderStaysLocal(Keeper, Context,
+                          How.bItself ? EHolds::Kept : EHolds::Closure,
+                          Lambda) &&
          capturesOutlive(Lambda, Keeper, Context);
 }
 
@@ -12103,6 +12184,10 @@ struct CInPlaceUse {
   const VarDecl *KeptBy = nullptr;
   /// The name given to it.
   const Expr *KeptAt = nullptr;
+  /// Whether it gets the closure itself (CHowKept).
+  bool bItself = false;
+  /// What a copy of it can be put into beside that (CHowKept).
+  llvm::SmallVector<const Expr *, 1> Targets;
   /// The closures written in the body the name is declared in whose body or
   /// capture list the name is in, outermost first.
   llvm::SmallVector<const LambdaExpr *, 2> Within;
@@ -12378,9 +12463,9 @@ static bool localsHolding(const VarDecl *Keeper, const Expr *Since,
 bool localsHoldingClosure(
     const Expr *Lambda, ASTContext &Context,
     llvm::function_ref<bool(llvm::ArrayRef<const VarDecl *>)> Allowed) {
-  bool bGivenOut = false;
-  const VarDecl *Keeper = localKeepingObject(Lambda, Context, &bGivenOut);
-  if (!Keeper || bGivenOut)
+  CHowKept How;
+  const VarDecl *Keeper = localKeepingObject(Lambda, Context, &How);
+  if (!Keeper || How.bGivenOut)
     return false;
   // (Whatever the order is, asked once for all the closures it is given; when
   // that isn't allowed, by what is done with it after this one.)
@@ -12857,14 +12942,15 @@ static CInPlaceOfFunction inPlaceOf(const FunctionDecl *Function,
         Use.bAccepted = true;
       if (!Use.bAccepted && givenToKeepingFunctionOfTemporary(E, Context))
         Use.bAccepted = true;
-      bool bGivenOut = false;
+      CHowKept How;
       if (!Use.bAccepted)
-        if (const VarDecl *Keeper =
-                localKeepingObject(E, Context, &bGivenOut);
-            Keeper && !bGivenOut) {
+        if (const VarDecl *Keeper = localKeepingObject(E, Context, &How);
+            Keeper && !How.bGivenOut) {
           Use.bAccepted = true;
           Use.KeptBy = Keeper;
           Use.KeptAt = E;
+          Use.bItself = How.bItself;
+          Use.Targets = std::move(How.Targets);
         }
       // The closures between the function the name is declared in and the
       // name.
@@ -12995,8 +13081,13 @@ static CInPlaceOfFunction inPlaceOf(const FunctionDecl *Function,
                    (!Use.GivenTo || GivenToInPlaceClosure(Use.GivenTo)) &&
                    (!Use.KeptBy ||
                     (holderEndsBefore(Use.KeptBy, Held, Context) &&
-                     holderStaysLocal(Use.KeptBy, Context, EHolds::Kept,
-                                      Use.KeptAt))) &&
+                     holderStaysLocal(Use.KeptBy, Context,
+                                      Use.bItself ? EHolds::Kept
+                                                  : EHolds::Closure,
+                                      Use.KeptAt) &&
+                     llvm::all_of(Lambdas, [&](const LambdaExpr *Lambda) {
+                       return staysInTargets(Lambda, Use.Targets, Context);
+                     }))) &&
                    llvm::none_of(Use.Within, [&](const LambdaExpr *Within) {
                      if (Result.InPlace.lookup(Within) ||
                          Result.Referred.lookup(Within))

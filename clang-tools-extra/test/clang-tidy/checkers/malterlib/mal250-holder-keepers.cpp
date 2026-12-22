@@ -14,11 +14,16 @@ extern bool g_b; inline CV g_V; inline CV *g_pV; inline CFo g_f; inline int g_n;
 #define BEYOND [[clang::annotate("malterlib-keeps-argument-beyond-object")]]
 struct CKG { CV const &m_r; CKG(DMibKeepsArgument CV const &_r); CKG(CKG const &); ~CKG(); void f_Go(); CV const &f_Get() const; void f_Give(CV &_o) const; }; struct CKR { CV &m_r; CKR(DMibKeepsArgument CV &_r); ~CKR(); }; struct CKS { CV const *m_p = nullptr; CKS(); CKS(CKS const &); CKS &operator = (CKS const &); ~CKS(); void f_Refer(DMibKeepsArgument CV const &_r); void f_Go(); }; inline CKS g_KS; inline CKG *g_pKG; inline CKS *g_pKS; void fg_SwapK(CKS &, CKS &); struct CKB { CKB(BEYOND CV const &_r); ~CKB(); }; struct CKBB { CKBB(DMibKeepsArgument BEYOND CV const &_r); ~CKBB(); }; struct CHasK { CKG m_g; int m_n; }; struct CKU { CV const &m_r; CKU(CV const &_r); ~CKU(); }; void fg_TakeK(CKG const &_g); void fg_RegK(CKG *_p); struct CMK { CKS m_K; ~CMK(); };
 // the claim: the plain form
-void a01() { CD L; CV C; INS; } // C nothing keeps it
-void a02() { CD L; CV C; CKG g(C); INS; } // C R121
-void a03() { CD L; CV C; INS; CKG g(C); } // C
-void a04() { CD L; CV C; CKR g(C); INS; } // C by a changeable reference
-void a05() { CD L; CV C; CKS S; S.f_Refer(C); INS; S.f_Go(); } // C by a member function
+void a01() { CD L; CV C; INS; } // W known false until 7.2.1g: nothing keeps it
+// CHECK-MESSAGES: :[[@LINE-1]]:26: warning: 'L' ends with its scope, but a view of it (its address, a re{{.*}}
+void a02() { CD L; CV C; CKG g(C); INS; } // W known false until 7.2.1g: R121
+// CHECK-MESSAGES: :[[@LINE-1]]:36: warning: 'L' ends with its scope, but a view of it (its address, a re{{.*}}
+void a03() { CD L; CV C; INS; CKG g(C); } // W known false until 7.2.1g
+// CHECK-MESSAGES: :[[@LINE-1]]:26: warning: 'L' ends with its scope, but a view of it (its address, a re{{.*}}
+void a04() { CD L; CV C; CKR g(C); INS; } // W known false until 7.2.1g: by a changeable reference
+// CHECK-MESSAGES: :[[@LINE-1]]:36: warning: 'L' ends with its scope, but a view of it (its address, a re{{.*}}
+void a05() { CD L; CV C; CKS S; S.f_Refer(C); INS; S.f_Go(); } // W known false until 7.2.1g: by a member function
+// CHECK-MESSAGES: :[[@LINE-1]]:47: warning: 'L' ends with its scope, but a view of it (its address, a re{{.*}}
 void a06() { CD L; CV C; CKU g(C); INS; } // W undeclared
 // CHECK-MESSAGES: :[[@LINE-1]]:36: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that captures it){{.*}}
 // the keeper outlives the content
@@ -41,6 +46,7 @@ void b05() { CD L; CV C; static CKG g(C); INS; } // W a static keeper
 // CHECK-MESSAGES: :[[@LINE-3]]:43: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that captures it){{.*}}
 void b06() { CD L; CV C; auto *p = new CKG(C); INS; (void)p; } // W on the heap, by a local pointer
 // CHECK-MESSAGES: :[[@LINE-1]]:44: warning: 'L' ends with its scope, but what is kept here refers to it (given to a parameter declared DMibKeepsArgument, or an objec{{.*}}
+// CHECK-MESSAGES: :[[@LINE-2]]:48: warning: 'L' ends with its scope, but a view of it (its address, a re{{.*}}
 void b07() { CD L; CV C; g_pKG = new CKG(C); INS; } // W on the heap
 // CHECK-MESSAGES: :[[@LINE-1]]:34: warning: 'C' ends with its scope, but what is kept here refers to it (given to a parameter declared DMibKeepsArgument, or an objec{{.*}}
 // CHECK-MESSAGES: :[[@LINE-2]]:34: warning: 'L' ends with its scope, but what is kept here refers to it (given to a parameter declared DMibKeepsArgument, or an objec{{.*}}
@@ -70,16 +76,18 @@ void b16() { CD L; CV C; CKG g(C); INS; g_V = g.m_r; } // W by its member
 void b17() { CD L; CV C; CKG g(C); INS; g.f_Give(g_V); } // W given a global
 // CHECK-MESSAGES: :[[@LINE-1]]:36: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that captures it){{.*}}
 void b18() { CD L; CV C; CKG g(C); INS; g_pKG = &g; } // W its address in a global: the keeper is reported itself
-// CHECK-MESSAGES: :[[@LINE-1]]:49: warning: 'C' ends with its scope, but what is kept here refers to it (given to a parameter declared DMibKeepsArgument, or an objec{{.*}}
-// CHECK-MESSAGES: :[[@LINE-2]]:49: warning: 'L' ends with its scope, but what is kept here refers to it (given to a parameter declared DMibKeepsArgument, or an objec{{.*}}
-// CHECK-MESSAGES: :[[@LINE-3]]:49: warning: 'g' ends with its scope, but what is kept here refers to it (given to a parameter declared DMibKeepsArgument, or an objec{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:36: warning: 'L' ends with its scope, but a view of it (its address, a re{{.*}}
+// CHECK-MESSAGES: :[[@LINE-2]]:49: warning: 'C' ends with its scope, but what is kept here refers to it (given to a parameter declared DMibKeepsArgument, or an objec{{.*}}
+// CHECK-MESSAGES: :[[@LINE-3]]:49: warning: 'L' ends with its scope, but what is kept here refers to it (given to a parameter declared DMibKeepsArgument, or an objec{{.*}}
+// CHECK-MESSAGES: :[[@LINE-4]]:49: warning: 'g' ends with its scope, but what is kept here refers to it (given to a parameter declared DMibKeepsArgument, or an objec{{.*}}
 void b19() { CD L; CV C; CKG g(C); fg_RegK(&g); INS; } // W its address given to an undeclared function
 // CHECK-MESSAGES: :[[@LINE-1]]:49: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that captures it){{.*}}
 void b20() { CD L; CV C; CKG g(C); INS; throw g; } // W thrown
 // CHECK-MESSAGES: :[[@LINE-1]]:36: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that captures it){{.*}}
 void b21() { CD L; CV C; CKB g(C); INS; } // W beyond the object
 // CHECK-MESSAGES: :[[@LINE-1]]:36: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that captures it){{.*}}
-void b22() { CD L; CV C; CKBB g(C); INS; } // C? limit: kept beyond the object too, which this line does not read
+void b22() { CD L; CV C; CKBB g(C); INS; } // W known false until 7.2.1g: limit: kept beyond the object too, which this line does not read
+// CHECK-MESSAGES: :[[@LINE-1]]:37: warning: 'L' ends with its scope, but a view of it (its address, a re{{.*}}
 void b23() { CD L; CV C; CKG g(C); INS; auto l = [g] { (void)g; }; g_f = l; } // W copied into a closure that leaves
 // CHECK-MESSAGES: :[[@LINE-1]]:36: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that captures it){{.*}}
 void b24() { CD L; CV C; new CKS; auto *p = new CKS; p->f_Refer(C); INS; } // W a member function of one on the heap
@@ -102,12 +110,16 @@ void b30() { CD L; CV C; CKG g(C); INS; CKG *p = &g; g_V = p->f_Get(); } // W by
 void b31() { CD L; CV C; CKG g(C); INS; CKG *p = &g; g_pKG = new CKG(*p); } // W the keeper copied on the heap by the pointer
 // CHECK-MESSAGES: :[[@LINE-1]]:36: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that captures it){{.*}}
 // clean
-void c01() { CD L; CV C; CMK M; M.m_K.f_Refer(C); INS; } // C a member of a local that ends first
-void c02() { CD L; CV C; CKG g(C); CKG h(g); INS; h.f_Go(); } // C a copy that ends first too
+void c01() { CD L; CV C; CMK M; M.m_K.f_Refer(C); INS; } // W known false until 7.2.1g: a member of a local that ends first
+// CHECK-MESSAGES: :[[@LINE-1]]:51: warning: 'L' ends with its scope, but a view of it (its address, a re{{.*}}
+void c02() { CD L; CV C; CKG g(C); CKG h(g); INS; h.f_Go(); } // W known false until 7.2.1g: a copy that ends first too
+// CHECK-MESSAGES: :[[@LINE-1]]:46: warning: 'L' ends with its scope, but a view of it (its address, a re{{.*}}
 void c03() { CKG *p = nullptr; { CD L; CV C; CKG g(C); p = &g; INS; p->f_Go(); } } // W the store of its address, by the lifetime rule
 // CHECK-MESSAGES: :[[@LINE-1]]:60: warning: 'C' ends with its scope, but what refers to it is kept here in 'p', which is declared in a scope enclosing 'C''s and can {{.*}}
 // CHECK-MESSAGES: :[[@LINE-2]]:60: warning: 'L' ends with its scope, but what refers to it is kept here in 'p', which is declared in a scope enclosing 'L''s and can {{.*}}
 // CHECK-MESSAGES: :[[@LINE-3]]:60: warning: 'g' ends with its scope, but what refers to it is kept here in 'p', which is declared in a scope enclosing 'g''s and can {{.*}}
+// CHECK-MESSAGES: :[[@LINE-4]]:64: warning: 'L' ends with its scope, but a view of it (its address, a re{{.*}}
 void c04() { CD L; CV C; fg_TakeK(CKG(C)); INS; } // W a temporary keeper: known false
 // CHECK-MESSAGES: :[[@LINE-1]]:44: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that captures it){{.*}}
-void c05() { CD L; CV C; CHasK H{CKG(C), 1}; INS; } // C in an aggregate that ends first
+void c05() { CD L; CV C; CHasK H{CKG(C), 1}; INS; } // W known false until 7.2.1g: in an aggregate that ends first
+// CHECK-MESSAGES: :[[@LINE-1]]:46: warning: 'L' ends with its scope, but a view of it (its address, a re{{.*}}

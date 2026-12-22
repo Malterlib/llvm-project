@@ -95,22 +95,26 @@ void i33() { CD L; CV C(F); switch (g_n) { case 1: g_V = C; } } // W
 // CHECK-MESSAGES: :[[@LINE-1]]:25: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that captures it){{.*}}
 void i34() { CD L; CDef A{L}; g_f2 = A.m_f; } // C not seen: a default member initializer
 void i35() { CX x(1); (void)x; } // the report stands at CX
-void c01() { CD L; CV C(F); C.f_Run(); } // C
+void c01() { CD L; CV C(F); C.f_Run(); } // W known false until 7.2.1g
+// CHECK-MESSAGES: :[[@LINE-1]]:25: warning: 'L' ends with its scope, but a view of it (its address, a re{{.*}}
 void c02() { CD L; CP P{F, 1}; P.m_f(); g_n = P.m_n; } // W known false, as before the walk:
 // CHECK-MESSAGES: :[[@LINE-1]]:25: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that captures it){{.*}}
 void c03() { CD L; CV C(F); C = CV(); } // C replaced, never read out
-void c04() { CD L; CV C(F); C.f_ForEach([](CFo &f) { f(); }); } // C
+void c04() { CD L; CV C(F); C.f_ForEach([](CFo &f) { f(); }); } // W known false until 7.2.1g
+// CHECK-MESSAGES: :[[@LINE-1]]:25: warning: 'L' ends with its scope, but a view of it (its address, a re{{.*}}
 void c05() { CD L; CV(F).f_Run(); } // W known false, as before the walk: a temporary
 // CHECK-MESSAGES: :[[@LINE-1]]:23: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that captures it){{.*}}
 void c06() { CD L; auto p = new CV(F); delete p; } // W known false, as before the walk: a new one that is deleted
 // CHECK-MESSAGES: :[[@LINE-1]]:36: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that captures it){{.*}}
 // CHECK-MESSAGES: :[[@LINE-2]]:36: warning: 'L' ends with its scope, but what is kept here refers to it (given to a parameter declared DMibKeepsArgument, or an objec{{.*}}
-void c07() { CD L; for (int i = 0; i < 2; ++i) { CV C(F); C.f_Run(); } } // C
+void c07() { CD L; for (int i = 0; i < 2; ++i) { CV C(F); C.f_Run(); } } // W known false until 7.2.1g
+// CHECK-MESSAGES: :[[@LINE-1]]:55: warning: 'L' ends with its scope, but a view of it (its address, a re{{.*}}
 void c08() { CD L; CV C(F); CV E(C); E.f_Run(); } // W known false, as before the walk: a copy that stays
 // CHECK-MESSAGES: :[[@LINE-1]]:25: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that captures it){{.*}}
 void c09() { CD L; CV const &r = CV(F); (void)r.m_n; } // W known false, as before the walk:
 // CHECK-MESSAGES: :[[@LINE-1]]:37: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that captures it){{.*}}
-void c10() { CD L; if (CV C(F); g_b) C.f_Run(); } // C
+void c10() { CD L; if (CV C(F); g_b) C.f_Run(); } // W known false until 7.2.1g
+// CHECK-MESSAGES: :[[@LINE-1]]:29: warning: 'L' ends with its scope, but a view of it (its address, a re{{.*}}
 void c11() { CD L; CFo a[2] = {F, F}; a[0](); } // W known false, as before the walk:
 // CHECK-MESSAGES: :[[@LINE-1]]:32: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that captures it){{.*}}
 // CHECK-MESSAGES: :[[@LINE-2]]:35: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that captures it){{.*}}

@@ -38,7 +38,8 @@ void m10() { CD L; auto &&C = CNd(&g_Root); C.f_Insert(F); } // W an extended te
 // CHECK-MESSAGES: :[[@LINE-1]]:56: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that captures it){{.*}}
 void m11() { CD L; CNd C = fg_MakeNdC(1); IND; } // W the result of a call isn't on the list
 // CHECK-MESSAGES: :[[@LINE-1]]:43: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that captures it){{.*}}
-void m12() { CD L; CNd C{}; IND; } // C
+void m12() { CD L; CNd C{}; IND; } // W known false until 7.2.1g
+// CHECK-MESSAGES: :[[@LINE-1]]:29: warning: 'L' ends with its scope, but a view of it (its address, a re{{.*}}
 // 2 assigned to (an early "stays" for the left side)
 void a01() { CD L; CNd C; C = g_Reg; IND; } // W an assignment that is given a registry
 // CHECK-MESSAGES: :[[@LINE-1]]:38: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that captures it){{.*}}
@@ -54,7 +55,8 @@ void a06() { CD L; CV C; g_pV = &(C = CV()); INS; } // W its address by the resu
 // CHECK-MESSAGES: :[[@LINE-1]]:33: warning: 'C' ends with its scope, but what is kept here refers to it (given to a parameter declared DMibKeepsArgument, or an objec{{.*}}
 // CHECK-MESSAGES: :[[@LINE-2]]:33: warning: 'L' ends with its scope, but what is kept here refers to it (given to a parameter declared DMibKeepsArgument, or an objec{{.*}}
 // CHECK-MESSAGES: :[[@LINE-3]]:46: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that captures it){{.*}}
-void a07() { CD L; CNd C; C = CNd(); IND; } // C
+void a07() { CD L; CNd C; C = CNd(); IND; } // W known false until 7.2.1g
+// CHECK-MESSAGES: :[[@LINE-1]]:38: warning: 'L' ends with its scope, but a view of it (its address, a re{{.*}}
 // 3 a part whose type can hold nothing
 void l01() { CD L; CNd C; IND; g_List.f_Insert(C.m_Link); } // W an intrusive link, given after
 // CHECK-MESSAGES: :[[@LINE-1]]:27: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that captures it){{.*}}
@@ -70,23 +72,30 @@ void l05() { CD L; CNd C; g_pLink = &C.f_Link(); IND; } // W stored by its gette
 // CHECK-MESSAGES: :[[@LINE-1]]:37: warning: 'C' ends with its scope, but what is kept here refers to it (given to a parameter declared DMibKeepsArgument, or an objec{{.*}}
 // CHECK-MESSAGES: :[[@LINE-2]]:37: warning: 'L' ends with its scope, but what is kept here refers to it (given to a parameter declared DMibKeepsArgument, or an objec{{.*}}
 // CHECK-MESSAGES: :[[@LINE-3]]:50: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that captures it){{.*}}
-void l06() { CD L; CNd C; g_n = C.m_n; IND; g_n = C.f_N(); } // C numbers read
+void l06() { CD L; CNd C; g_n = C.m_n; IND; g_n = C.f_N(); } // W known false until 7.2.1g: numbers read
+// CHECK-MESSAGES: :[[@LINE-1]]:40: warning: 'L' ends with its scope, but a view of it (its address, a re{{.*}}
 // 4 constructors declared to keep it
-void k01() { CD L; CV C; CKG g(C); INS; } // C declared, kept by a local that ends first (R121)
+void k01() { CD L; CV C; CKG g(C); INS; } // W known false until 7.2.1g: declared, kept by a local that ends first (R121)
+// CHECK-MESSAGES: :[[@LINE-1]]:36: warning: 'L' ends with its scope, but a view of it (its address, a re{{.*}}
 void k02() { CD L; CV C; CKGP g(&C); INS; } // W a pointer, declared
 // CHECK-MESSAGES: :[[@LINE-1]]:38: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that captures it){{.*}}
-void k03() { CD L; CV C; INS; CKG g(C); } // C declared, kept by a local that ends first (R121)
+void k03() { CD L; CV C; INS; CKG g(C); } // W known false until 7.2.1g: declared, kept by a local that ends first (R121)
+// CHECK-MESSAGES: :[[@LINE-1]]:26: warning: 'L' ends with its scope, but a view of it (its address, a re{{.*}}
 // 5 what the holder itself keeps is given the content
 void c01() { CD L; CCb C; C.f_SetCb([](CFo &f) { g_f = f; }); IND; C.f_Run(); } // W its callback stores it
 // CHECK-MESSAGES: :[[@LINE-1]]:63: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that captures it){{.*}}
-void c02() { CD L; CCb C; C.f_SetCb([](CFo &f) { f(); }); IND; C.f_Run(); } // C only runs it
+void c02() { CD L; CCb C; C.f_SetCb([](CFo &f) { f(); }); IND; C.f_Run(); } // W known false until 7.2.1g: only runs it
+// CHECK-MESSAGES: :[[@LINE-1]]:59: warning: 'L' ends with its scope, but a view of it (its address, a re{{.*}}
 // 6 a pointer captured by copy in a closure that leaves
 void p01() { CD L; CV C; CV *p = &C; g_f = [p] { p->f_Run(); }; INS; } // W C's address leaves
 // CHECK-MESSAGES: :[[@LINE-1]]:45: warning: 'C' ends with its scope, but what is kept here refers to it (given to a parameter declared DMibKeepsArgument, or an objec{{.*}}
 // CHECK-MESSAGES: :[[@LINE-2]]:45: warning: 'L' ends with its scope, but what is kept here refers to it (given to a parameter declared DMibKeepsArgument, or an objec{{.*}}
+// CHECK-MESSAGES: :[[@LINE-3]]:65: warning: 'L' ends with its scope, but a view of it (its address, a re{{.*}}
 void p02() { struct CPl { CV *m_p; }; CD L; CV C; CPl i{&C}; g_f = [i] { i.m_p->f_Run(); }; INS; } // W in a plain object
 // CHECK-MESSAGES: :[[@LINE-1]]:69: warning: 'C' ends with its scope, but what is kept here refers to it (given to a parameter declared DMibKeepsArgument, or an objec{{.*}}
 // CHECK-MESSAGES: :[[@LINE-2]]:69: warning: 'L' ends with its scope, but what is kept here refers to it (given to a parameter declared DMibKeepsArgument, or an objec{{.*}}
+// CHECK-MESSAGES: :[[@LINE-3]]:93: warning: 'L' ends with its scope, but a view of it (its address, a re{{.*}}
 void p03() { CD L; CV C; g_f = [&C] { C.f_Run(); }; INS; } // W by reference
 // CHECK-MESSAGES: :[[@LINE-1]]:34: warning: 'C' ends with its scope, but what is kept here refers to it (given to a parameter declared DMibKeepsArgument, or an objec{{.*}}
 // CHECK-MESSAGES: :[[@LINE-2]]:34: warning: 'L' ends with its scope, but what is kept here refers to it (given to a parameter declared DMibKeepsArgument, or an objec{{.*}}
+// CHECK-MESSAGES: :[[@LINE-3]]:53: warning: 'L' ends with its scope, but a view of it (its address, a re{{.*}}

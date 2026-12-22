@@ -18,11 +18,16 @@ void b01() { A01 A(1); auto &R = A->f_Access(); CQue Q; PUSH; } // W only the ac
 // CHECK-MESSAGES: :[[@LINE-1]]:57: warning: 'A' ends with its scope, but what a call gives back of it by its declaration (a parameter declared DMibReturnsPart() or D{{.*}}
 void b10() { A10 A(1); auto &R = A->f_Access(); CQue Q; PUSH; } // W only the arrow
 // CHECK-MESSAGES: :[[@LINE-1]]:57: warning: 'A' ends with its scope, but what a call gives back of it by its declaration (a parameter declared DMibReturnsPart() or D{{.*}}
-void b11() { A11 A(1); auto &R = A->f_Access(); CQue Q; PUSH; } // C both
-void b12() { A11 A(1); auto &R = A->f_Access(); CQue Q; for (int i = 0; i < 3; ++i) { PUSH; while (Q.f_Pop()); } } // C in a loop
-void b13() { [&] { A11 A(1); auto &R = A->f_Access(); CQue Q; PUSH; }(); } // C in a closure in place
-void b14() { A11 A(1); auto &R = A->f_Access(); CQue Q; PUSH; (void)A->f_Look(); } // C only looked at
-void b15() { A11 A(1); CQue Q; Q.f_Push([&] { A->f_Access().f_Add(1); }); } // C the owner itself
+void b11() { A11 A(1); auto &R = A->f_Access(); CQue Q; PUSH; } // W known false until 7.2.1g: both
+// CHECK-MESSAGES: :[[@LINE-1]]:57: warning: 'A' ends with its scope, but what a call gives back of it by{{.*}}
+void b12() { A11 A(1); auto &R = A->f_Access(); CQue Q; for (int i = 0; i < 3; ++i) { PUSH; while (Q.f_Pop()); } } // W known false until 7.2.1g: in a loop
+// CHECK-MESSAGES: :[[@LINE-1]]:87: warning: 'A' ends with its scope, but what a call gives back of it by{{.*}}
+void b13() { [&] { A11 A(1); auto &R = A->f_Access(); CQue Q; PUSH; }(); } // W known false until 7.2.1g: in a closure in place
+// CHECK-MESSAGES: :[[@LINE-1]]:63: warning: 'A' ends with its scope, but what a call gives back of it by{{.*}}
+void b14() { A11 A(1); auto &R = A->f_Access(); CQue Q; PUSH; (void)A->f_Look(); } // W known false until 7.2.1g: only looked at
+// CHECK-MESSAGES: :[[@LINE-1]]:57: warning: 'A' ends with its scope, but what a call gives back of it by{{.*}}
+void b15() { A11 A(1); CQue Q; Q.f_Push([&] { A->f_Access().f_Add(1); }); } // W known false until 7.2.1g: the owner itself
+// CHECK-MESSAGES: :[[@LINE-1]]:42: warning: 'A' ends with its scope, but a view of it (its address, a re{{.*}}
 void w1() { CQue Q; A11 A(1); auto &R = A->f_Access(); PUSH; } // W ends before the queue
 // CHECK-MESSAGES: :[[@LINE-1]]:56: warning: 'A' ends with its scope, but what a call gives back of it by its declaration (a parameter declared DMibReturnsPart() or D{{.*}}
 void w2() { A11 A(1); auto &R = A->f_Access(); CQue Q; PUSH; A = A11(2); } // W given another
@@ -54,4 +59,5 @@ void w13() { A11 A(1); auto &R = A->f_Access(); CQue Q; PUSH; auto &B = A; B->f_
 // CHECK-MESSAGES: :[[@LINE-1]]:57: warning: 'A' ends with its scope, but what a call gives back of it by its declaration (a parameter declared DMibReturnsPart() or D{{.*}}
 void w14() { A11 A(1); auto &R = A->f_Access(); CQue Q; PUSH; static_cast<void (*)(THold1<CObj> *)>(fg_Any)(&*A.operator->()); } // W by a pointer to a function
 // CHECK-MESSAGES: :[[@LINE-1]]:57: warning: 'A' ends with its scope, but what a call gives back of it by its declaration (a parameter declared DMibReturnsPart() or D{{.*}}
-void b16() { A11 A(1); auto &H = *A.operator->(); auto &R = H.f_Access(); CQue Q; PUSH; if (H.f_Look()) (void)H.f_Look(); } // C by a name of the holder
+void b16() { A11 A(1); auto &H = *A.operator->(); auto &R = H.f_Access(); CQue Q; PUSH; if (H.f_Look()) (void)H.f_Look(); } // W known false until 7.2.1g: by a name of the holder
+// CHECK-MESSAGES: :[[@LINE-1]]:83: warning: 'A' ends with its scope, but what a call gives back of it by{{.*}}

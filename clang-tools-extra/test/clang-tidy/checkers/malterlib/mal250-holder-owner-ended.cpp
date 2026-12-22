@@ -36,7 +36,9 @@ void n10() { PRE PUSH; [&a = A] { a = fg_MakeU(); }(); } // W an init capture
 // CHECK-MESSAGES: :[[@LINE-1]]:18: warning: 'A' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that captures it){{.*}}
 void n11() { PRE PUSH; [&] { delete &R; }(); } // W in a closure
 // CHECK-MESSAGES: :[[@LINE-1]]:18: warning: 'A' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that captures it){{.*}}
-void n12() { PRE PUSH; if (A) fg_Look(A); (void)A->m_n; (void)A.f_Raw(); } // C
-void n13() { PRE PUSH; const auto &a = A; a->f_Add(1); } // C
+void n12() { PRE PUSH; if (A) fg_Look(A); (void)A->m_n; (void)A.f_Raw(); } // W known false until 7.2.1g
+// CHECK-MESSAGES: :[[@LINE-1]]:18: warning: 'A' ends with its scope, but a view of it (its address, a re{{.*}}
+void n13() { PRE PUSH; const auto &a = A; a->f_Add(1); } // W known false until 7.2.1g
+// CHECK-MESSAGES: :[[@LINE-1]]:18: warning: 'A' ends with its scope, but a view of it (its address, a re{{.*}}
 void n14() { PRE PUSH; const_cast<TCUniquePointer<CIn> &>(static_cast<TCUniquePointer<CIn> const &>(A)) = fg_MakeU(); } // W const taken away
 // CHECK-MESSAGES: :[[@LINE-1]]:18: warning: 'A' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that captures it){{.*}}

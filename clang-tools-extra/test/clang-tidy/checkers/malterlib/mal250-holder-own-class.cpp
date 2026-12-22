@@ -43,7 +43,8 @@ void a12() { CD L; INW; CV D; C.f_CopyTo(D); throw D; } // W
 // CHECK-MESSAGES: :[[@LINE-1]]:20: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that captures it){{.*}}
 void a13(CV &_o) { CD L; INW; C.f_CopyTo(_o); } // W a parameter
 // CHECK-MESSAGES: :[[@LINE-1]]:26: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that captures it){{.*}}
-void a14() { CD L; INW; C.f_CopyC(g_V); } // C another object to const
+void a14() { CD L; INW; C.f_CopyC(g_V); } // W known false until 7.2.1g: another object to const
+// CHECK-MESSAGES: :[[@LINE-1]]:20: warning: 'L' ends with its scope, but a view of it (its address, a re{{.*}}
 // Visitors.
 void v01() { CD L; INA; CVisD V; C.f_1(V); } // W by an interface
 // CHECK-MESSAGES: :[[@LINE-1]]:20: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that captures it){{.*}}
@@ -68,8 +69,10 @@ void o03() { CD L; CNodeV C; fg_LinkP(&C, &g_Root); INS; } // W by pointers
 // CHECK-MESSAGES: :[[@LINE-1]]:53: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that captures it){{.*}}
 void o04() { CD L; CNodeV C; CNodeV P; fg_Link(C, P); INS; } // W a local parent whose destructor can use it
 // CHECK-MESSAGES: :[[@LINE-1]]:55: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that captures it){{.*}}
-void o05() { CD L; CNodeV C; fg_Swap(C, g_Root); INS; } // C a swap by its name
-void o06() { CD L; CV C; fg_Swap2(C, g_V); INS; } // C
+void o05() { CD L; CNodeV C; fg_Swap(C, g_Root); INS; } // W known false until 7.2.1g: a swap by its name
+// CHECK-MESSAGES: :[[@LINE-1]]:50: warning: 'L' ends with its scope, but a view of it (its address, a re{{.*}}
+void o06() { CD L; CV C; fg_Swap2(C, g_V); INS; } // W known false until 7.2.1g
+// CHECK-MESSAGES: :[[@LINE-1]]:44: warning: 'L' ends with its scope, but a view of it (its address, a re{{.*}}
 // The address in a part.
 void h01() { CD L; CV C; COut o; CPlainP *p = &o.m_i; p->m_p = &C; INS; } // W by a pointer to the part
 // CHECK-MESSAGES: :[[@LINE-1]]:68: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that captures it){{.*}}

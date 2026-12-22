@@ -11,13 +11,17 @@ template <typename T, typename N> TCGuardC(T &, N &&) -> TCGuardC<T>;
 struct CCopies { CCopies(DMibKeepsCopyOfArgument CFo const &_f); ~CCopies(); CFo m_f; }; struct CRefers { CRefers(DMibKeepsArgument CFo const &_f); ~CRefers(); CFo const &m_r; };
 struct CSet { CSet(); ~CSet(); void f_Copy(DMibKeepsCopyOfArgument CFo const &_f); void f_Refer(DMibKeepsArgument CFo const &_f); CFo m_f; };
 struct CState { CFo m_fAdd; int m_n; }; struct CD { int m_V; ~CD(); }; extern CSet g_Set; CSet *fg_Any();
-void a1(CState &_S) { int n = 0; auto fAdd = [&] { ++n; }; TCGuardC Set(_S.m_fAdd, fAdd); } // C the guard ends before fAdd and n, and restores
+void a1(CState &_S) { int n = 0; auto fAdd = [&] { ++n; }; TCGuardC Set(_S.m_fAdd, fAdd); } // W known false until 7.2.1g: the guard ends before fAdd and n, and restores
+// CHECK-MESSAGES: :[[@LINE-1]]:47: warning: 'n' ends with its scope, but a view of it (its address, a re{{.*}}
 void a2(CState &_S) { int n = 0; TCGuardC Set(_S.m_fAdd, [&] { ++n; }); } // C the closure written in the call
-void a3(CState &_S) { int n = 0; auto fAdd = [&] { ++n; }; TCGuardC Set(_S.m_fAdd, fAdd); fAdd(); } // C and called
+void a3(CState &_S) { int n = 0; auto fAdd = [&] { ++n; }; TCGuardC Set(_S.m_fAdd, fAdd); fAdd(); } // W known false until 7.2.1g: and called
+// CHECK-MESSAGES: :[[@LINE-1]]:47: warning: 'n' ends with its scope, but a view of it (its address, a re{{.*}}
 void a4(CState &_S) { int n = 0; auto fAdd = [&] { ++n; }; _S.m_fAdd = fAdd; } // W never put back
 // CHECK-MESSAGES: :[[@LINE-1]]:47: warning: 'n' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that captures it){{.*}}
-void a5() { CD L; CFo f = [&] { (void)L; }; CCopies g(f); } // C a function object copied into a guard that ends first
-void a6() { CD L; CFo f = [&] { (void)L; }; CSet s; s.f_Copy(f); } // C by a member function
+void a5() { CD L; CFo f = [&] { (void)L; }; CCopies g(f); } // W known false until 7.2.1g: a function object copied into a guard that ends first
+// CHECK-MESSAGES: :[[@LINE-1]]:28: warning: 'L' ends with its scope, but a view of it (its address, a re{{.*}}
+void a6() { CD L; CFo f = [&] { (void)L; }; CSet s; s.f_Copy(f); } // W known false until 7.2.1g: by a member function
+// CHECK-MESSAGES: :[[@LINE-1]]:28: warning: 'L' ends with its scope, but a view of it (its address, a re{{.*}}
 void w1() { CD L; CFo f = [&] { (void)L; }; CRefers g(f); } // C declared, kept by a local that ends first (R121)
 void w2() { CD L; CFo f = [&] { (void)L; }; CSet s; s.f_Refer(f); } // C declared, kept by a local that ends first (R121)
 void w3() { CSet s; { CD L; CFo f = [&] { (void)L; }; s.f_Copy(f); } } // W the local that gets the value ends later

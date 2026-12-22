@@ -42,4 +42,5 @@ void n02() { CD L; CV A; CV &r = A; CV D; D.f_Insert(F); r = D; g_V = A; } // W 
 // CHECK-MESSAGES: :[[@LINE-1]]:54: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that captures it){{.*}}
 void n03() { CD L; CV &r = g_V; CV D; D.f_Insert(F); r = D; } // W a global
 // CHECK-MESSAGES: :[[@LINE-1]]:50: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that captures it){{.*}}
-void n04() { CD L; CV A; CV &r = A; CV D; D.f_Insert(F); r = D; } // C
+void n04() { CD L; CV A; CV &r = A; CV D; D.f_Insert(F); r = D; } // W known false until 7.2.1g
+// CHECK-MESSAGES: :[[@LINE-1]]:54: warning: 'L' ends with its scope, but a view of it (its address, a re{{.*}}

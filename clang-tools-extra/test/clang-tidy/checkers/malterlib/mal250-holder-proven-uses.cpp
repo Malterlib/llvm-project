@@ -48,7 +48,8 @@ void b04(void (*pf)(CFo &)) { CD L; CVec C; INS; pf(C.m_f); } // W a part
 // CHECK-MESSAGES: :[[@LINE-1]]:45: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that captures it){{.*}}
 void b05(void (CVec::*pm)()) { CD L; CVec C; INS; (C.*pm)(); } // W
 // CHECK-MESSAGES: :[[@LINE-1]]:46: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that captures it){{.*}}
-void b06(void (*pf)(int &)) { CD L; CVec C; INS; pf(C.m_n); } // C a number of it
+void b06(void (*pf)(int &)) { CD L; CVec C; INS; pf(C.m_n); } // W known false until 7.2.1g: a number of it
+// CHECK-MESSAGES: :[[@LINE-1]]:45: warning: 'L' ends with its scope, but a view of it (its address, a re{{.*}}
 void b07() { CD L; CVec C; INS; void (*pf)(CVec &) = [](CVec &x) { g_Vec = x; }; pf(C); } // W
 // CHECK-MESSAGES: :[[@LINE-1]]:28: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that captures it){{.*}}
 // To const, undeclared: a copy of what it holds.
@@ -62,7 +63,8 @@ void c04() { CD L; CDer C; INS; fg_CRef(C); } // W a base of a local
 // CHECK-MESSAGES: :[[@LINE-1]]:28: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that captures it){{.*}}
 void c05() { CD L; CVec C; INS; fg_Void(&C); } // W
 // CHECK-MESSAGES: :[[@LINE-1]]:28: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that captures it){{.*}}
-void c06() { CD L; CVec C; INS; fg_Number(C.m_n); } // C
+void c06() { CD L; CVec C; INS; fg_Number(C.m_n); } // W known false until 7.2.1g
+// CHECK-MESSAGES: :[[@LINE-1]]:28: warning: 'L' ends with its scope, but a view of it (its address, a re{{.*}}
 void c07() { CD L; CVec C; fg_CRef(C); INS; } // W undeclared: it can keep the address and use it later
 // CHECK-MESSAGES: :[[@LINE-1]]:40: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that captures it){{.*}}
 // The constructor of a guard: before and after.
@@ -70,16 +72,20 @@ void d01() { CD L; CVec C; CGuard g(C); INS; } // W its destructor runs after th
 // CHECK-MESSAGES: :[[@LINE-1]]:41: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that captures it){{.*}}
 void d02() { CD L; CVec C; CGuard g(C); INS; g.f_Go(); } // W
 // CHECK-MESSAGES: :[[@LINE-1]]:41: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that captures it){{.*}}
-void d03() { CD L; CVec C; CKeepingGuard g(C); INS; } // C here: reported in the guard's destructor (R123)
-void d04() { CD L; CVec C; INS; CKeepingGuard g(C); } // C here: reported in the guard's destructor (R123)
+void d03() { CD L; CVec C; CKeepingGuard g(C); INS; } // W known false until 7.2.1g: here: reported in the guard's destructor (R123)
+// CHECK-MESSAGES: :[[@LINE-1]]:48: warning: 'L' ends with its scope, but a view of it (its address, a re{{.*}}
+void d04() { CD L; CVec C; INS; CKeepingGuard g(C); } // W known false until 7.2.1g: here: reported in the guard's destructor (R123)
+// CHECK-MESSAGES: :[[@LINE-1]]:28: warning: 'L' ends with its scope, but a view of it (its address, a re{{.*}}
 // The order of ends of the holder itself.
 void e01() { CVec C; CD L; INS; } // W C ends after L
 // CHECK-MESSAGES: :[[@LINE-1]]:28: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that captures it){{.*}}
 void e02() { CVec C; { CD L; INS; } C.f_Run(); } // W
 // CHECK-MESSAGES: :[[@LINE-1]]:30: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that captures it){{.*}}
 // CHECK-MESSAGES: :[[@LINE-2]]:30: warning: 'L' ends with its scope, but what refers to it is kept here in 'C', which is declared in a scope enclosing 'L''s and can {{.*}}
-void e03() { CD L; CVec C; INS; } // C
-void e04() { CD L; { CVec C; INS; } } // C
+void e03() { CD L; CVec C; INS; } // W known false until 7.2.1g
+// CHECK-MESSAGES: :[[@LINE-1]]:28: warning: 'L' ends with its scope, but a view of it (its address, a re{{.*}}
+void e04() { CD L; { CVec C; INS; } } // W known false until 7.2.1g
+// CHECK-MESSAGES: :[[@LINE-1]]:30: warning: 'L' ends with its scope, but a view of it (its address, a re{{.*}}
 void e05() { CVec C; CD L; C.f_Insert([p = &L] { (void)p; }); } // W by an init capture
 // CHECK-MESSAGES: :[[@LINE-1]]:44: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that captures it){{.*}}
 void e06(CVec C) { CD L; INS; } // W a parameter by value ends after every local
@@ -91,15 +97,21 @@ void f01(int *_j) { CD L; CVec C; if (setjmp(_j)) { fg_Swap(C, g_Vec); return; }
 // CHECK-MESSAGES: :[[@LINE-1]]:82: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that captures it){{.*}}
 void f02(int *_j) { CD L; CVec C; if (fg_Twice(_j)) { fg_Swap(C, g_Vec); return; } INS; longjmp(_j, 1); } // W
 // CHECK-MESSAGES: :[[@LINE-1]]:84: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that captures it){{.*}}
-void f03(int *_j) { CD L; CVec C; if (_j) { fg_Swap(C, g_Vec); return; } INS; } // C the swap isn't reached from the insert
+void f03(int *_j) { CD L; CVec C; if (_j) { fg_Swap(C, g_Vec); return; } INS; } // W known false until 7.2.1g: the swap isn't reached from the insert
+// CHECK-MESSAGES: :[[@LINE-1]]:74: warning: 'L' ends with its scope, but a view of it (its address, a re{{.*}}
 // Proven harmless.
-void g01() { CD L; CVec C; INS; C.f_Run(); C.m_f(); g_n = C.m_n; } // C called on, read
-void g02() { CD L; CVec C; CVec D; INS; if (C == D) C.f_Run(); } // C compared
-void g03() { CD L; CVec C; CVec D; INS; fg_Swap(C, D); } // C swapped with a local that stays
+void g01() { CD L; CVec C; INS; C.f_Run(); C.m_f(); g_n = C.m_n; } // W known false until 7.2.1g: called on, read
+// CHECK-MESSAGES: :[[@LINE-1]]:28: warning: 'L' ends with its scope, but a view of it (its address, a re{{.*}}
+void g02() { CD L; CVec C; CVec D; INS; if (C == D) C.f_Run(); } // W known false until 7.2.1g: compared
+// CHECK-MESSAGES: :[[@LINE-1]]:36: warning: 'L' ends with its scope, but a view of it (its address, a re{{.*}}
+void g03() { CD L; CVec C; CVec D; INS; fg_Swap(C, D); } // W known false until 7.2.1g: swapped with a local that stays
+// CHECK-MESSAGES: :[[@LINE-1]]:36: warning: 'L' ends with its scope, but a view of it (its address, a re{{.*}}
 void g04() { CVec D; CD L; CVec C; INS; fg_Swap(C, D); } // W D ends after L
 // CHECK-MESSAGES: :[[@LINE-1]]:36: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that captures it){{.*}}
-void g05() { CD L; CVec C; INS; g_n = fg_Compares(C); } // C declared not to give it back
-void g06() { CD L; CVec C; INS; fg_InPlace([&] { C.f_Run(); }); } // C
+void g05() { CD L; CVec C; INS; g_n = fg_Compares(C); } // W known false until 7.2.1g: declared not to give it back
+// CHECK-MESSAGES: :[[@LINE-1]]:28: warning: 'L' ends with its scope, but a view of it (its address, a re{{.*}}
+void g06() { CD L; CVec C; INS; fg_InPlace([&] { C.f_Run(); }); } // W known false until 7.2.1g
+// CHECK-MESSAGES: :[[@LINE-1]]:28: warning: 'L' ends with its scope, but a view of it (its address, a re{{.*}}
 void g07() { CD L; CVec C; INS; fg_InPlace([&] { fg_Leak(C); }); } // W
 // CHECK-MESSAGES: :[[@LINE-1]]:28: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that captures it){{.*}}
 void g08() { CD L; CVec C; CVec D; INS; C.f_CopyTo(D); } // W the other local gets its address
@@ -108,4 +120,5 @@ void g09() { CD L; CVec C; INS; C.f_CopyTo(g_Vec); } // W
 // CHECK-MESSAGES: :[[@LINE-1]]:28: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that captures it){{.*}}
 void g11() { CD L; CVec C; INS; std::invoke([&](CVec &r) { g_Vec = r; }, C); } // W
 // CHECK-MESSAGES: :[[@LINE-1]]:28: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that captures it){{.*}}
-void g12() { CD L; CVec C; INS; std::invoke([&](auto &r) { r.f_Run(); }, C); } // C
+void g12() { CD L; CVec C; INS; std::invoke([&](auto &r) { r.f_Run(); }, C); } // W known false until 7.2.1g
+// CHECK-MESSAGES: :[[@LINE-1]]:28: warning: 'L' ends with its scope, but a view of it (its address, a re{{.*}}

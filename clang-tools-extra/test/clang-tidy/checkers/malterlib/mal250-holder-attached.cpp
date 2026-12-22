@@ -21,13 +21,15 @@ void o02() { CD L; CV C; g_Reg.f_Add(C); INS; } // W a member function
 // CHECK-MESSAGES: :[[@LINE-1]]:42: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that captures it){{.*}}
 void o03() { CD L; CV C; CReg R; fg_Register(C, R); INS; } // W into a local that uses it at its end
 // CHECK-MESSAGES: :[[@LINE-1]]:53: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that captures it){{.*}}
-void o04() { CD L; CV C; fg_Swap2(C, g_V); INS; } // C a swap is over
+void o04() { CD L; CV C; fg_Swap2(C, g_V); INS; } // W known false until 7.2.1g: a swap is over
+// CHECK-MESSAGES: :[[@LINE-1]]:44: warning: 'L' ends with its scope, but a view of it (its address, a re{{.*}}
 void o05() { CD L; CV C; fg_Other(C, g_n); INS; } // W undeclared: it can keep the address and use it later
 // CHECK-MESSAGES: :[[@LINE-1]]:44: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that captures it){{.*}}
 // Attached by other ways.
 void h01() { CD L; CV C; CPlainP r{&C}; INS; g_V = *r.m_p; } // W read after
 // CHECK-MESSAGES: :[[@LINE-1]]:41: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that captures it){{.*}}
-void h02() { CD L; CV C; CPlainP r{&C}; INS; r.m_p->f_Run(); } // C only run
+void h02() { CD L; CV C; CPlainP r{&C}; INS; r.m_p->f_Run(); } // W known false until 7.2.1g: only run
+// CHECK-MESSAGES: :[[@LINE-1]]:41: warning: 'L' ends with its scope, but a view of it (its address, a re{{.*}}
 void h03() { CD L; CV C; COut o; o.m_i.m_p = &C; INS; } // W the outer class uses it
 // CHECK-MESSAGES: :[[@LINE-1]]:50: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that captures it){{.*}}
 void h04() { CD L; CV C; COut o; o.m_a[0] = &C; INS; } // W an element
@@ -56,7 +58,8 @@ void v04() { CD L; CV C; INS; auto l = [](CFo &f) { g_f = f; }; C.f_ForEach(l); 
 void v05() { CD L; CV C; INS; C.f_ForEach([](auto &f) { g_f = f; }); } // W generic
 // CHECK-MESSAGES: :[[@LINE-1]]:26: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that captures it){{.*}}
 void v06() { CD L; CV C; CV E; INS; C.f_ForEach([&](CFo &f) { E.m_f = f; }); E.f_Run(); } // W known false, as before the walk: into a local that stays
-// CHECK-MESSAGES: :[[@LINE-1]]:50: warning: 'E' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that captures it){{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:32: warning: 'L' ends with its scope, but a view of it (its address, a re{{.*}}
+// CHECK-MESSAGES: :[[@LINE-2]]:50: warning: 'E' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that captures it){{.*}}
 void v07() { CD L; CV C; CV E; INS; C.f_ForEach([&](CFo &f) { E.m_f = f; }); g_V = E; } // W which leaves
 // CHECK-MESSAGES: :[[@LINE-1]]:32: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that captures it){{.*}}
 // CHECK-MESSAGES: :[[@LINE-2]]:50: warning: 'E' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that captures it){{.*}}

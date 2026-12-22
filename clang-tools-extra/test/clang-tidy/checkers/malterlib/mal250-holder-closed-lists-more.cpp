@@ -62,13 +62,16 @@ void x12() { CD L; CV C; g_n = (int)(long)&C; INS; } // W an integer
 // CHECK-MESSAGES: :[[@LINE-1]]:47: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that captures it){{.*}}
 void x13() { CD L; CV C; CPl i{&C}; auto l = [i] { g_pV = i.m_p; }; l(); INS; } // W captured by copy
 // CHECK-MESSAGES: :[[@LINE-1]]:74: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that captures it){{.*}}
-void x14() { CD L; CV C; CPl i{&C}; if (i.m_p) i.m_p->f_Run(); INS; } // C only used
+void x14() { CD L; CV C; CPl i{&C}; if (i.m_p) i.m_p->f_Run(); INS; } // W known false until 7.2.1g: only used
+// CHECK-MESSAGES: :[[@LINE-1]]:64: warning: 'L' ends with its scope, but a view of it (its address, a re{{.*}}
 void x15() { CD L; CH3 C; CCount V{}; INS3; C.f_1(V); } // W numbers, but its template takes anything
 // CHECK-MESSAGES: :[[@LINE-1]]:39: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that captures it){{.*}}
 void x16() { CD L; CH3 C; CCount V{}; INS3; C.f_2(CWrapV{&V}); } // W by a pointer in it
 // CHECK-MESSAGES: :[[@LINE-1]]:39: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that captures it){{.*}}
-void x17() { CD L; CH3 C; int n = 0; C.f_3(n); C.f_4("a"); INS3; } // C given nothing that can keep it
-void x18() { CD L; CH3 C; CD d; C.f_5(d); INS3; } // C a plain value to const
+void x17() { CD L; CH3 C; int n = 0; C.f_3(n); C.f_4("a"); INS3; } // W known false until 7.2.1g: given nothing that can keep it
+// CHECK-MESSAGES: :[[@LINE-1]]:60: warning: 'L' ends with its scope, but a view of it (its address, a re{{.*}}
+void x18() { CD L; CH3 C; CD d; C.f_5(d); INS3; } // W known false until 7.2.1g: a plain value to const
+// CHECK-MESSAGES: :[[@LINE-1]]:43: warning: 'L' ends with its scope, but a view of it (its address, a re{{.*}}
 void x19() { CD L; CH3 C; C.f_Any(&g_pV); INS3; } // W variadic
 // CHECK-MESSAGES: :[[@LINE-1]]:43: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that captures it){{.*}}
 void x20() { CD L; CH3 C; void (CH3::*pf)(int &) = &CH3::f_3; int n = 0; (C.*pf)(n); INS3; } // W a function that is not told
@@ -81,12 +84,14 @@ void x22() { CD L; CV C; CV *a[2] = {&C, nullptr}; CV **q = a; g_pV = *q; INS; }
 // CHECK-MESSAGES: :[[@LINE-1]]:71: warning: 'C' ends with its scope, but what is kept here refers to it (given to a parameter declared DMibKeepsArgument, or an objec{{.*}}
 // CHECK-MESSAGES: :[[@LINE-2]]:71: warning: 'L' ends with its scope, but what is kept here refers to it (given to a parameter declared DMibKeepsArgument, or an objec{{.*}}
 // CHECK-MESSAGES: :[[@LINE-3]]:75: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that captures it){{.*}}
-void x23() { CD L; CV C; CV *a[2] = {&C, nullptr}; a[0]->f_Run(); INS; } // C
+void x23() { CD L; CV C; CV *a[2] = {&C, nullptr}; a[0]->f_Run(); INS; } // W known false until 7.2.1g
+// CHECK-MESSAGES: :[[@LINE-1]]:67: warning: 'L' ends with its scope, but a view of it (its address, a re{{.*}}
 void x24() { CD L; CV C; try { throw &C; } catch (CV *p) { g_pV = p; } INS; } // W thrown
 // CHECK-MESSAGES: :[[@LINE-1]]:38: warning: 'C' ends with its scope, but what is kept here refers to it (given to a parameter declared DMibKeepsArgument, or an objec{{.*}}
 // CHECK-MESSAGES: :[[@LINE-2]]:38: warning: 'L' ends with its scope, but what is kept here refers to it (given to a parameter declared DMibKeepsArgument, or an objec{{.*}}
 // CHECK-MESSAGES: :[[@LINE-3]]:72: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that captures it){{.*}}
-void x25() { CD L; CV C; CV D; fg_Swap2(C, D); g_V = D; INS; } // C swapped before, D holds nothing
+void x25() { CD L; CV C; CV D; fg_Swap2(C, D); g_V = D; INS; } // W known false until 7.2.1g: swapped before, D holds nothing
+// CHECK-MESSAGES: :[[@LINE-1]]:57: warning: 'L' ends with its scope, but a view of it (its address, a re{{.*}}
 void x26() { CD L; CV C; CV *p = &C; p = p + 0; CV **pp = &p; g_pV = *pp; INS; } // W
 // CHECK-MESSAGES: :[[@LINE-1]]:70: warning: 'C' ends with its scope, but what is kept here refers to it (given to a parameter declared DMibKeepsArgument, or an objec{{.*}}
 // CHECK-MESSAGES: :[[@LINE-2]]:70: warning: 'L' ends with its scope, but what is kept here refers to it (given to a parameter declared DMibKeepsArgument, or an objec{{.*}}

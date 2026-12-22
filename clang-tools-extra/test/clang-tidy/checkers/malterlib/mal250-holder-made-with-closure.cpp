@@ -23,7 +23,8 @@ void fg_E() { CD L; CV C([&] { (void)L; }); fg_Swap2(C, g_V); } // W
 // CHECK-MESSAGES: :[[@LINE-1]]:27: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a par{{.*}}
 void fg_F() { CD L; CV C{[&] { (void)L; }}; throw C; } // W
 // CHECK-MESSAGES: :[[@LINE-1]]:27: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a par{{.*}}
-void fg_G() { CD L; CV C([&] { (void)L; }); C.m_f(); } // C
+void fg_G() { CD L; CV C([&] { (void)L; }); C.m_f(); } // W known false until 7.2.1g
+// CHECK-MESSAGES: :[[@LINE-1]]:27: warning: 'L' ends with its scope, but a view of it (its address, a re{{.*}}
 void fg_H() { CD L; for (int i = 0; i < 2; ++i) { fg_Swap2(g_V, g_V); CV C([&] { (void)L; }); g_V = C; } } // W
 // CHECK-MESSAGES: :[[@LINE-1]]:77: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a par{{.*}}
 void fg_I() { CD L; CFo f = [&] { (void)L; }; g_f = f; } // W

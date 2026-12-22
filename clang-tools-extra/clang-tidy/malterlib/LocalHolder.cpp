@@ -74,13 +74,13 @@ struct CLocalHolders {
   llvm::DenseMap<const void *, bool> CanHoldKept;
   /// The names of each holder whose use stays whatever the holder is given and
   /// when: asked once, not for each closure a holder is given (by EHolds).
-  llvm::DenseSet<const DeclRefExpr *> Harmless[3];
+  llvm::DenseSet<const DeclRefExpr *> Harmless[4];
   /// Those whose use is a way out that is over when it returns, whatever else is
   /// asked: only the order counts (CHolderWalk::over).
-  llvm::DenseSet<const DeclRefExpr *> OverOnly[3];
+  llvm::DenseSet<const DeclRefExpr *> OverOnly[4];
   /// Of each class, what keeps what it is given (keptBy).
   std::map<const CXXRecordDecl *, CKeptBy> Keepers;
-  llvm::DenseMap<std::pair<const VarDecl *, const Expr *>, bool> Stays[3];
+  llvm::DenseMap<std::pair<const VarDecl *, const Expr *>, bool> Stays[4];
   /// Of each local owner, whether it owns one object all its life
   /// (ownsOneObject).
   llvm::DenseMap<const VarDecl *, bool> OwnsOne;
@@ -89,6 +89,9 @@ struct CLocalHolders {
   /// hand is around that part (destructorAround).
   llvm::DenseMap<std::pair<const CXXRecordDecl *, const CXXRecordDecl *>, bool>
       DestructorAround;
+  /// Of a class, whether it, a base or a member of it writes a destructor
+  /// (keeperDestroyedByHand).
+  llvm::DenseMap<const CXXRecordDecl *, bool> KeeperDestroyed;
   /// The names of each variable in a function's body, by that function.
   llvm::DenseMap<const FunctionDecl *,
                  std::shared_ptr<llvm::DenseMap<
@@ -628,6 +631,33 @@ bool intoDestroyedByHand(const Expr *Into, ASTContext &Context) {
            return destructorAround(ClassOf(Each->getType(), false), Part,
                                    Context);
          });
+}
+
+bool keeperDestroyedByHand(QualType Type, ASTContext &Context) {
+  Type = Type.getNonReferenceType();
+  if (Type->isPointerType())
+    Type = Type->getPointeeType();
+  const CXXRecordDecl *Class =
+      Type->getBaseElementTypeUnsafe()->getAsCXXRecordDecl();
+  Class = Class ? Class->getDefinition() : nullptr;
+  if (!Class)
+    return true;
+  const auto &Known = astCache<CLocalHolders>(Context).KeeperDestroyed;
+  if (const auto It = Known.find(Class); It != Known.end())
+    return It->second;
+  const bool bWrites =
+      (Class->getDestructor() && Class->getDestructor()->isUserProvided()) ||
+      llvm::any_of(Class->bases(),
+                   [&](const CXXBaseSpecifier &Base) {
+                     return keeperDestroyedByHand(Base.getType(), Context);
+                   }) ||
+      llvm::any_of(Class->fields(), [&](const FieldDecl *Field) {
+        const QualType Of(Field->getType()->getBaseElementTypeUnsafe(), 0);
+        return Of->isRecordType() && canHoldKept(Of, Context) &&
+               keeperDestroyedByHand(Of, Context);
+      });
+  astCache<CLocalHolders>(Context).KeeperDestroyed[Class] = bWrites;
+  return bWrites;
 }
 
 bool madeDestroyedByHand(const CXXConstructExpr *Made, ASTContext &Context) {
@@ -2172,6 +2202,14 @@ struct CHolderWalk {
                             Operands, iOperand, Offset, What);
   }
 
+  /// Whether a parameter of \p Callee is declared to keep what it is given.
+  static bool declaredToKeep(const FunctionDecl *Callee) {
+    for (unsigned i = 0; Callee && i < Callee->getNumParams(); ++i)
+      if (keepsValueOf(Callee, i))
+        return true;
+    return false;
+  }
+
   /// Of givenStays: whether it stays by what the call itself can do with it,
   /// whatever it gives. Harmless by the declaration of the parameter, or a
   /// member function of the holder that is given nothing that can take what it
@@ -2246,6 +2284,12 @@ struct CHolderWalk {
     case EGiven::Swapped:
       break;
     }
+    // (A closure is in it: a member function that declares nothing can give it
+    // out, seen or not, R230 (b); until 7.2.1g holds the functions of a class
+    // to what it keeps. One that is declared to keep something is a keeper's.)
+    if (Holds == EHolds::Closure && Given == EGiven::CalledOn &&
+        What != EWhat::Content && !declaredToKeep(Callee))
+      return over();
     // What it holds can get into what the call is given besides it. (The
     // object of a const member function too: it can copy what it holds into
     // another argument.)

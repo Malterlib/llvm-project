@@ -13,18 +13,33 @@ struct CGuard { CVec &m_r; CGuard(DMibNotGivenBack CVec &_r) : m_r(_r) {} ~CGuar
 // CHECK-MESSAGES: :[[@LINE-1]]:68: warning: 'CGuard' is declared not to give back what '_r' is given (DMibNotGivenBack), but here it may store that argument, a part {{.*}}
 // CHECK-MESSAGES: :[[@LINE-2]]:174: warning: 'CGuardD' is declared not to give back what '_r' is given (DMibNotGivenBack), but here it may store that argument, a part{{.*}}
 #define INS C.f_Insert([&] { (void)L; })
-void q01() { CD L; CVec C; INS; g_n = fg_Count(C); } // C reads a number
-void q02() { CD L; CVec C; INS; fg_RunAll(C); } // C runs them
-void q03() { CD L; CVec C; INS; fg_RunM(C); } // C changeable, only runs
-void q04() { CD L; CVec C; INS; fg_Fill(C, 2); } // C
-void q05() { CD L; CVec C; CVec D; INS; if (C < D) g_n = 1; } // C compared
-void q06() { CD L; CVec C; INS; if (fg_Empty(C)) g_n = 1; } // C a template
-void q07() { CD L; CVec C; INS; C.f_RunAll(); } // C an explicit object member
-void q08(CSer &_s) { CD L; CVec C; INS; _s << C; } // C a stream
-void q09() { CD L; CVec C; CGuard g(C); INS; } // C the guard only runs it
-void q10() { CD L; CImp C; C.m_v.f_Insert([&] { (void)L; }); g_n = C.f_N(); } // C a virtual call
-void q11() { CD L; CVec C; INS; for (auto &f : C) f(); } // C
-void q12() { CD L; CVec C; INS; g_n = fg_CountD(C); fg_RunD(C); } // C declared
-void q13() { CD L; CVec C; INS; auto l = [&] { C.f_Run(); }; l(); } // C
-void q14() { CD L; CVec C; INS; CVec const &r = C; for (auto &f : r) f(); g_n = r.f_Len(); } // C
-void q15() { CD L; CVec C; CGuardD g(C); INS; } // C not seen: the constructor stores it: its body must be reported, the guard may keep it
+void q01() { CD L; CVec C; INS; g_n = fg_Count(C); } // W known false until 7.2.1g: reads a number
+// CHECK-MESSAGES: :[[@LINE-1]]:28: warning: 'L' ends with its scope, but a view of it (its address, a re{{.*}}
+void q02() { CD L; CVec C; INS; fg_RunAll(C); } // W known false until 7.2.1g: runs them
+// CHECK-MESSAGES: :[[@LINE-1]]:28: warning: 'L' ends with its scope, but a view of it (its address, a re{{.*}}
+void q03() { CD L; CVec C; INS; fg_RunM(C); } // W known false until 7.2.1g: changeable, only runs
+// CHECK-MESSAGES: :[[@LINE-1]]:28: warning: 'L' ends with its scope, but a view of it (its address, a re{{.*}}
+void q04() { CD L; CVec C; INS; fg_Fill(C, 2); } // W known false until 7.2.1g
+// CHECK-MESSAGES: :[[@LINE-1]]:28: warning: 'L' ends with its scope, but a view of it (its address, a re{{.*}}
+void q05() { CD L; CVec C; CVec D; INS; if (C < D) g_n = 1; } // W known false until 7.2.1g: compared
+// CHECK-MESSAGES: :[[@LINE-1]]:36: warning: 'L' ends with its scope, but a view of it (its address, a re{{.*}}
+void q06() { CD L; CVec C; INS; if (fg_Empty(C)) g_n = 1; } // W known false until 7.2.1g: a template
+// CHECK-MESSAGES: :[[@LINE-1]]:28: warning: 'L' ends with its scope, but a view of it (its address, a re{{.*}}
+void q07() { CD L; CVec C; INS; C.f_RunAll(); } // W known false until 7.2.1g: an explicit object member
+// CHECK-MESSAGES: :[[@LINE-1]]:28: warning: 'L' ends with its scope, but a view of it (its address, a re{{.*}}
+void q08(CSer &_s) { CD L; CVec C; INS; _s << C; } // W known false until 7.2.1g: a stream
+// CHECK-MESSAGES: :[[@LINE-1]]:36: warning: 'L' ends with its scope, but a view of it (its address, a re{{.*}}
+void q09() { CD L; CVec C; CGuard g(C); INS; } // W known false until 7.2.1g: the guard only runs it
+// CHECK-MESSAGES: :[[@LINE-1]]:41: warning: 'L' ends with its scope, but a view of it (its address, a re{{.*}}
+void q10() { CD L; CImp C; C.m_v.f_Insert([&] { (void)L; }); g_n = C.f_N(); } // W known false until 7.2.1g: a virtual call
+// CHECK-MESSAGES: :[[@LINE-1]]:44: warning: 'L' ends with its scope, but a view of it (its address, a re{{.*}}
+void q11() { CD L; CVec C; INS; for (auto &f : C) f(); } // W known false until 7.2.1g
+// CHECK-MESSAGES: :[[@LINE-1]]:28: warning: 'L' ends with its scope, but a view of it (its address, a re{{.*}}
+void q12() { CD L; CVec C; INS; g_n = fg_CountD(C); fg_RunD(C); } // W known false until 7.2.1g: declared
+// CHECK-MESSAGES: :[[@LINE-1]]:28: warning: 'L' ends with its scope, but a view of it (its address, a re{{.*}}
+void q13() { CD L; CVec C; INS; auto l = [&] { C.f_Run(); }; l(); } // W known false until 7.2.1g
+// CHECK-MESSAGES: :[[@LINE-1]]:28: warning: 'L' ends with its scope, but a view of it (its address, a re{{.*}}
+void q14() { CD L; CVec C; INS; CVec const &r = C; for (auto &f : r) f(); g_n = r.f_Len(); } // W known false until 7.2.1g
+// CHECK-MESSAGES: :[[@LINE-1]]:28: warning: 'L' ends with its scope, but a view of it (its address, a re{{.*}}
+void q15() { CD L; CVec C; CGuardD g(C); INS; } // W known false until 7.2.1g: not seen: the constructor stores it: its body must be reported, the guard may keep it
+// CHECK-MESSAGES: :[[@LINE-1]]:42: warning: 'L' ends with its scope, but a view of it (its address, a re{{.*}}
