@@ -10977,7 +10977,8 @@ bool keptByLocalObject(const LambdaExpr *Lambda, ASTContext &Context) {
   // (A local that is returned, moved from, copied into another object or
   // assigned to keeps it beyond the function.)
   const VarDecl *Keeper = localKeepingObject(Lambda, Context);
-  return Keeper && holderStaysLocal(Keeper, Context);
+  return Keeper &&
+         holderStaysLocal(Keeper, Context, EHolds::Kept, Lambda);
 }
 
 /// Whether what \p Made gives, when it is the operand of a `co_await`, is
@@ -11427,6 +11428,8 @@ struct CInPlaceUse {
   /// is accepted when that object is destroyed before the closure named is
   /// and stays local.
   const VarDecl *KeptBy = nullptr;
+  /// The name given to it.
+  const Expr *KeptAt = nullptr;
   /// The closures written in the body the name is declared in whose body or
   /// capture list the name is in, outermost first.
   llvm::SmallVector<const LambdaExpr *, 2> Within;
@@ -11683,7 +11686,9 @@ bool localsHoldingClosure(const LambdaExpr *Lambda, ASTContext &Context,
   Out.push_back(Keeper);
   for (unsigned i = 0; i < Out.size(); ++i) {
     llvm::SmallVector<const VarDecl *, 2> CopiedInto;
-    if (!holderStaysLocal(Out[i], Context, EHolds::Kept, &CopiedInto))
+    // (Where the others are given it isn't one place: every use counts.)
+    if (!holderStaysLocal(Out[i], Context, EHolds::Kept,
+                          i == 0 ? Lambda : nullptr, &CopiedInto))
       return false;
     for (const VarDecl *Each : CopiedInto)
       if (!llvm::is_contained(Out, Each))
@@ -12234,6 +12239,7 @@ static CInPlaceOfFunction inPlaceOf(const FunctionDecl *Function,
         if (const VarDecl *Keeper = localKeepingObject(E, Context)) {
           Use.bAccepted = true;
           Use.KeptBy = Keeper;
+          Use.KeptAt = E;
         }
       // The closures between the function the name is declared in and the
       // name.
@@ -12364,7 +12370,8 @@ static CInPlaceOfFunction inPlaceOf(const FunctionDecl *Function,
                    (!Use.GivenTo || GivenToInPlaceClosure(Use.GivenTo)) &&
                    (!Use.KeptBy ||
                     (holderEndsBefore(Use.KeptBy, Held, Context) &&
-                     holderStaysLocal(Use.KeptBy, Context))) &&
+                     holderStaysLocal(Use.KeptBy, Context, EHolds::Kept,
+                                      Use.KeptAt))) &&
                    llvm::none_of(Use.Within, [&](const LambdaExpr *Within) {
                      if (Result.InPlace.lookup(Within) ||
                          Result.Referred.lookup(Within))
@@ -12374,7 +12381,8 @@ static CInPlaceOfFunction inPlaceOf(const FunctionDecl *Function,
                      const auto Keeper = Result.KeptBy.find(Within);
                      return !(Keeper != Result.KeptBy.end() &&
                               holderEndsBefore(Keeper->second, Held, Context) &&
-                              holderStaysLocal(Keeper->second, Context));
+                              holderStaysLocal(Keeper->second, Context,
+                                               EHolds::Kept, Within));
                    });
           });
       if (bAccepted)

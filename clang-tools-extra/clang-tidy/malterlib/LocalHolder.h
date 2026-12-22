@@ -32,12 +32,14 @@ enum class EHolds {
 /// an element, what a call gives of it by its declaration), assigned to what
 /// isn't a local that ends no later, kept by a call, or exchanged with what a
 /// call is given besides it, leaves. What can't be told leaves.
+/// \p Since, when given, is what it is given to keep, where it is written: a
+/// use of the holder that isn't reachable from there takes nothing of it out.
 ///
 /// With \p CopiedInto, what is assigned to another local (in a closure too)
 /// stays also when that one ends later: the walk goes on through its names, and
 /// it is added there for the caller to ask when it ends.
 bool holderStaysLocal(const VarDecl *Holder, ASTContext &Context,
-                      EHolds Holds = EHolds::Kept,
+                      EHolds Holds = EHolds::Kept, const Expr *Since = nullptr,
                       llvm::SmallVectorImpl<const VarDecl *> *CopiedInto =
                           nullptr);
 

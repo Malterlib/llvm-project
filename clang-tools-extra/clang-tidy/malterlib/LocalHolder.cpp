@@ -19,6 +19,7 @@
 #include "clang/AST/ExprCXX.h"
 #include "clang/AST/ParentMapContext.h"
 #include "clang/AST/StmtCXX.h"
+#include "clang/Analysis/CFG.h"
 #include "clang/Basic/Builtins.h"
 #include "llvm/ADT/DenseSet.h"
 
@@ -30,8 +31,15 @@ namespace {
 
 /// Of the types and locals asked about, what was told.
 struct CLocalHolders {
+  /// The flow graph of the last body asked (givenReaches), with where each
+  /// statement is in it.
+  struct CFlowOfBody {
+    const FunctionDecl *Of = nullptr;
+    std::unique_ptr<CFG> pGraph;
+    llvm::DenseMap<const Stmt *, std::pair<const CFGBlock *, unsigned>> At;
+  } Flow;
   llvm::DenseMap<const void *, bool> CanHoldKept;
-  llvm::DenseMap<const VarDecl *, bool> Stays[2];
+  llvm::DenseMap<std::pair<const VarDecl *, const Expr *>, bool> Stays[2];
   /// The names of each variable in a function's body, by that function.
   llvm::DenseMap<const FunctionDecl *,
                  std::shared_ptr<llvm::DenseMap<
@@ -297,6 +305,119 @@ const VarDecl *objectNamedBy(const Expr *Object, ASTContext &Context) {
   return nullptr;
 }
 
+/// The body \p At is written in: the innermost closure's call operator, or
+/// the function \p Function.
+const FunctionDecl *bodyOf(const Expr *At, const FunctionDecl *Function,
+                           ASTContext &Context) {
+  DynTypedNode Node = DynTypedNode::create(*At);
+  for (int Depth = 0; Depth < 1024; ++Depth) {
+    const auto Parents = parentsOf(Context, Node);
+    if (Parents.empty())
+      return nullptr;
+    Node = Parents[0];
+    if (const auto *Lambda = Node.get<LambdaExpr>())
+      return Lambda->getCallOperator();
+    if (const auto *Written = Node.get<FunctionDecl>())
+      return Written->getCanonicalDecl() == Function->getCanonicalDecl()
+                 ? Function
+                 : nullptr;
+  }
+  return nullptr;
+}
+
+/// Whether what \p Holder is given at \p Given can be in it when \p Use is
+/// evaluated: \p Use's full expression can run after it, on some way of the
+/// body's flow that doesn't make the holder anew. Asked of clang's flow graph
+/// (buildGraph, the one a function is lowered from): whether a closure is in
+/// place decides how its maker is lowered, so the lowered form can't be asked.
+/// True when it can't be told: another body (a closure can run at any time
+/// after it is made, and more than once), or no graph.
+bool givenReaches(const Expr *Given, const Expr *Use, const VarDecl *Holder,
+                  ASTContext &Context) {
+  const FunctionDecl *Function = functionAround(Holder->getDeclContext());
+  if (!Function)
+    return true;
+  const FunctionDecl *Body = bodyOf(Given, Function, Context);
+  if (!Body || bodyOf(Use, Function, Context) != Body ||
+      dyn_cast<FunctionDecl>(Holder->getDeclContext()) != Body)
+    return true;
+  auto &Flow = astCache<CLocalHolders>(Context).Flow;
+  if (Flow.Of != Body) {
+    CFG::BuildOptions Options;
+    Options.setAllAlwaysAdd();
+    Options.AddImplicitDtors = true;
+    Options.AddTemporaryDtors = true;
+    Options.OmitRepeatedSharedTemporaryDtors = true;
+    auto pGraph = buildGraph(Body, Body->getBody(), Context, Options);
+    if (pGraph)
+      addExceptionEdges(*pGraph, Context);
+    Flow.Of = Body;
+    Flow.At.clear();
+    Flow.pGraph = std::move(pGraph);
+    if (Flow.pGraph)
+      for (const CFGBlock *Block : *Flow.pGraph) {
+        unsigned Index = 0;
+        for (const CFGElement &Element : *Block) {
+          if (const auto Statement = Element.getAs<CFGStmt>())
+            Flow.At.try_emplace(Statement->getStmt(),
+                                std::pair{Block, Index});
+          ++Index;
+        }
+      }
+  }
+  if (!Flow.pGraph)
+    return true;
+  const auto From = Flow.At.find(Given);
+  if (From == Flow.At.end())
+    return true;
+  // The end of the full expression (or the declaration) the use is in.
+  std::optional<std::pair<const CFGBlock *, unsigned>> To;
+  DynTypedNode Node = DynTypedNode::create(*Use);
+  for (int Depth = 0; Depth < 1024; ++Depth) {
+    const auto *Statement = Node.get<Stmt>();
+    if (Statement)
+      if (const auto At = Flow.At.find(Statement); At != Flow.At.end())
+        To = At->second;
+    if (Statement && !isa<Expr>(Statement))
+      break;
+    const auto Parents = parentsOf(Context, Node);
+    if (Parents.empty())
+      break;
+    Node = Parents[0];
+  }
+  if (!To)
+    return true;
+  // Where a block makes the holder anew, or its size.
+  auto Anew = [&](const CFGBlock *Block, unsigned First) {
+    unsigned Index = 0;
+    for (const CFGElement &Element : *Block) {
+      if (Index >= First)
+        if (const auto Statement = Element.getAs<CFGStmt>())
+          if (const auto *Declared = dyn_cast<DeclStmt>(Statement->getStmt());
+              Declared && llvm::is_contained(Declared->decls(), Holder))
+            return Index;
+      ++Index;
+    }
+    return ~0u;
+  };
+  llvm::SmallVector<std::pair<const CFGBlock *, unsigned>, 16> Work{
+      From->second};
+  llvm::SmallPtrSet<const CFGBlock *, 16> Entered;
+  while (!Work.empty()) {
+    const auto [Block, First] = Work.pop_back_val();
+    const unsigned End = Anew(Block, First);
+    if (To->first == Block && To->second >= First && To->second < End)
+      return true;
+    if (End != ~0u)
+      continue;
+    for (const CFGBlock::AdjacentBlock &Next : Block->succs())
+      if (const CFGBlock *Successor = Next.getReachableBlock();
+          Successor && Entered.insert(Successor).second)
+        Work.push_back({Successor, 0});
+  }
+  return false;
+}
+
 /// The walk of holderStaysLocal.
 struct CHolderWalk {
   ASTContext &Context;
@@ -320,6 +441,11 @@ struct CHolderWalk {
   };
   llvm::DenseSet<std::pair<const VarDecl *, uint8_t>> Followed;
   unsigned nBudget = 20000;
+  /// What the holder is given to keep (holderStaysLocal), or null.
+  const Expr *Since = nullptr;
+  /// Of variableStays: whether what is followed leaves by a use that isn't
+  /// before Since.
+  bool bLeavesLater = false;
 
   /// Whether a value of \p Type can be what must stay.
   bool carries(QualType Type) const {
@@ -344,6 +470,12 @@ struct CHolderWalk {
     return Type->isPointerType() ? EWhat::Address : EWhat::Content;
   }
 
+  /// Whether \p Variable is a parameter of a closure.
+  static bool closureParameter(const VarDecl *Variable) {
+    const auto *Method = dyn_cast<CXXMethodDecl>(Variable->getDeclContext());
+    return isa<ParmVarDecl>(Variable) && Method && Method->getParent()->isLambda();
+  }
+
   /// Whether what \p Variable is given of the holder stays: every name of it.
   bool variableStays(const VarDecl *Variable, EWhat What) {
     if (!Variable->hasLocalStorage())
@@ -351,7 +483,8 @@ struct CHolderWalk {
     if (Variable == Holder && What != EWhat::Object)
       return true;
     // (What holds a copy of what it keeps ends no later than it.)
-    // (A closure's parameter ends with its call.)
+    // (A closure's parameter ends with its call; the function's own, by
+    // value, ends after every local, DEFINITION-2 7.5.2a.)
     if (What == EWhat::Content && Variable != Holder &&
         !Variable->isInitCapture() && !closureParameter(Variable) &&
         !(CopiedInto && llvm::is_contained(*CopiedInto, Variable)) &&
@@ -365,25 +498,27 @@ struct CHolderWalk {
     return llvm::all_of(It->second, [&](const DeclRefExpr *Name) {
       // (A name of a reference or pointer to the holder: the object it
       // refers to; the pointer variable itself, whose value is the address.)
-      return stays(Name, What);
+      // (What leaves by a use before it was given to it isn't it; unless the
+      // use makes another name of the holder, which one after it uses.)
+      const bool bOuterLater = bLeavesLater;
+      bLeavesLater = false;
+      const bool bStays =
+          stays(Name, What) || (!bLeavesLater && beforeGiven(Name));
+      bLeavesLater = !bStays || bOuterLater;
+      return bStays;
     });
+  }
+
+  /// Whether what the holder is given at Since can't be in it at \p Use: the
+  /// use isn't reachable from there (givenReaches).
+  bool beforeGiven(const Expr *Use) const {
+    return Since && Holder && !givenReaches(Since, Use, Holder, Context);
   }
 
   /// Whether the closure whose call operator \p Operator is is written in the
   /// function that is walked.
   bool writtenHere(const CXXMethodDecl *Operator) const {
     return functionAround(Operator->getParent()->getDeclContext()) == Function;
-  }
-
-  /// Whether \p Variable is a parameter of a closure written in the function
-  /// that is walked (one of the function itself ends after its locals).
-  bool closureParameter(const VarDecl *Variable) const {
-    const auto *Operator =
-        isa<ParmVarDecl>(Variable)
-            ? dyn_cast<CXXMethodDecl>(Variable->getDeclContext())
-            : nullptr;
-    return Operator && Operator->getParent()->isLambda() &&
-           writtenHere(Operator);
   }
 
   /// Whether every object \p Into names (with \p bPointer: points to) can be
@@ -1005,13 +1140,17 @@ bool holderEndsBefore(const VarDecl *Holder, const ValueDecl *Name,
 }
 
 bool holderStaysLocal(const VarDecl *Holder, ASTContext &Context,
-                      EHolds Holds,
+                      EHolds Holds, const Expr *Since,
                       llvm::SmallVectorImpl<const VarDecl *> *CopiedInto) {
   if (!Holder || !Holder->hasLocalStorage())
     return false;
+  // (One that stays whatever the order is.)
+  if (Since && holderStaysLocal(Holder, Context, Holds))
+    return true;
+  const std::pair<const VarDecl *, const Expr *> Key{Holder, Since};
   auto &Known =
       astCache<CLocalHolders>(Context).Stays[Holds == EHolds::Kept ? 0 : 1];
-  if (const auto It = Known.find(Holder);
+  if (const auto It = Known.find(Key);
       It != Known.end() && (It->second || !CopiedInto))
     return It->second;
   const auto pNames = namesAround(Holder, Context);
@@ -1020,11 +1159,12 @@ bool holderStaysLocal(const VarDecl *Holder, ASTContext &Context,
   TraversalKindScope AsIs(Context, TK_AsIs);
   CHolderWalk Walk{Context, Holder, Holds, pNames,
                    functionAround(Holder->getDeclContext()), CopiedInto};
+  Walk.Since = Since;
   const bool bStays = Walk.variableStays(Holder, CHolderWalk::EWhat::Object);
   if (CopiedInto)
     return bStays;
   astCache<CLocalHolders>(Context)
-      .Stays[Holds == EHolds::Kept ? 0 : 1][Holder] = bStays;
+      .Stays[Holds == EHolds::Kept ? 0 : 1][Key] = bStays;
   return bStays;
 }
 
