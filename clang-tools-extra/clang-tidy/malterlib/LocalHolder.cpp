@@ -44,6 +44,9 @@ struct CLocalHolders {
   } Flow;
   llvm::DenseMap<const void *, bool> CanHoldKept;
   llvm::DenseMap<std::pair<const VarDecl *, const Expr *>, bool> Stays[3];
+  /// Of each local owner, whether it owns one object all its life
+  /// (ownsOneObject).
+  llvm::DenseMap<const VarDecl *, bool> OwnsOne;
   /// The names of each variable in a function's body, by that function.
   llvm::DenseMap<const FunctionDecl *,
                  std::shared_ptr<llvm::DenseMap<
@@ -798,6 +801,47 @@ struct CHolderWalk {
     });
   }
 
+  /// Whether an object of \p Type, a visitor, has a member function of its own
+  /// that can be given what the holder holds, by a parameter that doesn't
+  /// declare what it does with it: what that does isn't told. (Not another
+  /// object of the holder's class, and of templates only a call operator: a
+  /// string's take anything.)
+  bool takesContent(QualType Type) const {
+    const CXXRecordDecl *Class = Type->getAsCXXRecordDecl();
+    if (!Class || !Class->hasDefinition() ||
+        Context.hasSameUnqualifiedType(Type,
+                                       Holder->getType().getNonReferenceType()))
+      return false;
+    Class = Class->getDefinition();
+    auto Takes = [&](const FunctionDecl *Function, bool bTemplate) {
+      const auto *Method = dyn_cast<CXXMethodDecl>(Function);
+      if (!Method || isa<CXXConstructorDecl, CXXDestructorDecl>(Method) ||
+          Method->isCopyAssignmentOperator() ||
+          Method->isMoveAssignmentOperator() || !Method->isUserProvided())
+        return false;
+      return llvm::any_of(Method->parameters(), [&](const ParmVarDecl *Each) {
+        const unsigned i = Each->getFunctionScopeIndex();
+        return (bTemplate || mayHold(Each->getType())) &&
+               !keepsArgument(Method, i) && !notGivenBackParameter(Method, i) &&
+               !runsInPlaceParameter(Method, i);
+      });
+    };
+    return llvm::any_of(Class->decls(),
+                        [&](const Decl *Each) {
+                          if (const auto *Template =
+                                  dyn_cast<FunctionTemplateDecl>(Each)) {
+                            const FunctionDecl *Of = Template->getTemplatedDecl();
+                            return Of->getOverloadedOperator() == OO_Call &&
+                                   Takes(Of, true);
+                          }
+                          const auto *Function = dyn_cast<FunctionDecl>(Each);
+                          return Function && Takes(Function, false);
+                        }) ||
+           llvm::any_of(Class->bases(), [&](const CXXBaseSpecifier &Base) {
+             return takesContent(Base.getType());
+           });
+  }
+
   /// Whether what the holder holds stays when \p Other is given to what is
   /// called on the holder, for a parameter of type \p Parameter: harmless only
   /// when it can carry nothing of it, or is an object made there or a local
@@ -817,10 +861,12 @@ struct CHolderWalk {
       return llvm::none_of(Function->param_types(), [&](QualType Each) {
         return mayHold(Each);
       });
-    if (!mayHold(Given))
-      return true;
     const bool bPointer = Given->isPointerType();
     const QualType Object = bPointer ? Pointee : Given;
+    if (takesContent(Object))
+      return false;
+    if (!mayHold(Given))
+      return true;
     // Written to: a local that stays, or an object made in the expression.
     const bool bWritten = (bPointer || Parameter->isReferenceType()) &&
                           !Object.isConstQualified();
@@ -943,6 +989,79 @@ struct CHolderWalk {
     return llvm::any_of(Class->bases(), [](const CXXBaseSpecifier &Base) {
       return usesWhatItHolds(Base.getType()->getAsCXXRecordDecl());
     });
+  }
+
+  /// Whether a class that \p Place, where the holder's address is stored, is a
+  /// part of can use it (usesWhatItHolds): each one up to the variable.
+  bool usedAround(const Expr *Place) const {
+    for (int Depth = 0; Place && Depth < 24; ++Depth) {
+      Place = Place->IgnoreParenImpCasts();
+      if (usesClass(Place->getType()))
+        return true;
+      if (const auto *Member = dyn_cast<MemberExpr>(Place)) {
+        if (const auto *Class =
+                dyn_cast<CXXRecordDecl>(Member->getMemberDecl()->getDeclContext());
+            Class && usesWhatItHolds(Class))
+          return true;
+        Place = Member->getBase();
+      } else if (const auto *Element = dyn_cast<ArraySubscriptExpr>(Place))
+        Place = Element->getBase();
+      else if (const auto *Named = dyn_cast<DeclRefExpr>(Place)) {
+        const auto *Variable = dyn_cast<VarDecl>(Named->getDecl());
+        if (!Variable || !Variable->getType()->isReferenceType() ||
+            isa<ParmVarDecl>(Variable))
+          return false;
+        Place = Variable->getInit();
+      } else
+        return false;
+    }
+    return false;
+  }
+  static bool usesClass(QualType Type) {
+    const CXXRecordDecl *Class =
+        Type->getBaseElementTypeUnsafe()->getAsCXXRecordDecl();
+    return Class && usesWhatItHolds(Class);
+  }
+  /// The same of the initializer list \p List and the lists around it.
+  bool usedAroundList(const Expr *List) const {
+    DynTypedNode Node = DynTypedNode::create(*List);
+    for (int Depth = 0; Depth < 24; ++Depth) {
+      if (const auto *Made = Node.get<Expr>();
+          Made && usesClass(Made->getType()))
+        return true;
+      const auto Parents = parentsOf(Context, Node);
+      if (Parents.empty() || !Parents[0].get<Expr>() ||
+          !isa<InitListExpr, CXXParenListInitExpr, DesignatedInitExpr,
+               ImplicitCastExpr, MaterializeTemporaryExpr,
+               CXXBindTemporaryExpr>(Parents[0].get<Expr>()))
+        return false;
+      Node = Parents[0];
+    }
+    return false;
+  }
+
+  /// Whether what a function is given besides the holder, its operand
+  /// \p iOperand, can keep the holder's address: an object by a changeable
+  /// reference or pointer, unless the two are of one type and all it is given.
+  bool keepsAddressBeside(llvm::ArrayRef<const Expr *> Operands,
+                          unsigned iOperand,
+                          llvm::function_ref<QualType(unsigned)> ParameterOf) const {
+    for (unsigned i = 0; i < Operands.size(); ++i) {
+      const QualType Other = ParameterOf(i);
+      if (i == iOperand || Other.isNull() ||
+          !(Other->isReferenceType() || Other->isPointerType()))
+        continue;
+      const QualType Object = Other->getPointeeType();
+      if (Object.isConstQualified() || Object->isArithmeticType() ||
+          Object->isEnumeralType() || Object->isFunctionType())
+        continue;
+      if (Operands.size() == 2 &&
+          Context.hasSameUnqualifiedType(
+              Object, ParameterOf(iOperand)->getPointeeType()))
+        continue;
+      return true;
+    }
+    return false;
   }
 
   /// The holder's address or a reference to it is put into an object that can
@@ -1091,8 +1210,12 @@ struct CHolderWalk {
         return true;
       if (nothingGiven(Parameter, What))
         return true;
-      // (What it is called on can keep the address.)
-      return bObjectFirst && What != EWhat::Content && attached();
+      // (What it is called on, or given besides it, can keep the address. A
+      // swap, of two of one type, is over when it returns.)
+      if (What != EWhat::Content &&
+          (bObjectFirst || keepsAddressBeside(Operands, iOperand, ParameterOf)))
+        return attached();
+      return false;
     case EGiven::ToConst:
       // (An owner lent to const keeps what it owns, 7.6.3.)
       return Holds == EHolds::Ownership || nothingGiven(Parameter, What);
@@ -1317,14 +1440,9 @@ struct CHolderWalk {
         if (Operator->getLHS() == E)
           // (What it held is replaced; the result is the object.)
           return Same();
-        // (Its address into a member: of what can use it.)
-        if (const auto *Member = dyn_cast<MemberExpr>(
-                Operator->getLHS()->IgnoreParenImpCasts());
-            Member && What == EWhat::Address)
-          if (const auto *Field = dyn_cast<FieldDecl>(Member->getMemberDecl());
-              Field &&
-              usesWhatItHolds(dyn_cast<CXXRecordDecl>(Field->getParent())))
-            return attached();
+        // (Its address into a part of what can use it.)
+        if (What == EWhat::Address && usedAround(Operator->getLHS()))
+          return attached();
         return storedStays(Operator->getLHS(), What) && As(What);
       }
       if (Operator->isCommaOp())
@@ -1357,8 +1475,7 @@ struct CHolderWalk {
       // (A reference or pointer to it, in an object that can use it.)
       if (isa<InitListExpr, CXXParenListInitExpr>(Above) &&
           (What == EWhat::Address || (What == EWhat::Object && E->isGLValue())))
-        if (const CXXRecordDecl *Class = Above->getType()->getAsCXXRecordDecl();
-            Class && usesWhatItHolds(Class))
+        if (usedAroundList(Above))
           return attached();
       return stays(Above, EWhat::Content);
     case Stmt::LambdaExprClass: {
@@ -1489,6 +1606,156 @@ struct CHolderWalk {
 };
 
 } // namespace
+
+const VarDecl *ownerNamedBy(const Expr *Value, bool bPlace,
+                            ASTContext &Context) {
+  for (int Depth = 0; Value && Depth < 24; ++Depth) {
+    Value = withoutKeeping(Value);
+    if (const auto *Unary = dyn_cast<UnaryOperator>(Value)) {
+      if (Unary->getOpcode() != (bPlace ? UO_Deref : UO_AddrOf))
+        return nullptr;
+      bPlace = !bPlace;
+      Value = Unary->getSubExpr();
+      continue;
+    }
+    if (const auto *Member = dyn_cast<MemberExpr>(Value)) {
+      if (!bPlace || !isa<FieldDecl>(Member->getMemberDecl()) ||
+          Member->getMemberDecl()->getType()->isReferenceType())
+        return nullptr;
+      bPlace = !Member->isArrow();
+      Value = Member->getBase();
+      continue;
+    }
+    if (const auto *Call = dyn_cast<CXXMemberCallExpr>(Value)) {
+      const CXXMethodDecl *Method = Call->getMethodDecl();
+      const auto *Access = dyn_cast<MemberExpr>(Call->getCallee()->IgnoreParens());
+      if (!Method || !Access || !returnsPartOfObject(Method))
+        return nullptr;
+      bPlace = !Access->isArrow();
+      Value = Access->getBase();
+      continue;
+    }
+    if (const auto *Access = dyn_cast<CXXOperatorCallExpr>(Value)) {
+      if (Access->getNumArgs() != 1 ||
+          Access->getOperator() != (bPlace ? OO_Star : OO_Arrow))
+        return nullptr;
+      const auto *Named = dyn_cast<DeclRefExpr>(withoutKeeping(Access->getArg(0)));
+      const auto *Owner = Named ? dyn_cast<VarDecl>(Named->getDecl()) : nullptr;
+      if (!Owner || !Owner->hasLocalStorage() || isa<ParmVarDecl>(Owner) ||
+          Owner->getType()->isReferenceType())
+        return nullptr;
+      switch (ownerKindOf(Owner->getType(), Context)) {
+      case EOwnerKind::Unique:
+      case EOwnerKind::Shared:
+      case EOwnerKind::Buffer:
+      case EOwnerKind::SharedBuffer:
+        break;
+      case EOwnerKind::Weak:
+      case EOwnerKind::None:
+        return nullptr;
+      }
+      return Owner;
+    }
+    const auto *Named = dyn_cast<DeclRefExpr>(Value);
+    const auto *Variable = Named ? dyn_cast<VarDecl>(Named->getDecl()) : nullptr;
+    if (!Variable || isa<ParmVarDecl>(Variable) ||
+        !(Variable->getType()->isReferenceType() ||
+          (!bPlace && Variable->getType()->isPointerType())))
+      return nullptr;
+    llvm::SmallVector<const Expr *, 2> Values;
+    heldValues(Variable, Value, Context, Values);
+    if (Values.size() != 1)
+      return nullptr;
+    Value = Values[0];
+  }
+  return nullptr;
+}
+
+/// Whether the use \p Name of a local owner leaves it what it owns: its access
+/// (`*`, `->`, `[]`), a const member function or a conversion, a test, a read
+/// of a member, or given to what is const.
+static bool onlyAccessed(const DeclRefExpr *Name, ASTContext &Context) {
+  const Expr *Below = Name;
+  for (int Depth = 0; Depth < 16; ++Depth) {
+    const auto Parents = parentsOf(Context, *Below);
+    if (Parents.size() != 1)
+      return false;
+    if (const auto *Variable = Parents[0].get<VarDecl>())
+      return Variable->getType()->isReferenceType() &&
+             Variable->getType()->getPointeeType().isConstQualified();
+    const auto *Parent = Parents[0].get<Expr>();
+    if (!Parent)
+      return Parents[0].get<CompoundStmt>() != nullptr;
+    if (const auto *Cast = dyn_cast<CastExpr>(Parent)) {
+      if (Cast->getCastKind() == CK_LValueToRValue ||
+          Cast->getCastKind() == CK_ToVoid)
+        return true;
+      if (!isa<ImplicitCastExpr>(Cast))
+        return false;
+      if (Cast->getType().isConstQualified() && Cast->isGLValue())
+        // (A view to const: nothing it is given to can change it.)
+        return true;
+    } else if (const auto *Member = dyn_cast<MemberExpr>(Parent)) {
+      if (const auto *Method = dyn_cast<CXXMethodDecl>(Member->getMemberDecl()))
+        return Method->isConst() || Method->isStatic() ||
+               isa<CXXConversionDecl>(Method);
+    } else if (const auto *Call = dyn_cast<CXXOperatorCallExpr>(Parent)) {
+      if (Call->getNumArgs() == 0 || Call->getArg(0) != Below)
+        return false;
+      const auto *Method =
+          dyn_cast_or_null<CXXMethodDecl>(Call->getDirectCallee());
+      switch (Call->getOperator()) {
+      case OO_Star:
+      case OO_Arrow:
+      case OO_Subscript:
+      case OO_Exclaim:
+        return true;
+      default:
+        return Method && Method->isConst();
+      }
+    } else if (const auto *Lambda = dyn_cast<LambdaExpr>(Parent)) {
+      // (Captured by reference, its names in the body are asked; a copy is
+      // another owner.)
+      (void)Lambda;
+      return true;
+    } else if (!isa<ParenExpr>(Parent))
+      return false;
+    Below = Parent;
+  }
+  return false;
+}
+
+bool ownsOneObject(const VarDecl *Owner, ASTContext &Context) {
+  auto &Known = astCache<CLocalHolders>(Context).OwnsOne;
+  if (const auto It = Known.find(Owner); It != Known.end())
+    return It->second;
+  const auto pNames = namesAround(Owner, Context);
+  TraversalKindScope AsIs(Context, TK_AsIs);
+  bool bOne = pNames != nullptr;
+  if (bOne)
+    if (const auto It = pNames->find(Owner); It != pNames->end())
+      bOne = llvm::all_of(It->second, [&](const DeclRefExpr *Name) {
+        return onlyAccessed(Name, Context);
+      });
+  if (const FunctionDecl *Function = functionAround(Owner->getDeclContext());
+      bOne && Function && Function->getBody()) {
+    // (What it owns deleted by hand.)
+    struct CDeletes : TCVisitOnce<CDeletes> {
+      llvm::SmallVector<const Expr *, 2> Deleted;
+      bool shouldVisitImplicitCode() const { return true; }
+      bool VisitCXXDeleteExpr(CXXDeleteExpr *E) {
+        Deleted.push_back(E->getArgument());
+        return true;
+      }
+    } Deletes;
+    Deletes.TraverseStmt(Function->getBody());
+    bOne = llvm::none_of(Deletes.Deleted, [&](const Expr *Each) {
+      return ownerNamedBy(Each, /*bPlace=*/false, Context) == Owner;
+    });
+  }
+  astCache<CLocalHolders>(Context).OwnsOne[Owner] = bOne;
+  return bOne;
+}
 
 bool changeableHolder(const ParmVarDecl *Parameter, ASTContext &Context) {
   const QualType Type = Parameter->getType();

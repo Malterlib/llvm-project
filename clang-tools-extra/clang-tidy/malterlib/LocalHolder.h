@@ -46,6 +46,17 @@ bool holderStaysLocal(const VarDecl *Holder, ASTContext &Context,
                       llvm::SmallVectorImpl<const VarDecl *> *CopiedInto =
                           nullptr);
 
+/// Whether the local owner \p Owner owns one object all its life: it is only
+/// accessed (`*`, `->`, a const member function, a test), by its own name; any
+/// other use may give it another, or take it away.
+bool ownsOneObject(const VarDecl *Owner, ASTContext &Context);
+/// The local owner that owns what \p Value, a pointer or with \p bPlace an
+/// lvalue, designates, or a part of it held by value: by its own access (`*A`,
+/// `A->m_Part`), a member function declared to give a part of what it is
+/// called on, and through local references, and pointers that hold one value.
+/// Null for anything else.
+const VarDecl *ownerNamedBy(const Expr *Value, bool bPlace, ASTContext &Context);
+
 /// Whether \p Parameter refers or points to an object that isn't const and can
 /// hold a closure or a view (R88): declared DMibNotGivenBack, its body is
 /// verified by what is done with it, as a local holder's (usesThatLeave).
