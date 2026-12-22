@@ -806,6 +806,103 @@ bool CChangedBefore::before(const Stmt *Use) const {
   });
 }
 
+namespace {
+/// What each assignment of a variable does in the order of its function's body:
+/// one of the body itself replaces what was held; a closure's is made where the
+/// closure runs, or isn't.
+struct CHeldEvents {
+  struct CEvent {
+    CBodyOrder::CPosition At;
+    unsigned iAssigned = 0;
+    bool bReplaces = false;
+  };
+  /// By position.
+  llvm::SmallVector<CEvent, 8> Events;
+  /// Of each block with some, the first and the one after the last.
+  llvm::DenseMap<unsigned, std::pair<unsigned, unsigned>> OfBlock;
+  /// Those whose place can't be told, which reach every read.
+  llvm::BitVector Untold;
+  /// By the calls that run them.
+  llvm::DenseMap<const Stmt *, llvm::SmallVector<unsigned, 1>> MadeBy;
+
+  llvm::ArrayRef<CEvent> in(unsigned Block) const {
+    const auto Found = OfBlock.find(Block);
+    if (Found == OfBlock.end())
+      return {};
+    return llvm::ArrayRef<CEvent>(Events).slice(
+        Found->second.first, Found->second.second - Found->second.first);
+  }
+};
+
+struct CEventsOfVariables {
+  llvm::DenseMap<const VarDecl *, std::unique_ptr<const CHeldEvents>> Of;
+};
+} // namespace
+
+/// Where \p Each is evaluated in \p Order: itself, or what it is converted by; of
+/// nothing else around it (positionsOf).
+static llvm::ArrayRef<CBodyOrder::CPosition>
+convertedAt(const Stmt *Each, const CBodyOrder &Order, ASTContext &Context) {
+  TraversalKindScope AsIs(Context, TK_AsIs);
+  while (Each) {
+    if (const auto Found = Order.Of.find(Each); Found != Order.Of.end())
+      return Found->second;
+    const auto Parents = parentsOf(Context, *Each);
+    Each = Parents.size() == 1 ? Parents[0].get<Stmt>() : nullptr;
+    if (!isa_and_nonnull<ImplicitCastExpr, ParenExpr>(Each))
+      break;
+  }
+  return {};
+}
+
+/// The events of \p Variable, a local of \p Function with the order \p Order,
+/// by its assignments \p Assigned (assignedTo), worked out once for each
+/// variable: both are kept for the unit too.
+static const CHeldEvents &eventsOf(const VarDecl *Variable,
+                                   llvm::ArrayRef<CAssigned> Assigned,
+                                   const FunctionDecl *Function,
+                                   const CBodyOrder &Order,
+                                   ASTContext &Context) {
+  const auto &Known = astCache<CEventsOfVariables>(Context).Of;
+  if (const auto Found = Known.find(Variable); Found != Known.end())
+    return *Found->second;
+  auto Made = std::make_unique<CHeldEvents>();
+  Made->Untold.resize(Assigned.size());
+  for (unsigned i = 0; i < Assigned.size(); ++i) {
+    if (const auto Own = Order.Of.find(Assigned[i].At); Own != Order.Of.end()) {
+      for (const CBodyOrder::CPosition &Each : Own->second)
+        Made->Events.push_back({Each, i, true});
+      continue;
+    }
+    llvm::SmallVector<const Stmt *, 4> Sites;
+    llvm::SmallPtrSet<const CXXRecordDecl *, 4> Seen;
+    if (!Assigned[i].Within ||
+        !sitesOf(Assigned[i].Within, Function, Context, Sites, Seen)) {
+      Made->Untold.set(i);
+      continue;
+    }
+    for (const Stmt *Site : Sites) {
+      const llvm::ArrayRef<CBodyOrder::CPosition> Positions =
+          convertedAt(Site, Order, Context);
+      if (Positions.empty())
+        Made->Untold.set(i);
+      Made->MadeBy[Site].push_back(i);
+      for (const CBodyOrder::CPosition &Each : Positions)
+        Made->Events.push_back({Each, i, false});
+    }
+  }
+  llvm::sort(Made->Events,
+             [](const CHeldEvents::CEvent &A, const CHeldEvents::CEvent &B) {
+               return std::tie(A.At.Block, A.At.Index, A.iAssigned) <
+                      std::tie(B.At.Block, B.At.Index, B.iAssigned);
+             });
+  for (unsigned i = 0; i < Made->Events.size(); ++i)
+    Made->OfBlock.try_emplace(Made->Events[i].At.Block, i, i)
+        .first->second.second = i + 1;
+  return *(astCache<CEventsOfVariables>(Context).Of[Variable] =
+               std::move(Made));
+}
+
 void heldValues(const VarDecl *Variable, const Stmt *At, ASTContext &Context,
                 llvm::SmallVectorImpl<const Expr *> &Out, const Decl *NotOf) {
   if (!Variable || !Variable->hasLocalStorage())
@@ -871,70 +968,34 @@ void heldValues(const VarDecl *Variable, const Stmt *At, ASTContext &Context,
     if (!sitesOf(Around.front(), Function, Context, Reads, Seen))
       return Every();
   }
-  // Where one is evaluated: itself, or what it is converted by.
-  TraversalKindScope AsIs(Context, TK_AsIs);
-  auto PositionsOf =
-      [&](const Stmt *Each) -> llvm::ArrayRef<CBodyOrder::CPosition> {
-    while (Each) {
-      if (const auto Found = Order->Of.find(Each); Found != Order->Of.end())
-        return Found->second;
-      const auto Parents = parentsOf(Context, *Each);
-      Each = Parents.size() == 1 ? Parents[0].get<Stmt>() : nullptr;
-      if (!isa_and_nonnull<ImplicitCastExpr, ParenExpr>(Each))
-        break;
-    }
-    return {};
-  };
   llvm::SmallVector<CBodyOrder::CPosition, 4> From;
   for (const Stmt *Each : Reads) {
-    const llvm::ArrayRef<CBodyOrder::CPosition> Positions = PositionsOf(Each);
+    const llvm::ArrayRef<CBodyOrder::CPosition> Positions =
+        convertedAt(Each, *Order, Context);
     if (Positions.empty())
       return Every();
     From.append(Positions.begin(), Positions.end());
   }
 
-  // What each assignment does there: one of the body itself replaces what was
-  // held; a closure's is made where the closure runs, or isn't.
-  struct CEvent {
-    CBodyOrder::CPosition At;
-    unsigned iAssigned = 0;
-    bool bReplaces = false;
-  };
-  llvm::SmallVector<CEvent, 8> Events;
-  llvm::BitVector Reaches(Assigned.size());
-  for (unsigned i = 0; i < Assigned.size(); ++i) {
-    if (const auto Own = Order->Of.find(Assigned[i].At);
-        Own != Order->Of.end()) {
-      for (const CBodyOrder::CPosition &Each : Own->second)
-        Events.push_back({Each, i, true});
-      continue;
-    }
-    llvm::SmallVector<const Stmt *, 4> Sites;
-    llvm::SmallPtrSet<const CXXRecordDecl *, 4> Seen;
-    if (!Assigned[i].Within ||
-        !sitesOf(Assigned[i].Within, Function, Context, Sites, Seen)) {
-      Reaches.set(i);
-      continue;
-    }
-    for (const Stmt *Site : Sites) {
-      const llvm::ArrayRef<CBodyOrder::CPosition> Positions = PositionsOf(Site);
-      // (Made and read in what one call runs: in either order.)
-      if (Positions.empty() || llvm::is_contained(Reads, Site))
-        Reaches.set(i);
-      for (const CBodyOrder::CPosition &Each : Positions)
-        Events.push_back({Each, i, false});
-    }
-  }
-  llvm::sort(Events, [](const CEvent &A, const CEvent &B) {
-    return std::tie(A.At.Block, A.At.Index, A.iAssigned) <
-           std::tie(B.At.Block, B.At.Index, B.iAssigned);
-  });
+  const CHeldEvents &Events =
+      eventsOf(Variable, Assigned, Function, *Order, Context);
+  llvm::BitVector Reaches = Events.Untold;
+  // (Made and read in what one call runs: in either order.)
+  for (const Stmt *Each : Reads)
+    if (const auto Found = Events.MadeBy.find(Each);
+        Found != Events.MadeBy.end())
+      for (const unsigned iAssigned : Found->second)
+        Reaches.set(iAssigned);
   // Back from there to what replaces it, or to the entry.
   bool bEntry = false;
   auto Within = [&](unsigned Block, unsigned Limit) {
-    for (const CEvent &Each : llvm::reverse(Events)) {
-      if (Each.At.Block != Block || Each.At.Index >= Limit)
-        continue;
+    const llvm::ArrayRef<CHeldEvents::CEvent> In = Events.in(Block);
+    const auto *End = llvm::partition_point(
+        In, [&](const CHeldEvents::CEvent &Each) {
+          return Each.At.Index < Limit;
+        });
+    for (const CHeldEvents::CEvent &Each :
+         llvm::reverse(llvm::make_range(In.begin(), End))) {
       Reaches.set(Each.iAssigned);
       if (Each.bReplaces)
         return true;
@@ -951,9 +1012,8 @@ void heldValues(const VarDecl *Variable, const Stmt *At, ASTContext &Context,
     for (const auto &[Predecessor, bException] : Order->Before[Block]) {
       // (Thrown anywhere in the block.)
       if (bException)
-        for (const CEvent &Each : Events)
-          if (Each.At.Block == Predecessor)
-            Reaches.set(Each.iAssigned);
+        for (const CHeldEvents::CEvent &Each : Events.in(Predecessor))
+          Reaches.set(Each.iAssigned);
       if (bException && !Passed.test(Predecessor)) {
         // (Also before its first assignment.)
         Passed.set(Predecessor);
@@ -984,8 +1044,8 @@ void heldValues(const VarDecl *Variable, const Stmt *At, ASTContext &Context,
   }
   if (Init && bEntry)
     Out.push_back(Init);
-  for (unsigned i = 0; i < Assigned.size(); ++i)
-    if (Reaches.test(i) && (!NotOf || ofAnotherBody(Assigned[i], NotOf)))
+  for (const unsigned i : Reaches.set_bits())
+    if (!NotOf || ofAnotherBody(Assigned[i], NotOf))
       Out.push_back(Assigned[i].Value);
 }
 
