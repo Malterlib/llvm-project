@@ -851,6 +851,9 @@ struct CHeldEvents {
   llvm::BitVector Untold;
   /// By the calls that run them.
   llvm::DenseMap<const Stmt *, llvm::SmallVector<unsigned, 1>> MadeBy;
+  /// Those to a closure's own copy (copyHolder), which are no events of the
+  /// variable, by that closure.
+  llvm::DenseMap<const LambdaExpr *, llvm::SmallVector<unsigned, 2>> ToCopyOf;
 
   llvm::ArrayRef<CEvent> in(unsigned Block) const {
     const auto Found = OfBlock.find(Block);
@@ -883,10 +886,12 @@ convertedAt(const Stmt *Each, const CBodyOrder &Order, ASTContext &Context) {
 }
 
 /// The events of \p Variable, a local of \p Function with the order \p Order,
-/// by its assignments \p Assigned (assignedTo), worked out once for each
-/// variable: both are kept for the unit too.
+/// by its assignments \p Assigned (assignedTo), the first \p nNamed of them by
+/// its own name, worked out once for each variable: both are kept for the unit
+/// too.
 static const CHeldEvents &eventsOf(const VarDecl *Variable,
                                    llvm::ArrayRef<CAssigned> Assigned,
+                                   unsigned nNamed,
                                    const FunctionDecl *Function,
                                    const CBodyOrder &Order,
                                    ASTContext &Context) {
@@ -895,7 +900,17 @@ static const CHeldEvents &eventsOf(const VarDecl *Variable,
     return *Found->second;
   auto Made = std::make_unique<CHeldEvents>();
   Made->Untold.resize(Assigned.size());
+  llvm::SmallDenseMap<const LambdaExpr *, const LambdaExpr *, 4> HolderOf;
   for (unsigned i = 0; i < Assigned.size(); ++i) {
+    if (const LambdaExpr *Within = i < nNamed ? Assigned[i].Within : nullptr) {
+      const auto [It, bNew] = HolderOf.try_emplace(Within, nullptr);
+      if (bNew)
+        It->second = copyHolder(Within, Variable, Context);
+      if (It->second) {
+        Made->ToCopyOf[It->second].push_back(i);
+        continue;
+      }
+    }
     if (const auto Own = Order.Of.find(Assigned[i].At); Own != Order.Of.end()) {
       for (const CBodyOrder::CPosition &Each : Own->second)
         Made->Events.push_back({Each, i, true});
@@ -1016,8 +1031,16 @@ void heldValues(const VarDecl *Variable, const Stmt *At, ASTContext &Context,
   }
 
   const CHeldEvents &Events =
-      eventsOf(Variable, Assigned, Function, *Order, Context);
+      eventsOf(Variable, Assigned, nNamed, Function, *Order, Context);
   llvm::BitVector Reaches = Events.Untold;
+  // (Through a parameter it is lent to it isn't told which copy: by all.)
+  for (const LambdaExpr *Each : Copies) {
+    if (const auto Found = Events.ToCopyOf.find(Each);
+        Found != Events.ToCopyOf.end())
+      for (const unsigned iAssigned : Found->second)
+        Reaches.set(iAssigned);
+    Reaches.set(nNamed, Assigned.size());
+  }
   // (Made and read in what one call runs: in either order.)
   for (const Stmt *Each : Reads)
     if (const auto Found = Events.MadeBy.find(Each);
