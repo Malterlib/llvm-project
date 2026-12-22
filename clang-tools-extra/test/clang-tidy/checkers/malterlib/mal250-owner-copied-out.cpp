@@ -2,9 +2,10 @@
 
 // The ownership of a local shared owner leaves when a copy of it goes into what leaves the function: also a copy made by a
 // capture of a closure that is stored in a member or returned (`o_Ref.m_fWake = [pEvent] {...}`), and a copy a member function
-// of the owner gives (`pOwner.f_ShareAsConst()`) assigned to a member. What it owns doesn't end with the local then, so a
-// reference into it that is returned or a pointer into it kept in another member is no view of the local. A copy kept only in
-// a local closure, or a shared owner given to nothing that leaves, still ends with the local. W: reported, C: clean.
+// of the owner gives (`pOwner.f_ShareAsConst()`) assigned to a member. Such a copy keeps alive only what the same closure
+// captures beside it (R77, mal250-owner-beside-part): a reference returned or a pointer kept elsewhere is reported, as at the
+// pushed head (known false here). A copy kept only in a local closure, or a shared owner given to nothing that leaves, still
+// ends with the local. W: reported, C: clean.
 #include "malterlib-actor-phase.h"
 #include "malterlib-concurrency.h"
 struct CEvent { void f_Signal(); };
@@ -14,7 +15,8 @@ CEvent &fg_CreateWakeEvent(CReferenceCount &o_ReferenceCount)
 {
 	NMib::NStorage::TCSharedPointer<CEvent> pEvent = fg_MakeEvent();
 	o_ReferenceCount.m_fWake = [pEvent] { pEvent->f_Signal(); };
-	return *pEvent; // C: a copy of the owner lives in the closure stored in the out parameter
+	return *pEvent; // W known false (R77): the return is not kept by the closure that captures the owner
+// CHECK-MESSAGES: :[[@LINE-1]]:9: warning: 'pEvent' ends with its scope, but a view of it (its address, a reference to it or to {{.*}}
 }
 CEvent &fg_LocalClosure()
 {
@@ -37,7 +39,8 @@ struct CShared
 	CShared()
 	{
 		NMib::NStorage::TCSharedPointer<COwner> pOwner = new COwner;
-		mp_pData = pOwner->m_Array; // C: the owner is shared into a member below
+		mp_pData = pOwner->m_Array; // W known false (R77): the pointer is not captured by a closure that holds the copy
+// CHECK-MESSAGES: :[[@LINE-1]]:14: warning: 'pOwner' ends with its scope, but a view of it (its address, a reference to it or to {{.*}}
 		mp_pOwner = pOwner.f_ShareAsConst();
 	}
 	CShared(int)

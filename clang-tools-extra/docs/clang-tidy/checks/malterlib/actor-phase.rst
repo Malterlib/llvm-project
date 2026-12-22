@@ -1182,7 +1182,14 @@ owns ends with the local only if the local still owns it when its scope
 ends: not when, on some way of the function, a function declared so is
 called on it, it is moved from, or, of a shared owner, it is copied into
 what leaves the function (a member, a global, what is returned); then a view
-of what it owns kept beyond it is not reported.
+of what it owns kept beyond it is not reported. A copy of a shared owner that a
+closure captures, or that a member function of it makes, excuses only a pointer
+the same closure captures beside it, to the shared object itself or a member,
+base or array element that is part of it by value, taken from the object the
+owner still owns. A pointer kept anywhere else, to an element of a container
+member, to what a unique owner or pointer member designates or to what an
+accessor gives (declared ``DMibReturnsPart`` or not), or taken from an owner
+that may own another object since, is reported.
 
 **DMibOwnsLinked** (``[[clang::annotate("malterlib-owns-linked")]]``; on a
 data member of a class type held by value that is an intrusive collection,

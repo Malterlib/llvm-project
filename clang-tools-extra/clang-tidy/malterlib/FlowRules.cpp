@@ -4228,10 +4228,383 @@ static bool outlivesLocal(const VarDecl *Holder, const VarDecl *Viewed,
 }
 
 namespace {
+/// Whether what a closure keeps beside a copy of a local shared owner is kept
+/// alive by that copy: what the value points to, of the object the owner owns,
+/// is that object itself or a member, base or array element that is part of it
+/// BY VALUE (R77), taken from the object the owner still owns. An element of a container member, what a unique owner or a pointer
+/// member designates, and what any accessor gives (declared DMibReturnsPart()
+/// or not: a part by declaration says nothing about its place staying) can be
+/// ended while the object lives. Decided by how the value is written: a local
+/// pointer or reference by everything stored into it; anything that can't be
+/// told is not by value.
+struct CByValueOfOwned {
+  const VarDecl *Owner;
+  ASTContext &Context;
+  llvm::SmallPtrSet<const VarDecl *, 4> Asked;
+  /// Where a value is taken from what the owner owns.
+  llvm::SmallVector<SourceLocation, 4> Taken;
+
+  bool taken(const Expr *At, const Expr *Named) {
+    if (!owner(Named))
+      return false;
+    Taken.push_back(At->getExprLoc());
+    return true;
+  }
+
+  /// Whether \p Kept is what a closure captures, and the same closure captures
+  /// the owner by copy: the one closure that is kept holds both, however and
+  /// on whatever way it is made (a copy of the owner made elsewhere, on one
+  /// way or of another object, says nothing of what is kept here).
+  bool capturedWithOwner(const Expr *Kept) const {
+    const Expr *Below = Kept;
+    const LambdaExpr *Closure = nullptr;
+    for (int Depth = 0; !Closure && Depth < 6; ++Depth) {
+      const auto Parents = parentsOf(Context, *Below);
+      if (Parents.size() != 1)
+        return false;
+      if (const auto *Lambda = Parents[0].get<LambdaExpr>()) {
+        if (!llvm::is_contained(Lambda->capture_inits(), Below))
+          return false;
+        Closure = Lambda;
+      } else if (const auto *Above = Parents[0].get<Expr>())
+        Below = Above;
+      else
+        return false;
+    }
+    if (!Closure)
+      return false;
+    auto Init = Closure->capture_init_begin();
+    for (const LambdaCapture &Capture : Closure->captures()) {
+      const Expr *Each = *Init++;
+      if (Capture.getCaptureKind() != LCK_ByCopy || !Each)
+        continue;
+      Each = Each->IgnoreImplicit();
+      if (const auto *Copy = dyn_cast<CXXConstructExpr>(Each);
+          Copy && Copy->getNumArgs() == 1 &&
+          Copy->getConstructor()->isCopyConstructor())
+        Each = Copy->getArg(0);
+      if (owner(Each))
+        return true;
+    }
+    return false;
+  }
+
+  /// Whether the owner still owns, wherever it is used after, what it owned
+  /// where each value was taken from it: nothing gives it another object. A
+  /// use that does (an assignment, a move, a member function that isn't an
+  /// accessor or const) is harmless only before every place a value is taken,
+  /// and not in a loop or a lambda's body; a name that can change it (a
+  /// reference or pointer that isn't to const, a capture by reference), and
+  /// any use that can't be read, is not.
+  bool stillOwns() const {
+    const auto *Function = dyn_cast<FunctionDecl>(Owner->getDeclContext());
+    if (!Function || !Function->getBody())
+      return false;
+    struct CReplaces : TCVisitOnce<CReplaces> {
+      const VarDecl *Owner;
+      ASTContext *Context;
+      llvm::SmallVector<const Expr *, 4> Ordered;
+      bool bTold = true;
+      bool bJumps = false;
+      bool shouldVisitImplicitCode() const { return true; }
+      bool VisitGotoStmt(GotoStmt *) {
+        bJumps = true;
+        return true;
+      }
+      bool VisitDeclRefExpr(DeclRefExpr *E) {
+        if (E->getDecl() != Owner)
+          return true;
+        const Expr *Below = E;
+        for (int Depth = 0; Depth < 8; ++Depth) {
+          const auto Parents = parentsOf(*Context, *Below);
+          if (Parents.size() != 1)
+            return bTold = false;
+          const auto *Parent = Parents[0].get<Expr>();
+          if (!Parent)
+            return bTold = false;
+          if (const auto *Cast = dyn_cast<ImplicitCastExpr>(Parent)) {
+            // (Read: as const, to a base of const, or loaded.)
+            if (Cast->getCastKind() == CK_LValueToRValue ||
+                Cast->getType().isConstQualified())
+              return true;
+            Below = Parent;
+            continue;
+          }
+          if (isa<ParenExpr>(Parent)) {
+            Below = Parent;
+            continue;
+          }
+          if (const auto *Call = dyn_cast<CXXOperatorCallExpr>(Parent);
+              Call && Call->getNumArgs() != 0 && Call->getArg(0) == Below) {
+            if (Call->getOperator() == OO_Arrow ||
+                Call->getOperator() == OO_Star)
+              return true;
+            if (Call->getOperator() == OO_Equal) {
+              Ordered.push_back(Call);
+              return true;
+            }
+          }
+          if (const auto *Member = dyn_cast<MemberExpr>(Parent)) {
+            const auto *Method =
+                dyn_cast<CXXMethodDecl>(Member->getMemberDecl());
+            if (!Method)
+              return bTold = false;
+            const EOwnerKind Gives =
+                ownerKindOf(Method->getReturnType(), *Context);
+            if (Method->isConst() || isa<CXXConversionDecl>(Method) ||
+                (Method->getIdentifier() && Method->getName() == "f_Get") ||
+                Gives == EOwnerKind::Shared ||
+                Gives == EOwnerKind::SharedBuffer)
+              return true;
+            Ordered.push_back(Member);
+            return true;
+          }
+          if (const auto *Call = dyn_cast<CallExpr>(Parent)) {
+            if (isRecognisedMoveOrForward(Call)) {
+              Ordered.push_back(Call);
+              return true;
+            }
+            const FunctionDecl *Callee = Call->getDirectCallee();
+            for (unsigned k = 0;
+                 Callee && k < Call->getNumArgs() && k < Callee->getNumParams();
+                 ++k)
+              if (Call->getArg(k) == Below &&
+                  !isa<CXXOperatorCallExpr>(Call)) {
+                const QualType Type = Callee->getParamDecl(k)->getType();
+                if (!Type->isReferenceType() ||
+                    Type.getNonReferenceType().isConstQualified())
+                  return true;
+                if (Type->isRValueReferenceType()) {
+                  Ordered.push_back(Call);
+                  return true;
+                }
+              }
+            return bTold = false;
+          }
+          if (const auto *Construct = dyn_cast<CXXConstructExpr>(Parent)) {
+            if (Construct->getConstructor()->isMoveConstructor()) {
+              Ordered.push_back(Construct);
+              return true;
+            }
+            return Construct->getConstructor()->isCopyConstructor() ||
+                   (bTold = false);
+          }
+          return bTold = false;
+        }
+        return bTold = false;
+      }
+    } Uses;
+    Uses.Owner = Owner;
+    Uses.Context = &Context;
+    Uses.TraverseStmt(const_cast<Stmt *>(Function->getBody()));
+    if (!Uses.bTold)
+      return false;
+    const SourceManager &SM = Context.getSourceManager();
+    for (const Expr *Each : Uses.Ordered) {
+      if (Uses.bJumps)
+        return false;
+      for (DynTypedNode Node = DynTypedNode::create(*Each);;) {
+        const auto Parents = parentsOf(Context, Node);
+        if (Parents.size() != 1)
+          return false;
+        Node = Parents[0];
+        if (Node.get<FunctionDecl>())
+          break;
+        if (Node.get<ForStmt>() || Node.get<WhileStmt>() ||
+            Node.get<DoStmt>() || Node.get<CXXForRangeStmt>() ||
+            Node.get<LambdaExpr>())
+          return false;
+      }
+      for (const SourceLocation At : Taken)
+        if (!SM.isBeforeInTranslationUnit(SM.getExpansionLoc(Each->getEndLoc()),
+                                          SM.getExpansionLoc(At)))
+          return false;
+    }
+    return true;
+  }
+
+  bool owner(const Expr *E) const {
+    const auto *Named = dyn_cast<DeclRefExpr>(E->IgnoreParenImpCasts());
+    return Named && Named->getDecl() == Owner;
+  }
+
+  /// Every value stored into the local \p Variable, a pointer or a reference;
+  /// false where it is given to what can store another.
+  bool sources(const VarDecl *Variable) {
+    if (!Variable || Variable == Owner || !Variable->hasLocalStorage() ||
+        isa<ParmVarDecl>(Variable))
+      return false;
+    if (!Asked.insert(Variable).second)
+      return true;
+    const bool bReference = Variable->getType()->isReferenceType();
+    if (!bReference && !Variable->getType()->isPointerType())
+      return false;
+    const auto *Function =
+        dyn_cast<FunctionDecl>(Variable->getDeclContext());
+    if (!Function || !Function->getBody())
+      return false;
+    llvm::SmallVector<const Expr *, 4> Stored;
+    if (const Expr *Init = Variable->getInit())
+      Stored.push_back(Init);
+    if (!bReference) {
+      struct CUses : TCVisitOnce<CUses> {
+        const VarDecl *Variable;
+        ASTContext *Context;
+        llvm::SmallVectorImpl<const Expr *> *Stored;
+        bool bTold = true;
+        bool shouldVisitImplicitCode() const { return true; }
+        bool VisitDeclRefExpr(DeclRefExpr *E) {
+          if (E->getDecl() != Variable)
+            return true;
+          const auto Parents = parentsOf(*Context, *E);
+          const auto *Parent =
+              Parents.size() == 1 ? Parents[0].get<Expr>() : nullptr;
+          if (const auto *Load = dyn_cast_or_null<ImplicitCastExpr>(Parent);
+              Load && Load->getCastKind() == CK_LValueToRValue)
+            return true;
+          if (const auto *Store = dyn_cast_or_null<BinaryOperator>(Parent);
+              Store && Store->isAssignmentOp() && Store->getLHS() == E) {
+            // (A step of a pointer stays in what it points into.)
+            if (Store->getOpcode() == BO_Assign)
+              Stored->push_back(Store->getRHS());
+            return true;
+          }
+          if (const auto *Step = dyn_cast_or_null<UnaryOperator>(Parent);
+              Step && Step->isIncrementDecrementOp())
+            return true;
+          return bTold = false;
+        }
+      } Uses;
+      Uses.Variable = Variable;
+      Uses.Context = &Context;
+      Uses.Stored = &Stored;
+      Uses.TraverseStmt(const_cast<Stmt *>(Function->getBody()));
+      if (!Uses.bTold)
+        return false;
+    }
+    return !Stored.empty() && llvm::all_of(Stored, [&](const Expr *Each) {
+      return bReference ? object(Each) : value(Each);
+    });
+  }
+
+  /// Of a pointer value.
+  bool value(const Expr *E) {
+    E = E->IgnoreParens();
+    if (const auto *Cleanups = dyn_cast<ExprWithCleanups>(E))
+      return value(Cleanups->getSubExpr());
+    if (const auto *Cast = dyn_cast<CastExpr>(E)) {
+      const Expr *Sub = Cast->getSubExpr();
+      switch (Cast->getCastKind()) {
+      case CK_ArrayToPointerDecay:
+        return object(Sub);
+      case CK_NullToPointer:
+        return true;
+      case CK_LValueToRValue:
+      case CK_NoOp:
+      case CK_DerivedToBase:
+      case CK_UncheckedDerivedToBase:
+      case CK_BaseToDerived:
+      case CK_BitCast:
+      case CK_UserDefinedConversion:
+        return value(Sub);
+      default:
+        return false;
+      }
+    }
+    if (const auto *Named = dyn_cast<DeclRefExpr>(E)) {
+      const auto *Variable = dyn_cast<VarDecl>(Named->getDecl());
+      // (A reference to a pointer slot: the value is what the slot holds,
+      // followed only where the slot is a local pointer.)
+      if (Variable && Variable->getType()->isReferenceType() &&
+          Variable->getType().getNonReferenceType()->isPointerType()) {
+        const auto *Slot =
+            Variable->getInit()
+                ? dyn_cast<DeclRefExpr>(Variable->getInit()->IgnoreParenImpCasts())
+                : nullptr;
+        const auto *Local =
+            Slot ? dyn_cast<VarDecl>(Slot->getDecl()) : nullptr;
+        return Local && !Local->getType()->isReferenceType() &&
+               sources(Local);
+      }
+      return sources(Variable);
+    }
+    if (const auto *Address = dyn_cast<UnaryOperator>(E))
+      return Address->getOpcode() == UO_AddrOf && object(Address->getSubExpr());
+    if (const auto *Sum = dyn_cast<BinaryOperator>(E))
+      return Sum->isAdditiveOp() &&
+             value(Sum->getLHS()->getType()->isPointerType() ? Sum->getLHS()
+                                                            : Sum->getRHS());
+    if (const auto *Either = dyn_cast<ConditionalOperator>(E))
+      return value(Either->getTrueExpr()) && value(Either->getFalseExpr());
+    if (isa<CXXNullPtrLiteralExpr>(E))
+      return true;
+    // The shared owner's own access, which gives the object it owns.
+    if (const auto *Call = dyn_cast<CXXMemberCallExpr>(E)) {
+      const CXXMethodDecl *Method = Call->getMethodDecl();
+      return Method &&
+             (isa<CXXConversionDecl>(Method) ||
+              (Method->getIdentifier() && Method->getName() == "f_Get")) &&
+             taken(Call, Call->getImplicitObjectArgument());
+    }
+    return false;
+  }
+
+  /// Of an object (a glvalue).
+  bool object(const Expr *E) {
+    E = E->IgnoreParens();
+    if (const auto *Cleanups = dyn_cast<ExprWithCleanups>(E))
+      return object(Cleanups->getSubExpr());
+    if (const auto *Cast = dyn_cast<CastExpr>(E)) {
+      switch (Cast->getCastKind()) {
+      case CK_NoOp:
+      case CK_DerivedToBase:
+      case CK_UncheckedDerivedToBase:
+      case CK_BaseToDerived:
+        return object(Cast->getSubExpr());
+      default:
+        return false;
+      }
+    }
+    if (const auto *Call = dyn_cast<CXXOperatorCallExpr>(E))
+      return Call->getOperator() == OO_Star && Call->getNumArgs() == 1 &&
+             taken(Call, Call->getArg(0));
+    if (const auto *Member = dyn_cast<MemberExpr>(E)) {
+      const auto *Field = dyn_cast<FieldDecl>(Member->getMemberDecl());
+      if (!Field || Field->getType()->isReferenceType())
+        return false;
+      if (!Member->isArrow())
+        return object(Member->getBase());
+      const Expr *Base = Member->getBase()->IgnoreParenImpCasts();
+      if (const auto *Arrow = dyn_cast<CXXOperatorCallExpr>(Base);
+          Arrow && Arrow->getOperator() == OO_Arrow && Arrow->getNumArgs() == 1)
+        return taken(Arrow, Arrow->getArg(0));
+      return value(Member->getBase());
+    }
+    if (const auto *Element = dyn_cast<ArraySubscriptExpr>(E)) {
+      const Expr *Base = Element->getBase()->IgnoreParenImpCasts();
+      return Base->getType()->isArrayType() ? object(Base)
+                                            : value(Element->getBase());
+    }
+    if (const auto *Pointed = dyn_cast<UnaryOperator>(E))
+      return Pointed->getOpcode() == UO_Deref && value(Pointed->getSubExpr());
+    if (const auto *Named = dyn_cast<DeclRefExpr>(E)) {
+      const auto *Variable = dyn_cast<VarDecl>(Named->getDecl());
+      return Variable && Variable->getType()->isReferenceType() &&
+             sources(Variable);
+    }
+    return false;
+  }
+};
+} // namespace
+
+namespace {
 /// Of each local owner, whether its ownership leaves before its scope ends
 /// (ownershipLeaves).
 struct COwnershipLeaves {
+  /// With and without the copies a closure or a member function of the owner
+  /// makes of a shared owner.
   llvm::DenseMap<const VarDecl *, bool> Of;
+  llvm::DenseMap<const VarDecl *, bool> WithoutCopies;
 };
 } // namespace
 
@@ -4242,7 +4615,8 @@ struct COwnershipLeaves {
 /// cast to an rvalue reference), or, of a shared owner, it is copied into
 /// what leaves the function (a member, a global, what is returned). What it
 /// owns then doesn't end with it (KeptConstParameters' local lifetime).
-static bool ownershipLeaves(const VarDecl *Owner, ASTContext &Context) {
+static bool ownershipLeaves(const VarDecl *Owner, ASTContext &Context,
+                            bool bThroughCopies = true) {
   if (!Owner)
     return false;
   const EOwnerKind Kind = ownerKindOf(Owner->getType(), Context);
@@ -4272,8 +4646,9 @@ static bool ownershipLeaves(const VarDecl *Owner, ASTContext &Context) {
   case EOwnerKind::Weak:
     return false;
   }
-  auto [It, bNew] =
-      astCache<COwnershipLeaves>(Context).Of.try_emplace(Owner, false);
+  COwnershipLeaves &Known = astCache<COwnershipLeaves>(Context);
+  auto &Cache = bThroughCopies ? Known.Of : Known.WithoutCopies;
+  auto [It, bNew] = Cache.try_emplace(Owner, false);
   if (!bNew)
     return It->second;
   const auto *Function = dyn_cast<FunctionDecl>(Owner->getDeclContext());
@@ -4309,6 +4684,8 @@ static bool ownershipLeaves(const VarDecl *Owner, ASTContext &Context) {
       // A capture by copy of a closure: the copy lives in the closure, which
       // leaves where it is copied out (stored in a member, returned).
       if (const auto *Lambda = dyn_cast<LambdaExpr>(At)) {
+        if (!bThroughCopies)
+          return false;
         auto Init = Lambda->capture_init_begin();
         for (const LambdaCapture &Capture : Lambda->captures()) {
           if (*Init == Below)
@@ -4322,7 +4699,7 @@ static bool ownershipLeaves(const VarDecl *Owner, ASTContext &Context) {
       // owns (`f_ShareAsConst()`, `f_Share()`): the copy is what it gives.
       if (const auto *Access = dyn_cast<MemberExpr>(At)) {
         const auto *Method = dyn_cast<CXXMethodDecl>(Access->getMemberDecl());
-        if (!Method)
+        if (!Method || !bThroughCopies)
           return false;
         const EOwnerKind Gives = ownerKindOf(Method->getReturnType(), Context);
         if (Gives != EOwnerKind::Shared && Gives != EOwnerKind::SharedBuffer)
@@ -4419,7 +4796,9 @@ static bool ownershipLeaves(const VarDecl *Owner, ASTContext &Context) {
     if (bLeaves)
       break;
   }
-  astCache<COwnershipLeaves>(Context).Of[Owner] = bLeaves;
+  (bThroughCopies ? astCache<COwnershipLeaves>(Context).Of
+                  : astCache<COwnershipLeaves>(Context).WithoutCopies)[Owner] =
+      bLeaves;
   return bLeaves;
 }
 
@@ -5132,8 +5511,24 @@ void CVerification::constParameterKept(const CInstruction &Instruction,
       continue;
     // (An owner whose ownership leaves before its scope ends: what it owned
     // doesn't end with it.)
-    if (ownershipLeaves(Local, Context))
+    if (ownershipLeaves(Local, Context, /*bThroughCopies=*/false))
       continue;
+    // (A shared owner that leaves as a copy, one a closure captures or a
+    // member function of it makes, keeps alive only what the same closure
+    // captures beside it, where that is the object it owns or a part of that
+    // by value: R77.)
+    if (iOperand < Instruction.OperandSources.size() &&
+        ownershipLeaves(Local, Context))
+      if (const auto *Kept = dyn_cast_or_null<Expr>(
+              Instruction.OperandSources[iOperand])) {
+        TraversalKindScope AsIs(Context, TK_AsIs);
+        CByValueOfOwned ByValue{Local, Context, {}, {}};
+        if (ByValue.capturedWithOwner(Kept) &&
+            (Kept->getType()->isPointerType() ? ByValue.value(Kept)
+                                              : ByValue.object(Kept)) &&
+            ByValue.stillOwns())
+          continue;
+      }
     // (Kept only by the function's own storage: by a local that outlives
     // it.)
     const VarDecl *Holder = nullptr;
