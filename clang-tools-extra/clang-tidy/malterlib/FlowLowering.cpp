@@ -1096,10 +1096,11 @@ static int unsequencedOperand(const Stmt *Parent, const Stmt *Child) {
     case OO_PipePipe:
     case OO_Comma:
     case OO_ArrowStar:
-    case OO_Subscript:
       return -1;
+    // The object called or indexed is sequenced before the arguments, which
+    // aren't among themselves, a subscript's either ([expr.sub] of C++23).
+    case OO_Subscript:
     case OO_Call: {
-      // The object called is sequenced before the arguments.
       llvm::SmallVector<const Expr *, 4> Arguments;
       for (unsigned i = 1; i < Operator->getNumArgs(); ++i)
         Arguments.push_back(Operator->getArg(i));
