@@ -684,6 +684,20 @@ struct CHolderWalk {
     });
   }
 
+  /// Whether \p E is written in \p Around.
+  bool within(const Expr *E, const Expr *Around) const {
+    DynTypedNode Node = DynTypedNode::create(*E);
+    for (int Depth = 0; Depth < 1024; ++Depth) {
+      if (Node.get<Expr>() == Around)
+        return true;
+      const auto Parents = parentsOf(Context, Node);
+      if (Parents.empty() || !Parents[0].get<Expr>())
+        return false;
+      Node = Parents[0];
+    }
+    return false;
+  }
+
   /// Whether what the holder is given at Since can't be in it at \p Use: the
   /// use isn't reachable from there (givenReaches).
   bool beforeGiven(const Expr *Use) const {
@@ -1388,68 +1402,112 @@ struct CHolderWalk {
                               !(Named && Named->hasQualifier()));
   }
 
-  /// Whether what an object named by the type \p Type is isn't told: of another
-  /// class that implements it.
-  static bool implementedElsewhere(QualType Type) {
-    const CXXRecordDecl *Class = Type->getAsCXXRecordDecl();
-    return Class && Class->hasDefinition() &&
-           Class->getDefinition()->isPolymorphic() &&
-           !Class->getDefinition()->isEffectivelyFinal();
-  }
+  /// What an object can do with what the holder holds when it is handed that.
+  enum class ETakes : uint8_t {
+    /// Nothing: its class is seen whole, and no part of it can have it.
+    Cant,
+    /// Hold it, or be called with it.
+    Can,
+    /// Its class isn't seen whole: not complete, or the object can be of
+    /// another one that is derived from it.
+    Untold,
+  };
 
-  /// Whether a value of \p Type can be given what the holder holds though it is
-  /// const: by a mutable member, or through a pointer, a reference or an owner,
-  /// which const doesn't pass through; by a function object it holds, which can
-  /// be run with it. (R202 (b).)
-  bool takesThroughConst(QualType Type,
-                         llvm::SmallPtrSetImpl<const CXXRecordDecl *> &Asked,
-                         bool bMutable = false) const {
+  /// The one answer to whether an object of \p Type can take what the holder
+  /// holds, asked of the object a function is called on and of every operand.
+  /// \p bExact: it is of that class itself, not of one derived from it (which
+  /// one with virtual functions that isn't final, and one without a member, can
+  /// be a base of). \p bChangeable: not const, which a mutable member, a pointer,
+  /// a reference and an owner don't pass on. \p bCalled: it can be called.
+  ETakes takes(QualType Type, bool bExact, bool bChangeable, bool bCalled,
+               llvm::SmallPtrSetImpl<const CXXRecordDecl *> &Asked) const {
     Type = QualType(Type->getBaseElementTypeUnsafe(), 0);
     if (Type->isDependentType())
-      return true;
-    if (bMutable && mayHold(Type))
-      return true;
+      return ETakes::Untold;
+    if (Type->isVoidType())
+      return bChangeable ? ETakes::Can : ETakes::Cant;
     const QualType Pointee = Type->getPointeeType();
     if (!Pointee.isNull()) {
       if (const auto *Function = Pointee->getAs<FunctionProtoType>())
         return llvm::any_of(Function->param_types(),
-                            [&](QualType Each) { return mayHold(Each); });
-      if (implementedElsewhere(Pointee))
-        return true;
-      if (!Pointee.isConstQualified())
-        return Pointee->isVoidType() || carries(Pointee);
-      return !Pointee->isVoidType() && takesThroughConst(Pointee, Asked);
+                            [&](QualType Each) { return mayHold(Each); })
+                   ? ETakes::Can
+                   : ETakes::Cant;
+      if (bChangeable && !Type->isReferenceType() && mayHold(Type))
+        return ETakes::Can;
+      return takes(Pointee, /*bExact=*/false, !Pointee.isConstQualified(),
+                   bCalled, Asked);
     }
     const CXXRecordDecl *Class = Type->getAsCXXRecordDecl();
     if (!Class)
-      return false;
+      return bChangeable && mayHold(Type) ? ETakes::Can : ETakes::Cant;
+    if (ownValue(Type))
+      return ETakes::Cant;
     if (!Class->hasDefinition())
-      return true;
+      return ETakes::Untold;
     Class = Class->getDefinition();
-    if (!Asked.insert(Class).second || ownValue(Type))
-      return false;
+    if (bChangeable && mayHold(Type))
+      return ETakes::Can;
     // (A function object is a value: what it holds is replaced by a changeable
     // one only.)
     if (erasesCallable(Class))
-      return callTakes(Class);
+      return callTakes(Class) ? ETakes::Can : ETakes::Cant;
     if (ownerKindOf(Type, Context) != EOwnerKind::None) {
       const auto *Owner = dyn_cast<ClassTemplateSpecializationDecl>(Class);
       if (!Owner || Owner->getTemplateArgs().size() == 0 ||
           Owner->getTemplateArgs()[0].getKind() != TemplateArgument::Type)
-        return true;
+        return ETakes::Untold;
       const QualType Owned = Owner->getTemplateArgs()[0].getAsType();
-      if (implementedElsewhere(Owned))
-        return true;
-      return Owned.isConstQualified() ? takesThroughConst(Owned, Asked)
-                                      : Owned->isVoidType() || carries(Owned);
+      return takes(Owned, /*bExact=*/false, !Owned.isConstQualified(), bCalled,
+                   Asked);
     }
-    if (llvm::any_of(Class->fields(), [&](const FieldDecl *Each) {
-          return takesThroughConst(Each->getType(), Asked, Each->isMutable());
-        }))
-      return true;
-    return llvm::any_of(Class->bases(), [&](const CXXBaseSpecifier &Base) {
-      return takesThroughConst(Base.getType(), Asked);
-    });
+    if (!bExact &&
+        ((Class->isPolymorphic() && !Class->isEffectivelyFinal()) ||
+         (Class->isEmpty() && !Class->isEffectivelyFinal())))
+      return ETakes::Untold;
+    if (bCalled && callable(Type) && callTakes(Class))
+      return ETakes::Can;
+    if (!Asked.insert(Class).second)
+      return ETakes::Cant;
+    for (const FieldDecl *Each : Class->fields())
+      if (const ETakes Part =
+              takes(Each->getType(), /*bExact=*/true,
+                    bChangeable || Each->isMutable(), /*bCalled=*/true, Asked);
+          Part != ETakes::Cant)
+        return Part;
+    for (const CXXBaseSpecifier &Base : Class->bases())
+      if (const ETakes Part = takes(Base.getType(), /*bExact=*/true, bChangeable,
+                                    bCalled, Asked);
+          Part != ETakes::Cant)
+        return Part;
+    return ETakes::Cant;
+  }
+
+  /// Whether \p Object is of the class it is written as itself: a variable, a
+  /// member, an element, what is made there; not what a reference or a pointer
+  /// leads to, but for a local name of one of these.
+  static bool exactObject(const Expr *Object) {
+    for (int Depth = 0; Object && Depth < 16; ++Depth) {
+      Object = withoutKeeping(Object);
+      if (Object->isPRValue())
+        return !Object->getType()->isPointerType();
+      if (const auto *Name = dyn_cast<DeclRefExpr>(Object)) {
+        const auto *Variable = dyn_cast<VarDecl>(Name->getDecl());
+        if (!Variable || !Variable->getType()->isReferenceType())
+          return Variable;
+        if (isa<ParmVarDecl>(Variable) || !Variable->hasLocalStorage())
+          return false;
+        Object = Variable->getInit();
+        continue;
+      }
+      if (const auto *Member = dyn_cast<MemberExpr>(Object))
+        return isa<FieldDecl, VarDecl>(Member->getMemberDecl()) &&
+               !Member->getMemberDecl()->getType()->isReferenceType();
+      if (const auto *Element = dyn_cast<ArraySubscriptExpr>(Object))
+        return Element->getBase()->IgnoreParenImpCasts()->getType()->isArrayType();
+      return false;
+    }
+    return false;
   }
 
   /// Whether the object \p Object that \p Method is called on can take none of
@@ -1458,40 +1516,38 @@ struct CHolderWalk {
   bool objectTakesNothing(const CXXMethodDecl *Method, const Expr *Object) const {
     Object = withoutKeeping(Object);
     QualType Type = Object->getType().getNonReferenceType();
-    // (An object that is named itself is of that class; what a reference or a
-    // pointer leads to can be of one derived from it.)
-    bool bExact = Object->isPRValue();
-    if (const auto *Name = dyn_cast<DeclRefExpr>(Object))
-      bExact = !Name->getDecl()->getType()->isReferenceType();
-    else if (const auto *Member = dyn_cast<MemberExpr>(Object))
-      bExact = isa<FieldDecl, VarDecl>(Member->getMemberDecl()) &&
-               !Member->getMemberDecl()->getType()->isReferenceType();
-    if (Type->isPointerType()) {
+    const bool bPointer = Type->isPointerType();
+    if (bPointer)
       Type = Type->getPointeeType();
-      bExact = false;
-    }
-    if (!bExact && implementedElsewhere(Type) && !Method->hasAttr<FinalAttr>())
-      return false;
-    // (One of a class without a member holds nothing, also one that is called.)
-    if (const CXXRecordDecl *Class = Type->getAsCXXRecordDecl();
-        Class && Class->hasDefinition() && Class->isEmpty())
-      return bExact;
-    if (!Method->isConst() && mayHold(Type))
-      return false;
     llvm::SmallPtrSet<const CXXRecordDecl *, 8> Asked;
-    return !takesThroughConst(Type, Asked);
+    return takes(Type, !bPointer && exactObject(Object), !Method->isConst(),
+                 /*bCalled=*/false, Asked) == ETakes::Cant;
   }
 
-  /// Whether what a parameter of type \p Parameter is given by value or to const
-  /// can take none of what the holder holds, nor be called with it.
-  bool constTakesNothing(QualType Parameter) const {
-    if (Parameter->isReferenceType()) {
-      Parameter = Parameter->getPointeeType();
-      if (!Parameter.isConstQualified())
-        return false;
-    }
-    llvm::SmallPtrSet<const CXXRecordDecl *, 8> Asked;
-    return !takesThroughConst(Parameter, Asked) && !takesContent(Parameter);
+  /// Whether what the holder holds stays when \p Given is handed to a function
+  /// beside it, for a parameter of type \p Parameter.
+  bool besideStays(const Expr *Given, QualType Parameter) {
+    if (emptyCallable(Given))
+      return true;
+    if (closureGiven(Given))
+      return receiverStays(Given, Parameter);
+    const bool bReference = Parameter->isReferenceType();
+    const QualType Object = Parameter.getNonReferenceType();
+    auto Takes = [&](bool bExact) {
+      llvm::SmallPtrSet<const CXXRecordDecl *, 8> Asked;
+      return takes(Object, bExact, bReference && !Object.isConstQualified(),
+                   /*bCalled=*/true, Asked);
+    };
+    const ETakes Answer = Takes(!bReference || exactObject(Given));
+    if (Answer == ETakes::Cant && !takesContent(Object))
+      return true;
+    // (A local that stays, whatever its class is a base of, or what points to
+    // such ones only.)
+    if (Answer == ETakes::Untold && !pointsWithin(Given) &&
+        !(Takes(/*bExact=*/true) == ETakes::Cant &&
+          storedStays(withoutKeeping(Given), EWhat::Content)))
+      return false;
+    return receiverStays(Given, Parameter);
   }
 
   /// Whether \p Given is a function object, made of any other, that is empty.
@@ -1508,8 +1564,8 @@ struct CHolderWalk {
   /// const: it is lent for the call (lentToConst), and what it holds comes out of
   /// that call by none of the ways it has (R184, R202): what it gives, unless a
   /// declaration says where that comes from (4.3.4a; fresh storage says nothing
-  /// of what is put in it); any other operand, asked by what it can do
-  /// (receiverStays); the object a member function is called on.
+  /// of what is put in it); any other operand and the object a member function
+  /// is called on, asked by what it can do (takes).
   bool lentStays(const Expr *Made, const FunctionDecl *Callee,
                  llvm::function_ref<QualType(unsigned)> ParameterOf,
                  llvm::ArrayRef<const Expr *> Operands, unsigned iOperand,
@@ -1534,10 +1590,8 @@ struct CHolderWalk {
       const QualType Other = ParameterOf(i);
       if (Other.isNull())
         return false;
-      if (notGivenBackParameter(Callee, i - Offset) ||
-          emptyCallable(Operands[i]) || constTakesNothing(Other))
-        continue;
-      if (!receiverStays(Operands[i], Other))
+      if (!notGivenBackParameter(Callee, i - Offset) &&
+          !besideStays(Operands[i], Other))
         return false;
     }
     return true;
@@ -1855,21 +1909,39 @@ struct CHolderWalk {
     // like any other: none declares what it does with it, R215 (a). Temporary,
     // until the bodies of the class are checked, 7.2.1g: R218, Q164. Of the
     // holder itself a member function that is given nothing is harmless, 7.5.3.)
-    // (One that is declared to keep what it is given puts it into the object.)
-    auto PutsInto = [&] {
+    // Asked of the object, whatever class of it the function is of.
+    // (One that is declared to keep what it is given puts that into the object:
+    // no way out as long as nothing was put there before.)
+    auto OwnedObject = [&] {
+      const QualType Type =
+          withoutKeeping(Operands[iOperand])->getType().getNonReferenceType();
+      const CXXRecordDecl *Class = Type->isPointerType()
+                                       ? Type->getPointeeCXXRecordDecl()
+                                       : Type->getAsCXXRecordDecl();
+      if (!Class || !Class->hasDefinition())
+        return false;
+      Class = Class->getDefinition();
+      return Class->getCanonicalDecl() == Owned->getCanonicalDecl() ||
+             Class->isDerivedFrom(Owned) || Owned->isDerivedFrom(Class);
+    };
+    auto OnlyPutsInto = [&] {
+      bool bKeeps = false;
       for (unsigned i = Offset; i < Operands.size(); ++i)
-        if (keepsValueOf(Callee, i - Offset))
-          return true;
-      return false;
+        bKeeps |= i != iOperand && keepsValueOf(Callee, i - Offset);
+      if (!bKeeps)
+        return false;
+      const auto Names = pNames->find(Holder);
+      return Names != pNames->end() &&
+             llvm::none_of(Names->second, [&](const DeclRefExpr *Each) {
+               return !within(Each, Made) &&
+                      givenReaches(Each, Made, Holder, Context);
+             });
     };
     if (const auto *Method = dyn_cast_or_null<CXXMethodDecl>(Callee);
         Owned && Given == EGiven::CalledOn && Method &&
         Method->isUserProvided() && !isa<CXXDestructorDecl>(Method) &&
         !Method->isCopyAssignmentOperator() &&
-        !Method->isMoveAssignmentOperator() &&
-        (Owned->getCanonicalDecl() == Method->getParent()->getCanonicalDecl() ||
-         Owned->isDerivedFrom(Method->getParent())) &&
-        !PutsInto())
+        !Method->isMoveAssignmentOperator() && OwnedObject() && !OnlyPutsInto())
       return false;
     switch (Given) {
     case EGiven::RunInPlace:
