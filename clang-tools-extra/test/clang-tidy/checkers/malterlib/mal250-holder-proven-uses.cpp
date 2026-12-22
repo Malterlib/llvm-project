@@ -32,7 +32,8 @@ int setjmp(int *) __attribute__((returns_twice)); int fg_Twice(int *) __attribut
 // By a changeable reference or pointer, directly.
 void a01() { CD L; CVec C; INS; fg_Leak(C); } // W
 // CHECK-MESSAGES: :[[@LINE-1]]:28: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that captures it){{.*}}
-void a02() { CD L; CVec C; fg_Leak(C); INS; } // C before it is given anything
+void a02() { CD L; CVec C; fg_Leak(C); INS; } // W undeclared: it can keep the address and use it later
+// CHECK-MESSAGES: :[[@LINE-1]]:40: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that captures it){{.*}}
 void a03() { CD L; CDer C; INS; fg_Leak(C); } // W a base of it
 // CHECK-MESSAGES: :[[@LINE-1]]:28: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that captures it){{.*}}
 // Through a function pointer or a pointer to member.
@@ -61,7 +62,8 @@ void c04() { CD L; CDer C; INS; fg_CRef(C); } // W a base of a local
 void c05() { CD L; CVec C; INS; fg_Void(&C); } // W
 // CHECK-MESSAGES: :[[@LINE-1]]:28: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that captures it){{.*}}
 void c06() { CD L; CVec C; INS; fg_Number(C.m_n); } // C
-void c07() { CD L; CVec C; fg_CRef(C); INS; } // C before
+void c07() { CD L; CVec C; fg_CRef(C); INS; } // W undeclared: it can keep the address and use it later
+// CHECK-MESSAGES: :[[@LINE-1]]:40: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that captures it){{.*}}
 // The constructor of a guard: before and after.
 void d01() { CD L; CVec C; CGuard g(C); INS; } // W its destructor runs after the insert
 // CHECK-MESSAGES: :[[@LINE-1]]:41: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that captures it){{.*}}

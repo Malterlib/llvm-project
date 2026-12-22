@@ -100,4 +100,5 @@ void f_w30() { CD L; CVec C; CVec D; D.f_Insert([&] { (void)L; }); C = D; g_Regi
 void f_w31() { CD L; CVec C; CVec D; D.f_Insert([&] { (void)L; }); CVec &r = D; C = D; fg_Look(r); } // W another name
 // CHECK-MESSAGES: :[[@LINE-1]]:50: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that captures it){{.*}}
 void f_c13() { CD L; CVec C; CVec D; D.f_Insert([&] { (void)L; }); C = D; C.m_f(); D.m_f(); } // C only called
-void f_c14() { CD L; CVec C; CVec D; fg_Look(D); D.f_Insert([&] { (void)L; }); C = D; } // C given before it holds the closure
+void f_c14() { CD L; CVec C; CVec D; fg_Look(D); D.f_Insert([&] { (void)L; }); C = D; } // W undeclared: it can keep the address and use it later
+// CHECK-MESSAGES: :[[@LINE-1]]:62: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that captures it){{.*}}

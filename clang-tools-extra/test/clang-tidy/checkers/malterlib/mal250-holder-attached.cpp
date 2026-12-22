@@ -22,7 +22,8 @@ void o02() { CD L; CV C; g_Reg.f_Add(C); INS; } // W a member function
 void o03() { CD L; CV C; CReg R; fg_Register(C, R); INS; } // W into a local that uses it at its end
 // CHECK-MESSAGES: :[[@LINE-1]]:53: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that captures it){{.*}}
 void o04() { CD L; CV C; fg_Swap2(C, g_V); INS; } // C a swap is over
-void o05() { CD L; CV C; fg_Other(C, g_n); INS; } // C nothing that can hold it
+void o05() { CD L; CV C; fg_Other(C, g_n); INS; } // W undeclared: it can keep the address and use it later
+// CHECK-MESSAGES: :[[@LINE-1]]:44: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that captures it){{.*}}
 // Attached by other ways.
 void h01() { CD L; CV C; CPlainP r{&C}; INS; g_V = *r.m_p; } // W read after
 // CHECK-MESSAGES: :[[@LINE-1]]:41: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that captures it){{.*}}
