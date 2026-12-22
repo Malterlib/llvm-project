@@ -10979,6 +10979,105 @@ static const VarDecl *localKeepingObject(const Expr *Lambda,
   return nullptr;
 }
 
+/// Whether everything the closure \p Lambda refers to by its captures ends
+/// after the local \p Keeper, by any name: a capture by reference or of a
+/// pointer, what it designates (designatedVariables); a copy of an object that
+/// can refer to others, a closure too, what those are. What isn't told counts
+/// as ending first.
+static bool capturesOutlive(const LambdaExpr *Lambda, const VarDecl *Keeper,
+                            ASTContext &Context, unsigned Depth = 0) {
+  if (Depth > 8)
+    return false;
+  auto VariableOutlives = [&](const VarDecl *Variable) {
+    return !Variable->hasLocalStorage() || isa<ParmVarDecl>(Variable) ||
+           holderEndsBefore(Keeper, Variable, Context);
+  };
+  auto DesignatedOutlives = [&](const Expr *Value, bool bPlace,
+                                bool bOnlyTold) {
+    llvm::SmallVector<const VarDecl *, 4> Designated;
+    bool bUntold = false;
+    designatedVariables(Value, bPlace, Context, Designated, &bUntold);
+    return (bOnlyTold || !bUntold) &&
+           llvm::all_of(Designated, [&](const VarDecl *Variable) {
+             // (A pointer parameter pointed elsewhere designates more than
+             // what the caller gave.)
+             llvm::SmallVector<const Expr *, 2> Assigned;
+             if (!bOnlyTold && isa<ParmVarDecl>(Variable) &&
+                 Variable->getType()->isPointerType())
+               heldValues(Variable, Value, Context, Assigned);
+             return Assigned.empty() && VariableOutlives(Variable);
+           });
+  };
+  auto CopyOutlives = [&](const Expr *Value) {
+    // The object copied, through the copy or move.
+    while (true) {
+      Value = Value->IgnoreImplicit()->IgnoreParens();
+      const auto *Copy = dyn_cast<CXXConstructExpr>(Value);
+      if (!Copy || Copy->getNumArgs() == 0 ||
+          !Copy->getConstructor()->isCopyOrMoveConstructor())
+        break;
+      Value = Copy->getArg(0);
+    }
+    const Expr *Made = Value;
+    if (const auto *Name = dyn_cast<DeclRefExpr>(Value)) {
+      const auto *Variable = dyn_cast<VarDecl>(Name->getDecl());
+      if (!Variable)
+        return false;
+      // (What an object refers to outlives it, by its own rule.)
+      if (!Variable->getType()->isReferenceType() && VariableOutlives(Variable))
+        return true;
+      // One that isn't changed refers to what it was made with.
+      const CXXRecordDecl *Class = Variable->getType()->getAsCXXRecordDecl();
+      Made = Variable->getType().isConstQualified() ||
+                     (Class && Class->isLambda())
+                 ? Variable->getInit()
+                 : nullptr;
+      if (!Made)
+        return false;
+      Made = Made->IgnoreImplicit()->IgnoreParens();
+    }
+    if (const auto *Inner = dyn_cast<LambdaExpr>(Made))
+      return capturesOutlive(Inner, Keeper, Context, Depth + 1);
+    llvm::SmallVector<CView, 4> Views;
+    viewsMadeIn(Made, Views);
+    return !Views.empty() && llvm::all_of(Views, [&](const CView &Each) {
+      return DesignatedOutlives(Each.Value, Each.bPlace, false);
+    });
+  };
+  auto Initializer = Lambda->capture_init_begin();
+  for (const LambdaCapture &Each : Lambda->captures()) {
+    const Expr *Value = *Initializer++;
+    if (Each.capturesThis() || Each.capturesVLAType())
+      continue;
+    if (!Value || !Each.capturesVariable())
+      return false;
+    const ValueDecl *Captured = Each.getCapturedVar();
+    const QualType Type = Captured->getType();
+    if (Each.getCaptureKind() == LCK_ByRef || Type->isReferenceType()) {
+      // (By copy of a reference: the object it is bound to is copied.)
+      const bool bCopied = Each.getCaptureKind() == LCK_ByCopy &&
+                           !cast<VarDecl>(Captured)->isInitCapture();
+      if (!bCopied) {
+        if (!DesignatedOutlives(Value, /*bPlace=*/true, false))
+          return false;
+        // A pointer captured by reference: what it is told to point to.
+        if (Type.getNonReferenceType()->isPointerType() &&
+            !DesignatedOutlives(Value, /*bPlace=*/false, true))
+          return false;
+        continue;
+      }
+    }
+    const QualType Copied = Type.getNonReferenceType();
+    if (!canReferBack(Copied, Context))
+      continue;
+    if (!(Copied->isPointerType()
+              ? DesignatedOutlives(Value, /*bPlace=*/false, false)
+              : CopyOutlives(Value)))
+      return false;
+  }
+  return true;
+}
+
 bool keptByLocalObject(const LambdaExpr *Lambda, ASTContext &Context) {
   // (A local that is returned, moved from, copied into another object or
   // assigned to keeps it beyond the function.)
@@ -10989,16 +11088,7 @@ bool keptByLocalObject(const LambdaExpr *Lambda, ASTContext &Context) {
   // (A part of a local ends with it: not after what the closure refers to,
   // 7.5.2.)
   return Holds != EHolds::KeptInPart ||
-         llvm::all_of(Lambda->captures(), [&](const LambdaCapture &Each) {
-           if (!Each.capturesVariable() || Each.getCaptureKind() != LCK_ByRef)
-             return true;
-           const auto *Variable = dyn_cast<VarDecl>(Each.getCapturedVar());
-           return Variable && (Variable->isInitCapture() ||
-                               !Variable->hasLocalStorage() ||
-                               isa<ParmVarDecl>(Variable) ||
-                               Variable->getType()->isReferenceType() ||
-                               holderEndsBefore(Keeper, Variable, Context));
-         });
+         capturesOutlive(Lambda, Keeper, Context);
 }
 
 /// Whether what \p Made gives, when it is the operand of a `co_await`, is

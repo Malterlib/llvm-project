@@ -1209,7 +1209,7 @@ static void designatedVariables(const Expr *Value, bool bPlace,
                                 ASTContext &Context,
                                 llvm::SmallVectorImpl<const VarDecl *> &Out,
                                 const CClosureCall *Through,
-                                CDesignationsAsked &Asked) {
+                                CDesignationsAsked &Asked, bool &bUntold) {
   if (!Value ||
       !Asked.insert({{Value, bPlace}, Through ? Through->Site : nullptr})
            .second)
@@ -1218,6 +1218,8 @@ static void designatedVariables(const Expr *Value, bool bPlace,
     if (!llvm::is_contained(Out, Variable))
       Out.push_back(Variable);
   };
+  // What it designates isn't told by the names in it.
+  auto Untold = [&] { bUntold = true; };
   while (true) {
     Value = withoutKeeping(Value);
     if (const auto *Unary = dyn_cast<UnaryOperator>(Value)) {
@@ -1233,7 +1235,7 @@ static void designatedVariables(const Expr *Value, bool bPlace,
         if (!bPlace) {
           const auto *Address = dyn_cast<UnaryOperator>(Value);
           if (!Address || Address->getOpcode() != UO_AddrOf)
-            return;
+            return Untold();
           Value = Address->getSubExpr();
           continue;
         }
@@ -1245,7 +1247,7 @@ static void designatedVariables(const Expr *Value, bool bPlace,
         Value = Unary->getSubExpr();
         continue;
       }
-      return;
+      return Untold();
     }
     if (const Expr *Stepped = steppedPointer(Value); Stepped && !bPlace) {
       Value = Stepped;
@@ -1255,14 +1257,14 @@ static void designatedVariables(const Expr *Value, bool bPlace,
     if (const auto *Member = dyn_cast<MemberExpr>(Value)) {
       if (!bPlace || !isa<FieldDecl>(Member->getMemberDecl()) ||
           Member->getMemberDecl()->getType()->isReferenceType())
-        return;
+        return Untold();
       bPlace = !Member->isArrow();
       Value = Member->getBase();
       continue;
     }
     if (const auto *Subscript = dyn_cast<ArraySubscriptExpr>(Value)) {
       if (!bPlace)
-        return;
+        return Untold();
       const Expr *Array = Subscript->getBase()->IgnoreParenImpCasts();
       bPlace = Array->getType()->isArrayType();
       Value = Array;
@@ -1272,34 +1274,42 @@ static void designatedVariables(const Expr *Value, bool bPlace,
   }
   if (const auto *Either = dyn_cast<AbstractConditionalOperator>(Value)) {
     designatedVariables(Either->getTrueExpr(), bPlace, Context, Out, Through,
-                        Asked);
+                        Asked, bUntold);
     designatedVariables(Either->getFalseExpr(), bPlace, Context, Out, Through,
-                        Asked);
+                        Asked, bUntold);
     return;
   }
   if (const auto *Comma = dyn_cast<BinaryOperator>(Value)) {
     if (Comma->getOpcode() == BO_Comma)
-      designatedVariables(Comma->getRHS(), bPlace, Context, Out, Through,
-                          Asked);
-    return;
+      return designatedVariables(Comma->getRHS(), bPlace, Context, Out, Through,
+                                 Asked, bUntold);
+    return Untold();
   }
   if (const auto *Call = dyn_cast<CallExpr>(Value)) {
     CClosureCall Inner;
     const CXXMethodDecl *Operator = resultOfClosure(Call, Context, Inner);
     if (!Operator || (!Operator->getReturnType()->isReferenceType() &&
                       !Operator->getReturnType()->isPointerType()))
-      return;
+      return Untold();
     llvm::SmallVector<const Expr *, 2> Returned;
     returnedValues(Operator, Returned);
     for (const Expr *Each : Returned)
       designatedVariables(Each, Operator->getReturnType()->isReferenceType(),
-                          Context, Out, &Inner, Asked);
+                          Context, Out, &Inner, Asked, bUntold);
+    if (Returned.empty())
+      Untold();
     return;
   }
   const auto *Name = dyn_cast<DeclRefExpr>(Value);
   const auto *Variable = Name ? dyn_cast<VarDecl>(Name->getDecl()) : nullptr;
-  if (!Variable)
+  // (No variable of a function: nothing, the object of a member function, a
+  // literal, a function.)
+  if (isa<CXXNullPtrLiteralExpr, GNUNullExpr, CXXThisExpr, StringLiteral>(
+          Value) ||
+      (Name && isa<FunctionDecl>(Name->getDecl())))
     return;
+  if (!Variable)
+    return Untold();
   // An array decays to its own address.
   if (Variable->getType()->isArrayType())
     bPlace = true;
@@ -1308,7 +1318,7 @@ static void designatedVariables(const Expr *Value, bool bPlace,
   if (bPlace && !bReference)
     return Add(Variable);
   if (!bPlace && !bPointer && !bReference)
-    return;
+    return Untold();
   // What a reference is bound to, what a pointer holds.
   const auto *Parameter = dyn_cast<ParmVarDecl>(Variable);
   const auto *Of =
@@ -1320,21 +1330,28 @@ static void designatedVariables(const Expr *Value, bool bPlace,
   if (Parameter && Through && Through->Site) {
     // (Of the call asked about, what that gives.)
     if (const Expr *Given = argumentOf(*Through, Parameter))
-      designatedVariables(Given, bReference && bPlace, Context, Out, nullptr,
-                          Asked);
-    return;
+      return designatedVariables(Given, bReference && bPlace, Context, Out,
+                                 nullptr, Asked, bUntold);
+    return Untold();
   }
   llvm::SmallVector<const Expr *, 4> Values;
+  // (A variable that isn't a local of a function holds what anyone stored.)
   heldValues(Variable, Value, Context, Values);
+  if (Values.empty())
+    Untold();
   for (const Expr *Each : Values)
     designatedVariables(Each, bReference && bPlace, Context, Out, nullptr,
-                        Asked);
+                        Asked, bUntold);
 }
 
 void designatedVariables(const Expr *Value, bool bPlace, ASTContext &Context,
-                         llvm::SmallVectorImpl<const VarDecl *> &Out) {
+                         llvm::SmallVectorImpl<const VarDecl *> &Out,
+                         bool *pUntold) {
   CDesignationsAsked Asked;
-  designatedVariables(Value, bPlace, Context, Out, nullptr, Asked);
+  bool bUntold = false;
+  designatedVariables(Value, bPlace, Context, Out, nullptr, Asked, bUntold);
+  if (pUntold)
+    *pUntold = bUntold;
 }
 
 void viewsMadeIn(const Expr *Value, llvm::SmallVectorImpl<CView> &Out) {

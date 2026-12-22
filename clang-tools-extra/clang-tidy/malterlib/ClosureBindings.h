@@ -124,7 +124,8 @@ const Expr *steppedPointer(const Expr *Value);
 /// variables, parameters and results of closures in place it goes through. A
 /// pointer parameter of a function stands for what its caller gave.
 void designatedVariables(const Expr *Value, bool bPlace, ASTContext &Context,
-                         llvm::SmallVectorImpl<const VarDecl *> &Out);
+                         llvm::SmallVectorImpl<const VarDecl *> &Out,
+                         bool *pUntold = nullptr);
 
 /// An expression whose value is a view: a pointer, or with bPlace an lvalue
 /// that is bound to a reference.
