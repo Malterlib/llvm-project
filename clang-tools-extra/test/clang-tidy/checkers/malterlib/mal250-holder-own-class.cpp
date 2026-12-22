@@ -43,8 +43,7 @@ void a12() { CD L; INW; CV D; C.f_CopyTo(D); throw D; } // W
 // CHECK-MESSAGES: :[[@LINE-1]]:20: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that captures it){{.*}}
 void a13(CV &_o) { CD L; INW; C.f_CopyTo(_o); } // W a parameter
 // CHECK-MESSAGES: :[[@LINE-1]]:26: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that captures it){{.*}}
-void a14() { CD L; INW; C.f_CopyC(g_V); } // W given another object of its class by reference
-// CHECK-MESSAGES: :[[@LINE-1]]:20: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that captures it){{.*}}
+void a14() { CD L; INW; C.f_CopyC(g_V); } // C another object to const
 // Visitors.
 void v01() { CD L; INA; CVisD V; C.f_1(V); } // W by an interface
 // CHECK-MESSAGES: :[[@LINE-1]]:20: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that captures it){{.*}}

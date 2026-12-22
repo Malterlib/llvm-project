@@ -10,11 +10,20 @@ struct CDef2 { CDef2(); CDef2(CDef2 const &) = default; CDef2(CDef2 &&) = defaul
 struct CUser { CUser(); CUser(CUser const &); CUser(CUser &&); CUser &operator=(CUser const &); CUser &operator=(CUser &&); CFo m_f; void f_Insert(DMibKeepsArgument CFo &&_f); };
 struct CDeep { CUser m_u; void f_Insert(DMibKeepsArgument CFo &&_f); }; extern CDeep g_Deep; extern CDef g_Def; extern CDef2 g_Def2; extern CUser g_User; struct CD { int m_V; ~CD(); };
 #define INS C.f_Insert([&] { (void)L; })
-void c1() { CD L; CDef C; g_Def = C; INS; } // C a copy made at the assignment
-void c2() { CD L; CDef2 C; g_Def2 = C; INS; } // C defaulted as written
-void c3() { CD L; CDef C; g_Def = static_cast<CDef &&>(C); INS; } // C moved from before
-void c4() { CD L; CDef C; auto *p = new CDef(C); INS; (void)p; } // C a copy made at the construction
-void c5() { CD L; CDef C; CDef D = C; INS; } // C the same, a local
+void c1() { CD L; CDef C; g_Def = C; INS; } // W the copy shares what its pointer points to (R113)
+// CHECK-MESSAGES: :[[@LINE-1]]:35: warning: 'L' ends with its scope, but what is kept here refers to it (given to a parameter declared DMibKeepsArgument, or an objec{{.*}}
+// CHECK-MESSAGES: :[[@LINE-2]]:38: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that captures it){{.*}}
+void c2() { CD L; CDef2 C; g_Def2 = C; INS; } // W the copy shares what its pointer points to (R113)
+// CHECK-MESSAGES: :[[@LINE-1]]:37: warning: 'L' ends with its scope, but what is kept here refers to it (given to a parameter declared DMibKeepsArgument, or an objec{{.*}}
+// CHECK-MESSAGES: :[[@LINE-2]]:40: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that captures it){{.*}}
+void c3() { CD L; CDef C; g_Def = static_cast<CDef &&>(C); INS; } // W the copy shares what its pointer points to (R113)
+// CHECK-MESSAGES: :[[@LINE-1]]:35: warning: 'L' ends with its scope, but what is kept here refers to it (given to a parameter declared DMibKeepsArgument, or an objec{{.*}}
+// CHECK-MESSAGES: :[[@LINE-2]]:60: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that captures it){{.*}}
+void c4() { CD L; CDef C; auto *p = new CDef(C); INS; (void)p; } // W the copy shares what its pointer points to (R113)
+// CHECK-MESSAGES: :[[@LINE-1]]:46: warning: 'L' ends with its scope, but what is kept here refers to it (given to a parameter declared DMibKeepsArgument, or an objec{{.*}}
+// CHECK-MESSAGES: :[[@LINE-2]]:50: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that captures it){{.*}}
+void c5() { CD L; CDef C; CDef D = C; INS; } // W the copy shares what its pointer points to (R113)
+// CHECK-MESSAGES: :[[@LINE-1]]:39: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that captures it){{.*}}
 void w1() { CD L; CUser C; g_User = C; INS; } // W an assignment that is written
 // CHECK-MESSAGES: :[[@LINE-1]]:40: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that captures it){{.*}}
 void w2() { CD L; CUser C; g_User = static_cast<CUser &&>(C); INS; } // W a move that is written
@@ -33,8 +42,12 @@ void w6() { CD L; CDef C; for (int i = 0; i < 2; ++i) { g_Def = C; INS; } } // W
 void w7() { CD L; CDef2 C; INS; g_Def2 = static_cast<CDef2 &&>(C); } // W moved after it
 // CHECK-MESSAGES: :[[@LINE-1]]:28: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that captures it){{.*}}
 // CHECK-MESSAGES: :[[@LINE-2]]:42: warning: 'L' ends with its scope, but what is kept here refers to it (given to a parameter declared DMibKeepsArgument, or an objec{{.*}}
-void c6(bool b) { CD L; CDef C; if (b) g_Def = C; else INS; } // C the other branch
-void c7() { CD L; for (int i = 0; i < 2; ++i) { CDef C; g_Def = C; INS; } } // C a new one each round
+void c6(bool b) { CD L; CDef C; if (b) g_Def = C; else INS; } // W the copy shares what its pointer points to (R113)
+// CHECK-MESSAGES: :[[@LINE-1]]:48: warning: 'L' ends with its scope, but what is kept here refers to it (given to a parameter declared DMibKeepsArgument, or an objec{{.*}}
+// CHECK-MESSAGES: :[[@LINE-2]]:56: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that captures it){{.*}}
+void c7() { CD L; for (int i = 0; i < 2; ++i) { CDef C; g_Def = C; INS; } } // W the copy shares what its pointer points to (R113)
+// CHECK-MESSAGES: :[[@LINE-1]]:65: warning: 'L' ends with its scope, but what is kept here refers to it (given to a parameter declared DMibKeepsArgument, or an objec{{.*}}
+// CHECK-MESSAGES: :[[@LINE-2]]:68: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that captures it){{.*}}
 void w8() { CD L; CDef C; auto &R = C; R.f_Insert([&] { (void)L; }); g_Def = C; } // W given by another name
 // CHECK-MESSAGES: :[[@LINE-1]]:52: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that captures it){{.*}}
 // CHECK-MESSAGES: :[[@LINE-2]]:78: warning: 'L' ends with its scope, but what is kept here refers to it (given to a parameter declared DMibKeepsArgument, or an objec{{.*}}

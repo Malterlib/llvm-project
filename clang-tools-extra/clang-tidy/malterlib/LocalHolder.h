@@ -47,9 +47,10 @@ bool holderStaysLocal(const VarDecl *Holder, ASTContext &Context,
                           nullptr);
 
 /// Whether \p Copy, a constructor or an assignment that copies or moves, is
-/// known by its declaration to copy only values, then and there: one the
-/// compiler makes, of a class all of whose bases and members, at any depth, are
-/// copied so. One that is written, a member's too, can do anything. Never of a
+/// known by its declaration to copy only values, then and there: one whose
+/// parameter is declared DMibKeepsCopyOfArgument, or one the compiler makes, of
+/// a class all of whose bases and members, at any depth, are copied so. One that
+/// is written and declares nothing, a member's too, can do anything. Never of a
 /// class that shares changeable state with its copy: what is put into either
 /// later is in both.
 bool copiedByDeclaration(const CXXMethodDecl *Copy);

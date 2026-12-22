@@ -13,6 +13,9 @@
 // see.
 #define DMibRunsGivenFunction [[clang::annotate("malterlib-runs-given-function")]]
 #define DMibKeepsArgument [[clang::annotate("malterlib-keeps-argument")]]
+// A reference parameter of which only a copy is kept: nothing of the argument object, only what a copy of it can refer to.
+#define DMibKeepsCopyOfArgument [[clang::annotate("malterlib-keeps-copy-of-argument")]]
+#define DMibSharesStateWithArgument [[clang::annotate("malterlib-shares-state-with-argument")]]
 #define DMibRunsGivenFunctionBeforeCompletion [[clang::annotate("malterlib-runs-given-function-before-completion")]]
 // The function calls what it is given and, when that is a coroutine or gives a future, waits for it to finish before it
 // returns (the test framework's f_ProcessAsyncCategory).

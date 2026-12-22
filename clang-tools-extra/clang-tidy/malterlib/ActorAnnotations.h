@@ -62,6 +62,14 @@ inline constexpr llvm::StringLiteral AnnotationRunsGivenFunction =
     "malterlib-runs-given-function";
 inline constexpr llvm::StringLiteral AnnotationKeepsArgument =
     "malterlib-keeps-argument";
+/// On a reference parameter: the function keeps a copy of what it is given,
+/// nothing of the argument object (`DMibKeepsCopyOfArgument`).
+inline constexpr llvm::StringLiteral AnnotationKeepsCopyOfArgument =
+    "malterlib-keeps-copy-of-argument";
+/// On the parameter of a copy constructor or assignment: the copy shares
+/// changeable state with what it is given (`DMibSharesStateWithArgument`).
+inline constexpr llvm::StringLiteral AnnotationSharesStateWithArgument =
+    "malterlib-shares-state-with-argument";
 inline constexpr llvm::StringLiteral AnnotationKeepsGivenFunction =
     "malterlib-keeps-given-function";
 inline constexpr llvm::StringLiteral AnnotationRunsGivenFunctionInPlace =
@@ -501,6 +509,20 @@ bool replacesHeldValue(const CXXMethodDecl *Method);
 /// Whether \p Method is declared `DMibReplacesHeldValue` (not merely named so
 /// by holderReplacingNames).
 bool replacesHeldValueDeclared(const CXXMethodDecl *Method);
+
+/// Whether the parameter \p iParameter of \p Function is
+/// `DMibKeepsCopyOfArgument`. Asked for two questions: whether a copy or move
+/// constructor or assignment copies then and there (copiedByDeclaration), and
+/// whether a local object that is given a closure or a holder keeps a value of
+/// it, not its address (keepsValueOf). No rule verifies the declaration yet.
+bool keepsCopyOfArgument(const FunctionDecl *Function, unsigned iParameter);
+/// The same of `DMibSharesStateWithArgument`, asked of the copy constructor and
+/// assignment of a class the holder has in it.
+bool sharesStateWithArgument(const FunctionDecl *Function, unsigned iParameter);
+/// Whether the parameter \p iParameter of \p Function is declared to keep what
+/// it is given, itself or a copy of it: `DMibKeepsArgument` (keepsArgument) or
+/// `DMibKeepsCopyOfArgument`.
+bool keepsValueOf(const FunctionDecl *Function, unsigned iParameter);
 
 /// Whether the parameter \p iParameter of \p Function is `DMibNotGivenBack`,
 /// as the declaration rules count it (statedAnnotation: on its first

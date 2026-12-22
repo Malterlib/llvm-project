@@ -13,6 +13,7 @@
 #include "StackSegments.h"
 #include "clang/AST/RecursiveASTVisitor.h"
 #include "llvm/ADT/DenseSet.h"
+#include "llvm/ADT/SmallPtrSet.h"
 
 namespace clang::tidy::malterlib {
 
@@ -21,7 +22,11 @@ namespace clang::tidy::malterlib {
 /// which evaluates the operand, not the operand beside it; of a `co_return`
 /// the call of `return_value` it is given to (childrenOnce). The default
 /// traversal goes through the operand twice, and through nested awaits a
-/// number of times exponential in their depth. Every visitor of the module
+/// number of times exponential in their depth. The expression of a default
+/// argument or a default member initializer is one, shared by every use of it:
+/// within the one a use in the code leads to, each is gone through once; a
+/// chain where each uses the one before twice would be a number of times
+/// exponential in its length. Every visitor of the module
 /// that visits implicit code derives from it (as a walk of `children()`
 /// uses childrenOnce).
 template <typename Derived>
@@ -46,7 +51,34 @@ public:
     return this->getDerived().WalkUpFromCoreturnStmt(S) && traverseOnce(S);
   }
 
+  bool TraverseCXXDefaultArgExpr(CXXDefaultArgExpr *S,
+                                 DataRecursionQueue * = nullptr) {
+    if (!this->getDerived().shouldVisitImplicitCode())
+      return CBase::TraverseCXXDefaultArgExpr(S);
+    return this->getDerived().WalkUpFromCXXDefaultArgExpr(S) &&
+           traverseDefault(S->getExpr());
+  }
+  bool TraverseCXXDefaultInitExpr(CXXDefaultInitExpr *S,
+                                  DataRecursionQueue * = nullptr) {
+    if (!this->getDerived().shouldVisitImplicitCode())
+      return CBase::TraverseCXXDefaultInitExpr(S);
+    return this->getDerived().WalkUpFromCXXDefaultInitExpr(S) &&
+           traverseDefault(S->getExpr());
+  }
+
 private:
+  /// The defaults gone through within the one that is, from the code.
+  llvm::SmallPtrSet<const Expr *, 8> Defaults;
+  unsigned nInDefault = 0;
+  bool traverseDefault(Expr *Default) {
+    if (!Default || !Defaults.insert(Default).second)
+      return true;
+    ++nInDefault;
+    const bool bDone = this->getDerived().TraverseStmt(Default);
+    if (--nInDefault == 0)
+      Defaults.clear();
+    return bDone;
+  }
   bool traverseOnce(Stmt *S) {
     for (const Stmt *Child : childrenOnce(S))
       if (!this->getDerived().TraverseStmt(const_cast<Stmt *>(Child)))

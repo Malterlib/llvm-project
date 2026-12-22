@@ -10913,7 +10913,7 @@ static const VarDecl *localKeepingObject(const Expr *Lambda,
     // The parameter it is given to, of the object that keeps it.
     auto KeptAt = [&](const FunctionDecl *Callee, unsigned iParameter) {
       return Callee && iParameter < Callee->getNumParams() &&
-             keepsArgument(Callee, iParameter);
+             keepsValueOf(Callee, iParameter);
     };
     if (const auto *Construct = dyn_cast_or_null<CXXConstructExpr>(Made);
         Construct && !Construct->isElidable()) {

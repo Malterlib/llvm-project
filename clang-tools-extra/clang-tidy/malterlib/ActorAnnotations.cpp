@@ -1068,6 +1068,23 @@ bool resultRefersToParameter(const FunctionDecl *Function,
           returnsPartOfParameter(Function, iParameter));
 }
 
+bool keepsCopyOfArgument(const FunctionDecl *Function, unsigned iParameter) {
+  return Function && !isLambdaFunction(Function) &&
+         firstDeclarationParameterFact(Function, iParameter,
+                                       AnnotationKeepsCopyOfArgument);
+}
+
+bool keepsValueOf(const FunctionDecl *Function, unsigned iParameter) {
+  return keepsArgument(Function, iParameter) ||
+         keepsCopyOfArgument(Function, iParameter);
+}
+
+bool sharesStateWithArgument(const FunctionDecl *Function, unsigned iParameter) {
+  return Function && !isLambdaFunction(Function) &&
+         firstDeclarationParameterFact(Function, iParameter,
+                                       AnnotationSharesStateWithArgument);
+}
+
 bool notGivenBackParameter(const FunctionDecl *Function, unsigned iParameter) {
   return Function && !isLambdaFunction(Function) &&
          firstDeclarationParameterFact(Function, iParameter,
@@ -1354,7 +1371,7 @@ static unsigned forwardedKeeping(const FunctionDecl *Function,
   const ParmVarDecl *Parameter = Function->getParamDecl(iParameter);
   ASTContext &Context = Function->getASTContext();
   // Every use of it, in the body and the member initializers.
-  struct CUses : RecursiveASTVisitor<CUses> {
+  struct CUses : TCVisitOnce<CUses> {
     const ParmVarDecl *Parameter;
     llvm::SmallVector<const DeclRefExpr *, 2> Uses;
     bool shouldVisitImplicitCode() const { return true; }

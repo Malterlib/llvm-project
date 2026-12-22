@@ -1664,9 +1664,11 @@ private:
   llvm::DenseMap<const ParmVarDecl *, llvm::SmallPtrSet<const Stmt *, 4>>
       HolderUsesThatLeave;
   enum class EHolderUse : uint8_t {
-    /// Not told by what is done with the parameter's names.
+    /// Not told by the walk: the older question decides alone.
     NotOne,
-    Stays,
+    /// A member function of the holder is called on it, and what the holder
+    /// was given to keep stays.
+    CalledOnIt,
     Leaves,
   };
   /// What the call \p Instruction does with the holder \p Parameter.
@@ -1745,7 +1747,8 @@ private:
   /// Whether the write \p Write is own; of one that isn't, the operand
   /// reported (\p iOperand, ~0u: the instruction).
   struct COwnWrite;
-  bool ownWrite(const COwnWrite &Write, unsigned &iOperand);
+  bool ownWrite(const COwnWrite &Write, unsigned &iOperand,
+                bool bObjectStays = false);
   /// The parameters of the root's function declared `DMibNotGivenBack`
   /// whose rows run: its own body, not a lambda's or a default's.
   llvm::SmallVector<const ParmVarDecl *, 1> notGivenBackParameters() const;
@@ -10127,7 +10130,8 @@ bool CVerification::ownObject(unsigned Root) {
   return Holds(*OwnObjects);
 }
 
-bool CVerification::ownWrite(const COwnWrite &Write, unsigned &iOperand) {
+bool CVerification::ownWrite(const COwnWrite &Write, unsigned &iOperand,
+                             bool bObjectStays) {
   const CInstruction &Made = *Write.Made;
   iOperand = ~0u;
   CProofs Seen;
@@ -10162,11 +10166,17 @@ bool CVerification::ownWrite(const COwnWrite &Write, unsigned &iOperand) {
           notGivenBackParameter(
               cast<FunctionDecl>(Parameter->getDeclContext()),
               Parameter->getFunctionScopeIndex()))) {
+      // (The object of a member function, told otherwise: it is asked of the
+      // others.)
+      if (i == 0 && bObjectStays) {
+        iOperand = 0;
+        continue;
+      }
       iOperand = i;
-      break;
+      return false;
     }
   }
-  return false;
+  return bObjectStays && iOperand == 0;
 }
 
 llvm::SmallVector<const ParmVarDecl *, 1>
@@ -10208,28 +10218,52 @@ CVerification::holderUse(const CInstruction &Instruction,
     }
   }
   const llvm::SmallPtrSet<const Stmt *, 4> &Leaving = It->second;
-  if (Leaving.empty())
-    return EHolderUse::Stays;
   const auto *Source = dyn_cast_or_null<Expr>(Instruction.Source);
   if (!Source)
     return EHolderUse::NotOne;
   // (To const: only where a parameter to const is trusted by its declaration,
   // with KeptConstParameters; without it the older question decides.)
-  if (Leaving.contains(Source) && IR.bLentByDeclaration)
-    return EHolderUse::Leaves;
-  struct CNamed : TCVisitOnce<CNamed> {
-    const ParmVarDecl *Parameter;
-    bool bNamed = false;
-    bool shouldVisitImplicitCode() const { return true; }
-    bool VisitDeclRefExpr(DeclRefExpr *E) {
-      bNamed |= E->getDecl() == Parameter;
-      return !bNamed;
+  if (Leaving.contains(Source))
+    return IR.bLentByDeclaration ? EHolderUse::Leaves : EHolderUse::NotOne;
+  // Else it answers for the holder a member function is called on, by its name
+  // or another of it: a use of the holder by its own class (kept).
+  // (Also where what that gives is copied to a new object, which the walk
+  // follows.)
+  if (const auto *Copy = dyn_cast<CXXConstructExpr>(Source);
+      Copy && Copy->getNumArgs() == 1 &&
+      Copy->getConstructor()->isCopyOrMoveConstructor()) {
+    Source = Copy->getArg(0)->IgnoreParenImpCasts();
+    if (!isa<CXXMemberCallExpr>(Source) || Leaving.contains(Source))
+      return EHolderUse::NotOne;
+  }
+  const Expr *Object = nullptr;
+  if (const auto *Member = dyn_cast<CXXMemberCallExpr>(Source))
+    Object = Member->getImplicitObjectArgument();
+  else if (const auto *Operator = dyn_cast<CXXOperatorCallExpr>(Source)) {
+    const auto *Method =
+        dyn_cast_or_null<CXXMethodDecl>(Operator->getDirectCallee());
+    if (Method && Method->isImplicitObjectMemberFunction() &&
+        Operator->getNumArgs() > 0)
+      Object = Operator->getArg(0);
+  }
+  for (int Depth = 0; Object && Depth < 16; ++Depth) {
+    Object = Object->IgnoreParenImpCasts();
+    if (const auto *Unary = dyn_cast<UnaryOperator>(Object);
+        Unary && (Unary->getOpcode() == UO_AddrOf ||
+                  Unary->getOpcode() == UO_Deref)) {
+      Object = Unary->getSubExpr();
+      continue;
     }
-  } Named;
-  Named.Parameter = Parameter;
-  Named.TraverseStmt(const_cast<Expr *>(Source));
-  return Named.bNamed && !Leaving.contains(Source) ? EHolderUse::Stays
-                                                   : EHolderUse::NotOne;
+    const auto *Name = dyn_cast<DeclRefExpr>(Object);
+    const auto *Variable = Name ? dyn_cast<VarDecl>(Name->getDecl()) : nullptr;
+    if (Variable == Parameter)
+      return EHolderUse::CalledOnIt;
+    if (!Variable || isa<ParmVarDecl>(Variable) ||
+        !Variable->getType()->isReferenceType())
+      break;
+    Object = Variable->getInit();
+  }
+  return EHolderUse::NotOne;
 }
 
 void CVerification::kept(const CInstruction &Instruction) {
@@ -10253,12 +10287,15 @@ void CVerification::kept(const CInstruction &Instruction) {
     if (Use == EHolderUse::Leaves)
       report(CRowFinding::EKind::Unfollowed, Instruction, 0, Parameter,
              EAnnotation::NotGivenBack);
-    if (Use == EHolderUse::Leaves || Use == EHolderUse::Stays)
+    if (Use == EHolderUse::Leaves)
       continue;
     // Each write into memory of what isn't own, where it is made.
     for (const COwnWrite &Write : KeptWrites->lookup(&Instruction)) {
       unsigned iOperand;
-      if (!ownWrite(Write, iOperand))
+      // (The walk asks whether what the holder keeps leaves, not whether the
+      // argument does, a part of it or what is reached through it, 6.6.5: it
+      // answers only for the object the call is made on.)
+      if (!ownWrite(Write, iOperand, Use == EHolderUse::CalledOnIt))
         report(CRowFinding::EKind::Unfollowed, Instruction, iOperand,
                Parameter, EAnnotation::NotGivenBack);
     }

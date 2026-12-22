@@ -44,8 +44,12 @@ void w9() { CD L; CSh C; auto *p = new CSh(C); INS; (void)p; } // W constructed
 void w10() { CD L; CSh C; { CSh D; D = C; g_Sh = D; } INS; } // W through another local
 // CHECK-MESSAGES: :[[@LINE-1]]:50: warning: 'L' ends with its scope, but what is kept here refers to it (given to a parameter declared DMibKeepsArgument, or an objec{{.*}}
 // CHECK-MESSAGES: :[[@LINE-2]]:55: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that captures it){{.*}}
-void c1() { CD L; CNone C; g_None = C; INS; } // C shares nothing
-CNone c2() { CD L; CNone C; if (g_b) return C; INS; return CNone(); } // C
+void c1() { CD L; CNone C; g_None = C; INS; } // W a pointer to anything is shared (R113)
+// CHECK-MESSAGES: :[[@LINE-1]]:37: warning: 'L' ends with its scope, but what is kept here refers to it (given to a parameter declared DMibKeepsArgument, or an objec{{.*}}
+// CHECK-MESSAGES: :[[@LINE-2]]:40: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that captures it){{.*}}
+CNone c2() { CD L; CNone C; if (g_b) return C; INS; return CNone(); } // W a pointer to anything is shared (R113)
+// CHECK-MESSAGES: :[[@LINE-1]]:45: warning: 'L' ends with its scope, but what a call gives back of it by its declaration (a parameter declared DMibReturnsPart() or D{{.*}}
+// CHECK-MESSAGES: :[[@LINE-2]]:48: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that captures it){{.*}}
 void w11() { CD L; TCPromise<CD const *> P; P.f_SetResult(&L); g_P = P; } // C? limit: an address kept in a local that a written assignment copies out, silent
 struct CPc { CPc(); CPc(CPc const &); CPc &operator=(CPc const &); void f_Insert(DMibKeepsArgument CFo &&_f); TCSharedPointer<CState> m_p; }; extern CPc g_Pc;
 void w12() { CD L; CPc C; g_Pc = C; INS; } // W a written copy, a closure
