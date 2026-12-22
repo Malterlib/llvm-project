@@ -16665,9 +16665,12 @@ struct CLocalName {
   const ParmVarDecl *Through = nullptr;
   /// The object the member is named on, as written.
   const Expr *Object = nullptr;
+  /// Whether that is held by value in a local: the function's own storage, which
+  /// is always allowed (DEFINITION-2 5.3.9), in a closure in place too (5.3.4).
+  bool bOwn = false;
   bool operator==(const CLocalName &Other) const {
     return Declared == Other.Declared && bThis == Other.bThis &&
-           Through == Other.Through;
+           Through == Other.Through && bOwn == Other.bOwn;
   }
 };
 using CLocalNames = llvm::SmallVector<CLocalName, 2>;
@@ -16701,6 +16704,7 @@ CLocalNames CLocalNameQuery::names() const {
   CLocalNames Any;
   for (CLocalName Each : Names) {
     Each.bThis = false;
+    Each.bOwn = false;
     Each.Through = nullptr;
     addLocalName(Any, Each);
   }
@@ -16740,8 +16744,35 @@ static const ParmVarDecl *localObjectParameter(const Expr *Object) {
   return nullptr;
 }
 
+/// Whether \p Object, what a member is named on, is a local reference or pointer
+/// made from `this` (localMadeFromThis), or a part of that held by value.
+static bool localObjectMadeFromThis(const Expr *Object, ASTContext &Context) {
+  for (int Steps = 0; Object && Steps < 16; ++Steps) {
+    Object = Object->IgnoreParenImpCasts();
+    if (const auto *Unary = dyn_cast<UnaryOperator>(Object);
+        Unary &&
+        (Unary->getOpcode() == UO_Deref || Unary->getOpcode() == UO_AddrOf)) {
+      Object = Unary->getSubExpr();
+      continue;
+    }
+    if (const auto *Member = dyn_cast<MemberExpr>(Object)) {
+      const ValueDecl *Named = Member->getMemberDecl();
+      if (!isa<FieldDecl>(Named) || Named->getType()->isPointerType() ||
+          Named->getType()->isReferenceType())
+        return false;
+      Object = Member->getBase();
+      continue;
+    }
+    const auto *Name = dyn_cast<DeclRefExpr>(Object);
+    return Name &&
+           localMadeFromThis(dyn_cast<VarDecl>(Name->getDecl()), &Context);
+  }
+  return false;
+}
+
 /// The collection the member \p Member names: declared DMibActorEntries, or
 /// one that a pointer is declared to be cleared with (DMibActorEntryCleared).
+/// Of an object held by value in a local it is the function's own (bOwn).
 static std::optional<CLocalName> localMemberName(const MemberExpr *Member) {
   const auto *Field =
       Member ? dyn_cast<FieldDecl>(Member->getMemberDecl()) : nullptr;
@@ -16750,9 +16781,15 @@ static std::optional<CLocalName> localMemberName(const MemberExpr *Member) {
     return std::nullopt;
   const bool bHeld = !Field->getType()->isReferenceType() &&
                      !Field->getType()->isPointerType();
-  return CLocalName{Field, bHeld && localDesignatesThis(Member->getBase()),
-                    bHeld ? localObjectParameter(Member->getBase()) : nullptr,
-                    localObjectOf(Member, Field)};
+  ASTContext &Context = Field->getASTContext();
+  CLocalName Name{Field,
+                  bHeld && (localDesignatesThis(Member->getBase()) ||
+                            localObjectMadeFromThis(Member->getBase(), Context)),
+                  bHeld ? localObjectParameter(Member->getBase()) : nullptr,
+                  localObjectOf(Member, Field)};
+  Name.bOwn = bHeld && !Name.bThis && !Name.Through &&
+              malterlib::localObjectOf(Member->getBase(), Context);
+  return Name;
 }
 
 /// Whether \p Parameter is of a closure that runs in place: what it is is what
@@ -20090,6 +20127,7 @@ void CVerification::localUses() {
     View.Phases = localEntriesPhases(Name.Declared).value_or(0);
     View.bClearedOnly = !localEntriesPhases(Name.Declared);
     View.Root = Name.bThis     ? ELocalRoot::This
+                : Name.bOwn    ? ELocalRoot::Own
                 : Name.Through ? ELocalRoot::Received
                                : ELocalRoot::Other;
     if (!Name.bThis)
