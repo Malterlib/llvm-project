@@ -46,8 +46,18 @@ struct CLocalHolders {
     /// has no way back to that call.
     bool bReturnsTwice = false;
     llvm::DenseMap<const Stmt *, std::pair<const CFGBlock *, unsigned>> At;
+    /// Where each block declares a variable, in order.
+    llvm::DenseMap<const CFGBlock *,
+                   llvm::SmallVector<std::pair<unsigned, const DeclStmt *>, 2>>
+        Declares;
   } Flow;
   llvm::DenseMap<const void *, bool> CanHoldKept;
+  /// The names of each holder whose use stays whatever the holder is given and
+  /// when: asked once, not for each closure a holder is given (by EHolds).
+  llvm::DenseSet<const DeclRefExpr *> Harmless[3];
+  /// Those whose use is a way out that is over when it returns, whatever else is
+  /// asked: only the order counts (CHolderWalk::over).
+  llvm::DenseSet<const DeclRefExpr *> OverOnly[3];
   /// The kept members of each class (keptMembersOf).
   llvm::DenseMap<const CXXRecordDecl *,
                  std::vector<std::pair<const FieldDecl *, const ParmVarDecl *>>>
@@ -386,6 +396,7 @@ bool givenReaches(const Expr *Given, const Expr *Use, const VarDecl *Holder,
       addExceptionEdges(*pGraph, Context);
     Flow.Of = Body;
     Flow.At.clear();
+    Flow.Declares.clear();
     Flow.pGraph = std::move(pGraph);
     Flow.bReturnsTwice = false;
     if (Flow.pGraph)
@@ -395,6 +406,8 @@ bool givenReaches(const Expr *Given, const Expr *Use, const VarDecl *Holder,
           if (const auto Statement = Element.getAs<CFGStmt>()) {
             Flow.At.try_emplace(Statement->getStmt(),
                                 std::pair{Block, Index});
+            if (const auto *Declared = dyn_cast<DeclStmt>(Statement->getStmt()))
+              Flow.Declares[Block].push_back({Index, Declared});
             if (const auto *Call = dyn_cast<CallExpr>(Statement->getStmt()))
               Flow.bReturnsTwice |= returnsTwice(Call, Context);
           }
@@ -426,15 +439,10 @@ bool givenReaches(const Expr *Given, const Expr *Use, const VarDecl *Holder,
     return true;
   // Where a block makes the holder anew, or its size.
   auto Anew = [&](const CFGBlock *Block, unsigned First) {
-    unsigned Index = 0;
-    for (const CFGElement &Element : *Block) {
-      if (Index >= First)
-        if (const auto Statement = Element.getAs<CFGStmt>())
-          if (const auto *Declared = dyn_cast<DeclStmt>(Statement->getStmt());
-              Declared && llvm::is_contained(Declared->decls(), Holder))
-            return Index;
-      ++Index;
-    }
+    if (const auto It = Flow.Declares.find(Block); It != Flow.Declares.end())
+      for (const auto &[Index, Declared] : It->second)
+        if (Index >= First && llvm::is_contained(Declared->decls(), Holder))
+          return Index;
     return ~0u;
   };
   // (Given in the holder's own initializer, the holder is made with it: its
@@ -531,6 +539,9 @@ struct CHolderWalk {
   /// Whether what is followed left by a use that is over when it returns
   /// (over): the only one that counts for nothing before Since.
   bool bOver = false;
+  /// Whether an answer since was "stays" only for this question: by the order
+  /// (beforeGiven), or where it may be copied to other locals (CopiedInto).
+  bool bConditional = false;
 
   /// The holder leaves by a use that is over when it returns, so what it is
   /// given later doesn't: a recognised swap (EGiven::Swapped), or a copy made
@@ -589,13 +600,28 @@ struct CHolderWalk {
           objectNamedBy(Variable->getInit(), Context)) &&
         !holderEndsBefore(Variable, Holder, Context))
       return false;
-    if (!Followed.insert({Variable, static_cast<uint8_t>(What)}).second)
+    if (!Followed.insert({Variable, static_cast<uint8_t>(What)}).second) {
+      // (Asked before, or being asked: how isn't known here.)
+      bConditional = true;
       return true;
+    }
     FollowedOrder.push_back({Variable, static_cast<uint8_t>(What)});
     const auto It = pNames->find(Variable);
     if (It == pNames->end())
       return true;
     return llvm::all_of(It->second, [&](const DeclRefExpr *Name) {
+      const bool bOwnName = Variable == Holder && !Member;
+      const unsigned iHolds = static_cast<unsigned>(Holds);
+      if (bOwnName && astCache<CLocalHolders>(Context).Harmless[iHolds].contains(
+                          Name))
+        return true;
+      if (bOwnName && !CopiedInto &&
+          astCache<CLocalHolders>(Context).OverOnly[iHolds].contains(Name)) {
+        bConditional = true;
+        return beforeGiven(Name);
+      }
+      const bool bOuterConditional = bConditional;
+      bConditional = false;
       // (A name of a reference or pointer to the holder: the object it
       // refers to; the pointer variable itself, whose value is the address.)
       // (What leaves by a use that is over before it was given to it isn't
@@ -605,8 +631,14 @@ struct CHolderWalk {
       const size_t nCopied = CopiedInto ? CopiedInto->size() : 0;
       if (stays(Name, What)) {
         bOver = false;
+        if (bOwnName && !bConditional)
+          astCache<CLocalHolders>(Context).Harmless[iHolds].insert(Name);
+        bConditional |= bOuterConditional;
         return true;
       }
+      if (bOwnName && bOver && !bConditional && !CopiedInto)
+        astCache<CLocalHolders>(Context).OverOnly[iHolds].insert(Name);
+      bConditional = true;
       const bool bBefore = bOver && beforeGiven(Name);
       bOver = false;
       if (!bBefore)
@@ -711,6 +743,7 @@ struct CHolderWalk {
   /// Whether what is stored into \p Into stays.
   bool storedStays(const Expr *Into, EWhat What) {
     if (CopiedInto && What == EWhat::Content) {
+      bConditional = true;
       // (Through the parameters of closures in place, each what its calls
       // give it; the parameter's own name is followed too.)
       llvm::SmallVector<const VarDecl *, 2> Locals;
