@@ -7736,8 +7736,14 @@ void CVerification::outerVariablesAt(
   const bool bThrough =
       Place.Path.size() > First && Place.Path[First].Kind == EStep::Deref;
   // (Of an object that isn't a pointer, like a map of pointers: what one that is
-  // read out of it points to is none of what is in it.)
-  if (bThrough && !Variable->getType().getNonReferenceType()->isPointerType())
+  // read out of it points to is none of what is in it. The step through a
+  // closure's own reference is the variable it is bound to.)
+  const auto *Capture =
+      Place.Root == ERoot::This && !Place.Path.empty()
+          ? dyn_cast_or_null<FieldDecl>(Place.Path.front().Declaration)
+          : nullptr;
+  if (bThrough && !(Capture && Capture->getType()->isReferenceType()) &&
+      !Variable->getType().getNonReferenceType()->isPointerType())
     return;
   if (!partOfItsRoot(Solver, Id, First + (bThrough ? 1 : 0), Context))
     return;
