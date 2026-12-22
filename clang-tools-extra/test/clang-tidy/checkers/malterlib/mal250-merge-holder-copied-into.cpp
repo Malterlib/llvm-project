@@ -65,3 +65,38 @@ void f_w19() { CD L; CVec C; CVec D; D.f_Insert([&] { (void)L; }); C = D; fg_Loo
 void f_w20() { CD L; CVec C; CVec D; D.f_Insert([&] { (void)L; }); C = D; g_Registry = CRegistry(C); } // W a constructor
 // CHECK-MESSAGES: :[[@LINE-1]]:50: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that captures it){{.*}}
 void f_c8() { CD L; CVec D; D.f_Insert([&] { (void)L; }); fg_Look(D); } // C not assigned from another
+// The order (7.5.3, 2.1.2) with a second holder: a use before the closure is given takes nothing out; one of the second holder counts.
+void f_c9() { CD L; CVec C; CVec D; fg_Swap(D, g_Vec); D.f_Insert([&] { (void)L; }); C = D; } // C
+void f_w21() { CD L; CVec C; CVec D; for (int i = 0; i < 2; ++i) { fg_Swap(C, g_Vec); D.f_Insert([&] { (void)L; }); C = D; } } // W the next round
+// CHECK-MESSAGES: :[[@LINE-1]]:99: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that captures it){{.*}}
+// A holder that is a member or an element of a local, given to an undeclared parameter to const with the local: a way out too (R75 (a)).
+struct CParams { CVec m_v; CVec m_a[2]; int m_i = 0; void f_LeaveTo(CParams &_o) const { _o = *this; } };
+inline CParams g_Params;
+void fg_LookParams(CParams const &);
+void fg_LookInt(int const &);
+void f_w22() { CD L; CParams P; P.m_v.f_Insert([&] { (void)L; }); fg_LookParams(P); } // W
+// CHECK-MESSAGES: :[[@LINE-1]]:49: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that captures it){{.*}}
+void f_w23() { CD L; CParams P; P.m_a[1].f_Insert([&] { (void)L; }); fg_LookParams(P); } // W an element
+// CHECK-MESSAGES: :[[@LINE-1]]:52: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that captures it){{.*}}
+void f_w24() { CD L; CParams P; CVec &r = P.m_v; r.f_Insert([&] { (void)L; }); fg_Look(P.m_v); } // W the member itself
+// CHECK-MESSAGES: :[[@LINE-1]]:62: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that captures it){{.*}}
+void f_w25() { CD L; CParams P; P.m_v.f_Insert([&] { (void)L; }); P.f_LeaveTo(g_Params); } // W
+// CHECK-MESSAGES: :[[@LINE-1]]:49: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that captures it){{.*}}
+void f_w26() { CD L; CParams P; P.m_v.f_Insert([&] { (void)L; }); [](CParams const &x) { g_Params = x; }(P); } // W
+// CHECK-MESSAGES: :[[@LINE-1]]:49: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that captures it){{.*}}
+void f_w27() { CParams P; CD L; P.m_v.f_Insert([&] { (void)L; }); } // W P ends after L
+// CHECK-MESSAGES: :[[@LINE-1]]:49: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that captures it){{.*}}
+void f_c10() { CD L; CParams P; P.m_v.f_Insert([&] { (void)L; }); fg_LookInt(P.m_i); } // C a number holds nothing
+void f_c11() { CD L; CParams P; P.m_v.f_Insert([&] { (void)L; }); P.m_v.m_f(); } // C called
+void f_c12() { CD L; CParams P; P.m_v.f_Insert([&] { (void)L; }); [](CParams const &x) { x.m_v.m_f(); }(P); } // C read by a closure
+// One rule: a holder that takes part in an assignment between holders, on either side and in any order with the use (R75 (a)).
+void f_w28() { CD L; CVec C; CVec D; D.f_Insert([&] { (void)L; }); C = D; fg_Look(D); } // W the source
+// CHECK-MESSAGES: :[[@LINE-1]]:50: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that captures it){{.*}}
+void f_w29() { CD L; CVec C; CVec D; D.f_Insert([&] { (void)L; }); fg_Look(D); C = D; } // W before the assignment
+// CHECK-MESSAGES: :[[@LINE-1]]:50: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that captures it){{.*}}
+void f_w30() { CD L; CVec C; CVec D; D.f_Insert([&] { (void)L; }); C = D; g_Registry.f_Set(D); } // W
+// CHECK-MESSAGES: :[[@LINE-1]]:50: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that captures it){{.*}}
+void f_w31() { CD L; CVec C; CVec D; D.f_Insert([&] { (void)L; }); CVec &r = D; C = D; fg_Look(r); } // W another name
+// CHECK-MESSAGES: :[[@LINE-1]]:50: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that captures it){{.*}}
+void f_c13() { CD L; CVec C; CVec D; D.f_Insert([&] { (void)L; }); C = D; C.m_f(); D.m_f(); } // C only called
+void f_c14() { CD L; CVec C; CVec D; fg_Look(D); D.f_Insert([&] { (void)L; }); C = D; } // C given before it holds the closure

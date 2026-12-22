@@ -20,6 +20,8 @@ enum class EHolds {
   /// A closure or a view it was given to keep: whether that stays in it, by
   /// everything that is done with it, a part of it, or another name of it.
   Kept,
+  /// The same, given to a part of it: a member or an element.
+  KeptInPart,
   /// The ownership of what it owns, a shared owner: whether no other owner
   /// is made of it by what is done with it or another name of it.
   Ownership,
@@ -46,9 +48,11 @@ bool holderStaysLocal(const VarDecl *Holder, ASTContext &Context,
 /// The local variable whose own storage \p Object is (a glvalue, or a pointer
 /// to it): the variable, a member or an array element of it held by value,
 /// also through a local reference, or a local pointer that is never changed,
-/// to such. Null for anything else: a pointer variable isn't the object it
+/// to such. \p bPart is set when it is a part, not the variable itself. Null
+/// for anything else: a pointer variable isn't the object it
 /// points to.
-const VarDecl *localObjectOf(const Expr *Object, ASTContext &Context);
+const VarDecl *localObjectOf(const Expr *Object, ASTContext &Context,
+                             bool *bPart = nullptr);
 
 /// Whether the local \p Holder is destroyed no later than the local \p Name:
 /// declared after it in the same scope, or in a scope nested in the scope of

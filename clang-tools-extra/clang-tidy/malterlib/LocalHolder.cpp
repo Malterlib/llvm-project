@@ -39,7 +39,7 @@ struct CLocalHolders {
     llvm::DenseMap<const Stmt *, std::pair<const CFGBlock *, unsigned>> At;
   } Flow;
   llvm::DenseMap<const void *, bool> CanHoldKept;
-  llvm::DenseMap<std::pair<const VarDecl *, const Expr *>, bool> Stays[2];
+  llvm::DenseMap<std::pair<const VarDecl *, const Expr *>, bool> Stays[3];
   /// The names of each variable in a function's body, by that function.
   llvm::DenseMap<const FunctionDecl *,
                  std::shared_ptr<llvm::DenseMap<
@@ -245,7 +245,8 @@ const Expr *unwrapped(const Expr *E, bool &bLoaded) {
   return E;
 }
 
-const VarDecl *objectNamedBy(const Expr *Object, ASTContext &Context) {
+const VarDecl *objectNamedBy(const Expr *Object, ASTContext &Context,
+                             bool *bPart = nullptr) {
   for (unsigned Depth = 0; Object && Depth < 24; ++Depth) {
     bool bLoaded;
     Object = unwrapped(Object, bLoaded);
@@ -267,10 +268,14 @@ const VarDecl *objectNamedBy(const Expr *Object, ASTContext &Context) {
         const auto *Field = dyn_cast<FieldDecl>(Member->getMemberDecl());
         if (!Field || Field->getType()->isReferenceType())
           return nullptr;
+        if (bPart)
+          *bPart = true;
         Object = Member->getBase();
         continue;
       }
       if (const auto *Element = dyn_cast<ArraySubscriptExpr>(Object)) {
+        if (bPart)
+          *bPart = true;
         Object = Element->getBase();
         continue;
       }
@@ -446,6 +451,13 @@ struct CHolderWalk {
   /// Of variableStays: whether what is followed leaves by a use that isn't
   /// before Since.
   bool bLeavesLater = false;
+  /// Whether the holder, or what it is copied into, is given to an undeclared
+  /// parameter to const (contentGiven): by the name that is followed, and by
+  /// any that isn't before Since.
+  bool bGivenHere = false;
+  bool bGivenToConst = false;
+  /// Whether it is assigned from, or to, another local holder.
+  bool bAssigned = false;
 
   /// Whether a value of \p Type can be what must stay.
   bool carries(QualType Type) const {
@@ -501,10 +513,15 @@ struct CHolderWalk {
       // (What leaves by a use before it was given to it isn't it; unless the
       // use makes another name of the holder, which one after it uses.)
       const bool bOuterLater = bLeavesLater;
+      const bool bOuterGiven = bGivenHere;
       bLeavesLater = false;
+      bGivenHere = false;
       const bool bStays =
           stays(Name, What) || (!bLeavesLater && beforeGiven(Name));
       bLeavesLater = !bStays || bOuterLater;
+      if (bGivenHere && !beforeGiven(Name))
+        bGivenToConst = true;
+      bGivenHere = bOuterGiven;
       return bStays;
     });
   }
@@ -653,12 +670,17 @@ struct CHolderWalk {
     return storedStays(Other, EWhat::Content);
   }
 
-  /// Whether \p What, given to an undeclared parameter to const, is a holder
-  /// that was assigned from another one (CopiedInto): the callee is asked only
-  /// whether it keeps the object, not what the object holds, so that leaves
-  /// (R75).
-  bool assignedCopyGiven(EWhat What) const {
-    return CopiedInto && What == EWhat::Content;
+  /// Whether what is given to an undeclared parameter to const of type
+  /// \p Parameter takes out what the holder holds there: the callee is asked
+  /// only whether it keeps the object, not what the object holds (R75). So of
+  /// a holder that keeps it in a part; of one that takes part in an assignment
+  /// between holders that is asked after the walk (bGivenToConst).
+  bool contentGiven(QualType Parameter) {
+    const QualType Pointee = Parameter->getPointeeType();
+    if (!Pointee->isVoidType() && !carries(Pointee))
+      return false;
+    bGivenHere = true;
+    return Holds == EHolds::KeptInPart;
   }
 
   /// Whether what \p Callee, called or constructing by \p Made, is given as
@@ -691,7 +713,7 @@ struct CHolderWalk {
           !keepsArgument(Callee, iOperand) && !Parameter.isNull() &&
           (Parameter->isReferenceType() || Parameter->isPointerType()) &&
           Parameter->getPointeeType().isConstQualified())
-        return !assignedCopyGiven(What);
+        return !contentGiven(Parameter);
       // The whole holder copied or moved: another holder.
       if (Constructor->isCopyOrMoveConstructor() && What == EWhat::Object &&
           Context.hasSameUnqualifiedType(Construct->getType(),
@@ -711,7 +733,7 @@ struct CHolderWalk {
         return false;
     } else if (Callee && runsInPlaceParameter(Callee, iOperand - Offset))
       return true;
-    else if (Holds == EHolds::Kept && Callee &&
+    else if (Holds != EHolds::Ownership && Callee &&
                keepsArgument(Callee, iOperand - Offset)) {
       // Kept by the object it is called on; by nothing but the call of a free
       // function (what it gives ends with the expression, or it leaves).
@@ -744,13 +766,13 @@ struct CHolderWalk {
         return !carries(Parameter);
       bConst = Parameter->getPointeeType().isConstQualified();
       if (!bConst && Parameter->isRValueReferenceType() &&
-          Holds == EHolds::Kept)
+          Holds != EHolds::Ownership)
         return false;
     }
     // (A parameter to const is checked in the callee. The object of a const
     // member function isn't: it can copy what it holds into another argument.)
     if (bConst && !bObject)
-      return !assignedCopyGiven(What);
+      return !contentGiven(Parameter);
     for (unsigned i = 0; i < Operands.size(); ++i) {
       if (i == iOperand)
         continue;
@@ -1066,6 +1088,9 @@ struct CHolderWalk {
     // An assignment: what its right side holds is stored into its object.
     if (Method && bObjectFirst && Operands.size() == 2 &&
         Method->getOverloadedOperator() == OO_Equal) {
+      if (wholeHolder(E) && objectNamedBy(Operands[0], Context) &&
+          objectNamedBy(Operands[1], Context))
+        bAssigned = true;
       // (The result is the object assigned to: what is done with it.)
       auto ResultStays = [&](EWhat Made) {
         return !carries(Call->getType()) ||
@@ -1102,8 +1127,9 @@ struct CHolderWalk {
 
 } // namespace
 
-const VarDecl *localObjectOf(const Expr *Object, ASTContext &Context) {
-  return objectNamedBy(Object, Context);
+const VarDecl *localObjectOf(const Expr *Object, ASTContext &Context,
+                             bool *bPart) {
+  return objectNamedBy(Object, Context, bPart);
 }
 
 bool holderEndsBefore(const VarDecl *Holder, const ValueDecl *Name,
@@ -1149,7 +1175,7 @@ bool holderStaysLocal(const VarDecl *Holder, ASTContext &Context,
     return true;
   const std::pair<const VarDecl *, const Expr *> Key{Holder, Since};
   auto &Known =
-      astCache<CLocalHolders>(Context).Stays[Holds == EHolds::Kept ? 0 : 1];
+      astCache<CLocalHolders>(Context).Stays[static_cast<unsigned>(Holds)];
   if (const auto It = Known.find(Key);
       It != Known.end() && (It->second || !CopiedInto))
     return It->second;
@@ -1160,11 +1186,16 @@ bool holderStaysLocal(const VarDecl *Holder, ASTContext &Context,
   CHolderWalk Walk{Context, Holder, Holds, pNames,
                    functionAround(Holder->getDeclContext()), CopiedInto};
   Walk.Since = Since;
-  const bool bStays = Walk.variableStays(Holder, CHolderWalk::EWhat::Object);
+  // (An undeclared parameter to const, given a holder that takes part in an
+  // assignment between holders, before or after it: a way out, R75 (a).)
+  const bool bStays =
+      Walk.variableStays(Holder, CHolderWalk::EWhat::Object) &&
+      !(Walk.bGivenToConst &&
+        (Walk.bAssigned || (CopiedInto && !CopiedInto->empty())));
   if (CopiedInto)
     return bStays;
   astCache<CLocalHolders>(Context)
-      .Stays[Holds == EHolds::Kept ? 0 : 1][Key] = bStays;
+      .Stays[static_cast<unsigned>(Holds)][Key] = bStays;
   return bStays;
 }
 
