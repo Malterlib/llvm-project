@@ -523,7 +523,7 @@ bool carries(const Decl *Declared, EAnnotation Annotation) {
   case EAnnotation::StaticStorage:
     return (staticStorageOfDeclaration(Declared) &&
             !staticStorageMisuse(Declared)) ||
-           staticStorageSlotReference(Declared);
+           staticStorageSlotReference(Declared) || staticStorageArray(Declared);
   case EAnnotation::ActorEntriesOf:
     // Declared so, Member resolved, and not a misuse (§4); also a pointer
     // declared DMibActorEntryCleared, whose stores and loads these rows
@@ -853,9 +853,10 @@ bool isStaticPlace(const CFlowSolver &Solver, unsigned Place) {
   case ERoot::Synthetic:
     return static_cast<ESynthetic>(Root.Context) == ESynthetic::Static;
   case ERoot::ParamReferent:
-    // What a reference parameter annotated so refers to.
-    return carries(Root.anchorDecl(),
-                   EAnnotation::StaticStorage);
+    // What a reference parameter annotated so refers to (an array of pointers
+    // declared so is the caller's: only what its elements point to is static).
+    return carries(Root.anchorDecl(), EAnnotation::StaticStorage) &&
+           !staticStorageArray(Root.anchorDecl());
   case ERoot::Local:
   case ERoot::This:
   case ERoot::ThreadLocal:
@@ -3034,6 +3035,25 @@ public:
   /// Whether every place of \p Holders that leaves holds a part of the object
   /// \p Place is within (withinHeldObject).
   bool leavesBeyond(unsigned Place, const CHolders &Holders) const;
+  /// Whether \p Operand, given to a parameter that is a reference to an array
+  /// of pointers declared DMibStaticStorage, is an array declared so, or one
+  /// made for the call each element of which is proven.
+  bool arrayProven(const COperand &Operand, CState &S);
+  /// Whether \p Pointer is a pointer to an element of an array of pointers
+  /// declared DMibStaticStorage: its address, one stepped, or a local each of
+  /// whose stores is one.
+  bool pointsIntoArray(const COperand &Pointer, llvm::DenseSet<unsigned> &Seen);
+  /// The locals decided by it (one is a local assumed so on the way).
+  llvm::DenseMap<unsigned, bool> ArrayPointers;
+  /// Fills, once, ArrayStores: what is stored into the elements of each local
+  /// or temporary array; and ArraysUsedWhole: those that something else names
+  /// than loads and stores of their elements, and calls that take them as an
+  /// array of const pointers declared so.
+  void indexLocalArrays();
+  bool bLocalArrays = false;
+  llvm::DenseMap<unsigned, llvm::SmallVector<COperand, 2>> ArrayStores;
+  llvm::DenseSet<unsigned> ArraysUsedWhole;
+  llvm::DenseMap<unsigned, bool> ProvenArrays;
   /// Whether every declaration the place operand \p Operand names carries
   /// \p Annotation (a slot a reference to an annotated slot may be bound to).
   bool slotsCarry(const COperand &Operand, EAnnotation Annotation) const;
@@ -3229,7 +3249,7 @@ static bool refersToObject(const NamedDecl *Declared) {
     Type = Value->getType();
   return !Type.isNull() && Type->isReferenceType() &&
          !Type.getNonReferenceType()->isPointerType() &&
-         !staticStorageSlotReference(Of);
+         !staticStorageSlotReference(Of) && !staticStorageArray(Of);
 }
 
 void CVerification::prove(EAnnotation Annotation, bool bProven,
@@ -3622,9 +3642,75 @@ CVerification::localMovedArgument(const COperand &Operand) const {
   return Position < Made.Operands.size() ? &Made.Operands[Position] : nullptr;
 }
 
+bool CVerification::pointsIntoArray(const COperand &Pointer,
+                                    llvm::DenseSet<unsigned> &Seen) {
+  auto InArray = [&](const COperand &Designated) {
+    llvm::SmallVector<const Decl *, 2> Named;
+    Solver.namedDeclarations(Designated, Named);
+    return !Named.empty() && llvm::all_of(Named, [](const Decl *Declared) {
+      return staticStorageArray(Declared);
+    });
+  };
+  if (Pointer.Kind == EOperand::Address)
+    return staticArrayOf(Solver.place(Pointer.Id)) != nullptr;
+  const CInstruction *Made = definition(Pointer);
+  if (!Made)
+    return false;
+  switch (Made->Op) {
+  case EOp::Addr:
+    if (const CInstruction *Of = definition(Made->Target);
+        Of && Of->Op == EOp::Deref)
+      return pointsIntoArray(Of->Target, Seen);
+    return InArray(Made->Target);
+  case EOp::PtrAdd:
+    return pointsIntoArray(Made->Operands[0], Seen);
+  case EOp::Pointer:
+    return static_cast<EPointer>(Made->Kind) == EPointer::Const &&
+           pointsIntoArray(Made->Operands[0], Seen);
+  case EOp::Load: {
+    // A local only its stores change, each into such an array (one met again
+    // adds nothing).
+    if (Made->Target.Kind != EOperand::Place ||
+        !valueCandidate(Made->Target.Id))
+      return false;
+    if (const auto Found = ArrayPointers.find(Made->Target.Id);
+        Found != ArrayPointers.end())
+      return Found->second;
+    const bool bFirst = Seen.empty();
+    if (!Seen.insert(Made->Target.Id).second)
+      return true;
+    const auto Stored = StoresInto.find(Made->Target.Id);
+    const bool bPoints =
+        Stored != StoresInto.end() && !Stored->second.empty() &&
+        llvm::all_of(Stored->second, [&](const COperand &Each) {
+          return pointsIntoArray(Each, Seen);
+        });
+    // (What isn't one under the assumption isn't; what is, once the first
+    // asked is.)
+    if (!bPoints)
+      ArrayPointers[Made->Target.Id] = false;
+    else if (bFirst)
+      for (const unsigned Each : Seen)
+        ArrayPointers[Each] = true;
+    return bPoints;
+  }
+  default:
+    return false;
+  }
+}
+
 bool CVerification::loadProven(const COperand &Designated, CState &S,
                                CProofs &Seen) {
   storesByPlace();
+  // An element of an array of pointers declared so, through a pointer to it
+  // (a range-for).
+  if (const CInstruction *Made = definition(Designated);
+      Made && Made->Op == EOp::Deref &&
+      hasRow(Rows, EAnnotation::StaticStorage, ECell::Source, ESite::Load)) {
+    llvm::DenseSet<unsigned> Locals;
+    if (pointsIntoArray(Made->Target, Locals))
+      return true;
+  }
   // The address of a glvalue (what a binder's forwarding parameter is given)
   // designates it.
   if (const CInstruction *Made = definition(Designated);
@@ -4336,6 +4422,13 @@ void CVerification::call(const CInstruction &Instruction, CState &S) {
             Instruction, iOperand, Parameter);
       continue;
     }
+    // A reference to an array of pointers declared so.
+    if (Annotation == EAnnotation::StaticStorage &&
+        staticStorageArray(Parameter)) {
+      prove(Annotation, arrayProven(Operand, S), Instruction, iOperand,
+            Parameter);
+      continue;
+    }
     // A reference to an annotated slot: bound only to a slot carrying the
     // annotation.
     if (Annotation == EAnnotation::StaticStorage &&
@@ -4347,6 +4440,127 @@ void CVerification::call(const CInstruction &Instruction, CState &S) {
     prove(Annotation, proven(Operand, S), Instruction, iOperand,
           Parameter);
   }
+}
+
+void CVerification::indexLocalArrays() {
+  if (bLocalArrays)
+    return;
+  bLocalArrays = true;
+  storesByPlace();
+  // The array (a local or a temporary) \p Place is, or is an element of.
+  auto ArrayOf = [&](unsigned Place) -> int {
+    int At = static_cast<int>(Place);
+    while (Solver.parentOf(At) >= 0) {
+      if (Solver.place(At).Path.back().Kind != EStep::Element)
+        return -1;
+      At = Solver.parentOf(At);
+    }
+    const ERoot Root = Solver.place(At).Root;
+    return Root == ERoot::Local || Root == ERoot::Temporary ? At : -1;
+  };
+  for (const auto &[Place, Stored] : StoresInto)
+    if (const int Array = ArrayOf(Place); Array >= 0)
+      ArrayStores[Array].append(Stored.begin(), Stored.end());
+  auto Named = [&](const COperand &Operand) {
+    if (Operand.Kind == EOperand::Place || Operand.Kind == EOperand::Address ||
+        Operand.Kind == EOperand::Object)
+      return ArrayOf(Operand.Id);
+    const CInstruction *Made = definition(Operand);
+    return Made && Made->Op == EOp::Element &&
+                   (Made->Target.Kind == EOperand::Place ||
+                    Made->Target.Kind == EOperand::Address)
+               ? ArrayOf(Made->Target.Id)
+               : -1;
+  };
+  for (const CBlock &Block : IR.Blocks)
+    for (const CInstruction &Each : Block.Instructions) {
+      switch (Each.Op) {
+      case EOp::Decl:
+      case EOp::Ends:
+      case EOp::Unwound:
+      case EOp::EndLife:
+      case EOp::InitDone:
+      case EOp::Point:
+        continue;
+      case EOp::Element:
+      case EOp::Load:
+      case EOp::Store:
+        break;
+      default:
+        if (const int Array = Named(Each.Target); Array >= 0)
+          ArraysUsedWhole.insert(Array);
+        break;
+      }
+      for (unsigned i = 0; i < Each.Operands.size(); ++i) {
+        const int Array = Named(Each.Operands[i]);
+        if (Array < 0)
+          continue;
+        // (Given as an array of const pointers, which can't be changed.)
+        const auto *Callee = dyn_cast_or_null<FunctionDecl>(Each.Declaration);
+        const auto *Method = dyn_cast_or_null<CXXMethodDecl>(Callee);
+        const unsigned Offset = Each.Op == EOp::Call && Method &&
+                                        Method->isImplicitObjectMemberFunction()
+                                    ? 1
+                                    : 0;
+        if ((Each.Op != EOp::Call && Each.Op != EOp::Construct) || !Callee ||
+            i < Offset || i - Offset >= Callee->getNumParams() ||
+            !staticStorageArray(Callee->getParamDecl(i - Offset)) ||
+            !Context.getBaseElementType(Callee->getParamDecl(i - Offset)
+                                            ->getType()
+                                            .getNonReferenceType())
+                 .isConstQualified())
+          ArraysUsedWhole.insert(Array);
+      }
+    }
+}
+
+bool CVerification::arrayProven(const COperand &Operand, CState &S) {
+  // An array declared so.
+  llvm::SmallVector<const Decl *, 2> Named;
+  Solver.namedDeclarations(Operand, Named);
+  if (!Named.empty() && llvm::all_of(Named, [](const Decl *Declared) {
+        return staticStorageArray(Declared);
+      }))
+    return true;
+  if (Operand.Kind != EOperand::Place && Operand.Kind != EOperand::Address &&
+      Operand.Kind != EOperand::Object)
+    return false;
+  const CPlace &Array = Solver.place(Operand.Id);
+  if (staticArrayOf(Array) == Array.anchorDecl() && Array.Path.empty() &&
+      Array.Root == ERoot::ParamReferent)
+    return true;
+  // One made for the call, `fg_Make({&g_A, &g_B})`, or a local that nothing
+  // but its elements' loads and stores and such calls names: every store into
+  // an element of it proven (an element without one is null).
+  const auto *Variable = dyn_cast_or_null<VarDecl>(Array.anchorDecl());
+  if (!Array.Path.empty())
+    return false;
+  indexLocalArrays();
+  if (!(Array.Root == ERoot::Temporary ||
+        (Array.Root == ERoot::Local && Variable &&
+         !isa<ParmVarDecl>(Variable) && Variable->hasInit() &&
+         !ArraysUsedWhole.contains(Operand.Id))))
+    return false;
+  if (const auto Found = ProvenArrays.find(Operand.Id);
+      Found != ProvenArrays.end())
+    return Found->second;
+  const auto Stored = ArrayStores.find(Operand.Id);
+  if (Stored == ArrayStores.end())
+    return false;
+  // (By form: the answer holds for every call that gives the array, unless a
+  // proof read whether a member has its value.)
+  llvm::SmallVector<unsigned, 4> Asked;
+  bool bProven;
+  {
+    llvm::SaveAndRestore ByForm(bByFormOnly, true);
+    llvm::SaveAndRestore Recorded(ItsValueAsked, &Asked);
+    bProven = llvm::all_of(Stored->second, [&](const COperand &Each) {
+      return proven(Each, S);
+    });
+  }
+  if (Asked.empty())
+    ProvenArrays[Operand.Id] = bProven;
+  return bProven;
 }
 
 bool CVerification::slotsCarry(const COperand &Operand,
@@ -4363,8 +4577,14 @@ void CVerification::formViews(const COperand &Operand,
                               llvm::SmallVectorImpl<const Decl *> &Out,
                               llvm::DenseSet<unsigned> &Seen,
                               bool bWithoutConst) const {
+  // (A defaulted assignment copies an array of pointers declared so from the
+  // same member of the other object, declared alike, by a builtin that is
+  // given its address.)
+  const auto *Owner = dyn_cast_or_null<CXXMethodDecl>(IR.Owner);
+  const bool bDefaulted = Owner && Owner->isDefaulted();
   auto Add = [&](const Decl *Declared) {
-    if (Declared && !llvm::is_contained(Out, Declared))
+    if (Declared && !llvm::is_contained(Out, Declared) &&
+        !(bDefaulted && staticStorageArray(Declared)))
       Out.push_back(Declared);
   };
   switch (Operand.Kind) {
@@ -4397,6 +4617,16 @@ void CVerification::formViews(const COperand &Operand,
       if (!((Made.ConstViews >> ConstSelfBit) & 1) || bWithoutConst)
         Add(Made.Declaration);
       break;
+    // An element of an array of pointers declared so.
+    case EOp::Element: {
+      llvm::SmallVector<const Decl *, 2> Arrays;
+      formViews(Made.Target, &Made, ConstTargetBit, Arrays, Seen,
+                bWithoutConst);
+      for (const Decl *Array : Arrays)
+        if (staticStorageArray(Array))
+          Add(Array);
+      break;
+    }
     case EOp::Move:
       for (unsigned k = 0; k < Made.Operands.size(); ++k)
         formViews(Made.Operands[k], &Made, k, Out, Seen, bWithoutConst);
@@ -4502,8 +4732,8 @@ bool CVerification::boundToSlotReference(const CInstruction &Instruction,
           : 0;
   if (iOperand < Offset || iOperand - Offset >= Callee->getNumParams())
     return false;
-  return staticStorageSlotReference(
-      Callee->getParamDecl(iOperand - Offset));
+  const ParmVarDecl *Parameter = Callee->getParamDecl(iOperand - Offset);
+  return staticStorageSlotReference(Parameter) || staticStorageArray(Parameter);
 }
 
 /// Whether the solver's place \p Id is a part of the object its path's first
@@ -5828,38 +6058,14 @@ void CVerification::constParameterKept(const CInstruction &Instruction,
   // (Unfollowed).
   const auto *Owner = dyn_cast_or_null<FunctionDecl>(IR.Owner);
   // What a parameter declared DMibStaticStorage designates has static storage
-  // and never ends: kept by a member or variable declared so, or returned
-  // from a function whose result is declared so, it is no lifetime question
-  // (callers give it what is static; what is kept is that again).
-  auto KeptAsStatic = [&](const ParmVarDecl *Parameter) {
-    if (!staticStorageOfDeclaration(Parameter))
-      return false;
-    if (bReturned)
-      return Owner && staticStorageOfDeclaration(Owner);
-    if (!bStored)
-      return false;
-    // The member it is stored into, named by a place, or by a member step on
-    // an object a pointer designates (`pPreBlock->m_pFile = _pFile`): any
-    // object's, the member's own declaration deciding.
-    if (Instruction.Target.Kind == EOperand::Register) {
-      const CInstruction *Member = definition(Instruction.Target);
-      return Member && Member->Op == EOp::Field &&
-             staticStorageOfDeclaration(Member->Declaration);
-    }
-    if (Instruction.Target.Kind != EOperand::Place ||
-        Instruction.Target.Id >= IR.Places.size())
-      return false;
-    const CPlace &Into = Solver.place(Instruction.Target.Id);
-    const Decl *Held = Into.Path.empty() ? Into.anchorDecl() : nullptr;
-    if (!Into.Path.empty() && Into.Path.back().Kind == EStep::Field)
-      Held = Into.Path.back().Declaration;
-    return Held && staticStorageOfDeclaration(Held);
-  };
+  // and never ends: wherever it is kept, or returned, it is no lifetime
+  // question (callers give it what is static). Of an array of pointers
+  // declared so, that is what its elements point to, not the array.
   auto Kept = [&](const ParmVarDecl *Parameter, unsigned At) {
     // (Held by the function's own storage only: still the call's.)
     if (bOwnHolders)
       return;
-    if (KeptAsStatic(Parameter))
+    if (staticStorageOfDeclaration(Parameter))
       return;
     if (bReturned && returnedAsDeclared(Owner, Parameter))
       return;

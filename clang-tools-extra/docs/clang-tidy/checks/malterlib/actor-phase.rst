@@ -647,6 +647,14 @@ and implicit no-op conversions are looked through on the way into a proof:
   returns a reference; of an iterator, a handle or a view in a static slot,
   only a loaded pointer whose slot is itself declared so (the slot being
   static says nothing of what it refers to);
+- (``DMibStaticStorage`` also stands on an ARRAY of pointers, a member or a
+  parameter that is an lvalue reference to one: what each element points to
+  has static storage. Each element is a slot declared so: every store into
+  one, each element an aggregate initialization gives and what the parameter
+  is given are verified; the parameter is given an array declared so, or a
+  temporary or local array each of whose stores is proven and which nothing
+  else can change. The array itself is where it is: a pointer to an element
+  that isn't to const is a view of the slot);
 - (an atomic pointer, ``std::atomic<T *>`` or ``T *_Atomic``, is a pointer
   slot and may be declared as one: ``store``, an assignment and the ``__atomic``
   and ``__c11_atomic`` stores are stores into it, ``load``, a conversion and the
@@ -1128,9 +1136,12 @@ annotation in its type. The explicit opt-out is a call of a function declared
 ``DMibDropsAnnotation``, ``fg_Unannotated``: ``fg_TakeIntRef(fg_Unannotated(
 m_Fixed))`` and ``g_ppPlain = &fg_Unannotated(m_pStatic)`` are not reported,
 and what the call gives isn't followed. What a parameter declared
-``DMibStaticStorage`` designates has static storage and never ends: kept in a
-member or variable declared so, or returned from a function whose result is
-declared so, it is no lifetime question of ``KeptConstParameters``. A pointer to
+``DMibStaticStorage`` designates has static storage and never ends: wherever
+it is kept, given on or returned, it is no lifetime question of
+``KeptConstParameters`` (also a closure's parameter,
+``[&](DMibStaticStorage auto const &..._Names)``, verified at the calls of the
+closure). Of an array of pointers declared so that is what the elements point
+to; the array itself ends as any other. A pointer to
 a function or to a member function carries the declaration on the parameter of
 its own declarator (``void (*)(DMibStaticStorage char const *)``): a pointer
 to such a function is reported where the function is formed unless it is

@@ -772,6 +772,10 @@ private:
 /// place may then name it without the base steps (LOWERING.md §1, N6).
 bool uniqueBase(const CXXRecordDecl *Object, const CXXRecordDecl *Base);
 
+/// The array of pointers declared `DMibStaticStorage` (staticStorageArray) that
+/// \p Place is, or is an element of; null of any other place.
+const Decl *staticArrayOf(const CPlace &Place);
+
 /// The text of \p Place.
 std::string placeText(const CFunctionIR &IR, unsigned Place);
 /// The qualified name of \p D for a dump: clang's, but with the template

@@ -1419,7 +1419,8 @@ public:
   bool isConst(const Expr *E, const ValueDecl *Declared) {
     const QualType Type = Declared->getType().getNonReferenceType();
     return walk(E, Declared, Type->isRecordType(),
-                staticStorageOfDeclaration(Declared));
+                staticStorageOfDeclaration(Declared) ||
+                    staticStorageArray(Declared));
   }
 
   /// Whether the view of a slot that the call \p Call gives (a reference to
@@ -1459,6 +1460,14 @@ private:
             return cast<Expr>(At)->getType().isConstQualified() ||
                    storedByValue(Range->getLoopVariable(),
                                  creditedEntriesOf(Declared), Context);
+        // (Of an array of pointers declared so, a loop variable that holds a
+        // pointer by value, or a reference to const.)
+        if (staticStorageArray(Declared))
+          if (const CXXForRangeStmt *Range = rangeOf(Variable)) {
+            const QualType Each = Range->getLoopVariable()->getType();
+            return !Each->isReferenceType() ||
+                   Each.getNonReferenceType().isConstQualified();
+          }
         return Variable->getType()->isReferenceType() &&
                Variable->getType().getNonReferenceType().isConstQualified();
       }
@@ -1473,6 +1482,31 @@ private:
       if (isa<ParenExpr, ExprWithCleanups, ConstantExpr>(P)) {
         At = P;
         continue;
+      }
+      // An element of an array of pointers declared so (staticStorageArray) is
+      // the slot; the array as a pointer to its elements is a view of them,
+      // const where they are.
+      if (staticStorageArray(Declared)) {
+        if (const auto *Element = dyn_cast<ArraySubscriptExpr>(P);
+            Element && Element->getBase() == At) {
+          At = P;
+          continue;
+        }
+        if (const auto *Decay = dyn_cast<ImplicitCastExpr>(P);
+            Decay && Decay->getCastKind() == CK_ArrayToPointerDecay) {
+          if (Decay->getType()->getPointeeType().isConstQualified())
+            return true;
+          const Stmt *Above = above(Decay);
+          while (isa_and_nonnull<ParenExpr>(Above))
+            Above = above(Above);
+          if (const auto *Added = dyn_cast_or_null<ImplicitCastExpr>(Above);
+              Added && Added->getCastKind() == CK_NoOp)
+            return Added->getType()->getPointeeType().isConstQualified();
+          if (!isa_and_nonnull<ArraySubscriptExpr>(Above))
+            return false;
+          At = Decay;
+          continue;
+        }
       }
       if (const auto *Conditional = dyn_cast<AbstractConditionalOperator>(P);
           Conditional && Conditional->isGLValue() &&

@@ -1,8 +1,8 @@
 // RUN: %check_clang_tidy -std=c++23-or-later %s malterlib-actor-phase %t -- -config="{CheckOptions: {malterlib.OptionsFile: '%S/Inputs/ClangTidyOptions.yaml', malterlib-actor-phase.KeptConstParameters: true}}" -- -I %S/Inputs
 
 // DMibStaticStorage on the names a library passes around (a file or function name): (a) what a parameter declared so
-// designates has static storage and never ends, so keeping it in a member or variable declared so, or returning it from a
-// function whose result is declared so, is no lifetime question; kept anywhere else it still is. (b) A view of a static
+// designates has static storage and never ends, so keeping it, in whatever member or variable, or returning it, is no
+// lifetime question (R110). (b) A view of a static
 // pointer given to a parameter that may change it (a forwarding reference bound to the pointer) still is "given where what
 // it is set to can't be told": the declaration decides, so a formatter that only reads takes the value by value or by
 // reference to const. (c) A pointer to a function with a DMibStaticStorage parameter: the pointer type's own parameter
@@ -20,15 +20,13 @@ struct CViolation
 };
 struct CNotStatic
 {
-	CNotStatic(DMibStaticStorage char const *_pFile) : mp_pFile(_pFile) // W: a member not declared so keeps it
-// CHECK-MESSAGES: :[[@LINE-1]]:62: warning: '_pFile' is given by pointer to const, which callers trust not to be kept beyond the {{.*}}
+	CNotStatic(DMibStaticStorage char const *_pFile) : mp_pFile(_pFile) // C: static storage never ends, wherever it is kept (R110)
 	{
 	}
 	char const *mp_pFile = nullptr;
 };
 DMibStaticStorage char const *fg_Name(DMibStaticStorage char const *_pFile) { return _pFile; } // C: returned from a function whose result is declared so
-char const *fg_Returned(DMibStaticStorage char const *_pFile) { return _pFile; } // W: returned from a function that doesn't say so
-// CHECK-MESSAGES: :[[@LINE-1]]:72: warning: '_pFile' is given by pointer to const, which callers trust not to be kept beyond the {{.*}}
+char const *fg_Returned(DMibStaticStorage char const *_pFile) { return _pFile; } // C: static storage never ends, wherever it is kept (R110)
 template <typename tf_CType>
 void fg_FormatAny(tf_CType &&_Value);
 void fg_FormatConst(char const *const &_pValue);
@@ -103,8 +101,7 @@ void fg_StoreThrough(unsigned char *_pMemory, DMibStaticStorage char const *_pFi
 {
 	CPreBlock *pPreBlock = (CPreBlock *)(_pMemory + 16);
 	pPreBlock->m_pFile = _pFile; // C: a member declared so of an object made from raw memory
-	pPreBlock->m_pPlain = _pFile; // W: a member that isn't
-// CHECK-MESSAGES: :[[@LINE-1]]:24: warning: '_pFile' is given by pointer to const, which callers trust not to be kept beyond the {{.*}}
+	pPreBlock->m_pPlain = _pFile; // C: static storage never ends, wherever it is kept (R110)
 }
 void fg_StoreDirect(CPreBlock *_pBlock, DMibStaticStorage char const *_pFile)
 {

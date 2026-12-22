@@ -453,7 +453,8 @@ bool staticParametersCarried(const FunctionDecl *Function, const Expr *Site,
   const llvm::SmallVector<const ParmVarDecl *, 4> Declared =
       declaredPointerParameters(dyn_cast_or_null<ValueDecl>(Conversion.Receiver));
   for (unsigned i = 0; i < Function->getNumParams(); ++i)
-    if (staticStorageOfDeclaration(Function->getParamDecl(i)) &&
+    if ((staticStorageOfDeclaration(Function->getParamDecl(i)) ||
+         staticStorageArray(Function->getParamDecl(i))) &&
         !(i < Declared.size() &&
           declaresAnnotation(Declared[i], AnnotationStaticStorage)))
       return false;
@@ -1520,14 +1521,18 @@ void ActorPhaseCheck::check(const MatchFinder::MatchResult &Result) {
       for (unsigned iParameter = 0;
            iParameter < Override->getNumParams() &&
            iParameter < Overridden->getNumParams();
-           ++iParameter)
-        if (staticStorageOfDeclaration(Overridden->getParamDecl(iParameter)) !=
-            staticStorageOfDeclaration(Override->getParamDecl(iParameter)))
+           ++iParameter) {
+        auto Static = [&](const FunctionDecl *Of) {
+          return staticStorageOfDeclaration(Of->getParamDecl(iParameter)) ||
+                 staticStorageArray(Of->getParamDecl(iParameter));
+        };
+        if (Static(Overridden) != Static(Override))
           diag(Override->getParamDecl(iParameter)->getLocation(),
                "%0 of %1 isn't declared to point to what has static storage "
                "duration (DMibStaticStorage) as the same parameter of %2, "
                "which it overrides, is; declare them the same")
               << Override->getParamDecl(iParameter) << Override << Overridden;
+      }
     }
     for (const CXXMethodDecl *Overridden :
          snapshotOf(Override->overridden_methods()))
@@ -1610,7 +1615,7 @@ void ActorPhaseCheck::check(const MatchFinder::MatchResult &Result) {
   auto ReportStaticMisuse = [&](const DeclaratorDecl *Declared,
                                 const DeclaratorDecl *Written) {
     if (!staticStorageStated(Declared) || !staticStorageMisuse(Declared) ||
-        staticStorageSlotReference(Declared) ||
+        staticStorageSlotReference(Declared) || staticStorageArray(Declared) ||
         llvm::none_of(Declared->specific_attrs<AnnotateAttr>(),
                       [](const AnnotateAttr *Attribute) {
                         return Attribute->getAnnotation() ==
@@ -1646,11 +1651,14 @@ void ActorPhaseCheck::check(const MatchFinder::MatchResult &Result) {
     // Not where the annotation is a misuse, credited nowhere.
     // (`T *_Atomic` is as indeterminate as a pointer; `std::atomic<T *>` is
     // made null.)
+    // (Nor are the elements of an array declared DMibStaticStorage.)
+    const bool bArray = staticStorageArray(Declared);
     if (Type.isNull() ||
-        !(Type->isPointerType() || Type->getAs<AtomicType>()) ||
+        !(Type->isPointerType() || Type->getAs<AtomicType>() || bArray) ||
         (!staticStorageStated(Declared) && !entriesOfName(Declared) &&
          !creditedEntryCleared(Declared)) ||
-        (staticStorageStated(Declared) && staticStorageMisuse(Declared)))
+        (staticStorageStated(Declared) && staticStorageMisuse(Declared) &&
+         !bArray))
       return;
     const unsigned Which = staticStorageStated(Declared) ? 0 : 1;
     const llvm::StringRef Name =
@@ -2120,7 +2128,8 @@ void ActorPhaseCheck::check(const MatchFinder::MatchResult &Result) {
       // DMibStaticStorage where it is a misuse, credited nowhere (a
       // reference to an annotated slot is no misuse).
       if (staticStorageStated(Declared) && staticStorageMisuse(Declared) &&
-          !staticStorageSlotReference(Declared)) {
+          !staticStorageSlotReference(Declared) &&
+          !staticStorageArray(Declared)) {
         if (staticStorageOnActorReference(Declared))
           diag(Declared->getLocation(),
                "%0 is declared to point to what has static storage duration "
@@ -2301,7 +2310,8 @@ void ActorPhaseCheck::check(const MatchFinder::MatchResult &Result) {
     const bool Fixed = !Flag && !Entries && isFixedField(Field);
     const bool EntriesOfField =
         !Flag && !Entries && !Field->getType()->isReferenceType() &&
-        (entriesOfDeclaration(Field) || staticStorageOfDeclaration(Field));
+        (entriesOfDeclaration(Field) || staticStorageOfDeclaration(Field) ||
+         staticStorageArray(Field));
     // Of a member a pointer is declared to be cleared with the entries of
     // (DMibActorEntryCleared): through a pointer to it that isn't to const,
     // entries can be removed where nothing sees it; a removal whose clearing
@@ -2661,7 +2671,7 @@ void ActorPhaseCheck::reportVerificationAt(const CVerifyFinding &Finding,
           << Declared;
     return;
   }
-  if (staticStorageOfDeclaration(Declared)) {
+  if (staticStorageOfDeclaration(Declared) || staticStorageArray(Declared)) {
     if (Function)
       diag(Loc, "%0 is declared to give what has static storage duration "
                 "(DMibStaticStorage), but what it returns here may not; "
@@ -2673,7 +2683,8 @@ void ActorPhaseCheck::reportVerificationAt(const CVerifyFinding &Finding,
                 "storage duration (DMibStaticStorage), but what is given to it "
                 "here may not; give it only what a variable of static storage "
                 "duration is, or null")
-          << Declared << Type->isReferenceType();
+          << Declared
+          << (Type->isReferenceType() && !staticStorageArray(Declared));
     else
       diag(Loc, "%0 is declared to point to what has static storage duration "
                 "(DMibStaticStorage), but is changed or given here where what "
@@ -2804,7 +2815,8 @@ void ActorPhaseCheck::runNewEngine(ASTContext &Context) {
           return true;
         default:
           return staticStorageOfDeclaration(Finding.Declared) ||
-                 staticStorageSlotReference(Finding.Declared);
+                 staticStorageSlotReference(Finding.Declared) ||
+                 staticStorageArray(Finding.Declared);
         }
       },
       // The phase rule's own test, asked by the entries rule (CONTRACTS.md

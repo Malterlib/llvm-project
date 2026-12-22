@@ -250,6 +250,19 @@ bool isCaptureMember(const CPlace &Place) {
           Place.Path.back().Kind == EStep::Field);
 }
 
+const Decl *staticArrayOf(const CPlace &Place) {
+  size_t Size = Place.Path.size();
+  while (Size && Place.Path[Size - 1].Kind == EStep::Element)
+    --Size;
+  const Decl *Array =
+      Size == 0 ? Place.Root == ERoot::ParamReferent ? Place.anchorDecl()
+                                                     : nullptr
+      : Place.Path[Size - 1].Kind == EStep::Field
+          ? Place.Path[Size - 1].Declaration
+          : nullptr;
+  return staticStorageArray(Array) ? Array : nullptr;
+}
+
 const Decl *declarationNamed(const CPlace &Place) {
   if (Place.Path.empty()) {
     switch (Place.Root) {
@@ -288,7 +301,9 @@ const Decl *declarationNamed(const CPlace &Place) {
       Collection.Path.pop_back();
       return declarationNamed(Collection);
     }
-    return nullptr;
+    // An element of an array of pointers declared so is a slot declared so,
+    // named by the array.
+    return staticArrayOf(Place);
   case EStep::Base:
   case EStep::Deref:
   case EStep::Any:

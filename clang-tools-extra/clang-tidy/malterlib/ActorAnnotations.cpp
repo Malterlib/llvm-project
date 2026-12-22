@@ -1737,6 +1737,27 @@ bool staticStorageMisuse(const Decl *D) {
          (isa<FunctionDecl>(D) || atomicPointerType(Type).isNull());
 }
 
+bool staticStorageArray(const Decl *D) {
+  if (!isa_and_nonnull<FieldDecl, ParmVarDecl>(D) || !staticStorageStated(D) ||
+      staticStorageOnActorReference(D))
+    return false;
+  if (const auto *Field = dyn_cast<FieldDecl>(D))
+    for (const RecordDecl *Record = Field->getParent(); Record;
+         Record = Record->isAnonymousStructOrUnion()
+                      ? dyn_cast<RecordDecl>(Record->getParent())
+                      : nullptr)
+      if (Record->isUnion())
+        return false;
+  QualType Type = cast<ValueDecl>(D)->getType();
+  if (isa<ParmVarDecl>(D)) {
+    if (!Type->isLValueReferenceType())
+      return false;
+    Type = Type.getNonReferenceType();
+  }
+  return Type->isArrayType() &&
+         D->getASTContext().getBaseElementType(Type)->isPointerType();
+}
+
 bool staticStorageSlotReference(const Decl *D) {
   if (!isa_and_nonnull<ParmVarDecl>(D) || !staticStorageStated(D) ||
       staticStorageOnActorReference(D))
@@ -1753,7 +1774,10 @@ bool staticStorageSlotReference(const Decl *D) {
 bool staticStorageOfDeclaration(const Decl *D) {
   // (Of a parameter of an instantiation of a forwarding function: the
   // declaration of what it is forwarded to, forwardedKeeping.)
-  return (staticStorageStated(D) && !staticStorageMisuse(D)) ||
+  // An array of pointers declared so speaks of what its elements point to, not
+  // of itself.
+  return (staticStorageStated(D) && !staticStorageMisuse(D) &&
+          !staticStorageArray(D)) ||
          forwardsStaticStorage(D);
 }
 

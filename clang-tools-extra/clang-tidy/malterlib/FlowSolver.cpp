@@ -1276,8 +1276,19 @@ void CFlowSolver::CImpl::namedDeclarations(
       // nothing.
       namedDeclarations(Defining.Target, Out, Seen);
       break;
+    // An element of an array of pointers declared so (staticStorageArray).
+    case EOp::Element: {
+      if (Defining.Target.Kind == EOperand::Place) {
+        Add(staticArrayOf(IR.Places[Defining.Target.Id]));
+        break;
+      }
+      llvm::SmallVector<const Decl *, 2> Arrays;
+      namedDeclarations(Defining.Target, Arrays, Seen);
+      for (const Decl *Array : Arrays)
+        Add(staticStorageArray(Array) ? Array : nullptr);
+      break;
+    }
     case EOp::Base:
-    case EOp::Element:
     case EOp::Load:
     case EOp::Call:
       Add(nullptr);

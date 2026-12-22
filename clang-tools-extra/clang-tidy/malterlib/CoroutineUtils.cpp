@@ -12697,7 +12697,13 @@ std::optional<CNotStatic> deeplyStatic(QualType Type, ASTContext &Context) {
       if (Element->isFunctionPointerType() ||
           Element->isMemberFunctionPointerType())
         continue;
-      // A pointer or reference member declared so, not an array of them.
+      // An array of pointers declared so, each element as one.
+      if (staticStorageArray(Field)) {
+        if (std::optional<CNotStatic> Found = Pointee(Element, Field, Record))
+          return Found;
+        continue;
+      }
+      // A pointer or reference member declared so.
       if ((FieldType->isPointerType() || FieldType->isReferenceType()) &&
           !FieldType->isMemberPointerType()) {
         if (!staticStorageOfDeclaration(Field))
@@ -13041,6 +13047,11 @@ bool cantRefer(QualType Type, const ASTContext &Context) {
           !FieldType->isFunctionPointerType() &&
           staticStorageOfDeclaration(Field)) {
         if (!staticPointee(FieldType, Context))
+          return false;
+        continue;
+      }
+      if (staticStorageArray(Field)) {
+        if (!staticPointee(Context.getBaseElementType(FieldType), Context))
           return false;
         continue;
       }
@@ -14309,6 +14320,15 @@ static EStatic loadedStatic(const Expr *Loaded, ASTContext &Context, int Depth) 
       return loadedStatic(Address->getSubExpr(), Context, Depth + 1);
   if (const auto *Member = dyn_cast<MemberExpr>(Loaded))
     return staticStorageAt(Member, Context) ? EStatic::Static : EStatic::None;
+  // An element of an array of pointers declared so.
+  if (const Expr *Array = Loaded; isa<ArraySubscriptExpr>(Array)) {
+    while (const auto *Element = dyn_cast<ArraySubscriptExpr>(Array))
+      Array = Element->getBase()->IgnoreParenImpCasts();
+    return staticStorageArray(namedAt(Array, Context)) &&
+                   !beforeItsValue(Array, Context)
+               ? EStatic::Static
+               : EStatic::None;
+  }
   const auto *Ref = dyn_cast<DeclRefExpr>(Loaded);
   if (!Ref)
     return EStatic::None;

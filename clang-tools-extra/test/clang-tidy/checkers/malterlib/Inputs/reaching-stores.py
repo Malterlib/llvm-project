@@ -1,7 +1,10 @@
 #!/usr/bin/env python3
-# reaching-stores.py SHAPE COUNT: prints a file whose one function has COUNT conditional stores and reads of a local in a
-# loop, with a store of something unproven after it (stores), the same with that store in the loop (bad), COUNT locals each
-# given the next one's value in a loop (chain), or COUNT stores and reads of an entry (entries).
+# reaching-stores.py SHAPE COUNT: prints a file whose one function has
+# stores: COUNT conditional stores and reads of a local in a loop, then a store of something unproven
+# bad: the same with such a store in the loop
+# chain: COUNT locals, each given the next one's value in a loop
+# entries: COUNT stores and reads of an entry in a loop
+# arrays: a local array of COUNT elements given COUNT times, small ones, and a pointer to an array's elements set and read
 import sys
 
 Shape, Count = sys.argv[1], int(sys.argv[2])
@@ -15,6 +18,18 @@ if Shape == 'entries':
 	for i in range(Count):
 		print('if (fg_B()) v = mp_M.f_FindEqual(%d); fp_Need(v);' % i)
 	print('} v = _p; fp_Need(v); } };')
+elif Shape == 'arrays':
+	print('void fg_Take(DMibStaticStorage TV const (&_a)[2]); void fg_Big(DMibStaticStorage TV const (&_a)[%d]);' % Count)
+	print('struct CN { DMibStaticStorage TV m_a[2] = {}; }; void f(TV p, CN const &_n) {')
+	for i in range(Count // 16):
+		print('{ TV a[] = {&gc_C, &gc_C}; fg_Take(a); }')
+	print('TV b[] = {%s};' % ', '.join(['&gc_C'] * Count))
+	for i in range(Count):
+		print('fg_Big(b);')
+	print('TV const *q = _n.m_a;')
+	for i in range(Count):
+		print('if (fg_B()) q = _n.m_a + 1; fg_Need(*q);')
+	print('TV c[] = {&gc_C, p}; fg_Take(c); }')
 elif Shape == 'chain':
 	print('void f(TV p) {')
 	print(' '.join('TV v%d = p;' % i for i in range(Count + 1)))

@@ -758,6 +758,15 @@ CStep CTypeSummary::CImpl::referStep(QualType Type) {
   }
   for (const FieldDecl *Field : Class->fields()) {
     const QualType FieldType = Field->getType();
+    if (staticStorageArray(Field)) {
+      const QualType To =
+          Context.getBaseElementType(FieldType)->getPointeeType();
+      if (!To.isConstQualified())
+        return leaf(true, "a member declared DMibStaticStorage that points "
+                          "to what isn't const");
+      Step.Next.push_back(To);
+      continue;
+    }
     if ((FieldType->isPointerType() || FieldType->isReferenceType()) &&
         !FieldType->isFunctionPointerType() &&
         !FieldType->isFunctionReferenceType() &&
@@ -816,6 +825,14 @@ CStep CTypeSummary::CImpl::staticStep(QualType Type) {
     if (Field->isMutable() && !FieldType->isArithmeticType() &&
         !FieldType->isEnumeralType())
       return leaf(false, Member + ": a mutable member");
+    if (staticStorageArray(Field)) {
+      const QualType To =
+          Context.getBaseElementType(FieldType)->getPointeeType();
+      if (!To.isConstQualified())
+        return leaf(false, Member + ": DMibStaticStorage to what isn't const");
+      Step.Next.push_back(To);
+      continue;
+    }
     if (FieldType->isPointerType() || FieldType->isReferenceType() ||
         FieldType->isMemberPointerType()) {
       if (FieldType->isFunctionPointerType() ||

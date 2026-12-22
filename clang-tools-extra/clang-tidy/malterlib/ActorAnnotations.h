@@ -769,6 +769,14 @@ bool staticStorageOnActorReference(const Decl *D);
 /// actor (staticStorageOnActorReference).
 bool staticStorageMisuse(const Decl *D);
 
+/// Whether \p D is an ARRAY of pointers declared `DMibStaticStorage`: a
+/// member, or a parameter that is a reference to one (R110). What EACH ELEMENT
+/// points to has static storage; the array itself is where it is, so
+/// staticStorageOfDeclaration, which says what a value designates, is false of
+/// it, and no misuse is reported. An element is a slot declared so: named by
+/// the array (declarationNamed).
+bool staticStorageArray(const Decl *D);
+
 /// The pointer type an atomic pointer \p Type holds (`std::atomic<T *>`,
 /// `T *_Atomic`), with \p Type's own qualifiers; null of any other type. Such
 /// an object is a pointer slot, and may be declared as one: its loads, stores
