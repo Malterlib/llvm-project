@@ -1103,6 +1103,18 @@ private:
     CProofs Seen;
     return proven(Operand, S, Seen);
   }
+  /// Whether \p Operand, a reference's referent or its address, is provably
+  /// made from null.
+  bool refersToNull(const COperand &Operand, CState &S);
+  /// Whether each store that reaches the load of the tracked local \p Loaded
+  /// at \p At is \p Proven (DEFINITION-2 2.1.2): what it holds there, whatever
+  /// is stored into it elsewhere (threadLocalReaching's pass; of a local not
+  /// every store of which is proven).
+  bool reachingProven(const COperand &Loaded,
+                      std::pair<unsigned, unsigned> At,
+                      llvm::function_ref<bool(const COperand &)> Proven);
+  /// The state of the instruction being visited.
+  CState *CurrentState = nullptr;
   /// What reading the place(s) \p Designated designates gives, proven: the
   /// declarations it names, each annotated so (a load source), and each
   /// place having its value; or, of a temporary of the same full expression
@@ -3158,14 +3170,70 @@ void CVerification::report(CRowFinding::EKind Kind,
   Report(Finding);
 }
 
+/// Whether \p Declared, or a function's result, is a reference to an object
+/// (not one to a slot, which refers to the pointer itself).
+static bool refersToObject(const NamedDecl *Declared) {
+  const Decl *Of = declaredAs(Declared);
+  QualType Type;
+  if (const auto *Function = dyn_cast_or_null<FunctionDecl>(Of))
+    Type = Function->getReturnType();
+  else if (const auto *Value = dyn_cast_or_null<ValueDecl>(Of))
+    Type = Value->getType();
+  return !Type.isNull() && Type->isReferenceType() &&
+         !Type.getNonReferenceType()->isPointerType() &&
+         !staticStorageSlotReference(Of);
+}
+
 void CVerification::prove(EAnnotation Annotation, bool bProven,
                           const CInstruction &Instruction, unsigned iOperand,
                           const NamedDecl *Declared) {
+  // Null proves a pointer, never a reference made from it (DEFINITION-2
+  // 6.1.1): a reference refers to an object.
+  if (bProven && CurrentState &&
+      (Annotation == EAnnotation::StaticStorage ||
+       Annotation == EAnnotation::ActorEntriesOf) &&
+      iOperand < Instruction.Operands.size() && refersToObject(Declared) &&
+      refersToNull(Instruction.Operands[iOperand], *CurrentState))
+    bProven = false;
   // A declaration may carry another rule's annotation too: the finding is
   // of the row that asks.
   if (!bProven)
     report(CRowFinding::EKind::Unproven, Instruction, iOperand, Declared,
            Annotation);
+}
+
+bool CVerification::refersToNull(const COperand &Operand, CState &S) {
+  if (Operand.Kind == EOperand::Null)
+    return true;
+  if (Operand.Kind != EOperand::Register)
+    return false;
+  if (const CValue Reaching = Solver.valueOf(S, Operand);
+      !Reaching.Targets.empty() && !Reaching.bStale)
+    return llvm::all_of(Reaching.Targets, [](const CTarget Target) {
+      return Target.kind() == ETarget::Null;
+    });
+  const CInstruction *Made = definition(Operand);
+  return Made && (Made->Op == EOp::Addr || Made->Op == EOp::Deref) &&
+         refersToNull(Made->Target, S);
+}
+
+bool CVerification::reachingProven(
+    const COperand &Loaded, std::pair<unsigned, unsigned> At,
+    llvm::function_ref<bool(const COperand &)> Proven) {
+  if (Loaded.Kind != EOperand::Place)
+    return false;
+  storesByPlace();
+  if (!threadLocalTracked(Loaded.Id))
+    return false;
+  llvm::SmallVector<const CInstruction *, 4> Stores;
+  reachingStores(Loaded.Id, At, Stores);
+  // (On a way without a store it has no value; on an exceptional one, what
+  // reaches isn't told: every store counts, which the caller asked.)
+  return !Stores.empty() && !llvm::is_contained(Stores, ReachingEntry) &&
+         !llvm::is_contained(Stores, ReachingAll) &&
+         llvm::all_of(Stores, [&](const CInstruction *Each) {
+           return Proven(Each->Operands[0]);
+         });
 }
 
 bool CVerification::proven(const COperand &Operand, CState &S,
@@ -3206,7 +3274,11 @@ bool CVerification::proven(const COperand &Operand, CState &S,
     bool bProven = false;
     switch (Made.Op) {
     case EOp::Load:
-      bProven = loadProven(Made.Target, S, Seen);
+      bProven = loadProven(Made.Target, S, Seen) ||
+                reachingProven(Made.Target, {Block, Index},
+                               [&](const COperand &Stored) {
+                                 return proven(Stored, S, Seen);
+                               });
       break;
     case EOp::Field:
       // Containment: a member that isn't a reference (of a member pointer,
@@ -12837,7 +12909,11 @@ bool CVerification::entryProven(const COperand &Operand, CState &S,
     bool bProven = false;
     switch (Made.Op) {
     case EOp::Load:
-      bProven = entryLoaded(Made.Target, S, Expected, Seen);
+      bProven = entryLoaded(Made.Target, S, Expected, Seen) ||
+                reachingProven(Made.Target, {Block, Index},
+                               [&](const COperand &Stored) {
+                                 return entryProven(Stored, S, Expected, Seen);
+                               });
       break;
     case EOp::Addr:
       bProven = entryDesignated(Made.Target, S, Expected, Seen);
@@ -13308,7 +13384,8 @@ CVerification::argumentOf(QualType Parameter, const COperand &Operand,
           bPointer ? (Parameter->isReferenceType()
                           ? entryLoaded(Designated, S, Expected, Seen)
                           : entryProven(Operand, S, Expected, Seen))
-                   : entryDesignated(Designated, S, Expected, Seen);
+                   : entryDesignated(Designated, S, Expected, Seen) &&
+                         !refersToNull(Designated, S);
       return Judged;
     }
   }
@@ -13321,7 +13398,8 @@ CVerification::argumentOf(QualType Parameter, const COperand &Operand,
     Judged.bProven = entryLoaded(Designated, S, Expected, Seen);
   } else if (Parameter->isReferenceType() && ElementOf(Referent)) {
     Judged.bAsked = true;
-    Judged.bProven = entryDesignated(Designated, S, Expected, Seen);
+    Judged.bProven = entryDesignated(Designated, S, Expected, Seen) &&
+                     !refersToNull(Designated, S);
   } else if (Referent->isPointerType() ||
              ((Referent->isRecordType() || Referent->isArrayType()) &&
               (isIteratorType(Referent) ||
@@ -23892,6 +23970,8 @@ void CVerification::judgeRootWithoutInstructions() {
 void CVerification::visit(unsigned Block, unsigned Index, CState &S) {
   CurrentBlock = Block;
   CurrentIndex = Index;
+  CurrentState = &S;
+  const llvm::scope_exit NoState([&] { CurrentState = nullptr; });
   const CInstruction &Instruction = IR.Blocks[Block].Instructions[Index];
   collectionParts(Instruction, S);
   if (Credits && Credits->bListViews) {

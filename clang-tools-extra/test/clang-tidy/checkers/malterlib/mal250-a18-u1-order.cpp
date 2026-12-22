@@ -27,7 +27,6 @@ int o2() { int L = 0; int const *p = &gc_X; return fg_NeedI(p) + [&] { p = &L; r
 void o3() { int L = 0; int const *p = &gc_X; CR r(fg_NeedI(p), (p = &L, 0)); (void)r; } // B
 // CHECK-MESSAGES: :[[@LINE-1]]:60: warning: '_p' is declared to point to what has static storage duration (DMibStaticStorage), but what is given to it here may{{.*}}
 void o3b() { int L = 0; int const *p = &gc_X; CR r{fg_NeedI(p), (p = &L, 0)}; (void)r; } // C braces are sequenced
-// CHECK-MESSAGES: :[[@LINE-1]]:61: warning: '_p' is declared to point to what has static storage duration (DMibStaticStorage), but what is given to it here may{{.*}}
 // o4: the argument is the pointer itself, given to an annotated parameter; the other argument sets it
 void o4() { int L = 0; int const *p = &gc_X; (void)fg_MakeN(p, (p = &L, 0)); } // B
 // CHECK-MESSAGES: :[[@LINE-1]]:61: warning: '_p' is declared to point to what has static storage duration (DMibStaticStorage), but what is given to it here may{{.*}}
@@ -48,7 +47,6 @@ void o9() { int L = 0; int const *p = &gc_X; int const *q = nullptr; (fg_NeedI(p
 // CHECK-MESSAGES: :[[@LINE-1]]:80: warning: '_p' is declared to point to what has static storage duration (DMibStaticStorage), but what is given to it here may{{.*}}
 // o10: aggregate member initialization by parentheses (sequenced left to right: C++20 paren-init is sequenced)
 void o10() { int L = 0; int const *p = &gc_X; CN n(p, (p = &L, 0)); (void)n; } // C
-// CHECK-MESSAGES: :[[@LINE-1]]:52: warning: 'm_p' is declared to point to what has static storage duration (DMibStaticStorage), but what is given to it here ma{{.*}}
 // o11: an annotated field given by a designated initializer after an argument that sets p
 void o11() { int L = 0; int const *p = &gc_X; fg_Three(nullptr, fg_NeedI(p) + [&] { p = &L; return 0; }()); } // B
 // CHECK-MESSAGES: :[[@LINE-1]]:74: warning: '_p' is declared to point to what has static storage duration (DMibStaticStorage), but what is given to it here may{{.*}}

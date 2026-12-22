@@ -606,7 +606,8 @@ pointer not being what the annotation says. What is put into an
 annotated declaration must be proven, by these lines only; only parentheses
 and implicit no-op conversions are looked through on the way into a proof:
 
-- null (a null pointer constant, a value-initialized pointer);
+- null (a null pointer constant, a value-initialized pointer): a proof of a
+  pointer, never of a reference made from it (``*p`` of a ``p`` that is null);
 - of ``DMibActorEntriesOf``: an entry of ``Member`` on the destination's object
   path obtained here, from an accessor of ``Member`` (recognised by its
   declared result, a pointer or a reference to the element type or an iterator
@@ -650,8 +651,8 @@ and implicit no-op conversions are looked through on the way into a proof:
   slot and may be declared as one: ``store``, an assignment and the ``__atomic``
   and ``__c11_atomic`` stores are stores into it, ``load``, a conversion and the
   builtin loads load it, an exchange is a store that gives what it held, and a
-  comparing exchange leaves in each place what it held or what it is given; its
-  arithmetic is a call like any other)
+  comparing exchange is a store into it, or one of what it held into the
+  expected value; a step of it is a step of a pointer)
 - the loaded value of a declaration annotated alike (of
   ``DMibActorEntriesOf``: a member on that path, or a parameter of a member
   function whose ``this`` is that path), and the result of a call of a

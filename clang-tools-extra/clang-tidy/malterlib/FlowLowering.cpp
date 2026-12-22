@@ -590,9 +590,19 @@ private:
   /// What an operation of an atomic pointer (atomicPointerType) does to the
   /// slot \p Slot, as the plain accesses it stands for: a store, a load, an
   /// exchange (a load, then a store).
-  enum class EAtomic : uint8_t { Load, Store, Exchange, CompareExchange };
+  enum class EAtomic : uint8_t {
+    Load,
+    Store,
+    Exchange,
+    CompareExchange,
+    /// A step by \p Value, a number: what the slot held, or (StepNew) what it
+    /// holds after.
+    StepOld,
+    StepNew,
+  };
   /// \p Value: what is stored. \p Expected, of a comparison: the place of the
-  /// expected value, which holds after it what it held or what the slot did.
+  /// expected value. A comparing exchange branches: the slot is given the value,
+  /// or the expected value what the slot held.
   COperand atomicSlot(unsigned Ctx, const Expr *E, EAtomic Kind, COperand Slot,
                       COperand Value, COperand Expected);
   /// A call of a member function or operator of a `std::atomic<T *>` lowered so;
@@ -6959,7 +6969,8 @@ COperand CLowering::of(unsigned Ctx, const UnaryOperator *S) {
   case UO_PostDec: {
     const COperand Old = load(Ctx, S, Value);
     const COperand New =
-        Operand->getType()->isPointerType()
+        Operand->getType()->isPointerType() ||
+                !atomicPointerType(Operand->getType()).isNull()
             ? COperand{EOperand::Register,
                        emitResult(EOp::PtrAdd, Ctx, S, false, {},
                                   {Old, {EOperand::Number}})}
@@ -7016,7 +7027,8 @@ COperand CLowering::of(unsigned Ctx, const BinaryOperator *S) {
     const COperand Value = valueOf(Ctx, Right);
     const COperand Old = load(Ctx, S, Place);
     COperand New;
-    if (Left->getType()->isPointerType() &&
+    if ((Left->getType()->isPointerType() ||
+         !atomicPointerType(Left->getType()).isNull()) &&
         (S->getOpcode() == BO_AddAssign || S->getOpcode() == BO_SubAssign)) {
       New = {EOperand::Register,
              emitResult(EOp::PtrAdd, Ctx, S, false, {}, {Old, Value})};
@@ -7343,19 +7355,30 @@ COperand CLowering::atomicSlot(unsigned Ctx, const Expr *E, EAtomic Kind,
     return Held;
   }
   case EAtomic::CompareExchange: {
-    // One of the two stores is made: each place holds after it what it held or
-    // what it is given.
-    auto Either = [&](COperand Place, COperand Held, COperand Given) {
-      const COperand Joined = {
-          EOperand::Register,
-          emitResult(EOp::Move, Ctx, E, false, {}, {Held, Given})};
-      store(Ctx, E, Place, Joined, EStore::Assign);
-    };
     const COperand Held = load(Ctx, E, Slot);
+    const unsigned Exchanged = IR.block();
+    const unsigned Differed = IR.block();
+    const unsigned After = IR.block();
+    endWith({{Exchanged, EEdge::Normal}, {Differed, EEdge::Normal}});
+    Current = Exchanged;
+    store(Ctx, E, Slot, Value, EStore::Assign);
+    jump(After);
+    Current = Differed;
     if (Expected)
-      Either(Expected, load(Ctx, E, Expected), Held);
-    Either(Slot, Held, Value);
+      store(Ctx, E, Expected, Held, EStore::Assign);
+    jump(After);
+    Current = After;
     return compute(Ctx, E, {});
+  }
+  case EAtomic::StepOld:
+  case EAtomic::StepNew: {
+    const COperand Held = load(Ctx, E, Slot);
+    const COperand Stepped = {
+        EOperand::Register,
+        emitResult(EOp::PtrAdd, Ctx, E, false, {},
+                   {Held, Value ? Value : COperand{EOperand::Number}})};
+    store(Ctx, E, Slot, Stepped, EStore::Assign);
+    return Kind == EAtomic::StepNew ? Stepped : Held;
   }
   }
   llvm_unreachable("an atomic operation");
@@ -7394,6 +7417,22 @@ std::optional<COperand> CLowering::atomicCall(unsigned Ctx,
   };
   if (isa<CXXConversionDecl>(Method) || Name == "load")
     return atomicSlot(Ctx, E, EAtomic::Load, Slot(), {}, {});
+  // A step of the pointer, as of a plain slot; `++a`, `a += n` give what it
+  // holds then, `a++`, `a.fetch_add(n)` what it held.
+  const OverloadedOperatorKind Operator = Method->getOverloadedOperator();
+  if (Operator == OO_PlusPlus || Operator == OO_MinusMinus)
+    return atomicSlot(Ctx, E,
+                      Method->getNumParams() == 0 ? EAtomic::StepNew
+                                                  : EAtomic::StepOld,
+                      Slot(), {}, {});
+  if (Argument && (Operator == OO_PlusEqual || Operator == OO_MinusEqual ||
+                   Name == "fetch_add" || Name == "fetch_sub")) {
+    const COperand Place = Slot();
+    return atomicSlot(Ctx, E,
+                      Method->getIdentifier() ? EAtomic::StepOld
+                                              : EAtomic::StepNew,
+                      Place, valueOf(Ctx, Argument), {});
+  }
   if (!Argument || !Argument->getType()->isPointerType() ||
       Argument->isGLValue()) {
     // `compare_exchange_strong(Expected, pDesired)`: the expected value by
@@ -7424,7 +7463,7 @@ std::optional<COperand> CLowering::atomicCall(unsigned Ctx,
     atomicSlot(Ctx, E, EAtomic::Store, Place, Value, {});
     return Value;
   }
-  // (A step, a wait: a call of the library's function like any.)
+  // (A wait, a notification: a call of the library's function like any.)
   return std::nullopt;
 }
 
@@ -7474,7 +7513,17 @@ COperand CLowering::of(unsigned Ctx, const AtomicExpr *S) {
       return atomicSlot(Ctx, S, EAtomic::CompareExchange, Slot(),
                         load(Ctx, S, Pointed(S->getVal2())),
                         Pointed(S->getVal1()));
-    // Arithmetic on the pointer, and the other languages' forms: what can't
+    case AtomicExpr::AO__c11_atomic_fetch_add:
+    case AtomicExpr::AO__c11_atomic_fetch_sub:
+    case AtomicExpr::AO__atomic_fetch_add:
+    case AtomicExpr::AO__atomic_fetch_sub:
+      return atomicSlot(Ctx, S, EAtomic::StepOld, Slot(),
+                        valueOf(Ctx, S->getVal1()), {});
+    case AtomicExpr::AO__atomic_add_fetch:
+    case AtomicExpr::AO__atomic_sub_fetch:
+      return atomicSlot(Ctx, S, EAtomic::StepNew, Slot(),
+                        valueOf(Ctx, S->getVal1()), {});
+    // Arithmetic no pointer has, and the other languages' forms: what can't
     // be told, given its operands.
     default:
       break;
