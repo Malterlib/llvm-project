@@ -74,6 +74,10 @@ struct CFlowEvent {
 /// What \p Element is to the flow, a switch over every kind of CFG element.
 CFlowEvent eventOf(const CFGElement &Element);
 
+/// Whether an exception can leave \p Event: by a closed list of what can't, each
+/// kind by its declaration; what isn't told can.
+bool canThrow(const CFlowEvent &Event);
+
 /// The name of \p Kind, for what tests show.
 llvm::StringRef eventName(EEvent Kind);
 

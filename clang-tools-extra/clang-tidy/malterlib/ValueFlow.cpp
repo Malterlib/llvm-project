@@ -169,6 +169,235 @@ llvm::StringRef eventName(EEvent Kind) {
   return "";
 }
 
+/// Whether \p Type, of a function or what points to one, is declared not to
+/// throw; one whose specification isn't worked out isn't told.
+static bool declaredNothrow(QualType Type) {
+  if (Type->isFunctionPointerType() || Type->isMemberFunctionPointerType() ||
+      Type->isReferenceType())
+    Type = Type->getPointeeType();
+  const auto *Called = Type->getAs<FunctionProtoType>();
+  return Called && !isUnresolvedExceptionSpec(Called->getExceptionSpecType()) &&
+         Called->isNothrow();
+}
+
+/// Whether the destructor of \p Type, a class or an array of one, can throw: as
+/// it is declared, or one of a base or a member of a class whose destructor the
+/// compiler defines, or writes the specification of.
+static bool destructorCanThrow(QualType Type, int Depth = 0) {
+  const CXXRecordDecl *Class =
+      Type.getNonReferenceType()->getBaseElementTypeUnsafe()->getAsCXXRecordDecl();
+  if (!Class)
+    return false;
+  Class = Class->getDefinition();
+  if (!Class || Depth > 32)
+    return true;
+  if (Class->hasTrivialDestructor())
+    return false;
+  if (const CXXDestructorDecl *Destructor = Class->getDestructor())
+    if (const auto *Proto = Destructor->getType()->getAs<FunctionProtoType>();
+        Proto && !isUnresolvedExceptionSpec(Proto->getExceptionSpecType()))
+      return !Proto->isNothrow();
+  return llvm::any_of(Class->bases(),
+                      [&](const CXXBaseSpecifier &Base) {
+                        return destructorCanThrow(Base.getType(), Depth + 1);
+                      }) ||
+         llvm::any_of(Class->fields(), [&](const FieldDecl *Field) {
+           return !Field->getType()->isReferenceType() &&
+                  destructorCanThrow(Field->getType(), Depth + 1);
+         });
+}
+
+/// Whether \p S itself, not what its operands do, can throw: a closed list of
+/// what can't, by its kind; what isn't on it can.
+static bool statementCanThrow(const Stmt *S);
+
+/// Whether what \p S evaluates that is no element of its own in the graph, a
+/// default argument or a default member initializer, can throw.
+static bool defaultsCanThrow(const Stmt *S) {
+  if (stackNearlyExhausted())
+    return withStack([&] { return defaultsCanThrow(S); });
+  for (const Stmt *Child : S->children()) {
+    const Expr *Default = nullptr;
+    if (const auto *Argument = dyn_cast_or_null<CXXDefaultArgExpr>(Child))
+      Default = Argument->getExpr();
+    else if (const auto *Init = dyn_cast_or_null<CXXDefaultInitExpr>(Child))
+      Default = Init->getExpr();
+    if (!Default)
+      continue;
+    bool bCan = false;
+    forEachStmtOnce(Default, [&](const Stmt *Part) {
+      // (A closure made there doesn't run there.)
+      if (isa<LambdaExpr, BlockExpr>(Part))
+        return EWalk::Skip;
+      bCan = bCan || statementCanThrow(Part);
+      return bCan ? EWalk::Stop : EWalk::Descend;
+    });
+    if (bCan)
+      return true;
+  }
+  return false;
+}
+
+static bool statementCanThrow(const Stmt *S) {
+  if (defaultsCanThrow(S))
+    return true;
+  switch (S->getStmtClass()) {
+  // Calls, by the declaration of what they call.
+  case Stmt::CallExprClass:
+  case Stmt::CXXMemberCallExprClass:
+  case Stmt::CXXOperatorCallExprClass:
+  case Stmt::UserDefinedLiteralClass: {
+    const auto *Call = cast<CallExpr>(S);
+    if (isa<CXXPseudoDestructorExpr>(Call->getCallee()->IgnoreParens()))
+      return false;
+    if (const FunctionDecl *Callee = Call->getDirectCallee())
+      return isa<CXXDestructorDecl>(Callee)
+                 ? destructorCanThrow(cast<CXXDestructorDecl>(Callee)
+                                          ->getFunctionObjectParameterType())
+                 : !Callee->hasAttr<NoThrowAttr>() &&
+                       !declaredNothrow(Callee->getType());
+    return !declaredNothrow(Call->getCallee()->getType());
+  }
+  case Stmt::CXXConstructExprClass:
+  case Stmt::CXXTemporaryObjectExprClass: {
+    const CXXConstructorDecl *Constructor =
+        cast<CXXConstructExpr>(S)->getConstructor();
+    return !Constructor->isTrivial() && !declaredNothrow(Constructor->getType());
+  }
+  case Stmt::CXXDeleteExprClass: {
+    const auto *Delete = cast<CXXDeleteExpr>(S);
+    const FunctionDecl *Operator = Delete->getOperatorDelete();
+    return !Operator || !declaredNothrow(Operator->getType()) ||
+           destructorCanThrow(Delete->getDestroyedType());
+  }
+  case Stmt::CXXDynamicCastExprClass:
+    return cast<Expr>(S)->isGLValue();
+  // Names, literals and constants.
+  case Stmt::DeclRefExprClass:
+  case Stmt::MemberExprClass:
+  case Stmt::CXXThisExprClass:
+  case Stmt::IntegerLiteralClass:
+  case Stmt::FloatingLiteralClass:
+  case Stmt::FixedPointLiteralClass:
+  case Stmt::ImaginaryLiteralClass:
+  case Stmt::StringLiteralClass:
+  case Stmt::CharacterLiteralClass:
+  case Stmt::CXXBoolLiteralExprClass:
+  case Stmt::CXXNullPtrLiteralExprClass:
+  case Stmt::GNUNullExprClass:
+  case Stmt::PredefinedExprClass:
+  case Stmt::SourceLocExprClass:
+  case Stmt::AddrLabelExprClass:
+  case Stmt::UnaryExprOrTypeTraitExprClass:
+  case Stmt::OffsetOfExprClass:
+  case Stmt::CXXNoexceptExprClass:
+  case Stmt::TypeTraitExprClass:
+  case Stmt::ArrayTypeTraitExprClass:
+  case Stmt::ExpressionTraitExprClass:
+  case Stmt::SizeOfPackExprClass:
+  case Stmt::ConceptSpecializationExprClass:
+  case Stmt::RequiresExprClass:
+  case Stmt::ConstantExprClass:
+  // Built-in operations, and casts, whose conversion functions and
+  // constructors are statements of their own.
+  case Stmt::ParenExprClass:
+  case Stmt::UnaryOperatorClass:
+  case Stmt::BinaryOperatorClass:
+  case Stmt::CompoundAssignOperatorClass:
+  case Stmt::ConditionalOperatorClass:
+  case Stmt::BinaryConditionalOperatorClass:
+  case Stmt::ArraySubscriptExprClass:
+  case Stmt::ImplicitCastExprClass:
+  case Stmt::CStyleCastExprClass:
+  case Stmt::CXXFunctionalCastExprClass:
+  case Stmt::CXXStaticCastExprClass:
+  case Stmt::CXXReinterpretCastExprClass:
+  case Stmt::CXXConstCastExprClass:
+  case Stmt::BuiltinBitCastExprClass:
+  case Stmt::CXXRewrittenBinaryOperatorClass:
+  case Stmt::OpaqueValueExprClass:
+  case Stmt::SubstNonTypeTemplateParmExprClass:
+  case Stmt::AtomicExprClass:
+  case Stmt::ChooseExprClass:
+  case Stmt::GenericSelectionExprClass:
+  // What only holds or makes what its parts give.
+  case Stmt::InitListExprClass:
+  case Stmt::CXXParenListInitExprClass:
+  case Stmt::CompoundLiteralExprClass:
+  case Stmt::ImplicitValueInitExprClass:
+  case Stmt::CXXScalarValueInitExprClass:
+  case Stmt::ArrayInitLoopExprClass:
+  case Stmt::ArrayInitIndexExprClass:
+  case Stmt::MaterializeTemporaryExprClass:
+  case Stmt::CXXBindTemporaryExprClass:
+  case Stmt::ExprWithCleanupsClass:
+  case Stmt::CXXStdInitializerListExprClass:
+  case Stmt::LambdaExprClass:
+  case Stmt::StmtExprClass:
+  case Stmt::CXXPseudoDestructorExprClass:
+  // (Asked with what uses them, defaultsCanThrow.)
+  case Stmt::CXXDefaultArgExprClass:
+  case Stmt::CXXDefaultInitExprClass:
+  // Statements, whose parts are statements of their own.
+  case Stmt::DeclStmtClass:
+  case Stmt::ReturnStmtClass:
+  case Stmt::NullStmtClass:
+  case Stmt::CompoundStmtClass:
+  case Stmt::IfStmtClass:
+  case Stmt::SwitchStmtClass:
+  case Stmt::CaseStmtClass:
+  case Stmt::DefaultStmtClass:
+  case Stmt::WhileStmtClass:
+  case Stmt::DoStmtClass:
+  case Stmt::ForStmtClass:
+  case Stmt::CXXForRangeStmtClass:
+  case Stmt::GotoStmtClass:
+  case Stmt::IndirectGotoStmtClass:
+  case Stmt::LabelStmtClass:
+  case Stmt::BreakStmtClass:
+  case Stmt::ContinueStmtClass:
+  case Stmt::AttributedStmtClass:
+  case Stmt::CXXTryStmtClass:
+  case Stmt::CXXCatchStmtClass:
+    return false;
+  default:
+    return true;
+  }
+}
+
+bool canThrow(const CFlowEvent &Event) {
+  switch (Event.Kind) {
+  case EEvent::Statement:
+    return !Event.Statement || statementCanThrow(Event.Statement);
+  case EEvent::NewAllocator:
+  case EEvent::CleanupFunction:
+    return true;
+  // (What it is given is evaluated by elements of their own.)
+  case EEvent::Initializer:
+  case EEvent::LoopExit:
+  case EEvent::FullExpressionCleanup:
+  case EEvent::ScopeBegin:
+  case EEvent::ScopeEnd:
+  case EEvent::LifetimeEnds:
+    return false;
+  case EEvent::AutomaticDestructor:
+    return !Event.Variable || destructorCanThrow(Event.Variable->getType());
+  case EEvent::MemberDestructor:
+    return !Event.Field || destructorCanThrow(Event.Field->getType());
+  case EEvent::BaseDestructor:
+    return !Event.Base || destructorCanThrow(Event.Base->getType());
+  case EEvent::DeleteDestructor: {
+    const auto *Delete = dyn_cast_or_null<CXXDeleteExpr>(Event.Statement);
+    return !Delete || destructorCanThrow(Delete->getDestroyedType());
+  }
+  case EEvent::TemporaryDestructor: {
+    const auto *Made = dyn_cast_or_null<Expr>(Event.Statement);
+    return !Made || destructorCanThrow(Made->getType());
+  }
+  }
+  llvm_unreachable("an event of a kind that isn't listed");
+}
+
 std::unique_ptr<CFG> buildFlowGraph(const Decl *Owner, const Stmt *Body,
                                     ASTContext &Context) {
   if (!Body)
@@ -1653,7 +1882,9 @@ const CFlowOrder *CFlowCache::orderOf(const Decl *Owner, const Stmt *Body,
       llvm::BitVector InDispatch(Block->size());
       unsigned At = 0;
       for (const CFGElement &Element : *Block) {
-        if (inDispatchTry(Dispatch, Element, Context))
+        // Where an exception can leave the block for it.
+        if (inDispatchTry(Dispatch, Element, Context) &&
+            canThrow(eventOf(Element)))
           InDispatch.set(At);
         ++At;
       }
@@ -3515,7 +3746,8 @@ private:
   callsOf(const LambdaExpr *Lambda, llvm::ArrayRef<const Stmt *> Calls,
           const VarDecl *&Guard, bool *Escapes = nullptr,
           llvm::SmallVectorImpl<std::pair<unsigned, unsigned>> *Ends = nullptr,
-          llvm::DenseSet<const Stmt *> *Calling = nullptr) const;
+          llvm::DenseSet<const Stmt *> *Calling = nullptr,
+          llvm::DenseSet<const Stmt *> *Through = nullptr) const;
 
 public:
   // Whether the closure \p Lambda, made in the function, can run where it
@@ -4031,8 +4263,23 @@ void CLocalFlow::initialize() {
   // stays local, nor is replaced in a function object.
   llvm::DenseMap<const Stmt *, llvm::SmallVector<const LambdaExpr *, 1>>
       CapturedCalls;
+  // Whether the summary of each closure made here has what each other it
+  // captures leaves: that is only called in it, by a call told here.
+  bool bCapturedTold = true;
   for (const LambdaExpr *Lambda : Lambdas) {
     const CClosureUses &Uses = Cache.closureUses(Function, Body, Lambda, Context);
+    for (const CClosureSite &Site : Uses.Calls)
+      if (Site.Body != Body)
+        bCapturedTold =
+            bCapturedTold && Uses.bLocal && !Uses.bReplaced &&
+            Site.Kind == EClosureUse::Call &&
+            callOperatorsOf(Lambda).size() == 1 &&
+            llvm::any_of(Lambdas, [&](const LambdaExpr *In) {
+              return llvm::any_of(callOperatorsOf(In),
+                                  [&](const FunctionDecl *Operator) {
+                                    return Operator->getBody() == Site.Body;
+                                  });
+            });
     if (!Uses.bLocal || Uses.bReplaced)
       continue;
     for (const CClosureSite &Site : Uses.Calls)
@@ -4193,9 +4440,9 @@ void CLocalFlow::initialize() {
     const VarDecl *Guard = nullptr;
     bool Escapes = false;
     llvm::SmallVector<std::pair<unsigned, unsigned>, 2> GuardEnds;
-    llvm::DenseSet<const Stmt *> Calling;
+    llvm::DenseSet<const Stmt *> Calling, Through;
     const llvm::SmallVector<const Stmt *, 4> CallsOfIt =
-        callsOf(Lambda, Calls, Guard, &Escapes, &GuardEnds, &Calling);
+        callsOf(Lambda, Calls, Guard, &Escapes, &GuardEnds, &Calling, &Through);
     if (Guard || Escapes ||
         llvm::any_of(CallsOfIt, [&](const Stmt *Call) {
           return Positions.count(Call) && Reachable.test(Positions.find(Call)->second.first);
@@ -4230,6 +4477,10 @@ void CLocalFlow::initialize() {
           Calls = !Guard && !Escapes;
         }
       for (const CAssign &Each : *Runs) {
+        // What it leaves by an exception is what the closure called does with
+        // that: catches it, gives another value, or lets it through.
+        if (Each.Thrown && bCapturedTold && !Escapes && Through.contains(Call))
+          continue;
         CWrite Write{CWrite::EKind::Closure, It->second.first,
                      It->second.second, nullptr, Each.Target, Each.Value};
         Write.Definite = Calls && Each.Definite;
@@ -4318,13 +4569,15 @@ static bool guardMakerRuns(const CEffectIndex::CUse &Use) {
 // that is alive, and where it ends (endsOf), and what makes it, when that can
 // run it too (guardMakerRuns); else each that can run after it
 // is made, which the closure can be given to. In \p Calling, those that
-// call it itself (closureUses).
+// call it itself (closureUses), in \p Through those that run it only by calling
+// a closure that captures it.
 llvm::SmallVector<const Stmt *, 4>
 CLocalFlow::callsOf(
     const LambdaExpr *Lambda, llvm::ArrayRef<const Stmt *> Calls,
     const VarDecl *&Guard, bool *Escapes,
     llvm::SmallVectorImpl<std::pair<unsigned, unsigned>> *Ends,
-    llvm::DenseSet<const Stmt *> *Calling) const {
+    llvm::DenseSet<const Stmt *> *Calling,
+    llvm::DenseSet<const Stmt *> *Through) const {
   llvm::SmallVector<const Stmt *, 4> Direct;
   bool Anywhere = false;
   Guard = nullptr;
@@ -4355,6 +4608,7 @@ CLocalFlow::callsOf(
   // a guard's constructor can be taken as; a copy or a move of it, by where
   // that goes, a callable alias of it; any other, anywhere. Each value once.
   llvm::DenseSet<const Stmt *> Followed;
+  llvm::DenseSet<const Stmt *> ByOther, Itself;
   TCRecursive<void(const Stmt *, int)> Follow = [&](const Stmt *Value,
                                                       int Depth) {
     if (!Followed.insert(Value).second)
@@ -4381,6 +4635,7 @@ CLocalFlow::callsOf(
         if (Calling && Site.Kind == EClosureUse::Call && !Site.Through &&
             !Uses.bReplaced)
           Calling->insert(Site.Use.Parent);
+        (Site.Through ? ByOther : Itself).insert(Site.Use.Parent);
       }
     for (const CClosureSite &Site : Uses.Escapes) {
       // An escape without a use (the root outside a body) is given to no
@@ -4399,6 +4654,10 @@ CLocalFlow::callsOf(
     }
   };
   Follow(Lambda, 0);
+  if (Through)
+    for (const Stmt *Call : ByOther)
+      if (!Itself.contains(Call))
+        Through->insert(Call);
   // A guard that is shared (OwnerTypes), or whose own value can leave it,
   // `m_Cleanup = fg_Move(Cleanup)`, can end anywhere: a name of it copied
   // from, its address taken, or bound to what can change it, a reference that
@@ -4501,11 +4760,7 @@ CLocalFlow::callsOf(
               Try->getTryBlock()->getEndLoc()))
         return false;
       for (unsigned At = From; At < *Cancelled; ++At)
-        if (const CFlowEvent Event = eventOf((*Block)[At]);
-            Event.Kind == EEvent::Statement &&
-            isa_and_nonnull<CallExpr, CXXConstructExpr, CXXNewExpr,
-                            CXXThrowExpr, CoroutineSuspendExpr>(
-                Event.Statement) &&
+        if (canThrow(eventOf((*Block)[At])) &&
             inDispatchTry(Next, (*Block)[At], Context))
           return true;
       return false;
@@ -4597,72 +4852,6 @@ CLocalFlow::closureWritesAt(const Stmt *Call) const {
                          Each.Thrown});
   }
   return Written;
-}
-
-/// Whether an exception can leave \p Event: a call, a construction or a
-/// destruction of what isn't declared not to throw, `new`, `throw`, a cast that
-/// can fail, or a suspension, which resumes with one.
-static bool canThrow(const CFlowEvent &Event) {
-  auto Nothrow = [](QualType Type) {
-    if (Type->isFunctionPointerType() || Type->isMemberFunctionPointerType() ||
-        Type->isReferenceType())
-      Type = Type->getPointeeType();
-    const auto *Called = Type->getAs<FunctionProtoType>();
-    return Called && !isUnresolvedExceptionSpec(Called->getExceptionSpecType()) &&
-           Called->isNothrow();
-  };
-  switch (Event.Kind) {
-  case EEvent::Statement: {
-    const Stmt *S = Event.Statement;
-    if (const auto *Call = dyn_cast_or_null<CallExpr>(S)) {
-      const FunctionDecl *Callee = Call->getDirectCallee();
-      if (Callee)
-        return !Callee->hasAttr<NoThrowAttr>() && !Nothrow(Callee->getType());
-      return isa<CXXPseudoDestructorExpr>(Call->getCallee()->IgnoreParens())
-                 ? false
-                 : !Nothrow(Call->getCallee()->getType());
-    }
-    if (const auto *Made = dyn_cast_or_null<CXXConstructExpr>(S))
-      return !Made->getConstructor()->isTrivial() &&
-             !Nothrow(Made->getConstructor()->getType());
-    if (const auto *Cast = dyn_cast_or_null<CXXDynamicCastExpr>(S))
-      return Cast->isGLValue();
-    return isa_and_nonnull<CXXNewExpr, CXXThrowExpr, CoroutineSuspendExpr>(S);
-  }
-  case EEvent::Initializer:
-  case EEvent::NewAllocator:
-  case EEvent::LoopExit:
-  case EEvent::FullExpressionCleanup:
-  case EEvent::ScopeBegin:
-  case EEvent::ScopeEnd:
-  case EEvent::LifetimeEnds:
-    return false;
-  case EEvent::AutomaticDestructor:
-  case EEvent::DeleteDestructor:
-  case EEvent::BaseDestructor:
-  case EEvent::MemberDestructor:
-  case EEvent::TemporaryDestructor:
-  case EEvent::CleanupFunction: {
-    // Not to throw unless it is declared so.
-    const QualType Type =
-        Event.Variable ? Event.Variable->getType()
-        : Event.Field  ? Event.Field->getType()
-        : isa_and_nonnull<Expr>(Event.Statement)
-            ? cast<Expr>(Event.Statement)->getType()
-            : QualType();
-    const auto *Record =
-        Type.isNull() ? nullptr
-                      : Type->getBaseElementTypeUnsafe()->getAsCXXRecordDecl();
-    const CXXDestructorDecl *Destructor =
-        Record && Record->hasDefinition() ? Record->getDestructor() : nullptr;
-    const auto *Proto =
-        Destructor ? Destructor->getType()->getAs<FunctionProtoType>() : nullptr;
-    return Proto &&
-           !isUnresolvedExceptionSpec(Proto->getExceptionSpecType()) &&
-           !Proto->isNothrow();
-  }
-  }
-  llvm_unreachable("an event of a kind that isn't listed");
 }
 
 // Of \p Candidates, the assignments of \p Assigned by the statements of the
