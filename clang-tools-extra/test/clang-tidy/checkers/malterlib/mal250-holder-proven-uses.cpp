@@ -26,7 +26,8 @@ void fg_CRef(CVec const &); void fg_Number(int const &); void fg_Void(void const
 template <typename F> void fg_InPlace(DMibRunsGivenFunctionInPlace F const &_f) { _f(); }
 struct CReg { CVec m_V; void f_Set(CVec const &_x) { m_V = _x; } }; inline CReg g_R;
 struct CGuard { CVec &m_r; CGuard(CVec &_r) : m_r(_r) {} ~CGuard() { g_Vec = m_r; } void f_Go() { g_Vec = m_r; } };
-struct CKeepingGuard { CVec &m_r; CKeepingGuard(DMibKeepsArgument CVec &_r) : m_r(_r) {} ~CKeepingGuard() { g_Vec = m_r; } };
+struct CKeepingGuard { CVec &m_r; CKeepingGuard(DMibKeepsArgument CVec &_r) : m_r(_r) {} ~CKeepingGuard() { g_Vec = m_r; } }; // W its destructor copies it out
+// CHECK-MESSAGES: :[[@LINE-1]]:117: warning: 'm_r' refers to what '_r' is given, which is declared to be kept only by this object (DMibKeepsArgument), but here it, a {{.*}}
 int setjmp(int *) __attribute__((returns_twice)); int fg_Twice(int *) __attribute__((returns_twice)); [[noreturn]] void longjmp(int *, int);
 #define INS C.f_Insert([&] { (void)L; })
 // By a changeable reference or pointer, directly.
@@ -69,10 +70,8 @@ void d01() { CD L; CVec C; CGuard g(C); INS; } // W its destructor runs after th
 // CHECK-MESSAGES: :[[@LINE-1]]:41: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that captures it){{.*}}
 void d02() { CD L; CVec C; CGuard g(C); INS; g.f_Go(); } // W
 // CHECK-MESSAGES: :[[@LINE-1]]:41: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that captures it){{.*}}
-void d03() { CD L; CVec C; CKeepingGuard g(C); INS; } // W declared to keep it
-// CHECK-MESSAGES: :[[@LINE-1]]:48: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that captures it){{.*}}
-void d04() { CD L; CVec C; INS; CKeepingGuard g(C); } // W
-// CHECK-MESSAGES: :[[@LINE-1]]:28: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that captures it){{.*}}
+void d03() { CD L; CVec C; CKeepingGuard g(C); INS; } // C here: reported in the guard's destructor (R123)
+void d04() { CD L; CVec C; INS; CKeepingGuard g(C); } // C here: reported in the guard's destructor (R123)
 // The order of ends of the holder itself.
 void e01() { CVec C; CD L; INS; } // W C ends after L
 // CHECK-MESSAGES: :[[@LINE-1]]:28: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that captures it){{.*}}

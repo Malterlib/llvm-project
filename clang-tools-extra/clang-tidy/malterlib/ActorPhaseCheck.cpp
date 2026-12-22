@@ -15,6 +15,7 @@
 #include "CoroutineUtils.h"
 #include "FlowEntry.h"
 #include "LocalEntries.h"
+#include "LocalHolder.h"
 #include "UseClassifier.h"
 #include "ValueFlow.h"
 #include "clang/AST/ASTContext.h"
@@ -505,6 +506,12 @@ void ActorPhaseCheck::registerMatchers(MatchFinder *Finder) {
   // not anything in it is verified (its naming rule and its refusal warning
   // don't depend on a function; CONTRACTS.md §2.5.0 after the tenth audit).
   Finder->addMatcher(translationUnitDecl().bind("unit"), this);
+  // The body of a class that keeps what it is given by a declared parameter
+  // (keptMemberUsesThatLeave).
+  if (KeptConstParameters)
+    Finder->addMatcher(
+        cxxMethodDecl(isDefinition(), unless(isImplicit())).bind("keeperBody"),
+        this);
   // What refers to an annotated function, and to an annotated field. Whether
   // it is evaluated is told in `check`, after what it refers to is known to be
   // annotated, since most references aren't, and telling it walks the parents.
@@ -1224,6 +1231,19 @@ void ActorPhaseCheck::check(const MatchFinder::MatchResult &Result) {
   if (Repeated.repeated(Result))
     return;
   ASTContext &Context = *Result.Context;
+  if (const auto *Method = Result.Nodes.getNodeAs<CXXMethodDecl>("keeperBody")) {
+    llvm::SmallVector<CKeptMemberUse, 2> Leaving;
+    keptMemberUsesThatLeave(Method, Context, Leaving);
+    for (const CKeptMemberUse &Each : Leaving)
+      diag(Each.Name->getMemberLoc(),
+           "%0 refers to what %1 is given, which is declared to be kept only "
+           "by this object (DMibKeepsArgument), but here it, a part of it, or "
+           "what it holds may go where it can be read after the object ends; "
+           "keep it only in the object and in local variables, or give it only "
+           "to parameters declared so")
+          << Each.Member << Each.Parameter;
+    return;
+  }
   if (checkOwnActor(Result))
     return;
   if (const auto *Lambda = Result.Nodes.getNodeAs<LambdaExpr>("annotatedLambda")) {
