@@ -5,7 +5,8 @@
 #include "malterlib-actor-phase.h"
 struct CD { int m_V = 0; };
 using FFn = NMib::NFunction::TCFunction<void ()>;
-struct CVec { CVec(); CVec(CVec const &); CVec(CVec &&); CVec &operator = (CVec const &); CVec &operator = (CVec &&); ~CVec(); void f_Insert(DMibKeepsArgument FFn &&_f); FFn m_f; };
+#define COPIES [[clang::annotate("malterlib-keeps-copy-of-argument")]] // (as the framework's containers: a copy is a local's own, 7.5.3 (6))
+struct CVec { CVec(); CVec(COPIES CVec const &); CVec(COPIES CVec &&); CVec &operator = (COPIES CVec const &); CVec &operator = (COPIES CVec &&); ~CVec(); void f_Insert(DMibKeepsArgument FFn &&_f); FFn m_f; };
 inline CVec g_Vec;
 void fg_UseP(CD const *_p);
 void f_b1() { CD L; CVec C; auto fIns = [&] { CVec C2; C2.f_Insert([&] { (void)L; }); C = C2; }; fIns(); } // C C ends first

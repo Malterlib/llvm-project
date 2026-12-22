@@ -34,6 +34,7 @@ using namespace flow;
 /// held, by its declaration: `DMibReplacesHeldValue`, or one the compiler makes
 /// of such.
 static bool replacedByDeclaration(const CXXMethodDecl *Assign);
+static bool declaredCopy(const CXXMethodDecl *Copy);
 
 namespace {
 
@@ -2780,7 +2781,12 @@ struct CHolderWalk {
       if (What != EWhat::Content && !bCopy &&
           (What != EWhat::Object || !keepsValueOf(Method, 0)))
         return false;
-      if ((What == EWhat::Object && wholeHolder(E) && !CopiedInto) ||
+      // (Into another holder, which the caller asks. By an assignment that is
+      // known by declaration: a written one that declares nothing can take the
+      // content anywhere, a member's too, 7.5.3 (6). That both can share what
+      // they hold doesn't matter: each is asked.)
+      if ((What == EWhat::Object && wholeHolder(E) &&
+           (!CopiedInto || !declaredCopy(Method))) ||
           !storedStays(Operands[0], EWhat::Content))
         return bCopy && copiedAtCall(Method);
       return ResultStays(EWhat::Content);
@@ -4686,8 +4692,15 @@ bool runsNoBodyHere(const Stmt *Made, const FunctionDecl *Callee,
 
 bool copiedByDeclaration(const CXXMethodDecl *Copy) {
   const ASTContext &Shared = Copy->getASTContext();
-  if (!sharesNothing(Shared.getCanonicalTagType(Copy->getParent()), Shared))
-    return false;
+  return sharesNothing(Shared.getCanonicalTagType(Copy->getParent()),
+                       Shared) &&
+         declaredCopy(Copy);
+}
+
+/// Whether \p Copy, a constructor or an assignment that copies or moves, does
+/// nothing else with what it is given by its declaration: a written one that is
+/// declared to keep a copy, or the compiler's, asked member by member.
+static bool declaredCopy(const CXXMethodDecl *Copy) {
   if (Copy->isUserProvided())
     return keepsCopyOfArgument(Copy, 0);
   return memberwise(Copy, [](const CXXMethodDecl *Each) {
