@@ -1833,6 +1833,56 @@ bool resultMayReferToOperand(const CContractResolver &Contracts,
   });
 }
 
+/// Whether \p Variable, captured by a closure, is a whole object: a variable of
+/// its own type, or a reference bound to one (not to a member or an element,
+/// nor a parameter, which its caller binds).
+static bool wholeVariable(const VarDecl *Variable) {
+  for (int Depth = 0; Variable && Depth < 16; ++Depth) {
+    if (!Variable->getType()->isReferenceType())
+      return true;
+    const Expr *Init =
+        isa<ParmVarDecl>(Variable) ? nullptr : Variable->getInit();
+    const auto *Named =
+        Init ? dyn_cast<DeclRefExpr>(Init->IgnoreParenImpCasts()) : nullptr;
+    Variable = Named ? dyn_cast<VarDecl>(Named->getDecl()) : nullptr;
+  }
+  return false;
+}
+
+/// Whether \p Place is a whole local or temporary: also one a closure captures,
+/// by reference the variable, by copy the closure's own member.
+static bool wholeLocalPlace(const CPlace &Place) {
+  const bool bClosureMember = [&] {
+    if (Place.Path.size() != 1 || Place.Path[0].Kind != EStep::Field)
+      return false;
+    const auto *Field =
+        dyn_cast_or_null<FieldDecl>(Place.Path[0].Declaration);
+    return Field && Field->getParent()->isLambda() &&
+           !Field->getType()->isReferenceType();
+  }();
+  switch (Place.Root) {
+  case ERoot::Local:
+  case ERoot::Temporary:
+    return Place.Path.empty() || bClosureMember;
+  case ERoot::This:
+    return bClosureMember;
+  case ERoot::Captured:
+    return Place.Path.empty() &&
+           wholeVariable(dyn_cast_or_null<VarDecl>(Place.anchorDecl()));
+  case ERoot::ParamReferent:
+  case ERoot::Global:
+  case ERoot::ThreadLocal:
+  case ERoot::StaticLiteral:
+  case ERoot::Heap:
+  case ERoot::ReturnSlot:
+  case ERoot::Exception:
+  case ERoot::Synthetic:
+  case ERoot::MakerObject:
+    return false;
+  }
+  return false;
+}
+
 void CFlowSolver::CImpl::call(CState &S, const FunctionDecl *Callee,
                               ECallForm Form,
                               llvm::ArrayRef<CValue> Arguments,
@@ -2053,8 +2103,7 @@ void CFlowSolver::CImpl::call(CState &S, const FunctionDecl *Callee,
             return false;
           const CPlace &Object = Places[Target.id()].Place;
           const QualType Whole = Places[Target.id()].Type;
-          if ((Object.Root != ERoot::Local && Object.Root != ERoot::Temporary) ||
-              !Object.Path.empty() || Whole.isNull() ||
+          if (!wholeLocalPlace(Object) || Whole.isNull() ||
               !(Whole.getNonReferenceType()->isIntegralOrEnumerationType() ||
                 Whole.getNonReferenceType()->isFloatingType()))
             return false;
