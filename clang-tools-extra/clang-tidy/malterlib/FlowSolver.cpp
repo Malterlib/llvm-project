@@ -2010,11 +2010,12 @@ void CFlowSolver::CImpl::call(CState &S, const FunctionDecl *Callee,
           static_cast<ECall>(Instruction.Kind) == ECall::Indirect;
       // (KeptConstParameters: a pointer result, by its declared type, can't
       // be the address of an integer, bool or enumeration given by reference
-      // (an in/out size or status) when it doesn't point to a value of that
-      // type: `void *fg_Resize(void *, umint &_Size)` gives memory, not
-      // `_Size`. The declared type decides; a result that points to the
-      // integer's own type still can be it, and a declaration that the call
-      // gives the argument back decides first.)
+      // or pointer (an in/out size or status), a whole local, when it points to
+      // another object type that can't be that integer nor carry a pointer to
+      // it (mayBeOrCarry): `CNode *fg_Find(int &_Size)` gives a node, not
+      // `_Size`, while a `void *` or `char *` result may well be it. The
+      // declared type decides; a declaration that the call gives the argument
+      // back decides first.)
       const bool bIntegerReferenceUnrelated = [&] {
         if (!IR.bLentByDeclaration || Form != ECallForm::Call || !Callee ||
             ResultType.isNull() || !ResultType->isPointerType() ||
@@ -2042,10 +2043,23 @@ void CFlowSolver::CImpl::call(CState &S, const FunctionDecl *Callee,
              (Referent->isWideCharType() || Referent->isChar16Type() ||
               Referent->isChar32Type())))
           return false;
-        return ResultType->getPointeeType()
-                   .getCanonicalType()
-                   .getUnqualifiedType() !=
-               Referent.getCanonicalType().getUnqualifiedType();
+        // Of a WHOLE local (or temporary) integer alone: a member, a base, an
+        // element or a decayed array also gives the object around it back (a
+        // container-of, an object placed in a buffer of integers).
+        for (const CTarget Target : Arguments[iArgument].Targets) {
+          if (Target.kind() == ETarget::Null)
+            continue;
+          if (Target.kind() != ETarget::Place)
+            return false;
+          const CPlace &Object = Places[Target.id()].Place;
+          const QualType Whole = Places[Target.id()].Type;
+          if ((Object.Root != ERoot::Local && Object.Root != ERoot::Temporary) ||
+              !Object.Path.empty() || Whole.isNull() ||
+              !(Whole.getNonReferenceType()->isIntegralOrEnumerationType() ||
+                Whole.getNonReferenceType()->isFloatingType()))
+            return false;
+        }
+        return !mayBeOrCarry(ResultType->getPointeeType(), Referent, Context);
       }();
       const bool bRefers =
           !(IR.bLentByDeclaration && Form == ECallForm::Call &&

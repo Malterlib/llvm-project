@@ -13512,6 +13512,77 @@ bool argumentCanGiveBack(QualType Parameter, const Expr *Argument,
   });
 }
 
+bool mayBeOrCarry(QualType Pointee, QualType Object,
+                  const ASTContext &Context) {
+  // The type an integer is read as: of an enumeration its underlying type,
+  // of an unsigned integer the signed one (they are one for aliasing).
+  auto Signless = [&](QualType Type) {
+    Type = Type.getCanonicalType().getUnqualifiedType();
+    if (const auto *Enum = Type->getAsEnumDecl();
+        Enum && !Enum->getIntegerType().isNull())
+      Type = Enum->getIntegerType().getCanonicalType().getUnqualifiedType();
+    if (const auto *Builtin = Type->getAs<BuiltinType>())
+      switch (Builtin->getKind()) {
+      case BuiltinType::UShort:
+        return QualType(Context.ShortTy);
+      case BuiltinType::UInt:
+        return QualType(Context.IntTy);
+      case BuiltinType::ULong:
+        return QualType(Context.LongTy);
+      case BuiltinType::ULongLong:
+        return QualType(Context.LongLongTy);
+      case BuiltinType::UInt128:
+        return QualType(Context.Int128Ty);
+      default:
+        break;
+      }
+    return Type;
+  };
+  auto MayBe = [&](QualType Type) {
+    while (true) {
+      if (const ArrayType *Array = Context.getAsArrayType(Type))
+        Type = Array->getElementType();
+      else if (const auto *Atomic = Type->getAs<AtomicType>())
+        Type = Atomic->getValueType();
+      else
+        break;
+    }
+    Type = Type.getCanonicalType().getUnqualifiedType();
+    if (Type.isNull() || Type->isDependentType() || Type->isVoidType() ||
+        Type->isCharType() || Type->isChar8Type() || Type->isStdByteType() ||
+        Signless(Type) == Signless(Object.getNonReferenceType()))
+      return true;
+    // (A derived object, which can carry the address, may be what a pointer
+    // to a class with a virtual function or a virtual base points to.)
+    const CXXRecordDecl *Class = Type->getAsCXXRecordDecl();
+    return Class && Class->hasDefinition() &&
+           (Class->getDefinition()->isPolymorphic() ||
+            Class->getDefinition()->getNumVBases() != 0);
+  };
+  // (A pointer to a pointer, at any depth, is one too.)
+  if (MayBe(Pointee) || Pointee->isPointerType())
+    return true;
+  if (!Pointee->isRecordType() && !Pointee->isArrayType())
+    return false;
+  return walkContained(Pointee, Context, [&](QualType Type, int) -> EContained {
+    if (Type->isReferenceType())
+      return MayBe(Type.getNonReferenceType()) ? EContained::Found
+                                               : EContained::Leaf;
+    if (Type->isPointerType())
+      return MayBe(Type->getPointeeType()) ? EContained::Found
+                                           : EContained::Leaf;
+    const CXXRecordDecl *Class = Type->getAsCXXRecordDecl();
+    if (!Class)
+      return EContained::Into;
+    if (!Class->hasDefinition() || Class->getDefinition()->isLambda())
+      return EContained::Found;
+    for (const CXXMethodDecl *Method : Class->getDefinition()->methods())
+      if (Method->getOverloadedOperator() == OO_Call)
+        return EContained::Found;
+    return EContained::Into;
+  });
+}
+
 bool relatedByInheritance(QualType Of, QualType To) {
   Of = Of.getNonReferenceType().getCanonicalType().getUnqualifiedType();
   To = To.getNonReferenceType().getCanonicalType().getUnqualifiedType();

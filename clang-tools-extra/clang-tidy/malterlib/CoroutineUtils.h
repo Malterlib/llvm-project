@@ -2166,6 +2166,18 @@ bool relatedByInheritance(QualType Of, QualType To);
 bool canGiveBack(QualType Parameter, QualType Referent,
                  const ASTContext &Context);
 
+/// Whether a pointer to \p Pointee, what a call gives back, may be the
+/// integer, boolean, enumeration or number of type \p Object it was given by
+/// reference or pointer: it is `void`, a character or byte type, the same
+/// integer type up to signedness (an enumeration as its underlying type, an
+/// `_Atomic` as its value), a pointer, a class with a virtual function or a
+/// virtual base, or a class that can carry such a pointer (a member that is a
+/// pointer or reference to one of these, a type-erased callable, a class that
+/// can't be told). Any other object type is no view of the integer. Not seen:
+/// a carrier one pointer further away, and an integer type that can hold an
+/// address (`uintptr_t *`).
+bool mayBeOrCarry(QualType Pointee, QualType Object, const ASTContext &Context);
+
 /// Each object \p Argument may be given as (round 355): past parentheses and
 /// the conversions that keep its object (no-op, to a base, a load, a
 /// temporary, an implicit conversion of a pointer to `void *`, the slicing

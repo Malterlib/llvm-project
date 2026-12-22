@@ -1038,8 +1038,15 @@ reference and for one given by name; not when the holder is declared before, is
 in an enclosing scope, a global, a parameter's referent, or is returned,
 moved from, copied into another object, assigned or has its address stored.
 A pointer result of a call isn't a view of an integer, bool or enumeration
-given by reference (an in/out size or status) unless its type points to that
-type; a declaration that the call gives the argument back decides first. A
+given by reference or pointer (an in/out size or status), a whole local (not a
+member, an element or a decayed array of one), when it points to another object
+type that can't be that integer nor carry a pointer to it: not ``void``, a
+character or byte type, the same integer type up to signedness (an enumeration
+as its underlying type, an ``_Atomic`` as its value), a pointer, a class with a
+virtual function or virtual base, a class that holds such a pointer or a
+type-erased callable, or a class that can't be told. A carrier one pointer
+further away and a ``uintptr_t *`` result aren't seen. A declaration that the
+call gives the argument back decides first. A
 pointer to a function whose parameters are declared ``DMibStaticStorage`` is
 carried by a member named in a designated initializer, and a lambda declared the
 same converted to a pointer is judged as a function is; a static parameter
