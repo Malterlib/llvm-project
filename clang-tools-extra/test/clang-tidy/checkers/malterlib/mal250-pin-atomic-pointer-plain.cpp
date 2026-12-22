@@ -25,6 +25,6 @@ struct CApp : CPhaseActor
 	DMibActorEntries(Destroy) CMap mp_M;
 	std::atomic<CMap *> mp_aPlain;
 	void f_21() { mp_aPlain.store(&mp_M); } // W [2.3.5] a lost annotation
-// CHECK-MESSAGES-OFF: :[[@LINE-1]]:33: warning: 'mp_M' is declared to lose entries only in Destroy, but it is given here by non-const reference or pointer to 'store', whose parameter '_p',{{.*}}
-// CHECK-MESSAGES-KEPT: :[[@LINE-2]]:33: warning: 'mp_M' is declared to lose entries only in Destroy, but it is given here by non-const reference or pointer to 'store', whose parameter '_p',{{.*}}
+// CHECK-MESSAGES-OFF: :[[@LINE-1]]:16: warning: 'mp_M' is declared to lose entries only in Destroy, but it is stored here{{.*}}
+// CHECK-MESSAGES-KEPT: :[[@LINE-2]]:16: warning: 'mp_M' is declared to lose entries only in Destroy, but it is stored here{{.*}}
 };

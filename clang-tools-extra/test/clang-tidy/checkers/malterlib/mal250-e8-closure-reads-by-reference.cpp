@@ -117,6 +117,12 @@ struct CA : CPhaseActor
 	void c08() { auto l = [&] { *&mp_pCur = mp_Pool.f_GetFirst(); }; l(); } // C
 	void c10() { CE *p = nullptr; if (fg_B()) p = &*mp_Pool.begin(); auto l = [&] { fp_Take(p); }; l(); } // C
 	void c11() { auto l = [&] { CE *p = nullptr; if (fg_B()) p = &*mp_Pool.begin(); fp_Take(p); }; l(); } // C
+	// A null captured by copy proves nothing of what a cast that takes its const away writes into it.
+	void c20() { CE *q = nullptr; auto l = [q, this] { fp_Take(q); }; l(); } // C
+	void w20(CE *_p) { CE *q = nullptr; auto l = [q, this, _p] { const_cast<CE *&>(q) = _p; fp_Take(q); }; l(); } // W
+// CHECK-MESSAGES: :[[@LINE-1]]:98: warning: '_p' is declared to point to an entry of 'mp_Pool' (DMibActorEntriesOf), but what is {{.*}}
+	void w21(CE *_p) { CE *q = mp_Pool.f_GetFirst(); auto l = [q, this, _p] { const_cast<CE *&>(q) = _p; fp_Take(q); }; l(); } // W
+// CHECK-MESSAGES: :[[@LINE-1]]:111: warning: '_p' is declared to point to an entry of 'mp_Pool' (DMibActorEntriesOf), but what is {{.*}}
 	// A store through a view formed in the expression: of the slot it can be, each arm by itself (DEFINITION-2 6.1.8).
 	DMibActorEntriesOf(mp_Pool) CE *mp_pOther = nullptr;
 	void c12() { *(fg_B() ? &mp_pCur : &mp_pOther) = mp_Pool.f_GetFirst(); } // C

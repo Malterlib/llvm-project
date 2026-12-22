@@ -13064,6 +13064,9 @@ EEntriesOfShape entriesOfShape(QualType Declared, const FieldDecl *Of,
     return llvm::is_contained(Entries,
                               Type.getCanonicalType().getUnqualifiedType());
   };
+  // (An atomic pointer is a pointer slot.)
+  if (const QualType Held = atomicPointerType(Declared); !Held.isNull())
+    Declared = Held;
   if (Declared->isPointerType())
     return IsEntry(Declared->getPointeeType()) ? EEntriesOfShape::Points
                                                : EEntriesOfShape::Invalid;

@@ -2592,11 +2592,13 @@ private:
   /// to: an address, through a cast that adds or removes const and the arms of
   /// a conditional that all name the same object's.
   CPath pointedHolderPath(const COperand &Pointer);
-  /// Whether \p Arm of a conditional designates nothing: null, or one the
-  /// lowering emitted nothing for (a constant condition, a `throw`).
+  /// Whether \p Arm of a conditional designates nothing: null, or a
+  /// conditional none of whose arms gives a value
+  /// (CFunctionIR::ConditionalRegisters).
   bool noArm(const COperand &Arm) const {
     return Arm.Kind == EOperand::Null ||
-           (Arm.Kind == EOperand::Register && !Definitions.contains(Arm.Id));
+           (Arm.Kind == EOperand::Register && !Definitions.contains(Arm.Id) &&
+            IR.ConditionalRegisters.contains(Arm.Id));
   }
   /// Whether an arm of the pointer \p Pointer names a declaration.
   bool namesPlace(const COperand &Pointer) const {

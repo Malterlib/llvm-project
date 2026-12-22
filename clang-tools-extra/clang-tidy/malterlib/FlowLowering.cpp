@@ -587,6 +587,17 @@ private:
                          const APValue &Value);
   /// A call of an immediate function: its value, or what can't be told.
   COperand immediateValue(unsigned Ctx, const Expr *E);
+  /// What an operation of an atomic pointer (atomicPointerType) does to the
+  /// slot \p Slot, as the plain accesses it stands for: a store, a load, an
+  /// exchange (a load, then a store).
+  enum class EAtomic : uint8_t { Load, Store, Exchange, CompareExchange };
+  /// \p Value: what is stored. \p Expected, of a comparison: the place of the
+  /// expected value, which holds after it what it held or what the slot did.
+  COperand atomicSlot(unsigned Ctx, const Expr *E, EAtomic Kind, COperand Slot,
+                      COperand Value, COperand Expected);
+  /// A call of a member function or operator of a `std::atomic<T *>` lowered so;
+  /// none of one it isn't.
+  std::optional<COperand> atomicCall(unsigned Ctx, const CallExpr *E);
   /// An atomic builtin: an `unknown` over \p Operands.
   COperand atomic(unsigned Ctx, const Expr *S,
                   llvm::ArrayRef<COperand> Operands);
@@ -4225,8 +4236,10 @@ void CLowering::afterElement(unsigned Ctx, const Stmt *S) {
 unsigned CLowering::conditionalRegister(unsigned Ctx,
                                         const Expr *Conditional) {
   auto [It, Inserted] = Conditionals.try_emplace({Ctx, Conditional}, 0);
-  if (Inserted)
+  if (Inserted) {
     It->second = IR.registerOf(Conditional, Conditional->isGLValue());
+    IR.ConditionalRegisters.insert(It->second);
+  }
   return It->second;
 }
 
@@ -5183,6 +5196,9 @@ COperand CLowering::call(unsigned Ctx, const CallExpr *E) {
   const llvm::SmallVector<COperand, 4> Arguments =
       argumentsOf(Ctx, E, Of, &Sources);
   const FunctionDecl *Callee = E->getDirectCallee();
+  // An operation of an atomic pointer: an access of its slot.
+  if (const std::optional<COperand> Accessed = atomicCall(Ctx, E))
+    return *Accessed;
   if (Callee &&
       Callee->getBuiltinID() == Builtin::BI__builtin_malterlib_destroy &&
       Arguments.size() == 2)
@@ -7312,7 +7328,158 @@ COperand CLowering::of(unsigned Ctx, const VAArgExpr *S) {
   return {EOperand::Register, Register};
 }
 
+COperand CLowering::atomicSlot(unsigned Ctx, const Expr *E, EAtomic Kind,
+                              COperand Slot, COperand Value,
+                              COperand Expected) {
+  switch (Kind) {
+  case EAtomic::Load:
+    return load(Ctx, E, Slot);
+  case EAtomic::Store:
+    store(Ctx, E, Slot, Value, EStore::Assign);
+    return {};
+  case EAtomic::Exchange: {
+    const COperand Held = load(Ctx, E, Slot);
+    store(Ctx, E, Slot, Value, EStore::Assign);
+    return Held;
+  }
+  case EAtomic::CompareExchange: {
+    // One of the two stores is made: each place holds after it what it held or
+    // what it is given.
+    auto Either = [&](COperand Place, COperand Held, COperand Given) {
+      const COperand Joined = {
+          EOperand::Register,
+          emitResult(EOp::Move, Ctx, E, false, {}, {Held, Given})};
+      store(Ctx, E, Place, Joined, EStore::Assign);
+    };
+    const COperand Held = load(Ctx, E, Slot);
+    if (Expected)
+      Either(Expected, load(Ctx, E, Expected), Held);
+    Either(Slot, Held, Value);
+    return compute(Ctx, E, {});
+  }
+  }
+  llvm_unreachable("an atomic operation");
+}
+
+std::optional<COperand> CLowering::atomicCall(unsigned Ctx,
+                                              const CallExpr *E) {
+  const auto *Method = dyn_cast_or_null<CXXMethodDecl>(E->getDirectCallee());
+  if (!Method || !Method->isImplicitObjectMemberFunction())
+    return std::nullopt;
+  const Expr *Object = nullptr;
+  unsigned First = 0;
+  if (const auto *Member = dyn_cast<CXXMemberCallExpr>(E))
+    Object = Member->getImplicitObjectArgument();
+  else if (isa<CXXOperatorCallExpr>(E) && E->getNumArgs() > 0) {
+    Object = E->getArg(0);
+    First = 1;
+  }
+  if (!Object)
+    return std::nullopt;
+  // (The operations may be a base's of the library's class.)
+  Object = Object->IgnoreParenImpCasts();
+  const bool bPointer = Object->getType()->isPointerType();
+  if (atomicPointerType(bPointer ? Object->getType()->getPointeeType()
+                                 : Object->getType())
+          .isNull() ||
+      (!bPointer && !Object->isGLValue()))
+    return std::nullopt;
+  const Expr *Argument =
+      First < E->getNumArgs() ? E->getArg(First) : nullptr;
+  const llvm::StringRef Name =
+      Method->getIdentifier() ? Method->getName() : llvm::StringRef();
+  auto Slot = [&] {
+    const COperand Value = valueOf(Ctx, Object);
+    return bPointer ? derefOf(Ctx, E, Value) : Value;
+  };
+  if (isa<CXXConversionDecl>(Method) || Name == "load")
+    return atomicSlot(Ctx, E, EAtomic::Load, Slot(), {}, {});
+  if (!Argument || !Argument->getType()->isPointerType() ||
+      Argument->isGLValue()) {
+    // `compare_exchange_strong(Expected, pDesired)`: the expected value by
+    // reference.
+    if (Argument && Argument->isGLValue() &&
+        Argument->getType()->isPointerType() &&
+        Name.starts_with("compare_exchange_") && E->getNumArgs() > First + 1) {
+      const COperand Place = Slot();
+      const COperand Expected = valueOf(Ctx, Argument);
+      return atomicSlot(Ctx, E, EAtomic::CompareExchange, Place,
+                        valueOf(Ctx, E->getArg(First + 1)), Expected);
+    }
+    return std::nullopt;
+  }
+  if (Name == "store") {
+    const COperand Place = Slot();
+    return atomicSlot(Ctx, E, EAtomic::Store, Place, valueOf(Ctx, Argument),
+                      {});
+  }
+  if (Name == "exchange") {
+    const COperand Place = Slot();
+    return atomicSlot(Ctx, E, EAtomic::Exchange, Place, valueOf(Ctx, Argument),
+                      {});
+  }
+  if (Method->getOverloadedOperator() == OO_Equal) {
+    const COperand Place = Slot();
+    const COperand Value = valueOf(Ctx, Argument);
+    atomicSlot(Ctx, E, EAtomic::Store, Place, Value, {});
+    return Value;
+  }
+  // (A step, a wait: a call of the library's function like any.)
+  return std::nullopt;
+}
+
 COperand CLowering::of(unsigned Ctx, const AtomicExpr *S) {
+  // Of a pointer, the accesses of its slot it stands for (atomicSlot).
+  if (S->getOp() != AtomicExpr::AO__c11_atomic_init &&
+      S->getPtr()->getType()->isPointerType() &&
+      S->getValueType()->isPointerType()) {
+    auto Slot = [&] { return derefOf(Ctx, S, valueOf(Ctx, S->getPtr())); };
+    auto Pointed = [&](const Expr *E) {
+      return derefOf(Ctx, S, valueOf(Ctx, E));
+    };
+    switch (S->getOp()) {
+    case AtomicExpr::AO__c11_atomic_load:
+    case AtomicExpr::AO__atomic_load_n:
+      return atomicSlot(Ctx, S, EAtomic::Load, Slot(), {}, {});
+    case AtomicExpr::AO__c11_atomic_store:
+    case AtomicExpr::AO__atomic_store_n:
+      return atomicSlot(Ctx, S, EAtomic::Store, Slot(),
+                        valueOf(Ctx, S->getVal1()), {});
+    case AtomicExpr::AO__c11_atomic_exchange:
+    case AtomicExpr::AO__atomic_exchange_n:
+      return atomicSlot(Ctx, S, EAtomic::Exchange, Slot(),
+                        valueOf(Ctx, S->getVal1()), {});
+    // The generic forms: the values by address.
+    case AtomicExpr::AO__atomic_load:
+      store(Ctx, S, Pointed(S->getVal1()),
+            atomicSlot(Ctx, S, EAtomic::Load, Slot(), {}, {}),
+            EStore::Assign);
+      return {};
+    case AtomicExpr::AO__atomic_store:
+      return atomicSlot(Ctx, S, EAtomic::Store, Slot(),
+                        load(Ctx, S, Pointed(S->getVal1())), {});
+    case AtomicExpr::AO__atomic_exchange: {
+      const COperand Given = load(Ctx, S, Pointed(S->getVal1()));
+      store(Ctx, S, Pointed(S->getVal2()),
+            atomicSlot(Ctx, S, EAtomic::Exchange, Slot(), Given, {}),
+            EStore::Assign);
+      return {};
+    }
+    case AtomicExpr::AO__c11_atomic_compare_exchange_strong:
+    case AtomicExpr::AO__c11_atomic_compare_exchange_weak:
+    case AtomicExpr::AO__atomic_compare_exchange_n:
+      return atomicSlot(Ctx, S, EAtomic::CompareExchange, Slot(),
+                        valueOf(Ctx, S->getVal2()), Pointed(S->getVal1()));
+    case AtomicExpr::AO__atomic_compare_exchange:
+      return atomicSlot(Ctx, S, EAtomic::CompareExchange, Slot(),
+                        load(Ctx, S, Pointed(S->getVal2())),
+                        Pointed(S->getVal1()));
+    // Arithmetic on the pointer, and the other languages' forms: what can't
+    // be told, given its operands.
+    default:
+      break;
+    }
+  }
   // An atomic builtin: an `unknown` over its operands (what they name is
   // given to it; LOWERING.md §9), its result what can't be told.
   llvm::SmallVector<COperand, 4> Operands;
@@ -7360,6 +7527,22 @@ COperand CLowering::atomic(unsigned Ctx, const Expr *S,
 
 COperand CLowering::of(unsigned Ctx, const CXXConstructExpr *S) {
   const COperand Made = resultObjectOf(Ctx, S);
+  // An atomic pointer made: its slot given its value, null by default (since
+  // C++20; before, what can't be told).
+  if (!atomicPointerType(S->getType()).isNull() &&
+      (S->getNumArgs() == 0 || (S->getArg(0)->getType()->isPointerType() &&
+                                !S->getArg(0)->isGLValue()) ||
+       S->getArg(0)->getType()->isNullPtrType())) {
+    store(Ctx, S, Made,
+          S->getNumArgs() == 0 && !Context.getLangOpts().CPlusPlus20
+              ? COperand{EOperand::Unknown}
+          : S->getNumArgs() == 0 || S->getArg(0)->getType()->isNullPtrType()
+              ? COperand{EOperand::Null}
+              : valueOf(Ctx, S->getArg(0)),
+          EStore::Init);
+    return Made.Kind == EOperand::Place ? COperand{EOperand::Object, Made.Id}
+                                        : Made;
+  }
   llvm::SmallVector<const Stmt *, 4> Sources;
   const llvm::SmallVector<COperand, 4> Arguments =
       argumentsOf(Ctx, S, effectsOf(S, Context), &Sources);
@@ -9816,13 +9999,18 @@ std::vector<CRoot> rootsOf(ASTContext &Context, CExclusions *Exclusions,
       if (S && !SeenStmts.insert(S).second)
         return true;
       const bool bUnevaluated = S && hasUnevaluatedOperands(S);
+      // (The size expression of a variable-length array is evaluated, also of
+      // one written as a type.)
+      const bool bNeverRun =
+          bUnevaluated &&
+          !traitEvaluatesOperand(dyn_cast<UnaryExprOrTypeTraitExpr>(S));
       InUnevaluated += bUnevaluated;
-      InNeverRun += bUnevaluated;
+      InNeverRun += bNeverRun;
       // Its subtree now, not queued, so that the count holds for all of it.
       const bool bDone = RecursiveASTVisitor<CFinder>::TraverseStmt(
           S, bUnevaluated ? nullptr : Queue);
       InUnevaluated -= bUnevaluated;
-      InNeverRun -= bUnevaluated;
+      InNeverRun -= bNeverRun;
       return bDone;
     }
     /// While in the operand of an expression that doesn't evaluate it

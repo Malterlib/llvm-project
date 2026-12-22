@@ -1644,7 +1644,10 @@ void ActorPhaseCheck::check(const MatchFinder::MatchResult &Result) {
   auto ReportNotGiven = [&](const DeclaratorDecl *Declared) {
     const QualType Type = Declared->getType();
     // Not where the annotation is a misuse, credited nowhere.
-    if (Type.isNull() || !Type->isPointerType() ||
+    // (`T *_Atomic` is as indeterminate as a pointer; `std::atomic<T *>` is
+    // made null.)
+    if (Type.isNull() ||
+        !(Type->isPointerType() || Type->getAs<AtomicType>()) ||
         (!staticStorageStated(Declared) && !entriesOfName(Declared) &&
          !creditedEntryCleared(Declared)) ||
         (staticStorageStated(Declared) && staticStorageMisuse(Declared)))

@@ -724,6 +724,11 @@ struct CFunctionIR {
   /// lowered in the root, its loop variable: what the rules ask of a call of
   /// `begin` or `end` whose result object is one of them.
   llvm::DenseMap<const Decl *, const VarDecl *> RangeLoopVariables;
+  /// The registers the arms of a conditional give (`move`): one that no
+  /// instruction defines has no arm that gives a value (each is a `throw`, a
+  /// call that never returns or what a constant condition leaves out). Of any
+  /// other register without a definition nothing is known.
+  llvm::DenseSet<unsigned> ConditionalRegisters;
   /// The views discarded by a cast to `void`.
   std::vector<CDiscard> Discards;
   /// The bindings of local references folded into what they are bound to

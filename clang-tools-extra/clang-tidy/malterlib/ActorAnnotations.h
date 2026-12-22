@@ -769,6 +769,12 @@ bool staticStorageOnActorReference(const Decl *D);
 /// actor (staticStorageOnActorReference).
 bool staticStorageMisuse(const Decl *D);
 
+/// The pointer type an atomic pointer \p Type holds (`std::atomic<T *>`,
+/// `T *_Atomic`), with \p Type's own qualifiers; null of any other type. Such
+/// an object is a pointer slot, and may be declared as one: its loads, stores
+/// and exchanges are the slot's.
+QualType atomicPointerType(QualType Type);
+
 /// Whether \p D, a parameter declared `DMibStaticStorage`, is a reference to
 /// a (non-const) pointer: it refers to a SLOT that
 /// carries the annotation (Assignment 91 item 2, the coordinator's form): it

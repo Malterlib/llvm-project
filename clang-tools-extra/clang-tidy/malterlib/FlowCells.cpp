@@ -395,7 +395,8 @@ ECellKind cellKindOf(QualType Type, CTypeSummary *Types, bool *bTooDeep,
   if (Type->isReferenceType())
     return ECellKind::Scalar;
   const QualType Canonical = Type.getCanonicalType();
-  if (Canonical->isScalarType())
+  // (An atomic pointer is a pointer slot.)
+  if (Canonical->isScalarType() || !atomicPointerType(Canonical).isNull())
     return ECellKind::Scalar;
   if (Canonical->isArrayType()) {
     QualType Element = Canonical;

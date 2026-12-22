@@ -638,6 +638,11 @@ void CFlowSolver::CImpl::finish(unsigned Id) {
     CSolverPlace &Made = Places[Id];
     Made.Root = Id;
     Made.Type = rootType(Place);
+    if (const QualType Held = Place.Root == ERoot::This
+                                  ? QualType()
+                                  : atomicPointerType(Made.Type);
+        !Held.isNull())
+      Made.Type = Held;
     Made.Object = Plan.objectOf(Place);
     return;
   }
@@ -650,6 +655,9 @@ void CFlowSolver::CImpl::finish(unsigned Id) {
   Made.Parent = Parent;
   Made.Root = Up.Root;
   Made.Type = stepType(Up.Type, Step);
+  // (An atomic pointer holds what its pointer slot holds.)
+  if (const QualType Held = atomicPointerType(Made.Type); !Held.isNull())
+    Made.Type = Held;
   Made.Object = Up.Object;
   Made.bThroughMemory = Up.bThroughMemory || Step.Kind == EStep::Deref ||
                         (Step.Kind == EStep::Any && Step.Index > 0);

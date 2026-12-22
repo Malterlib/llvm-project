@@ -148,10 +148,11 @@ void c01() { char L = 0; fg_Need(&L); } // B a control reported by both engines
 struct CH21 { CS m_s; };
 void l01(CH21 &_h) { _h.m_s.~CS(); fg_Need(_h.m_s.m_p); new (&_h.m_s) CS; } // LIMIT
 void l02() { CS s; s.~CS(); fg_Need(s.m_p); new (&s) CS; } // LIMIT
-// (e) _Atomic(T) deduced into an annotated template parameter.
+// (e) _Atomic(T) deduced into an annotated template parameter: no limit any more, an atomic pointer is a pointer slot
+// (DEFINITION-2 2.3.5).
 template <typename T> void fg_NeedT21(DMibStaticStorage T _p);
-// CHECK-MESSAGES: :[[@LINE-1]]:59: warning: '_p' is declared to point to what has static storage duration (DMibStaticStorage), but the annotation is only {{.*}}
-void l03() { char L = 0; _Atomic(TV) a = &L; fg_NeedT21(a); } // LIMIT
+void l03() { char L = 0; _Atomic(TV) a = &L; fg_NeedT21(a); } // W
+// CHECK-MESSAGES: :[[@LINE-1]]:57: warning: '_p' is declared to point to what has static storage duration (DMibStaticStorage), but what is given to it here may not{{.*}}
 // (f) The catch-parameter misuse inside a generic lambda.
 void l04() { [](auto) { char L = 0; try { throw &L; } catch (DMibStaticStorage TV x) { (void)x; } }(0); } // LIMIT
 // (g) An awaited actor call whose target is annotated on its result is not a source (a false positive of both engines):

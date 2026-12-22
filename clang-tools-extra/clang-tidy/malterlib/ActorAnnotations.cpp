@@ -1671,6 +1671,24 @@ bool staticStorageOnActorReference(const Decl *D) {
          isActorClass(Method->getParent());
 }
 
+QualType atomicPointerType(QualType Type) {
+  if (Type.isNull())
+    return QualType();
+  QualType Held;
+  if (const auto *Atomic = Type->getAs<AtomicType>())
+    Held = Atomic->getValueType();
+  else if (const auto *Class = dyn_cast_or_null<ClassTemplateSpecializationDecl>(
+               Type->getAsCXXRecordDecl());
+           Class && Class->getIdentifier() && Class->getName() == "atomic" &&
+           Class->isInStdNamespace() && Class->getTemplateArgs().size() >= 1 &&
+           Class->getTemplateArgs()[0].getKind() == TemplateArgument::Type)
+    Held = Class->getTemplateArgs()[0].getAsType();
+  if (Held.isNull() || !Held->isPointerType())
+    return QualType();
+  return Held.withCVRQualifiers(Held.getCVRQualifiers() |
+                                Type.getCVRQualifiers());
+}
+
 bool staticStorageMisuse(const Decl *D) {
   // On a structured binding, a misuse credited nowhere (round 340).
   if (isa_and_nonnull<BindingDecl>(D))
@@ -1714,7 +1732,9 @@ bool staticStorageMisuse(const Decl *D) {
            (!Referent->isDependentType() &&
             slotPartType(Referent, D->getASTContext()));
   }
-  return !Type->isPointerType() && !Type->isDependentType();
+  // (An atomic pointer is a pointer slot; no function gives one.)
+  return !Type->isPointerType() && !Type->isDependentType() &&
+         (isa<FunctionDecl>(D) || atomicPointerType(Type).isNull());
 }
 
 bool staticStorageSlotReference(const Decl *D) {

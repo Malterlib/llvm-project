@@ -646,6 +646,12 @@ and implicit no-op conversions are looked through on the way into a proof:
   returns a reference; of an iterator, a handle or a view in a static slot,
   only a loaded pointer whose slot is itself declared so (the slot being
   static says nothing of what it refers to);
+- (an atomic pointer, ``std::atomic<T *>`` or ``T *_Atomic``, is a pointer
+  slot and may be declared as one: ``store``, an assignment and the ``__atomic``
+  and ``__c11_atomic`` stores are stores into it, ``load``, a conversion and the
+  builtin loads load it, an exchange is a store that gives what it held, and a
+  comparing exchange leaves in each place what it held or what it is given; its
+  arithmetic is a call like any other)
 - the loaded value of a declaration annotated alike (of
   ``DMibActorEntriesOf``: a member on that path, or a parameter of a member
   function whose ``this`` is that path), and the result of a call of a

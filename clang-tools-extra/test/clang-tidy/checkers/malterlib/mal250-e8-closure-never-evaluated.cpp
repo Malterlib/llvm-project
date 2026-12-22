@@ -20,6 +20,9 @@ void w02(TV _p) { [&] { auto l = [&] { fg_Need(_p); }; l(); }(); } // W
 // CHECK-MESSAGES: :[[@LINE-1]]:48: warning: '_p' is declared to point to what has static storage duration (DMibStaticStorage), bu{{.*}}
 void w03(TV _p) { __builtin_assume(_p != nullptr); auto l = [&] { fg_Need(_p); }; l(); } // W
 // CHECK-MESSAGES: :[[@LINE-1]]:75: warning: '_p' is declared to point to what has static storage duration (DMibStaticStorage), bu{{.*}}
+void w06(TV _p) { int n = 2; (void)sizeof(int[([&]() -> int { auto l = [&] { fg_Need(_p); }; l(); return 0; }(), n)]); } // W a variable-length array's size is evaluated
+// CHECK-MESSAGES: :[[@LINE-1]]:36: warning: 'w06' is not analysed by the malterlib checks because it uses a variably modified typ{{.*}}
+// CHECK-MESSAGES: :[[@LINE-2]]:86: warning: '_p' is declared to point to what has static storage duration (DMibStaticStorage), bu{{.*}}
 using CF = decltype([] { char L; fg_Need(&L); }); // W
 // CHECK-MESSAGES: :[[@LINE-1]]:42: warning: '_p' is declared to point to what has static storage duration (DMibStaticStorage), bu{{.*}}
 void w04() { CF()(); }
