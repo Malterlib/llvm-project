@@ -40,8 +40,7 @@ namespace NRedeclared
 		fg_Need(CForms::ms_pConstexpr); // C a constexpr static member
 		fg_Need(CForms::ms_pInline); // C an inline static member
 		fg_Need(tv_p<int>); // C a variable template
-		fg_Need(CForms::ms_pOutOfClass); // W initialized outside its class: not a constant where it is named, an unannotated variable
-// CHECK-MESSAGES-NEW: :[[@LINE-1]]:11: warning: '_p' is declared to point to what has static storage duration (DMibStaticStorage), but what is given{{.*}}
+		fg_Need(CForms::ms_pOutOfClass); // C initialized outside its class with a constant: proven by it (R146)
 	}
 	int fg_Numbers()
 	{
@@ -53,8 +52,7 @@ namespace NRedeclared
 	}
 	void fg_Pointers(CPlain const *_p)
 	{
-		fg_Need(TTraits<int>::ms_p); // W read as a variable (its initializer is outside the class: not a constant where it is named), unannotated
-// CHECK-MESSAGES-NEW: :[[@LINE-1]]:11: warning: '_p' is declared to point to what has static storage duration (DMibStaticStorage), but what is given{{.*}}
+		fg_Need(TTraits<int>::ms_p); // C initialized outside its class with a constant: proven by it (R146)
 		fg_Need(CHolder::ms_p); // C a constant, its value (the old engine reports it: a spelling the lowering normalizes)
 		fg_Need(_p); // W
 // CHECK-MESSAGES-NEW: :[[@LINE-1]]:11: warning: '_p' is declared to point to what has static storage duration (DMibStaticStorage), but what is given{{.*}}

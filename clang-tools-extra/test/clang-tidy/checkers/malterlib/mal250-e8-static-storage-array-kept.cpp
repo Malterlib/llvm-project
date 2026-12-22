@@ -4,6 +4,7 @@
 // callable or held in a result, it is no lifetime question. The visitors of an index description hand out references to
 // what the elements point to. Marks: // W wrong, // C correct.
 #include "malterlib-actor-phase.h"
+#define DMibCastsAwayConst [[clang::annotate("malterlib-casts-away-const")]]
 #include "malterlib-runs-in-place.h"
 using namespace NMib::NConcurrency;
 struct CD { int m_V = 0; };
@@ -68,3 +69,10 @@ constexpr auto fg_RunTime(CStrData const &_r) { return CNames{.m_Names = {&_r.m_
 // CHECK-MESSAGES: :[[@LINE-1]]:75: warning: '_r' is given by reference to const, which callers trust not to be kept beyond the ca{{.*}}
 // CHECK-MESSAGES: :[[@LINE-2]]:75: warning: 'm_Names' is declared to point to what has static storage duration (DMibStaticStorage{{.*}}
 CNames w07() { CStrData L; return fg_RunTime(L); } // C reported in the function
+// A local array only lent, by the parameter's declaration alone with the option on (R146 (b)).
+void fg_Take(DMibStaticStorage CD const *const (&_a)[2]);
+void fg_SeenReads(CD const *const (&_a)[2]) { (void)_a[0]; }
+void fg_SeenCasts(DMibCastsAwayConst CD const *const (&_a)[2]) { (void)_a[0]; }
+void c08() { CD const *N[] = {&gc_A, &gc_A}; fg_SeenReads(N); fg_Take(N); } // C
+void w08() { CD const *N[] = {&gc_A, &gc_A}; fg_SeenCasts(N); fg_Take(N); } // W
+// CHECK-MESSAGES: :[[@LINE-1]]:71: warning: '_a' is declared to point to what has static storage duration (DMibStaticStorage), bu{{.*}}

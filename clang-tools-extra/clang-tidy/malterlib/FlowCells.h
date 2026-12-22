@@ -185,6 +185,23 @@ CCellPlan planCells(
     std::function<bool(const CXXRecordDecl *, const VarDecl *)> ClosureReads =
         nullptr);
 
+/// THE answer to "is a local only LENT to a call" (DEFINITION-2 2.1.7): whether
+/// operand \p iOperand of the call or construct \p Made, by \p Callee made as
+/// \p Form, gives the whole local \p Place, of type \p Type, to a parameter
+/// that neither changes nor keeps it (CInstruction::LentOperands: const at the
+/// parameter, not declared DMibCastsAwayConst nor DMibKeepsArgument), and
+/// gives nothing back that can refer to it. A pointer cell (row 8 (f), row 9)
+/// and an array of pointers ask it alike. \p bDeclaredSlots: the parameter is
+/// an array of pointers declared DMibStaticStorage, into which the callee puts
+/// only what is static; const or not, it is lent by its declaration. \p
+/// bResultUnused: nothing uses the pointer or reference the call gives.
+bool lentForTheCall(const CInstruction &Made, unsigned iOperand, unsigned Place,
+                    QualType Type, const FunctionDecl *Callee, ECallForm Form,
+                    bool bDeclaredSlots, bool bResultUnused,
+                    const CFunctionIR &IR,
+                    const CContractResolver &Contracts, ASTContext &Context,
+                    CTypeSummary *Types);
+
 /// Prints, of each cell-kind frame object of \p IR, EXACT or OPEN and what
 /// took it first (DebugLowering `cells`).
 void dumpCells(const CCellPlan &Plan, const CFunctionIR &IR,

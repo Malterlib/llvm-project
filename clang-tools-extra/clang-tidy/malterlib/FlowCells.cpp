@@ -644,6 +644,75 @@ private:
                          unsigned Object, const FunctionDecl *Callee) const;
 };
 
+} // namespace
+
+bool lentForTheCall(const CInstruction &Made, unsigned iOperand, unsigned Place,
+                    QualType Type, const FunctionDecl *Callee, ECallForm Form,
+                    bool bDeclaredSlots, bool bResultUnused,
+                    const CFunctionIR &IR, const CContractResolver &Contracts,
+                    ASTContext &Context, CTypeSummary *Types) {
+  // The lowering decided the condition (LentOperands, by keptBeyondCall): a
+  // const view of the whole local, bound to a reference parameter that isn't
+  // declared to keep it or to take its const away, of a callee with no body
+  // here. The callee can't change the local through it, and keeps nothing
+  // the caller can't see. What remains is the pass's own invariant (no
+  // value has an EXACT cell as a target): the callee's contract reads the
+  // argument (a const view of nothing `mutable`), and the result, of the
+  // call or the object constructed, can't refer to it, by the solver's own
+  // rule.
+  if (!Callee || iOperand >= DiscardedResultBit || Place >= IR.Places.size() ||
+      Made.Operands[iOperand].Kind != EOperand::Address ||
+      Made.Operands[iOperand].Id != Place)
+    return false;
+  const auto *Method = dyn_cast<CXXMethodDecl>(Callee);
+  const unsigned Offset = Form == ECallForm::Call && Method &&
+                                  Method->isImplicitObjectMemberFunction()
+                              ? 1
+                              : 0;
+  // (Slots declared alike at the parameter: what the callee puts into them is
+  // verified in its own body, whether it is seen here or not.)
+  if (bDeclaredSlots
+          ? ((Made.CastsAwayOperands >> iOperand) & 1) || iOperand < Offset ||
+                keepsArgument(Callee, iOperand - Offset)
+          : !((Made.LentOperands >> iOperand) & 1))
+    return false;
+  const CCallContract Contract =
+      Contracts.contractOf(Callee, Made.Operands.size(), Form);
+  if (iOperand >= Contract.Arguments.size() ||
+      (!bDeclaredSlots &&
+       Contract.Arguments[iOperand].Transfer != ETransfer::Read))
+    return false;
+  QualType ResultType = Callee->getReturnType();
+  if (Form == ECallForm::Construct) {
+    // The object constructed: a local, whose type the solver takes as the
+    // result's (anything else isn't lent).
+    const COperand &Target = Made.Target;
+    const auto *Constructed =
+        (Target.Kind == EOperand::Address || Target.Kind == EOperand::Place) &&
+                Target.Id < IR.Places.size() &&
+                IR.Places[Target.Id].Root == ERoot::Local
+            ? dyn_cast_or_null<ValueDecl>(declarationNamed(IR.Places[Target.Id]))
+            : nullptr;
+    if (Constructed)
+      ResultType = Constructed->getType();
+    else if (!bDeclaredSlots)
+      return false;
+    // (Of an array of slots declared alike: an object whose every pointer is
+    // declared to point to what is static can't hold where the array is.)
+    if (bDeclaredSlots)
+      return Types && Method &&
+             !Types->canRefer(
+                 Context.getCanonicalTagType(Method->getParent()));
+  }
+  if (bResultUnused &&
+      (ResultType->isPointerType() || ResultType->isReferenceType()))
+    return true;
+  return !resultMayReferToOperand(Contracts, Contract, Callee, Form,
+                                  ResultType, iOperand, {Type}, Context, Types);
+}
+
+namespace {
+
 bool CCellPass::advancedByTheCall(const CInstruction &Made, unsigned iOperand,
                                   unsigned Object,
                                   const FunctionDecl *Callee) const {
@@ -676,44 +745,11 @@ bool CCellPass::advancedByTheCall(const CInstruction &Made, unsigned iOperand,
 bool CCellPass::lentForTheCall(const CInstruction &Made, unsigned iOperand,
                                unsigned Object, const FunctionDecl *Callee,
                                ECallForm Form) const {
-  // The lowering decided the condition (LentOperands, by keptBeyondCall): a
-  // const view of the whole local, bound to a reference parameter that isn't
-  // declared to keep it or to take its const away, of a callee with no body
-  // here. The callee can't change the local through it, and keeps nothing
-  // the caller can't see. What remains is the pass's own invariant (no
-  // value has an EXACT cell as a target): the callee's contract reads the
-  // argument (a const view of nothing `mutable`), and the result, of the
-  // call or the object constructed, can't refer to it, by the solver's own
-  // rule.
-  const unsigned Place = Plan.Objects[Object].Place;
-  if (!Callee || iOperand >= DiscardedResultBit ||
-      !((Made.LentOperands >> iOperand) & 1) || Place >= IR.Places.size() ||
-      Made.Operands[iOperand].Kind != EOperand::Address ||
-      Made.Operands[iOperand].Id != Place)
-    return false;
-  const CCallContract Contract =
-      Contracts.contractOf(Callee, Made.Operands.size(), Form);
-  if (iOperand >= Contract.Arguments.size() ||
-      Contract.Arguments[iOperand].Transfer != ETransfer::Read)
-    return false;
-  QualType ResultType = Callee->getReturnType();
-  if (Form == ECallForm::Construct) {
-    // The object constructed: a local, whose type the solver takes as the
-    // result's (anything else isn't lent).
-    const COperand &Target = Made.Target;
-    const auto *Constructed =
-        (Target.Kind == EOperand::Address || Target.Kind == EOperand::Place) &&
-                Target.Id < IR.Places.size() &&
-                IR.Places[Target.Id].Root == ERoot::Local
-            ? dyn_cast_or_null<ValueDecl>(declarationNamed(IR.Places[Target.Id]))
-            : nullptr;
-    if (!Constructed)
-      return false;
-    ResultType = Constructed->getType();
-  }
-  return !resultMayReferToOperand(Contracts, Contract, Callee, Form,
-                                  ResultType, iOperand,
-                                  {Plan.Objects[Object].Type}, Context, Types);
+  return flow::lentForTheCall(Made, iOperand, Plan.Objects[Object].Place,
+                              Plan.Objects[Object].Type, Callee, Form,
+                              /*bDeclaredSlots=*/false,
+                              /*bResultUnused=*/false, IR, Contracts, Context,
+                              Types);
 }
 
 void CCellPass::objects() {
