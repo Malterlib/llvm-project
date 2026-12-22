@@ -6737,20 +6737,6 @@ void CVerification::constParameterKept(const CInstruction &Instruction,
 static const ParmVarDecl *ownParameterOf(const CInstruction &Made,
                                          unsigned iOperand);
 
-/// Whether \p Variable, found for a view of type \p Viewed (of what it refers or
-/// points to), is a pointer parameter that the view goes through: what it points
-/// to is the caller's, whatever the parameter's own life. Not a view of the
-/// pointer itself, which refers to its type, or to bytes.
-static bool pointsBeyond(const VarDecl *Variable, QualType Viewed,
-                         const ASTContext &Context) {
-  if (!isa<ParmVarDecl>(Variable) || !Variable->getType()->isPointerType() ||
-      Viewed.isNull())
-    return false;
-  return !Viewed->isVoidType() && !Viewed->isAnyCharacterType() &&
-         !Viewed->isStdByteType() && !Viewed->isDependentType() &&
-         !Context.hasSameUnqualifiedType(Viewed, Variable->getType());
-}
-
 void CVerification::outerVariablesAt(
     unsigned Id, llvm::SmallVectorImpl<const VarDecl *> &Out) {
   const CPlace &Place = Solver.place(Id);
@@ -6808,18 +6794,16 @@ void CVerification::outerVariablesAt(
       Add(Variable);
     return;
   }
-  llvm::SmallVector<const VarDecl *, 2> Found;
-  for (const Expr *Each : Values)
+  for (const Expr *Each : Values) {
+    llvm::SmallVector<const VarDecl *, 2> Found;
+    llvm::SmallPtrSet<const VarDecl *, 2> PointedTo;
     designatedVariables(Each, !Variable->getType()->isPointerType(), Context,
-                        Found);
-  const QualType Type = Variable->getType().getNonReferenceType();
-  const QualType Viewed =
-      Variable->getType()->isPointerType() ? Type->getPointeeType() : Type;
-  llvm::erase_if(Found, [&](const VarDecl *Each) {
-    return pointsBeyond(Each, Viewed, Context) &&
-           !carries(Each, EAnnotation::KeepsArgument);
-  });
-  Add(Found);
+                        Found, nullptr, &PointedTo);
+    llvm::erase_if(Found, [&](const VarDecl *Of) {
+      return PointedTo.contains(Of) && !carries(Of, EAnnotation::KeepsArgument);
+    });
+    Add(Found);
+  }
 }
 
 void CVerification::makerVariablesKept(const CInstruction &Instruction,
@@ -6940,11 +6924,13 @@ void CVerification::makerVariablesKept(const CInstruction &Instruction,
     if (!bClosure && !bNotFollowed)
       continue;
     llvm::SmallVector<const VarDecl *, 2> Of;
-    designatedVariables(Each.Value, Each.bPlace, Context, Of);
-    const QualType Type = Each.Value->IgnoreParenImpCasts()->getType();
-    const QualType Viewed = Each.bPlace ? Type : Type->getPointeeType();
+    llvm::SmallPtrSet<const VarDecl *, 2> PointedTo;
+    designatedVariables(Each.Value, Each.bPlace, Context, Of, nullptr,
+                        &PointedTo);
     for (const VarDecl *Variable : Of) {
-      if (pointsBeyond(Variable, Viewed, Context) &&
+      // (What a pointer parameter points to is the caller's, whatever the
+      // parameter's own life: only one that is declared for that.)
+      if (PointedTo.contains(Variable) &&
           !carries(Variable, EAnnotation::KeepsArgument))
         continue;
       if (!llvm::is_contained(Variables, Variable))

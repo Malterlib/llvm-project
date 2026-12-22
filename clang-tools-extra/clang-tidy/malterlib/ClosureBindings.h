@@ -123,9 +123,20 @@ const Expr *steppedPointer(const Expr *Value);
 /// \p bPlace an lvalue), designates, or a part of it held by value: through the
 /// variables, parameters and results of closures in place it goes through. A
 /// pointer parameter of a function stands for what its caller gave.
+/// In \p pPointedTo the pointer parameters that are designated only by what they
+/// point to, the caller's, not by the parameter itself.
 void designatedVariables(const Expr *Value, bool bPlace, ASTContext &Context,
                          llvm::SmallVectorImpl<const VarDecl *> &Out,
-                         bool *pUntold = nullptr);
+                         bool *pUntold = nullptr,
+                         llvm::SmallPtrSetImpl<const VarDecl *> *pPointedTo =
+                             nullptr);
+
+/// Whether what the parameter \p iParameter of \p Operator, the call operator of
+/// a closure, is given can be, or be in, what the call gives: its body names it
+/// in what it returns, also through a local, or stores it anywhere but in one.
+/// True where that can't be told.
+bool closureMayGiveBack(const CXXMethodDecl *Operator, unsigned iParameter,
+                        ASTContext &Context);
 
 /// An expression whose value is a view: a pointer, or with bPlace an lvalue
 /// that is bound to a reference.

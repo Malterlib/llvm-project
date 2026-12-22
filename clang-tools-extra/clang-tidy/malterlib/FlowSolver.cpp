@@ -2269,6 +2269,13 @@ void CFlowSolver::CImpl::call(CState &S, const FunctionDecl *Callee,
         }
         return !mayBeOrCarry(ResultType->getPointeeType(), Referent, Context);
       }();
+      // (Of a closure what its body gives back, not each argument whose type
+      // would do.)
+      const bool bNotOfClosure =
+          IR.bLentByDeclaration && Form == ECallForm::Call && Callee &&
+          iArgument >= Shift &&
+          !closureMayGiveBack(dyn_cast<CXXMethodDecl>(Callee), iArgument - Shift,
+                              Context);
       const bool bRefers =
           !(IR.bLentByDeclaration && Form == ECallForm::Call &&
             (givesNothingBack(Callee, iArgument) || bThroughValue)) &&
@@ -2276,7 +2283,7 @@ void CFlowSolver::CImpl::call(CState &S, const FunctionDecl *Callee,
           // through what its type can't tell: the declaration decides.)
           ((IR.bLentByDeclaration && Form == ECallForm::Call &&
             givesArgumentBack(Callee, iArgument)) ||
-           (!bIntegerReferenceUnrelated &&
+           (!bIntegerReferenceUnrelated && !bNotOfClosure &&
             resultMayReferToOperand(Contracts, Contract, Callee, Form,
                                     ResultType, iArgument, Objects, Context,
                                     Types)));
