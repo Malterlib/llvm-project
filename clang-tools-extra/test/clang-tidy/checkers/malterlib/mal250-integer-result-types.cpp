@@ -16,8 +16,7 @@ template <typename T> inline T g_k{}; void fg_KeepIt(DMibKeepsArgument void cons
 #define T1(N, R) R gr_##N(int &);
 T2(t01, CVoidAlias *) // W
 // CHECK-MESSAGES: :[[@LINE-1]]:1: warning: 'x' ends with its scope, but a view of it (its address, a reference to it or to a par{{.*}}
-void t01r() { int x = 1; g_k<CVoidAlias *> = fr_t01(x); } // W
-// CHECK-MESSAGES: :[[@LINE-1]]:46: warning: 'x' ends with its scope, but a view of it (its address, a reference to it or to a par{{.*}}
+void t01r() { int x = 1; g_k<CVoidAlias *> = fr_t01(x); } // C (R221: as on the pushed head; a function that returns the bytes of its number declares DMibReturnsPart())
 T2(t02, CCharAlias const *) // W
 // CHECK-MESSAGES: :[[@LINE-1]]:1: warning: 'x' ends with its scope, but a view of it (its address, a reference to it or to a par{{.*}}
 T2(t03, CByteAlias *) // W
@@ -88,35 +87,34 @@ void t37() { int x = 1; g_k<CPtr> = fg_PtrV(&x); } // W
 // CHECK-MESSAGES: :[[@LINE-1]]:37: warning: 'x' ends with its scope, but what is kept here refers to it (given to a parameter dec{{.*}}
 template <typename T> T *fg_Tpl(int *); template <typename T> T *fg_TplR(int &); void t38() { int x = 1; g_k<void *> = fg_Tpl<void>(&x); } // W
 // CHECK-MESSAGES: :[[@LINE-1]]:120: warning: 'x' ends with its scope, but a view of it (its address, a reference to it or to a par{{.*}}
-void t39() { int x = 1; g_k<char const *> = fg_TplR<char const>(x); } // W
-// CHECK-MESSAGES: :[[@LINE-1]]:45: warning: 'x' ends with its scope, but a view of it (its address, a reference to it or to a par{{.*}}
+void t39() { int x = 1; g_k<char const *> = fg_TplR<char const>(x); } // C (R221: as on the pushed head; a function that returns the bytes of its number declares DMibReturnsPart())
 template <typename T> void fg_T40() { T x{}; g_k<T *> = fg_Tpl<T>((int *)&x); } void t40() { fg_T40<int>(); } // body W
 // CHECK-MESSAGES: :[[@LINE-1]]:57: warning: 'x' ends with its scope, but a view of it (its address, a reference to it or to a par{{.*}}
 auto fg_Auto(int *) -> decltype((void *)nullptr); void t41() { int x = 1; g_k<void *> = fg_Auto(&x); } // W
 // CHECK-MESSAGES: :[[@LINE-1]]:89: warning: 'x' ends with its scope, but a view of it (its address, a reference to it or to a par{{.*}}
-void t42() { umint x = 1; void *fz(umint &); g_k<void *> = fz(x); } // W
-// CHECK-MESSAGES: :[[@LINE-1]]:60: warning: 'x' ends with its scope, but a view of it (its address, a reference to it or to a par{{.*}}
+void t42() { umint x = 1; void *fz(umint &); g_k<void *> = fz(x); } // C (R221: as on the pushed head; a function that returns the bytes of its number declares DMibReturnsPart())
 void t43() { int x = 1; void const *fc(int const &); g_k<void const *> = fc(x); } // C by reference to const: the declaration decides
 void t44() { int x = 1; void const *fcp(int const *); g_k<void const *> = fcp(&x); } // C the same by pointer to const
 void t45() { int x = 1; int const *fcr(DMibReturnsPart() int const &); g_k<int const *> = fcr(x); } // W declared
 // CHECK-MESSAGES: :[[@LINE-1]]:91: warning: 'x' ends with its scope, but what a call gives back of it by its declaration (a param{{.*}}
 void const *fv(int const &_r) { return &_r; } void t46() { int x = 1; g_k<void const *> = fv(x); } // W in fv's body
 // CHECK-MESSAGES: :[[@LINE-1]]:40: warning: '_r' is given by reference to const, which callers trust not to be kept beyond the ca{{.*}}
-struct CM { void *f_M(int &); static void *fs_M(int *); void *operator () (int &); void *operator [] (int &); }; void t47(CM &_m) { int x = 1; g_k<void *> = _m.f_M(x); } // W
-// CHECK-MESSAGES: :[[@LINE-1]]:158: warning: 'x' ends with its scope, but a view of it (its address, a reference to it or to a par{{.*}}
-void t48(CM &_m) { int x = 1; g_k<void *> = _m(x); } // W
-// CHECK-MESSAGES: :[[@LINE-1]]:45: warning: 'x' ends with its scope, but a view of it (its address, a reference to it or to a par{{.*}}
-void t49(CM &_m) { int x = 1; g_k<void *> = _m[x]; } // W
-// CHECK-MESSAGES: :[[@LINE-1]]:45: warning: 'x' ends with its scope, but a view of it (its address, a reference to it or to a par{{.*}}
-void t50() { bool b = true; void *fb(bool &); g_k<void *> = fb(b); } // W
-// CHECK-MESSAGES: :[[@LINE-1]]:61: warning: 'b' ends with its scope, but a view of it (its address, a reference to it or to a par{{.*}}
+struct CM { void *f_M(int &); static void *fs_M(int *); void *operator () (int &); void *operator [] (int &); }; void t47(CM &_m) { int x = 1; g_k<void *> = _m.f_M(x); } // C (R221: as on the pushed head; a function that returns the bytes of its number declares DMibReturnsPart())
+void t48(CM &_m) { int x = 1; g_k<void *> = _m(x); } // C (R221: as on the pushed head; a function that returns the bytes of its number declares DMibReturnsPart())
+void t49(CM &_m) { int x = 1; g_k<void *> = _m[x]; } // C (R221: as on the pushed head; a function that returns the bytes of its number declares DMibReturnsPart())
+void t50() { bool b = true; void *fb(bool &); g_k<void *> = fb(b); } // C (R221: as on the pushed head; a function that returns the bytes of its number declares DMibReturnsPart())
 void t51() { double d = 1; void *fd(double *); g_k<void *> = fd(&d); } // W
 // CHECK-MESSAGES: :[[@LINE-1]]:62: warning: 'd' ends with its scope, but a view of it (its address, a reference to it or to a par{{.*}}
 void t52() { char c = 1; void *fch(char *); g_k<void *> = fch(&c); } // W
 // CHECK-MESSAGES: :[[@LINE-1]]:59: warning: 'c' ends with its scope, but a view of it (its address, a reference to it or to a par{{.*}}
-void t53() { int x = 1; void *fx(int &); void *p = fx(x); g_k<void *> = p; } // W through a local
-// CHECK-MESSAGES: :[[@LINE-1]]:73: warning: 'x' ends with its scope, but a view of it (its address, a reference to it or to a par{{.*}}
-void *t54() { int x = 1; void *fx(int &); return fx(x); } // W returned
-// CHECK-MESSAGES: :[[@LINE-1]]:50: warning: 'x' ends with its scope, but a view of it (its address, a reference to it or to a par{{.*}}
+void t53() { int x = 1; void *fx(int &); void *p = fx(x); g_k<void *> = p; } // C (R221: as on the pushed head; a function that returns the bytes of its number declares DMibReturnsPart())
+void *t54() { int x = 1; void *fx(int &); return fx(x); } // C (R221: as on the pushed head; a function that returns the bytes of its number declares DMibReturnsPart())
 void t55() { int x = 1; CFoo *ff(int &, CFoo *); CFoo L{}; g_k<CFoo *> = ff(x, &L); } // W the other argument
 // CHECK-MESSAGES: :[[@LINE-1]]:74: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a par{{.*}}
+// Declared to give a part of it back, the number is what the result can be (R221, R67).
+void *fg_BytesOf(DMibReturnsPart() umint &_n);
+char *fg_CharsOf(DMibReturnsPart() umint &_n);
+void t90() { umint x = 1; g_k<void *> = fg_BytesOf(x); } // W
+// CHECK-MESSAGES: :[[@LINE-1]]:{{[0-9]+}}: warning: 'x' ends with its scope, {{.*}}
+void t91() { umint x = 1; g_k<char *> = fg_CharsOf(x); } // W
+// CHECK-MESSAGES: :[[@LINE-1]]:{{[0-9]+}}: warning: 'x' ends with its scope, {{.*}}

@@ -25,14 +25,12 @@ struct CHolder
 	void f_Grow(unsigned long _New)
 	{
 		unsigned long Len = _New * 2;
-		m_pData = fg_Resize(m_pData, Len); // W: a `void *` result may be the size's address
-// CHECK-MESSAGES: :[[@LINE-1]]:13: warning: 'Len' ends with its scope, but a view of it (its address, a reference to it or to a p{{.*}}
+		m_pData = fg_Resize(m_pData, Len); // C (R221: as on the pushed head; a function that returns the bytes of its number declares DMibReturnsPart())
 	}
 	void f_Name(char const *_pName)
 	{
 		int Status = 0;
-		m_pName = fg_Demangle(_pName, Status); // W: a `char *` result may be its bytes
-// CHECK-MESSAGES: :[[@LINE-1]]:13: warning: 'Status' ends with its scope, but a view of it (its address, a reference to it or to {{.*}}
+		m_pName = fg_Demangle(_pName, Status); // C (R221: as on the pushed head; a function that returns the bytes of its number declares DMibReturnsPart())
 	}
 	void f_Search()
 	{
@@ -154,18 +152,12 @@ void p8() { int x = 1; g_pKeptErased = fP_Erased(&x); } // W
 void p9() { int x = 1; g_pKeptUntold = fP_Untold(&x); } // W
 // CHECK-MESSAGES: :[[@LINE-1]]:40: warning: 'x' ends with its scope, but a view of it (its address, a reference to it or to a par{{.*}}
 void pc() { int x = 1; g_pKeptOther = fP_Other(&x); } // C another object type
-void r0() { int x = 1; g_pKeptVoid = fR_Void(x); } // W
-// CHECK-MESSAGES: :[[@LINE-1]]:38: warning: 'x' ends with its scope, but a view of it (its address, a reference to it or to a par{{.*}}
-void r1() { int x = 1; g_pKeptChar = fR_Char(x); } // W
-// CHECK-MESSAGES: :[[@LINE-1]]:38: warning: 'x' ends with its scope, but a view of it (its address, a reference to it or to a par{{.*}}
-void r2() { int x = 1; g_pKeptSigned = fR_Signed(x); } // W
-// CHECK-MESSAGES: :[[@LINE-1]]:40: warning: 'x' ends with its scope, but a view of it (its address, a reference to it or to a par{{.*}}
-void r3() { int x = 1; g_pKeptUnsigned = fR_Unsigned(x); } // W
-// CHECK-MESSAGES: :[[@LINE-1]]:42: warning: 'x' ends with its scope, but a view of it (its address, a reference to it or to a par{{.*}}
-void r4() { int x = 1; g_pKeptChar8 = fR_Char8(x); } // W
-// CHECK-MESSAGES: :[[@LINE-1]]:39: warning: 'x' ends with its scope, but a view of it (its address, a reference to it or to a par{{.*}}
-void r5() { int x = 1; g_pKeptByte = fR_Byte(x); } // W
-// CHECK-MESSAGES: :[[@LINE-1]]:38: warning: 'x' ends with its scope, but a view of it (its address, a reference to it or to a par{{.*}}
+void r0() { int x = 1; g_pKeptVoid = fR_Void(x); } // C (R221: as on the pushed head; a function that returns the bytes of its number declares DMibReturnsPart())
+void r1() { int x = 1; g_pKeptChar = fR_Char(x); } // C (R221: as on the pushed head; a function that returns the bytes of its number declares DMibReturnsPart())
+void r2() { int x = 1; g_pKeptSigned = fR_Signed(x); } // C (R221: as on the pushed head; a function that returns the bytes of its number declares DMibReturnsPart())
+void r3() { int x = 1; g_pKeptUnsigned = fR_Unsigned(x); } // C (R221: as on the pushed head; a function that returns the bytes of its number declares DMibReturnsPart())
+void r4() { int x = 1; g_pKeptChar8 = fR_Char8(x); } // C (R221: as on the pushed head; a function that returns the bytes of its number declares DMibReturnsPart())
+void r5() { int x = 1; g_pKeptByte = fR_Byte(x); } // C (R221: as on the pushed head; a function that returns the bytes of its number declares DMibReturnsPart())
 void r6() { int x = 1; g_pKeptSame = fR_SameUnsigned(x); } // W
 // CHECK-MESSAGES: :[[@LINE-1]]:38: warning: 'x' ends with its scope, but a view of it (its address, a reference to it or to a par{{.*}}
 void r7() { int x = 1; g_pKeptCarries = fR_Carries(x); } // W
@@ -176,5 +168,4 @@ void r9() { int x = 1; g_pKeptUntold = fR_Untold(x); } // W
 // CHECK-MESSAGES: :[[@LINE-1]]:40: warning: 'x' ends with its scope, but a view of it (its address, a reference to it or to a par{{.*}}
 void rc() { int x = 1; g_pKeptOther = fR_Other(x); } // C another object type
 void rk() { int x = 1; g_pKeptConst = fR_ConstReference(x); } // C by reference to const: only by declaration
-void rh() { int x = 1; g_pKeptCharConst = fR_CharOfReference(x); } // W
-// CHECK-MESSAGES: :[[@LINE-1]]:43: warning: 'x' ends with its scope, but a view of it (its address, a reference to it or to a par{{.*}}
+void rh() { int x = 1; g_pKeptCharConst = fR_CharOfReference(x); } // C (R221: as on the pushed head; a function that returns the bytes of its number declares DMibReturnsPart())

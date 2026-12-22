@@ -2209,7 +2209,8 @@ void CFlowSolver::CImpl::call(CState &S, const FunctionDecl *Callee,
       // or pointer (an in/out size or status), a whole local, when it points to
       // another object type that can't be that integer nor carry a pointer to
       // it (mayBeOrCarry): `CNode *fg_Find(int &_Size)` gives a node, not
-      // `_Size`, while a `void *` or `char *` result may well be it. The
+      // `_Size`, while a `void *` or `char *` result may well be one that is
+      // given by its address. The
       // declared type decides; a declaration that the call gives the argument
       // back decides first.)
       const bool bIntegerReferenceUnrelated = [&] {
@@ -2254,6 +2255,15 @@ void CFlowSolver::CImpl::call(CState &S, const FunctionDecl *Callee,
                 Whole.getNonReferenceType()->isFloatingType()))
             return false;
         }
+        // (Given by reference it is beside what is made, `void *f_Alloc(umint
+        // &_Size)`: bytes that are the number's own are declared so, R221.)
+        const QualType Gives =
+            ResultType->getPointeeType().getCanonicalType().getUnqualifiedType();
+        if (Given->isReferenceType() &&
+            Gives != Referent.getCanonicalType().getUnqualifiedType() &&
+            (Gives->isVoidType() || Gives->isCharType() ||
+             Gives->isChar8Type() || Gives->isStdByteType()))
+          return true;
         return !mayBeOrCarry(ResultType->getPointeeType(), Referent, Context);
       }();
       const bool bRefers =

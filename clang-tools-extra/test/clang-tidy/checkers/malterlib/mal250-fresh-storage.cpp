@@ -15,8 +15,7 @@ struct CHolder { char *m_pData = nullptr; };
 char *g_pData = nullptr;
 // The caller.
 void c1(CHolder &o_Holder, umint _n) { umint Size = _n; o_Holder.m_pData = (char *)fg_Alloc(Size); } // C
-void c2(CHolder &o_Holder, umint _n) { umint Size = _n; o_Holder.m_pData = (char *)fg_AllocPlain(Size); } // W undeclared: a `void *` result may be the address of the size given by reference (R67)
-// CHECK-MESSAGES-KEPT: :[[@LINE-1]]:76: warning: 'Size' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that captures it) is kept here{{.*}}
+void c2(CHolder &o_Holder, umint _n) { umint Size = _n; o_Holder.m_pData = (char *)fg_AllocPlain(Size); } // C (R221: as on the pushed head; a function that returns the bytes of its number declares DMibReturnsPart())
 void c3(umint _n) { umint Size = _n; g_pData = fg_AllocP(&Size); } // C
 // The function.
 static char s_Buffer[16];
