@@ -3,6 +3,7 @@
 // A pointer or reference to a string that a temporary has none of, itself or in storage of its own, is no view of the temporary:
 // what a class that only refers to a value gives of that value (7.5.1, R224). Only where that is told: the class is seen whole
 // and owns nothing, and all it was made of lives on. Anything else is reported, and so is what keeps the temporary itself.
+#include "malterlib-runs-in-place.h"
 #include "malterlib-actor-phase.h"
 namespace NMib::NStr { struct CStrTraits_CStr { }; template <typename t_CTraits> struct TCStr { TCStr(); TCStr(TCStr const &); ~TCStr(); bool f_IsEmpty() const; char *m_pData; }; }
 using CText = NMib::NStr::TCStr<NMib::NStr::CStrTraits_CStr>; void fg_Use(CText const &); inline CText const *g_pText; inline CText g_Text; bool fg_B();
@@ -129,3 +130,27 @@ void f11() { TCInline<int ()> f = [k = CKept(CValue())] { return k.f_N(); }; CTe
 CEx fxV(NMib::NContainer::TCVector<CValue const *> const &_v);
 void f12() { NMib::NContainer::TCVector<CValue const *> v; { CValue y; v.f_Insert(&y); } CText const &r = fxV(v).f_T(); fg_Use(r); } // W a container of what ended
 // CHECK-MESSAGES: :[[@LINE-1]]:107: warning: a temporary made in this function ends with its full expression, but a view of it is kept here in 'r', which can be read after that; keep it only in w{{.*}}
+// What a closure written in the body changes counts, and a store into a local pointer changes only that
+template <typename F> void fg_RunIt(DMibRunsGivenFunctionInPlace F &&_f); struct CListed { CListed *m_pN; };
+struct CWithClosure { CValue *m_pV; CKept m_k; int m_n;
+	void g_01() { auto const &C = fg_LeadingComment(m_pV->f_Yaml()); auto l = [this] { delete m_pV; }; l(); fg_Use(C); } // W ended in a named closure
+// CHECK-MESSAGES: :[[@LINE-1]]:32: warning: a temporary made in this function ends with its full expression, but a view of it is kept here in 'C', which can be read after that; keep it only in w{{.*}}
+	void g_02() { auto const &C = fg_LeadingComment(m_pV->f_Yaml()); fg_RunIt([&] { delete m_pV; }); fg_Use(C); } // W in one that is run in place
+// CHECK-MESSAGES: :[[@LINE-1]]:32: warning: a temporary made in this function ends with its full expression, but a view of it is kept here in 'C', which can be read after that; keep it only in w{{.*}}
+	void g_03() { auto const &C = fg_LeadingComment(m_pV->f_Yaml()); auto l = [this] { m_n = 2; }; l(); fg_Use(C); } // C another member
+	void g_04() { auto const &C = fg_LeadingComment(m_pV->f_Yaml()); auto l = [this](auto _x) { m_pV = _x; }; l(nullptr); fg_Use(C); } }; // W in a generic one
+// CHECK-MESSAGES: :[[@LINE-1]]:32: warning: a temporary made in this function ends with its full expression, but a view of it is kept here in 'C', which can be read after that; keep it only in w{{.*}}
+void g05(CKept &_c, CValue const &_v) { CText const *p; { CValue y; auto l = [&] { _c.f_Set(y); }; l(); p = &fxK(_c).f_T(); } fg_Use(*p); } // W given to keep in one
+// CHECK-MESSAGES: :[[@LINE-1]]:109: warning: a temporary made in this function ends with its full expression, but a view of it is kept here in 'p', which can be read after that; keep it only in w{{.*}}
+void g06(CKept &_c) { auto l = [&] { return _c.f_N(); }; CText const &r = fxK(_c).f_T(); if (l()) fg_Use(r); } // C only read in one
+void g07() { auto const &C = fg_LeadingComment(g_pValue->f_Yaml()); auto l = [] { delete g_pValue; }; l(); fg_Use(C); } // W a global's
+// CHECK-MESSAGES: :[[@LINE-1]]:30: warning: a temporary made in this function ends with its full expression, but a view of it is kept here in 'C', which can be read after that; keep it only in w{{.*}}
+void g08(CValue const &_v) { int i = 0; int const *q = nullptr; q = &i; auto const &C = fg_LeadingComment(_v.f_Yaml()); fg_Use(C); g_n = *q; } // C a local pointer is given another value
+void g09(CValue const &_v, CListed *_p) { auto const &C = fg_LeadingComment(_v.f_Yaml()); for (CListed *q = _p; q; q = q->m_pN) fg_Use(C); } // C a list is walked
+void g10(CKept &_c, CKept &_o, CValue const &_v) { CKept *q = nullptr; q = &_c; CText const *p; { CValue y; *q = CKept(y); p = &fxK(_c).f_T(); } fg_Use(*p); } // W through one
+// CHECK-MESSAGES: :[[@LINE-1]]:128: warning: a temporary made in this function ends with its full expression, but a view of it is kept here in 'p', which can be read after that; keep it only in w{{.*}}
+inline void *operator new(__SIZE_TYPE__, void *_p, int) noexcept { return _p; }
+void g11(CKept &_c, CValue const &_v) { CText const *p; { CValue y; new (&_c, 1) CKept(y); p = &fxK(_c).f_T(); } fg_Use(*p); } // W made anew in place
+// CHECK-MESSAGES: :[[@LINE-1]]:96: warning: a temporary made in this function ends with its full expression, but a view of it is kept here in 'p', which can be read after that; keep it only in w{{.*}}
+void g12(CKept &_c, CValue const &_v) { CText const *p; { CValue y; CKept z(y); __builtin_memcpy((void *)&_c, &z, sizeof z); p = &fxK(_c).f_T(); } fg_Use(*p); } // W copied as bytes
+// CHECK-MESSAGES: :[[@LINE-1]]:130: warning: a temporary made in this function ends with its full expression, but a view of it is kept here in 'p', which can be read after that; keep it only in w{{.*}}

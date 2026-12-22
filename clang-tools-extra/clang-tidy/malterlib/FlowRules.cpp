@@ -3015,6 +3015,10 @@ public:
     llvm::DenseMap<const void *, llvm::SmallVector<unsigned, 2>> Named;
     /// The types of what is changed without a name; null: not told.
     llvm::SmallVector<QualType, 4> Unnamed;
+    /// In the closures written in the body: the variable (null: `this`) and the
+    /// first member.
+    llvm::SmallVector<std::pair<const VarDecl *, const FieldDecl *>, 4>
+        InClosures;
   };
   std::optional<CChanges> Changes;
   /// The type of the pointer or reference that is stored or returned as the
@@ -6561,27 +6565,186 @@ static bool hasByteStorage(QualType Type, const ASTContext &Context) {
   return false;
 }
 
+/// Whether the member function or function \p Callee changes what operand \p k of
+/// its call designates (the object first, with \p Offset 1), as onlyReadHere
+/// asks: it assigns its object, gives it something to keep, empties or ends it;
+/// a changeable argument beside what is kept can get that; what a copy of bytes
+/// writes. The type of what is changed (null: not told); none for no change.
+static std::optional<QualType> changedOperand(const FunctionDecl *Callee,
+                                              unsigned k, unsigned Offset) {
+  const auto *Method = dyn_cast<CXXMethodDecl>(Callee);
+  if (k == Offset && Callee->getMemoryFunctionKind() != 0)
+    return QualType();
+  bool bKeeps = false;
+  for (unsigned i = 0; i < Callee->getNumParams() && !bKeeps; ++i)
+    bKeeps = keepsValueOf(Callee, i) || sharesStateWithArgument(Callee, i);
+  if (k < Offset) {
+    if (Method->isConst() ||
+        !(bKeeps || Method->getOverloadedOperator() == OO_Equal ||
+          isa<CXXDestructorDecl>(Method) || replacesHeldValueDeclared(Method)))
+      return std::nullopt;
+    return Method->getFunctionObjectParameterType();
+  }
+  if (!bKeeps || k - Offset >= Callee->getNumParams())
+    return std::nullopt;
+  const QualType Parameter = Callee->getParamDecl(k - Offset)->getType();
+  if ((!Parameter->isReferenceType() && !Parameter->isPointerType()) ||
+      Parameter->getPointeeType().isConstQualified())
+    return std::nullopt;
+  return Parameter->getPointeeType();
+}
+
+namespace {
+
+/// What the bodies of the closures written in a body change (onlyReadHere):
+/// each closure's body once, of a generic one its specializations'.
+struct CClosureChanges : TCVisitOnce<CClosureChanges> {
+  /// By name: the variable (null: `this`) and the first member of it.
+  llvm::SmallVector<std::pair<const VarDecl *, const FieldDecl *>, 4> Named;
+  /// Without: its type.
+  llvm::SmallVector<QualType, 4> Unnamed;
+  unsigned nClosures = 0;
+  bool shouldVisitImplicitCode() const { return true; }
+
+  bool TraverseLambdaExpr(LambdaExpr *E) {
+    for (unsigned i = 0; i < E->capture_size(); ++i)
+      if (Expr *Init = E->capture_init_begin()[i]; Init && !TraverseStmt(Init))
+        return false;
+    ++nClosures;
+    bool bWalked = false;
+    if (const FunctionTemplateDecl *Generic = E->getDependentCallOperator())
+      for (const FunctionDecl *Each : snapshotOf(Generic->specializations()))
+        if (Stmt *Body = Each->getBody()) {
+          bWalked = true;
+          TraverseStmt(Body);
+        }
+    if (const CXXMethodDecl *Operator = E->getCallOperator();
+        !bWalked && Operator && Operator->getBody())
+      TraverseStmt(Operator->getBody());
+    --nClosures;
+    return true;
+  }
+
+  /// \p Place, or what it points to, of type \p Type is changed.
+  void change(const Expr *Place, QualType Type) {
+    if (nClosures == 0)
+      return;
+    const FieldDecl *First = nullptr;
+    bool bThrough = false;
+    const Expr *At = Place;
+    for (int Depth = 0; At && Depth < 64; ++Depth) {
+      At = At->IgnoreParenCasts();
+      if (const auto *Temporary = dyn_cast<MaterializeTemporaryExpr>(At))
+        At = Temporary->getSubExpr();
+      else if (const auto *Unary = dyn_cast<UnaryOperator>(At);
+               Unary && (Unary->getOpcode() == UO_Deref ||
+                         Unary->getOpcode() == UO_AddrOf)) {
+        bThrough = bThrough || Unary->getOpcode() == UO_Deref;
+        At = Unary->getSubExpr();
+      } else if (const auto *Element = dyn_cast<ArraySubscriptExpr>(At)) {
+        bThrough = true;
+        At = Element->getBase();
+      } else if (const auto *Member = dyn_cast<MemberExpr>(At);
+                 Member && isa<FieldDecl>(Member->getMemberDecl())) {
+        First = cast<FieldDecl>(Member->getMemberDecl());
+        bThrough = bThrough || Member->isArrow();
+        At = Member->getBase();
+      } else
+        break;
+    }
+    if (isa_and_nonnull<CXXThisExpr>(At)) {
+      Named.push_back({nullptr, First});
+      return;
+    }
+    const auto *Name = dyn_cast_or_null<DeclRefExpr>(At);
+    const auto *Variable = Name ? dyn_cast<VarDecl>(Name->getDecl()) : nullptr;
+    if (!Variable) {
+      Unnamed.push_back(Type);
+      return;
+    }
+    // (What a local pointer or reference leads to is something else.)
+    if (Variable->hasLocalStorage() &&
+        (Variable->getType()->isReferenceType() ||
+         (Variable->getType()->isPointerType() && bThrough) ||
+         Variable->isInitCapture()))
+      Unnamed.push_back(Type);
+    Named.push_back({Variable, First});
+  }
+
+  bool VisitBinaryOperator(BinaryOperator *E) {
+    if (E->isAssignmentOp())
+      change(E->getLHS(), E->getLHS()->getType());
+    return true;
+  }
+  bool VisitCXXDeleteExpr(CXXDeleteExpr *E) {
+    // (What it points to.)
+    if (nClosures != 0) {
+      const QualType Of = E->getDestroyedType();
+      change(E->getArgument(), Of);
+      const auto *Name =
+          dyn_cast<DeclRefExpr>(E->getArgument()->IgnoreParenCasts());
+      if (const auto *Variable =
+              Name ? dyn_cast<VarDecl>(Name->getDecl()) : nullptr;
+          Variable && Variable->hasLocalStorage())
+        Unnamed.push_back(Of);
+    }
+    return true;
+  }
+  bool VisitCXXPseudoDestructorExpr(CXXPseudoDestructorExpr *E) {
+    change(E->getBase(), E->getDestroyedType());
+    return true;
+  }
+  bool VisitCXXNewExpr(CXXNewExpr *E) {
+    if (nClosures != 0 && E->getNumPlacementArgs() != 0)
+      Unnamed.push_back(E->getAllocatedType());
+    return true;
+  }
+  bool VisitCallExpr(CallExpr *E) {
+    const FunctionDecl *Callee = E->getDirectCallee();
+    if (nClosures == 0 || !Callee)
+      return true;
+    const auto *Method = dyn_cast<CXXMethodDecl>(Callee);
+    const unsigned Offset =
+        Method && Method->isImplicitObjectMemberFunction() ? 1 : 0;
+    llvm::SmallVector<const Expr *, 4> Operands;
+    if (const auto *Member = dyn_cast<CXXMemberCallExpr>(E))
+      Operands.push_back(Member->getImplicitObjectArgument());
+    Operands.append(E->arg_begin(), E->arg_end());
+    for (unsigned k = 0; k < Operands.size(); ++k)
+      if (const std::optional<QualType> Type =
+              Operands[k] ? changedOperand(Callee, k, Offset) : std::nullopt)
+        change(Operands[k], *Type);
+    return true;
+  }
+};
+
+} // namespace
+
 bool CVerification::onlyReadHere(unsigned Id, CState &S) {
   // The place an operand designates; of a pointer that is loaded, where that is
   // (what it points to is within it); none when it isn't named.
   auto PlaceOf = [&](COperand Given) -> std::optional<unsigned> {
+    bool bThrough = false;
     for (int Depth = 0; Depth < 64; ++Depth) {
       if (Given.Kind == EOperand::Place || Given.Kind == EOperand::Address ||
           Given.Kind == EOperand::Object) {
-        // (A local pointer or reference names something else.)
+        // (What a local pointer or reference leads to is something else; the
+        // pointer itself, given another value, is only that local.)
         const CPlace &Place = Solver.place(Given.Id);
         const auto *Local = Place.Root == ERoot::Local
                                 ? dyn_cast_or_null<VarDecl>(Place.anchorDecl())
                                 : nullptr;
-        return Local && !isa<ParmVarDecl>(Local) &&
-                       (Local->getType()->isReferenceType() ||
-                        Local->getType()->isPointerType())
-                   ? std::nullopt
-                   : std::optional<unsigned>(Given.Id);
+        const bool bLeads =
+            Local && !isa<ParmVarDecl>(Local) &&
+            (Local->getType()->isReferenceType() ||
+             (Local->getType()->isPointerType() &&
+              (bThrough || !Place.Path.empty())));
+        return bLeads ? std::nullopt : std::optional<unsigned>(Given.Id);
       }
       const CInstruction *Made = definition(Given);
       if (!Made)
         return std::nullopt;
+      bThrough = bThrough || Made->Op == EOp::Load || Made->Op == EOp::Deref;
       if (Made->Op == EOp::Addr || Made->Op == EOp::Deref ||
           Made->Op == EOp::Field || Made->Op == EOp::Base ||
           Made->Op == EOp::Element || Made->Op == EOp::Load)
@@ -6596,6 +6759,13 @@ bool CVerification::onlyReadHere(unsigned Id, CState &S) {
   };
   if (!Changes) {
     Changes.emplace();
+    if (const auto *Function = dyn_cast_or_null<FunctionDecl>(IR.Owner);
+        Function && Function->getBody()) {
+      CClosureChanges Closures;
+      Closures.TraverseStmt(Function->getBody());
+      Changes->InClosures = std::move(Closures.Named);
+      Changes->Unnamed = std::move(Closures.Unnamed);
+    }
     auto Change = [&](const COperand &Given, QualType Type) {
       if (const std::optional<unsigned> Place = PlaceOf(Given))
         Changes->Named[Solver.place(*Place).anchorKey()].push_back(*Place);
@@ -6628,9 +6798,21 @@ bool CVerification::onlyReadHere(unsigned Id, CState &S) {
         case EOp::Construct: {
           const auto *Constructor =
               dyn_cast_or_null<CXXConstructorDecl>(Each.Declaration);
-          Change(Each.Target, Constructor ? Context.getCanonicalTagType(
-                                                Constructor->getParent())
-                                          : QualType());
+          const QualType Type =
+              Constructor
+                  ? QualType(Context.getCanonicalTagType(Constructor->getParent()))
+                  : QualType();
+          Change(Each.Target, Type);
+          // (Made where a placement argument leads, by an operator new that
+          // isn't the reserved one.)
+          if (Each.Target.Kind == EOperand::Place ||
+              Each.Target.Kind == EOperand::Object)
+            if (const CPlace &Into = Solver.place(Each.Target.Id);
+                Into.Root == ERoot::Heap)
+              if (const auto *New =
+                      dyn_cast_or_null<CXXNewExpr>(Into.anchorStmt());
+                  New && New->getNumPlacementArgs() != 0)
+                Changes->Unnamed.push_back(Type);
           break;
         }
         case EOp::Call: {
@@ -6638,36 +6820,10 @@ bool CVerification::onlyReadHere(unsigned Id, CState &S) {
           const auto *Method = dyn_cast_or_null<CXXMethodDecl>(Callee);
           const unsigned Offset =
               Method && Method->isImplicitObjectMemberFunction() ? 1 : 0;
-          if (!Callee)
-            break;
-          bool bKeeps = false;
-          for (unsigned i = 0; i < Callee->getNumParams(); ++i)
-            bKeeps = bKeeps || keepsValueOf(Callee, i) ||
-                     sharesStateWithArgument(Callee, i);
-          for (unsigned k = 0; k < Each.Operands.size(); ++k) {
-            QualType Type;
-            if (k < Offset) {
-              // (Assigned, given something to keep, emptied or ended.)
-              if (Method->isConst() ||
-                  !(bKeeps || Method->getOverloadedOperator() == OO_Equal ||
-                    isa<CXXDestructorDecl>(Method) ||
-                    replacesHeldValueDeclared(Method)))
-                continue;
-              Type = Method->getFunctionObjectParameterType();
-            } else {
-              // (Changeable beside what is kept: that can go into it.)
-              if (!bKeeps || k - Offset >= Callee->getNumParams())
-                continue;
-              const QualType Parameter =
-                  Callee->getParamDecl(k - Offset)->getType();
-              if ((!Parameter->isReferenceType() &&
-                   !Parameter->isPointerType()) ||
-                  Parameter->getPointeeType().isConstQualified())
-                continue;
-              Type = Parameter->getPointeeType();
-            }
-            Change(Each.Operands[k], Type);
-          }
+          for (unsigned k = 0; Callee && k < Each.Operands.size(); ++k)
+            if (const std::optional<QualType> Type =
+                    changedOperand(Callee, k, Offset))
+              Change(Each.Operands[k], *Type);
           break;
         }
         default:
@@ -6676,6 +6832,22 @@ bool CVerification::onlyReadHere(unsigned Id, CState &S) {
       }
   }
   const CPlace &Of = Solver.place(Id);
+  // What a closure written here changes, which can run at any time: by the
+  // variable or the member, whatever part of it.
+  const FieldDecl *First = nullptr;
+  for (const CStep &Step : Of.Path)
+    if (Step.Kind == EStep::Field) {
+      First = dyn_cast_or_null<FieldDecl>(Step.Declaration);
+      break;
+    }
+  if (llvm::any_of(Changes->InClosures, [&](const auto &Each) {
+        return Of.Root == ERoot::This
+                   ? !Each.first && (!Each.second || !First ||
+                                     Each.second == First)
+                   : Each.first && declaredAs(Each.first) ==
+                                       declaredAs(Of.anchorDecl());
+      }))
+    return false;
   // By its name: it, a part of it, or what it is a part of or reached through.
   if (const auto Named = Changes->Named.find(Of.anchorKey());
       Named != Changes->Named.end())
