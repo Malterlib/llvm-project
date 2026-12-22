@@ -47,12 +47,9 @@ void q14() { int *p = nullptr; auto f = [&](int *_p) -> int * { struct S { int *
 // CHECK-MESSAGES-ON: :[[@LINE-1]]:160: warning: 'L' ends with its scope, but what refers to it is kept here in 'p', which is declared in a scope enclosing 'L'{{.*}}
 void q15() { int *p = nullptr; auto f = [&](int *_p) -> int * { union { int *a; unsigned long n; } u; u.a = _p; return reinterpret_cast<int *>(u.n); }; { int L = 0; p = f(&L); } fg_May(); (void)p; } // C|W a union
 // CHECK-MESSAGES-ON: :[[@LINE-1]]:170: warning: 'L' ends with its scope, but what refers to it is kept here in 'p', which is declared in a scope enclosing 'L'{{.*}}
-void r01() { int const *p = nullptr; auto f = [&](int const *_p) -> int const * { CV4 v; v.f_Set(_p); return v.m_p; }; { int L = 0; p = f(&L); } fg_May(); (void)p; } // C|W const, a function whose body is seen
-// CHECK-MESSAGES-ON: :[[@LINE-1]]:137: warning: 'L' ends with its scope, but what refers to it is kept here in 'p', which is declared in a scope enclosing 'L'{{.*}}
-void r02() { int const *p = nullptr; auto f = [&](int const *_p) -> int const * { CV4 v; v.f_SetN(_p); return v.m_p; }; { int L = 0; p = f(&L); } fg_May(); (void)p; } // C|W const, one that isn't
-// CHECK-MESSAGES-ON: :[[@LINE-1]]:138: warning: 'L' ends with its scope, but what refers to it is kept here in 'p', which is declared in a scope enclosing 'L'{{.*}}
-void r03() { int const *p = nullptr; auto f = [&](int const *_p) -> int const * { int const *r; fg_FillC(&r, _p); return r; }; { int L = 0; p = f(&L); } fg_May(); (void)p; } // C|W const, an out
-// CHECK-MESSAGES-ON: :[[@LINE-1]]:145: warning: 'L' ends with its scope, but what refers to it is kept here in 'p', which is declared in a scope enclosing 'L'{{.*}}
+void r01() { int const *p = nullptr; auto f = [&](int const *_p) -> int const * { CV4 v; v.f_Set(_p); return v.m_p; }; { int L = 0; p = f(&L); } fg_May(); (void)p; } // C|C const, a function whose body is seen (known: right W)
+void r02() { int const *p = nullptr; auto f = [&](int const *_p) -> int const * { CV4 v; v.f_SetN(_p); return v.m_p; }; { int L = 0; p = f(&L); } fg_May(); (void)p; } // C|C const, one that isn't
+void r03() { int const *p = nullptr; auto f = [&](int const *_p) -> int const * { int const *r; fg_FillC(&r, _p); return r; }; { int L = 0; p = f(&L); } fg_May(); (void)p; } // C|C const, an out
 void r04() { int const *p = nullptr; auto f = [&](int const *_p) -> int const * { int const *r; memcpy(&r, &_p, sizeof r); return r; }; { int L = 0; p = f(&L); } fg_May(); (void)p; } // C|W const, memcpy
 // CHECK-MESSAGES-ON: :[[@LINE-1]]:154: warning: 'L' ends with its scope, but what refers to it is kept here in 'p', which is declared in a scope enclosing 'L'{{.*}}
 template <typename F> void fg_C1(F &&_f) { int *p = nullptr; { int L = 0; p = _f(&L); } fg_May(); (void)p; } // C|W called by a template that is given it

@@ -1682,6 +1682,114 @@ struct CReached : TCVisitOnce<CReached> {
     return !Type->isDependentType() && !Type->isPointerType() &&
            !Type->isVoidType() && isIndependentType(Type, Context);
   }
+  /// The parameter that operand \p iOperand of \p Call, or of a construction, is
+  /// given for, with the function it is of; null for the object and what isn't
+  /// told.
+  static std::pair<const FunctionDecl *, unsigned>
+  parameterOf(const Expr *Made, unsigned iArgument) {
+    const FunctionDecl *Callee = nullptr;
+    unsigned Offset = 0;
+    if (const auto *Construct = dyn_cast<CXXConstructExpr>(Made))
+      Callee = Construct->getConstructor();
+    else if (const auto *Call = dyn_cast<CallExpr>(Made)) {
+      Callee = Call->getDirectCallee();
+      const auto *Method = dyn_cast_or_null<CXXMethodDecl>(Callee);
+      Offset = isa<CXXOperatorCallExpr>(Call) && Method &&
+                       Method->isImplicitObjectMemberFunction()
+                   ? 1
+                   : 0;
+    }
+    if (!Callee || iArgument < Offset ||
+        iArgument - Offset >= Callee->getNumParams())
+      return {nullptr, 0};
+    return {Callee, iArgument - Offset};
+  }
+  static llvm::ArrayRef<const Expr *> argumentsOf(const Expr *Made) {
+    if (const auto *Construct = dyn_cast<CXXConstructExpr>(Made))
+      return {Construct->getArgs(), Construct->getNumArgs()};
+    const auto *Call = cast<CallExpr>(Made);
+    return {Call->getArgs(), Call->getNumArgs()};
+  }
+  /// Whether \p E is the pointer or the reference itself, or a part of what it
+  /// leads to; not the address of, or a reference to, a variable that has it.
+  static bool itself(const Expr *E) {
+    bool bPlace = E->isGLValue();
+    for (int Depth = 0; Depth < 64; ++Depth) {
+      E = withoutKeeping(E);
+      if (const auto *Unary = dyn_cast<UnaryOperator>(E)) {
+        if (Unary->getOpcode() == UO_AddrOf)
+          bPlace = true;
+        else
+          return Unary->getOpcode() == UO_Deref || !bPlace;
+        E = Unary->getSubExpr();
+        continue;
+      }
+      if (const auto *Member = dyn_cast<MemberExpr>(E); Member && bPlace) {
+        if (Member->isArrow() ||
+            Member->getMemberDecl()->getType()->isReferenceType())
+          return true;
+        E = Member->getBase();
+        continue;
+      }
+      if (const auto *Element = dyn_cast<ArraySubscriptExpr>(E);
+          Element && bPlace) {
+        if (!Element->getBase()->IgnoreParenImpCasts()->getType()->isArrayType())
+          return true;
+        E = Element->getBase();
+        continue;
+      }
+      break;
+    }
+    if (!bPlace)
+      return E->getType()->isPointerType();
+    const VarDecl *Variable = variableOf(E);
+    return Variable && Variable->getType()->isReferenceType();
+  }
+  /// Whether what argument \p iArgument of \p Made has is told to stay with the
+  /// caller by the declaration of the parameter it is given for: one that isn't
+  /// given back (DMibNotGivenBack), and a pointer or a reference to const, which
+  /// keeps nothing of the argument itself (4.3.4; its body is held to that).
+  static bool harmless(const Expr *Made, unsigned iArgument) {
+    const auto [Callee, iParameter] = parameterOf(Made, iArgument);
+    if (!Callee)
+      return false;
+    if (notGivenBackParameter(Callee, iParameter))
+      return true;
+    const QualType Type = Callee->getParamDecl(iParameter)->getType();
+    return (Type->isPointerType() || Type->isReferenceType()) &&
+           Type->getPointeeType().isConstQualified() &&
+           !keepsArgument(Callee, iParameter) &&
+           itself(argumentsOf(Made)[iArgument]);
+  }
+  bool wideNumber(QualType Type) const {
+    Type = Type.getNonReferenceType();
+    return !Type->isDependentType() && Type->isIntegralOrEnumerationType() &&
+           Context.getTypeSize(Type) >= Context.getTypeSize(Context.VoidPtrTy);
+  }
+  /// The numbers that a function made of it.
+  llvm::SmallPtrSet<const VarDecl *, 4> Numbers;
+  /// Whether \p E names a number that a function made of it.
+  bool hasNumber(const Stmt *E) const {
+    llvm::SmallVector<const Stmt *, 16> Open{E};
+    while (!Open.empty()) {
+      const Stmt *At = Open.pop_back_val();
+      if (!At)
+        continue;
+      if (const auto *Value = dyn_cast<Expr>(At)) {
+        if (const VarDecl *Variable = variableOf(Value);
+            Variable && Numbers.contains(Variable))
+          return true;
+        if (const auto *Call = dyn_cast<CallExpr>(Value);
+            Call && wideNumber(Call->getType()) &&
+            llvm::any_of(Call->arguments(),
+                         [&](const Expr *Each) { return has(Each); }))
+          return true;
+      }
+      for (const Stmt *Child : childrenOnce(At))
+        Open.push_back(Child);
+    }
+    return false;
+  }
   /// Whether \p E names what has it, but for what is only read through it to a
   /// value of its own.
   bool has(const Stmt *E) const {
@@ -1696,6 +1804,21 @@ struct CReached : TCVisitOnce<CReached> {
         if (const VarDecl *Variable = variableOf(Value);
             Variable && Has.contains(Variable))
           return true;
+      }
+      // (What a call gives of an argument: not of one that isn't given back.
+      // Of a number that it was made one.)
+      if (const auto *Call = dyn_cast<CallExpr>(At)) {
+        Open.push_back(Call->getCallee());
+        for (unsigned i = 0; i < Call->getNumArgs(); ++i) {
+          const auto [Callee, iParameter] = parameterOf(Call, i);
+          if (Callee && notGivenBackParameter(Callee, iParameter))
+            continue;
+          if (wideNumber(Call->getArg(i)->getType()) &&
+              hasNumber(Call->getArg(i)))
+            return true;
+          Open.push_back(Call->getArg(i));
+        }
+        continue;
       }
       if (const auto *Lambda = dyn_cast<LambdaExpr>(At)) {
         for (const LambdaCapture &Each : Lambda->captures())
@@ -1716,7 +1839,12 @@ struct CReached : TCVisitOnce<CReached> {
     if (!Has.insert(Variable).second)
       return;
     bMore = true;
-    if (!isa<ParmVarDecl>(Variable) && Variable->getInit())
+    // (Only where one can be stored through it.)
+    const QualType Type = Variable->getType();
+    const QualType Into = Type->isReferenceType() || Type->isPointerType()
+                              ? Type->getPointeeType()
+                              : Type;
+    if (!isa<ParmVarDecl>(Variable) && Variable->getInit() && !independent(Into))
       give(Variable->getInit(), /*bOnlyNamed=*/true);
   }
   /// \p Into can be given it: every variable named there. With \p bOnlyNamed
@@ -1745,9 +1873,24 @@ struct CReached : TCVisitOnce<CReached> {
     if (!bNamed && !bOnlyNamed)
       bOutside = true;
   }
+  /// Whether an object that is made by \p Init has it: of a constructor by what
+  /// its parameters declare.
+  bool madeOf(const Expr *Init) const {
+    const auto *Construct = dyn_cast<CXXConstructExpr>(withoutKeeping(Init));
+    if (!Construct || Construct->getConstructor()->isCopyOrMoveConstructor())
+      return true;
+    for (unsigned i = 0; i < Construct->getNumArgs(); ++i)
+      if (has(Construct->getArg(i)) && !harmless(Construct, i))
+        return true;
+    return false;
+  }
   bool VisitVarDecl(VarDecl *Variable) {
+    if (Variable->getInit() && wideNumber(Variable->getType()) &&
+        hasNumber(Variable->getInit()))
+      bMore |= Numbers.insert(Variable).second;
     if (!Has.contains(Variable) && Variable->getInit() &&
-        !independent(Variable->getType()) && has(Variable->getInit())) {
+        !independent(Variable->getType()) && has(Variable->getInit()) &&
+        madeOf(Variable->getInit())) {
       if (!Variable->hasLocalStorage())
         bOutside = true;
       add(Variable);
@@ -1759,6 +1902,12 @@ struct CReached : TCVisitOnce<CReached> {
                 E->getCastKind() == CK_IntegralToPointer ||
                 E->getCastKind() == CK_LValueBitCast ||
                 E->getCastKind() == CK_LValueToRValueBitCast;
+    // (The address of what holds a pointer, as one of something else.)
+    if (E->getCastKind() == CK_BitCast && isa<ExplicitCastExpr>(E)) {
+      const QualType From = E->getSubExpr()->getType()->getPointeeType();
+      bRetyped |= !From.isNull() && !From->isVoidType() &&
+                  !From->isFunctionType() && !independent(From);
+    }
     return true;
   }
   bool VisitMemberExpr(MemberExpr *E) {
@@ -1767,6 +1916,10 @@ struct CReached : TCVisitOnce<CReached> {
     return true;
   }
   bool VisitBinaryOperator(BinaryOperator *E) {
+    if (E->isAssignmentOp() && wideNumber(E->getLHS()->getType()) &&
+        hasNumber(E->getRHS()))
+      if (const VarDecl *Variable = variableOf(E->getLHS()->IgnoreParens()))
+        bMore |= Numbers.insert(Variable).second;
     if (E->isAssignmentOp() && !independent(E->getLHS()->getType()) &&
         has(E->getRHS()))
       give(E->getLHS());
@@ -1776,55 +1929,43 @@ struct CReached : TCVisitOnce<CReached> {
       give(E->getRHS(), /*bOnlyNamed=*/true);
     return true;
   }
-  /// What a call can put it into: every other operand it can be put into by the
-  /// type of its parameter, and the object.
-  void call(llvm::ArrayRef<const Expr *> Operands,
-            llvm::function_ref<QualType(unsigned)> ParameterOf) {
-    for (unsigned i = 0; i < Operands.size(); ++i) {
-      if (!has(Operands[i]))
-        continue;
-      for (unsigned k = 0; k < Operands.size(); ++k) {
-        const QualType Type = ParameterOf(k);
-        const QualType Into = Type.isNull() ? Operands[k]->getType() : Type;
-        const QualType Object = Into->isReferenceType() || Into->isPointerType()
-                                    ? Into->getPointeeType()
-                                    : Into;
-        // (To const: only through what it holds.)
-        if (k != i && !independent(Object) &&
-            !(Object.isConstQualified() && Object->isPointerType() &&
-              independent(Object->getPointeeType())))
-          give(Operands[k]);
+  /// What a call or a construction can put it into, by what the parameters it is
+  /// given for declare: nothing, or every other operand that can have it, the
+  /// object, and what the function keeps it in.
+  void call(const Expr *Made, const Expr *Object) {
+    const llvm::ArrayRef<const Expr *> Arguments = argumentsOf(Made);
+    auto Give = [&](const Expr *From) {
+      bOutside = true;
+      if (Object && Object != From)
+        give(Object, /*bOnlyNamed=*/true);
+      for (unsigned k = 0; k < Arguments.size(); ++k) {
+        if (Arguments[k] == From)
+          continue;
+        const auto [Callee, iParameter] = parameterOf(Made, k);
+        const QualType Type =
+            Callee ? Callee->getParamDecl(iParameter)->getType()
+                   : Arguments[k]->getType();
+        const QualType Into = Type->isReferenceType() || Type->isPointerType()
+                                  ? Type->getPointeeType()
+                                  : Type;
+        if (!independent(Into))
+          give(Arguments[k], /*bOnlyNamed=*/true);
       }
-    }
+    };
+    if (Object && has(Object))
+      Give(Object);
+    for (unsigned i = 0; i < Arguments.size(); ++i)
+      if (has(Arguments[i]) && !harmless(Made, i))
+        Give(Arguments[i]);
   }
   bool VisitCallExpr(CallExpr *E) {
-    const FunctionDecl *Callee = E->getDirectCallee();
-    llvm::SmallVector<const Expr *, 8> Operands;
-    unsigned Offset = 0;
-    if (const auto *Member = dyn_cast<CXXMemberCallExpr>(E)) {
-      Operands.push_back(Member->getImplicitObjectArgument());
-      Offset = 1;
-    } else if (!Callee)
-      Operands.push_back(E->getCallee()), Offset = 1;
-    else if (const auto *Method = dyn_cast<CXXMethodDecl>(Callee);
-             isa<CXXOperatorCallExpr>(E) && Method &&
-             Method->isImplicitObjectMemberFunction())
-      Offset = 1;
-    Operands.append(E->arg_begin(), E->arg_end());
-    call(Operands, [&](unsigned k) {
-      return k < Offset || !Callee || k - Offset >= Callee->getNumParams()
-                 ? QualType()
-                 : Callee->getParamDecl(k - Offset)->getType();
-    });
+    const auto *Member = dyn_cast<CXXMemberCallExpr>(E);
+    call(E, Member ? Member->getImplicitObjectArgument()
+                   : (E->getDirectCallee() ? nullptr : E->getCallee()));
     return true;
   }
   bool VisitCXXConstructExpr(CXXConstructExpr *E) {
-    const CXXConstructorDecl *Callee = E->getConstructor();
-    llvm::SmallVector<const Expr *, 8> Operands(E->arguments());
-    call(Operands, [&](unsigned k) {
-      return k < Callee->getNumParams() ? Callee->getParamDecl(k)->getType()
-                                        : QualType();
-    });
+    call(E, nullptr);
     return true;
   }
   bool VisitCXXNewExpr(CXXNewExpr *E) {
@@ -1887,7 +2028,11 @@ bool closureMayGiveBack(const CXXMethodDecl *Operator, unsigned iParameter,
       if (Reached.bRetyped || llvm::any_of(Returned, [&](const Expr *Each) {
             if (Reached.has(Each))
               return true;
-            if (!Reached.bOutside)
+            const Expr *Value = withoutKeeping(Each);
+            if (!Reached.bOutside ||
+                isa<CXXNullPtrLiteralExpr, GNUNullExpr, StringLiteral>(Value) ||
+                Value->isNullPointerConstant(
+                    Context, Expr::NPC_ValueDependentIsNotNull))
               return false;
             CReached Other(Context);
             Other.give(Each);

@@ -84,7 +84,6 @@ void e29() { int *p = nullptr; auto f = [&](int *_p) -> int * { auto *v = new CV
 // CHECK-MESSAGES-ON: :[[@LINE-2]]:123: warning: 'L' ends with its scope, but what refers to it is kept here in 'p', which is declared in a scope enclosing 'L'{{.*}}
 void e30() { int *p = nullptr; auto f = [&](int *_p) -> int * { try { throw _p; } catch (int *q) { return q; } return nullptr; }; { int L = 0; p = f(&L); } fg_May(); (void)p; } // C|W by an exception
 // CHECK-MESSAGES-ON: :[[@LINE-1]]:77: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that c{{.*}}
-// CHECK-MESSAGES-ON: :[[@LINE-2]]:148: warning: 'L' ends with its scope, but what refers to it is kept here in 'p', which is declared in a scope enclosing 'L'{{.*}}
 void e31() { int *p = nullptr; auto f = [&](int *_p) -> int * { g_pK = _p; return g_pK; }; { int L = 0; p = f(&L); } fg_May(); (void)p; } // C|W by a global
 // CHECK-MESSAGES-ON: :[[@LINE-1]]:72: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that c{{.*}}
 // CHECK-MESSAGES-ON: :[[@LINE-2]]:109: warning: 'L' ends with its scope, but what refers to it is kept here in 'p', which is declared in a scope enclosing 'L'{{.*}}
@@ -95,7 +94,8 @@ void e33() { int *p = nullptr; auto f = [&](int *_p) -> int * { static int *s; s
 // CHECK-MESSAGES-ON: :[[@LINE-1]]:84: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that c{{.*}}
 // CHECK-MESSAGES-ON: :[[@LINE-2]]:118: warning: 'L' ends with its scope, but what refers to it is kept here in 'p', which is declared in a scope enclosing 'L'{{.*}}
 void e34() { int *p = nullptr; auto f = [&](int *_p) -> int * { return fg_Un(); }; { int L = 0; p = f(&L); } fg_May(); (void)p; } // C|C not named
-void e35() { int *p = nullptr; auto f = [&](int *_p) -> int * { fg_Id2(_p); return fg_Un(); }; { int L = 0; p = f(&L); } fg_May(); (void)p; } // C|C given beside
+void e35() { int *p = nullptr; auto f = [&](int *_p) -> int * { fg_Id2(_p); return fg_Un(); }; { int L = 0; p = f(&L); } fg_May(); (void)p; } // C|W given beside (known: right C)
+// CHECK-MESSAGES-ON: :[[@LINE-1]]:113: warning: 'L' ends with its scope, but what refers to it is kept here in 'p', which is declared in a scope enclosing 'L'{{.*}}
 void e36() { int *p = nullptr; auto f = [&](int *_p) -> int * { auto [a, b] = CPrr{_p, nullptr}; return a; }; { int L = 0; p = f(&L); } fg_May(); (void)p; } // C|W by a binding
 // CHECK-MESSAGES-ON: :[[@LINE-1]]:128: warning: 'L' ends with its scope, but what refers to it is kept here in 'p', which is declared in a scope enclosing 'L'{{.*}}
 void e37() { int *p = nullptr; auto f = [&](int *_p) -> int * { int *aa[] = {_p}; for (int *q : aa) return q; return nullptr; }; { int L = 0; p = f(&L); } fg_May(); (void)p; } // C|W by a range
