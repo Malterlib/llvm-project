@@ -10,11 +10,15 @@ struct CUnd { CUnd(); CUnd(CUnd const &); CUnd &operator=(CUnd const &); CFo m_f
 struct CComp { CDec m_c; int m_n; void f_Insert(DMibKeepsArgument CFo &&_f); }; struct CCompU { CUnd m_c; void f_Insert(DMibKeepsArgument CFo &&_f); };
 extern CDec g_Dec; extern CUnd g_Und; extern CComp g_Comp; extern CCompU g_CompU; struct CD { int m_V; ~CD(); }; void fg_Leak(CDec &_c); extern CDec *g_pDec;
 #define INS C.f_Insert([&] { (void)L; })
-void c1() { CD L; CDec C; INS; CDec E; g_Dec = (C = E); } // C declared
-void c2() { CD L; CDec C; CDec E; g_Dec = (C = E); INS; } // C and before
-void c3() { CD L; CDec C; INS; CDec E((C = CDec())); g_Dec = E; } // C constructed from it
+void c1() { CD L; CDec C; INS; CDec E; g_Dec = (C = E); } // W known false until 7.2.1g: declared
+// CHECK-MESSAGES: :[[@LINE-1]]:27: warning: 'L' ends with its scope, but a view of it (its address, a re{{.*}}
+void c2() { CD L; CDec C; CDec E; g_Dec = (C = E); INS; } // W known false until 7.2.1g: and before
+// CHECK-MESSAGES: :[[@LINE-1]]:52: warning: 'L' ends with its scope, but a view of it (its address, a re{{.*}}
+void c3() { CD L; CDec C; INS; CDec E((C = CDec())); g_Dec = E; } // W known false until 7.2.1g: constructed from it
+// CHECK-MESSAGES: :[[@LINE-1]]:27: warning: 'L' ends with its scope, but a view of it (its address, a re{{.*}}
 void c4() { CD L; CComp C; INS; CComp E; g_Comp = (C = E); } // W known false: another rule asks what an object keeps without the order, as at the pushed head
-// CHECK-MESSAGES: :[[@LINE-1]]:51: warning: 'L' ends with its scope, but what is kept here refers to it (given to a parameter declared DMibKeepsArgument, or an objec{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:28: warning: 'L' ends with its scope, but a view of it (its address, a re{{.*}}
+// CHECK-MESSAGES: :[[@LINE-2]]:51: warning: 'L' ends with its scope, but what is kept here refers to it (given to a parameter declared DMibKeepsArgument, or an objec{{.*}}
 void w1() { CD L; CUnd C; INS; CUnd E; g_Und = (C = E); } // W written, undeclared
 // CHECK-MESSAGES: :[[@LINE-1]]:27: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that captures it){{.*}}
 void w2() { CD L; CCompU C; INS; CCompU E; g_CompU = (C = E); } // W by the compiler, of a member that isn't

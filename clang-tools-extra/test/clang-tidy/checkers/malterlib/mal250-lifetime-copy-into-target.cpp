@@ -1,7 +1,7 @@
 // RUN: %check_clang_tidy -std=c++23-or-later %s malterlib-actor-phase %t -- -config="{CheckOptions: {malterlib.OptionsFile: '%S/Inputs/ClangTidyOptions.yaml', malterlib-actor-phase.KeptConstParameters: true}}" -- -I %S/Inputs
 
 // R239: a closure given to a parameter that is declared to keep only a copy, beside a target that the same call is declared to keep and can
-// write, may be put into that target: the target is asked what the object that keeps it is, whether it stays local and ends in time.
+// write, may be put into that target. Given as a copy it is reported whatever the target is (R248 (a)), until 7.2.1g.
 #include "malterlib-actor-phase.h"
 #include "malterlib-runs-in-place.h"
 #include "malterlib-not-given-back.h"
@@ -35,9 +35,11 @@ inline void k08() { CD L; static CFo s; TRf<CFo> Set(s, [&] { (void)L; }); } // 
 inline void k09() { CD L; auto c = [&] { (void)L; }; static CFo s; TRf<CFo> Set(s, c); } // W a static local
 // CHECK-MESSAGES: :[[@LINE-1]]:37: warning: 'L' ends with its scope, but a view of it (its address, a re{{.*}}
 inline void k10() { CD L; CFo o; TRf<CFo> Set(o, [&] { (void)L; }); } // C a local that ends before what it captures
-inline void k11() { CD L; auto c = [&] { (void)L; }; CFo o; TRf<CFo> Set(o, c); } // C a local that ends before what it captures
+inline void k11() { CD L; auto c = [&] { (void)L; }; CFo o; TRf<CFo> Set(o, c); } // W known false until 7.2.1g: a local that ends before what it captures
+// CHECK-MESSAGES: :[[@LINE-1]]:37: warning: 'L' ends with its scope, but a view of it (its address, a re{{.*}}
 inline void k12() { CD L; CHs o; TRf<CFo> Set(o.m_f, [&] { (void)L; }); } // C a member of one
-inline void k13() { CD L; auto c = [&] { (void)L; }; CHs o; TRf<CFo> Set(o.m_f, c); } // C a member of one
+inline void k13() { CD L; auto c = [&] { (void)L; }; CHs o; TRf<CFo> Set(o.m_f, c); } // W known false until 7.2.1g: a member of one
+// CHECK-MESSAGES: :[[@LINE-1]]:37: warning: 'L' ends with its scope, but a view of it (its address, a re{{.*}}
 inline void k14() { CD L; CFo o; TRf<CFo> Set(o, [&] { (void)L; }); g_f = o; } // W known miss of every head, a closure without a name given to a constructor: a local that is given out
 inline void k15() { CD L; auto c = [&] { (void)L; }; CFo o; TRf<CFo> Set(o, c); g_f = o; } // W a local that is given out
 // CHECK-MESSAGES: :[[@LINE-1]]:37: warning: 'L' ends with its scope, but a view of it (its address, a re{{.*}}
@@ -49,22 +51,28 @@ inline void k18() { CD L; TGn<CFo> B; B.f_PutP(&g_f, [&] { (void)L; }); } // W b
 // CHECK-MESSAGES: :[[@LINE-1]]:55: warning: 'L' ends with its scope, but a view of it (its address, a re{{.*}}
 inline void k19() { CD L; auto c = [&] { (void)L; }; TGn<CFo> B; B.f_PutP(&g_f, c); } // W by a pointer
 // CHECK-MESSAGES: :[[@LINE-1]]:37: warning: 'L' ends with its scope, but a view of it (its address, a re{{.*}}
-inline void k20() { CD L; CFo o; TGn<CFo> B; B.f_Put(o, [&] { (void)L; }); } // C a member function, a local
-inline void k21() { CD L; auto c = [&] { (void)L; }; CFo o; TGn<CFo> B; B.f_Put(o, c); } // C a member function, a local
+inline void k20() { CD L; CFo o; TGn<CFo> B; B.f_Put(o, [&] { (void)L; }); } // W known false until 7.2.1g: a member function, a local
+// CHECK-MESSAGES: :[[@LINE-1]]:58: warning: 'L' ends with its scope, but a view of it (its address, a re{{.*}}
+inline void k21() { CD L; auto c = [&] { (void)L; }; CFo o; TGn<CFo> B; B.f_Put(o, c); } // W known false until 7.2.1g: a member function, a local
+// CHECK-MESSAGES: :[[@LINE-1]]:37: warning: 'L' ends with its scope, but a view of it (its address, a re{{.*}}
 inline void k22() { CD L; TGn<CFo> B; B.f_PutC(g_f, [&] { (void)L; }); } // W known false until 7.2.1g: to const, but what it points to isn't
 // CHECK-MESSAGES: :[[@LINE-1]]:54: warning: 'L' ends with its scope, but a view of it (its address, a re{{.*}}
 inline void k23() { CD L; auto c = [&] { (void)L; }; TGn<CFo> B; B.f_PutC(g_f, c); } // W known false until 7.2.1g: to const, but what it points to isn't
 // CHECK-MESSAGES: :[[@LINE-1]]:37: warning: 'L' ends with its scope, but a view of it (its address, a re{{.*}}
 inline void k24() { CD L; TGn<CFo> B; B.f_PutB(g_f, [&] { (void)L; }); } // ? declared to keep it itself
 inline void k25() { CD L; auto c = [&] { (void)L; }; TGn<CFo> B; B.f_PutB(g_f, c); } // ? declared to keep it itself
-inline void k26() { CD L; CNx B; B.f_Cp([&] { (void)L; }); } // C nothing after
-inline void k27() { CD L; auto c = [&] { (void)L; }; CNx B; B.f_Cp(c); } // C nothing after
+inline void k26() { CD L; CNx B; B.f_Cp([&] { (void)L; }); } // W known false until 7.2.1g: nothing after
+// CHECK-MESSAGES: :[[@LINE-1]]:42: warning: 'L' ends with its scope, but a view of it (its address, a re{{.*}}
+inline void k27() { CD L; auto c = [&] { (void)L; }; CNx B; B.f_Cp(c); } // W known false until 7.2.1g: nothing after
+// CHECK-MESSAGES: :[[@LINE-1]]:37: warning: 'L' ends with its scope, but a view of it (its address, a re{{.*}}
 inline void k28() { CD L; CNx B; B.f_Cp([&] { (void)L; }); B.f_Give(); } // W undeclared after
 // CHECK-MESSAGES: :[[@LINE-1]]:42: warning: 'L' ends with its scope, but a view of it (its address, a re{{.*}}
 inline void k29() { CD L; auto c = [&] { (void)L; }; CNx B; B.f_Cp(c); B.f_Give(); } // W undeclared after
 // CHECK-MESSAGES: :[[@LINE-1]]:37: warning: 'L' ends with its scope, but a view of it (its address, a re{{.*}}
-inline void k30() { CD L; CNx B; B.f_Give(); B.f_Cp([&] { (void)L; }); } // C before
-inline void k31() { CD L; auto c = [&] { (void)L; }; CNx B; B.f_Give(); B.f_Cp(c); } // C before
+inline void k30() { CD L; CNx B; B.f_Give(); B.f_Cp([&] { (void)L; }); } // W known false until 7.2.1g: before
+// CHECK-MESSAGES: :[[@LINE-1]]:54: warning: 'L' ends with its scope, but a view of it (its address, a re{{.*}}
+inline void k31() { CD L; auto c = [&] { (void)L; }; CNx B; B.f_Give(); B.f_Cp(c); } // W known false until 7.2.1g: before
+// CHECK-MESSAGES: :[[@LINE-1]]:37: warning: 'L' ends with its scope, but a view of it (its address, a re{{.*}}
 inline void k32() { CD L; CNx B; B.f_Set([&] { (void)L; }); B.f_GiveC(); } // W converted, after
 // CHECK-MESSAGES: :[[@LINE-1]]:43: warning: 'L' ends with its scope, but a view of it (its address, a re{{.*}}
 inline void k33() { CD L; auto c = [&] { (void)L; }; CNx B; B.f_Set(c); B.f_GiveC(); } // W converted, after

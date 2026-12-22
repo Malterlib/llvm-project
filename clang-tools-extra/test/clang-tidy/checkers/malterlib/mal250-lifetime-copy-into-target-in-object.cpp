@@ -1,6 +1,7 @@
 // RUN: %check_clang_tidy -std=c++23-or-later %s malterlib-actor-phase %t -- -config="{CheckOptions: {malterlib.OptionsFile: '%S/Inputs/ClangTidyOptions.yaml', malterlib-actor-phase.KeptConstParameters: true}}" -- -I %S/Inputs
 
-// R239, R246 (b): the target of a copy inside an object, an iterator, a view, an object with a reference: what it leads to isn't told.
+// R239, R248 (a): the target of a copy inside an object, an iterator, a view, an object with a reference: a closure given as a copy is reported whatever it
+// is given beside.
 #include "malterlib-actor-phase.h"
 #include "malterlib-runs-in-place.h"
 #include "malterlib-not-given-back.h"
@@ -72,5 +73,7 @@ struct CNumV { int const *m_p; int m_n; };
 struct CNq { void *m_p; template <typename U> void f_Inl(KA TInl<CFo *> _r, KCopy U &&_v) { (void)sizeof(_v); } template <typename U> void f_Num(KA CNumV _r, KCopy U &&_v) { (void)sizeof(_v); } template <typename U> void f_N(KA int _r, KCopy U &&_v) { (void)sizeof(_v); } };
 void d01() { CD L; CNq T; T.f_Inl(TInl<CFo *>(&g_St.m_fAdd), USE); } // W a pointer in inline storage
 // CHECK-MESSAGES: :[[@LINE-1]]:62: warning: 'L' ends with its scope, but a view of it (its address, a re{{.*}}
-void d02(int const *_p) { CD L; CNq T; T.f_Num(CNumV{_p, 1}, USE); } // C only a number that is const is reached
-void d03() { CD L; CNq T; T.f_N(1, USE); } // C a number
+void d02(int const *_p) { CD L; CNq T; T.f_Num(CNumV{_p, 1}, USE); } // W known false until 7.2.1g: only a number that is const is reached
+// CHECK-MESSAGES: :[[@LINE-1]]:62: warning: 'L' ends with its scope, but a view of it (its address, a re{{.*}}
+void d03() { CD L; CNq T; T.f_N(1, USE); } // W known false until 7.2.1g: a number
+// CHECK-MESSAGES: :[[@LINE-1]]:36: warning: 'L' ends with its scope, but a view of it (its address, a re{{.*}}

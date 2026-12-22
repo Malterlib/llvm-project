@@ -2,6 +2,7 @@
 
 // A written copy, move or assignment declared to keep only a copy of what it is given (DMibKeepsCopyOfArgument) copies then and
 // there: before the holder is given anything it takes nothing. Without the declaration it can keep the address. W: reported, C: clean.
+// (Given converted, as here, a closure is reported in any case until 7.2.1g, R248 (a).)
 #include "malterlib-actor-phase.h"
 #include "malterlib-concurrency.h"
 struct CFo { CFo(); template <typename F> CFo(DMibKeepsArgument F &&_f) : m_p(new auto(_f)) { } CFo(DMibKeepsCopyOfArgument CFo const &); CFo(DMibKeepsCopyOfArgument CFo &&); CFo &operator=(DMibKeepsCopyOfArgument CFo const &); void operator()() const; void *m_p; };
@@ -15,12 +16,18 @@ extern CProm g_Prom; extern CBoth g_Both; extern TCCont<CProm> g_ContP; extern T
 struct CIn { CDec m_c; void f_Insert(DMibKeepsArgument CFo &&_f); }; struct CInU { CUnd m_c; void f_Insert(DMibKeepsArgument CFo &&_f); };
 extern CDec g_Dec; extern CUnd g_Und; extern CPart g_Part; extern CIn g_In; extern CInU g_InU; extern bool g_b; struct CD { int m_V; ~CD(); };
 #define INS C.f_Insert([&] { (void)L; })
-void c1() { CD L; CDec C; g_Dec = C; INS; } // C declared
-void c2() { CD L; CDec C; g_Dec = static_cast<CDec &&>(C); INS; } // C moved, declared
-CDec c3() { CD L; CDec C; if (g_b) return C; INS; return CDec(); } // C returned before
-void c4() { CD L; CIn C; g_In = C; INS; } // C by the compiler, of a member whose copy is declared
-CIn c5() { CD L; CIn C; if (g_b) return C; INS; return CIn(); } // C
-CPart c6() { CD L; CPart C; if (g_b) return C; INS; return CPart(); } // C the constructor is declared
+void c1() { CD L; CDec C; g_Dec = C; INS; } // W known false until 7.2.1g: declared
+// CHECK-MESSAGES: :[[@LINE-1]]:38: warning: 'L' ends with its scope, but a view of it (its address, a re{{.*}}
+void c2() { CD L; CDec C; g_Dec = static_cast<CDec &&>(C); INS; } // W known false until 7.2.1g: moved, declared
+// CHECK-MESSAGES: :[[@LINE-1]]:60: warning: 'L' ends with its scope, but a view of it (its address, a re{{.*}}
+CDec c3() { CD L; CDec C; if (g_b) return C; INS; return CDec(); } // W known false until 7.2.1g: returned before
+// CHECK-MESSAGES: :[[@LINE-1]]:46: warning: 'L' ends with its scope, but a view of it (its address, a re{{.*}}
+void c4() { CD L; CIn C; g_In = C; INS; } // W known false until 7.2.1g: by the compiler, of a member whose copy is declared
+// CHECK-MESSAGES: :[[@LINE-1]]:36: warning: 'L' ends with its scope, but a view of it (its address, a re{{.*}}
+CIn c5() { CD L; CIn C; if (g_b) return C; INS; return CIn(); } // W known false until 7.2.1g
+// CHECK-MESSAGES: :[[@LINE-1]]:44: warning: 'L' ends with its scope, but a view of it (its address, a re{{.*}}
+CPart c6() { CD L; CPart C; if (g_b) return C; INS; return CPart(); } // W known false until 7.2.1g: the constructor is declared
+// CHECK-MESSAGES: :[[@LINE-1]]:48: warning: 'L' ends with its scope, but a view of it (its address, a re{{.*}}
 void w1() { CD L; CUnd C; g_Und = C; INS; } // W undeclared
 // CHECK-MESSAGES: :[[@LINE-1]]:38: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that captures it){{.*}}
 void w2() { CD L; CUnd C; g_Und = static_cast<CUnd &&>(C); INS; } // W undeclared
@@ -36,7 +43,8 @@ void w6() { CD L; CDec C; INS; g_Dec = C; } // W after it
 // CHECK-MESSAGES: :[[@LINE-1]]:27: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that captures it){{.*}}
 CDec w7() { CD L; CDec C; INS; return C; } // W after it
 // CHECK-MESSAGES: :[[@LINE-1]]:27: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that captures it){{.*}}
-void c7() { CD L; TCCont<CFo> C; g_ContF = C; INS; } // C a container of closures, declared
+void c7() { CD L; TCCont<CFo> C; g_ContF = C; INS; } // W known false until 7.2.1g: a container of closures, declared
+// CHECK-MESSAGES: :[[@LINE-1]]:47: warning: 'L' ends with its scope, but a view of it (its address, a re{{.*}}
 void w9() { CD L; TCCont<CProm> C; g_ContP = C; INS; } // W of what shares its state
 // CHECK-MESSAGES: :[[@LINE-1]]:49: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that captures it){{.*}}
 void w10() { CD L; CProm C; g_Prom = C; INS; } // W declared to share

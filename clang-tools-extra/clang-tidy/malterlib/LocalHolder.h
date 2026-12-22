@@ -26,28 +26,7 @@ enum class EHolds {
   /// Every part of it, and what that refers to: whether no address of it, and
   /// nothing read out of it that can refer to anything, is taken beyond it.
   Parts,
-  /// As Kept, of a local that a closure was given: also whether no member
-  /// function that declares nothing is called on it after that (R230 (b)).
-  Closure,
 };
-
-/// Whether \p Into, what something is stored into, is a part of an object (a
-/// member, a base or an element at any depth) that a destructor written by hand
-/// around it can give out: what is stored leaves. Only the target decides: what
-/// is stored isn't asked about, whatever its form; one that can't be told
-/// counts as one with a destructor around it. The destructor of the class
-/// whose own function stores it isn't one: its declaration answers for it.
-bool intoDestroyedByHand(const Expr *Into, ASTContext &Context);
-
-/// The same of what \p Made is given: by a constructor that its class inherits.
-bool madeDestroyedByHand(const CXXConstructExpr *Made, ASTContext &Context);
-
-/// Whether what an object of \p Type (or what it refers or points to) keeps, by
-/// a function or a constructor of its own, can be given out when it ends: its
-/// class, a base or a member that can hold it writes a destructor, seen or not.
-/// That a destructor only runs or ends it isn't told until it is held to that
-/// where it is defined (R211, 7.2.1g).
-bool keeperDestroyedByHand(QualType Type, ASTContext &Context);
 
 /// Whether what the local \p Holder holds stays in it, so that it ends with
 /// its scope. Every name of it is followed through what is done with it, and

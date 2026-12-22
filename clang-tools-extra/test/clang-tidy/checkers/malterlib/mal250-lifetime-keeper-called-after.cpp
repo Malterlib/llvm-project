@@ -1,7 +1,7 @@
 // RUN: %check_clang_tidy -std=c++23-or-later %s malterlib-actor-phase %t -- -config="{CheckOptions: {malterlib.OptionsFile: '%S/Inputs/ClangTidyOptions.yaml', malterlib-actor-phase.KeptConstParameters: true}}" -- -I %S/Inputs
 
-// R230 (b), R246 (a): a local holder that a closure was given, converted or as a copy, and a member function called on it after that, whatever that
-// function declares of what it is given: it can give the closure out. Known false until 7.2.1g where it only keeps another one.
+// R230, R248 (a): a local holder that a closure was given, converted or as a copy: reported whatever is called on it after that. Known false until 7.2.1g
+// where it only keeps it.
 // (what the programs share)
 #include "malterlib-actor-phase.h"
 #include "malterlib-concurrency.h"
@@ -70,13 +70,16 @@ void a04() { CLock L; M1 B; B.f_InC(USE); B.f_GiveTo(g_f); } // W given a global
 // CHECK-MESSAGES: :[[@LINE-1]]:37: warning: 'L' ends with its scope, but a view of it (its address, a re{{.*}}
 void a05() { CLock L; M1 B; B.f_InC(USE); B.f_InC(USE); } // W known false until 7.2.1g: twice
 // CHECK-MESSAGES: :[[@LINE-1]]:37: warning: 'L' ends with its scope, but a view of it (its address, a re{{.*}}
+// CHECK-MESSAGES: :[[@LINE-2]]:51: warning: 'L' ends with its scope, but a view of it (its address, a re{{.*}}
 void a06() { CLock L; M1 B; B.f_InC(USE); B.f_InF(USE); } // W known false until 7.2.1g: twice, the other way
 // CHECK-MESSAGES: :[[@LINE-1]]:37: warning: 'L' ends with its scope, but a view of it (its address, a re{{.*}}
+// CHECK-MESSAGES: :[[@LINE-2]]:51: warning: 'L' ends with its scope, but a view of it (its address, a re{{.*}}
 void a07() { CLock L; M1 B; B.f_InC(USE); B.f_Too(1); } // W the closure's own keeper with a number
 // CHECK-MESSAGES: :[[@LINE-1]]:37: warning: 'L' ends with its scope, but a view of it (its address, a re{{.*}}
 void a08() { CLock L; M1 B; B.f_InC(USE); B.f_Give(); } // W
 // CHECK-MESSAGES: :[[@LINE-1]]:37: warning: 'L' ends with its scope, but a view of it (its address, a re{{.*}}
-void a09() { CLock L; M1 B; B.f_InC(USE); B.fs_K(1); } // C a static function, told nothing
+void a09() { CLock L; M1 B; B.f_InC(USE); B.fs_K(1); } // W known false until 7.2.1g: a static function, told nothing
+// CHECK-MESSAGES: :[[@LINE-1]]:37: warning: 'L' ends with its scope, but a view of it (its address, a re{{.*}}
 void a10() { CLock L; auto F = USE; M1 B; B.f_InC(F); B.f_Num(1); } // W named
 // CHECK-MESSAGES: :[[@LINE-1]]:32: warning: 'L' ends with its scope, but a view of it (its address, a re{{.*}}
 void a11() { CLock L; M1 B; B.f_InF(USE); B.f_Num(1); } // W converted
@@ -87,6 +90,7 @@ void a13() { CLock L; M1 B; for (int i = 0; i < 2; ++i) B.f_InC(USE); } // W kno
 // CHECK-MESSAGES: :[[@LINE-1]]:65: warning: 'L' ends with its scope, but a view of it (its address, a re{{.*}}
 void a14() { CLock L; M1 B; B.f_InF(USE); B.f_InF(USE); } // W known false until 7.2.1g: converted twice
 // CHECK-MESSAGES: :[[@LINE-1]]:37: warning: 'L' ends with its scope, but a view of it (its address, a re{{.*}}
+// CHECK-MESSAGES: :[[@LINE-2]]:51: warning: 'L' ends with its scope, but a view of it (its address, a re{{.*}}
 void a15() { CLock L; M1 B; [&] { CLock N; M1 C; C.f_InC([&] { N.f_Use(); }); C.f_Num(1); }(); } // W known false until 7.2.1g: on the spot
 // CHECK-MESSAGES: :[[@LINE-1]]:59: warning: 'N' ends with its scope, but a view of it (its address, a re{{.*}}
 struct R1 { void *m_p; template <typename F> void f_InC(KC F &&_f) { fg_CF(&m_p, sizeof(_f)); g_f = CFn(_f); } CFn m_f; void f_Put(KC CFn const &_f) { m_f = _f; } void f_Num(K int const &_n) { g_f = m_f; } };

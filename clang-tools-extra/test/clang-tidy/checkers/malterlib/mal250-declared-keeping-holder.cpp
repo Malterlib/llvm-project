@@ -5,6 +5,7 @@
 // a parameters object's constructor): the temporary is no variable, what keeps the closure is the local it is given to, and it
 // ends no later than what the closure captures. The address of a closure given to a pointer to const parameter that isn't
 // declared to keep it isn't kept either (the local's address, as for any local). W: reported, C: clean.
+// (Given converted a closure is reported in any case until 7.2.1g, R248 (a).)
 #include "malterlib-actor-phase.h"
 #include "malterlib-not-given-back.h"
 #include "malterlib-concurrency.h"
@@ -23,13 +24,16 @@ void fg_Chained(int _Flags)
 {
 	auto fColor = [&](int _S) { return fg_Color(_S, _Flags); };
 	CVecK Checks;
-	Checks.f_Insert([&fColor] { fColor(1); }); // C: Checks ends before fColor
+	Checks.f_Insert([&fColor] { fColor(1); }); // W known false until 7.2.1g: Checks ends before fColor
+// CHECK-MESSAGES: :[[@LINE-1]]:20: warning: '_Flags' ends with its scope, but what is kept here refers t{{.*}}
+// CHECK-MESSAGES: :[[@LINE-2]]:20: warning: 'fColor' ends with its scope, but what is kept here refers t{{.*}}
 }
 void fg_Plain(int _Value)
 {
 	int Local = _Value;
 	CVecK Checks;
-	Checks.f_Insert([&] { (void)Local; }); // C
+	Checks.f_Insert([&] { (void)Local; }); // W known false until 7.2.1g
+// CHECK-MESSAGES: :[[@LINE-1]]:19: warning: 'Local' ends with its scope, but a view of it (its address, {{.*}}
 }
 void fg_Parameter(int _Name, CFnK const &_fImp)
 {

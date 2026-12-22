@@ -1,7 +1,7 @@
 // RUN: %check_clang_tidy -std=c++23-or-later %s malterlib-actor-phase %t -- -config="{CheckOptions: {malterlib.OptionsFile: '%S/Inputs/ClangTidyOptions.yaml', malterlib-actor-phase.KeptConstParameters: true}}" -- -I %S/Inputs
 
 // Named, by a reference, converted, by a constructor: each form of the parameter with and without a destructor.
-// (R211, R230: as long as the bodies of a class aren't held to what it keeps, 7.2.1g. W: reported, C: clean, ?: not judged.)
+// (R230, R248: as long as the bodies of a class aren't held to what it keeps, 7.2.1g; given converted or as a copy it is reported without one too. W: reported, C: clean, ?: not judged.)
 // (what the programs share)
 #include "malterlib-actor-phase.h"
 #include "malterlib-concurrency.h"
@@ -63,8 +63,10 @@ struct W11 { void *m_p; W11(); template <typename F> W11(DMibKeepsCopyOfArgument
 struct W12 { CHan m_h; W12(); template <typename F> W12(DMibKeepsCopyOfArgument F const &_f) { } template <typename F> void f_In(DMibKeepsCopyOfArgument F const &_f) { }  };
 void c1() { CLock L; W1 B(USE); } // ? ctor tr none
 void m1() { CLock L; auto F = USE; W1 B; B.f_In(F); } // ? named tr none
-void r1() { CLock L; W1 B; auto &q = B; q.f_In(USE); } // ? by-reference tr none
-void u1() { CLock L; W1 B; B.f_In(CFo(USE)); } // ? converted tr none
+void r1() { CLock L; W1 B; auto &q = B; q.f_In(USE); } // W known false until 7.2.1g: by-reference tr none
+// CHECK-MESSAGES: :[[@LINE-1]]:48: warning: 'L' ends with its scope, but a view of it (its address, a re{{.*}}
+void u1() { CLock L; W1 B; B.f_In(CFo(USE)); } // W known false until 7.2.1g: converted tr none
+// CHECK-MESSAGES: :[[@LINE-1]]:39: warning: 'L' ends with its scope, but a view of it (its address, a re{{.*}}
 void c2() { CLock L; W2 B(USE); } // ? ctor tr decl
 void m2() { CLock L; auto F = USE; W2 B; B.f_In(F); } // ? named tr decl
 void r2() { CLock L; W2 B; auto &q = B; q.f_In(USE); } // ? by-reference tr decl
@@ -79,8 +81,10 @@ void u3() { CLock L; W3 B; B.f_In(CFo(USE)); } // ? converted tr member
 // CHECK-MESSAGES: :[[@LINE-1]]:39: warning: 'L' ends with its scope, but a view of it (its address, a re{{.*}}
 void c4() { CLock L; W4 B(USE); } // ? ctor tc none
 void m4() { CLock L; auto F = USE; W4 B; B.f_In(F); } // ? named tc none
-void r4() { CLock L; W4 B; auto &q = B; q.f_In(USE); } // ? by-reference tc none
-void u4() { CLock L; W4 B; B.f_In(CFo(USE)); } // ? converted tc none
+void r4() { CLock L; W4 B; auto &q = B; q.f_In(USE); } // W known false until 7.2.1g: by-reference tc none
+// CHECK-MESSAGES: :[[@LINE-1]]:48: warning: 'L' ends with its scope, but a view of it (its address, a re{{.*}}
+void u4() { CLock L; W4 B; B.f_In(CFo(USE)); } // W known false until 7.2.1g: converted tc none
+// CHECK-MESSAGES: :[[@LINE-1]]:39: warning: 'L' ends with its scope, but a view of it (its address, a re{{.*}}
 void c5() { CLock L; W5 B(USE); } // ? ctor tc decl
 void m5() { CLock L; auto F = USE; W5 B; B.f_In(F); } // ? named tc decl
 void r5() { CLock L; W5 B; auto &q = B; q.f_In(USE); } // ? by-reference tc decl
@@ -93,10 +97,14 @@ void r6() { CLock L; W6 B; auto &q = B; q.f_In(USE); } // ? by-reference tc memb
 // CHECK-MESSAGES: :[[@LINE-1]]:48: warning: 'L' ends with its scope, but a view of it (its address, a re{{.*}}
 void u6() { CLock L; W6 B; B.f_In(CFo(USE)); } // ? converted tc member
 // CHECK-MESSAGES: :[[@LINE-1]]:39: warning: 'L' ends with its scope, but a view of it (its address, a re{{.*}}
-void c7() { CLock L; W7 B(USE); } // ? ctor fc none
-void m7() { CLock L; auto F = USE; W7 B; B.f_In(F); } // ? named fc none
-void r7() { CLock L; W7 B; auto &q = B; q.f_In(USE); } // ? by-reference fc none
-void u7() { CLock L; W7 B; B.f_In(CFo(USE)); } // ? converted fc none
+void c7() { CLock L; W7 B(USE); } // W known false until 7.2.1g: ctor fc none
+// CHECK-MESSAGES: :[[@LINE-1]]:27: warning: 'L' ends with its scope, but a view of it (its address, a re{{.*}}
+void m7() { CLock L; auto F = USE; W7 B; B.f_In(F); } // W known false until 7.2.1g: named fc none
+// CHECK-MESSAGES: :[[@LINE-1]]:31: warning: 'L' ends with its scope, but a view of it (its address, a re{{.*}}
+void r7() { CLock L; W7 B; auto &q = B; q.f_In(USE); } // W known false until 7.2.1g: by-reference fc none
+// CHECK-MESSAGES: :[[@LINE-1]]:48: warning: 'L' ends with its scope, but a view of it (its address, a re{{.*}}
+void u7() { CLock L; W7 B; B.f_In(CFo(USE)); } // W known false until 7.2.1g: converted fc none
+// CHECK-MESSAGES: :[[@LINE-1]]:39: warning: 'L' ends with its scope, but a view of it (its address, a re{{.*}}
 void c8() { CLock L; W8 B(USE); } // ? ctor fc decl
 // CHECK-MESSAGES: :[[@LINE-1]]:27: warning: 'L' ends with its scope, but a view of it (its address, a re{{.*}}
 void m8() { CLock L; auto F = USE; W8 B; B.f_In(F); } // ? named fc decl
@@ -114,9 +122,12 @@ void r9() { CLock L; W9 B; auto &q = B; q.f_In(USE); } // ? by-reference fc memb
 void u9() { CLock L; W9 B; B.f_In(CFo(USE)); } // ? converted fc member
 // CHECK-MESSAGES: :[[@LINE-1]]:39: warning: 'L' ends with its scope, but a view of it (its address, a re{{.*}}
 void c10() { CLock L; W10 B(USE); } // ? ctor oc none
-void m10() { CLock L; auto F = USE; W10 B; B.f_In(F); } // ? named oc none
-void r10() { CLock L; W10 B; auto &q = B; q.f_In(USE); } // ? by-reference oc none
-void u10() { CLock L; W10 B; B.f_In(CFo(USE)); } // ? converted oc none
+void m10() { CLock L; auto F = USE; W10 B; B.f_In(F); } // W known false until 7.2.1g: named oc none
+// CHECK-MESSAGES: :[[@LINE-1]]:32: warning: 'L' ends with its scope, but a view of it (its address, a re{{.*}}
+void r10() { CLock L; W10 B; auto &q = B; q.f_In(USE); } // W known false until 7.2.1g: by-reference oc none
+// CHECK-MESSAGES: :[[@LINE-1]]:50: warning: 'L' ends with its scope, but a view of it (its address, a re{{.*}}
+void u10() { CLock L; W10 B; B.f_In(CFo(USE)); } // W known false until 7.2.1g: converted oc none
+// CHECK-MESSAGES: :[[@LINE-1]]:41: warning: 'L' ends with its scope, but a view of it (its address, a re{{.*}}
 void c11() { CLock L; W11 B(USE); } // ? ctor oc decl
 void m11() { CLock L; auto F = USE; W11 B; B.f_In(F); } // ? named oc decl
 // CHECK-MESSAGES: :[[@LINE-1]]:32: warning: 'L' ends with its scope, but a view of it (its address, a re{{.*}}

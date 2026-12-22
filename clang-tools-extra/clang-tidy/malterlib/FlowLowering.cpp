@@ -11276,97 +11276,18 @@ bool runsAtScopeEnd(const LambdaExpr *Lambda, ASTContext &Context) {
 
 bool localOwnerStaysLocal(const VarDecl *Owner, ASTContext &Context);
 
-/// Whether something that isn't const can be reached from an object of \p Type,
-/// or from what it refers to when it is a reference or a pointer: by a
-/// reference, a pointer or a member at any depth. What can't be looked into
-/// can, and a class that isn't independent when no part of it shows why: inline
-/// storage of a pointer, a handle.
-static bool reachesChangeable(QualType Type, const ASTContext &Context) {
-  llvm::SmallPtrSet<const CXXRecordDecl *, 8> Asked;
-  llvm::SmallVector<QualType, 8> Work{Type};
-  while (!Work.empty()) {
-    QualType Each = Work.pop_back_val();
-    if (Each->isReferenceType() || Each->isPointerType()) {
-      Each = Each->getPointeeType();
-      if (Each->isFunctionType())
-        continue;
-      if (!Each.isConstQualified() || Each->isVoidType())
-        return true;
-    }
-    while (const ArrayType *Array = Context.getAsArrayType(Each))
-      Each = Array->getElementType();
-    if (Each->isReferenceType() || Each->isPointerType()) {
-      Work.push_back(Each);
-      continue;
-    }
-    const CXXRecordDecl *Class = Each->getAsCXXRecordDecl();
-    if (!Class) {
-      // (A number; a block or what else can hold something.)
-      if (!isIndependentType(Each, Context))
-        return true;
-      continue;
-    }
-    if (isIndependentType(Each, Context))
-      continue;
-    Class = Class->getDefinition();
-    if (!Class)
-      return true;
-    if (!Asked.insert(Class).second)
-      continue;
-    bool bShown = false;
-    auto Part = [&](QualType Of) {
-      bShown |= !isIndependentType(Of, Context);
-      Work.push_back(Of);
-    };
-    for (const CXXBaseSpecifier &Base : Class->bases())
-      Part(Base.getType());
-    for (const FieldDecl *Field : Class->fields())
-      Part(Field->getType());
-    if (!bShown)
-      return true;
-  }
-  return false;
-}
-
-namespace {
-/// Arguments, each with the type of the parameter it is given to.
-using CTargets = llvm::SmallVector<std::pair<const Expr *, QualType>, 1>;
-
-/// How the local object that localKeepingObject gives keeps the closure.
-struct CHowKept {
-  /// It gets the closure itself: by its own name, a parameter declared to keep
-  /// its argument of a function or constructor of its own, with no conversion on
-  /// the way that keeps it. As far as is told it stays there, whatever the
-  /// object's destructor and functions are (R230 (a), until 7.2.1g).
-  bool bItself = false;
-  /// Else a destructor written by hand can give it out of there.
-  bool bGivenOut = false;
-  /// What a copy of it can be put into beside that, when it is given to a
-  /// parameter that is declared to keep only a copy: every other argument that
-  /// the same call is declared to keep, unless nothing that isn't const can be
-  /// reached from it (R239, R246 (b)).
-  CTargets Targets;
-  void addTargets(const FunctionDecl *Callee,
-                  llvm::ArrayRef<const Expr *> Arguments, unsigned iGiven,
-                  const ASTContext &Context) {
-    if (keepsArgument(Callee, iGiven) || !keepsCopyOfArgument(Callee, iGiven))
-      return;
-    for (unsigned i = 0; i < Arguments.size() && i < Callee->getNumParams();
-         ++i) {
-      if (i != iGiven && keepsArgument(Callee, i) &&
-          reachesChangeable(Callee->getParamDecl(i)->getType(), Context))
-        Targets.push_back({Arguments[i], Callee->getParamDecl(i)->getType()});
-    }
-  }
-};
-} // namespace
-
 /// The local object that keeps \p Lambda (keptByLocalObject), itself or a part
-/// of it, or null. \p pHow: how, which only the question whether it stays there
-/// asks; it says who holds it all the same, which other rules ask.
+/// of it, or null. \p pItself: whether it gets the closure itself: by its own
+/// name, a parameter declared to keep its argument of a function or constructor
+/// of its own, with no conversion on the way that keeps it. Only then is it
+/// told to stay there: given converted, as a copy or to a part of a local, what
+/// keeps it can give it out, in its own body, a later function or a destructor,
+/// until 7.2.1g holds the class to that (R230, R248). Only the question whether
+/// it stays asks that; who holds it is said all the same, which other rules
+/// ask.
 static const VarDecl *localKeepingObject(const Expr *Lambda,
                                          ASTContext &Context,
-                                         CHowKept *pHow = nullptr) {
+                                         bool *pItself = nullptr) {
   if (!Lambda)
     return nullptr;
   auto LocalObject = [&](const Expr *Object) -> const VarDecl * {
@@ -11423,8 +11344,11 @@ static const VarDecl *localKeepingObject(const Expr *Lambda,
     // (A closure that a call gives, in a local of its own.)
     if (const auto *Local = Node.get<VarDecl>();
         Local && isa<CallExpr>(Lambda) && Local->hasLocalStorage() &&
-        !Local->getType()->isReferenceType())
+        !Local->getType()->isReferenceType()) {
+      if (pItself)
+        *pItself = !bConverted;
       return Local;
+    }
     // The parameter it is given to, of the object that keeps it.
     auto KeptAt = [&](const FunctionDecl *Callee, unsigned iParameter) {
       const auto *Method = dyn_cast_or_null<CXXMethodDecl>(Callee);
@@ -11460,19 +11384,9 @@ static const VarDecl *localKeepingObject(const Expr *Lambda,
               Holders.size() == 1 ? Holders[0].get<VarDecl>() : nullptr;
           if (Local && Local->hasLocalStorage() &&
               !Local->getType()->isReferenceType()) {
-            if (pHow) {
-              pHow->bItself =
+            if (pItself)
+              *pItself =
                   !bConverted && keepsArgument(Construct->getConstructor(), k);
-              pHow->addTargets(Construct->getConstructor(),
-                               llvm::ArrayRef<const Expr *>(
-                                   Construct->getArgs(),
-                                   Construct->getNumArgs()),
-                               k, Context);
-              pHow->bGivenOut =
-                  !pHow->bItself &&
-                  (madeDestroyedByHand(Construct, Context) ||
-                   keeperDestroyedByHand(Local->getType(), Context));
-            }
             return Local;
           }
           // (A temporary holder that keeps it, a function object made of the
@@ -11502,21 +11416,12 @@ static const VarDecl *localKeepingObject(const Expr *Lambda,
           if (!KeptAt(Method, k - First))
             return nullptr;
           const VarDecl *Local = LocalObject(Object);
-          if (Local && pHow) {
+          if (Local && pItself) {
             const auto *Named =
                 dyn_cast<DeclRefExpr>(Object->IgnoreParenImpCasts());
-            pHow->bItself = !bConverted && Named &&
-                            !Named->getDecl()->getType()->isReferenceType() &&
-                            keepsArgument(Method, k - First);
-            pHow->addTargets(
-                Method,
-                llvm::ArrayRef<const Expr *>(Call->getArgs() + First,
-                                             Call->getNumArgs() - First),
-                k - First, Context);
-            pHow->bGivenOut =
-                !pHow->bItself &&
-                (intoDestroyedByHand(Object, Context) ||
-                 keeperDestroyedByHand(Object->getType(), Context));
+            *pItself = !bConverted && Named &&
+                       !Named->getDecl()->getType()->isReferenceType() &&
+                       keepsArgument(Method, k - First);
           }
           return Local;
         }
@@ -11756,42 +11661,14 @@ std::optional<bool> localKeeperStays(const LambdaExpr *Lambda,
   return holderStaysLocal(Keeper, Context, EHolds::Kept, Lambda);
 }
 
-/// Whether each of \p Targets, what a copy of \p Lambda can be put into
-/// (CHowKept), is told to be only locals in which it stays, and that end no
-/// later than what it refers to: one given by a reference or a pointer to it.
-/// What an object leads to, an iterator or a view, isn't told, and counts as
-/// static.
-static bool staysInTargets(const LambdaExpr *Lambda, const CTargets &Targets,
-                           ASTContext &Context) {
-  return llvm::all_of(Targets, [&](const auto &Target) {
-    const QualType Type = Target.second;
-    if ((!Type->isLValueReferenceType() && !Type->isPointerType()) ||
-        Type->getPointeeType().isConstQualified())
-      return false;
-    llvm::SmallVector<const VarDecl *, 2> Locals;
-    bool bUntold = false;
-    designatedVariables(Target.first, /*bPlace=*/!Type->isPointerType(),
-                        Context, Locals, &bUntold);
-    return !bUntold && !Locals.empty() &&
-           llvm::all_of(Locals, [&](const VarDecl *Each) {
-             return Each->hasLocalStorage() &&
-                    holderStaysLocal(Each, Context) &&
-                    capturesOutlive(Lambda, Each, Context);
-           });
-  });
-}
-
 bool keptByLocalObject(const LambdaExpr *Lambda, ASTContext &Context) {
   // (A local that is returned, moved from, copied into another object or
   // assigned to keeps it beyond the function.)
-  CHowKept How;
-  const VarDecl *Keeper = localKeepingObject(Lambda, Context, &How);
+  bool bItself = false;
+  const VarDecl *Keeper = localKeepingObject(Lambda, Context, &bItself);
   // (And it ends before what the closure refers to, 7.5.2.)
-  return Keeper && !How.bGivenOut &&
-         staysInTargets(Lambda, How.Targets, Context) &&
-         holderStaysLocal(Keeper, Context,
-                          How.bItself ? EHolds::Kept : EHolds::Closure,
-                          Lambda) &&
+  return Keeper && bItself &&
+         holderStaysLocal(Keeper, Context, EHolds::Kept, Lambda) &&
          capturesOutlive(Lambda, Keeper, Context);
 }
 
@@ -12244,10 +12121,6 @@ struct CInPlaceUse {
   const VarDecl *KeptBy = nullptr;
   /// The name given to it.
   const Expr *KeptAt = nullptr;
-  /// Whether it gets the closure itself (CHowKept).
-  bool bItself = false;
-  /// What a copy of it can be put into beside that (CHowKept).
-  CTargets Targets;
   /// The closures written in the body the name is declared in whose body or
   /// capture list the name is in, outermost first.
   llvm::SmallVector<const LambdaExpr *, 2> Within;
@@ -12523,9 +12396,9 @@ static bool localsHolding(const VarDecl *Keeper, const Expr *Since,
 bool localsHoldingClosure(
     const Expr *Lambda, ASTContext &Context,
     llvm::function_ref<bool(llvm::ArrayRef<const VarDecl *>)> Allowed) {
-  CHowKept How;
-  const VarDecl *Keeper = localKeepingObject(Lambda, Context, &How);
-  if (!Keeper || How.bGivenOut)
+  bool bItself = false;
+  const VarDecl *Keeper = localKeepingObject(Lambda, Context, &bItself);
+  if (!Keeper || !bItself)
     return false;
   // (Whatever the order is, asked once for all the closures it is given; when
   // that isn't allowed, by what is done with it after this one.)
@@ -13002,15 +12875,13 @@ static CInPlaceOfFunction inPlaceOf(const FunctionDecl *Function,
         Use.bAccepted = true;
       if (!Use.bAccepted && givenToKeepingFunctionOfTemporary(E, Context))
         Use.bAccepted = true;
-      CHowKept How;
+      bool bItself = false;
       if (!Use.bAccepted)
-        if (const VarDecl *Keeper = localKeepingObject(E, Context, &How);
-            Keeper && !How.bGivenOut) {
+        if (const VarDecl *Keeper = localKeepingObject(E, Context, &bItself);
+            Keeper && bItself) {
           Use.bAccepted = true;
           Use.KeptBy = Keeper;
           Use.KeptAt = E;
-          Use.bItself = How.bItself;
-          Use.Targets = std::move(How.Targets);
         }
       // The closures between the function the name is declared in and the
       // name.
@@ -13141,13 +13012,8 @@ static CInPlaceOfFunction inPlaceOf(const FunctionDecl *Function,
                    (!Use.GivenTo || GivenToInPlaceClosure(Use.GivenTo)) &&
                    (!Use.KeptBy ||
                     (holderEndsBefore(Use.KeptBy, Held, Context) &&
-                     holderStaysLocal(Use.KeptBy, Context,
-                                      Use.bItself ? EHolds::Kept
-                                                  : EHolds::Closure,
-                                      Use.KeptAt) &&
-                     llvm::all_of(Lambdas, [&](const LambdaExpr *Lambda) {
-                       return staysInTargets(Lambda, Use.Targets, Context);
-                     }))) &&
+                     holderStaysLocal(Use.KeptBy, Context, EHolds::Kept,
+                                      Use.KeptAt))) &&
                    llvm::none_of(Use.Within, [&](const LambdaExpr *Within) {
                      if (Result.InPlace.lookup(Within) ||
                          Result.Referred.lookup(Within))

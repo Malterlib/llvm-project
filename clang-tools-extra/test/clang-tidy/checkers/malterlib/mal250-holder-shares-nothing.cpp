@@ -66,7 +66,8 @@ void s11() { CD L; CInl C; g_CInl = C; INS; } // W a written copy in it
 void s12() { CD L; CNum C; g_CNum = C; INS; } // W a pointer to anything in it: shared (R113)
 // CHECK-MESSAGES: :[[@LINE-1]]:37: warning: 'L' ends with its scope, but what is kept here refers to it (given to a parameter declared DMibKeepsArgument, or an objec{{.*}}
 // CHECK-MESSAGES: :[[@LINE-2]]:40: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that captures it){{.*}}
-void s13() { CD L; CStrS C; g_CStrS = C; INS; } // C a string
+void s13() { CD L; CStrS C; g_CStrS = C; INS; } // W known false until 7.2.1g: a string
+// CHECK-MESSAGES: :[[@LINE-1]]:42: warning: 'L' ends with its scope, but a view of it (its address, a re{{.*}}
 void s14() { CD L; CWk C; g_CWk = C; INS; } // W a weak owner
 // CHECK-MESSAGES: :[[@LINE-1]]:35: warning: 'L' ends with its scope, but what is kept here refers to it (given to a parameter declared DMibKeepsArgument, or an objec{{.*}}
 // CHECK-MESSAGES: :[[@LINE-2]]:38: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that captures it){{.*}}

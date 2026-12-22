@@ -1,7 +1,7 @@
 // RUN: %check_clang_tidy -std=c++23-or-later %s malterlib-actor-phase %t -- -config="{CheckOptions: {malterlib.OptionsFile: '%S/Inputs/ClangTidyOptions.yaml', malterlib-actor-phase.KeptConstParameters: true}}" -- -I %S/Inputs
 
 // The same where the closure uses a collection in a phase: which local holds a closure and whether it stays there are two answers.
-// (R211, R230: as long as the bodies of a class aren't held to what it keeps, 7.2.1g. W: reported, C: clean, ?: not judged.)
+// (R230, R248: as long as the bodies of a class aren't held to what it keeps, 7.2.1g; given converted or as a copy it is reported without one too. W: reported, C: clean, ?: not judged.)
 // (what the programs share)
 #include "malterlib-actor-phase.h"
 #include "malterlib-concurrency.h"
@@ -46,7 +46,8 @@ struct XPo { void *m_p; void f_Set(K CFo const &_f); virtual ~XPo() = default; }
 struct XCo { CFo m_f; void *m_q; XCo(); XCo(K CFo const &_f); void f_Set(K CFo const &_f); void operator () () const; ~XCo(); }; struct XCm { XCo m_c; void f_Set(K CFo const &_f); XCm(); XCm(K CFo const &_f); }; struct XCb : XCo { void f_Set(K CFo const &_f); using XCo::XCo; };
 struct XNo { void *m_p; void f_Set(K CFo const &_f); XNo(); XNo(K CFo const &_f); void f_Give(); void f_GiveC() const; void f_To(CFo &_o); }; struct XOw { TUq<XNo> m_u; void f_Set(K CFo const &_f); }; struct XPr { private: ~XPr(); public: XPr(); static void fs_M(XPr *); void f_Set(K CFo const &_f); };
 struct XVw { int const *m_p = nullptr; void f_Set(K int const &_r); XVw(); XVw(K int const &_r); ~XVw(); }; struct XVn { int const *m_p = nullptr; void f_Set(K int const &_r); }; struct XVm { XVw m_v; void f_Set(K int const &_r); };
-void a00() { CLock L; XNo B; B.f_Set(USE); } // C no destructor written anywhere (CFo is a function object)
+void a00() { CLock L; XNo B; B.f_Set(USE); } // W known false until 7.2.1g: no destructor written anywhere (CFo is a function object)
+// CHECK-MESSAGES: :[[@LINE-1]]:38: warning: 'L' ends with its scope, but a view of it (its address, a re{{.*}}
 void a01() { CLock L; XHm B; B.f_Set(USE); } // W a member that writes one
 // CHECK-MESSAGES: :[[@LINE-1]]:38: warning: 'L' ends with its scope, but a view of it (its address, a re{{.*}}
 void a02() { CLock L; XHb B; B.f_Set(USE); } // W a member of a member
@@ -65,21 +66,24 @@ void a08() { CLock L; XDo B; B.f_Set(USE); } // W defaulted out of the class
 // CHECK-MESSAGES: :[[@LINE-1]]:38: warning: 'L' ends with its scope, but a view of it (its address, a re{{.*}}
 void a09() { CLock L; XT<CHan> B; B.f_Set(USE); } // W a template with a type that has one
 // CHECK-MESSAGES: :[[@LINE-1]]:43: warning: 'L' ends with its scope, but a view of it (its address, a re{{.*}}
-void a10() { CLock L; XT<int> B; B.f_Set(USE); } // C the same with an int
+void a10() { CLock L; XT<int> B; B.f_Set(USE); } // W known false until 7.2.1g: the same with an int
+// CHECK-MESSAGES: :[[@LINE-1]]:42: warning: 'L' ends with its scope, but a view of it (its address, a re{{.*}}
 void a11() { CLock L; XT<XHm> B; B.f_Set(USE); } // W a template, deeper
 // CHECK-MESSAGES: :[[@LINE-1]]:42: warning: 'L' ends with its scope, but a view of it (its address, a re{{.*}}
 void a12() { CLock L; XTd<int> B; B.f_Set(USE); } // W a template that writes one
 // CHECK-MESSAGES: :[[@LINE-1]]:43: warning: 'L' ends with its scope, but a view of it (its address, a re{{.*}}
 void a13() { CLock L; XTb<CHan> B; B.f_Set(USE); } // W a base that is the parameter
 // CHECK-MESSAGES: :[[@LINE-1]]:44: warning: 'L' ends with its scope, but a view of it (its address, a re{{.*}}
-void a14() { CLock L; XTb<XNo> B; B.f_Set(USE); } // C the same without
+void a14() { CLock L; XTb<XNo> B; B.f_Set(USE); } // W known false until 7.2.1g: the same without
+// CHECK-MESSAGES: :[[@LINE-1]]:43: warning: 'L' ends with its scope, but a view of it (its address, a re{{.*}}
 void a15() { CLock L; XVb B; B.f_Set(USE); } // W a virtual base
 // CHECK-MESSAGES: :[[@LINE-1]]:38: warning: 'L' ends with its scope, but a view of it (its address, a re{{.*}}
 void a16() { CLock L; XU B; B.f_Set(USE); } // W a union that writes one
 // CHECK-MESSAGES: :[[@LINE-1]]:37: warning: 'L' ends with its scope, but a view of it (its address, a re{{.*}}
 void a17() { CLock L; XUm B; B.f_Set(USE); } // W a member union
 // CHECK-MESSAGES: :[[@LINE-1]]:38: warning: 'L' ends with its scope, but a view of it (its address, a re{{.*}}
-void a18() { CLock L; XPo B; B.f_Set(USE); } // C? a virtual defaulted one, the object itself
+void a18() { CLock L; XPo B; B.f_Set(USE); } // W known false until 7.2.1g: a virtual defaulted one, the object itself
+// CHECK-MESSAGES: :[[@LINE-1]]:38: warning: 'L' ends with its scope, but a view of it (its address, a re{{.*}}
 void a19() { CLock L; XVt B; B.f_Set(USE); } // W a virtual one
 // CHECK-MESSAGES: :[[@LINE-1]]:38: warning: 'L' ends with its scope, but a view of it (its address, a re{{.*}}
 void a21() { CLock L; XCo B; B.f_Set(USE); } // W a call operator and a written destructor, by its function
@@ -103,7 +107,8 @@ void b07() { int L = 0; CFo f = [&] { ++L; }; } // ? a number, after
 void b08() { CFo f; int L = 0; f = [&] { ++L; }; } // W a number, before
 void b09() { CLock L; XHm B(USE); } // W a member that writes one, by the constructor
 // CHECK-MESSAGES: :[[@LINE-1]]:29: warning: 'L' ends with its scope, but a view of it (its address, a re{{.*}}
-void b10() { CLock L; XPl B(USE); } // C by a constructor, none written
+void b10() { CLock L; XPl B(USE); } // W known false until 7.2.1g: by a constructor, none written
+// CHECK-MESSAGES: :[[@LINE-1]]:29: warning: 'L' ends with its scope, but a view of it (its address, a re{{.*}}
 void b11() { CLock L; XD B(USE); } // W an inherited constructor, a written one around
 // CHECK-MESSAGES: :[[@LINE-1]]:28: warning: 'L' ends with its scope, but a view of it (its address, a re{{.*}}
 void b12() { CLock L; XHm B{USE}; } // W in braces

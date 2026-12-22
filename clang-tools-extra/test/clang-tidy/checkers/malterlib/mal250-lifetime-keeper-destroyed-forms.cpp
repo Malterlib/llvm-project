@@ -1,7 +1,7 @@
 // RUN: %check_clang_tidy -std=c++23-or-later %s malterlib-actor-phase %t -- -config="{CheckOptions: {malterlib.OptionsFile: '%S/Inputs/ClangTidyOptions.yaml', malterlib-actor-phase.KeptConstParameters: true}}" -- -I %S/Inputs
 
 // Each form of the keeping parameter by each destructor: given the closure itself it stays, whatever the destructor.
-// (R211, R230: as long as the bodies of a class aren't held to what it keeps, 7.2.1g. W: reported, C: clean, ?: not judged.)
+// (R230, R248: as long as the bodies of a class aren't held to what it keeps, 7.2.1g; given converted or as a copy it is reported without one too. W: reported, C: clean, ?: not judged.)
 // (what the programs share)
 #include "malterlib-actor-phase.h"
 #include "malterlib-concurrency.h"
@@ -373,7 +373,8 @@ void t109() { CLock L; T109 B; B.f_In(USE); } // ? fr none fo nobody
 // CHECK-MESSAGES: :[[@LINE-1]]:39: warning: 'L' ends with its scope, but a view of it (its address, a re{{.*}}
 void t110() { CLock L; T110 B; B.f_In(USE); } // ? fr none fn nobody
 // CHECK-MESSAGES: :[[@LINE-1]]:39: warning: 'L' ends with its scope, but a view of it (its address, a re{{.*}}
-void t111() { CLock L; T111 B; B.f_In(USE); } // ? fr none vp nobody
+void t111() { CLock L; T111 B; B.f_In(USE); } // W known false until 7.2.1g: fr none vp nobody
+// CHECK-MESSAGES: :[[@LINE-1]]:39: warning: 'L' ends with its scope, but a view of it (its address, a re{{.*}}
 void t112() { CLock L; T112 B; B.f_In(USE); } // ? fr none two nobody
 // CHECK-MESSAGES: :[[@LINE-1]]:39: warning: 'L' ends with its scope, but a view of it (its address, a re{{.*}}
 void t113() { CLock L; T113 B; B.f_In(USE); } // ? fr decl fo nobody
@@ -408,7 +409,8 @@ void t127() { CLock L; T127 B; B.f_In(USE); } // ? fc none fo nobody
 // CHECK-MESSAGES: :[[@LINE-1]]:39: warning: 'L' ends with its scope, but a view of it (its address, a re{{.*}}
 void t128() { CLock L; T128 B; B.f_In(USE); } // ? fc none fn nobody
 // CHECK-MESSAGES: :[[@LINE-1]]:39: warning: 'L' ends with its scope, but a view of it (its address, a re{{.*}}
-void t129() { CLock L; T129 B; B.f_In(USE); } // ? fc none vp nobody
+void t129() { CLock L; T129 B; B.f_In(USE); } // W known false until 7.2.1g: fc none vp nobody
+// CHECK-MESSAGES: :[[@LINE-1]]:39: warning: 'L' ends with its scope, but a view of it (its address, a re{{.*}}
 void t130() { CLock L; T130 B; B.f_In(USE); } // ? fc none two nobody
 // CHECK-MESSAGES: :[[@LINE-1]]:39: warning: 'L' ends with its scope, but a view of it (its address, a re{{.*}}
 void t131() { CLock L; T131 B; B.f_In(USE); } // ? fc decl fo nobody
@@ -443,7 +445,8 @@ void t145() { CLock L; T145 B; B.f_In(USE); } // ? fv none fo nobody
 // CHECK-MESSAGES: :[[@LINE-1]]:39: warning: 'L' ends with its scope, but a view of it (its address, a re{{.*}}
 void t146() { CLock L; T146 B; B.f_In(USE); } // ? fv none fn nobody
 // CHECK-MESSAGES: :[[@LINE-1]]:39: warning: 'L' ends with its scope, but a view of it (its address, a re{{.*}}
-void t147() { CLock L; T147 B; B.f_In(USE); } // ? fv none vp nobody
+void t147() { CLock L; T147 B; B.f_In(USE); } // W known false until 7.2.1g: fv none vp nobody
+// CHECK-MESSAGES: :[[@LINE-1]]:39: warning: 'L' ends with its scope, but a view of it (its address, a re{{.*}}
 void t148() { CLock L; T148 B; B.f_In(USE); } // ? fv none two nobody
 // CHECK-MESSAGES: :[[@LINE-1]]:39: warning: 'L' ends with its scope, but a view of it (its address, a re{{.*}}
 void t149() { CLock L; T149 B; B.f_In(USE); } // ? fv decl fo nobody
@@ -482,8 +485,10 @@ void t165() { CLock L; T165 B; B.f_In(USE); } // ? oc none fn body
 // CHECK-MESSAGES: :[[@LINE-1]]:39: warning: 'L' ends with its scope, but a view of it (its address, a re{{.*}}
 void t166() { CLock L; T166 B; B.f_In(USE); } // ? oc none fn nobody
 // CHECK-MESSAGES: :[[@LINE-1]]:39: warning: 'L' ends with its scope, but a view of it (its address, a re{{.*}}
-void t167() { CLock L; T167 B; B.f_In(USE); } // ? oc none vp body
-void t168() { CLock L; T168 B; B.f_In(USE); } // ? oc none vp nobody
+void t167() { CLock L; T167 B; B.f_In(USE); } // W known false until 7.2.1g: oc none vp body
+// CHECK-MESSAGES: :[[@LINE-1]]:39: warning: 'L' ends with its scope, but a view of it (its address, a re{{.*}}
+void t168() { CLock L; T168 B; B.f_In(USE); } // W known false until 7.2.1g: oc none vp nobody
+// CHECK-MESSAGES: :[[@LINE-1]]:39: warning: 'L' ends with its scope, but a view of it (its address, a re{{.*}}
 void t169() { CLock L; T169 B; B.f_In(USE); } // ? oc none two body
 // CHECK-MESSAGES: :[[@LINE-1]]:39: warning: 'L' ends with its scope, but a view of it (its address, a re{{.*}}
 void t170() { CLock L; T170 B; B.f_In(USE); } // ? oc none two nobody
