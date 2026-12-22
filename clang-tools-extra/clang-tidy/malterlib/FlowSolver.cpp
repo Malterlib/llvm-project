@@ -2272,7 +2272,7 @@ void CFlowSolver::CImpl::call(CState &S, const FunctionDecl *Callee,
           IR.bLentByDeclaration && Form == ECallForm::Call && Callee &&
           iArgument >= Shift &&
           !closureMayGiveBack(dyn_cast<CXXMethodDecl>(Callee), iArgument - Shift,
-                              Context);
+                              IR.Owner, Context);
       const bool bRefers =
           !(IR.bLentByDeclaration && Form == ECallForm::Call &&
             (givesNothingBack(Callee, iArgument) || bThroughValue)) &&

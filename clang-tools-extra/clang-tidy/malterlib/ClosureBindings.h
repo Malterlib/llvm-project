@@ -132,11 +132,12 @@ void designatedVariables(const Expr *Value, bool bPlace, ASTContext &Context,
                              nullptr);
 
 /// Whether what the parameter \p iParameter of \p Operator, the call operator of
-/// a closure, is given can be, or be in, what the call gives: its body names it
-/// in what it returns, also through a local, or stores it anywhere but in one.
-/// True where that can't be told.
+/// a closure, is given can be, or be in, what a call in the root \p Owner gives.
+/// False only of a closure in place that is written in the same function, where
+/// every use of the parameter in its body is one that puts it nowhere that is
+/// given back: read, compared, or given to a call beside what can't take it.
 bool closureMayGiveBack(const CXXMethodDecl *Operator, unsigned iParameter,
-                        ASTContext &Context);
+                        const Decl *Owner, ASTContext &Context);
 
 /// An expression whose value is a view: a pointer, or with bPlace an lvalue
 /// that is bound to a reference.

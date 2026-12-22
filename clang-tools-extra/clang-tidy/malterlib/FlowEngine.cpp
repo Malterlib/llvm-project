@@ -710,11 +710,15 @@ static bool constParameterCanBeKept(const CFunctionIR &IR) {
                        (Made.Op == EOp::Call &&
                         canGiveClosureResult(
                             dyn_cast_or_null<FunctionDecl>(Made.Declaration)));
-  if (!bClosureResult && !partOfAnotherBody(Function) &&
-      llvm::none_of(Function->parameters(), [](const ParmVarDecl *Parameter) {
+  if (llvm::none_of(Function->parameters(), [](const ParmVarDecl *Parameter) {
         return carries(Parameter, EAnnotation::KeepsArgument);
-      }))
-    return LocalCanBeKept();
+      })) {
+    if (LocalCanBeKept())
+      return true;
+    // (What a closure gives, and what crosses into one in place, beside that.)
+    if (!bClosureResult && !partOfAnotherBody(Function))
+      return false;
+  }
   for (const CBlock &Block : IR.Blocks)
     for (const CInstruction &Made : Block.Instructions)
       switch (Made.Op) {

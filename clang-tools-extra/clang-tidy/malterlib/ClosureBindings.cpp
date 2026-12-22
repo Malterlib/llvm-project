@@ -1334,7 +1334,7 @@ static void designatedVariables(const Expr *Value, bool bPlace,
                 : nullptr;
   if (Parameter && !(Of && Of->getParent()->isLambda() &&
                      closureInPlace(Of->getParent(), Context))) {
-    if (bPointer)
+    if (bPointer || (bReference && !bPlace))
       Asked.PointedTo.insert(Variable);
     return Add(Variable);
   }
@@ -1416,109 +1416,257 @@ void viewsMadeIn(const Expr *Value, llvm::SmallVectorImpl<CView> &Out) {
 }
 
 namespace {
-/// The parameters of a closure's body that a value in it is made of: each name,
-/// also through the locals of the body that are given one.
-struct CMadeOf : TCVisitOnce<CMadeOf> {
-  const CXXMethodDecl *Operator;
-  ASTContext &Context;
-  llvm::SmallPtrSet<const ParmVarDecl *, 4> Parameters;
-  llvm::SmallPtrSet<const VarDecl *, 8> Asked;
-  llvm::SmallVector<const Expr *, 8> Open;
-  CMadeOf(const CXXMethodDecl *Operator, ASTContext &Context)
-      : Operator(Operator), Context(Context) {}
-  bool shouldVisitImplicitCode() const { return true; }
-  bool VisitDeclRefExpr(DeclRefExpr *E) {
-    const auto *Variable = dyn_cast<VarDecl>(E->getDecl());
-    if (const auto *Binding = dyn_cast<BindingDecl>(E->getDecl()))
-      Variable = dyn_cast_or_null<VarDecl>(Binding->getDecomposedDecl());
-    if (!Variable || !Asked.insert(Variable).second)
-      return true;
-    if (const auto *Parameter = dyn_cast<ParmVarDecl>(Variable))
-      Parameters.insert(Parameter);
-    if (Variable->getInit())
-      Open.push_back(Variable->getInit());
-    // (An object of a class is made of a copy of another; of what else it is
-    // assigned only where that is declared to be kept, CStoredIn.)
-    llvm::SmallVector<const Expr *, 4> Assigned;
-    valuesAssignedIn(Variable, Operator, Context, Assigned);
-    const QualType Type = Variable->getType().getNonReferenceType();
-    for (const Expr *Each : Assigned)
-      if (!Type->isRecordType() ||
-          Context.hasSameUnqualifiedType(Type, Each->getType()))
-        Open.push_back(Each);
-    return true;
-  }
-  void follow(const Expr *Of) {
-    Open.push_back(Of);
-    while (!Open.empty())
-      if (const Expr *Each = Open.pop_back_val())
-        TraverseStmt(const_cast<Expr *>(Each));
-  }
-};
-/// What a body stores: each assignment, by an operator too, and each value given
-/// to a parameter that is declared to keep it.
-struct CStoredIn : TCVisitOnce<CStoredIn> {
-  llvm::SmallVector<const Expr *, 8> Values;
-  bool shouldVisitImplicitCode() const { return true; }
-  static bool plainLocal(const Expr *Into) {
-    const auto *Name = dyn_cast<DeclRefExpr>(Into->IgnoreParenImpCasts());
-    const auto *Variable = Name ? dyn_cast<VarDecl>(Name->getDecl()) : nullptr;
-    return Variable && Variable->hasLocalStorage() &&
-           !isa<ParmVarDecl>(Variable) && !Variable->getType()->isReferenceType();
-  }
-  bool VisitBinaryOperator(BinaryOperator *E) {
-    if (E->isAssignmentOp() && !plainLocal(E->getLHS()))
-      Values.push_back(E->getRHS());
-    return true;
-  }
-  void kept(const FunctionDecl *Callee, llvm::ArrayRef<const Expr *> Arguments) {
-    for (unsigned k = 0; Callee && k < Arguments.size(); ++k)
-      if (k < Callee->getNumParams() && keepsArgument(Callee, k))
-        Values.push_back(Arguments[k]);
-  }
-  bool VisitCallExpr(CallExpr *E) {
-    const FunctionDecl *Callee = E->getDirectCallee();
-    const auto *Method = dyn_cast_or_null<CXXMethodDecl>(Callee);
-    const unsigned Offset = isa<CXXOperatorCallExpr>(E) && Method &&
-                                    Method->isImplicitObjectMemberFunction()
-                                ? 1
-                                : 0;
-    kept(Callee, llvm::ArrayRef<const Expr *>(E->getArgs(), E->getNumArgs())
-                     .drop_front(Offset));
-    return true;
-  }
-  bool VisitCXXConstructExpr(CXXConstructExpr *E) {
-    kept(E->getConstructor(),
-         llvm::ArrayRef<const Expr *>(E->getArgs(), E->getNumArgs()));
-    return true;
-  }
-};
 /// Of the bodies of closures, the parameters that can come back.
 struct CClosuresGiveBack {
   llvm::DenseMap<const CXXMethodDecl *, llvm::SmallPtrSet<const ParmVarDecl *, 4>>
       Of;
 };
+
+/// Where what one variable of a closure's body holds can get to: each variable
+/// that is named beside it where it can be put into that. What takes nothing is
+/// told, by the types and the forms; anything else takes it.
+struct CReached : TCVisitOnce<CReached> {
+  ASTContext &Context;
+  llvm::SmallPtrSet<const VarDecl *, 8> Has;
+  /// Whether it can be in what isn't a variable of a function: the object,
+  /// something static, what isn't told.
+  bool bOutside = false;
+  /// Whether the body reads something as another type: a pointer as a number, a
+  /// member of a union, other bytes. Nothing is told of it then.
+  bool bRetyped = false;
+  bool bMore = false;
+  explicit CReached(ASTContext &Context) : Context(Context) {}
+  bool shouldVisitImplicitCode() const { return true; }
+
+  static const VarDecl *variableOf(const Expr *E) {
+    const auto *Name = dyn_cast<DeclRefExpr>(E);
+    if (!Name)
+      return nullptr;
+    if (const auto *Binding = dyn_cast<BindingDecl>(Name->getDecl()))
+      return dyn_cast_or_null<VarDecl>(Binding->getDecomposedDecl());
+    return dyn_cast<VarDecl>(Name->getDecl());
+  }
+  /// Whether a value of \p Type is all its own: a number, a string.
+  bool independent(QualType Type) const {
+    Type = Type.getNonReferenceType();
+    return !Type->isDependentType() && !Type->isPointerType() &&
+           !Type->isVoidType() && isIndependentType(Type, Context);
+  }
+  /// Whether \p E names what has it, but for what is only read through it to a
+  /// value of its own.
+  bool has(const Stmt *E) const {
+    llvm::SmallVector<const Stmt *, 16> Open{E};
+    while (!Open.empty()) {
+      const Stmt *At = Open.pop_back_val();
+      if (!At)
+        continue;
+      if (const auto *Value = dyn_cast<Expr>(At)) {
+        if (Value->isPRValue() && independent(Value->getType()))
+          continue;
+        if (const VarDecl *Variable = variableOf(Value);
+            Variable && Has.contains(Variable))
+          return true;
+      }
+      if (const auto *Lambda = dyn_cast<LambdaExpr>(At)) {
+        for (const LambdaCapture &Each : Lambda->captures())
+          if (Each.capturesVariable() &&
+              Has.contains(dyn_cast<VarDecl>(Each.getCapturedVar())))
+            return true;
+        for (const Expr *Init : Lambda->capture_inits())
+          Open.push_back(Init);
+        continue;
+      }
+      for (const Stmt *Child : childrenOnce(At))
+        Open.push_back(Child);
+    }
+    return false;
+  }
+  /// \p Variable has it now, and what it refers or points to with it.
+  void add(const VarDecl *Variable) {
+    if (!Has.insert(Variable).second)
+      return;
+    bMore = true;
+    if (!isa<ParmVarDecl>(Variable) && Variable->getInit())
+      give(Variable->getInit(), /*bOnlyNamed=*/true);
+  }
+  /// \p Into can be given it: every variable named there. With \p bOnlyNamed
+  /// nothing else.
+  void give(const Stmt *Into, bool bOnlyNamed = false) {
+    llvm::SmallVector<const Stmt *, 16> Open{Into};
+    bool bNamed = false;
+    while (!Open.empty()) {
+      const Stmt *At = Open.pop_back_val();
+      if (!At)
+        continue;
+      if (const auto *Value = dyn_cast<Expr>(At))
+        if (const VarDecl *Variable = variableOf(Value)) {
+          bNamed = true;
+          if (!Variable->hasLocalStorage())
+            bOutside = true;
+          else if (!independent(Variable->getType()))
+            add(Variable);
+          continue;
+        }
+      if (isa<CXXThisExpr>(At))
+        bOutside = bNamed = true;
+      for (const Stmt *Child : childrenOnce(At))
+        Open.push_back(Child);
+    }
+    if (!bNamed && !bOnlyNamed)
+      bOutside = true;
+  }
+  bool VisitVarDecl(VarDecl *Variable) {
+    if (!Has.contains(Variable) && Variable->getInit() &&
+        !independent(Variable->getType()) && has(Variable->getInit())) {
+      if (!Variable->hasLocalStorage())
+        bOutside = true;
+      add(Variable);
+    }
+    return true;
+  }
+  bool VisitCastExpr(CastExpr *E) {
+    bRetyped |= E->getCastKind() == CK_PointerToIntegral ||
+                E->getCastKind() == CK_IntegralToPointer ||
+                E->getCastKind() == CK_LValueBitCast ||
+                E->getCastKind() == CK_LValueToRValueBitCast;
+    return true;
+  }
+  bool VisitMemberExpr(MemberExpr *E) {
+    const auto *Field = dyn_cast<FieldDecl>(E->getMemberDecl());
+    bRetyped |= Field && Field->getParent()->isUnion();
+    return true;
+  }
+  bool VisitBinaryOperator(BinaryOperator *E) {
+    if (E->isAssignmentOp() && !independent(E->getLHS()->getType()) &&
+        has(E->getRHS()))
+      give(E->getLHS());
+    // (What it is pointed at has what is stored through it.)
+    else if (E->isAssignmentOp() && E->getLHS()->getType()->isPointerType() &&
+             has(E->getLHS()))
+      give(E->getRHS(), /*bOnlyNamed=*/true);
+    return true;
+  }
+  /// What a call can put it into: every other operand it can be put into by the
+  /// type of its parameter, and the object.
+  void call(llvm::ArrayRef<const Expr *> Operands,
+            llvm::function_ref<QualType(unsigned)> ParameterOf) {
+    for (unsigned i = 0; i < Operands.size(); ++i) {
+      if (!has(Operands[i]))
+        continue;
+      for (unsigned k = 0; k < Operands.size(); ++k) {
+        const QualType Type = ParameterOf(k);
+        const QualType Into = Type.isNull() ? Operands[k]->getType() : Type;
+        const QualType Object = Into->isReferenceType() || Into->isPointerType()
+                                    ? Into->getPointeeType()
+                                    : Into;
+        // (To const: only through what it holds.)
+        if (k != i && !independent(Object) &&
+            !(Object.isConstQualified() && Object->isPointerType() &&
+              independent(Object->getPointeeType())))
+          give(Operands[k]);
+      }
+    }
+  }
+  bool VisitCallExpr(CallExpr *E) {
+    const FunctionDecl *Callee = E->getDirectCallee();
+    llvm::SmallVector<const Expr *, 8> Operands;
+    unsigned Offset = 0;
+    if (const auto *Member = dyn_cast<CXXMemberCallExpr>(E)) {
+      Operands.push_back(Member->getImplicitObjectArgument());
+      Offset = 1;
+    } else if (!Callee)
+      Operands.push_back(E->getCallee()), Offset = 1;
+    else if (const auto *Method = dyn_cast<CXXMethodDecl>(Callee);
+             isa<CXXOperatorCallExpr>(E) && Method &&
+             Method->isImplicitObjectMemberFunction())
+      Offset = 1;
+    Operands.append(E->arg_begin(), E->arg_end());
+    call(Operands, [&](unsigned k) {
+      return k < Offset || !Callee || k - Offset >= Callee->getNumParams()
+                 ? QualType()
+                 : Callee->getParamDecl(k - Offset)->getType();
+    });
+    return true;
+  }
+  bool VisitCXXConstructExpr(CXXConstructExpr *E) {
+    const CXXConstructorDecl *Callee = E->getConstructor();
+    llvm::SmallVector<const Expr *, 8> Operands(E->arguments());
+    call(Operands, [&](unsigned k) {
+      return k < Callee->getNumParams() ? Callee->getParamDecl(k)->getType()
+                                        : QualType();
+    });
+    return true;
+  }
+  bool VisitCXXNewExpr(CXXNewExpr *E) {
+    if (E->getInitializer() && has(E->getInitializer())) {
+      if (E->getNumPlacementArgs() == 0)
+        bOutside = true;
+      for (const Expr *Each : E->placement_arguments())
+        give(Each);
+    }
+    return true;
+  }
+  // What has no list of its own here: what is named in it has it, and it can be
+  // anywhere.
+  bool VisitStmt(Stmt *S) {
+    if (isa<AsmStmt, AtomicExpr, CXXThrowExpr, StmtExpr, BlockExpr, VAArgExpr>(S) &&
+        has(S)) {
+      bOutside = true;
+      give(S);
+    }
+    return true;
+  }
+};
 } // namespace
 
 bool closureMayGiveBack(const CXXMethodDecl *Operator, unsigned iParameter,
-                        ASTContext &Context) {
+                        const Decl *Owner, ASTContext &Context) {
   if (!Operator || !Operator->getParent()->isLambda() || !Operator->getBody() ||
       isa<CoroutineBodyStmt>(Operator->getBody()) ||
-      iParameter >= Operator->getNumParams())
+      iParameter >= Operator->getNumParams() ||
+      !closureInPlace(Operator->getParent(), Context))
+    return true;
+  // (Only the body of one that is written in this function is a part of it.)
+  auto Outermost = [](const DeclContext *At) -> const DeclContext * {
+    while (At) {
+      const auto *Method = dyn_cast<CXXMethodDecl>(At);
+      if (isa<FunctionDecl>(At) && !(Method && Method->getParent()->isLambda()))
+        return At;
+      At = At->getParent();
+    }
+    return nullptr;
+  };
+  const auto *Around = dyn_cast_or_null<DeclContext>(Owner);
+  const DeclContext *Function = Outermost(Operator->getDeclContext());
+  if (!Around || !Function || Outermost(Around) != Function)
     return true;
   auto &Known = astCache<CClosuresGiveBack>(Context).Of;
   if (!Known.contains(Operator)) {
     TraversalKindScope AsIs(Context, TK_AsIs);
-    CMadeOf Made(Operator, Context);
     llvm::SmallVector<const Expr *, 4> Returned;
     returnedValues(Operator, Returned);
-    CStoredIn Stored;
-    Stored.TraverseStmt(Operator->getBody());
-    Returned.append(Stored.Values);
-    for (const Expr *Each : Returned)
-      Made.follow(Each);
-    astCache<CClosuresGiveBack>(Context).Of[Operator] =
-        std::move(Made.Parameters);
+    llvm::SmallPtrSet<const ParmVarDecl *, 4> Back;
+    for (const ParmVarDecl *Parameter : Operator->parameters()) {
+      CReached Reached(Context);
+      Reached.Has.insert(Parameter);
+      do {
+        Reached.bMore = false;
+        Reached.TraverseStmt(Operator->getBody());
+      } while (Reached.bMore);
+      // (In what isn't a variable: what is returned that isn't only of others.)
+      if (Reached.bRetyped || llvm::any_of(Returned, [&](const Expr *Each) {
+            if (Reached.has(Each))
+              return true;
+            if (!Reached.bOutside)
+              return false;
+            CReached Other(Context);
+            Other.give(Each);
+            return Other.bOutside;
+          }) ||
+          Returned.empty())
+        Back.insert(Parameter);
+    }
+    astCache<CClosuresGiveBack>(Context).Of[Operator] = std::move(Back);
   }
   return astCache<CClosuresGiveBack>(Context).Of[Operator].contains(
       Operator->getParamDecl(iParameter));
