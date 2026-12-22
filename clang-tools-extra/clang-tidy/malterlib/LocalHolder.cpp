@@ -420,20 +420,41 @@ bool givenReaches(const Expr *Given, const Expr *Use, const VarDecl *Holder,
     }
     return ~0u;
   };
-  llvm::SmallVector<std::pair<const CFGBlock *, unsigned>, 16> Work{
-      From->second};
-  llvm::SmallPtrSet<const CFGBlock *, 16> Entered;
+  // (Given in the holder's own initializer, the holder is made with it: its
+  // declaration, which comes after, doesn't make it anew.)
+  bool bMadeWith = false;
+  Node = DynTypedNode::create(*Given);
+  for (int Depth = 0; Depth < 1024 && !bMadeWith; ++Depth) {
+    const auto Parents = parentsOf(Context, Node);
+    if (Parents.empty())
+      break;
+    Node = Parents[0];
+    bMadeWith = Node.get<VarDecl>() == Holder;
+    if (Node.get<Stmt>() && !Node.get<Expr>())
+      break;
+  }
+  struct CFrom {
+    const CFGBlock *Block;
+    unsigned First;
+    bool bMaking;
+  };
+  llvm::SmallVector<CFrom, 16> Work{
+      {From->second.first, From->second.second, bMadeWith}};
+  llvm::SmallPtrSet<const CFGBlock *, 16> Entered[2];
   while (!Work.empty()) {
-    const auto [Block, First] = Work.pop_back_val();
-    const unsigned End = Anew(Block, First);
-    if (To->first == Block && To->second >= First && To->second < End)
+    const CFrom Each = Work.pop_back_val();
+    const unsigned End = Anew(Each.Block, Each.First);
+    if (To->first == Each.Block && To->second >= Each.First && To->second < End)
       return true;
-    if (End != ~0u)
+    if (End != ~0u) {
+      if (Each.bMaking)
+        Work.push_back({Each.Block, End + 1, false});
       continue;
-    for (const CFGBlock::AdjacentBlock &Next : Block->succs())
+    }
+    for (const CFGBlock::AdjacentBlock &Next : Each.Block->succs())
       if (const CFGBlock *Successor = Next.getReachableBlock();
-          Successor && Entered.insert(Successor).second)
-        Work.push_back({Successor, 0});
+          Successor && Entered[Each.bMaking].insert(Successor).second)
+        Work.push_back({Successor, 0, Each.bMaking});
   }
   return false;
 }
