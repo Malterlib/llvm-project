@@ -1247,10 +1247,10 @@ struct CHolderWalk {
         Parameter->isReferenceType() || Parameter->isPointerType();
     const bool bConst =
         bIndirect && Parameter->getPointeeType().isConstQualified();
-    // (An object kept itself by a changeable name of it is one that what keeps
-    // it can take the content out of later, a guard's destructor.)
+    // (Declared to keep it: by a reference, to const or changeable, the local
+    // that keeps it has it until it ends, R121.)
     if (Callee && keepsValueOf(Callee, iParameter) &&
-        (!bIndirect || bConst || Parameter->isRValueReferenceType() ||
+        (!Parameter->isPointerType() || bConst ||
          !keepsArgumentItself(Callee, iParameter) ||
          keepsCopyOfArgument(Callee, iParameter)))
       return EGiven::ValueKept;
