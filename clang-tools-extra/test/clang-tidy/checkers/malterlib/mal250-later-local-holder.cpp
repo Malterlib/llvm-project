@@ -53,7 +53,7 @@ void a08() { CS s; TV<FF> v; v.f_Insert(); for (auto &f : v) f = [&] { s.f_Set(1
 // CHECK-MESSAGES: :[[@LINE-1]]:66: warning: 's' ends with its scope, but what is kept here refers to it (given to a parameter declared DMib{{.*}}
 // CHECK-MESSAGES: :[[@LINE-2]]:67: warning: 's' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that c{{.*}}
 void a09() { TV<FF> v; v.f_Insert(); { CS s; for (auto &f : v) f = [&] { s.f_Set(1); }; } for (auto &f : v) f(); } // W
-// CHECK-MESSAGES: :[[@LINE-1]]:68: warning: 's' ends with its scope, but what is kept here refers to it (given to a parameter declared DMib{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:68: warning: 's' ends with its scope, but what refers to it is kept here in 'v', which is declared in a scop{{.*}}
 // CHECK-MESSAGES: :[[@LINE-2]]:69: warning: 's' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a{{.*}}
 void a10() { CS s; COpt o; o.m_fCheck = [&] { s.f_Set(1); }; fg_Find(o); } // known, right: C a member assigned
 // CHECK-MESSAGES: :[[@LINE-1]]:42: warning: 's' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a{{.*}}
@@ -226,18 +226,15 @@ void c08(CS *_p, int _n) { COpt o; { CS s; auto f = [&] { o.m_fCheck = [&] { s.f
 // CHECK-MESSAGES: :[[@LINE-1]]:72: warning: 's' ends with its scope, but what refers to it is kept here in 'o', which is declared in a scop{{.*}}
 // CHECK-MESSAGES: :[[@LINE-2]]:73: warning: 's' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a{{.*}}
 void c09(CS *_p, int _n) { TAc<CS> a(1); auto &r = a->f_Me(); TV<FF> v; v.f_Insert(); for (auto &x : v) x = [&] { r.f_Set(1); }; for (auto &x : v) x(); } // known, right: C what an owner owns, element
-// CHECK-MESSAGES: :[[@LINE-1]]:109: warning: 'a' ends with its scope, but what is kept here refers to it (given to a parameter declared DMib{{.*}}
-// CHECK-MESSAGES: :[[@LINE-2]]:110: warning: 'a' ends with its scope, but what a call gives back of it by its declaration (a parameter decla{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:110: warning: 'a' ends with its scope, but what a call gives back of it by its declaration (a parameter decla{{.*}}
 void c10(CS *_p, int _n) { TAc<CS> a(1); auto &r = a->f_Me(); TV<FF> v; v.f_Insert([&] { r.f_Set(1); }); for (auto &x : v) x(); } // known, right: C the same, vector
 // CHECK-MESSAGES: :[[@LINE-1]]:85: warning: 'a' ends with its scope, but what a call gives back of it by its declaration (a parameter decla{{.*}}
 void c11(CS *_p, int _n) { TV<FF> v; { TAc<CS> a(1); auto &r = a->f_Me(); v.f_Insert([&] { r.f_Set(1); }); } for (auto &x : v) x(); } // W
 // CHECK-MESSAGES: :[[@LINE-1]]:87: warning: 'a' ends with its scope, but what a call gives back of it by its declaration (a parameter decla{{.*}}
 void c12(CS *_p, int _n) { [&] { TAc<CS> a(1); auto &r = a->f_Me(); TV<FF> v; v.f_Insert(); for (auto &x : v) x = [&] { r.f_Set(1); }; for (auto &x : v) x(); }(); } // known, right: C at once
-// CHECK-MESSAGES: :[[@LINE-1]]:115: warning: 'a' ends with its scope, but what is kept here refers to it (given to a parameter declared DMib{{.*}}
-// CHECK-MESSAGES: :[[@LINE-2]]:116: warning: 'a' ends with its scope, but what a call gives back of it by its declaration (a parameter decla{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:116: warning: 'a' ends with its scope, but what a call gives back of it by its declaration (a parameter decla{{.*}}
 void c13(CS *_p, int _n) { [&] { TAR<CS> a(1); auto &r = a->f_Me(); TV<FF> v; v.f_Insert(); for (auto &x : v) x = [&] { r.f_Set(1); }; for (auto &x : v) x(); }(); } // known, right: C declared
-// CHECK-MESSAGES: :[[@LINE-1]]:115: warning: 'a' ends with its scope, but what is kept here refers to it (given to a parameter declared DMib{{.*}}
-// CHECK-MESSAGES: :[[@LINE-2]]:116: warning: 'a' ends with its scope, but what a call gives back of it by its declaration (a parameter decla{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:116: warning: 'a' ends with its scope, but what a call gives back of it by its declaration (a parameter decla{{.*}}
 void c14(CS *_p, int _n) { [&] { TAR<CS> a(1); auto &r = a->f_Me(); TV<FF> v; v.f_Insert([&] { r.f_Set(1); }); for (auto &x : v) x(); }(); } // known, right: C
 // CHECK-MESSAGES: :[[@LINE-1]]:91: warning: 'a' ends with its scope, but what a call gives back of it by its declaration (a parameter decla{{.*}}
 void c15(CS *_p, int _n) { TAc<int> p(1); CGl() / [n = _n, q = p] { auto m = fs_Man(n, [&] { fg_Chk(q); }); return m.f_Get(); }; } // C an init capture, to const

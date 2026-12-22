@@ -11482,6 +11482,53 @@ static const VarDecl *owningLocal(const Expr *Value, bool bPlace,
              : nullptr;
 }
 
+/// Whether the local \p Keeper of a closure ends before \p Variable of a
+/// function around that closure does: with the call, and the closure is written
+/// where the variable is in scope (as holderEndsBefore, of a closure in the
+/// operand of a `co_await` too, which has more than one parent).
+static bool endsWithinScope(const VarDecl *Keeper, const VarDecl *Variable,
+                            ASTContext &Context) {
+  const LambdaExpr *Closure = nullptr;
+  for (const DeclContext *Within = Keeper->getDeclContext();
+       Within != Variable->getDeclContext();) {
+    const auto *Operator = dyn_cast<CXXMethodDecl>(Within);
+    if (!Operator || !Operator->getParent()->isLambda())
+      return false;
+    Closure = lambdaOfClosure(Operator->getParent(), Context);
+    if (!Closure)
+      return false;
+    Within = Operator->getParent()->getDeclContext();
+  }
+  if (!Closure)
+    return false;
+  // The scope: the statement its declaration statement is in.
+  TraversalKindScope AsIs(Context, TK_AsIs);
+  auto Parents = parentsOf(Context, *Variable);
+  const auto *Declaration =
+      Parents.size() == 1 ? Parents[0].get<DeclStmt>() : nullptr;
+  if (!Declaration)
+    return false;
+  Parents = parentsOf(Context, *Declaration);
+  const Stmt *Scope = Parents.size() == 1 ? Parents[0].get<Stmt>() : nullptr;
+  const SourceManager &SM = Context.getSourceManager();
+  return Scope &&
+         SM.isBeforeInTranslationUnit(Variable->getLocation(),
+                                      Closure->getBeginLoc()) &&
+         SM.isBeforeInTranslationUnit(Closure->getBeginLoc(),
+                                      Scope->getEndLoc());
+}
+
+/// Whether \p Variable is in the closure \p Lambda itself: an init capture of
+/// it, or a parameter or a local of its body or of a closure written there.
+static bool ofClosureItself(const VarDecl *Variable, const LambdaExpr *Lambda) {
+  for (const DeclContext *Within = Variable->getDeclContext(); Within;
+       Within = Within->getParent())
+    if (const auto *Operator = dyn_cast<CXXMethodDecl>(Within);
+        Operator && Operator->getParent() == Lambda->getLambdaClass())
+      return true;
+  return false;
+}
+
 /// Whether everything the closure \p Lambda refers to by its captures ends
 /// after the local \p Keeper, by any name: a capture by reference or of a
 /// pointer, what it designates (designatedVariables); a copy of an object that
@@ -11498,8 +11545,11 @@ static bool capturesOutlive(const LambdaExpr *Lambda, const VarDecl *Keeper,
     if (isa<ParmVarDecl>(Variable) &&
         Variable->getDeclContext()->Encloses(Keeper->getDeclContext()))
       return true;
-    return !Variable->hasLocalStorage() ||
-           holderEndsBefore(Keeper, Variable, Context);
+    // (What is the closure's own isn't something it refers to: a pointer it
+    // captures by reference that its body points there.)
+    return !Variable->hasLocalStorage() || ofClosureItself(Variable, Lambda) ||
+           holderEndsBefore(Keeper, Variable, Context) ||
+           endsWithinScope(Keeper, Variable, Context);
   };
   auto DesignatedOutlives = [&](const Expr *Value, bool bPlace,
                                 bool bOnlyTold) {
@@ -11598,6 +11648,64 @@ static bool capturesOutlive(const LambdaExpr *Lambda, const VarDecl *Keeper,
       return false;
   }
   return true;
+}
+
+/// Whether what keeps \p Name, a name of a closure given to the object that
+/// keeps it (localKeepingObject), has a copy of the closure and not its address:
+/// the first function on the way that keeps it, one of a function object made of
+/// it too, keeps the value of its argument.
+static bool keptAsCopy(const Expr *Name, ASTContext &Context) {
+  TraversalKindScope AsIs(Context, TK_AsIs);
+  const Expr *Given = Name;
+  for (int Depth = 0; Depth < 8; ++Depth) {
+    const auto Parents = parentsOf(Context, *Given);
+    const auto *Made = Parents.size() == 1 ? Parents[0].get<Expr>() : nullptr;
+    if (!Made)
+      return false;
+    auto CopiedBy = [&](const FunctionDecl *Callee, const auto *Of,
+                        unsigned Offset) {
+      for (unsigned k = Offset; Callee && k < Of->getNumArgs(); ++k)
+        if (Of->getArg(k) == Given)
+          return k - Offset < Callee->getNumParams() &&
+                 !Callee->getParamDecl(k - Offset)->getType()->isPointerType() &&
+                 !keepsArgumentItself(Callee, k - Offset);
+      return false;
+    };
+    if (const auto *Construct = dyn_cast<CXXConstructExpr>(Made)) {
+      if (!Construct->isElidable())
+        return CopiedBy(Construct->getConstructor(), Construct, 0);
+    } else if (const auto *Call = dyn_cast<CallExpr>(Made))
+      return CopiedBy(Call->getDirectCallee(), Call,
+                      isa<CXXOperatorCallExpr>(Call) ? 1 : 0);
+    else if (!isa<MaterializeTemporaryExpr, CXXBindTemporaryExpr,
+                  ImplicitCastExpr, ParenExpr, ExprWithCleanups,
+                  CXXFunctionalCastExpr>(Made))
+      return false;
+    Given = Made;
+  }
+  return false;
+}
+
+/// Whether \p Lambda refers to nothing but locals named by its captures that end
+/// after the local \p Keeper, and to what a parameter or `this` names: by what is
+/// written only, which can be asked while it is worked out what runs in place
+/// (capturesOutlive asks for the order of a body).
+static bool plainCapturesOutlive(const LambdaExpr *Lambda, const VarDecl *Keeper,
+                                 ASTContext &Context) {
+  return llvm::all_of(Lambda->captures(), [&](const LambdaCapture &Each) {
+    if (Each.capturesThis() || Each.capturesVLAType())
+      return true;
+    const auto *Variable = dyn_cast<VarDecl>(Each.getCapturedVar());
+    if (!Variable || Variable->isInitCapture())
+      return false;
+    const QualType Type = Variable->getType();
+    if (Each.getCaptureKind() == LCK_ByCopy)
+      return !canReferBack(Type.getNonReferenceType(), Context);
+    return !Type->isReferenceType() && !Type->isPointerType() &&
+           (!Variable->hasLocalStorage() ||
+            holderEndsBefore(Keeper, Variable, Context) ||
+            endsWithinScope(Keeper, Variable, Context));
+  });
 }
 
 /// The closure in place that returns \p Lambda, as it is, or null.
@@ -13093,7 +13201,15 @@ static CInPlaceOfFunction inPlaceOf(const FunctionDecl *Function,
             return Use.bAccepted &&
                    (!Use.GivenTo || GivenToInPlaceClosure(Use.GivenTo)) &&
                    (!Use.KeptBy ||
-                    (holderEndsBefore(Use.KeptBy, Held, Context) &&
+                    // (One that keeps a copy ends before what the closure refers
+                    // to, whatever the end of what is named is, 7.5.2.)
+                    ((holderEndsBefore(Use.KeptBy, Held, Context) ||
+                      (keptAsCopy(Use.KeptAt, Context) &&
+                       llvm::all_of(Lambdas,
+                                    [&](const LambdaExpr *Each) {
+                                      return plainCapturesOutlive(
+                                          Each, Use.KeptBy, Context);
+                                    }))) &&
                      holderStaysLocal(Use.KeptBy, Context, EHolds::Kept,
                                       Use.KeptAt) &&
                      llvm::all_of(Use.Beside, [&](const VarDecl *Each) {

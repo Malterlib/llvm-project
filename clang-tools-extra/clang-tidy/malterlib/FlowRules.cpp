@@ -7306,10 +7306,17 @@ void CVerification::judgeKept(const CInstruction &Instruction,
           Solver.valueOf(S, Instruction.Op == EOp::Construct || bIntoResult
                                 ? Instruction.Target
                                 : Instruction.Operands[0]);
-      bool bOwnStorage = !Object.Targets.empty();
+      // (Null, which a pointer given as a part of something can be too, is no
+      // object.)
+      bool bOwnStorage =
+          llvm::any_of(Object.Targets, [](const CTarget Target) {
+            return Target.kind() != ETarget::Null;
+          });
       bool bResult = false;
       CHolders Objects;
       for (const CTarget Target : Object.Targets) {
+        if (Target.kind() == ETarget::Null)
+          continue;
         // What a local owner gives by `->`, `*` or `f_Get()` (an access that
         // declares nowhere what it gives: the owner's object): held by the
         // owner, which ends with its scope when it and every owner that
