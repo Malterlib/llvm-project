@@ -14,7 +14,7 @@ void q2() { TCUniquePointer<int> A = fg_MakeI(); auto &R = *A; CQ Q; Q.f_Push([&
 // CHECK-MESSAGES: :[[@LINE-1]]:80: warning: 'A' ends with its scope, but a view of it (its address, a re{{.*}}
 void q3() { TCUniquePointer<CIn> A = fg_MakeU(); auto &R = *A; CQ Q; for (int i = 0; i < 3; ++i) { Q.f_Push([&] { R.f_Add(1); }); DRAIN; } } // W known false until 7.2.1g: in a loop
 // CHECK-MESSAGES: :[[@LINE-1]]:110: warning: 'A' ends with its scope, but a view of it (its address, a re{{.*}}
-void q5() { [&] { TCUniquePointer<CIn> A = fg_MakeU(); auto &R = *A; CQ Q; Q.f_Push([&] { R.f_Add(1); }); DRAIN; }(); } // W known false until 7.2.1g: in a closure in place
+void q5() { [&] { TCUniquePointer<CIn> A = fg_MakeU(); auto &R = *A; CQ Q; Q.f_Push([&] { R.f_Add(1); }); DRAIN; }(); } // W known false until 7.2.1g, a holder of a closure's own, by trust in its undeclared destructor (the pushed head misses it, as it does where the destructor gives it out): in a closure in place
 // CHECK-MESSAGES: :[[@LINE-1]]:86: warning: 'A' ends with its scope, but a view of it (its address, a re{{.*}}
 void r1() { TCUniquePointer<CIn> A = fg_MakeU(); auto &R = A->m_n; CQ Q; Q.f_Push([&] { ++R; }); } // W known false until 7.2.1g: a part of it
 // CHECK-MESSAGES: :[[@LINE-1]]:84: warning: 'A' ends with its scope, but a view of it (its address, a re{{.*}}

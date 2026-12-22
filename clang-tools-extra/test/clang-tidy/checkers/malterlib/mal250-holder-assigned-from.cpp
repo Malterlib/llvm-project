@@ -52,3 +52,6 @@ void e01() { CD L; CVd A; CVd D; D.f_Insert(F); A = D; } // W the compiler's, it
 // CHECK-MESSAGES: :[[@LINE-1]]:45: warning: 'L' ends with its scope, but a view of it (its address, a re{{.*}}
 void e02() { CD L; CVd A; CVd &r = A; CVd D; D.f_Insert(F); r = D; } // W the compiler's, its member's is written
 // CHECK-MESSAGES: :[[@LINE-1]]:57: warning: 'L' ends with its scope, but a view of it (its address, a re{{.*}}
+void c01() { CD L; CVw C; auto f = [&] { CVw D; D.f_Insert(F); C = D; }; f(); } // W a closure's own holder, the target outside
+// CHECK-MESSAGES: :[[@LINE-1]]:60: warning: 'L' ends with its scope, but a view of it (its address, a re{{.*}}
+void c02() { CD L; CVk C; auto f = [&] { CVk D; D.f_Insert(F); C = D; }; f(); } // C declared

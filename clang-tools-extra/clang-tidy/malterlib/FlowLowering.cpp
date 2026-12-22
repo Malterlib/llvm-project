@@ -11276,7 +11276,62 @@ bool runsAtScopeEnd(const LambdaExpr *Lambda, ASTContext &Context) {
 
 bool localOwnerStaysLocal(const VarDecl *Owner, ASTContext &Context);
 
+/// Whether something that isn't const can be reached from an object of \p Type,
+/// or from what it refers to when it is a reference or a pointer: by a
+/// reference, a pointer or a member at any depth. What can't be looked into
+/// can, and a class that isn't independent when no part of it shows why: inline
+/// storage of a pointer, a handle.
+static bool reachesChangeable(QualType Type, const ASTContext &Context) {
+  llvm::SmallPtrSet<const CXXRecordDecl *, 8> Asked;
+  llvm::SmallVector<QualType, 8> Work{Type};
+  while (!Work.empty()) {
+    QualType Each = Work.pop_back_val();
+    if (Each->isReferenceType() || Each->isPointerType()) {
+      Each = Each->getPointeeType();
+      if (Each->isFunctionType())
+        continue;
+      if (!Each.isConstQualified() || Each->isVoidType())
+        return true;
+    }
+    while (const ArrayType *Array = Context.getAsArrayType(Each))
+      Each = Array->getElementType();
+    if (Each->isReferenceType() || Each->isPointerType()) {
+      Work.push_back(Each);
+      continue;
+    }
+    const CXXRecordDecl *Class = Each->getAsCXXRecordDecl();
+    if (!Class) {
+      // (A number; a block or what else can hold something.)
+      if (!isIndependentType(Each, Context))
+        return true;
+      continue;
+    }
+    if (isIndependentType(Each, Context))
+      continue;
+    Class = Class->getDefinition();
+    if (!Class)
+      return true;
+    if (!Asked.insert(Class).second)
+      continue;
+    bool bShown = false;
+    auto Part = [&](QualType Of) {
+      bShown |= !isIndependentType(Of, Context);
+      Work.push_back(Of);
+    };
+    for (const CXXBaseSpecifier &Base : Class->bases())
+      Part(Base.getType());
+    for (const FieldDecl *Field : Class->fields())
+      Part(Field->getType());
+    if (!bShown)
+      return true;
+  }
+  return false;
+}
+
 namespace {
+/// Arguments, each with the type of the parameter it is given to.
+using CTargets = llvm::SmallVector<std::pair<const Expr *, QualType>, 1>;
+
 /// How the local object that localKeepingObject gives keeps the closure.
 struct CHowKept {
   /// It gets the closure itself: by its own name, a parameter declared to keep
@@ -11286,21 +11341,21 @@ struct CHowKept {
   bool bItself = false;
   /// Else a destructor written by hand can give it out of there.
   bool bGivenOut = false;
-  /// What a copy of it can be put into beside that: what the same call is given
-  /// for a changeable parameter that it is declared to keep, when it is given to
-  /// one that is declared to keep only a copy (R239).
-  llvm::SmallVector<const Expr *, 1> Targets;
+  /// What a copy of it can be put into beside that, when it is given to a
+  /// parameter that is declared to keep only a copy: every other argument that
+  /// the same call is declared to keep, unless nothing that isn't const can be
+  /// reached from it (R239, R246 (b)).
+  CTargets Targets;
   void addTargets(const FunctionDecl *Callee,
-                  llvm::ArrayRef<const Expr *> Arguments, unsigned iGiven) {
+                  llvm::ArrayRef<const Expr *> Arguments, unsigned iGiven,
+                  const ASTContext &Context) {
     if (keepsArgument(Callee, iGiven) || !keepsCopyOfArgument(Callee, iGiven))
       return;
     for (unsigned i = 0; i < Arguments.size() && i < Callee->getNumParams();
          ++i) {
-      const QualType Type = Callee->getParamDecl(i)->getType();
-      if (i != iGiven && (Type->isReferenceType() || Type->isPointerType()) &&
-          !Type->getPointeeType().isConstQualified() &&
-          keepsArgument(Callee, i))
-        Targets.push_back(Arguments[i]);
+      if (i != iGiven && keepsArgument(Callee, i) &&
+          reachesChangeable(Callee->getParamDecl(i)->getType(), Context))
+        Targets.push_back({Arguments[i], Callee->getParamDecl(i)->getType()});
     }
   }
 };
@@ -11412,7 +11467,7 @@ static const VarDecl *localKeepingObject(const Expr *Lambda,
                                llvm::ArrayRef<const Expr *>(
                                    Construct->getArgs(),
                                    Construct->getNumArgs()),
-                               k);
+                               k, Context);
               pHow->bGivenOut =
                   !pHow->bItself &&
                   (madeDestroyedByHand(Construct, Context) ||
@@ -11457,7 +11512,7 @@ static const VarDecl *localKeepingObject(const Expr *Lambda,
                 Method,
                 llvm::ArrayRef<const Expr *>(Call->getArgs() + First,
                                              Call->getNumArgs() - First),
-                k - First);
+                k - First, Context);
             pHow->bGivenOut =
                 !pHow->bItself &&
                 (intoDestroyedByHand(Object, Context) ||
@@ -11703,15 +11758,20 @@ std::optional<bool> localKeeperStays(const LambdaExpr *Lambda,
 
 /// Whether each of \p Targets, what a copy of \p Lambda can be put into
 /// (CHowKept), is told to be only locals in which it stays, and that end no
-/// later than what it refers to.
-static bool staysInTargets(const LambdaExpr *Lambda,
-                           llvm::ArrayRef<const Expr *> Targets,
+/// later than what it refers to: one given by a reference or a pointer to it.
+/// What an object leads to, an iterator or a view, isn't told, and counts as
+/// static.
+static bool staysInTargets(const LambdaExpr *Lambda, const CTargets &Targets,
                            ASTContext &Context) {
-  return llvm::all_of(Targets, [&](const Expr *Target) {
+  return llvm::all_of(Targets, [&](const auto &Target) {
+    const QualType Type = Target.second;
+    if ((!Type->isLValueReferenceType() && !Type->isPointerType()) ||
+        Type->getPointeeType().isConstQualified())
+      return false;
     llvm::SmallVector<const VarDecl *, 2> Locals;
     bool bUntold = false;
-    designatedVariables(Target, /*bPlace=*/Target->isGLValue(), Context, Locals,
-                        &bUntold);
+    designatedVariables(Target.first, /*bPlace=*/!Type->isPointerType(),
+                        Context, Locals, &bUntold);
     return !bUntold && !Locals.empty() &&
            llvm::all_of(Locals, [&](const VarDecl *Each) {
              return Each->hasLocalStorage() &&
@@ -12187,7 +12247,7 @@ struct CInPlaceUse {
   /// Whether it gets the closure itself (CHowKept).
   bool bItself = false;
   /// What a copy of it can be put into beside that (CHowKept).
-  llvm::SmallVector<const Expr *, 1> Targets;
+  CTargets Targets;
   /// The closures written in the body the name is declared in whose body or
   /// capture list the name is in, outermost first.
   llvm::SmallVector<const LambdaExpr *, 2> Within;

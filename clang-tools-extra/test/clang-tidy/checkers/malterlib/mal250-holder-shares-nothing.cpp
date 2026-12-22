@@ -98,6 +98,7 @@ void r05() { CD L; CV C; auto f = [&C] { C.f_Run(); }; g_f3 = f; INS; } // W a c
 void r06() { CD L; CNum C; auto f = [&C] { C.f_Insert(CFo()); }; auto g = f; g_f3 = g; INS; } // W by a copy of the copy
 // CHECK-MESSAGES: :[[@LINE-1]]:39: warning: 'C' ends with its scope, but what is kept here refers to it (given to a parameter declared DMibKeepsArgument, or an objec{{.*}}
 // CHECK-MESSAGES: :[[@LINE-2]]:39: warning: 'L' ends with its scope, but what is kept here refers to it (given to a parameter declared DMibKeepsArgument, or an objec{{.*}}
+// CHECK-MESSAGES: :[[@LINE-3]]:88: warning: 'L' ends with its scope, but a view of it (its address, a re{{.*}}
 void r07() { CD L; CBaseP C; CBaseP D = C; g_CBaseP = D; INS; } // W through a local copy
 // CHECK-MESSAGES: :[[@LINE-1]]:55: warning: 'L' ends with its scope, but what is kept here refers to it (given to a parameter declared DMibKeepsArgument, or an objec{{.*}}
 // CHECK-MESSAGES: :[[@LINE-2]]:58: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that captures it){{.*}}

@@ -425,11 +425,11 @@ bool returnsTwice(const CallExpr *Call, const ASTContext &Context) {
 /// body's flow that doesn't make the holder anew. Asked of clang's flow graph
 /// (buildGraph, the one a function is lowered from): whether a closure is in
 /// place decides how its maker is lowered, so the lowered form can't be asked.
-/// True when it can't be told: another body (a closure can run at any time
-/// after it is made, and more than once), no graph, or a body that calls a
-/// function that can return twice.
+/// \p bAgain: when it can run once more after that. True when it can't be told:
+/// another body (a closure can run at any time after it is made, and more than
+/// once), no graph, or a body that calls a function that can return twice.
 bool givenReaches(const Expr *Given, const Expr *Use, const VarDecl *Holder,
-                  ASTContext &Context) {
+                  ASTContext &Context, bool bAgain = false) {
   const FunctionDecl *Function = functionAround(Holder->getDeclContext());
   if (!Function)
     return true;
@@ -516,8 +516,10 @@ bool givenReaches(const Expr *Given, const Expr *Use, const VarDecl *Holder,
     unsigned First;
     bool bMaking;
   };
+  // (Again: from after the full expression that it is given in.)
   llvm::SmallVector<CFrom, 16> Work{
-      {From->second.first, From->second.second, bMadeWith}};
+      bAgain ? CFrom{To->first, To->second + 1, false}
+             : CFrom{From->second.first, From->second.second, bMadeWith}};
   llvm::SmallPtrSet<const CFGBlock *, 16> Entered[2];
   while (!Work.empty()) {
     const CFrom Each = Work.pop_back_val();
@@ -705,6 +707,8 @@ struct CHolderWalk {
   const Expr *Since = nullptr;
   /// The class of the object that the holder, an owner, owns (ownedStaysLocal).
   const CXXRecordDecl *Owned = nullptr;
+  /// The call that gives it (givenBy), once asked.
+  std::optional<const Expr *> GivenBy;
   /// Whether a part of the holder that is given out leaves too, not only what
   /// the holder holds (usesThatLeave).
   bool bPartsToo = false;
@@ -783,7 +787,21 @@ struct CHolderWalk {
     const auto It = pNames->find(Variable);
     if (It == pNames->end())
       return true;
-    return llvm::all_of(It->second, [&](const DeclRefExpr *Name) {
+    // (Of a local that a closure was given, what is called on it after that
+    // decides: those names first, or each of N closures that it is given asks
+    // all the names before it.)
+    const llvm::ArrayRef<const DeclRefExpr *> Names = It->second;
+    size_t nBefore = 0;
+    if (Holds == EHolds::Closure && Since && Variable == Holder)
+      nBefore = llvm::partition_point(Names,
+                                      [&](const DeclRefExpr *Name) {
+                                        return Context.getSourceManager()
+                                            .isBeforeInTranslationUnit(
+                                                Name->getLocation(),
+                                                Since->getBeginLoc());
+                                      }) -
+                Names.begin();
+    const auto NameStays = [&](const DeclRefExpr *Name) {
       const bool bOwnName = Variable == Holder;
       // (A block leaves, always: DEFINITION-2 3.4.5. The holder itself is copied
       // into it, which its copy shows, but not in a closure that names it; another
@@ -797,6 +815,7 @@ struct CHolderWalk {
                           Name))
         return true;
       if (bOwnName && !CopiedInto &&
+          !(Holds == EHolds::Closure && givenOn(Name)) &&
           astCache<CLocalHolders>(Context).OverOnly[iHolds].contains(Name)) {
         bConditional = true;
         return beforeGiven(Name);
@@ -831,7 +850,9 @@ struct CHolderWalk {
       if (CopiedInto)
         CopiedInto->truncate(nCopied);
       return true;
-    });
+    };
+    return llvm::all_of(Names.drop_front(nBefore), NameStays) &&
+           llvm::all_of(Names.take_front(nBefore), NameStays);
   }
 
   /// Whether \p E can be evaluated more than once for one holder: it is in a
@@ -2203,11 +2224,47 @@ struct CHolderWalk {
                             Operands, iOperand, Offset, What);
   }
 
-  /// Whether a parameter of \p Callee is declared to keep what it is given.
-  static bool declaredToKeep(const FunctionDecl *Callee) {
-    for (unsigned i = 0; Callee && i < Callee->getNumParams(); ++i)
-      if (keepsValueOf(Callee, i))
+  /// The member function's call that the holder is given Since by, as one of
+  /// its arguments; null when it is given in another way.
+  const Expr *givenBy() {
+    if (!GivenBy) {
+      GivenBy = nullptr;
+      const Expr *Below = Since;
+      for (int Depth = 0; Below && Depth < 64; ++Depth) {
+        const auto Parents = parentsOf(Context, *Below);
+        const auto *Above =
+            Parents.size() == 1 ? Parents[0].get<Expr>() : nullptr;
+        const auto *Call = dyn_cast_or_null<CallExpr>(Above);
+        const auto *Method =
+            Call ? dyn_cast_or_null<CXXMethodDecl>(Call->getDirectCallee())
+                 : nullptr;
+        if (Method && Method->isImplicitObjectMemberFunction() &&
+            Call->getCallee() != Below &&
+            !(isa<CXXOperatorCallExpr>(Call) && Call->getArg(0) == Below)) {
+          GivenBy = Call;
+          break;
+        }
+        Below = Above;
+      }
+    }
+    return *GivenBy;
+  }
+
+  /// Whether \p Name is what the call that gives Since is made on.
+  bool givenOn(const DeclRefExpr *Name) {
+    const Expr *Call = Since ? givenBy() : nullptr;
+    const Expr *Below = Name;
+    for (int Depth = 0; Call && Below && Depth < 32; ++Depth) {
+      const auto Parents = parentsOf(Context, *Below);
+      const auto *Above =
+          Parents.size() == 1 ? Parents[0].get<Expr>() : nullptr;
+      if (Above == Call)
         return true;
+      if (!isa_and_nonnull<MemberExpr, CastExpr, ParenExpr, UnaryOperator,
+                           ArraySubscriptExpr>(Above))
+        return false;
+      Below = Above;
+    }
     return false;
   }
 
@@ -2285,12 +2342,18 @@ struct CHolderWalk {
     case EGiven::Swapped:
       break;
     }
-    // (A closure is in it: a member function that declares nothing can give it
-    // out, seen or not, R230 (b); until 7.2.1g holds the functions of a class
-    // to what it keeps. One that is declared to keep something is a keeper's.)
+    // (A closure is in it: a member function can give it out, seen or not,
+    // whatever it declares of what it is given, R230 (b), R246 (a); until
+    // 7.2.1g holds the functions of a class to what it keeps. The call that
+    // puts it there doesn't, unless it can run again after that.)
     if (Holds == EHolds::Closure && Given == EGiven::CalledOn &&
-        What != EWhat::Content && !declaredToKeep(Callee))
-      return over();
+        What != EWhat::Content) {
+      if (!Since || Made != givenBy())
+        return over();
+      bConditional = true;
+      if (givenReaches(Since, Since, Holder, Context, /*bAgain=*/true))
+        return false;
+    }
     // What it holds can get into what the call is given besides it. (The
     // object of a const member function too: it can copy what it holds into
     // another argument.)
