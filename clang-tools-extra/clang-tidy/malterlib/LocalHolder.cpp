@@ -49,6 +49,8 @@ struct CKeptBy {
 
 /// Of the types and locals asked about, what was told.
 struct CLocalHolders {
+  /// The names written in a block of a variable declared outside it.
+  llvm::DenseSet<const DeclRefExpr *> InBlocks;
   /// The flow graph of the last body asked (givenReaches), with where each
   /// statement is in it.
   struct CFlowOfBody {
@@ -170,7 +172,16 @@ bool canHoldKept(QualType Type, const ASTContext &Context) {
 /// generic lambda its specializations' (the pattern's when it has none).
 struct CNamesVisitor : TCVisitOnce<CNamesVisitor> {
   CNames *Names;
+  /// The names written in a block of a variable declared outside it.
+  llvm::DenseSet<const DeclRefExpr *> *InBlocks;
+  const BlockDecl *Block = nullptr;
   bool shouldVisitImplicitCode() const { return true; }
+  bool TraverseBlockDecl(BlockDecl *D) {
+    const BlockDecl *const Outer = std::exchange(Block, D);
+    const bool bGoOn = TCVisitOnce<CNamesVisitor>::TraverseBlockDecl(D);
+    Block = Outer;
+    return bGoOn;
+  }
   bool TraverseLambdaExpr(LambdaExpr *E) {
     for (unsigned i = 0; i < E->capture_size(); ++i) {
       const LambdaCapture *Capture = E->capture_begin() + i;
@@ -197,8 +208,11 @@ struct CNamesVisitor : TCVisitOnce<CNamesVisitor> {
     const auto *Variable = dyn_cast<VarDecl>(E->getDecl());
     if (const auto *Binding = dyn_cast<BindingDecl>(E->getDecl()))
       Variable = dyn_cast_or_null<VarDecl>(Binding->getDecomposedDecl());
-    if (Variable && Variable->hasLocalStorage())
+    if (Variable && Variable->hasLocalStorage()) {
       (*Names)[Variable].push_back(E);
+      if (Block && !Block->Encloses(Variable->getDeclContext()))
+        InBlocks->insert(E);
+    }
     return true;
   }
 };
@@ -227,6 +241,7 @@ std::shared_ptr<CNames> namesIn(const FunctionDecl *Function,
   auto pNames = std::make_shared<CNames>();
   CNamesVisitor Visitor;
   Visitor.Names = pNames.get();
+  Visitor.InBlocks = &astCache<CLocalHolders>(Context).InBlocks;
   Visitor.TraverseStmt(Function->getBody());
   if (const auto *Constructor = dyn_cast<CXXConstructorDecl>(Function))
     for (const CXXCtorInitializer *Initializer : Constructor->inits())
@@ -602,6 +617,12 @@ struct CHolderWalk {
       return true;
     return llvm::all_of(It->second, [&](const DeclRefExpr *Name) {
       const bool bOwnName = Variable == Holder;
+      // (A block leaves, always: DEFINITION-2 3.4.5. The holder itself is copied
+      // into it, which its copy shows; another name of it, or the address of a
+      // `__block` variable, goes with it.)
+      if ((!bOwnName || Variable->hasAttr<BlocksAttr>()) &&
+          astCache<CLocalHolders>(Context).InBlocks.contains(Name))
+        return false;
       const unsigned iHolds = static_cast<unsigned>(Holds);
       if (bOwnName && astCache<CLocalHolders>(Context).Harmless[iHolds].contains(
                           Name))
@@ -1345,6 +1366,49 @@ struct CHolderWalk {
                               !(Named && Named->hasQualifier()));
   }
 
+  /// Whether the holder stays when its operand \p iOperand of \p Made is given to
+  /// const: it is lent for the call (lentToConst), and what it holds comes out of
+  /// that call by none of the changeable ways it has (R184): what it gives, unless
+  /// a declaration says where that comes from (4.3.4a); another operand given
+  /// changeably; the object a member function that isn't const is called on.
+  bool lentStays(const Expr *Made, const FunctionDecl *Callee,
+                 llvm::function_ref<QualType(unsigned)> ParameterOf,
+                 llvm::ArrayRef<const Expr *> Operands, unsigned iOperand,
+                 unsigned Offset) {
+    if (!lentToConst(Made, Callee))
+      return false;
+    // (Of a constructor what it makes, asked by the caller.)
+    if (const auto *Call = dyn_cast<CallExpr>(Made);
+        Call && carries(Call->getCallReturnType(Context)) &&
+        !freshStorageFunction(Callee) && !declaresResultSources(Callee) &&
+        !stays(Made, EWhat::Content))
+      return false;
+    for (unsigned i = 0; i < Operands.size(); ++i) {
+      if (i == iOperand)
+        continue;
+      if (i < Offset) {
+        const auto *Method = dyn_cast<CXXMethodDecl>(Callee);
+        // (An object of a class without a member or a virtual function holds
+        // nothing, also one that is called.)
+        if (Method && !Method->isConst() && !Method->getParent()->isEmpty() &&
+            mayHold(Operands[i]->getType()) &&
+            !storedStays(withoutKeeping(Operands[i]), EWhat::Content))
+          return false;
+        continue;
+      }
+      const QualType Other = ParameterOf(i);
+      if (Other.isNull())
+        return false;
+      if ((Other->isReferenceType() || Other->isPointerType()) &&
+          !Other->getPointeeType().isConstQualified() &&
+          !keepsValueOf(Callee, i - Offset) &&
+          !notGivenBackParameter(Callee, i - Offset) &&
+          !receiverStays(Operands[i], Other))
+        return false;
+    }
+    return true;
+  }
+
   /// Whether an object of class \p Class can use what a member of it refers to
   /// by itself: by a destructor or a member function that is written.
   static bool usesWhatItHolds(const CXXRecordDecl *Class) {
@@ -1573,7 +1637,9 @@ struct CHolderWalk {
           return false;
         break;
       case EGiven::ToConst:
-        if (!nothingGiven(Parameter, What) && !lentToConst(Construct, Callee))
+        if (!nothingGiven(Parameter, What) &&
+            !lentStays(Construct, Callee, ParameterOf, Operands, iOperand,
+                       Offset))
           return false;
         break;
       case EGiven::Changeable:
@@ -1608,7 +1674,8 @@ struct CHolderWalk {
       return false;
     // Kept by the object it is called on; by nothing but the call of a free
     // function (what it gives ends with the expression, or it leaves).
-    if (Given == EGiven::ValueKept && Holds != EHolds::Ownership)
+    // (Of an owner a share: R197.)
+    if (Given == EGiven::ValueKept)
       // (Given by reference it is kept by the local object the call is made on,
       // until that ends: R121. Its address is a way out.)
       return bObjectFirst && What != EWhat::Address &&
@@ -1662,9 +1729,9 @@ struct CHolderWalk {
         return true;
       return nothingGiven(Parameter, What);
     case EGiven::ToConst:
-      // (An owner lent to const keeps what it owns, 7.6.3.)
-      return Holds == EHolds::Ownership || nothingGiven(Parameter, What) ||
-             lentToConst(Made, Callee);
+      // (Of an owner too: what is given it can take a share, R197.)
+      return nothingGiven(Parameter, What) ||
+             lentStays(Made, Callee, ParameterOf, Operands, iOperand, Offset);
     case EGiven::Unknown:
       return Holds == EHolds::Ownership;
     case EGiven::CalledOn:
@@ -3957,6 +4024,19 @@ bool runsNoBodyHere(const Stmt *Made, const FunctionDecl *Callee,
     return false;
   };
   if (!Callee || BodyHere(Callee))
+    return false;
+  // (A known copier copies, whether its body is here or not.)
+  switch (Callee->getMemoryFunctionKind()) {
+  case Builtin::BImemcpy:
+  case Builtin::BImempcpy:
+  case Builtin::BImemmove:
+  case Builtin::BIstrncpy:
+  case Builtin::BIstrlcpy:
+    return false;
+  default:
+    break;
+  }
+  if (Callee->getIdentifier() && isCopyFunction(Callee->getName()))
     return false;
   if (!bDispatches)
     return true;

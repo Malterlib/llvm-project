@@ -7,6 +7,7 @@
 //===----------------------------------------------------------------------===//
 
 #include "FlowLowering.h"
+#include "FlowRules.h"
 #include "ASTSnapshot.h"
 #include "ActorAnnotations.h"
 #include "AnnotationVerifier.h"
@@ -12031,11 +12032,17 @@ static bool coroutineLambda(const LambdaExpr *Lambda) {
 /// that is a pointer or a reference to const and isn't declared to keep it
 /// (DMibKeepsArgument): the address of a local given so isn't kept beyond the
 /// call (KeptConstParameters), as for any local, so the closure doesn't leave
-/// by that.
+/// by that. Not of an object that holds one, whose content can be copied out of
+/// it (R153, as by a reference: holderStaysLocal), and not where what the call
+/// gives can carry it and no declaration says where that comes from (4.3.4a).
 static bool addressGivenToConstParameter(const Expr *Name, ASTContext &Context) {
   // (Only where every body is verified not to keep it: with the option off a
   // closure given so leaves, R55.)
   if (!vocabulary().KeptConstParameters)
+    return false;
+  if (const CXXRecordDecl *Class =
+          Name->getType().getNonReferenceType()->getAsCXXRecordDecl();
+      Class && !Class->isLambda())
     return false;
   TraversalKindScope AsIs(Context, TK_AsIs);
   const Expr *Given = Name;
@@ -12082,9 +12089,15 @@ static bool addressGivenToConstParameter(const Expr *Name, ASTContext &Context) 
         if (k - Offset >= Callee->getNumParams())
           return false;
         const QualType Type = Callee->getParamDecl(k - Offset)->getType();
+        const QualType Gives = Callee->getReturnType();
         return (Type->isPointerType() || Type->isReferenceType()) &&
                Type->getPointeeType().isConstQualified() &&
-               !keepsArgument(Callee, k - Offset);
+               !keepsArgument(Callee, k - Offset) &&
+               (freshStorageFunction(Callee) ||
+                declaresResultSources(Callee) ||
+                // (Run in place: what the callable gives.)
+                runsInPlaceParameter(Callee, k - Offset) ||
+                !(Gives->isReferenceType() || canReferBack(Gives, Context)));
       }
     return false;
   }
