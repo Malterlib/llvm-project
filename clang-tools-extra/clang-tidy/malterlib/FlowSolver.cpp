@@ -8,6 +8,7 @@
 
 #include "FlowSolver.h"
 #include "ActorAnnotations.h"
+#include "ClosureBindings.h"
 #include "CoroutineUtils.h"
 #include "FlowCells.h"
 #include "FlowLowering.h"
@@ -392,6 +393,61 @@ public:
     return llvm::any_of(Value.Targets, [&](CTarget Target) {
       return Target.kind() == ETarget::Place && !hasItsValue(S, Target.id());
     });
+  }
+  /// What the objects of a class that the closures \p Closures designates
+  /// captured, by copy or by reference, hold: what they keep and their pointers
+  /// and references, never the closure or the objects.
+  CValue heldByCaptures(CState &S, const CValue &Closures) {
+    CValue Held;
+    auto Gather = [&](unsigned Object, const CXXRecordDecl *Class,
+                      auto &&Self) -> void {
+      if (const auto Found = KeptBy.find(Object); Found != KeptBy.end())
+        Held.join(Found->second);
+      if (!Class || !Class->hasDefinition())
+        return;
+      for (const FieldDecl *Field : Class->fields()) {
+        const QualType Type = Field->getType();
+        const CXXRecordDecl *Part = Type->getAsCXXRecordDecl();
+        if (!Part && !Type->isPointerType() && !Type->isReferenceType())
+          continue;
+        const unsigned Member = stepPath(Object, {{EStep::Field, Field, -1}});
+        if (Part)
+          Self(Member, Part, Self);
+        else {
+          CValue Place;
+          Place.add(CTarget::make(ETarget::Place, Member, true));
+          Held.join(load(S, Place));
+        }
+      }
+    };
+    for (const CTarget Closure : Closures.Targets) {
+      const CXXRecordDecl *Class =
+          Closure.kind() == ETarget::Place &&
+                  !Places[Closure.id()].Type.isNull()
+              ? Places[Closure.id()].Type->getAsCXXRecordDecl()
+              : nullptr;
+      if (!Class || !Class->isLambda())
+        continue;
+      for (const FieldDecl *Captured : Class->fields()) {
+        const CXXRecordDecl *Of =
+            Captured->getType().getNonReferenceType()->getAsCXXRecordDecl();
+        if (!Of)
+          continue;
+        const unsigned Member =
+            stepPath(Closure.id(), {{EStep::Field, Captured, -1}});
+        // (Of another closure, what its captures hold in turn.)
+        if (!Captured->getType()->isReferenceType()) {
+          Gather(Member, Of, Gather);
+          continue;
+        }
+        CValue Place;
+        Place.add(CTarget::make(ETarget::Place, Member, true));
+        for (const CTarget Object : load(S, Place).Targets)
+          if (Object.kind() == ETarget::Place)
+            Gather(Object.id(), Of, Gather);
+      }
+    }
+    return Held;
   }
   CValue loadPlace(CState &S, unsigned Id, bool &bStale);
   CValue load(CState &S, const CValue &From,
@@ -2177,12 +2233,19 @@ void CFlowSolver::CImpl::call(CState &S, const FunctionDecl *Callee,
              Method->getOverloadedOperator() == OO_Arrow) &&
             DeclaredIterator(Method->getParent());
         if (IR.bLentByDeclaration && Form == ECallForm::Call &&
-            iArgument == 0 && Offset == 1 &&
-            (returnsPartOfObject(Callee) || returnsReachableOfObject(Callee) ||
-             bIteratorAccess) &&
-            (isDefaultViewType(Context.getCanonicalTagType(Method->getParent()),
-                               Context) ||
-             DeclaredIterator(Method->getParent()))) {
+            iArgument == 0 && Offset == 1 && Method->getParent()->isLambda() &&
+            givesWhatCaptureHolds(Method, Context)) {
+          // (A closure in place that gives back what an object it captured
+          // holds: that, never the closure or the object.)
+          Result.join(heldByCaptures(S, Arguments[iArgument]));
+        } else if (IR.bLentByDeclaration && Form == ECallForm::Call &&
+                   iArgument == 0 && Offset == 1 &&
+                   (returnsPartOfObject(Callee) ||
+                    returnsReachableOfObject(Callee) || bIteratorAccess) &&
+                   (isDefaultViewType(
+                        Context.getCanonicalTagType(Method->getParent()),
+                        Context) ||
+                    DeclaredIterator(Method->getParent()))) {
           // (KeptConstParameters: the object form of a view type (ViewTypes)
           // gives what the view designates, as a copy of the view does: what
           // it keeps (KeptBy of it and what holds it), never the view
@@ -2231,8 +2294,8 @@ void CFlowSolver::CImpl::call(CState &S, const FunctionDecl *Callee,
           // that type, which is what the slot holds or another one, never
           // the address of the slot, which is not of the result's type.)
           Result.join(load(S, Arguments[iArgument]));
-        } else if (IR.bLentByDeclaration && Form == ECallForm::Call &&
-                   Callee && iArgument >= Offset &&
+        } else if (IR.bLentByDeclaration && Form == ECallForm::Call && Callee &&
+                   iArgument >= Offset &&
                    iArgument - Offset < Callee->getNumParams() &&
                    resultReachableFromParameter(Callee, iArgument - Offset) &&
                    !returnsPartOfParameter(Callee, iArgument - Offset) &&

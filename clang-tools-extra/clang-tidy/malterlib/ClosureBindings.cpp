@@ -805,6 +805,65 @@ void returnedValues(const FunctionDecl *Function,
   }
 }
 
+namespace {
+struct CGivesHeld {
+  llvm::DenseMap<const CXXMethodDecl *, bool> Of;
+};
+} // namespace
+
+bool givesWhatCaptureHolds(const CXXMethodDecl *Operator, ASTContext &Context) {
+  auto &Known = astCache<CGivesHeld>(Context).Of;
+  // (Asked again below itself, one that calls itself adds nothing.)
+  if (const auto [Found, bNew] = Known.try_emplace(Operator, false); !bNew)
+    return Found->second;
+  // (A variable given back whole, by reference or its address, is named by the
+  // bindings: designatedVariables.)
+  auto Holds = [&](const Expr *Value) {
+    if (Value->isGLValue() || Value->getType()->isPointerType()) {
+      Value = withoutKeeping(Value);
+      if (const auto *Address = dyn_cast<UnaryOperator>(Value);
+          Address && Address->getOpcode() == UO_AddrOf)
+        Value = withoutKeeping(Address->getSubExpr());
+      if (isa<DeclRefExpr>(Value))
+        return false;
+    }
+    llvm::SmallVector<const Stmt *, 16> Work{Value};
+    llvm::SmallPtrSet<const Stmt *, 16> Seen;
+    while (!Work.empty()) {
+      const Stmt *Each = Work.pop_back_val();
+      if (!Each || isa<LambdaExpr, BlockExpr>(Each) ||
+          !Seen.insert(Each).second)
+        continue;
+      // (Or what another closure gives so.)
+      if (const auto *Call = dyn_cast<CallExpr>(Each)) {
+        CClosureCall Through;
+        if (const CXXMethodDecl *Inner =
+                resultOfClosure(Call, Context, Through);
+            Inner && givesWhatCaptureHolds(Inner, Context))
+          return true;
+      }
+      if (const auto *Name = dyn_cast<DeclRefExpr>(Each))
+        if (const auto *Variable = dyn_cast<VarDecl>(Name->getDecl());
+            Variable && Variable->hasLocalStorage() &&
+            (Variable->isInitCapture() ||
+             dyn_cast<Decl>(Variable->getDeclContext()) != Operator)) {
+          const CXXRecordDecl *Class =
+              Variable->getType().getNonReferenceType()->getAsCXXRecordDecl();
+          if (Class && !Class->isLambda())
+            return true;
+        }
+      for (const Stmt *Child : childrenOnce(Each))
+        Work.push_back(Child);
+    }
+    return false;
+  };
+  llvm::SmallVector<const Expr *, 2> Returned;
+  returnedValues(Operator, Returned);
+  const bool bHolds = llvm::any_of(Returned, Holds);
+  astCache<CGivesHeld>(Context).Of[Operator] = bHolds;
+  return bHolds;
+}
+
 const CXXMethodDecl *resultOfClosure(const CallExpr *Call, ASTContext &Context,
                                      CClosureCall &Through) {
   const FunctionDecl *Callee = Call ? Call->getDirectCallee() : nullptr;

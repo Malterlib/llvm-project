@@ -94,6 +94,12 @@ void returnedValues(const FunctionDecl *Function,
 const CXXMethodDecl *resultOfClosure(const CallExpr *Call, ASTContext &Context,
                                      CClosureCall &Through);
 
+/// Whether \p Operator, the call operator of a closure, can give back what an
+/// object of a class of the bodies around holds (`[K] { return K.m_p; }`): the
+/// bindings name the variables a result designates, not what they hold, so the
+/// result is one of what the closure's captures hold.
+bool givesWhatCaptureHolds(const CXXMethodDecl *Operator, ASTContext &Context);
+
 /// Whether a call of \p Callee, a function of InPlaceCallees that runs what it
 /// is given at \p iParameter, gives that callable back (`std::for_each`): its
 /// result is of the callable's own type.
