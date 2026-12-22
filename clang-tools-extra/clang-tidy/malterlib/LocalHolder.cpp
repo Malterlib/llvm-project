@@ -7,6 +7,7 @@
 //===----------------------------------------------------------------------===//
 
 #include "LocalHolder.h"
+#include "LocalEntries.h"
 #include "ClosureBindings.h"
 #include "ASTSnapshot.h"
 #include "ActorAnnotations.h"
@@ -1514,6 +1515,10 @@ struct CHolderWalk {
       return EGiven::ByValue;
     if (Callee && notGivenBackParameter(Callee, iParameter))
       return EGiven::NotGivenBack;
+    // (Declared to keep the entries of the collection it is given: as the object
+    // of a member function.)
+    if (Parameter->isReferenceType() && localKeepsParameter(Callee, iParameter))
+      return EGiven::CalledOn;
     if (bConst)
       return comparison(Callee) ? EGiven::Compared : EGiven::ToConst;
     if (const auto *Call = dyn_cast<CallExpr>(Made);
@@ -4331,9 +4336,16 @@ bool holderEndsBefore(const VarDecl *Holder, const ValueDecl *Name,
     if (Node.get<FunctionDecl>())
       return false;
     const auto Parents = parentsOf(Context, Node);
-    if (Parents.size() != 1)
+    // (The operand of a `co_await`, which the calls that await it are given too.)
+    const auto *Within =
+        Parents.size() == 1
+            ? Parents.begin()
+            : llvm::find_if(Parents, [](const DynTypedNode &Each) {
+                return Each.get<CoawaitExpr>() != nullptr;
+              });
+    if (Within == Parents.end())
       return false;
-    Node = Parents[0];
+    Node = *Within;
   }
   return false;
 }

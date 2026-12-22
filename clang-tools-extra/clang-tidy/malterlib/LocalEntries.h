@@ -121,6 +121,11 @@ bool localUnlinksAnyEntry(const FunctionDecl *Callee);
 /// collection it is given lose entries (`DMibRemovesEntries`).
 bool localRemovesParameter(const FunctionDecl *Callee, unsigned iParameter);
 
+/// Whether parameter \p iParameter of \p Callee is declared to keep every entry
+/// of the collection it is given where it is (`DMibKeepsEntries`). The
+/// function's body isn't checked against that yet.
+bool localKeepsParameter(const FunctionDecl *Callee, unsigned iParameter);
+
 /// What a function's declaration says it does to what one of its parameters
 /// designates (or, of a member function declared so, its object): ends it
 /// (`DMibEndsArgument`), moves from it (`DMibMovesFromArgument`), or makes an

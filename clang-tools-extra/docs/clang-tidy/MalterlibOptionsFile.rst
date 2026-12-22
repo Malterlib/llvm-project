@@ -507,7 +507,8 @@ then rely on it.
   8): ``DMibEntryContainer(Parameter)`` and ``DMibEntryIterator`` on a class;
   ``DMibRemovesEntries``, ``DMibGivesEntry``, ``DMibGivesEntryKey``,
   ``DMibGivesView``, ``DMibAddsEntry``, ``DMibKeepsEntries`` on a member
-  function; ``DMibUnlinksEntry`` and ``DMibRemovesEntries`` on a parameter;
+  function; ``DMibUnlinksEntry`` and ``DMibRemovesEntries`` on a parameter,
+  ``DMibKeepsEntries`` on a reference parameter;
   ``DMibEndsArgument``, ``DMibMovesFromArgument``, ``DMibConstructsInPlace``
   and ``DMibForwardsArgument`` on a parameter (or a member function, for its
   object); ``DMibFreshStorage`` on a function; ``DMibReplacesHeldValue`` on a

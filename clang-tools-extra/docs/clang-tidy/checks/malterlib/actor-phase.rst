@@ -1645,7 +1645,14 @@ may be destroyed or moved), ``DMibGivesEntry`` (its result refers to an entry),
 ``DMibGivesEntryKey``, ``DMibGivesView``, ``DMibAddsEntry`` (adds, keeping every
 entry in place), ``DMibKeepsEntries``. A parameter given an entry of another list
 that the function unlinks: ``DMibUnlinksEntry``; a parameter given a collection
-that loses entries: ``DMibRemovesEntries``. A const member function keeps
+that loses entries: ``DMibRemovesEntries``. ``DMibKeepsEntries`` can be on a
+reference parameter too, of a free function that is given a container, as the
+``begin`` and ``end`` of a range loop are: the call is then judged as one of a
+member function of that container that is declared so, for whether what the
+container keeps stays in it. It isn't read on a parameter by value or by a
+pointer. The body of the function isn't checked against the word yet: one that
+removes, adds or moves out an entry isn't reported, nor is what follows from it
+at its calls. A const member function keeps
 entries unless declared otherwise; a non-const one that neither a declaration nor
 a list classifies needs authority, also on a listed container (declare it or
 list it). A helper declares what it does to what a

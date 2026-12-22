@@ -409,6 +409,12 @@ bool localRemovesParameter(const FunctionDecl *Callee, unsigned iParameter) {
                          "malterlib-removes-entries");
 }
 
+bool localKeepsParameter(const FunctionDecl *Callee, unsigned iParameter) {
+  return Callee && iParameter < Callee->getNumParams() &&
+         localAnnotation(Callee->getParamDecl(iParameter),
+                         "malterlib-keeps-entries");
+}
+
 /// The function itself, the pattern it is instantiated from, and so on.
 template <typename t_FCheck>
 static bool localOfFunction(const FunctionDecl *Function, t_FCheck &&fCheck) {
