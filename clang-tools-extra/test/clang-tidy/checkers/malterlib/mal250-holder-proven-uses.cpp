@@ -27,7 +27,7 @@ template <typename F> void fg_InPlace(DMibRunsGivenFunctionInPlace F const &_f) 
 struct CReg { CVec m_V; void f_Set(CVec const &_x) { m_V = _x; } }; inline CReg g_R;
 struct CGuard { CVec &m_r; CGuard(CVec &_r) : m_r(_r) {} ~CGuard() { g_Vec = m_r; } void f_Go() { g_Vec = m_r; } };
 struct CKeepingGuard { CVec &m_r; CKeepingGuard(DMibKeepsArgument CVec &_r) : m_r(_r) {} ~CKeepingGuard() { g_Vec = m_r; } }; // W its destructor copies it out
-// CHECK-MESSAGES: :[[@LINE-1]]:117: warning: 'm_r' refers to what '_r' is given, which is declared to be kept only by this object (DMibKeepsArgument), but here it, a {{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:117: warning: 'm_r' can refer to what 'CKeepingGuard' is given to keep only as long as the object lives (DMibKeepsArgument), but here i{{.*}}
 int setjmp(int *) __attribute__((returns_twice)); int fg_Twice(int *) __attribute__((returns_twice)); [[noreturn]] void longjmp(int *, int);
 #define INS C.f_Insert([&] { (void)L; })
 // By a changeable reference or pointer, directly.

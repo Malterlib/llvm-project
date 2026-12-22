@@ -60,23 +60,17 @@ bool copiedByDeclaration(const CXXMethodDecl *Copy);
 /// with nothing: it can hold nothing yet.
 bool usedBeforeGiven(const Expr *Use, ASTContext &Context);
 
-/// A use in a member function of what a member of its class refers to that lets
-/// it, or what it holds, leave the object that keeps it.
-struct CKeptMemberUse {
-  const FieldDecl *Member;
-  /// The parameter declared to keep it that the member is bound to.
-  const ParmVarDecl *Parameter;
-  const MemberExpr *Name;
-};
-/// Of the member function \p Method: each use of a kept member (a reference, or
-/// a pointer, of its class or a base of it, to what can hold what it is given
-/// to keep, that a constructor or a member function binds to a parameter
-/// declared to keep its argument) that isn't on the list of the harmless ones.
-/// The callers trust the declaration not to let it go beyond the object (R121),
-/// so the body is asked here (R123). A result the function declares to be a
-/// part of its object, or reachable from it, is one.
-void keptMemberUsesThatLeave(const CXXMethodDecl *Method, ASTContext &Context,
-                             llvm::SmallVectorImpl<CKeptMemberUse> &Out);
+/// Where the member function \p Method of a class that keeps what it is given
+/// puts what it keeps into static storage: each expression that is stored.
+/// A class keeps when a constructor or a member function of it, or of a base,
+/// has a parameter declared to keep its argument; what it keeps is then every
+/// member, also of a base, that can refer to such an argument or hold what it
+/// holds, however it is bound. The callers trust the declaration not to let it
+/// go beyond the object (R121), so the body is asked here (R123, R126).
+/// \p Out gets the member with each.
+void keptMemberStores(
+    const CXXMethodDecl *Method, ASTContext &Context,
+    llvm::SmallVectorImpl<std::pair<const FieldDecl *, const Expr *>> &Out);
 
 /// Whether the local owner \p Owner owns one object all its life: it is only
 /// accessed (`*`, `->`, a const member function, a test), by its own name; any

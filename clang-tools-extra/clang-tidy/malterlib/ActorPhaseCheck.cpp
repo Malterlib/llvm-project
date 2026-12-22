@@ -507,7 +507,7 @@ void ActorPhaseCheck::registerMatchers(MatchFinder *Finder) {
   // don't depend on a function; CONTRACTS.md §2.5.0 after the tenth audit).
   Finder->addMatcher(translationUnitDecl().bind("unit"), this);
   // The body of a class that keeps what it is given by a declared parameter
-  // (keptMemberUsesThatLeave).
+  // (keptMemberStores).
   if (KeptConstParameters)
     Finder->addMatcher(
         cxxMethodDecl(isDefinition(), unless(isImplicit())).bind("keeperBody"),
@@ -1232,16 +1232,15 @@ void ActorPhaseCheck::check(const MatchFinder::MatchResult &Result) {
     return;
   ASTContext &Context = *Result.Context;
   if (const auto *Method = Result.Nodes.getNodeAs<CXXMethodDecl>("keeperBody")) {
-    llvm::SmallVector<CKeptMemberUse, 2> Leaving;
-    keptMemberUsesThatLeave(Method, Context, Leaving);
-    for (const CKeptMemberUse &Each : Leaving)
-      diag(Each.Name->getMemberLoc(),
-           "%0 refers to what %1 is given, which is declared to be kept only "
-           "by this object (DMibKeepsArgument), but here it, a part of it, or "
-           "what it holds may go where it can be read after the object ends; "
-           "keep it only in the object and in local variables, or give it only "
-           "to parameters declared so")
-          << Each.Member << Each.Parameter;
+    llvm::SmallVector<std::pair<const FieldDecl *, const Expr *>, 2> Stores;
+    keptMemberStores(Method, Context, Stores);
+    for (const auto &[Member, Stored] : Stores)
+      diag(Stored->getExprLoc(),
+           "%0 can refer to what %1 is given to keep only as long as the object "
+           "lives (DMibKeepsArgument), but here it, a part of it, or what it "
+           "holds is stored in a variable that outlives the object; keep it "
+           "only in the object and in local variables")
+          << Member << Method->getParent();
     return;
   }
   if (checkOwnActor(Result))
