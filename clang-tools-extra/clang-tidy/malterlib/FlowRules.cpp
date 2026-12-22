@@ -2833,6 +2833,9 @@ public:
                           const CValue &Own, const CValue &Copied,
                           bool bCopyKept, bool bStored, bool bReturned,
                           bool bGiven, CState &S);
+  /// Of the names of this root's pointers and references: whether what one can
+  /// hold there is what this root doesn't follow (makerVariablesKept).
+  llvm::DenseMap<const DeclRefExpr *, bool> NamesNotFollowed;
   /// Adds the variables of the bodies around that the place \p Id of a
   /// closure's root is (a captured one) or is reached through (a capture or a
   /// parameter that points or refers to them).
@@ -5802,7 +5805,7 @@ void CVerification::makerVariablesKept(const CInstruction &Instruction,
   // Only what this root doesn't follow: a name of another body's variable, the
   // result of a closure, a local of this root that a closure in place assigned
   // (2.1.5), also through the references and pointers of this root.
-  llvm::SmallPtrSet<const VarDecl *, 4> Through;
+  llvm::SmallVector<const DeclRefExpr *, 8> Asked;
   auto NotFollowed = [&](const Expr *Named, auto &&Self) -> bool {
     while (true) {
       Named = withoutKeeping(Named);
@@ -5828,10 +5831,15 @@ void CVerification::makerVariablesKept(const CInstruction &Instruction,
       return resultOfClosure(Call, Context, Result);
     const auto *Name = dyn_cast<DeclRefExpr>(Named);
     const auto *Held = Name ? dyn_cast<VarDecl>(Name->getDecl()) : nullptr;
-    if (!Held || !Through.insert(Held).second)
+    if (!Held)
       return false;
+    // (What a variable holds depends on where it is read: once for each name of
+    // one. False while it is asked.)
+    if (const auto [It, bNew] = NamesNotFollowed.try_emplace(Name, false); !bNew)
+      return It->second;
+    Asked.push_back(Name);
     if (assignedInAnotherBody(Held, IR.Owner, Context))
-      return true;
+      return NamesNotFollowed[Name] = true;
     if (!Held->hasLocalStorage() || isa<ParmVarDecl>(Held) ||
         dyn_cast<Decl>(Held->getDeclContext()) != IR.Owner ||
         !(Held->getType()->isReferenceType() ||
@@ -5839,14 +5847,22 @@ void CVerification::makerVariablesKept(const CInstruction &Instruction,
       return false;
     llvm::SmallVector<const Expr *, 4> Values;
     heldValues(Held, Named, Context, Values);
-    return llvm::any_of(Values,
-                        [&](const Expr *Each) { return Self(Each, Self); });
+    if (llvm::none_of(Values,
+                      [&](const Expr *Each) { return Self(Each, Self); }))
+      return false;
+    return NamesNotFollowed[Name] = true;
   };
   llvm::SmallVector<const VarDecl *, 2> Variables;
   llvm::SmallPtrSet<const VarDecl *, 2> NotSolved;
   for (const CView &Each : Views) {
-    Through.clear();
+    Asked.clear();
     const bool bNotFollowed = NotFollowed(Each.Value, NotFollowed);
+    // (A name that was told false while one that leads to it was still asked
+    // can be true with that one: only when nothing was true it is told.)
+    if (bNotFollowed)
+      for (const DeclRefExpr *Name : Asked)
+        if (const auto It = NamesNotFollowed.find(Name); !It->second)
+          NamesNotFollowed.erase(It);
     if (!bClosure && !bNotFollowed)
       continue;
     llvm::SmallVector<const VarDecl *, 2> Of;
