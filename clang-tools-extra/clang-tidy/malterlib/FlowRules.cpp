@@ -27,10 +27,12 @@
 #include "clang/AST/DeclObjC.h"
 #include "clang/AST/RecursiveASTVisitor.h"
 #include "clang/Basic/Builtins.h"
+#include "llvm/ADT/BitVector.h"
 #include "llvm/ADT/DenseSet.h"
 #include "llvm/ADT/ScopeExit.h"
 #include "llvm/Support/SaveAndRestore.h"
 #include <algorithm>
+#include <deque>
 #include <map>
 
 namespace clang::tidy::malterlib::flow {
@@ -1106,13 +1108,59 @@ private:
   /// Whether \p Operand, a reference's referent or its address, is provably
   /// made from null.
   bool refersToNull(const COperand &Operand, CState &S);
+  struct CEntryOf;
   /// Whether each store that reaches the load of the tracked local \p Loaded
   /// at \p At is \p Proven (DEFINITION-2 2.1.2): what it holds there, whatever
   /// is stored into it elsewhere (threadLocalReaching's pass; of a local not
   /// every store of which is proven).
+  /// \p Expected: of the entries rule, the entry asked for; null of the
+  /// static rule. Linear in the stores and blocks of the locals asked about:
+  /// each store is decided once per question (CReachingSolve), not per load.
   bool reachingProven(const COperand &Loaded,
-                      std::pair<unsigned, unsigned> At,
+                      std::pair<unsigned, unsigned> At, CState &S,
+                      const CEntryOf *Expected,
                       llvm::function_ref<bool(const COperand &)> Proven);
+  /// The stores of the tracked locals decided for one question: THE greatest
+  /// set of them proven when a load is what the stores that reach it give.
+  /// Every store is assumed proven; one that isn't under the assumption is
+  /// dropped, and what loaded its local is asked again.
+  struct CReachingSolve {
+    /// The question: the entry asked for (none: the static rule), and whether
+    /// asked while a set of locals proven by all their stores is decided,
+    /// which then proves none (bAlone).
+    const FieldDecl *Of = nullptr;
+    std::vector<std::pair<int, const void *>> Key;
+    bool bAlone = false;
+    /// What the proofs read of the state (as CProvenLocals).
+    llvm::SmallVector<unsigned, 4> Asked;
+    llvm::SmallVector<bool, 4> Answers;
+    struct CLocal {
+      /// Of each store, in the order of ReachingStoresOf, whether it isn't
+      /// proven.
+      llvm::BitVector Unproven;
+      /// The blocks a store not proven, no value, or an exceptional way
+      /// reaches the beginning of.
+      llvm::BitVector BadBefore;
+      /// The stores (a local, its store) whose proof loaded this local.
+      llvm::SmallVector<std::pair<unsigned, unsigned>, 4> Dependents;
+    };
+    llvm::DenseMap<unsigned, std::unique_ptr<CLocal>> Locals;
+    std::deque<std::pair<unsigned, unsigned>> Work;
+    std::pair<unsigned, unsigned> Deciding;
+    bool bSolving = false;
+  };
+  std::vector<std::unique_ptr<CReachingSolve>> ReachingSolves;
+  /// While a CReachingSolve decides: a value is proven by its form, not by
+  /// the state of the load that asks (what is decided holds for every load).
+  bool bByFormOnly = false;
+  CReachingSolve::CLocal &reachingLocal(CReachingSolve &Solve, unsigned Place);
+  /// Spreads what leaves \p From, blocks a bad value may now leave.
+  void spreadReaching(CReachingSolve::CLocal &Local, unsigned Place,
+                      llvm::SmallVectorImpl<unsigned> &From);
+  /// Whether a store not proven, no value, or an exceptional way reaches the
+  /// instruction \p Index of \p Block.
+  bool reachedByUnproven(const CReachingSolve::CLocal &Local, unsigned Place,
+                         unsigned Block, unsigned Index);
   /// The state of the instruction being visited.
   CState *CurrentState = nullptr;
   /// What reading the place(s) \p Designated designates gives, proven: the
@@ -3217,23 +3265,170 @@ bool CVerification::refersToNull(const COperand &Operand, CState &S) {
          refersToNull(Made->Target, S);
 }
 
+bool CVerification::reachedByUnproven(const CReachingSolve::CLocal &Local,
+                                      unsigned Place, unsigned Block,
+                                      unsigned Index) {
+  const auto Found = ReachingStoresOf.find(Place);
+  if (Found != ReachingStoresOf.end()) {
+    const auto &Made = Found->second;
+    // (In block and instruction order.)
+    unsigned i = llvm::partition_point(Made,
+                                       [&](const CReachingStore &Each) {
+                                         return Each.Block < Block ||
+                                                (Each.Block == Block &&
+                                                 Each.Index < Index);
+                                       }) -
+                 Made.begin();
+    while (i > 0 && Made[i - 1].Block == Block) {
+      --i;
+      if (Local.Unproven[i])
+        return true;
+      if (Made[i].bReplaces)
+        return false;
+    }
+  }
+  return Local.BadBefore[Block];
+}
+
+void CVerification::spreadReaching(CReachingSolve::CLocal &Local,
+                                   unsigned Place,
+                                   llvm::SmallVectorImpl<unsigned> &From) {
+  while (!From.empty()) {
+    const unsigned Block = From.pop_back_val();
+    if (!reachedByUnproven(Local, Place, Block,
+                           IR.Blocks[Block].Instructions.size()))
+      continue;
+    // (Behind an exceptional edge it is bad from the start.)
+    for (const CEdge &Edge : IR.Blocks[Block].Successors)
+      if (Edge.Block < IR.Blocks.size() && Edge.Kind != EEdge::Exception &&
+          !Local.BadBefore[Edge.Block]) {
+        Local.BadBefore.set(Edge.Block);
+        From.push_back(Edge.Block);
+      }
+  }
+}
+
+CVerification::CReachingSolve::CLocal &
+CVerification::reachingLocal(CReachingSolve &Solve, unsigned Place) {
+  std::unique_ptr<CReachingSolve::CLocal> &Local = Solve.Locals[Place];
+  if (Local)
+    return *Local;
+  Local = std::make_unique<CReachingSolve::CLocal>();
+  const auto Found = ReachingStoresOf.find(Place);
+  const unsigned nStores =
+      Found == ReachingStoresOf.end() ? 0 : Found->second.size();
+  Local->Unproven.resize(nStores);
+  Local->BadBefore.resize(IR.Blocks.size());
+  llvm::SmallVector<unsigned, 16> From;
+  for (unsigned Block = 0; Block < IR.Blocks.size(); ++Block)
+    if (ReachingReached[Block] &&
+        (Block == 0 ||
+         llvm::any_of(ReachingPredecessors[Block], [&](const auto &Each) {
+           return Each.second && ReachingReached[Each.first];
+         }))) {
+      Local->BadBefore.set(Block);
+      From.push_back(Block);
+    }
+  spreadReaching(*Local, Place, From);
+  for (unsigned i = 0; i < nStores; ++i)
+    if (ReachingReached[Found->second[i].Block])
+      Solve.Work.push_back({Place, i});
+  return *Local;
+}
+
 bool CVerification::reachingProven(
-    const COperand &Loaded, std::pair<unsigned, unsigned> At,
+    const COperand &Loaded, std::pair<unsigned, unsigned> At, CState &S,
+    const CEntryOf *Expected,
     llvm::function_ref<bool(const COperand &)> Proven) {
   if (Loaded.Kind != EOperand::Place)
     return false;
   storesByPlace();
-  if (!threadLocalTracked(Loaded.Id))
+  if (!threadLocalTracked(Loaded.Id) || At.first >= IR.Blocks.size() ||
+      !ReachingReached[At.first])
     return false;
-  llvm::SmallVector<const CInstruction *, 4> Stores;
-  reachingStores(Loaded.Id, At, Stores);
-  // (On a way without a store it has no value; on an exceptional one, what
-  // reaches isn't told: every store counts, which the caller asked.)
-  return !Stores.empty() && !llvm::is_contained(Stores, ReachingEntry) &&
-         !llvm::is_contained(Stores, ReachingAll) &&
-         llvm::all_of(Stores, [&](const CInstruction *Each) {
-           return Proven(Each->Operands[0]);
-         });
+  // The question, and what is decided of it.
+  const llvm::DenseSet<unsigned> *&Assumed =
+      Expected ? AssumedEntryLocals : AssumedLocals;
+  const bool bAlone = Assumed != nullptr;
+  std::vector<std::pair<int, const void *>> Key;
+  if (Expected) {
+    for (const CStep &Step : Expected->Path.Steps)
+      Key.push_back({static_cast<int>(Step.Kind), Step.Declaration});
+    Key.push_back({Expected->Path.bValid ? 1 : 0, nullptr});
+    if (InPlaceTaken != ~0u)
+      Key.push_back({2, reinterpret_cast<const void *>(
+                            static_cast<uintptr_t>(InPlaceTaken) + 1)});
+  }
+  const FieldDecl *const Of = Expected ? Expected->Of : nullptr;
+  CReachingSolve *Solve = nullptr;
+  for (const std::unique_ptr<CReachingSolve> &Each : ReachingSolves) {
+    if (Each->Of != Of || Each->bAlone != bAlone || Each->Key != Key)
+      continue;
+    bool bSame = true;
+    if (!Each->bSolving)
+      for (size_t i = 0; bSame && i < Each->Asked.size(); ++i)
+        bSame = Solver.hasItsValue(S, Each->Asked[i]) == Each->Answers[i];
+    if (bSame) {
+      Solve = Each.get();
+      break;
+    }
+  }
+  if (!Solve) {
+    ReachingSolves.push_back(std::make_unique<CReachingSolve>());
+    Solve = ReachingSolves.back().get();
+    Solve->Of = Of;
+    Solve->Key = std::move(Key);
+    Solve->bAlone = bAlone;
+  }
+  CReachingSolve::CLocal &Local = reachingLocal(*Solve, Loaded.Id);
+  // (Asked by the proof of a store being decided.)
+  if (Solve->bSolving) {
+    Local.Dependents.push_back(Solve->Deciding);
+    return !reachedByUnproven(Local, Loaded.Id, At.first, At.second);
+  }
+  llvm::SmallVector<unsigned, 4> *const OuterAsked = ItsValueAsked;
+  if (!Solve->Work.empty()) {
+    static const llvm::DenseSet<unsigned> None;
+    const llvm::DenseSet<unsigned> *const OuterAssumed = Assumed;
+    const unsigned OuterInitialized = InitializedNow;
+    const bool bOuterForm = bByFormOnly;
+    if (bAlone)
+      Assumed = &None;
+    InitializedNow = ~0u;
+    bByFormOnly = true;
+    ItsValueAsked = &Solve->Asked;
+    Solve->bSolving = true;
+    while (!Solve->Work.empty()) {
+      const auto [Place, iStore] = Solve->Work.front();
+      Solve->Work.pop_front();
+      CReachingSolve::CLocal &Into = *Solve->Locals.find(Place)->second;
+      if (Into.Unproven[iStore])
+        continue;
+      Solve->Deciding = {Place, iStore};
+      const CReachingStore &Store =
+          ReachingStoresOf.find(Place)->second[iStore];
+      if (Proven(Store.Made->Operands[0]))
+        continue;
+      Into.Unproven.set(iStore);
+      llvm::SmallVector<unsigned, 16> From{Store.Block};
+      spreadReaching(Into, Place, From);
+      for (const auto &Each : Into.Dependents)
+        Solve->Work.push_back(Each);
+      Into.Dependents.clear();
+    }
+    Solve->bSolving = false;
+    ItsValueAsked = OuterAsked;
+    bByFormOnly = bOuterForm;
+    InitializedNow = OuterInitialized;
+    Assumed = OuterAssumed;
+    for (size_t i = Solve->Answers.size(); i < Solve->Asked.size(); ++i)
+      Solve->Answers.push_back(Solver.hasItsValue(S, Solve->Asked[i]));
+  }
+  if (OuterAsked)
+    for (const unsigned Each : Solve->Asked)
+      if (!llvm::is_contained(*OuterAsked, Each))
+        OuterAsked->push_back(Each);
+  return !reachedByUnproven(Local, Loaded.Id, At.first, At.second);
 }
 
 bool CVerification::proven(const COperand &Operand, CState &S,
@@ -3258,12 +3453,13 @@ bool CVerification::proven(const COperand &Operand, CState &S,
   // A value the solver tells is null on every path that reaches here (a
   // parameter or a local assigned null before it is read): null is what
   // satisfies a static-storage declaration.
-  if (const CValue Reaching = Solver.valueOf(S, Operand);
-      !Reaching.Targets.empty() && !Reaching.bStale &&
-      llvm::all_of(Reaching.Targets, [](const CTarget Target) {
-        return Target.kind() == ETarget::Null;
-      }))
-    return true;
+  if (!bByFormOnly)
+    if (const CValue Reaching = Solver.valueOf(S, Operand);
+        !Reaching.Targets.empty() && !Reaching.bStale &&
+        llvm::all_of(Reaching.Targets, [](const CTarget Target) {
+          return Target.kind() == ETarget::Null;
+        }))
+      return true;
   Seen[Operand.Id] = false;
   const auto It = Definitions.find(Operand.Id);
   if (It == Definitions.end())
@@ -3275,9 +3471,10 @@ bool CVerification::proven(const COperand &Operand, CState &S,
     switch (Made.Op) {
     case EOp::Load:
       bProven = loadProven(Made.Target, S, Seen) ||
-                reachingProven(Made.Target, {Block, Index},
+                reachingProven(Made.Target, {Block, Index}, S, nullptr,
                                [&](const COperand &Stored) {
-                                 return proven(Stored, S, Seen);
+                                 CProofs OfStore;
+                                 return proven(Stored, S, OfStore);
                                });
       break;
     case EOp::Field:
@@ -7179,6 +7376,8 @@ bool CVerification::localProven(unsigned Place, CState &S) {
   CProvenLocals Decided;
   llvm::SmallVector<unsigned, 4> *const OuterAsked = ItsValueAsked;
   ItsValueAsked = &Decided.Asked;
+  const bool bOuterForm = bByFormOnly;
+  bByFormOnly = false;
   {
     // The greatest set: every candidate assumed, those with a store not
     // proven under the assumption dropped, until nothing changes.
@@ -7212,6 +7411,7 @@ bool CVerification::localProven(unsigned Place, CState &S) {
     }
     Decided.Proven = std::move(Assumed);
   }
+  bByFormOnly = bOuterForm;
   ItsValueAsked = OuterAsked;
   if (OuterAsked)
     for (const unsigned Each : Decided.Asked)
@@ -11827,7 +12027,7 @@ bool CVerification::fromBaseUnmade(const CPath &Path, CState &S) {
     return false;
   for (unsigned Place = 0; Place < IR.Places.size(); ++Place)
     if (IR.Places[Place].Root == ERoot::This && IR.Places[Place].Path.empty())
-      return !Solver.hasItsValue(S, Place);
+      return !itsValue(S, Place);
   return true;
 }
 
@@ -12910,9 +13110,11 @@ bool CVerification::entryProven(const COperand &Operand, CState &S,
     switch (Made.Op) {
     case EOp::Load:
       bProven = entryLoaded(Made.Target, S, Expected, Seen) ||
-                reachingProven(Made.Target, {Block, Index},
+                reachingProven(Made.Target, {Block, Index}, S, &Expected,
                                [&](const COperand &Stored) {
-                                 return entryProven(Stored, S, Expected, Seen);
+                                 CProofs OfStore;
+                                 return entryProven(Stored, S, Expected,
+                                                    OfStore);
                                });
       break;
     case EOp::Addr:
@@ -13602,7 +13804,7 @@ void CVerification::reportDefault(const COperand &Given,
 bool CVerification::pathMade(const COperand &Operand, CState &S) {
   if (Operand.Kind == EOperand::Place || Operand.Kind == EOperand::Object ||
       Operand.Kind == EOperand::Address)
-    return temporaryMade(Operand.Id) || Solver.hasItsValue(S, Operand.Id);
+    return itsValue(S, Operand.Id);
   const CInstruction *Made = definition(Operand);
   if (!Made)
     return true;
