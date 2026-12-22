@@ -23,10 +23,10 @@ inline CVecK g_Checks;
 void fg_Chained(int _Flags)
 {
 	auto fColor = [&](int _S) { return fg_Color(_S, _Flags); };
+// CHECK-MESSAGES: :[[@LINE-1]]:17: warning: '_Flags' ends with its scope, but a view of it (its address,{{.*}}
 	CVecK Checks;
 	Checks.f_Insert([&fColor] { fColor(1); }); // W known false until 7.2.1g: Checks ends before fColor
-// CHECK-MESSAGES: :[[@LINE-1]]:20: warning: '_Flags' ends with its scope, but what is kept here refers t{{.*}}
-// CHECK-MESSAGES: :[[@LINE-2]]:20: warning: 'fColor' ends with its scope, but what is kept here refers t{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:20: warning: 'fColor' ends with its scope, but a view of it (its address,{{.*}}
 }
 void fg_Plain(int _Value)
 {

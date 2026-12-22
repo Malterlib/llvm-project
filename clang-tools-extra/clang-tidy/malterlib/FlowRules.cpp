@@ -988,8 +988,12 @@ public:
                  runsAtScopeEnd(lambdaOfClosure(Class, Context), Context) ||
                  keptByLocalObject(lambdaOfClosure(Class, Context), Context) ||
                  keptByEndingLocals(lambdaOfClosure(Class, Context), Context) ||
-                 givenIntoResult(lambdaOfClosure(Class, Context), Context))))
+                 givenIntoResult(lambdaOfClosure(Class, Context), Context)))) {
             KeptLeavingClosures.insert(Each.Target.Id);
+            if (Operator && !bCoroutine)
+              askElsewhere(Each.Target.Id, lambdaOfClosure(Class, Context));
+          } else if (IR.Places[Each.Target.Id].Root == ERoot::ReturnSlot)
+            bJudgedTwice = true;
         }
         // The uses of each temporary, for the kept bound calls.
         for (unsigned iOperand = 0; iOperand < Each.Operands.size();
@@ -2512,6 +2516,43 @@ private:
   /// Of the axiom of RULES §0 (constParameterKept): the closures that leave
   /// the function, not called only in place nor run at its scope's end.
   llvm::DenseSet<unsigned> KeptLeavingClosures;
+  /// Those of them that only locals that end before what they refer to hold, in
+  /// whatever way they are given to those (EGivenWay::Any).
+  llvm::DenseSet<unsigned> EndingClosures;
+  /// Which of what is kept judgeKept judges. A closure that a local is given
+  /// converted, as a copy or to a part of it leaves for a local or parameter
+  /// that is declared directly in the body that is read, the function's or that
+  /// of a closure that isn't called where it is written (R248). For everything
+  /// else (a local of a closure that is lowered into it, a variable of a body
+  /// around it, a closure's own copy, a temporary) the order of the ends
+  /// decides (R251 (b)).
+  enum class EJudged { All, OwnLocals, Elsewhere };
+  EJudged Judged = EJudged::All;
+  /// Whether the two can differ in this root.
+  bool bJudgedTwice = false;
+  EGivenWay givenWay() const {
+    return Judged == EJudged::Elsewhere ? EGivenWay::Any : EGivenWay::Itself;
+  }
+  /// Whether the closure at the place \p Id leaves for what is judged.
+  bool closureLeaves(unsigned Id) const {
+    return KeptLeavingClosures.contains(Id) &&
+           !(Judged == EJudged::Elsewhere && EndingClosures.contains(Id));
+  }
+  /// Fills EndingClosures and bJudgedTwice for \p Lambda, at the place \p Id.
+  void askElsewhere(unsigned Id, const LambdaExpr *Lambda) {
+    if (!Lambda)
+      return;
+    if (calledOnlyInPlace(Lambda, Context, EGivenWay::Any) ||
+        keptByEndingLocals(Lambda, Context, EGivenWay::Any))
+      EndingClosures.insert(Id);
+    bJudgedTwice =
+        bJudgedTwice || EndingClosures.contains(Id) ||
+        llvm::any_of(Lambda->captures(), [&](const LambdaCapture &Each) {
+          return Each.capturesVariable() &&
+                 captureKeptByEndingLocals(Lambda, Each.getCapturedVar(),
+                                           Context, EGivenWay::Any);
+        });
+  }
   /// The closure objects made in the root (MkClosure's place), each with
   /// its class: a capture is a place they hold (KeptConstParameters' local
   /// lifetime, holderOfPlace).
@@ -2992,6 +3033,9 @@ public:
   /// DMibKeepsArgument): reported there, in the callee.
   void constParameterKept(const CInstruction &Instruction, unsigned iOperand,
                           CState &S, const CValue &Own);
+  /// constParameterKept of what Judged says.
+  void judgeKept(const CInstruction &Instruction, unsigned iOperand, CState &S,
+                 const CValue &Own);
   /// What the call or construction that makes each temporary or local is given,
   /// its object and default arguments too, by the anchor and the context.
   llvm::DenseMap<std::pair<const void *, unsigned>, CValue> MadeOf;
@@ -5929,9 +5973,9 @@ void CVerification::holderOfPlace(unsigned Id, CHolders &Into) {
       Solver.parentOf(static_cast<unsigned>(Up)) < 0)
     if (const auto Closure = ClosurePlaces.find(static_cast<unsigned>(Up));
         Closure != ClosurePlaces.end() &&
-        !KeptLeavingClosures.contains(static_cast<unsigned>(Up)) &&
-        keptByEndingLocals(lambdaOfClosure(Closure->second, Context),
-                           Context)) {
+        !closureLeaves(static_cast<unsigned>(Up)) &&
+        keptByEndingLocals(lambdaOfClosure(Closure->second, Context), Context,
+                           givenWay())) {
       Into.bOwn = true;
       return;
     }
@@ -6023,7 +6067,7 @@ void CVerification::holderOfPlace(unsigned Id, CHolders &Into) {
     if (Up >= 0)
       if (const auto Closure = ClosurePlaces.find(static_cast<unsigned>(Up));
           Closure != ClosurePlaces.end()) {
-        if (KeptLeavingClosures.contains(static_cast<unsigned>(Up))) {
+        if (closureLeaves(static_cast<unsigned>(Up))) {
           // (Unless what this capture refers to ends after every local that
           // holds the closure.)
           const auto *Field =
@@ -6033,7 +6077,7 @@ void CVerification::holderOfPlace(unsigned Id, CHolders &Into) {
           if (Field &&
               captureKeptByEndingLocals(
                   lambdaOfClosure(Closure->second, Context),
-                  localCapturedVariable(Field), Context)) {
+                  localCapturedVariable(Field), Context, givenWay())) {
             Into.bOwn = true;
             return;
           }
@@ -7029,6 +7073,18 @@ void CVerification::constParameterKept(const CInstruction &Instruction,
   if (!hasRow(Rows, EAnnotation::KeepsArgument, ECell::Leaving,
               ESite::ConstParameterKept))
     return;
+  if (!bJudgedTwice)
+    return judgeKept(Instruction, iOperand, S, Own);
+  for (const EJudged Each : {EJudged::OwnLocals, EJudged::Elsewhere}) {
+    Judged = Each;
+    judgeKept(Instruction, iOperand, S, Own);
+  }
+  Judged = EJudged::All;
+}
+
+void CVerification::judgeKept(const CInstruction &Instruction,
+                              unsigned iOperand, CState &S,
+                              const CValue &Own) {
   // Kept by a store or returned (else given to a keeping parameter, or what
   // can't be told).
   bool bStored = false;
@@ -7076,7 +7132,7 @@ void CVerification::constParameterKept(const CInstruction &Instruction,
           break;
         // (A closure that leaves: its captures are judged where they are
         // stored into it.)
-        if (KeptLeavingClosures.contains(static_cast<unsigned>(At)))
+        if (closureLeaves(static_cast<unsigned>(At)))
           continue;
         if (const CValue *Kept = Solver.keptBy(static_cast<unsigned>(At)))
           for (const CTarget Target : Kept->Targets) {
@@ -7389,7 +7445,7 @@ void CVerification::constParameterKept(const CInstruction &Instruction,
   // declared so, that is what its elements point to, not the array.
   auto Kept = [&](const ParmVarDecl *Parameter, unsigned At) {
     // (Held by the function's own storage only: still the call's.)
-    if (bOwnHolders)
+    if (bOwnHolders || Judged == EJudged::Elsewhere)
       return;
     if (staticStorageOfDeclaration(Parameter))
       return;
@@ -7521,7 +7577,7 @@ void CVerification::constParameterKept(const CInstruction &Instruction,
       Kept(Parameter, iOperand < Instruction.Operands.size() ? iOperand : ~0u);
   }
   // What crosses into or out of a closure in place.
-  {
+  if (Judged != EJudged::OwnLocals) {
     CValue All = KeptValue;
     All.join(Carried);
     // (Of an object that is given by reference also what it keeps, as for a
@@ -7562,6 +7618,15 @@ void CVerification::constParameterKept(const CInstruction &Instruction,
     if (Target.kind() != ETarget::Place)
       continue;
     const CPlace &Place = Solver.place(Target.id());
+    const auto *Local = Place.Root == ERoot::Local &&
+                                partOfItsRoot(Solver, Target.id(), 0, Context)
+                            ? dyn_cast_or_null<VarDecl>(Place.anchorDecl())
+                            : nullptr;
+    const bool bOwnLocal =
+        shortLivedLocal(Local) &&
+        dyn_cast<Decl>(Local->getDeclContext()) == IR.Owner;
+    if (Judged == (bOwnLocal ? EJudged::Elsewhere : EJudged::OwnLocals))
+      continue;
     if (Place.Root == ERoot::Temporary && !closureCopyAt(Target.id())) {
       // A temporary, or a part of it by value (R184). What it points to, or
       // owns, needn't end with it.
@@ -7641,17 +7706,12 @@ void CVerification::constParameterKept(const CInstruction &Instruction,
              /*bLocalView=*/false, /*bTemporary=*/true);
       continue;
     }
-    const auto *Local = Place.Root == ERoot::Local &&
-                                partOfItsRoot(Solver, Target.id(), 0, Context)
-                            ? dyn_cast_or_null<VarDecl>(Place.anchorDecl())
-                            : nullptr;
     // (The closure's own copy of what it captures ends with the closure, a
     // temporary or a local of this body, or the one this root is of.)
     if (const VarDecl *Copied = closureCopyAt(Target.id()))
       Local = Copied;
-    else if (!shortLivedLocal(Local) ||
-             (dyn_cast<Decl>(Local->getDeclContext()) != IR.Owner &&
-              !loweredWithin(Local, IR.Owner)))
+    else if (!bOwnLocal &&
+             (!shortLivedLocal(Local) || !loweredWithin(Local, IR.Owner)))
       continue;
     // (An owner whose ownership leaves before its scope ends: what it owned
     // doesn't end with it.)

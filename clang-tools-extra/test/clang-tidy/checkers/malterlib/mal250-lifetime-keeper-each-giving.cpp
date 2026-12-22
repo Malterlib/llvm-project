@@ -74,10 +74,8 @@ void a06() { CLock L; D1 B; B.f_InC(USE); } // ? one, a destructor
 // CHECK-MESSAGES: :[[@LINE-1]]:37: warning: 'L' ends with its scope, but a view of it (its address, a re{{.*}}
 void a07() { CLock L; C1 B; auto &r = B; r.f_InC(USE); } // ? one, a reference
 // CHECK-MESSAGES: :[[@LINE-1]]:50: warning: 'L' ends with its scope, but a view of it (its address, a re{{.*}}
-void a08() { [&] { CLock L; C1 B; B.f_InC(USE); }(); } // ? one, on the spot
-// CHECK-MESSAGES: :[[@LINE-1]]:43: warning: 'L' ends with its scope, but a view of it (its address, a re{{.*}}
-void a09() { CLock L; auto f = [&] { C1 B; B.f_InC(USE); }; f(); } // ? one, in a named closure
-// CHECK-MESSAGES: :[[@LINE-1]]:52: warning: 'L' ends with its scope, but a view of it (its address, a re{{.*}}
+void a08() { [&] { CLock L; C1 B; B.f_InC(USE); }(); } // C (R251 (b)) one, on the spot
+void a09() { CLock L; auto f = [&] { C1 B; B.f_InC(USE); }; f(); } // C (R251 (b)) one, in a named closure
 void a10() { CLock L; C1 B; [&] { B.f_InC(USE); }(); } // ? one, given in a closure
 // CHECK-MESSAGES: :[[@LINE-1]]:43: warning: 'L' ends with its scope, but a view of it (its address, a re{{.*}}
 void a11() { CLock L; for (int i = 0; i < 2; ++i) { C1 B; B.f_InC(USE); } } // ? one, made anew in the loop

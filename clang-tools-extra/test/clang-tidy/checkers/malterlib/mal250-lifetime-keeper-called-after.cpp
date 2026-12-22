@@ -91,8 +91,8 @@ void a13() { CLock L; M1 B; for (int i = 0; i < 2; ++i) B.f_InC(USE); } // W kno
 void a14() { CLock L; M1 B; B.f_InF(USE); B.f_InF(USE); } // W known false until 7.2.1g: converted twice
 // CHECK-MESSAGES: :[[@LINE-1]]:37: warning: 'L' ends with its scope, but a view of it (its address, a re{{.*}}
 // CHECK-MESSAGES: :[[@LINE-2]]:51: warning: 'L' ends with its scope, but a view of it (its address, a re{{.*}}
-void a15() { CLock L; M1 B; [&] { CLock N; M1 C; C.f_InC([&] { N.f_Use(); }); C.f_Num(1); }(); } // W known false until 7.2.1g: on the spot
-// CHECK-MESSAGES: :[[@LINE-1]]:59: warning: 'N' ends with its scope, but a view of it (its address, a re{{.*}}
+void a15() { CLock L; M1 B; [&] { CLock N; M1 C; C.f_InC([&] { N.f_Use(); }); C.f_Num(1); }(); } // W the number's temporary alone: the closure is C on the spot (R251 (b))
+// CHECK-MESSAGES: :[[@LINE-1]]:87: warning: a temporary made in this function ends with its full express{{.*}}
 struct R1 { void *m_p; template <typename F> void f_InC(KC F &&_f) { fg_CF(&m_p, sizeof(_f)); g_f = CFn(_f); } CFn m_f; void f_Put(KC CFn const &_f) { m_f = _f; } void f_Num(K int const &_n) { g_f = m_f; } };
 // CHECK-MESSAGES: :[[@LINE-1]]:200: warning: 'm_f' can refer to what 'R1' is given to keep only as long as the object lives (DMibKeepsArgument),{{.*}}
 struct R2 { void *m_p; template <typename F> void f_InC(KC F &&_f) { fg_CF(&m_p, sizeof(_f)); } void f_Num(K int const &_n) { g_p = m_p; } static inline void *g_p; };

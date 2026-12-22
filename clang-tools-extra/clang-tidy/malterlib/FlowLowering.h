@@ -413,6 +413,17 @@ inline bool isCalledInPlace(const LambdaExpr *Lambda, ASTContext &Context) {
   return inlinedOperator(Lambda, Context) != nullptr;
 }
 
+/// Which ways of giving a closure to a local that keeps it are told to keep it
+/// there.
+enum class EGivenWay {
+  /// Only the closure itself, by its own name (localKeepingObject's pItself):
+  /// where the rule judges a local of the body that is read (R248).
+  Itself,
+  /// Any, converted, as a copy or to a part of the local too: everywhere else,
+  /// where only the order of the ends decides (R251 (b)).
+  Any,
+};
+
 /// Whether \p Lambda is called in place, a part of the body it is written in
 /// (the value rules' capture credits and the collection rule's D2 / D3 ask
 /// it): called where it is written in any spelling (inPlaceOperator; one
@@ -425,7 +436,9 @@ inline bool isCalledInPlace(const LambdaExpr *Lambda, ASTContext &Context) {
 /// place (never passed, stored or returned): a fact of the one function, the
 /// greatest fixpoint over its closures, so a cycle is in place when the whole
 /// cycle is. Never a coroutine lambda.
-bool calledOnlyInPlace(const LambdaExpr *Lambda, ASTContext &Context);
+/// \p Way: how a local that keeps it is given it.
+bool calledOnlyInPlace(const LambdaExpr *Lambda, ASTContext &Context,
+                       EGivenWay Way = EGivenWay::Itself);
 
 /// When a temporary ends (DEFINITION-2 2.2.5, 7.5.7).
 struct CTemporaryEnd {
@@ -468,19 +481,22 @@ std::optional<bool> localKeeperStays(const LambdaExpr *Lambda,
 /// and is \p Allowed to hold it.
 bool localsHoldingClosure(
     const Expr *Lambda, ASTContext &Context,
-    llvm::function_ref<bool(llvm::ArrayRef<const VarDecl *>)> Allowed);
+    llvm::function_ref<bool(llvm::ArrayRef<const VarDecl *>)> Allowed,
+    EGivenWay Way = EGivenWay::Itself);
 
 /// Whether \p Lambda is held only by locals that end before everything it
 /// refers to by its captures (7.5.2), by scope and order of declaration. One
 /// that a closure in place returns is held by what holds the result of each of
 /// its calls.
-bool keptByEndingLocals(const LambdaExpr *Lambda, ASTContext &Context);
+bool keptByEndingLocals(const LambdaExpr *Lambda, ASTContext &Context,
+                        EGivenWay Way = EGivenWay::Itself);
 
 /// The same of what \p Lambda refers to by its capture \p Captured alone: each
 /// capture is judged by itself, one that isn't told doesn't make the others
 /// leave.
 bool captureKeptByEndingLocals(const LambdaExpr *Lambda,
-                               const ValueDecl *Captured, ASTContext &Context);
+                               const ValueDecl *Captured, ASTContext &Context,
+                               EGivenWay Way = EGivenWay::Itself);
 
 /// Whether the local shared owner \p Owner is proven to be the only one of what
 /// it owns, which then ends with its scope as a unique owner's does. Never yet

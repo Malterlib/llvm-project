@@ -11284,10 +11284,13 @@ bool localOwnerStaysLocal(const VarDecl *Owner, ASTContext &Context);
 /// keeps it can give it out, in its own body, a later function or a destructor,
 /// until 7.2.1g holds the class to that (R230, R248). Only the question whether
 /// it stays asks that; who holds it is said all the same, which other rules
-/// ask.
-static const VarDecl *localKeepingObject(const Expr *Lambda,
-                                         ASTContext &Context,
-                                         bool *pItself = nullptr) {
+/// ask. \p pBeside: of a parameter that is declared to keep only a copy, what
+/// the same call is given for others that it is declared to keep: a copy can be
+/// put into that too (R239).
+static const VarDecl *
+localKeepingObject(const Expr *Lambda, ASTContext &Context,
+                   bool *pItself = nullptr,
+                   llvm::SmallVectorImpl<const Expr *> *pBeside = nullptr) {
   if (!Lambda)
     return nullptr;
   auto LocalObject = [&](const Expr *Object) -> const VarDecl * {
@@ -11335,6 +11338,26 @@ static const VarDecl *localKeepingObject(const Expr *Lambda,
   const Expr *Given = Lambda;
   // Whether what is given on is made of it by a conversion that keeps it.
   bool bConverted = false;
+  auto Beside = [&](const FunctionDecl *Callee,
+                    llvm::ArrayRef<const Expr *> Arguments, unsigned iGiven) {
+    if (!pBeside || iGiven >= Callee->getNumParams() ||
+        keepsArgument(Callee, iGiven) || !keepsCopyOfArgument(Callee, iGiven))
+      return;
+    for (unsigned i = 0; i < Arguments.size() && i < Callee->getNumParams();
+         ++i) {
+      // (A number that is narrower than an address, or a value of such, takes
+      // nothing.)
+      QualType Into = Callee->getParamDecl(i)->getType().getNonReferenceType();
+      if (Into->isPointerType())
+        Into = Into->getPointeeType();
+      if (i != iGiven && keepsArgument(Callee, i) &&
+          (!isIndependentType(Into, Context) ||
+           (Into->isIntegralOrEnumerationType() &&
+            Context.getTypeSize(Into) >=
+                Context.getTypeSize(Context.VoidPtrTy))))
+        pBeside->push_back(Arguments[i]);
+    }
+  };
   for (int Depth = 0; Depth < 8; ++Depth) {
     const auto Parents = parentsOf(Context, Node);
     if (Parents.size() != 1)
@@ -11387,6 +11410,10 @@ static const VarDecl *localKeepingObject(const Expr *Lambda,
             if (pItself)
               *pItself =
                   !bConverted && keepsArgument(Construct->getConstructor(), k);
+            Beside(Construct->getConstructor(),
+                   llvm::ArrayRef<const Expr *>(Construct->getArgs(),
+                                                Construct->getNumArgs()),
+                   k);
             return Local;
           }
           // (A temporary holder that keeps it, a function object made of the
@@ -11423,6 +11450,11 @@ static const VarDecl *localKeepingObject(const Expr *Lambda,
                        !Named->getDecl()->getType()->isReferenceType() &&
                        keepsArgument(Method, k - First);
           }
+          if (Local)
+            Beside(Method,
+                   llvm::ArrayRef<const Expr *>(Call->getArgs() + First,
+                                                Call->getNumArgs() - First),
+                   k - First);
           return Local;
         }
       return nullptr;
@@ -11613,7 +11645,8 @@ struct COutlives {
 };
 } // namespace
 
-bool keptByEndingLocals(const LambdaExpr *Lambda, ASTContext &Context) {
+bool keptByEndingLocals(const LambdaExpr *Lambda, ASTContext &Context,
+                        EGivenWay Way) {
   if (!Lambda)
     return false;
   auto Kept = [&](const Expr *Object) {
@@ -11630,7 +11663,8 @@ bool keptByEndingLocals(const LambdaExpr *Lambda, ASTContext &Context) {
             astCache<COutlives>(Context).Of[Key] = bOutlive;
             return bOutlive;
           });
-        });
+        },
+        Way);
   };
   const CXXMethodDecl *Operator = returnedByClosureInPlace(Lambda, Context);
   if (!Operator)
@@ -11642,15 +11676,17 @@ bool keptByEndingLocals(const LambdaExpr *Lambda, ASTContext &Context) {
 }
 
 bool captureKeptByEndingLocals(const LambdaExpr *Lambda,
-                               const ValueDecl *Captured,
-                               ASTContext &Context) {
+                               const ValueDecl *Captured, ASTContext &Context,
+                               EGivenWay Way) {
   return Lambda && Captured &&
          localsHoldingClosure(
-             Lambda, Context, [&](llvm::ArrayRef<const VarDecl *> Holders) {
+             Lambda, Context,
+             [&](llvm::ArrayRef<const VarDecl *> Holders) {
                return llvm::all_of(Holders, [&](const VarDecl *Holder) {
                  return capturesOutlive(Lambda, Holder, Context, 0, Captured);
                });
-             });
+             },
+             Way);
 }
 
 std::optional<bool> localKeeperStays(const LambdaExpr *Lambda,
@@ -12121,6 +12157,8 @@ struct CInPlaceUse {
   const VarDecl *KeptBy = nullptr;
   /// The name given to it.
   const Expr *KeptAt = nullptr;
+  /// The locals that a copy of it can be put into beside that.
+  llvm::SmallVector<const VarDecl *, 1> Beside;
   /// The closures written in the body the name is declared in whose body or
   /// capture list the name is in, outermost first.
   llvm::SmallVector<const LambdaExpr *, 2> Within;
@@ -12177,7 +12215,8 @@ static bool assignedObject(const Expr *Name, ASTContext &Context) {
 /// lambda's call operator is followed into the template's pattern instead of
 /// its specializations.
 struct CInPlaceAnalyses {
-  llvm::DenseMap<const FunctionDecl *, CInPlaceOfFunction> Of[2];
+  /// By the way that closures are given to what keeps them, too.
+  llvm::DenseMap<const FunctionDecl *, CInPlaceOfFunction> Of[2][2];
 };
 } // namespace
 
@@ -12393,13 +12432,46 @@ static bool localsHolding(const VarDecl *Keeper, const Expr *Since,
   return true;
 }
 
+/// The locals that \p Targets, what a copy of a closure can be put into
+/// (localKeepingObject's pBeside), are told to be, added to \p Out; false when
+/// one isn't told, which counts as static.
+static bool targetLocals(llvm::ArrayRef<const Expr *> Targets,
+                         ASTContext &Context,
+                         llvm::SmallVectorImpl<const VarDecl *> &Out) {
+  return llvm::all_of(Targets, [&](const Expr *Target) {
+    llvm::SmallVector<const VarDecl *, 2> Locals;
+    bool bUntold = false;
+    if (!Target->isGLValue() && !Target->getType()->isPointerType())
+      return false;
+    designatedVariables(Target, Target->isGLValue(), Context, Locals, &bUntold);
+    if (bUntold || Locals.empty() ||
+        !llvm::all_of(Locals, [](const VarDecl *Each) {
+          return Each->hasLocalStorage();
+        }))
+      return false;
+    Out.append(Locals.begin(), Locals.end());
+    return true;
+  });
+}
+
 bool localsHoldingClosure(
     const Expr *Lambda, ASTContext &Context,
-    llvm::function_ref<bool(llvm::ArrayRef<const VarDecl *>)> Allowed) {
+    llvm::function_ref<bool(llvm::ArrayRef<const VarDecl *>)> Allowed,
+    EGivenWay Way) {
   bool bItself = false;
-  const VarDecl *Keeper = localKeepingObject(Lambda, Context, &bItself);
-  if (!Keeper || !bItself)
+  llvm::SmallVector<const Expr *, 1> Targets;
+  const VarDecl *Keeper =
+      localKeepingObject(Lambda, Context, &bItself, &Targets);
+  if (!Keeper || (!bItself && Way == EGivenWay::Itself))
     return false;
+  llvm::SmallVector<const VarDecl *, 1> Beside;
+  if (!targetLocals(Targets, Context, Beside))
+    return false;
+  for (const VarDecl *Each : Beside) {
+    llvm::SmallVector<const VarDecl *, 2> Locals;
+    if (!localsHolding(Each, nullptr, Context, Locals) || !Allowed(Locals))
+      return false;
+  }
   // (Whatever the order is, asked once for all the closures it is given; when
   // that isn't allowed, by what is done with it after this one.)
   struct CAtAnyTime {
@@ -12764,7 +12836,8 @@ static bool calledName(const Expr *Name, ASTContext &Context,
 /// Whether each closure written in \p Function is called in place: the
 /// greatest fixpoint of calledOnlyInPlace's rule over them all.
 static CInPlaceOfFunction inPlaceOf(const FunctionDecl *Function,
-                                    bool bPatterns, ASTContext &Context) {
+                                    bool bPatterns, EGivenWay Way,
+                                    ASTContext &Context) {
   TraversalKindScope AsIs(Context, TK_AsIs);
   // Every lambda expression of the body, the closures' bodies included: of a
   // generic lambda the specializations' bodies (the pattern's, dependent, has
@@ -12791,8 +12864,10 @@ static CInPlaceOfFunction inPlaceOf(const FunctionDecl *Function,
     /// The closure whose capture's initializer is being walked.
     const LambdaExpr *CaptureOf = nullptr;
     const FunctionDecl *Outer;
-    CWalk(ASTContext &Context, bool bPatterns, const FunctionDecl *Outer)
-        : Context(Context), bPatterns(bPatterns), Outer(Outer) {}
+    EGivenWay Way;
+    CWalk(ASTContext &Context, bool bPatterns, const FunctionDecl *Outer,
+          EGivenWay Way)
+        : Context(Context), bPatterns(bPatterns), Outer(Outer), Way(Way) {}
     bool shouldVisitImplicitCode() const { return true; }
     bool walkBody(const LambdaExpr *E, const FunctionDecl *Operator) {
       if (!Operator || !Operator->getBody())
@@ -12876,9 +12951,13 @@ static CInPlaceOfFunction inPlaceOf(const FunctionDecl *Function,
       if (!Use.bAccepted && givenToKeepingFunctionOfTemporary(E, Context))
         Use.bAccepted = true;
       bool bItself = false;
+      llvm::SmallVector<const Expr *, 1> Beside;
       if (!Use.bAccepted)
-        if (const VarDecl *Keeper = localKeepingObject(E, Context, &bItself);
-            Keeper && bItself) {
+        if (const VarDecl *Keeper =
+                localKeepingObject(E, Context, &bItself, &Beside);
+            Keeper &&
+            (bItself || (Way == EGivenWay::Any &&
+                         targetLocals(Beside, Context, Use.Beside)))) {
           Use.bAccepted = true;
           Use.KeptBy = Keeper;
           Use.KeptAt = E;
@@ -12921,7 +13000,7 @@ static CInPlaceOfFunction inPlaceOf(const FunctionDecl *Function,
   CInPlaceOfFunction Result;
   if (!Function->getBody())
     return Result;
-  CWalk Walk(Context, bPatterns, Function);
+  CWalk Walk(Context, bPatterns, Function, Way);
   Walk.walk();
   // How each is held, and the names of what holds it: the local, and its
   // call operator's explicit object parameter (the closure itself, in its
@@ -12941,9 +13020,12 @@ static CInPlaceOfFunction inPlaceOf(const FunctionDecl *Function,
                              Holder != EInPlaceHolder::GivenToResult;
     if (Holder == EInPlaceHolder::GivenToClosure)
       Result.GivenTo[Lambda] = calleeClosureVariable(Lambda, Context);
-    if (Holder == EInPlaceHolder::None)
-      if (const VarDecl *Keeper = localKeepingObject(Lambda, Context))
+    if (Holder == EInPlaceHolder::None) {
+      bool bItself = false;
+      if (const VarDecl *Keeper = localKeepingObject(Lambda, Context, &bItself);
+          Keeper && (bItself || Way == EGivenWay::Any))
         Result.KeptBy[Lambda] = Keeper;
+    }
     Result.Referred[Lambda] = Holder == EInPlaceHolder::GivenToResult;
     if (Holder == EInPlaceHolder::None ||
         Holder == EInPlaceHolder::GivenToResult ||
@@ -12993,7 +13075,7 @@ static CInPlaceOfFunction inPlaceOf(const FunctionDecl *Function,
       Result.InPlace[Given] = false;
   if (Names.empty())
     return Result;
-  CWalk Uses(Context, bPatterns, Function);
+  CWalk Uses(Context, bPatterns, Function, Way);
   Uses.Names = &Names;
   Uses.walk();
   // Each name: called or captured, in this body or in closures that are
@@ -13013,7 +13095,11 @@ static CInPlaceOfFunction inPlaceOf(const FunctionDecl *Function,
                    (!Use.KeptBy ||
                     (holderEndsBefore(Use.KeptBy, Held, Context) &&
                      holderStaysLocal(Use.KeptBy, Context, EHolds::Kept,
-                                      Use.KeptAt))) &&
+                                      Use.KeptAt) &&
+                     llvm::all_of(Use.Beside, [&](const VarDecl *Each) {
+                       return holderEndsBefore(Each, Held, Context) &&
+                              holderStaysLocal(Each, Context);
+                     }))) &&
                    llvm::none_of(Use.Within, [&](const LambdaExpr *Within) {
                      if (Result.InPlace.lookup(Within) ||
                          Result.Referred.lookup(Within))
@@ -13046,18 +13132,19 @@ static CInPlaceOfFunction inPlaceOf(const FunctionDecl *Function,
 
 /// The in-place analysis of the function \p Lambda is written in that has
 /// it (the specializations' walk first, then the patterns'), or null.
-static const CInPlaceOfFunction *inPlaceAnalysisOf(const LambdaExpr *Lambda,
-                                                   const FunctionDecl *Outer,
-                                                   ASTContext &Context) {
+static const CInPlaceOfFunction *
+inPlaceAnalysisOf(const LambdaExpr *Lambda, const FunctionDecl *Outer,
+                  ASTContext &Context, EGivenWay Way = EGivenWay::Itself) {
+  const unsigned iWay = static_cast<unsigned>(Way);
   // (A lambda of a generic lambda's pattern: the analysis that walks the
   // patterns.)
   for (const bool bPatterns : {false, true}) {
-    auto &Analyses = astCache<CInPlaceAnalyses>(Context).Of[bPatterns];
+    auto &Analyses = astCache<CInPlaceAnalyses>(Context).Of[iWay][bPatterns];
     auto It = Analyses.find(Outer);
     if (It == Analyses.end()) {
-      CInPlaceOfFunction Analysis = inPlaceOf(Outer, bPatterns, Context);
+      CInPlaceOfFunction Analysis = inPlaceOf(Outer, bPatterns, Way, Context);
       It = astCache<CInPlaceAnalyses>(Context)
-               .Of[bPatterns]
+               .Of[iWay][bPatterns]
                .try_emplace(Outer, std::move(Analysis))
                .first;
     }
@@ -13067,7 +13154,8 @@ static const CInPlaceOfFunction *inPlaceAnalysisOf(const LambdaExpr *Lambda,
   return nullptr;
 }
 
-bool calledOnlyInPlace(const LambdaExpr *Lambda, ASTContext &Context) {
+bool calledOnlyInPlace(const LambdaExpr *Lambda, ASTContext &Context,
+                       EGivenWay Way) {
   if (!Lambda)
     return false;
   // Called where it is written, given to a parameter that runs it in place,
@@ -13082,7 +13170,7 @@ bool calledOnlyInPlace(const LambdaExpr *Lambda, ASTContext &Context) {
            Holder == EInPlaceHolder::GivenInPlace;
   }
   const CInPlaceOfFunction *Analysis =
-      inPlaceAnalysisOf(Lambda, Outer, Context);
+      inPlaceAnalysisOf(Lambda, Outer, Context, Way);
   return Analysis && Analysis->InPlace.lookup(Lambda);
 }
 

@@ -22,8 +22,7 @@ void b11() { A11 A(1); auto &R = A->f_Access(); CQue Q; PUSH; } // W known false
 // CHECK-MESSAGES: :[[@LINE-1]]:57: warning: 'A' ends with its scope, but what a call gives back of it by{{.*}}
 void b12() { A11 A(1); auto &R = A->f_Access(); CQue Q; for (int i = 0; i < 3; ++i) { PUSH; while (Q.f_Pop()); } } // W known false until 7.2.1g: in a loop
 // CHECK-MESSAGES: :[[@LINE-1]]:87: warning: 'A' ends with its scope, but what a call gives back of it by{{.*}}
-void b13() { [&] { A11 A(1); auto &R = A->f_Access(); CQue Q; PUSH; }(); } // W known false until 7.2.1g, a holder of a closure's own, by trust in its undeclared destructor (the pushed head misses it, as it does where the destructor gives it out): in a closure in place
-// CHECK-MESSAGES: :[[@LINE-1]]:63: warning: 'A' ends with its scope, but what a call gives back of it by{{.*}}
+void b13() { [&] { A11 A(1); auto &R = A->f_Access(); CQue Q; PUSH; }(); } // C (R251 (b): it ends before what the closure refers to): in a closure in place
 void b14() { A11 A(1); auto &R = A->f_Access(); CQue Q; PUSH; (void)A->f_Look(); } // W known false until 7.2.1g: only looked at
 // CHECK-MESSAGES: :[[@LINE-1]]:57: warning: 'A' ends with its scope, but what a call gives back of it by{{.*}}
 void b15() { A11 A(1); CQue Q; Q.f_Push([&] { A->f_Access().f_Add(1); }); } // W known false until 7.2.1g: the owner itself
