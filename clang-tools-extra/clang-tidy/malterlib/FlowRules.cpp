@@ -5917,6 +5917,8 @@ static bool ownershipLeaves(const VarDecl *Owner, ASTContext &Context,
   return bLeaves;
 }
 
+static const ValueDecl *localCapturedVariable(const FieldDecl *Field);
+
 void CVerification::holderOfPlace(unsigned Id, CHolders &Into) {
   const CPlace &Place = Solver.place(Id);
   // A capture of a closure that this one, in place, returns: what the calls
@@ -6022,6 +6024,19 @@ void CVerification::holderOfPlace(unsigned Id, CHolders &Into) {
       if (const auto Closure = ClosurePlaces.find(static_cast<unsigned>(Up));
           Closure != ClosurePlaces.end()) {
         if (KeptLeavingClosures.contains(static_cast<unsigned>(Up))) {
+          // (Unless what this capture refers to ends after every local that
+          // holds the closure.)
+          const auto *Field =
+              !Each.Path.empty() && Each.Path.back().Kind == EStep::Field
+                  ? dyn_cast_or_null<FieldDecl>(Each.Path.back().Declaration)
+                  : nullptr;
+          if (Field &&
+              captureKeptByEndingLocals(
+                  lambdaOfClosure(Closure->second, Context),
+                  localCapturedVariable(Field), Context)) {
+            Into.bOwn = true;
+            return;
+          }
           Into.Within.push_back({-1, false});
           return;
         }
@@ -6136,8 +6151,6 @@ CVerification::pointerCalleeDeclaration(const CInstruction &Call) const {
     return definition(Of);
   });
 }
-
-static const ValueDecl *localCapturedVariable(const FieldDecl *Field);
 
 /// Whether \p Local is declared in a closure whose body is lowered where it is
 /// called in the body of \p Owner (through the closures between).

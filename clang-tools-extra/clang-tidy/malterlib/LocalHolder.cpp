@@ -2307,6 +2307,12 @@ struct CHolderWalk {
     return llvm::all_of(Parents, [&](const DynTypedNode &Each) {
       if (const auto *Variable = Each.get<VarDecl>())
         return initializedStays(Variable, E, What);
+      // (Of a node that the pattern and its instantiations share, only what
+      // those do with it: a generic closure's `List.f_Insert([&] {...})`.)
+      if (const auto *Pattern = Each.get<Expr>();
+          Pattern && Parents.size() > 1 &&
+          (Pattern->isInstantiationDependent() || isa<OverloadExpr>(Pattern)))
+        return true;
       if (const auto *Parent = Each.get<Stmt>())
         return staysIn(Parent, E, What);
       return false;

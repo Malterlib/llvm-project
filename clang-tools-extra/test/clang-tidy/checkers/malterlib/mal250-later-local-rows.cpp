@@ -65,16 +65,13 @@ struct CX { static CS *fs_Und(CS &_s); CInt *mp_pI; int m_n; void f_Me(int _n);
 // CHECK-MESSAGES: :[[@LINE-1]]:107: warning: 's' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a{{.*}}
 	TCFuture<int> f09(int _a) { TV<FF> v; { CS s; v.f_Insert([this, &s]() mutable { f_Me(s.f_Get()); }); } co_await fg_ParP(v, [&](auto &&_f) { _f(); }, true); co_return 0; } // W
 // CHECK-MESSAGES: :[[@LINE-1]]:67: warning: 's' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a{{.*}}
-	TCFuture<int> f10(int _a) { CS s; TV<FF> v; TV<CS *> Cur; v.f_Insert([this, Files = NMib::fg_Move(Cur), &s]() mutable { for (auto p : Files) p->f_Set(s.f_Get()); f_Me(1); }); co_await fg_ParN(v, [&](auto &&_f) { _f(); }, true); co_return 0; } // known, right: C the generation, N
-// CHECK-MESSAGES: :[[@LINE-1]]:107: warning: 's' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a{{.*}}
+	TCFuture<int> f10(int _a) { CS s; TV<FF> v; TV<CS *> Cur; v.f_Insert([this, Files = NMib::fg_Move(Cur), &s]() mutable { for (auto p : Files) p->f_Set(s.f_Get()); f_Me(1); }); co_await fg_ParN(v, [&](auto &&_f) { _f(); }, true); co_return 0; } // C the generation, N
 	TCFuture<int> f11(int _a) { TV<FF> v; { CS s; v.f_Insert([this, &s]() mutable { f_Me(s.f_Get()); }); } co_await fg_ParN(v, [&](auto &&_f) { _f(); }, true); co_return 0; } // W
 // CHECK-MESSAGES: :[[@LINE-1]]:67: warning: 's' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a{{.*}}
-	TCFuture<int> f12(int _a) { CS s; TV<FF> v; TV<CS *> Cur; v.f_Insert([this, Files = NMib::fg_Move(Cur), &s]() mutable { for (auto p : Files) p->f_Set(s.f_Get()); f_Me(1); }); co_await fg_ParI(v, [&](auto &&_f) { _f(); }, true); co_return 0; } // known, right: C the generation, I
-// CHECK-MESSAGES: :[[@LINE-1]]:107: warning: 's' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a{{.*}}
+	TCFuture<int> f12(int _a) { CS s; TV<FF> v; TV<CS *> Cur; v.f_Insert([this, Files = NMib::fg_Move(Cur), &s]() mutable { for (auto p : Files) p->f_Set(s.f_Get()); f_Me(1); }); co_await fg_ParI(v, [&](auto &&_f) { _f(); }, true); co_return 0; } // C the generation, I
 	TCFuture<int> f13(int _a) { TV<FF> v; { CS s; v.f_Insert([this, &s]() mutable { f_Me(s.f_Get()); }); } co_await fg_ParI(v, [&](auto &&_f) { _f(); }, true); co_return 0; } // W
 // CHECK-MESSAGES: :[[@LINE-1]]:67: warning: 's' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a{{.*}}
-	void f14(int _a) { CS s; TV<FF> v; TV<CS *> Cur; auto fA = [&](auto &&_x) { v.f_Insert([this, Files = NMib::fg_Move(Cur), &s]() mutable { for (auto p : Files) p->f_Set(s.f_Get()); f_Me(1); }); }; fA(1); for (auto &x : v) x(); } // known, right: C a moved list
-// CHECK-MESSAGES: :[[@LINE-1]]:125: warning: 's' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a{{.*}}
+	void f14(int _a) { CS s; TV<FF> v; TV<CS *> Cur; auto fA = [&](auto &&_x) { v.f_Insert([this, Files = NMib::fg_Move(Cur), &s]() mutable { for (auto p : Files) p->f_Set(s.f_Get()); f_Me(1); }); }; fA(1); for (auto &x : v) x(); } // C a moved list
 	void f15(int _a) { CS s; TV<FF> v; auto g = [&](CS const &_c) { s.f_Set(_c.f_Get()); }; TV<CS> L; for (auto &x : L) v.f_Insert([pS = &x, &g]() mutable { g(*pS); }); for (auto &x : v) x(); } // W an element of a list that is declared after the holder
 // CHECK-MESSAGES: :[[@LINE-1]]:47: warning: 's' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a{{.*}}
 // CHECK-MESSAGES: :[[@LINE-2]]:135: warning: 'L' ends with its scope, but what a call gives back of it by its declaration (a parameter decla{{.*}}

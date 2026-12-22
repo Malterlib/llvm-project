@@ -476,6 +476,12 @@ bool localsHoldingClosure(
 /// its calls.
 bool keptByEndingLocals(const LambdaExpr *Lambda, ASTContext &Context);
 
+/// The same of what \p Lambda refers to by its capture \p Captured alone: each
+/// capture is judged by itself, one that isn't told doesn't make the others
+/// leave.
+bool captureKeptByEndingLocals(const LambdaExpr *Lambda,
+                               const ValueDecl *Captured, ASTContext &Context);
+
 /// Whether the local shared owner \p Owner is proven to be the only one of what
 /// it owns, which then ends with its scope as a unique owner's does. Never yet
 /// (R234): other code can have a share of it.

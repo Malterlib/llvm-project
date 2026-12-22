@@ -11432,100 +11432,14 @@ static const VarDecl *owningLocal(const Expr *Value, bool bPlace,
              : nullptr;
 }
 
-/// Whether \p Value, a pointer or with \p bPlace an lvalue, that isn't told
-/// what it designates, can't designate a local that \p Outlives doesn't say yes
-/// to:
-/// what is read out of the object of a member function, of what is global or of
-/// what a parameter points to isn't one, and what a function gives that
-/// declares nothing can only be of what it is given: no local at all then, as
-/// one that owns something can give it up before it ends.
-static bool noLocalButOutliving(
-    const Expr *Value, bool bPlace, ASTContext &Context,
-    llvm::function_ref<bool(const VarDecl *)> Outlives, unsigned Depth = 0) {
-  if (!Value || Depth > 12)
-    return false;
-  Value = withoutKeeping(Value);
-  auto Again = [&](const Expr *Each, bool bEachPlace) {
-    return noLocalButOutliving(Each, bEachPlace, Context, Outlives, Depth + 1);
-  };
-  // (What is read out of memory that no local of this function is.)
-  auto NoLocal = [&](const Expr *Each, bool bEachPlace) {
-    return noLocalButOutliving(
-        Each, bEachPlace, Context, [](const VarDecl *) { return false; },
-        Depth + 1);
-  };
-  if (isa<CXXThisExpr, CXXNullPtrLiteralExpr, StringLiteral>(Value))
-    return true;
-  if (const auto *Name = dyn_cast<DeclRefExpr>(Value)) {
-    if (isa<FunctionDecl>(Name->getDecl()))
-      return true;
-    const auto *Variable = dyn_cast<VarDecl>(Name->getDecl());
-    if (!Variable)
-      return false;
-    const bool bReference = Variable->getType()->isReferenceType();
-    if (!Variable->hasLocalStorage())
-      return true;
-    if (bPlace && !bReference)
-      return Outlives(Variable);
-    // (Of the function itself: the caller's, unless it is given another.)
-    const auto *Of = dyn_cast<FunctionDecl>(Variable->getDeclContext());
-    const bool bCallers =
-        isa<ParmVarDecl>(Variable) && !(Of && isLambdaFunction(Of));
-    llvm::SmallVector<const Expr *, 4> Values;
-    heldValues(Variable, Value, Context, Values);
-    return (bCallers || !Values.empty()) &&
-           (bReference ? bPlace : Variable->getType()->isPointerType()) &&
-           llvm::all_of(Values, [&](const Expr *Each) {
-             return Again(Each, bReference);
-           });
-  }
-  if (const auto *Unary = dyn_cast<UnaryOperator>(Value)) {
-    if (Unary->getOpcode() == UO_AddrOf)
-      return Again(Unary->getSubExpr(), /*bEachPlace=*/true);
-    if (Unary->getOpcode() == UO_Deref)
-      return bPlace ? Again(Unary->getSubExpr(), /*bEachPlace=*/false)
-                    : NoLocal(Unary->getSubExpr(), /*bEachPlace=*/false);
-    return false;
-  }
-  if (const auto *Member = dyn_cast<MemberExpr>(Value)) {
-    if (!isa<FieldDecl>(Member->getMemberDecl()))
-      return false;
-    return bPlace && !Member->getMemberDecl()->getType()->isReferenceType()
-               ? Again(Member->getBase(), !Member->isArrow())
-               : NoLocal(Member->getBase(), !Member->isArrow());
-  }
-  const auto *Call = dyn_cast<CallExpr>(Value);
-  CClosureCall Through;
-  if (!Call || resultOfClosure(Call, Context, Through))
-    return false;
-  auto Given = [&](const Expr *Each) {
-    const QualType Type = Each->getType();
-    if (Type->isPointerType())
-      return Type->isFunctionPointerType() || NoLocal(Each, false);
-    if (!Each->isGLValue())
-      return !canReferBack(Type, Context);
-    // (A number given by reference isn't what a result of another type is
-    // of, R221.)
-    return Type->isArithmeticType() || Type->isEnumeralType() ||
-           NoLocal(Each, true);
-  };
-  const auto *Object = dyn_cast<CXXMemberCallExpr>(Call);
-  if (!Object && !Call->getDirectCallee())
-    return false;
-  return (!Object || NoLocal(Object->getImplicitObjectArgument(),
-                             !Object->getImplicitObjectArgument()
-                                  ->getType()
-                                  ->isPointerType())) &&
-         llvm::all_of(Call->arguments(), Given);
-}
-
 /// Whether everything the closure \p Lambda refers to by its captures ends
 /// after the local \p Keeper, by any name: a capture by reference or of a
 /// pointer, what it designates (designatedVariables); a copy of an object that
 /// can refer to others, a closure too, what those are. What isn't told counts
 /// as ending first.
 static bool capturesOutlive(const LambdaExpr *Lambda, const VarDecl *Keeper,
-                            ASTContext &Context, unsigned Depth = 0) {
+                            ASTContext &Context, unsigned Depth = 0,
+                            const ValueDecl *Only = nullptr) {
   if (Depth > 8)
     return false;
   auto VariableOutlives = [&](const VarDecl *Variable) {
@@ -11549,8 +11463,7 @@ static bool capturesOutlive(const LambdaExpr *Lambda, const VarDecl *Keeper,
                         /*pPointedTo=*/nullptr, &bPart);
     // (A part that a function gives can end before what it is of.)
     bUntold |= bPart;
-    return (bOnlyTold || !bUntold ||
-            noLocalButOutliving(Value, bPlace, Context, VariableOutlives)) &&
+    return (bOnlyTold || !bUntold) &&
            llvm::all_of(Designated, [&](const VarDecl *Variable) {
              // (A pointer parameter pointed elsewhere designates more than
              // what the caller gave.)
@@ -11600,7 +11513,8 @@ static bool capturesOutlive(const LambdaExpr *Lambda, const VarDecl *Keeper,
   auto Initializer = Lambda->capture_init_begin();
   for (const LambdaCapture &Each : Lambda->captures()) {
     const Expr *Value = *Initializer++;
-    if (Each.capturesThis() || Each.capturesVLAType())
+    if (Each.capturesThis() || Each.capturesVLAType() ||
+        (Only && (!Each.capturesVariable() || Each.getCapturedVar() != Only)))
       continue;
     if (!Value || !Each.capturesVariable())
       return false;
@@ -11707,6 +11621,18 @@ bool keptByEndingLocals(const LambdaExpr *Lambda, ASTContext &Context) {
   return !Calls.empty() && llvm::all_of(Calls, [&](const CClosureCall &Each) {
     return Each.Site && Kept(Each.Site);
   });
+}
+
+bool captureKeptByEndingLocals(const LambdaExpr *Lambda,
+                               const ValueDecl *Captured,
+                               ASTContext &Context) {
+  return Lambda && Captured &&
+         localsHoldingClosure(
+             Lambda, Context, [&](llvm::ArrayRef<const VarDecl *> Holders) {
+               return llvm::all_of(Holders, [&](const VarDecl *Holder) {
+                 return capturesOutlive(Lambda, Holder, Context, 0, Captured);
+               });
+             });
 }
 
 std::optional<bool> localKeeperStays(const LambdaExpr *Lambda,

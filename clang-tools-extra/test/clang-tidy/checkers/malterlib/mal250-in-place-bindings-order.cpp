@@ -22,9 +22,8 @@ void f_c4() { CVec C; CD L; CVec C2; C2.f_Insert([&] { (void)L; }); C = C2; } //
 // CHECK-MESSAGES: :[[@LINE-1]]:51: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that c{{.*}}
 void f_c5() { CD L; CVec C; auto fIns = [&] { CVec C2; C2.f_Insert([&] { (void)L; }); C = C2; }; fIns(); g_Vec = C; } // W it leaves later
 // CHECK-MESSAGES: :[[@LINE-1]]:69: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that c{{.*}}
-void f_c6() { CD L; CVec C; auto fIns = [&] { CD M; CVec C2; C2.f_Insert([&] { (void)L; (void)M; }); C = C2; }; fIns(); } // W M ends with the closure's body
-// CHECK-MESSAGES: :[[@LINE-1]]:75: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that c{{.*}}
-// CHECK-MESSAGES: :[[@LINE-2]]:75: warning: 'M' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that c{{.*}}
+void f_c6() { CD L; CVec C; auto fIns = [&] { CD M; CVec C2; C2.f_Insert([&] { (void)L; (void)M; }); C = C2; }; fIns(); } // W M ends with the closure's body; L ends after C
+// CHECK-MESSAGES: :[[@LINE-1]]:75: warning: 'M' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that c{{.*}}
 void f_c7(CVec &o_C) { CD L; CVec C2; C2.f_Insert([&] { (void)L; }); o_C = C2; } // W
 // CHECK-MESSAGES: :[[@LINE-1]]:52: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that c{{.*}}
 void f_c8() { CD const *p = nullptr; { CD L; CVec C; auto fIns = [&] { CVec C2; C2.f_Insert([=] { fg_UseP(p); }); C = C2; }; fIns(); } } // C
