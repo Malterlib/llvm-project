@@ -38,8 +38,7 @@ void *a22() { umint n = 1; void *p = fg_V(n); return p; } // C by a local
 void a23() { umint n = 1; g_p = fg_V(n); } // C kept
 void *a24() { umint n = 1; return fg_T(n); } // C a template
 std::byte *a25() { umint n = 1; return fg_By(n); } // C
-void *a26() { CBlock b; return fg_V(reinterpret_cast<umint &>(b)); } // C|W not a whole number
-// CHECK-MESSAGES-ON: :[[@LINE-1]]:32: warning: 'b' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that c{{.*}}
+void *a26() { CBlock b; return fg_V(reinterpret_cast<umint &>(b)); } // C a number by its reference, whatever it is a part of (as on the pushed head)
 void *a27() { umint n = 1; umint &r = n; return fg_V(r); } // C by a name
 void *a28() { umint n = 1; auto l = [&] { return fg_V(n); }; return l(); } // C|W known (right: C|C) in a closure
 // CHECK-MESSAGES-ON: :[[@LINE-1]]:69: warning: 'l' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that c{{.*}}

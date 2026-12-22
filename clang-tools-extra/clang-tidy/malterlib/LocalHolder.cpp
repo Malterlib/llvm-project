@@ -107,6 +107,8 @@ bool canHoldKept(QualType Type, const ASTContext &Context,
   Type = Type.getNonReferenceType().getCanonicalType();
   while (const ArrayType *Array = Type->getAsArrayTypeUnsafe())
     Type = Array->getElementType().getCanonicalType();
+  if (const auto *Atomic = Type->getAs<AtomicType>())
+    Type = Atomic->getValueType().getCanonicalType();
   if (Type->isPointerType()) {
     const QualType Pointee = Type->getPointeeType();
     return !Pointee->isFunctionType() &&
@@ -682,6 +684,33 @@ struct CHolderWalk {
         CopiedInto->truncate(nCopied);
       return true;
     });
+  }
+
+  /// Whether \p E can be evaluated more than once for one holder: it is in a
+  /// loop, below a label or in a closure that the holder is declared around.
+  bool madeAgain(const Expr *E) const {
+    DynTypedNode Node = DynTypedNode::create(*E);
+    for (int Depth = 0; Depth < 1024; ++Depth) {
+      if (Node.get<ForStmt>() || Node.get<WhileStmt>() || Node.get<DoStmt>() ||
+          Node.get<CXXForRangeStmt>() || Node.get<LabelStmt>() ||
+          Node.get<LambdaExpr>() || Node.get<BlockExpr>())
+        return true;
+      if (const auto *Block = Node.get<CompoundStmt>())
+        if (llvm::any_of(Block->body(), [&](const Stmt *Each) {
+              const auto *Declares = dyn_cast<DeclStmt>(Each);
+              return Declares &&
+                     llvm::is_contained(Declares->decls(), Holder);
+            }))
+          // (A label in the holder's own block can be gone back to.)
+          return llvm::any_of(Block->body(), [](const Stmt *Each) {
+            return isa<LabelStmt>(Each);
+          });
+      const auto Parents = parentsOf(Context, Node);
+      if (Parents.empty())
+        return true;
+      Node = Parents[0];
+    }
+    return true;
   }
 
   /// Whether \p E is written in \p Around.
@@ -1422,6 +1451,8 @@ struct CHolderWalk {
   ETakes takes(QualType Type, bool bExact, bool bChangeable, bool bCalled,
                llvm::SmallPtrSetImpl<const CXXRecordDecl *> &Asked) const {
     Type = QualType(Type->getBaseElementTypeUnsafe(), 0);
+    if (const auto *Atomic = Type->getAs<AtomicType>())
+      Type = Atomic->getValueType();
     if (Type->isDependentType())
       return ETakes::Untold;
     if (Type->isVoidType())
@@ -1928,7 +1959,7 @@ struct CHolderWalk {
       bool bKeeps = false;
       for (unsigned i = Offset; i < Operands.size(); ++i)
         bKeeps |= i != iOperand && keepsValueOf(Callee, i - Offset);
-      if (!bKeeps)
+      if (!bKeeps || madeAgain(Made))
         return false;
       const auto Names = pNames->find(Holder);
       return Names != pNames->end() &&
@@ -1992,8 +2023,8 @@ struct CHolderWalk {
           return over();
         continue;
       }
-      if (!receiverStays(Operands[i],
-                         Other.isNull() ? Operands[i]->getType() : Other))
+      if (!besideStays(Operands[i],
+                       Other.isNull() ? Operands[i]->getType() : Other))
         return false;
     }
     // (Nor can what it is given keep its address.)

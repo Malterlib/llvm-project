@@ -48,6 +48,6 @@ void g09(DMibNotGivenBack CKey3 &_k) { fg_KeepA(_k.f_Get()); } // W what its own
 // CHECK-MESSAGES: :[[@LINE-1]]:49: warning: 'g09' is declared not to give back what '_k' is given (DMibNotGivenBack), but here it may store that argument, a part of {{.*}}
 void g10(DMibNotGivenBack CKey3 &_k) { _k.f_Look(); } // C its own function
 void g11(DMibNotGivenBack CKey3 &_k) { _k.f_Reg(&_k.m_Plain); } // W a part of it given to itself: not told; reported at the pushed head too
-// CHECK-MESSAGES: :[[@LINE-1]]:40: warning: 'g11' is declared not to give back what '_k' is given (DMibNotGivenBack), but here it may store that argument, a part of {{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:49: warning: 'g11' is declared not to give back what '_k' is given (DMibNotGivenBack), but here it may store that argument, a part of {{.*}}
 void g12(DMibNotGivenBack CKey3 &_k, CKey3 &_o) { _o.f_Reg(&_k.m_Plain); } // W to another
 // CHECK-MESSAGES: :[[@LINE-1]]:60: warning: 'g12' is declared not to give back what '_k' is given (DMibNotGivenBack), but here it may store that argument, a part of {{.*}}

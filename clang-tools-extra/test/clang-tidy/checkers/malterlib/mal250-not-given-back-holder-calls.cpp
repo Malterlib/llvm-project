@@ -36,7 +36,7 @@ int t10(DMibNotGivenBack CKey &_k) { g_pPl = _k.f_GetP(); return 0; } // W a poi
 int t11(DMibNotGivenBack CKey &_k) { g_V.f_Get(); CKey c; c.f_Out(_k.m_pPtr); return 0; } // W given to another's function
 // CHECK-MESSAGES: :[[@LINE-1]]:67: warning: 't11' is declared not to give back what '_k' is given (DMibNotGivenBack), but here it may store that argument, a part of {{.*}}
 int t12(DMibNotGivenBack CKey &_k) { _k.f_Out(&_k.m_Plain); return 0; } // W as at the pushed head: not told
-// CHECK-MESSAGES: :[[@LINE-1]]:38: warning: 't12' is declared not to give back what '_k' is given (DMibNotGivenBack), but here it may store that argument, a part of {{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:47: warning: 't12' is declared not to give back what '_k' is given (DMibNotGivenBack), but here it may store that argument, a part of {{.*}}
 int t13(DMibNotGivenBack CKey &_k) { CKey &r = _k; g_pH = new CPlH(r.f_GetH()); return 0; } // W by another name
 // CHECK-MESSAGES: :[[@LINE-1]]:68: warning: 't13' is declared not to give back what '_k' is given (DMibNotGivenBack), but here it may store that argument, a part of {{.*}}
 int t14(DMibNotGivenBack CKey &_k) { g_pHM = new CHM(_k.f_GetH()); return 0; } // W given to a constructor
