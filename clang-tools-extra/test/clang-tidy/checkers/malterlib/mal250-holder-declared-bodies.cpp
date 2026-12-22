@@ -32,7 +32,8 @@ CFo &b09(DMibNotGivenBack CV &_x) { return _x.m_f; } // W
 int b10(DMibNotGivenBack CV &_x) { g_f = _x.f_Get(); return 0; } // W a getter's result
 // CHECK-MESSAGES: :[[@LINE-1]]:42: warning: 'b10' is declared not to give back what '_x' is given (DMibNotGivenBack), but here it may store that argument, a part of {{.*}}
 int b11(DMibNotGivenBack CV &_x) { g_f = *_x.f_Ptr(); return 0; } // W
-// CHECK-MESSAGES: :[[@LINE-1]]:43: warning: 'b11' is declared not to give back what '_x' is given (DMibNotGivenBack), but here it may store that argument, a part of {{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:42: warning: 'b11' is declared not to give back what '_x' is given (DMibNotGivenBack), but here it may store that argument, a part of {{.*}}
+// CHECK-MESSAGES: :[[@LINE-2]]:43: warning: 'b11' is declared not to give back what '_x' is given (DMibNotGivenBack), but here it may store that argument, a part of {{.*}}
 int b12(DMibNotGivenBack CV &_x, CV &_o) { _o = _x; return 0; } // W another parameter
 // CHECK-MESSAGES: :[[@LINE-1]]:44: warning: 'b12' is declared not to give back what '_x' is given (DMibNotGivenBack), but here it may store that argument, a part of {{.*}}
 int b13(DMibNotGivenBack CV *_p) { g_V = *_p; return 0; } // W a pointer

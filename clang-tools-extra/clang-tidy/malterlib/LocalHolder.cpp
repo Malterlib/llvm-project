@@ -1386,12 +1386,18 @@ struct CHolderWalk {
 
   /// Whether the parameter \p i of \p Callee, of type \p Parameter and declared
   /// to keep what it is given, keeps the address of what is \p What of the
-  /// holder, not a value of it.
-  static bool addressKept(const FunctionDecl *Callee, unsigned i,
-                          QualType Parameter, EWhat What) {
-    return What == EWhat::Address ||
-           (What == EWhat::Object && Parameter->isLValueReferenceType() &&
-            keepsArgumentItself(Callee, i) && !keepsCopyOfArgument(Callee, i));
+  /// holder, not a value of it. (Of a shared owner to const it is a share of
+  /// what that owns, which its address leads to as well.)
+  bool addressKept(const FunctionDecl *Callee, unsigned i, QualType Parameter,
+                   EWhat What) const {
+    if (What == EWhat::Address)
+      return true;
+    if (What != EWhat::Object || !Parameter->isLValueReferenceType() ||
+        !keepsArgumentItself(Callee, i) || keepsCopyOfArgument(Callee, i))
+      return false;
+    const QualType Referent = Parameter->getPointeeType();
+    return !(Referent.isConstQualified() &&
+             ownerKindOf(Referent, Context) == EOwnerKind::Shared);
   }
 
   /// Whether what \p Callee, called or constructing by \p Made, is given as
