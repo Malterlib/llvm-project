@@ -3058,12 +3058,27 @@ public:
   /// of pointers declared DMibStaticStorage, is an array declared so, or one
   /// made for the call each element of which is proven.
   bool arrayProven(const COperand &Operand, CState &S);
+  /// A place and the steps from it that are asked about, as a key.
+  using CConstantAsk =
+      std::pair<unsigned, std::vector<std::tuple<int, const void *, int>>>;
+  using CConstantAsks = std::set<CConstantAsk>;
+  static CConstantAsk constantAsk(unsigned Place, llvm::ArrayRef<CStep> Suffix) {
+    CConstantAsk Ask{Place, {}};
+    for (const CStep &Step : Suffix)
+      Ask.second.push_back(
+          {static_cast<int>(Step.Kind), Step.Declaration, Step.Index});
+    return Ask;
+  }
   /// Whether \p Pointer is a pointer to an element of an array of pointers
   /// declared DMibStaticStorage: its address, one stepped, or a local each of
   /// whose stores is one.
-  bool pointsIntoArray(const COperand &Pointer, llvm::DenseSet<unsigned> &Seen);
+  /// \p Suffix: what is asked of what it points to, the steps from there
+  /// (`t.m_a` of a reference or pointer `t`); which element it points to isn't
+  /// told, as a pointer can be stepped.
+  bool pointsIntoArray(const COperand &Pointer, CConstantAsks &Seen,
+                       llvm::ArrayRef<CStep> Suffix = {});
   /// The locals decided by it (one is a local assumed so on the way).
-  llvm::DenseMap<unsigned, bool> ArrayPointers;
+  std::map<CConstantAsk, bool> ArrayPointers;
   /// Fills, once, ArrayStores: what is stored into the elements of each local
   /// or temporary array; and ArraysTakenAt: where something else names one than
   /// loads and stores of its elements and calls it is only lent to.
@@ -3097,12 +3112,16 @@ public:
   /// Whether \p Place is a constant of static storage, or a member or element
   /// of one, each pointer in it static or null by its initializer (R133): a
   /// variable that is a pointer, an array of pointers, an array of such arrays.
-  bool constantAt(unsigned Place);
-  llvm::DenseMap<unsigned, bool> Constants;
+  /// \p Suffix: the steps from the place to what is asked about; \p bAnyElement:
+  /// where the place is an element, any of the array's.
+  bool constantAt(unsigned Place, llvm::ArrayRef<CStep> Suffix,
+                  bool bAnyElement);
+  std::map<CConstantAsk, bool> Constants;
   /// Whether \p Designated designates such a constant, or an array of pointers
   /// declared DMibStaticStorage or an element of one, on every way: also by a
   /// conditional, an element of it, or a pointer to it (pointsIntoArray).
-  bool inConstant(const COperand &Designated, llvm::DenseSet<unsigned> &Seen);
+  bool inConstant(const COperand &Designated, CConstantAsks &Seen,
+                  llvm::ArrayRef<CStep> Suffix = {}, bool bAnyElement = false);
   /// Whether every declaration the place operand \p Operand names carries
   /// \p Annotation (a slot a reference to an annotated slot may be bound to).
   bool slotsCarry(const COperand &Operand, EAnnotation Annotation) const;
@@ -3693,44 +3712,51 @@ CVerification::localMovedArgument(const COperand &Operand) const {
 }
 
 bool CVerification::pointsIntoArray(const COperand &Pointer,
-                                    llvm::DenseSet<unsigned> &Seen) {
+                                    CConstantAsks &Seen,
+                                    llvm::ArrayRef<CStep> Suffix) {
   if (Pointer.Kind == EOperand::Address)
-    return inConstant(Pointer, Seen);
+    return inConstant(Pointer, Seen, Suffix, /*bAnyElement=*/true);
   const CInstruction *Made = definition(Pointer);
   if (!Made)
     return false;
   switch (Made->Op) {
   case EOp::Addr:
-    return inConstant(Made->Target, Seen);
+    return inConstant(Made->Target, Seen, Suffix, /*bAnyElement=*/true);
   case EOp::PtrAdd:
-    return pointsIntoArray(Made->Operands[0], Seen);
+    return pointsIntoArray(Made->Operands[0], Seen, Suffix);
   case EOp::Pointer:
+    if (static_cast<EPointer>(Made->Kind) == EPointer::Base) {
+      llvm::SmallVector<CStep, 4> Steps{{EStep::Base, Made->Declaration, -1}};
+      Steps.append(Suffix.begin(), Suffix.end());
+      return pointsIntoArray(Made->Operands[0], Seen, Steps);
+    }
     return static_cast<EPointer>(Made->Kind) == EPointer::Const &&
-           pointsIntoArray(Made->Operands[0], Seen);
+           pointsIntoArray(Made->Operands[0], Seen, Suffix);
   case EOp::Load: {
     // A local only its stores change, each into such an array (one met again
     // adds nothing).
     if (Made->Target.Kind != EOperand::Place ||
         !valueCandidate(Made->Target.Id))
       return false;
-    if (const auto Found = ArrayPointers.find(Made->Target.Id);
+    const CConstantAsk Ask = constantAsk(Made->Target.Id, Suffix);
+    if (const auto Found = ArrayPointers.find(Ask);
         Found != ArrayPointers.end())
       return Found->second;
     const bool bFirst = Seen.empty();
-    if (!Seen.insert(Made->Target.Id).second)
+    if (!Seen.insert(Ask).second)
       return true;
     const auto Stored = StoresInto.find(Made->Target.Id);
     const bool bPoints =
         Stored != StoresInto.end() && !Stored->second.empty() &&
         llvm::all_of(Stored->second, [&](const COperand &Each) {
-          return pointsIntoArray(Each, Seen);
+          return pointsIntoArray(Each, Seen, Suffix);
         });
     // (What isn't one under the assumption isn't; what is, once the first
     // asked is.)
     if (!bPoints)
-      ArrayPointers[Made->Target.Id] = false;
+      ArrayPointers[Ask] = false;
     else if (bFirst)
-      for (const unsigned Each : Seen)
+      for (const CConstantAsk &Each : Seen)
         ArrayPointers[Each] = true;
     return bPoints;
   }
@@ -3747,13 +3773,13 @@ bool CVerification::loadProven(const COperand &Designated, CState &S,
   if (const CInstruction *Made = definition(Designated);
       Made && Made->Op == EOp::Deref &&
       hasRow(Rows, EAnnotation::StaticStorage, ECell::Source, ESite::Load)) {
-    llvm::DenseSet<unsigned> Locals;
+    CConstantAsks Locals;
     if (pointsIntoArray(Made->Target, Locals))
       return true;
   }
   // A constant one, or a constant pointer, by its initializer.
   if (hasRow(Rows, EAnnotation::StaticStorage, ECell::Source, ESite::Load)) {
-    llvm::DenseSet<unsigned> Locals;
+    CConstantAsks Locals;
     if (inConstant(Designated, Locals) && givenValue(Designated, S))
       return true;
   }
@@ -4514,41 +4540,76 @@ static bool pointsToStatic(const APValue &Value) {
   return isa_and_nonnull<StringLiteral, PredefinedExpr>(Written);
 }
 
-/// What \p Path names of the constant \p Value, an object of class or array
-/// type, whether each pointer in it is static or null (pointsToStatic); of an
-/// element at an index not known, each of them. A member that can change or
-/// refers on tells nothing.
-static bool pointsToStatic(const APValue &Value, llvm::ArrayRef<CStep> Path) {
+/// What \p Path names of the constant \p Value, an object of \p Type, whether
+/// each pointer in it is static or null (pointsToStatic); of an element at an
+/// index not known, each of them. A member that can change or refers on tells
+/// nothing. (No kind of step is left to a default.)
+static bool pointsToStatic(const APValue &Value, QualType Type,
+                           llvm::ArrayRef<CStep> Path) {
   if (Path.empty())
     return pointsToStatic(Value);
+  if (Type.isNull())
+    return false;
   const CStep &Step = Path.front();
+  const auto *Class = Type->getAsCXXRecordDecl();
+  Class = Class && Class->hasDefinition() ? Class->getDefinition() : nullptr;
+  // What \p Path asks of the base of the object that is, or derives from,
+  // \p Named: named on the object only when that base occurs once in it.
+  auto InBase = [&](const CXXRecordDecl *Named, llvm::ArrayRef<CStep> Rest) {
+    if (!Class || !Named || !Value.isStruct() || Class->getNumVBases())
+      return false;
+    unsigned iBase = 0;
+    for (const CXXBaseSpecifier &Base : Class->bases()) {
+      const auto *Of = Base.getType()->getAsCXXRecordDecl();
+      if (Of && Of->hasDefinition() && iBase < Value.getStructNumBases() &&
+          (Of->getCanonicalDecl() == Named->getCanonicalDecl() ||
+           Of->isDerivedFrom(Named)))
+        return uniqueBase(Class, Named) &&
+               pointsToStatic(Value.getStructBase(iBase), Base.getType(), Rest);
+      ++iBase;
+    }
+    return false;
+  };
   switch (Step.Kind) {
   case EStep::Element: {
-    if (!Value.isArray())
+    const auto *Array = Type->getAsArrayTypeUnsafe();
+    if (!Value.isArray() || !Array)
       return false;
+    const QualType Element = Array->getElementType();
     const unsigned nInitialized = Value.getArrayInitializedElts();
     if (Step.Index >= 0 && static_cast<unsigned>(Step.Index) < nInitialized)
-      return pointsToStatic(Value.getArrayInitializedElt(Step.Index),
+      return pointsToStatic(Value.getArrayInitializedElt(Step.Index), Element,
                             Path.drop_front());
     if (Step.Index < 0)
       for (unsigned i = 0; i < nInitialized; ++i)
-        if (!pointsToStatic(Value.getArrayInitializedElt(i),
+        if (!pointsToStatic(Value.getArrayInitializedElt(i), Element,
                             Path.drop_front()))
           return false;
     return !Value.hasArrayFiller() ||
-           pointsToStatic(Value.getArrayFiller(), Path.drop_front());
+           pointsToStatic(Value.getArrayFiller(), Element, Path.drop_front());
   }
   case EStep::Field: {
     const auto *Field = dyn_cast_or_null<FieldDecl>(Step.Declaration);
-    if (!Field || !Value.isStruct() || Field->isMutable() ||
+    if (!Field || !Class || !Value.isStruct() || Field->isMutable() ||
         Field->getType()->isReferenceType() ||
-        Field->getType().isVolatileQualified() ||
-        Field->getFieldIndex() >= Value.getStructNumFields())
+        Field->getType().isVolatileQualified())
+      return false;
+    const auto *Of = dyn_cast<CXXRecordDecl>(Field->getParent());
+    if (!Of || Of->getCanonicalDecl() != Class->getCanonicalDecl())
+      return InBase(Of, Path);
+    if (Field->getFieldIndex() >= Value.getStructNumFields())
       return false;
     return pointsToStatic(Value.getStructField(Field->getFieldIndex()),
-                          Path.drop_front());
+                          Field->getType(), Path.drop_front());
   }
-  case EStep::Base:
+  case EStep::Base: {
+    const auto *Named = dyn_cast_or_null<CXXRecordDecl>(Step.Declaration);
+    // (A base of the base it is seen as already.)
+    if (Class && Named && Class->getCanonicalDecl() == Named->getCanonicalDecl())
+      return pointsToStatic(Value, Type, Path.drop_front());
+    // (Asked of the base found, which is the one named or derives from it.)
+    return InBase(Named, Path);
+  }
   case EStep::Deref:
   case EStep::Any:
     return false;
@@ -4556,20 +4617,30 @@ static bool pointsToStatic(const APValue &Value, llvm::ArrayRef<CStep> Path) {
   return false;
 }
 
-bool CVerification::constantAt(unsigned Place) {
-  const auto [It, bNew] = Constants.try_emplace(Place, false);
-  if (!bNew)
-    return It->second;
+bool CVerification::constantAt(unsigned Place, llvm::ArrayRef<CStep> Suffix,
+                               bool bAnyElement) {
   const CPlace &Made = Solver.place(Place);
   const auto *Variable = Made.Root == ERoot::Global
                              ? dyn_cast_or_null<VarDecl>(Made.anchorDecl())
                              : nullptr;
   if (!Variable)
     return false;
+  llvm::SmallVector<CStep, 4> Path(Made.Path.begin(), Made.Path.end());
+  if (bAnyElement && !Path.empty() && Path.back().Kind == EStep::Element)
+    Path.back().Index = -1;
+  Path.append(Suffix.begin(), Suffix.end());
+  unsigned Root = Place;
+  while (Solver.parentOf(Root) >= 0)
+    Root = static_cast<unsigned>(Solver.parentOf(Root));
+  const CConstantAsk Ask = constantAsk(Root, Path);
+  const auto [It, bNew] = Constants.try_emplace(Ask, false);
+  if (!bNew)
+    return It->second;
   // (A pointer that is itself a member not declared so is no proof, 6.1.3: only
   // an array of them is, and its elements.)
-  if (!Made.Path.empty() && Made.Path.back().Kind == EStep::Field &&
-      !cast<FieldDecl>(Made.Path.back().Declaration)->getType()->isArrayType())
+  if (!Path.empty() && Path.back().Kind == EStep::Field &&
+      !(isa_and_nonnull<FieldDecl>(Path.back().Declaration) &&
+        cast<FieldDecl>(Path.back().Declaration)->getType()->isArrayType()))
     return false;
   // (A weak one: another definition can take its place.)
   const QualType Element = Context.getBaseElementType(Variable->getType());
@@ -4581,45 +4652,85 @@ bool CVerification::constantAt(unsigned Place) {
       !Init || Init->isValueDependent())
     return false;
   const APValue *Value = Defined->evaluateValue();
-  return Constants[Place] = Value && pointsToStatic(*Value, Made.Path);
+  return Constants[Ask] =
+             Value && pointsToStatic(*Value, Defined->getType(), Path);
 }
 
-bool CVerification::inConstant(const COperand &Designated,
-                               llvm::DenseSet<unsigned> &Seen) {
+bool CVerification::inConstant(const COperand &Designated, CConstantAsks &Seen,
+                               llvm::ArrayRef<CStep> Suffix, bool bAnyElement) {
+  const bool bElement = llvm::all_of(Suffix, [](const CStep &Step) {
+    return Step.Kind == EStep::Element;
+  });
   if (Designated.Kind == EOperand::Place ||
       Designated.Kind == EOperand::Address)
-    return staticArrayOf(Solver.place(Designated.Id)) ||
-           constantAt(Designated.Id);
+    return (bElement && staticArrayOf(Solver.place(Designated.Id))) ||
+           constantAt(Designated.Id, Suffix, bAnyElement);
   if (Designated.Kind != EOperand::Register)
     return false;
-  llvm::SmallVector<const Decl *, 2> Named;
-  Solver.namedDeclarations(Designated, Named);
-  if (!Named.empty() && llvm::all_of(Named, [](const Decl *Declared) {
-        return staticStorageArray(Declared);
-      }))
-    return true;
+  if (bElement) {
+    llvm::SmallVector<const Decl *, 2> Named;
+    Solver.namedDeclarations(Designated, Named);
+    if (!Named.empty() && llvm::all_of(Named, [](const Decl *Declared) {
+          return staticStorageArray(Declared);
+        }))
+      return true;
+  }
   const auto It = Definitions.find(Designated.Id);
-  return It != Definitions.end() && !It->second.empty() &&
-         llvm::all_of(It->second, [&](const auto &At) {
-           const CInstruction &Made =
-               IR.Blocks[At.first].Instructions[At.second];
-           switch (Made.Op) {
-           case EOp::Element:
-             return inConstant(Made.Target, Seen);
-           case EOp::Deref:
-             return pointsIntoArray(Made.Target, Seen);
-           case EOp::Addr:
-             return inConstant(Made.Target, Seen);
-           case EOp::Move:
-             return llvm::all_of(Made.Operands, [&](const COperand &Arm) {
-               return inConstant(Arm, Seen);
-             });
-           case EOp::Load:
-             return pointsIntoArray(Designated, Seen);
-           default:
-             return false;
-           }
-         });
+  if (It == Definitions.end() || It->second.empty())
+    return false;
+  // The step a register is made by, before those asked about.
+  auto Stepped = [&](const CInstruction &Made, EStep Kind, int Index) {
+    llvm::SmallVector<CStep, 4> Steps{{Kind, Made.Declaration, Index}};
+    Steps.append(Suffix.begin(), Suffix.end());
+    return inConstant(Made.Target, Seen, Steps);
+  };
+  return llvm::all_of(It->second, [&](const auto &At) {
+    const CInstruction &Made = IR.Blocks[At.first].Instructions[At.second];
+    switch (Made.Op) {
+    case EOp::Element:
+      return Stepped(Made, EStep::Element, bAnyElement ? -1 : Made.Index);
+    case EOp::Field:
+      return Stepped(Made, EStep::Field, -1);
+    case EOp::Base:
+      return Stepped(Made, EStep::Base, -1);
+    case EOp::Deref:
+      return pointsIntoArray(Made.Target, Seen, Suffix);
+    case EOp::Addr:
+      return inConstant(Made.Target, Seen, Suffix, bAnyElement);
+    case EOp::Move:
+      return llvm::all_of(Made.Operands, [&](const COperand &Arm) {
+        return inConstant(Arm, Seen, Suffix, bAnyElement);
+      });
+    // (What a reference holds.)
+    case EOp::Load:
+      return pointsIntoArray(Designated, Seen, Suffix);
+    case EOp::Store:
+    case EOp::Call:
+    case EOp::Construct:
+    case EOp::Pointer:
+    case EOp::PtrAdd:
+    case EOp::Compute:
+    case EOp::MkClosure:
+    case EOp::Suspend:
+    case EOp::Ret:
+    case EOp::Coret:
+    case EOp::RampRet:
+    case EOp::Throw:
+    case EOp::InitDone:
+    case EOp::Decl:
+    case EOp::Ends:
+    case EOp::Unwound:
+    case EOp::EndLife:
+    case EOp::Param:
+    case EOp::CatchParam:
+    case EOp::FormFn:
+    case EOp::Default:
+    case EOp::Point:
+    case EOp::Unknown:
+      return false;
+    }
+    return false;
+  });
 }
 
 void CVerification::indexLocalArrays() {
@@ -4724,14 +4835,28 @@ bool CVerification::arrayTakenBefore(unsigned Array) {
   llvm::BitVector &After = Found->second;
   if (bNew) {
     After.resize(IR.Blocks.size());
+    // (Not past its end: one made anew in the next round is another.)
+    auto Ends = [&](unsigned Block, unsigned Index) {
+      const auto &Made = IR.Blocks[Block].Instructions;
+      return llvm::any_of(
+          llvm::ArrayRef(Made).drop_front(Index), [&](const CInstruction &Each) {
+            return Each.Op == EOp::Ends &&
+                   llvm::any_of(Each.Ends, [&](const CEnd &End) {
+                     return End.Object.Kind == EOperand::Place &&
+                            End.Object.Id == Array;
+                   });
+          });
+    };
     llvm::SmallVector<unsigned, 16> Work;
     for (const auto &[Block, Index] : Taken->second)
-      Work.push_back(Block);
+      if (!Ends(Block, Index))
+        Work.push_back(Block);
     while (!Work.empty())
       for (const CEdge &Edge : IR.Blocks[Work.pop_back_val()].Successors)
         if (Edge.Block < IR.Blocks.size() && !After[Edge.Block]) {
           After.set(Edge.Block);
-          Work.push_back(Edge.Block);
+          if (!Ends(Edge.Block, 0))
+            Work.push_back(Edge.Block);
         }
   }
   return After[CurrentBlock] ||
@@ -4752,7 +4877,7 @@ bool CVerification::arrayProven(const COperand &Operand, CState &S) {
   // of a conditional, a row of an array of them or a member of a constant
   // object (R146).
   storesByPlace();
-  llvm::DenseSet<unsigned> Locals;
+  CConstantAsks Locals;
   if (inConstant(Operand, Locals))
     return true;
   if (Operand.Kind != EOperand::Place && Operand.Kind != EOperand::Address &&

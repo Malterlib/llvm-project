@@ -291,3 +291,48 @@ static constexpr CLinked gc_Linked = {&gc_A, {&gc_A}};
 void w80() { fg_Need(gc_Linked.m_pNext); } // W a member not declared so (6.1.3)
 // CHECK-MESSAGES: :[[@LINE-1]]:22: warning: '_p' is declared to point to what has static storage duration (DMibStaticStorage), bu{{.*}}
 void c40() { fg_Need(gc_Linked.m_Next[0]); } // C an element of a constant array
+// An array member of a constant object by a reference, a base, a conditional, a binding, a pointer (R146 (c)): what is asked is
+// the constant's value at the end of the way.
+struct CRow { CD const *m_a[2]; int m_i; mutable CD const *m_Changing[2]; CD const *m_pOne; };
+struct CTop { int m_n; CRow m_Row; };
+struct CBaseRow { CD const *m_InBase[2]; };
+struct CDerivedRow : CTop, CBaseRow { int m_k; };
+inline constexpr CRow gc_Table[2] = {{{&gc_A, &gc_B}, 1, {}, nullptr}, {{&gc_B}, 2, {}, nullptr}};
+inline constexpr CTop gc_Top = {1, {{&gc_A, &gc_B}, 1, {}, nullptr}};
+inline constexpr CDerivedRow gc_Derived = {{1, {{&gc_A}, 1, {}, nullptr}}, {{&gc_B, &gc_A}}, 3};
+static CRow const gc_WrongTable[2] = {{{&gc_A, &gc_B}, 1, {}, nullptr}, {{&t_D}, 2, {}, nullptr}};
+static CDerivedRow const gc_WrongDerived = {{1, {{&gc_A}, 1, {}, nullptr}}, {{&t_D, &gc_A}}, 3};
+void fg_Take(DMibStaticStorage CD const *const (&_a)[2]);
+void c41() { for (auto &t : gc_Table) fg_Take(t.m_a); for (auto const &t : gc_Table) { fg_Need(t.m_a[1]); for (auto p : t.m_a) fg_Need(p); } } // C
+void c42(int _i) { auto &t = gc_Table[_i]; fg_Take(t.m_a); auto &u = gc_Top.m_Row; fg_Take(u.m_a); fg_Take(gc_Top.m_Row.m_a); } // C
+void c43(bool _b, int _i) { fg_Take((_b ? gc_Top.m_Row : gc_Table[_i]).m_a); } // C
+void c44() { auto &[a, i, c, o] = gc_Table[0]; fg_Take(a); [&] { fg_Take(gc_Table[1].m_a); }(); } // C
+void c45() { fg_Take(gc_Derived.m_InBase); fg_Take(gc_Derived.m_Row.m_a); CBaseRow const &b = gc_Derived; fg_Take(b.m_InBase); } // C
+void c46() { auto const *p = &gc_Table[0]; fg_Take(p->m_a); ++p; fg_Take(p->m_a); } // C
+void c48() { auto const *q = &gc_Derived; fg_Take(q->m_InBase); } // C
+void c47() { while (fg_Next()) { CD const *N[] = {&gc_A, &gc_B}; TCIndex<2> I(&gc_A, N); fg_Out(N); } } // C made anew each round
+void w81() { for (auto &t : gc_WrongTable) fg_Take(t.m_a); } // W the second row
+// CHECK-MESSAGES: :[[@LINE-1]]:52: warning: '_a' is declared to point to what has static storage duration (DMibStaticStorage), bu{{.*}}
+void w82() { auto &t = gc_WrongTable[1]; fg_Take(t.m_a); } // W
+// CHECK-MESSAGES: :[[@LINE-1]]:50: warning: '_a' is declared to point to what has static storage duration (DMibStaticStorage), bu{{.*}}
+void w92() { auto &t = gc_WrongTable[0]; fg_Take(t.m_a); } // W the address of thread-local data is no constant: nothing of the table is one
+// CHECK-MESSAGES: :[[@LINE-1]]:50: warning: '_a' is declared to point to what has static storage duration (DMibStaticStorage), bu{{.*}}
+void w83() { auto const *p = &gc_WrongTable[0]; fg_Take(p[1].m_a); } // W a pointer can be stepped
+// CHECK-MESSAGES: :[[@LINE-1]]:57: warning: '_a' is declared to point to what has static storage duration (DMibStaticStorage), bu{{.*}}
+void w84() { auto const *p = &gc_WrongTable[0]; ++p; fg_Take(p->m_a); } // W
+// CHECK-MESSAGES: :[[@LINE-1]]:62: warning: '_a' is declared to point to what has static storage duration (DMibStaticStorage), bu{{.*}}
+void w85() { fg_Take(gc_WrongDerived.m_InBase); CBaseRow const &b = gc_WrongDerived; fg_Take(b.m_InBase); } // W
+// CHECK-MESSAGES: :[[@LINE-1]]:22: warning: '_a' is declared to point to what has static storage duration (DMibStaticStorage), bu{{.*}}
+// CHECK-MESSAGES: :[[@LINE-2]]:94: warning: '_a' is declared to point to what has static storage duration (DMibStaticStorage), bu{{.*}}
+void w86() { for (auto &t : gc_Table) fg_Take(t.m_Changing); } // W mutable
+// CHECK-MESSAGES: :[[@LINE-1]]:47: warning: '_a' is declared to point to what has static storage duration (DMibStaticStorage), bu{{.*}}
+void w87() { for (auto &t : gc_Table) fg_Need(t.m_pOne); } // W a member not declared so (6.1.3)
+// CHECK-MESSAGES: :[[@LINE-1]]:47: warning: '_p' is declared to point to what has static storage duration (DMibStaticStorage), bu{{.*}}
+void w88(CRow const &_r) { auto &t = fg_Next() ? gc_Table[0] : _r; fg_Take(t.m_a); } // W one arm isn't constant
+// CHECK-MESSAGES: :[[@LINE-1]]:76: warning: '_a' is declared to point to what has static storage duration (DMibStaticStorage), bu{{.*}}
+void w89() { static CD const *const s_N[] = {&gc_A, &t_D}; auto q = s_N; fg_Need(q[1]); } // W by a pointer to the first
+// CHECK-MESSAGES: :[[@LINE-1]]:82: warning: '_p' is declared to point to what has static storage duration (DMibStaticStorage), bu{{.*}}
+void w90() { static CD const *const s_N[] = {&gc_A, &t_D}; for (auto p : s_N) fg_Need(p); } // W the second element
+// CHECK-MESSAGES: :[[@LINE-1]]:87: warning: '_p' is declared to point to what has static storage duration (DMibStaticStorage), bu{{.*}}
+void w91() { while (fg_Next()) { CD const *N[] = {&gc_A, &gc_B}; fg_Out(N); TCIndex<2> I(&gc_A, N); } } // W in the same round
+// CHECK-MESSAGES: :[[@LINE-1]]:97: warning: '_Names' is declared to point to what has static storage duration (DMibStaticStorage){{.*}}

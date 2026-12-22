@@ -654,7 +654,8 @@ and implicit no-op conversions are looked through on the way into a proof:
   is given are verified; the parameter is given an array declared so; a
   constant array of static storage, each pointer of its initializer static or
   null (``static constexpr char const *c_Names[] = {"a", "b"};``; also an arm
-  of a conditional, a row of an array of them, a member of a constant object;
+  of a conditional, a row of an array of them, a member of a constant object
+  or of its base, by its name, a reference, a binding or a pointer to it;
   an element, and one constant pointer, are proven alike, a weak constant
   isn't); or a temporary or local array into whose elements every store that
   reaches the call is proven and which is otherwise only lent to calls, as a
