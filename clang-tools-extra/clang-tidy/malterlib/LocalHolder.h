@@ -46,6 +46,16 @@ bool holderStaysLocal(const VarDecl *Holder, ASTContext &Context,
                       llvm::SmallVectorImpl<const VarDecl *> *CopiedInto =
                           nullptr);
 
+/// Whether \p Parameter refers or points to an object that isn't const and can
+/// hold a closure or a view (R88): declared DMibNotGivenBack, its body is
+/// verified by what is done with it, as a local holder's (usesThatLeave).
+bool changeableHolder(const ParmVarDecl *Parameter, ASTContext &Context);
+
+/// The names of the parameter \p Parameter in its function's body whose use
+/// lets what it holds leave (holderStaysLocal's walk).
+void usesThatLeave(const ParmVarDecl *Parameter, ASTContext &Context,
+                   llvm::SmallVectorImpl<const DeclRefExpr *> &Out);
+
 /// The local variable whose own storage \p Object is (a glvalue, or a pointer
 /// to it): the variable, a member or an array element of it held by value,
 /// also through a local reference, or a local pointer that is never changed,
@@ -55,8 +65,8 @@ const VarDecl *localObjectOf(const Expr *Object, ASTContext &Context);
 
 /// Whether the local \p Holder is destroyed no later than the local \p Name:
 /// declared after it in the same scope, or in a scope nested in the scope of
-/// Name after its declaration. What the holder keeps of Name can't be kept
-/// beyond it.
+/// Name after its declaration, or in the body of the closure Name is an init
+/// capture of. What the holder keeps of Name can't be kept beyond it.
 bool holderEndsBefore(const VarDecl *Holder, const ValueDecl *Name,
                       ASTContext &Context);
 

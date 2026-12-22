@@ -1995,7 +1995,11 @@ stores none of those where they can be read after the call: a member, a global,
 the heap, an out parameter, a parameter declared ``DMibKeepsArgument``. It is
 verified in the annotated function's own body, at each return and each such
 store, and reported there. A callee given only a view to const that isn't
-declared to keep it is trusted.
+declared to keep it is trusted. On a reference or pointer to an object that
+isn't const and can hold a closure, it is the declaration that lets a local
+holder be given to the function: what the object holds isn't handed on. Each
+call in the body that is given it is judged as for a local holder: calling its
+member functions, running what it holds, comparing and reading it are fine.
 
 .. example-headers malterlib-actor-phase.h malterlib-concurrency-void.h malterlib-not-given-back.h
 
@@ -2373,8 +2377,14 @@ rules of the checks analyse such a function as they do without this rule.
    holds can be copied out: a function, a constructor (what is made of it can
    use it as long as it lives), a call through a function pointer or a pointer
    to member. In a function that calls one that can return twice (``setjmp``)
-   every use counts as reachable. It stays while it is only read, compared,
-   called, or given to a parameter that runs it in place or is declared
+   every use counts as reachable. A base of it, its bytes or its address as an
+   integer is the local. What is called on it can hand what it holds to what
+   it is given: a closure's parameters are followed; anything else that can
+   hold it must be a local that stays, and point at nothing outside. Its
+   address put into an object with a destructor or member functions of its own
+   leaves by that object, also before anything is given to the local. It stays
+   while it is only read, compared, called, swapped with a local that stays,
+   or given to a parameter that runs it in place or is declared
    ``DMibNotGivenBack``. An array of pointers isn't what its elements point to. A
    pointer variable isn't the object it points to: a closure kept through a
    pointer to anything but a local leaves.

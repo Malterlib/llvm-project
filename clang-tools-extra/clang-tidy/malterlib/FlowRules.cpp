@@ -15,6 +15,7 @@
 #include "CoroutineUtils.h"
 #include "FlowLowering.h"
 #include "ListEffects.h"
+#include "LocalHolder.h"
 #include "MalterlibOptions.h"
 #include "NamingUtils.h"
 #include "OncePerTypeVisitor.h"
@@ -1658,6 +1659,19 @@ private:
   // SOLVER.md §9g): what a `return` gives is derived from nothing in G(p),
   // the places rooted at what the parameter p refers to or points to and
   // every value loaded from them, transitively, on value forms alone.
+  /// Of a changeable holder declared `DMibNotGivenBack` (changeableHolder),
+  /// the calls that let what it holds leave (null: something else does).
+  llvm::DenseMap<const ParmVarDecl *, llvm::SmallPtrSet<const Stmt *, 4>>
+      HolderUsesThatLeave;
+  enum class EHolderUse : uint8_t {
+    /// Not told by what is done with the parameter's names.
+    NotOne,
+    Stays,
+    Leaves,
+  };
+  /// What the call \p Instruction does with the holder \p Parameter.
+  EHolderUse holderUse(const CInstruction &Instruction,
+                       const ParmVarDecl *Parameter);
   /// The parameter p whose G(p) is judged.
   const ParmVarDecl *NotGivenBackOf = nullptr;
   /// \p Operand's value is derived from nothing in G(p): null, a number, a
@@ -10165,6 +10179,50 @@ void CVerification::ownOf(const ParmVarDecl *Parameter) {
   }
 }
 
+CVerification::EHolderUse
+CVerification::holderUse(const CInstruction &Instruction,
+                         const ParmVarDecl *Parameter) {
+  auto [It, bNew] = HolderUsesThatLeave.try_emplace(Parameter);
+  if (bNew) {
+    llvm::SmallVector<const DeclRefExpr *, 4> Leaving;
+    usesThatLeave(Parameter, Context, Leaving);
+    It = HolderUsesThatLeave.find(Parameter);
+    // (What takes it, by the call it is given to.)
+    TraversalKindScope AsIs(Context, TK_AsIs);
+    for (const DeclRefExpr *Each : Leaving) {
+      const Stmt *At = Each;
+      while (At && !isa<CallExpr, CXXConstructExpr>(At)) {
+        const auto Parents = parentsOf(Context, *At);
+        At = Parents.size() == 1 ? Parents[0].get<Stmt>() : nullptr;
+      }
+      It->second.insert(At);
+    }
+  }
+  const llvm::SmallPtrSet<const Stmt *, 4> &Leaving = It->second;
+  if (Leaving.empty())
+    return EHolderUse::Stays;
+  const auto *Source = dyn_cast_or_null<Expr>(Instruction.Source);
+  if (!Source)
+    return EHolderUse::NotOne;
+  // (To const: only where a parameter to const is trusted by its declaration,
+  // with KeptConstParameters; without it the older question decides.)
+  if (Leaving.contains(Source) && IR.bLentByDeclaration)
+    return EHolderUse::Leaves;
+  struct CNamed : TCVisitOnce<CNamed> {
+    const ParmVarDecl *Parameter;
+    bool bNamed = false;
+    bool shouldVisitImplicitCode() const { return true; }
+    bool VisitDeclRefExpr(DeclRefExpr *E) {
+      bNamed |= E->getDecl() == Parameter;
+      return !bNamed;
+    }
+  } Named;
+  Named.Parameter = Parameter;
+  Named.TraverseStmt(const_cast<Expr *>(Source));
+  return Named.bNamed && !Leaving.contains(Source) ? EHolderUse::Stays
+                                                   : EHolderUse::NotOne;
+}
+
 void CVerification::kept(const CInstruction &Instruction) {
   if (!hasRow(Rows, EAnnotation::NotGivenBack, ECell::Sink, ESite::Kept))
     return;
@@ -10176,6 +10234,18 @@ void CVerification::kept(const CInstruction &Instruction) {
       for (const COwnWrite &Write : OwnWrites->lookup(MemoryObject))
         (*KeptWrites)[Write.Made].push_back(Write);
     }
+    // A call that is given a changeable holder: by what is done with the
+    // holder (R88), as for a local one.
+    const bool bCall =
+        Instruction.Op == EOp::Call || Instruction.Op == EOp::Construct;
+    const EHolderUse Use = bCall && changeableHolder(Parameter, Context)
+                               ? holderUse(Instruction, Parameter)
+                               : EHolderUse::NotOne;
+    if (Use == EHolderUse::Leaves)
+      report(CRowFinding::EKind::Unfollowed, Instruction, 0, Parameter,
+             EAnnotation::NotGivenBack);
+    if (Use == EHolderUse::Leaves || Use == EHolderUse::Stays)
+      continue;
     // Each write into memory of what isn't own, where it is made.
     for (const COwnWrite &Write : KeptWrites->lookup(&Instruction)) {
       unsigned iOperand;

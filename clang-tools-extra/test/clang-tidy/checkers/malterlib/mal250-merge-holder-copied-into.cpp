@@ -64,7 +64,7 @@ void f_w19() { CD L; CVec C; CVec D; D.f_Insert([&] { (void)L; }); C = D; fg_Loo
 // CHECK-MESSAGES: :[[@LINE-1]]:50: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that captures it){{.*}}
 void f_w20() { CD L; CVec C; CVec D; D.f_Insert([&] { (void)L; }); C = D; g_Registry = CRegistry(C); } // W a constructor
 // CHECK-MESSAGES: :[[@LINE-1]]:50: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that captures it){{.*}}
-void f_c8() { CD L; CVec D; D.f_Insert([&] { (void)L; }); fg_Look(D); } // W known false (R86): not assigned from another
+void f_c8() { CD L; CVec D; D.f_Insert([&] { (void)L; }); fg_Look(D); } // W undeclared, what C holds can leave (7.5.3a, 7.5.3c): not assigned from another
 // CHECK-MESSAGES: :[[@LINE-1]]:41: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that captures it){{.*}}
 // The order (7.5.3, 2.1.2) with a second holder: a use before the closure is given takes nothing out; one of the second holder counts.
 void f_c9() { CD L; CVec C; CVec D; fg_Swap(D, g_Vec); D.f_Insert([&] { (void)L; }); C = D; } // C

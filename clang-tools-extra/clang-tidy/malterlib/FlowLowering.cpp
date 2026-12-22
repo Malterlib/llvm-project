@@ -10974,6 +10974,81 @@ static const VarDecl *localKeepingObject(const Expr *Lambda,
   return nullptr;
 }
 
+/// The local owner that owns what \p Value, a pointer or with \p bPlace an
+/// lvalue, designates, or a part of it held by value: by its own access (`*A`,
+/// `A->m_Part`), a member function declared to give a part of what it is
+/// called on, and through local references, and pointers that hold one value.
+/// Null for anything else, and for an owner that may not own it until its
+/// scope ends: moved from, returned, or given another object.
+static const VarDecl *owningLocal(const Expr *Value, bool bPlace,
+                                  ASTContext &Context) {
+  for (int Depth = 0; Value && Depth < 24; ++Depth) {
+    Value = withoutKeeping(Value);
+    if (const auto *Unary = dyn_cast<UnaryOperator>(Value)) {
+      if (Unary->getOpcode() != (bPlace ? UO_Deref : UO_AddrOf))
+        return nullptr;
+      bPlace = !bPlace;
+      Value = Unary->getSubExpr();
+      continue;
+    }
+    if (const auto *Member = dyn_cast<MemberExpr>(Value)) {
+      if (!bPlace || !isa<FieldDecl>(Member->getMemberDecl()) ||
+          Member->getMemberDecl()->getType()->isReferenceType())
+        return nullptr;
+      bPlace = !Member->isArrow();
+      Value = Member->getBase();
+      continue;
+    }
+    if (const auto *Call = dyn_cast<CXXMemberCallExpr>(Value)) {
+      const CXXMethodDecl *Method = Call->getMethodDecl();
+      const auto *Access = dyn_cast<MemberExpr>(Call->getCallee()->IgnoreParens());
+      if (!Method || !Access || !returnsPartOfObject(Method))
+        return nullptr;
+      bPlace = !Access->isArrow();
+      Value = Access->getBase();
+      continue;
+    }
+    if (const auto *Access = dyn_cast<CXXOperatorCallExpr>(Value)) {
+      if (Access->getNumArgs() != 1 ||
+          Access->getOperator() != (bPlace ? OO_Star : OO_Arrow))
+        return nullptr;
+      const auto *Named = dyn_cast<DeclRefExpr>(withoutKeeping(Access->getArg(0)));
+      const auto *Owner = Named ? dyn_cast<VarDecl>(Named->getDecl()) : nullptr;
+      if (!Owner || !Owner->hasLocalStorage() || isa<ParmVarDecl>(Owner) ||
+          Owner->getType()->isReferenceType())
+        return nullptr;
+      switch (ownerKindOf(Owner->getType(), Context)) {
+      case EOwnerKind::Unique:
+      case EOwnerKind::Shared:
+      case EOwnerKind::Buffer:
+      case EOwnerKind::SharedBuffer:
+        break;
+      case EOwnerKind::Weak:
+      case EOwnerKind::None:
+        return nullptr;
+      }
+      llvm::SmallVector<const Expr *, 2> Values;
+      heldValues(Owner, nullptr, Context, Values);
+      return Values.size() == 1 &&
+                     holderStaysLocal(Owner, Context, EHolds::Ownership)
+                 ? Owner
+                 : nullptr;
+    }
+    const auto *Named = dyn_cast<DeclRefExpr>(Value);
+    const auto *Variable = Named ? dyn_cast<VarDecl>(Named->getDecl()) : nullptr;
+    if (!Variable || isa<ParmVarDecl>(Variable) ||
+        !(Variable->getType()->isReferenceType() ||
+          (!bPlace && Variable->getType()->isPointerType())))
+      return nullptr;
+    llvm::SmallVector<const Expr *, 2> Values;
+    heldValues(Variable, Value, Context, Values);
+    if (Values.size() != 1)
+      return nullptr;
+    Value = Values[0];
+  }
+  return nullptr;
+}
+
 /// Whether everything the closure \p Lambda refers to by its captures ends
 /// after the local \p Keeper, by any name: a capture by reference or of a
 /// pointer, what it designates (designatedVariables); a copy of an object that
@@ -10989,6 +11064,9 @@ static bool capturesOutlive(const LambdaExpr *Lambda, const VarDecl *Keeper,
   };
   auto DesignatedOutlives = [&](const Expr *Value, bool bPlace,
                                 bool bOnlyTold) {
+    // (What a local owner owns ends with it.)
+    if (const VarDecl *Owner = owningLocal(Value, bPlace, Context))
+      return VariableOutlives(Owner);
     llvm::SmallVector<const VarDecl *, 4> Designated;
     bool bUntold = false;
     designatedVariables(Value, bPlace, Context, Designated, &bUntold);
@@ -10997,7 +11075,7 @@ static bool capturesOutlive(const LambdaExpr *Lambda, const VarDecl *Keeper,
              // (A pointer parameter pointed elsewhere designates more than
              // what the caller gave.)
              llvm::SmallVector<const Expr *, 2> Assigned;
-             if (!bOnlyTold && isa<ParmVarDecl>(Variable) &&
+             if (!bOnlyTold && !bPlace && isa<ParmVarDecl>(Variable) &&
                  Variable->getType()->isPointerType())
                heldValues(Variable, Value, Context, Assigned);
              return Assigned.empty() && VariableOutlives(Variable);
