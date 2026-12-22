@@ -1329,6 +1329,22 @@ struct CHolderWalk {
     return !Pointee->isVoidType() && !carries(Pointee);
   }
 
+  /// Whether what is given to const to \p Callee, called or constructed by
+  /// \p Made, is lent for the call: with KeptConstParameters off to a function
+  /// without a body in the translation unit (runsNoBodyHere).
+  static bool lentToConst(const Expr *Made, const FunctionDecl *Callee) {
+    if (vocabulary().KeptConstParameters)
+      return false;
+    const auto *Method = dyn_cast_or_null<CXXMethodDecl>(Callee);
+    const auto *Called = dyn_cast<CallExpr>(Made);
+    const auto *Named =
+        Called ? dyn_cast<MemberExpr>(Called->getCallee()->IgnoreParens())
+               : nullptr;
+    return runsNoBodyHere(Made, Callee,
+                          Method && Method->isVirtual() &&
+                              !(Named && Named->hasQualifier()));
+  }
+
   /// Whether an object of class \p Class can use what a member of it refers to
   /// by itself: by a destructor or a member function that is written.
   static bool usesWhatItHolds(const CXXRecordDecl *Class) {
@@ -1557,6 +1573,9 @@ struct CHolderWalk {
           return false;
         break;
       case EGiven::ToConst:
+        if (!nothingGiven(Parameter, What) && !lentToConst(Construct, Callee))
+          return false;
+        break;
       case EGiven::Changeable:
         if (!nothingGiven(Parameter, What))
           return false;
@@ -1644,7 +1663,8 @@ struct CHolderWalk {
       return nothingGiven(Parameter, What);
     case EGiven::ToConst:
       // (An owner lent to const keeps what it owns, 7.6.3.)
-      return Holds == EHolds::Ownership || nothingGiven(Parameter, What);
+      return Holds == EHolds::Ownership || nothingGiven(Parameter, What) ||
+             lentToConst(Made, Callee);
     case EGiven::Unknown:
       return Holds == EHolds::Ownership;
     case EGiven::CalledOn:
@@ -3885,6 +3905,30 @@ memberwise(const CXXMethodDecl *Copy,
     Parts(Class);
   }
   return true;
+}
+
+bool runsNoBodyHere(const Stmt *Made, const FunctionDecl *Callee,
+                    bool bDispatches) {
+  // (A specialization runs its pattern's body, also one that isn't instantiated
+  // here: an `extern template`, a member of a class template specialization.)
+  auto BodyHere = [](const FunctionDecl *Function) {
+    if (Function->hasBody())
+      return true;
+    const FunctionDecl *Pattern = Function->getTemplateInstantiationPattern();
+    return Pattern && Pattern->hasBody();
+  };
+  if (!Callee || BodyHere(Callee))
+    return false;
+  if (!bDispatches)
+    return true;
+  // (dispatchedMethods: the overrides in the translation unit of the classes
+  // the object can be, from the AST's index of overrides. False when the call
+  // isn't one it can tell.)
+  const CMemberCall Member = CMemberCall::of(Made, /*Operators=*/true);
+  return Member && Member.getMethodDecl() &&
+         Member.getMethodDecl()->getCanonicalDecl() ==
+             Callee->getCanonicalDecl() &&
+         llvm::none_of(dispatchedMethods(Member), BodyHere);
 }
 
 bool copiedByDeclaration(const CXXMethodDecl *Copy) {

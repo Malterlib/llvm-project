@@ -11,6 +11,7 @@
 #include "CheckedAccess.h"
 #include "AnnotationVerifier.h"
 #include "CoroutineUtils.h"
+#include "FlowLowering.h"
 #include "ListEffects.h"
 #include "OncePerTypeVisitor.h"
 #include "StorageModel.h"
@@ -2095,6 +2096,15 @@ std::string phaseNames(unsigned Phases) {
 }
 
 bool inDeferredLambda(const Stmt *Site, ASTContext &Context) {
+  // (Of a closure that a local object is given to keep, whether that object
+  // stays local: the one answer of every rule, R153.)
+  auto RunsInCall = [&](const FunctionDecl *Function,
+                        const LambdaExpr *Lambda) {
+    if (const std::optional<bool> Stays =
+            flow::localKeeperStays(Lambda, Context))
+      return *Stays;
+    return closureRunsInCall(Function, Lambda, Context);
+  };
   DynTypedNode Node = DynTypedNode::create(*Site);
   const Stmt *Child = Site;
   const LambdaExpr *Inner = nullptr;
@@ -2119,15 +2129,14 @@ bool inDeferredLambda(const Stmt *Site, ASTContext &Context) {
       Lambda = lambdaOfCallOperator(Operator, Context);
       // One made in an initializer, which the parents don't lead to.
       if (!Lambda)
-        return (Inner && !closureRunsInCall(Operator, Inner, Context)) ||
+        return (Inner && !RunsInCall(Operator, Inner)) ||
                isa_and_nonnull<CoroutineBodyStmt>(Operator->getBody()) ||
                !closureRunsInInitializer(
                    Operator->getParent()->getLambdaContextDecl(),
                    Operator->getParent(), Context);
     }
     if (Lambda) {
-      if (Inner &&
-          !closureRunsInCall(Lambda->getCallOperator(), Inner, Context))
+      if (Inner && !RunsInCall(Lambda->getCallOperator(), Inner))
         return true;
       if (isa_and_nonnull<CoroutineBodyStmt>(
               Lambda->getCallOperator()->getBody()))
@@ -2140,7 +2149,7 @@ bool inDeferredLambda(const Stmt *Site, ASTContext &Context) {
     if (const auto *Initialized = Node.get<CXXCtorInitializer>())
       MemberInitializer = Initialized;
     if (Function && Child == Function->getBody())
-      return Inner && !closureRunsInCall(Function, Inner, Context);
+      return Inner && !RunsInCall(Function, Inner);
     if (Function)
       return Inner && !closureRunsInInitializer(MemberInitializer,
                                                 Inner->getLambdaClass(),

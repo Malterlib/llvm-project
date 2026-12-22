@@ -8753,16 +8753,6 @@ void CLowering::markConstViews() {
         declaredAs(declarationNamed(IR.Places[Operand.Id])));
     return annotatedDeclaration(Declared) && Search(Scope, Declared, 0) > 0;
   };
-  // Whether the body of \p Function, or of what it is instantiated from, is in
-  // the translation unit: a specialization runs its pattern's body, also one
-  // that isn't instantiated here (an `extern template` specialization, a
-  // member of a class template specialization).
-  auto BodyHere = [](const FunctionDecl *Function) {
-    if (Function->hasBody())
-      return true;
-    const FunctionDecl *Pattern = Function->getTemplateInstantiationPattern();
-    return Pattern && Pattern->hasBody();
-  };
   // Whether operand k of a direct call or a construct is a local variable
   // lent for the call alone (CInstruction::LentOperands): the condition for
   // a local bound to a parameter (`keptBeyondCall`), with the constness of
@@ -8791,7 +8781,8 @@ void CLowering::markConstViews() {
         dyn_cast_or_null<VarDecl>(declarationNamed(IR.Places[Given.Id]));
     if (!Callee || !Variable || !Variable->hasLocalStorage() ||
         Variable->getType()->isReferenceType() ||
-        (!Stats.bLentByDeclaration && BodyHere(Callee)))
+        (!Stats.bLentByDeclaration &&
+         !runsNoBodyHere(Made.Source, Callee, /*bDispatches=*/false)))
       return false;
     // The parameter it is bound to: of a member function with an implicit
     // object, operand 0 is the object.
@@ -8816,20 +8807,8 @@ void CLowering::markConstViews() {
     if (Stats.bLentByDeclaration || Made.Op != EOp::Call ||
         static_cast<ECall>(Made.Kind) != ECall::Virtual)
       return true;
-    // A call that dispatches runs the override of the class the object is
-    // (dispatchedMethods: the overrides in the translation unit of the
-    // classes it can be, from the AST's index of overrides, which is kept for
-    // the whole translation unit). Not lent when one of them has a body here
-    // or the call isn't one dispatchedMethods can tell.
-    const CMemberCall Member = CMemberCall::of(Made.Source, /*Operators=*/true);
-    if (!Member || !Member.getMethodDecl() ||
-        Member.getMethodDecl()->getCanonicalDecl() !=
-            Callee->getCanonicalDecl())
-      return false;
-    return llvm::none_of(dispatchedMethods(Member),
-                         [&](const CXXMethodDecl *Runs) {
-                           return BodyHere(Runs);
-                         });
+    // (A call that dispatches runs the override of the class the object is.)
+    return runsNoBodyHere(Made.Source, Callee, /*bDispatches=*/true);
   };
   for (CBlock &Block : IR.Blocks)
     for (CInstruction &Made : Block.Instructions) {
@@ -11088,6 +11067,14 @@ static bool capturesOutlive(const LambdaExpr *Lambda, const VarDecl *Keeper,
       return false;
   }
   return true;
+}
+
+std::optional<bool> localKeeperStays(const LambdaExpr *Lambda,
+                                     ASTContext &Context) {
+  const VarDecl *Keeper = localKeepingObject(Lambda, Context);
+  if (!Keeper)
+    return std::nullopt;
+  return holderStaysLocal(Keeper, Context, EHolds::Kept, Lambda);
 }
 
 bool keptByLocalObject(const LambdaExpr *Lambda, ASTContext &Context) {

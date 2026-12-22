@@ -46,6 +46,14 @@ bool holderStaysLocal(const VarDecl *Holder, ASTContext &Context,
                       llvm::SmallVectorImpl<const VarDecl *> *CopiedInto =
                           nullptr);
 
+/// Whether no function that \p Made, a call or construction of \p Callee, can
+/// run has a body in the translation unit: the callee, or what it is
+/// instantiated from, and with \p bDispatches every override the object can be
+/// of. With KeptConstParameters off, what is given to such a call by reference
+/// or pointer to const is lent to it (DEFINITION-2 2.1.7a).
+bool runsNoBodyHere(const Stmt *Made, const FunctionDecl *Callee,
+                    bool bDispatches);
+
 /// Whether \p Copy, a constructor or an assignment that copies or moves, is
 /// known by its declaration to copy only values, then and there: one whose
 /// parameter is declared DMibKeepsCopyOfArgument, or one the compiler makes, of

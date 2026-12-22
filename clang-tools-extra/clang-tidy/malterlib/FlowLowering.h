@@ -432,6 +432,11 @@ bool runsAtScopeEnd(const LambdaExpr *Lambda, ASTContext &Context);
 /// called on one (not a reference): that object keeps it, and ends with the
 /// function (KeptConstParameters).
 bool keptByLocalObject(const LambdaExpr *Lambda, ASTContext &Context);
+/// Of a closure that a local object is given to keep: whether that object stays
+/// local (holderStaysLocal), so that the closure runs only while the function
+/// does. Nothing of any other closure.
+std::optional<bool> localKeeperStays(const LambdaExpr *Lambda,
+                                     ASTContext &Context);
 
 /// The locals that hold \p Lambda, kept by a local object, when each of them
 /// stays local: that object and the locals it is assigned to, also of a body
