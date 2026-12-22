@@ -1746,6 +1746,9 @@ struct CHolderWalk {
       return true;
     if (closureGiven(Given))
       return receiverStays(Given, Parameter);
+    // (A part of the holder, whatever the object can take of its content.)
+    if (asksParts() && partGivenTo(Given, Parameter))
+      return false;
     const bool bReference = Parameter->isReferenceType();
     const QualType Object = Parameter.getNonReferenceType();
     auto Takes = [&](bool bExact) {
