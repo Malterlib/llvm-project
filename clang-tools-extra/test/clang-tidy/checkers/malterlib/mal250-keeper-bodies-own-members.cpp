@@ -31,9 +31,11 @@ struct F08 { CV *m_pNext = nullptr; CFo m_f; void f_On(KA CFo &&_f) { m_f = stat
 struct F09 { CV m_v; F09(KA CV const &_v) : m_v(_v) {} void f_Def() { g_V = m_v; } }; // W a copy it was made with
 // CHECK-MESSAGES: :[[@LINE-1]]:77: warning: 'm_v' can refer to what 'F09' is given to keep only as long as the object lives (DMibKeepsArgument), but here it, a part {{.*}}
 struct F10 { CV &m_r; int m_n; F10(KA CV &_r) : m_r(_r), m_n(1) {} void f_Log() { g_Gl.m_v.m_n = m_n; } }; // C a number of it into a global
-struct F11 { CV &m_r; F11(KA CV &_r) : m_r(_r) {} void f_G() { fg_Two(g_V, m_r); } }; // C second line: given on, undeclared (R126)
+struct F11 { CV &m_r; F11(KA CV &_r) : m_r(_r) {} void f_G() { fg_Two(g_V, m_r); } }; // W given on beside a global that is given changeably (R215 (b))
+// CHECK-MESSAGES: :[[@LINE-1]]:{{[0-9]+}}: warning: 'm_r' can refer to what 'F11' is given to keep only as long as the object lives {{.*}}
 struct F12 { CV &m_r; F12(KA CV &_r) : m_r(_r) {} void f_G() { fg_TwoC(g_V, m_r); } }; // C beside a global to const
-struct F13 { CV &m_r; F13(KA CV &_r) : m_r(_r) {} void f_G() { fg_TwoP(&g_V, &m_r); } }; // C second line: given on, undeclared (R126)
+struct F13 { CV &m_r; F13(KA CV &_r) : m_r(_r) {} void f_G() { fg_TwoP(&g_V, &m_r); } }; // W given on beside a global that is given changeably (R215 (b))
+// CHECK-MESSAGES: :[[@LINE-1]]:{{[0-9]+}}: warning: 'm_r' can refer to what 'F13' is given to keep only as long as the object lives {{.*}}
 struct F14 { CV &m_r; F14(KA CV &_r) : m_r(_r) {} void f_G() { fg_Mix(g_V, m_r); } }; // C a global to const written into it
 struct F15 { CV &m_r; F15(KA CV &_r) : m_r(_r) {} void f_G() { g_V = fg_Join(g_V, m_r); } }; // C second line: the result of an undeclared call
 struct F16 { CV &m_r; F16(KA CV &_r) : m_r(_r) {} void f_G() { g_V.f_Run(); m_r.f_Run(); g_n = m_r.m_n + g_V.m_n; } }; // C both only run

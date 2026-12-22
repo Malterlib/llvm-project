@@ -81,7 +81,8 @@ struct S31 { R(S31) ~S31() { fg_GV() = m_r; } }; USE(S31) // W into a reference 
 // CHECK-MESSAGES: :[[@LINE-1]]:40: warning: 'm_r' can refer to what 'S31' is given to keep only as long as the object lives (DMibKeepsArgument), but here it, a part {{.*}}
 struct S32 { R(S32) ~S32() { m_r.f_ForEach([](CFo &f) { g_f = f; }); } }; USE(S32) // W a visitor that stores it
 // CHECK-MESSAGES: :[[@LINE-1]]:63: warning: 'm_r' can refer to what 'S32' is given to keep only as long as the object lives (DMibKeepsArgument), but here it, a part {{.*}}
-struct S33 { R(S33) ~S33() { fg_Assign(g_V, m_r); } }; USE(S33) // C second line: given on, undeclared (R126)
+struct S33 { R(S33) ~S33() { fg_Assign(g_V, m_r); } }; USE(S33) // W given on beside a global that is given changeably (R215 (b))
+// CHECK-MESSAGES: :[[@LINE-1]]:{{[0-9]+}}: warning: 'm_r' can refer to what 'S33' is given to keep only as long as the object lives {{.*}}
 struct S34 { R(S34) ~S34() { __builtin_memcpy(&g_V, &m_r, sizeof(CV)); } }; USE(S34) // W its bytes
 // CHECK-MESSAGES: :[[@LINE-1]]:53: warning: 'm_r' can refer to what 'S34' is given to keep only as long as the object lives (DMibKeepsArgument), but here it, a part {{.*}}
 struct S35 { R(S35) ~S35() { g_Gl = CGl{m_r, nullptr, CFo()}; } }; USE(S35) // W in an aggregate

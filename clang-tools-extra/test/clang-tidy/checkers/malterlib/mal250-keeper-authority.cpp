@@ -85,8 +85,9 @@ struct C_direct_virtual : NMib::NConcurrency::CActor
 struct C_direct_virtualconst : NMib::NConcurrency::CActor
 {
 	DMibActorEntries(Destroy) CMap mp_M; CMap mp_Other;
-	C_direct_virtualconst() { CKeeper K([this] { mp_M.f_Clear(); }); g_pPlain->f_Look(K); } // C, W
-// CHECK-MESSAGES-ON: :[[@LINE-1]]:47: warning: 'mp_M' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the authorit{{.*}}
+	C_direct_virtualconst() { CKeeper K([this] { mp_M.f_Clear(); }); g_pPlain->f_Look(K); } // W, W
+// CHECK-MESSAGES-OFF: :[[@LINE-1]]:47: warning: 'mp_M' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the authorit{{.*}}
+// CHECK-MESSAGES-ON: :[[@LINE-2]]:47: warning: 'mp_M' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the authorit{{.*}}
 };
 struct C_direct_block : NMib::NConcurrency::CActor
 {
@@ -324,8 +325,9 @@ struct C_one_virtual : NMib::NConcurrency::CActor
 struct C_one_virtualconst : NMib::NConcurrency::CActor
 {
 	DMibActorEntries(Destroy) CMap mp_M; CMap mp_Other;
-	C_one_virtualconst() { CKeeper K([this] { auto f = [&](CMap &_r) { _r.f_Clear(); }; f(mp_M); }); g_pPlain->f_Look(K); } // C, W
-// CHECK-MESSAGES-ON: :[[@LINE-1]]:69: warning: 'mp_M' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the authorit{{.*}}
+	C_one_virtualconst() { CKeeper K([this] { auto f = [&](CMap &_r) { _r.f_Clear(); }; f(mp_M); }); g_pPlain->f_Look(K); } // W, W
+// CHECK-MESSAGES-OFF: :[[@LINE-1]]:69: warning: 'mp_M' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the authorit{{.*}}
+// CHECK-MESSAGES-ON: :[[@LINE-2]]:69: warning: 'mp_M' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the authorit{{.*}}
 };
 struct C_one_block : NMib::NConcurrency::CActor
 {
@@ -563,8 +565,9 @@ struct C_two_virtual : NMib::NConcurrency::CActor
 struct C_two_virtualconst : NMib::NConcurrency::CActor
 {
 	DMibActorEntries(Destroy) CMap mp_M; CMap mp_Other;
-	C_two_virtualconst() { CKeeper K([this] { auto f = [&](CMap &_r) { _r.f_Clear(); }; f(mp_M); f(mp_Other); }); g_pPlain->f_Look(K); } // C, W
-// CHECK-MESSAGES-ON: :[[@LINE-1]]:69: warning: 'mp_M' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the authorit{{.*}}
+	C_two_virtualconst() { CKeeper K([this] { auto f = [&](CMap &_r) { _r.f_Clear(); }; f(mp_M); f(mp_Other); }); g_pPlain->f_Look(K); } // W, W
+// CHECK-MESSAGES-OFF: :[[@LINE-1]]:69: warning: 'mp_M' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the authorit{{.*}}
+// CHECK-MESSAGES-ON: :[[@LINE-2]]:69: warning: 'mp_M' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the authorit{{.*}}
 };
 struct C_two_block : NMib::NConcurrency::CActor
 {

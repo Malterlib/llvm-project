@@ -100,8 +100,10 @@ void a15() { P fg_LookI(p->m_In); } // C|W another part: not told apart
 // CHECK-MESSAGES-ON: :[[@LINE-1]]:14: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that c{{.*}}
 void a16() { CD L; PS p(new CSt); p->m_In.m_p = &L; fg_LookI(p->m_In); } // C|W
 // CHECK-MESSAGES-ON: :[[@LINE-1]]:49: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that c{{.*}}
-void a17() { P (void)p->f_N(); } // C called on, const
-void a18() { P (void)(*p).f_Get(); } // C called on, const
+void a17() { P (void)p->f_N(); } // C|W temporary (R215 (a), R218, Q164): called on, const
+// CHECK-MESSAGES-ON: :[[@LINE-1]]:14: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that c{{.*}}
+void a18() { P (void)(*p).f_Get(); } // C|W temporary (R215 (a), R218, Q164): called on, const
+// CHECK-MESSAGES-ON: :[[@LINE-1]]:14: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that c{{.*}}
 void a19() { P fg_LookO(static_cast<CSt const &>(*p)); } // C|W
 // CHECK-MESSAGES-ON: :[[@LINE-1]]:14: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that c{{.*}}
 void a20() { P fg_LookO(g_b ? *p : *p); } // C|W

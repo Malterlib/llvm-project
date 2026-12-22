@@ -18,14 +18,17 @@ void n_Conv(NLog); void n_ConvR(NLog const &); void r_Conv(RLog); struct NTwo { 
 struct X1 : NMib::NConcurrency::CActor { DMibActorEntries(Destroy) CMap mp_M; CMap mp_O; X1() { CGuard G([this] { mp_M.f_Clear(); });  } }; // C|C direct none
 struct X2 : NMib::NConcurrency::CActor { DMibActorEntries(Destroy) CMap mp_M; CMap mp_O; X2() { CGuard G([this] { mp_M.f_Clear(); }); n_Free(G); } }; // C|W direct free_n
 // CHECK-MESSAGES-ON: :[[@LINE-1]]:115: warning: 'mp_M' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without th{{.*}}
-struct X3 : NMib::NConcurrency::CActor { DMibActorEntries(Destroy) CMap mp_M; CMap mp_O; X3() { CGuard G([this] { mp_M.f_Clear(); }); g_O.n_Mem(G); } }; // C|W direct member_n
-// CHECK-MESSAGES-ON: :[[@LINE-1]]:115: warning: 'mp_M' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without th{{.*}}
+struct X3 : NMib::NConcurrency::CActor { DMibActorEntries(Destroy) CMap mp_M; CMap mp_O; X3() { CGuard G([this] { mp_M.f_Clear(); }); g_O.n_Mem(G); } }; // W|W (what a reference leads to can be of a class derived from it) direct member_n
+// CHECK-MESSAGES-OFF: :[[@LINE-1]]:115: warning: 'mp_M' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without th{{.*}}
+// CHECK-MESSAGES-ON: :[[@LINE-2]]:115: warning: 'mp_M' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without th{{.*}}
 struct X4 : NMib::NConcurrency::CActor { DMibActorEntries(Destroy) CMap mp_M; CMap mp_O; X4() { CGuard G([this] { mp_M.f_Clear(); }); CO::n_Stat(G); } }; // C|W direct static_n
 // CHECK-MESSAGES-ON: :[[@LINE-1]]:115: warning: 'mp_M' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without th{{.*}}
-struct X5 : NMib::NConcurrency::CActor { DMibActorEntries(Destroy) CMap mp_M; CMap mp_O; X5() { CGuard G([this] { mp_M.f_Clear(); }); g_NO << G; } }; // C|W direct shift_n
-// CHECK-MESSAGES-ON: :[[@LINE-1]]:115: warning: 'mp_M' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without th{{.*}}
-struct X6 : NMib::NConcurrency::CActor { DMibActorEntries(Destroy) CMap mp_M; CMap mp_O; X6() { CGuard G([this] { mp_M.f_Clear(); }); g_NO(G); } }; // C|W direct call_n
-// CHECK-MESSAGES-ON: :[[@LINE-1]]:115: warning: 'mp_M' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without th{{.*}}
+struct X5 : NMib::NConcurrency::CActor { DMibActorEntries(Destroy) CMap mp_M; CMap mp_O; X5() { CGuard G([this] { mp_M.f_Clear(); }); g_NO << G; } }; // W|W (what a reference leads to can be of a class derived from it) direct shift_n
+// CHECK-MESSAGES-OFF: :[[@LINE-1]]:115: warning: 'mp_M' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without th{{.*}}
+// CHECK-MESSAGES-ON: :[[@LINE-2]]:115: warning: 'mp_M' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without th{{.*}}
+struct X6 : NMib::NConcurrency::CActor { DMibActorEntries(Destroy) CMap mp_M; CMap mp_O; X6() { CGuard G([this] { mp_M.f_Clear(); }); g_NO(G); } }; // W|W (what a reference leads to can be of a class derived from it) direct call_n
+// CHECK-MESSAGES-OFF: :[[@LINE-1]]:115: warning: 'mp_M' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without th{{.*}}
+// CHECK-MESSAGES-ON: :[[@LINE-2]]:115: warning: 'mp_M' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without th{{.*}}
 struct X7 : NMib::NConcurrency::CActor { DMibActorEntries(Destroy) CMap mp_M; CMap mp_O; X7() { CGuard G([this] { mp_M.f_Clear(); }); NF() + G; } }; // C|W direct freeop_n
 // CHECK-MESSAGES-ON: :[[@LINE-1]]:115: warning: 'mp_M' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without th{{.*}}
 struct X8 : NMib::NConcurrency::CActor { DMibActorEntries(Destroy) CMap mp_M; CMap mp_O; X8() { CGuard G([this] { mp_M.f_Clear(); }); NLog S(G); } }; // C|W direct ctor_n
@@ -144,14 +147,17 @@ struct X49 : NMib::NConcurrency::CActor { DMibActorEntries(Destroy) CMap mp_M; C
 struct X50 : NMib::NConcurrency::CActor { DMibActorEntries(Destroy) CMap mp_M; CMap mp_O; X50() { CGuard G([this] { auto f = [&](CMap &r) { r.f_Clear(); }; f(mp_M); });  } }; // C|C one none
 struct X51 : NMib::NConcurrency::CActor { DMibActorEntries(Destroy) CMap mp_M; CMap mp_O; X51() { CGuard G([this] { auto f = [&](CMap &r) { r.f_Clear(); }; f(mp_M); }); n_Free(G); } }; // C|W one free_n
 // CHECK-MESSAGES-ON: :[[@LINE-1]]:141: warning: 'mp_M' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without th{{.*}}
-struct X52 : NMib::NConcurrency::CActor { DMibActorEntries(Destroy) CMap mp_M; CMap mp_O; X52() { CGuard G([this] { auto f = [&](CMap &r) { r.f_Clear(); }; f(mp_M); }); g_O.n_Mem(G); } }; // C|W one member_n
-// CHECK-MESSAGES-ON: :[[@LINE-1]]:141: warning: 'mp_M' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without th{{.*}}
+struct X52 : NMib::NConcurrency::CActor { DMibActorEntries(Destroy) CMap mp_M; CMap mp_O; X52() { CGuard G([this] { auto f = [&](CMap &r) { r.f_Clear(); }; f(mp_M); }); g_O.n_Mem(G); } }; // W|W (what a reference leads to can be of a class derived from it) one member_n
+// CHECK-MESSAGES-OFF: :[[@LINE-1]]:141: warning: 'mp_M' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without th{{.*}}
+// CHECK-MESSAGES-ON: :[[@LINE-2]]:141: warning: 'mp_M' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without th{{.*}}
 struct X53 : NMib::NConcurrency::CActor { DMibActorEntries(Destroy) CMap mp_M; CMap mp_O; X53() { CGuard G([this] { auto f = [&](CMap &r) { r.f_Clear(); }; f(mp_M); }); CO::n_Stat(G); } }; // C|W one static_n
 // CHECK-MESSAGES-ON: :[[@LINE-1]]:141: warning: 'mp_M' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without th{{.*}}
-struct X54 : NMib::NConcurrency::CActor { DMibActorEntries(Destroy) CMap mp_M; CMap mp_O; X54() { CGuard G([this] { auto f = [&](CMap &r) { r.f_Clear(); }; f(mp_M); }); g_NO << G; } }; // C|W one shift_n
-// CHECK-MESSAGES-ON: :[[@LINE-1]]:141: warning: 'mp_M' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without th{{.*}}
-struct X55 : NMib::NConcurrency::CActor { DMibActorEntries(Destroy) CMap mp_M; CMap mp_O; X55() { CGuard G([this] { auto f = [&](CMap &r) { r.f_Clear(); }; f(mp_M); }); g_NO(G); } }; // C|W one call_n
-// CHECK-MESSAGES-ON: :[[@LINE-1]]:141: warning: 'mp_M' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without th{{.*}}
+struct X54 : NMib::NConcurrency::CActor { DMibActorEntries(Destroy) CMap mp_M; CMap mp_O; X54() { CGuard G([this] { auto f = [&](CMap &r) { r.f_Clear(); }; f(mp_M); }); g_NO << G; } }; // W|W (what a reference leads to can be of a class derived from it) one shift_n
+// CHECK-MESSAGES-OFF: :[[@LINE-1]]:141: warning: 'mp_M' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without th{{.*}}
+// CHECK-MESSAGES-ON: :[[@LINE-2]]:141: warning: 'mp_M' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without th{{.*}}
+struct X55 : NMib::NConcurrency::CActor { DMibActorEntries(Destroy) CMap mp_M; CMap mp_O; X55() { CGuard G([this] { auto f = [&](CMap &r) { r.f_Clear(); }; f(mp_M); }); g_NO(G); } }; // W|W (what a reference leads to can be of a class derived from it) one call_n
+// CHECK-MESSAGES-OFF: :[[@LINE-1]]:141: warning: 'mp_M' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without th{{.*}}
+// CHECK-MESSAGES-ON: :[[@LINE-2]]:141: warning: 'mp_M' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without th{{.*}}
 struct X56 : NMib::NConcurrency::CActor { DMibActorEntries(Destroy) CMap mp_M; CMap mp_O; X56() { CGuard G([this] { auto f = [&](CMap &r) { r.f_Clear(); }; f(mp_M); }); NF() + G; } }; // C|W one freeop_n
 // CHECK-MESSAGES-ON: :[[@LINE-1]]:141: warning: 'mp_M' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without th{{.*}}
 struct X57 : NMib::NConcurrency::CActor { DMibActorEntries(Destroy) CMap mp_M; CMap mp_O; X57() { CGuard G([this] { auto f = [&](CMap &r) { r.f_Clear(); }; f(mp_M); }); NLog S(G); } }; // C|W one ctor_n
@@ -270,14 +276,17 @@ struct X98 : NMib::NConcurrency::CActor { DMibActorEntries(Destroy) CMap mp_M; C
 struct X99 : NMib::NConcurrency::CActor { DMibActorEntries(Destroy) CMap mp_M; CMap mp_O; X99() { CGuard G([this] { auto f = [&](CMap &r) { r.f_Clear(); }; f(mp_M); f(mp_O); });  } }; // C|C two none
 struct X100 : NMib::NConcurrency::CActor { DMibActorEntries(Destroy) CMap mp_M; CMap mp_O; X100() { CGuard G([this] { auto f = [&](CMap &r) { r.f_Clear(); }; f(mp_M); f(mp_O); }); n_Free(G); } }; // C|W two free_n
 // CHECK-MESSAGES-ON: :[[@LINE-1]]:143: warning: 'mp_M' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without th{{.*}}
-struct X101 : NMib::NConcurrency::CActor { DMibActorEntries(Destroy) CMap mp_M; CMap mp_O; X101() { CGuard G([this] { auto f = [&](CMap &r) { r.f_Clear(); }; f(mp_M); f(mp_O); }); g_O.n_Mem(G); } }; // C|W two member_n
-// CHECK-MESSAGES-ON: :[[@LINE-1]]:143: warning: 'mp_M' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without th{{.*}}
+struct X101 : NMib::NConcurrency::CActor { DMibActorEntries(Destroy) CMap mp_M; CMap mp_O; X101() { CGuard G([this] { auto f = [&](CMap &r) { r.f_Clear(); }; f(mp_M); f(mp_O); }); g_O.n_Mem(G); } }; // W|W (what a reference leads to can be of a class derived from it) two member_n
+// CHECK-MESSAGES-OFF: :[[@LINE-1]]:143: warning: 'mp_M' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without th{{.*}}
+// CHECK-MESSAGES-ON: :[[@LINE-2]]:143: warning: 'mp_M' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without th{{.*}}
 struct X102 : NMib::NConcurrency::CActor { DMibActorEntries(Destroy) CMap mp_M; CMap mp_O; X102() { CGuard G([this] { auto f = [&](CMap &r) { r.f_Clear(); }; f(mp_M); f(mp_O); }); CO::n_Stat(G); } }; // C|W two static_n
 // CHECK-MESSAGES-ON: :[[@LINE-1]]:143: warning: 'mp_M' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without th{{.*}}
-struct X103 : NMib::NConcurrency::CActor { DMibActorEntries(Destroy) CMap mp_M; CMap mp_O; X103() { CGuard G([this] { auto f = [&](CMap &r) { r.f_Clear(); }; f(mp_M); f(mp_O); }); g_NO << G; } }; // C|W two shift_n
-// CHECK-MESSAGES-ON: :[[@LINE-1]]:143: warning: 'mp_M' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without th{{.*}}
-struct X104 : NMib::NConcurrency::CActor { DMibActorEntries(Destroy) CMap mp_M; CMap mp_O; X104() { CGuard G([this] { auto f = [&](CMap &r) { r.f_Clear(); }; f(mp_M); f(mp_O); }); g_NO(G); } }; // C|W two call_n
-// CHECK-MESSAGES-ON: :[[@LINE-1]]:143: warning: 'mp_M' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without th{{.*}}
+struct X103 : NMib::NConcurrency::CActor { DMibActorEntries(Destroy) CMap mp_M; CMap mp_O; X103() { CGuard G([this] { auto f = [&](CMap &r) { r.f_Clear(); }; f(mp_M); f(mp_O); }); g_NO << G; } }; // W|W (what a reference leads to can be of a class derived from it) two shift_n
+// CHECK-MESSAGES-OFF: :[[@LINE-1]]:143: warning: 'mp_M' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without th{{.*}}
+// CHECK-MESSAGES-ON: :[[@LINE-2]]:143: warning: 'mp_M' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without th{{.*}}
+struct X104 : NMib::NConcurrency::CActor { DMibActorEntries(Destroy) CMap mp_M; CMap mp_O; X104() { CGuard G([this] { auto f = [&](CMap &r) { r.f_Clear(); }; f(mp_M); f(mp_O); }); g_NO(G); } }; // W|W (what a reference leads to can be of a class derived from it) two call_n
+// CHECK-MESSAGES-OFF: :[[@LINE-1]]:143: warning: 'mp_M' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without th{{.*}}
+// CHECK-MESSAGES-ON: :[[@LINE-2]]:143: warning: 'mp_M' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without th{{.*}}
 struct X105 : NMib::NConcurrency::CActor { DMibActorEntries(Destroy) CMap mp_M; CMap mp_O; X105() { CGuard G([this] { auto f = [&](CMap &r) { r.f_Clear(); }; f(mp_M); f(mp_O); }); NF() + G; } }; // C|W two freeop_n
 // CHECK-MESSAGES-ON: :[[@LINE-1]]:143: warning: 'mp_M' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without th{{.*}}
 struct X106 : NMib::NConcurrency::CActor { DMibActorEntries(Destroy) CMap mp_M; CMap mp_O; X106() { CGuard G([this] { auto f = [&](CMap &r) { r.f_Clear(); }; f(mp_M); f(mp_O); }); NLog S(G); } }; // C|W two ctor_n
