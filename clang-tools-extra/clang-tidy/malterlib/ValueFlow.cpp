@@ -3337,6 +3337,7 @@ private:
   void primeTargets() const;
   CTargetsOn targetsOn(unsigned iWrite, const VarDecl *Variable,
                        EPlace Place) const;
+  llvm::SmallVector<unsigned, 8> writesThatCanGive(const CSlot &Slot) const;
   llvm::SmallVector<CWrite, 2> summaryWrites(const CWrite &Write,
                                              bool *Top = nullptr,
                                              bool *Replaces = nullptr,
@@ -3431,6 +3432,16 @@ private:
   mutable llvm::DenseMap<const Stmt *, const Stmt *> Expressions;
   llvm::DenseMap<const VarDecl *, std::pair<unsigned, unsigned>> Declarations;
   std::vector<CWrite> Writes;
+  // The writes by the local variables they name, once what they designate is
+  // final (writesThatCanGive), and those it isn't yet of.
+  mutable llvm::DenseMap<const VarDecl *, llvm::SmallVector<unsigned, 2>>
+      WritesOf;
+  mutable std::vector<unsigned> OpenWrites;
+  mutable bool WritesIndexed = false;
+  // How many slots go by before those are looked at again, more the longer
+  // none became final (in a recursion none does before its end).
+  mutable unsigned WritesWait = 0;
+  mutable unsigned WritesWaited = 0;
   // What a closure assigns: the target in its body, the value, and whether
   // it replaces what the slot held each time it runs (assignedOnEachWay), of
   // one called there.
@@ -7015,7 +7026,7 @@ CFacts CLocalFlow::makeFacts(const CSlot &Slot) const {
       Apply(Each, iLeft, true, false);
     Leaving.clear();
   };
-  for (unsigned iWrite = 0; iWrite < Writes.size(); ++iWrite) {
+  for (const unsigned iWrite : writesThatCanGive(Slot)) {
     const CWrite &Write = Writes[iWrite];
     if (!Leaving.empty() &&
         (Write.Kind == CWrite::EKind::Closure ||
@@ -7065,6 +7076,55 @@ CFacts CLocalFlow::makeFacts(const CSlot &Slot) const {
   }
   Leave();
   return Result;
+}
+
+// The writes, in order, that can give \p Slot anything: of a local variable
+// those that declare it or designate it, and those whose targets aren't final,
+// which each slot asks of itself (targetsOn); one whose final targets don't name
+// it changes nothing of it. Of any other place all of them (mayAlias). So the
+// facts of each local don't go through each write.
+llvm::SmallVector<unsigned, 8>
+CLocalFlow::writesThatCanGive(const CSlot &Slot) const {
+  llvm::SmallVector<unsigned, 8> Can;
+  if (Slot.Place != EPlace::Variable) {
+    for (unsigned iWrite = 0; iWrite < Writes.size(); ++iWrite)
+      Can.push_back(iWrite);
+    return Can;
+  }
+  if (!WritesIndexed) {
+    WritesIndexed = true;
+    for (unsigned iWrite = 0; iWrite < Writes.size(); ++iWrite)
+      if (Writes[iWrite].Kind == CWrite::EKind::Declare)
+        WritesOf[Writes[iWrite].Variable].push_back(iWrite);
+      else
+        OpenWrites.push_back(iWrite);
+  }
+  if (!OpenWrites.empty() && WritesWaited++ >= WritesWait) {
+    WritesWaited = 0;
+    const auto &Targets = sharedFlowCache().summaries(Context).Targets;
+    const size_t nOpen = OpenWrites.size();
+    llvm::erase_if(OpenWrites, [&](unsigned iWrite) {
+      const CTargets *Final = Targets.finished({Function, iWrite});
+      if (!Final)
+        return false;
+      for (const CSlot &Each : Final->Slots)
+        if (Each.Place == EPlace::Variable) {
+          llvm::SmallVector<unsigned, 2> &Of = WritesOf[Each.Variable];
+          const auto At = llvm::lower_bound(Of, iWrite);
+          if (At == Of.end() || *At != iWrite)
+            Of.insert(At, iWrite);
+        }
+      return true;
+    });
+    WritesWait =
+        OpenWrites.size() < nOpen ? 0 : std::min(WritesWait * 2 + 1, 255u);
+  }
+  llvm::ArrayRef<unsigned> Own;
+  if (const auto Of = WritesOf.find(Slot.Variable); Of != WritesOf.end())
+    Own = Of->second;
+  std::merge(Own.begin(), Own.end(), OpenWrites.begin(), OpenWrites.end(),
+             std::back_inserter(Can));
+  return Can;
 }
 
 // What the write \p iWrite designates of \p Variable (makeTargets), which is
@@ -7311,7 +7371,7 @@ llvm::SmallVector<CSlot, 2> CLocalFlow::makeParts(const CSlot &Slot) const {
   llvm::SmallVector<CSlot, 2> Parts;
   if (!Graph || !Ready || Slot.Element)
     return Parts;
-  for (unsigned iWrite = 0; iWrite < Writes.size(); ++iWrite) {
+  for (const unsigned iWrite : writesThatCanGive(Slot)) {
     if (Writes[iWrite].Kind == CWrite::EKind::Declare)
       continue;
     // Also of what a call leaves in the members of what it is called on
