@@ -3911,11 +3911,50 @@ bool runsNoBodyHere(const Stmt *Made, const FunctionDecl *Callee,
                     bool bDispatches) {
   // (A specialization runs its pattern's body, also one that isn't instantiated
   // here: an `extern template`, a member of a class template specialization.)
+  // A body the compiler makes isn't one that is written: what it calls counts,
+  // of an inheriting constructor the one that is inherited.
   auto BodyHere = [](const FunctionDecl *Function) {
-    if (Function->hasBody())
-      return true;
-    const FunctionDecl *Pattern = Function->getTemplateInstantiationPattern();
-    return Pattern && Pattern->hasBody();
+    llvm::SmallPtrSet<const FunctionDecl *, 8> Asked;
+    llvm::SmallVector<const FunctionDecl *, 8> Open{Function};
+    while (!Open.empty()) {
+      const FunctionDecl *Each = Open.pop_back_val();
+      if (!Each || !Asked.insert(Each->getCanonicalDecl()).second)
+        continue;
+      const auto *Constructor = dyn_cast<CXXConstructorDecl>(Each);
+      if (Constructor && Constructor->isInheritingConstructor()) {
+        Open.push_back(Constructor->getInheritedConstructor().getConstructor());
+        continue;
+      }
+      const auto *Method = dyn_cast<CXXMethodDecl>(Each);
+      if (Method && !Method->isUserProvided() &&
+          (Method->isDefaulted() || Method->isImplicit())) {
+        const FunctionDecl *Made = nullptr;
+        if (!Method->hasBody(Made))
+          continue;
+        llvm::SmallVector<const Stmt *, 16> Parts{Made->getBody()};
+        if (const auto *Makes = dyn_cast<CXXConstructorDecl>(Made))
+          for (const CXXCtorInitializer *Init : Makes->inits())
+            Parts.push_back(Init->getInit());
+        while (!Parts.empty()) {
+          const Stmt *Part = Parts.pop_back_val();
+          if (!Part)
+            continue;
+          if (const auto *Construct = dyn_cast<CXXConstructExpr>(Part))
+            Open.push_back(Construct->getConstructor());
+          else if (const auto *Call = dyn_cast<CallExpr>(Part))
+            Open.push_back(Call->getDirectCallee());
+          for (const Stmt *Child : childrenOnce(Part))
+            Parts.push_back(Child);
+        }
+        continue;
+      }
+      if (Each->hasBody())
+        return true;
+      if (const FunctionDecl *Pattern = Each->getTemplateInstantiationPattern();
+          Pattern && Pattern->hasBody())
+        return true;
+    }
+    return false;
   };
   if (!Callee || BodyHere(Callee))
     return false;

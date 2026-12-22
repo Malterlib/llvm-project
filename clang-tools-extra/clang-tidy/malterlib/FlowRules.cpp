@@ -16491,8 +16491,16 @@ static bool localPartPointer(const Decl *Field) {
 
 /// Whether \p E designates `this` (or what it holds by value, also through
 /// `*`, `&`, what an owner member owns and what a pointer member declared
-/// DMibOwnedPart points to).
-static bool localDesignatesThis(const Expr *E) {
+/// DMibOwnedPart points to). With \p bOnlyUnique only what a unique owner owns:
+/// a shared owner's object can be another's (DEFINITION-2 5.3.3).
+static bool localDesignatesThis(const Expr *E, bool bOnlyUnique = false) {
+  auto Owns = [&](const CXXRecordDecl *Owner) {
+    if (!Owner || !Owner->hasDefinition() || ownedType(Owner).isNull())
+      return false;
+    ASTContext &Context = Owner->getASTContext();
+    return !bOnlyUnique || ownerKindOf(Context.getCanonicalTagType(Owner),
+                                       Context) == EOwnerKind::Unique;
+  };
   for (int Steps = 0; E && Steps < 16; ++Steps) {
     E = E->IgnoreParenImpCasts();
     if (isa<CXXThisExpr>(E))
@@ -16508,7 +16516,7 @@ static bool localDesignatesThis(const Expr *E) {
          Operator->getOperator() == OO_Star)) {
       const CXXRecordDecl *Owner =
           Operator->getArg(0)->getType()->getAsCXXRecordDecl();
-      if (!Owner || !Owner->hasDefinition() || ownedType(Owner).isNull())
+      if (!Owns(Owner))
         return false;
       E = Operator->getArg(0);
       continue;
@@ -16518,8 +16526,8 @@ static bool localDesignatesThis(const Expr *E) {
     if (const auto *Call = dyn_cast<CXXMemberCallExpr>(E)) {
       const CXXMethodDecl *Method = Call->getMethodDecl();
       const CXXRecordDecl *Owner = Method ? Method->getParent() : nullptr;
-      if (!Owner || !Owner->hasDefinition() || ownedType(Owner).isNull() ||
-          ownerAccessOf(Method).isNull() || !Call->getImplicitObjectArgument())
+      if (!Owns(Owner) || ownerAccessOf(Method).isNull() ||
+          !Call->getImplicitObjectArgument())
         return false;
       E = Call->getImplicitObjectArgument();
       continue;
@@ -16638,7 +16646,8 @@ static bool localNeverRepointed(const VarDecl *Local, const Stmt *Body,
 /// elsewhere (const, or by every use of it in the function it is made in),
 /// made from `this` by members held by value or what an owner member owns:
 /// it designates the own object.
-static bool localMadeFromThis(const VarDecl *Local, ASTContext *Context) {
+static bool localMadeFromThis(const VarDecl *Local, ASTContext *Context,
+                              bool bOnlyUnique = false) {
   if (!Local || !Local->hasLocalStorage() || !Local->getInit() ||
       !(Local->getType()->isReferenceType() ||
         Local->getType()->isPointerType()))
@@ -16651,7 +16660,7 @@ static bool localMadeFromThis(const VarDecl *Local, ASTContext *Context) {
     if (!Maker || !localNeverRepointed(Local, Maker->getBody(), *Context))
       return false;
   }
-  return localDesignatesThis(Local->getInit());
+  return localDesignatesThis(Local->getInit(), bOnlyUnique);
 }
 
 namespace {
@@ -16745,7 +16754,8 @@ static const ParmVarDecl *localObjectParameter(const Expr *Object) {
 }
 
 /// Whether \p Object, what a member is named on, is a local reference or pointer
-/// made from `this` (localMadeFromThis), or a part of that held by value.
+/// made from `this` (localMadeFromThis, by unique owners only), or a part of
+/// that held by value.
 static bool localObjectMadeFromThis(const Expr *Object, ASTContext &Context) {
   for (int Steps = 0; Object && Steps < 16; ++Steps) {
     Object = Object->IgnoreParenImpCasts();
@@ -16765,7 +16775,8 @@ static bool localObjectMadeFromThis(const Expr *Object, ASTContext &Context) {
     }
     const auto *Name = dyn_cast<DeclRefExpr>(Object);
     return Name &&
-           localMadeFromThis(dyn_cast<VarDecl>(Name->getDecl()), &Context);
+           localMadeFromThis(dyn_cast<VarDecl>(Name->getDecl()), &Context,
+                             /*bOnlyUnique=*/true);
   }
   return false;
 }

@@ -19,6 +19,9 @@ void fg_TakePointer(CKeeper *_pK);
 extern void (*g_pfTake)(CKeeper const &_K);
 struct CPlainTaker { virtual ~CPlainTaker(); virtual void f_Take(CKeeper const &_K); }; extern CPlainTaker *g_pPlain;
 struct CTaker { virtual ~CTaker(); virtual void f_Take(CKeeper const &_K); }; struct CCopies : CTaker { void f_Take(CKeeper const &_K) override { g_K = _K; } }; extern CTaker *g_pTakes;
+struct CSink { void f_Take(CKeeper const &_K); void f_Body(CKeeper const &_K) { g_K = _K; } CSink &operator << (CKeeper const &_K); CSink &operator >> (CKeeper const &_K) { g_K = _K; return *this; } }; extern CSink g_Sink;
+struct CLog { CLog(CKeeper const &_K); ~CLog(); int m_n; }; struct CLogBody { CLogBody(CKeeper const &_K) { g_K = _K; } ~CLogBody(); int m_n; };
+struct CLogInherits : CLog { using CLog::CLog; }; struct CLogBodyInherits : CLogBody { using CLogBody::CLogBody; };
 struct C_direct_local : NMib::NConcurrency::CActor
 {
 	DMibActorEntries(Destroy) CMap mp_M; CMap mp_Other;
@@ -89,6 +92,58 @@ struct C_direct_fnpointer : NMib::NConcurrency::CActor
 	C_direct_fnpointer() { CKeeper K([this] { mp_M.f_Clear(); }); g_pfTake(K); } // W, W
 // CHECK-MESSAGES-OFF: :[[@LINE-1]]:44: warning: 'mp_M' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the authorit{{.*}}
 // CHECK-MESSAGES-ON: :[[@LINE-2]]:44: warning: 'mp_M' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the authorit{{.*}}
+};
+struct C_direct_methodconst : NMib::NConcurrency::CActor
+{
+	DMibActorEntries(Destroy) CMap mp_M; CMap mp_Other;
+	C_direct_methodconst() { CKeeper K([this] { mp_M.f_Clear(); }); g_Sink.f_Take(K); } // C, W
+// CHECK-MESSAGES-ON: :[[@LINE-1]]:46: warning: 'mp_M' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the authorit{{.*}}
+};
+struct C_direct_methodbody : NMib::NConcurrency::CActor
+{
+	DMibActorEntries(Destroy) CMap mp_M; CMap mp_Other;
+	C_direct_methodbody() { CKeeper K([this] { mp_M.f_Clear(); }); g_Sink.f_Body(K); } // W, W
+// CHECK-MESSAGES-OFF: :[[@LINE-1]]:45: warning: 'mp_M' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the authorit{{.*}}
+// CHECK-MESSAGES-ON: :[[@LINE-2]]:45: warning: 'mp_M' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the authorit{{.*}}
+};
+struct C_direct_operatorconst : NMib::NConcurrency::CActor
+{
+	DMibActorEntries(Destroy) CMap mp_M; CMap mp_Other;
+	C_direct_operatorconst() { CKeeper K([this] { mp_M.f_Clear(); }); g_Sink << K; } // C, W
+// CHECK-MESSAGES-ON: :[[@LINE-1]]:48: warning: 'mp_M' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the authorit{{.*}}
+};
+struct C_direct_operatorbody : NMib::NConcurrency::CActor
+{
+	DMibActorEntries(Destroy) CMap mp_M; CMap mp_Other;
+	C_direct_operatorbody() { CKeeper K([this] { mp_M.f_Clear(); }); g_Sink >> K; } // W, W
+// CHECK-MESSAGES-OFF: :[[@LINE-1]]:47: warning: 'mp_M' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the authorit{{.*}}
+// CHECK-MESSAGES-ON: :[[@LINE-2]]:47: warning: 'mp_M' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the authorit{{.*}}
+};
+struct C_direct_constructorconst : NMib::NConcurrency::CActor
+{
+	DMibActorEntries(Destroy) CMap mp_M; CMap mp_Other;
+	C_direct_constructorconst() { CKeeper K([this] { mp_M.f_Clear(); }); CLog S(K); } // C, W
+// CHECK-MESSAGES-ON: :[[@LINE-1]]:51: warning: 'mp_M' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the authorit{{.*}}
+};
+struct C_direct_constructorbody : NMib::NConcurrency::CActor
+{
+	DMibActorEntries(Destroy) CMap mp_M; CMap mp_Other;
+	C_direct_constructorbody() { CKeeper K([this] { mp_M.f_Clear(); }); CLogBody S(K); } // W, W
+// CHECK-MESSAGES-OFF: :[[@LINE-1]]:50: warning: 'mp_M' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the authorit{{.*}}
+// CHECK-MESSAGES-ON: :[[@LINE-2]]:50: warning: 'mp_M' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the authorit{{.*}}
+};
+struct C_direct_inheritedconst : NMib::NConcurrency::CActor
+{
+	DMibActorEntries(Destroy) CMap mp_M; CMap mp_Other;
+	C_direct_inheritedconst() { CKeeper K([this] { mp_M.f_Clear(); }); CLogInherits S(K); } // C, W
+// CHECK-MESSAGES-ON: :[[@LINE-1]]:49: warning: 'mp_M' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the authorit{{.*}}
+};
+struct C_direct_inheritedbody : NMib::NConcurrency::CActor
+{
+	DMibActorEntries(Destroy) CMap mp_M; CMap mp_Other;
+	C_direct_inheritedbody() { CKeeper K([this] { mp_M.f_Clear(); }); CLogBodyInherits S(K); } // W, W
+// CHECK-MESSAGES-OFF: :[[@LINE-1]]:48: warning: 'mp_M' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the authorit{{.*}}
+// CHECK-MESSAGES-ON: :[[@LINE-2]]:48: warning: 'mp_M' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the authorit{{.*}}
 };
 struct C_one_local : NMib::NConcurrency::CActor
 {
@@ -161,6 +216,58 @@ struct C_one_fnpointer : NMib::NConcurrency::CActor
 // CHECK-MESSAGES-OFF: :[[@LINE-1]]:66: warning: 'mp_M' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the authorit{{.*}}
 // CHECK-MESSAGES-ON: :[[@LINE-2]]:66: warning: 'mp_M' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the authorit{{.*}}
 };
+struct C_one_methodconst : NMib::NConcurrency::CActor
+{
+	DMibActorEntries(Destroy) CMap mp_M; CMap mp_Other;
+	C_one_methodconst() { CKeeper K([this] { auto f = [&](CMap &_r) { _r.f_Clear(); }; f(mp_M); }); g_Sink.f_Take(K); } // C, W
+// CHECK-MESSAGES-ON: :[[@LINE-1]]:68: warning: 'mp_M' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the authorit{{.*}}
+};
+struct C_one_methodbody : NMib::NConcurrency::CActor
+{
+	DMibActorEntries(Destroy) CMap mp_M; CMap mp_Other;
+	C_one_methodbody() { CKeeper K([this] { auto f = [&](CMap &_r) { _r.f_Clear(); }; f(mp_M); }); g_Sink.f_Body(K); } // W, W
+// CHECK-MESSAGES-OFF: :[[@LINE-1]]:67: warning: 'mp_M' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the authorit{{.*}}
+// CHECK-MESSAGES-ON: :[[@LINE-2]]:67: warning: 'mp_M' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the authorit{{.*}}
+};
+struct C_one_operatorconst : NMib::NConcurrency::CActor
+{
+	DMibActorEntries(Destroy) CMap mp_M; CMap mp_Other;
+	C_one_operatorconst() { CKeeper K([this] { auto f = [&](CMap &_r) { _r.f_Clear(); }; f(mp_M); }); g_Sink << K; } // C, W
+// CHECK-MESSAGES-ON: :[[@LINE-1]]:70: warning: 'mp_M' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the authorit{{.*}}
+};
+struct C_one_operatorbody : NMib::NConcurrency::CActor
+{
+	DMibActorEntries(Destroy) CMap mp_M; CMap mp_Other;
+	C_one_operatorbody() { CKeeper K([this] { auto f = [&](CMap &_r) { _r.f_Clear(); }; f(mp_M); }); g_Sink >> K; } // W, W
+// CHECK-MESSAGES-OFF: :[[@LINE-1]]:69: warning: 'mp_M' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the authorit{{.*}}
+// CHECK-MESSAGES-ON: :[[@LINE-2]]:69: warning: 'mp_M' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the authorit{{.*}}
+};
+struct C_one_constructorconst : NMib::NConcurrency::CActor
+{
+	DMibActorEntries(Destroy) CMap mp_M; CMap mp_Other;
+	C_one_constructorconst() { CKeeper K([this] { auto f = [&](CMap &_r) { _r.f_Clear(); }; f(mp_M); }); CLog S(K); } // C, W
+// CHECK-MESSAGES-ON: :[[@LINE-1]]:73: warning: 'mp_M' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the authorit{{.*}}
+};
+struct C_one_constructorbody : NMib::NConcurrency::CActor
+{
+	DMibActorEntries(Destroy) CMap mp_M; CMap mp_Other;
+	C_one_constructorbody() { CKeeper K([this] { auto f = [&](CMap &_r) { _r.f_Clear(); }; f(mp_M); }); CLogBody S(K); } // W, W
+// CHECK-MESSAGES-OFF: :[[@LINE-1]]:72: warning: 'mp_M' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the authorit{{.*}}
+// CHECK-MESSAGES-ON: :[[@LINE-2]]:72: warning: 'mp_M' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the authorit{{.*}}
+};
+struct C_one_inheritedconst : NMib::NConcurrency::CActor
+{
+	DMibActorEntries(Destroy) CMap mp_M; CMap mp_Other;
+	C_one_inheritedconst() { CKeeper K([this] { auto f = [&](CMap &_r) { _r.f_Clear(); }; f(mp_M); }); CLogInherits S(K); } // C, W
+// CHECK-MESSAGES-ON: :[[@LINE-1]]:71: warning: 'mp_M' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the authorit{{.*}}
+};
+struct C_one_inheritedbody : NMib::NConcurrency::CActor
+{
+	DMibActorEntries(Destroy) CMap mp_M; CMap mp_Other;
+	C_one_inheritedbody() { CKeeper K([this] { auto f = [&](CMap &_r) { _r.f_Clear(); }; f(mp_M); }); CLogBodyInherits S(K); } // W, W
+// CHECK-MESSAGES-OFF: :[[@LINE-1]]:70: warning: 'mp_M' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the authorit{{.*}}
+// CHECK-MESSAGES-ON: :[[@LINE-2]]:70: warning: 'mp_M' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the authorit{{.*}}
+};
 struct C_two_local : NMib::NConcurrency::CActor
 {
 	DMibActorEntries(Destroy) CMap mp_M; CMap mp_Other;
@@ -231,4 +338,56 @@ struct C_two_fnpointer : NMib::NConcurrency::CActor
 	C_two_fnpointer() { CKeeper K([this] { auto f = [&](CMap &_r) { _r.f_Clear(); }; f(mp_M); f(mp_Other); }); g_pfTake(K); } // W, W
 // CHECK-MESSAGES-OFF: :[[@LINE-1]]:66: warning: 'mp_M' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the authorit{{.*}}
 // CHECK-MESSAGES-ON: :[[@LINE-2]]:66: warning: 'mp_M' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the authorit{{.*}}
+};
+struct C_two_methodconst : NMib::NConcurrency::CActor
+{
+	DMibActorEntries(Destroy) CMap mp_M; CMap mp_Other;
+	C_two_methodconst() { CKeeper K([this] { auto f = [&](CMap &_r) { _r.f_Clear(); }; f(mp_M); f(mp_Other); }); g_Sink.f_Take(K); } // C, W
+// CHECK-MESSAGES-ON: :[[@LINE-1]]:68: warning: 'mp_M' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the authorit{{.*}}
+};
+struct C_two_methodbody : NMib::NConcurrency::CActor
+{
+	DMibActorEntries(Destroy) CMap mp_M; CMap mp_Other;
+	C_two_methodbody() { CKeeper K([this] { auto f = [&](CMap &_r) { _r.f_Clear(); }; f(mp_M); f(mp_Other); }); g_Sink.f_Body(K); } // W, W
+// CHECK-MESSAGES-OFF: :[[@LINE-1]]:67: warning: 'mp_M' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the authorit{{.*}}
+// CHECK-MESSAGES-ON: :[[@LINE-2]]:67: warning: 'mp_M' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the authorit{{.*}}
+};
+struct C_two_operatorconst : NMib::NConcurrency::CActor
+{
+	DMibActorEntries(Destroy) CMap mp_M; CMap mp_Other;
+	C_two_operatorconst() { CKeeper K([this] { auto f = [&](CMap &_r) { _r.f_Clear(); }; f(mp_M); f(mp_Other); }); g_Sink << K; } // C, W
+// CHECK-MESSAGES-ON: :[[@LINE-1]]:70: warning: 'mp_M' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the authorit{{.*}}
+};
+struct C_two_operatorbody : NMib::NConcurrency::CActor
+{
+	DMibActorEntries(Destroy) CMap mp_M; CMap mp_Other;
+	C_two_operatorbody() { CKeeper K([this] { auto f = [&](CMap &_r) { _r.f_Clear(); }; f(mp_M); f(mp_Other); }); g_Sink >> K; } // W, W
+// CHECK-MESSAGES-OFF: :[[@LINE-1]]:69: warning: 'mp_M' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the authorit{{.*}}
+// CHECK-MESSAGES-ON: :[[@LINE-2]]:69: warning: 'mp_M' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the authorit{{.*}}
+};
+struct C_two_constructorconst : NMib::NConcurrency::CActor
+{
+	DMibActorEntries(Destroy) CMap mp_M; CMap mp_Other;
+	C_two_constructorconst() { CKeeper K([this] { auto f = [&](CMap &_r) { _r.f_Clear(); }; f(mp_M); f(mp_Other); }); CLog S(K); } // C, W
+// CHECK-MESSAGES-ON: :[[@LINE-1]]:73: warning: 'mp_M' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the authorit{{.*}}
+};
+struct C_two_constructorbody : NMib::NConcurrency::CActor
+{
+	DMibActorEntries(Destroy) CMap mp_M; CMap mp_Other;
+	C_two_constructorbody() { CKeeper K([this] { auto f = [&](CMap &_r) { _r.f_Clear(); }; f(mp_M); f(mp_Other); }); CLogBody S(K); } // W, W
+// CHECK-MESSAGES-OFF: :[[@LINE-1]]:72: warning: 'mp_M' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the authorit{{.*}}
+// CHECK-MESSAGES-ON: :[[@LINE-2]]:72: warning: 'mp_M' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the authorit{{.*}}
+};
+struct C_two_inheritedconst : NMib::NConcurrency::CActor
+{
+	DMibActorEntries(Destroy) CMap mp_M; CMap mp_Other;
+	C_two_inheritedconst() { CKeeper K([this] { auto f = [&](CMap &_r) { _r.f_Clear(); }; f(mp_M); f(mp_Other); }); CLogInherits S(K); } // C, W
+// CHECK-MESSAGES-ON: :[[@LINE-1]]:71: warning: 'mp_M' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the authorit{{.*}}
+};
+struct C_two_inheritedbody : NMib::NConcurrency::CActor
+{
+	DMibActorEntries(Destroy) CMap mp_M; CMap mp_Other;
+	C_two_inheritedbody() { CKeeper K([this] { auto f = [&](CMap &_r) { _r.f_Clear(); }; f(mp_M); f(mp_Other); }); CLogBodyInherits S(K); } // W, W
+// CHECK-MESSAGES-OFF: :[[@LINE-1]]:70: warning: 'mp_M' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the authorit{{.*}}
+// CHECK-MESSAGES-ON: :[[@LINE-2]]:70: warning: 'mp_M' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the authorit{{.*}}
 };
