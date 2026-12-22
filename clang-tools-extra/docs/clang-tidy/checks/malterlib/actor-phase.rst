@@ -2235,6 +2235,28 @@ rules of the checks analyse such a function as they do without this rule.
    to. A local owner whose ownership leaves before its scope ends
    (``DMibReleasesOwned``) doesn't end what it owned.
 
+   A temporary ends with its full expression, and a view of it, or of a part of
+   it held by value, is reported as a local's is where it is returned, stored
+   outside the function's own storage, given to what keeps it, or held by a
+   local that can be read after that expression: ``g_p =
+   fg_Part(fg_Make());``, ``char const *pStr = fg_GetName().f_GetStr();``,
+   ``CIterator i = fg_MakeList().begin();``, ``CKeeper Keeper{CObject()};``.
+   One that a variable extends (a reference bound to it or to a member of it, a
+   reference member of an aggregate made in braces) ends with that variable:
+   ``CObject const &r = fg_Make(); return &r.m_Member;`` is reported. In the
+   initializer of a range-based ``for``'s range every temporary lives to the
+   loop's end from C++23 on; before that only the one the range is bound to
+   does. A temporary that a default argument makes ends with the expression of
+   the call. A view is what the function forms: the temporary's address, or
+   what a call gives back of it by its declaration (``DMibReturnsPart()``);
+   what a member function of it gives that doesn't declare where that comes
+   from is no view of it. Not reported either: what it only points to or owns, a
+   copy of a part of it, a shared owner (its copies keep what it owns), and a
+   function object, or a value given by rvalue reference, given to what keeps
+   it, which takes its value. The array behind a ``std::initializer_list`` that
+   is copied, a temporary used in a closure that is run by its name, and the
+   initializer of a variable outside functions aren't followed.
+
    With the option on, what a function RETURNS of such a parameter (a
    reference or pointer to it or to a part of it, through any chain the body
    follows, or an object that holds it) is given back as declared when the

@@ -427,6 +427,24 @@ inline bool isCalledInPlace(const LambdaExpr *Lambda, ASTContext &Context) {
 /// cycle is. Never a coroutine lambda.
 bool calledOnlyInPlace(const LambdaExpr *Lambda, ASTContext &Context);
 
+/// When a temporary ends (DEFINITION-2 2.2.5, 7.5.7).
+struct CTemporaryEnd {
+  /// The local variable it ends with: the reference that extends it, the
+  /// std::initializer_list whose array it is, the variable of a closure an
+  /// init-capture of which extends it, the range of a range-based `for` (what
+  /// its initializer makes, in C++23).
+  const VarDecl *Extending = nullptr;
+  /// It never ends: a variable of static storage duration extends it.
+  bool bNever = false;
+  /// Without either: the full expression it ends with; null where that isn't in
+  /// the same body (a default argument's temporary ends with the call's).
+  const Stmt *Expression = nullptr;
+};
+/// THE answer to when the temporary \p Made ends, which the lowering ends it by
+/// too: with its full expression, but for the forms that extend it, a closed
+/// list.
+CTemporaryEnd temporaryEnd(const Expr *Made, ASTContext &Context);
+
 /// Whether \p Lambda is given to what runs it when the scope that makes it
 /// ends, before its maker returns: a scope exit (`g_OnScopeExit / [...]`,
 /// its explicit forms, `fg_OnScopeExit`; not the actor's, which dispatches

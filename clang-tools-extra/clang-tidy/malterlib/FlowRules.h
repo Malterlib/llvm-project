@@ -438,6 +438,17 @@ bool shortLivedLocal(const Decl *Declared);
 /// compiler makes (not user-provided): of KeptConstParameters, the object it
 /// makes or assigns designates what the object it copies designates.
 bool copiesDesignations(const FunctionDecl *Callee);
+
+/// Temporaries, by what makes each and its context.
+using CTemporaries = llvm::DenseSet<std::pair<const void *, unsigned>>;
+/// The temporaries the function of \p IR forms a view of, or of a part of one:
+/// its address is used in anything but a call, or it is given to a parameter
+/// (or is the object of a function) that is declared to give it back or to keep
+/// it. A call that declares nothing gives no view of a temporary, though the
+/// solver counts whatever it is given among what its result can be: what a
+/// closure run in place gives is asked by its own returns, and an assignment
+/// gives its left side.
+CTemporaries viewedTemporaries(const CFunctionIR &IR);
 /// Whether \p Field is a reference or a pointer to a listed container itself
 /// declared DMibActorEntries: it names its referent (what is done through it
 /// is done to the collection; keeping the collection in it is no hand-out
@@ -642,6 +653,9 @@ struct CRowFinding {
   /// local (Declared) by a view of it the function forms (its address, a
   /// reference, a closure's capture), not by what a call gives back of it.
   bool bLocalView = false;
+  /// Of it too: what ends is a temporary (Declared null: with its full
+  /// expression; else with the variable Declared that extends it).
+  bool bTemporary = false;
   /// One defect, one report (the ninth review's message 7): of a removal,
   /// the local the removed object is reached through (its pointer loaded),
   /// and the expression giving the removed operand; of a hand-out, the local

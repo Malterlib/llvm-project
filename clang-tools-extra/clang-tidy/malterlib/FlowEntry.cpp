@@ -419,7 +419,8 @@ CEngineRun runFlowEngine(
         case flow::CRowFinding::EKind::HolderChanged:
         case flow::CRowFinding::EKind::PhaseFlag:
           // Every finding of the rows is about a declaration annotated so.
-          if (!Finding.Declared || !Credited(Finding))
+          // (A temporary has no declaration.)
+          if ((!Finding.Declared && !Finding.bTemporary) || !Credited(Finding))
             return excluded(flow::EExclusion::NotAnnotated, Finding.Anchor);
           Loc = findingAt(Finding.At, Finding.Anchor, Context);
           // (The phase rows' finding at a conversion: at what a cast
@@ -500,6 +501,7 @@ CEngineRun runFlowEngine(
         Found.back().Holder = Finding.Holder;
         Found.back().bHolderOwner = Finding.bHolderOwner;
         Found.back().bLocalView = Finding.bLocalView;
+        Found.back().bTemporary = Finding.bTemporary;
         Found.back().ThroughLocal = Finding.ThroughLocal;
         Found.back().ThroughValue = Finding.ThroughValue;
         Found.back().bFlagMovedOut = Finding.bFlagMovedOut;

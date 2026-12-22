@@ -39,8 +39,9 @@ CFutureM fg_Other();
 TCFuture<int> w1(int const &_p) { int Local = 0; co_await fg_CallM([&] { (void)(Local + _p); }); co_return 0; } // C awaited directly
 TCFuture<int> w2(int const &_p) { int Local = 0; co_await fg_CallM([&] { (void)(Local + _p); }).f_Wrap(); co_return 0; } // C awaited through the declared view
 TCFuture<int> w3(int const &_p) { int Local = 0; auto Wrapper = fg_CallM([&] { (void)(Local + _p); }).f_Wrap(); co_await static_cast<CWrapperM &&>(Wrapper); co_return 0; } // W the wrapper stored, awaited in a later statement
-// CHECK-MESSAGES: :[[@LINE-1]]:75: warning: 'Local' ends with its scope, but a view of it{{.*}}
-// CHECK-MESSAGES: :[[@LINE-2]]:75: warning: '_p' is given by reference to const{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:65: warning: a temporary made in this function ends with its full expression, but a view of it is kept here in 'Wrapper'{{.*}}
+// CHECK-MESSAGES: :[[@LINE-2]]:75: warning: 'Local' ends with its scope, but a view of it{{.*}}
+// CHECK-MESSAGES: :[[@LINE-3]]:75: warning: '_p' is given by reference to const{{.*}}
 TCFuture<int> w4(int const &_p) { int Local = 0; co_await fg_CallM([&] { (void)(Local + _p); }).f_WrapUndeclared(); co_return 0; } // W a member not declared
 // CHECK-MESSAGES: :[[@LINE-1]]:69: warning: 'Local' ends with its scope, but a view of it{{.*}}
 // CHECK-MESSAGES: :[[@LINE-2]]:69: warning: '_p' is given by reference to const{{.*}}

@@ -36,7 +36,9 @@ void w5() { A11 A(1); auto &R = A->f_Access(); CQue Q; PUSH; delete &R; } // W d
 void w6(A11 &_a) { CQue Q; { A11 A(_a); auto &R = A->f_Access(); PUSH; } } // W inner block
 // CHECK-MESSAGES: :[[@LINE-1]]:66: warning: 'A' ends with its scope, but what a call gives back of it by its declaration (a parameter declared DMibReturnsPart() or D{{.*}}
 // CHECK-MESSAGES: :[[@LINE-2]]:66: warning: 'A' ends with its scope, but what refers to it is kept here in 'Q', which is declared in a scope enclosing 'A''s and can {{.*}}
-void w7() { CQue Q; { auto &R = A11(1)->f_Access(); PUSH; } } // C limit: a view of what a temporary reached, silent
+void w7() { CQue Q; { auto &R = A11(1)->f_Access(); PUSH; } } // W a view of what a temporary reached
+// CHECK-MESSAGES: :[[@LINE-1]]:33: warning: a temporary made in this function ends with its full expression, but a view of it is kept here in 'R'{{.*}}
+// CHECK-MESSAGES: :[[@LINE-2]]:53: warning: a temporary made in this function ends with its full expression, but a view of it is kept here (stored{{.*}}
 void w8() { A11 A(1); auto &R = A->f_Access(); CQue Q; PUSH; A11 B = A; B->f_End(); } // W ended by a copy of the owner
 // CHECK-MESSAGES: :[[@LINE-1]]:56: warning: 'A' ends with its scope, but what a call gives back of it by its declaration (a parameter declared DMibReturnsPart() or D{{.*}}
 void fg_Any(THold1<CObj> *_p); void fg_AnyC(THold1<CObj> const &_p);

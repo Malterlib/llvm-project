@@ -2340,7 +2340,8 @@ private:
   void report(CRowFinding::EKind Kind, const CInstruction &Instruction,
               unsigned iOperand, const NamedDecl *Declared,
               std::optional<EAnnotation> Rule = std::nullopt,
-              const NamedDecl *Holder = nullptr, bool bLocalView = false);
+              const NamedDecl *Holder = nullptr, bool bLocalView = false,
+              bool bTemporary = false);
   /// An object as the IR reaches it, for the rows of DMibActorEntryCleared: a
   /// static place's root, then its steps and the operations on registers
   /// that reach it from there (`field`, `base`, constant `elem`, `deref`,
@@ -2990,6 +2991,10 @@ public:
   /// DMibKeepsArgument): reported there, in the callee.
   void constParameterKept(const CInstruction &Instruction, unsigned iOperand,
                           CState &S, const CValue &Own);
+  /// Whether the function forms a view of the temporary \p Place is of
+  /// (viewedTemporaries).
+  bool viewedTemporary(const CPlace &Place);
+  std::optional<CTemporaries> ViewedTemporaries;
   /// The same of what crosses into or out of a closure in place, by its
   /// bindings (ClosureBindings.h): in the root of one, what it keeps of the
   /// variables of the bodies it runs within is kept there as those bodies'
@@ -3289,7 +3294,8 @@ void CVerification::report(CRowFinding::EKind Kind,
                            const CInstruction &Instruction, unsigned iOperand,
                            const NamedDecl *Declared,
                            std::optional<EAnnotation> Rule,
-                           const NamedDecl *Holder, bool bLocalView) {
+                           const NamedDecl *Holder, bool bLocalView,
+                           bool bTemporary) {
   // Of a coroutine's copy of a parameter, the parameter.
   Declared = dyn_cast_or_null<NamedDecl>(declaredAs(Declared));
   if (!Done.insert({CurrentBlock, CurrentIndex, iOperand, Declared}).second)
@@ -3312,6 +3318,7 @@ void CVerification::report(CRowFinding::EKind Kind,
   Finding.Declared = Declared;
   Finding.Holder = Holder;
   Finding.bLocalView = bLocalView;
+  Finding.bTemporary = bTemporary;
   Report(Finding);
 }
 
@@ -6084,17 +6091,21 @@ bool CVerification::leavesBeyond(unsigned Place,
   });
 }
 
-const ValueDecl *
-CVerification::pointerCalleeDeclaration(const CInstruction &Call) const {
+/// The declaration of the pointer that \p Call, a call through one, calls:
+/// CVerification::pointerCalleeDeclaration, \p Definition giving what makes a
+/// register.
+static const ValueDecl *pointerCalleeOf(
+    const CInstruction &Call, const CFunctionIR &IR,
+    llvm::function_ref<const CInstruction *(const COperand &)> Definition) {
   // What the callee value is: a load of a variable, a member or a parameter
   // holding a pointer (`m_fFunction(...)`, `pTable->m_fFunction(...)`).
   const CInstruction *Load = Call.Callee.Kind == EOperand::Register
-                                 ? definition(Call.Callee)
+                                 ? Definition(Call.Callee)
                                  : nullptr;
   if (!Load || Load->Op != EOp::Load)
     return nullptr;
   if (Load->Target.Kind == EOperand::Register) {
-    const CInstruction *Member = definition(Load->Target);
+    const CInstruction *Member = Definition(Load->Target);
     return Member && Member->Op == EOp::Field
                ? dyn_cast_or_null<FieldDecl>(Member->Declaration)
                : nullptr;
@@ -6102,12 +6113,19 @@ CVerification::pointerCalleeDeclaration(const CInstruction &Call) const {
   if (Load->Target.Kind != EOperand::Place &&
       Load->Target.Kind != EOperand::Address)
     return nullptr;
-  const CPlace &Place = Solver.place(Load->Target.Id);
+  const CPlace &Place = IR.Places[Load->Target.Id];
   if (!Place.Path.empty() && Place.Path.back().Kind == EStep::Field)
     return dyn_cast_or_null<FieldDecl>(Place.Path.back().Declaration);
   return Place.Path.empty()
              ? dyn_cast_or_null<ValueDecl>(declarationNamed(Place))
              : nullptr;
+}
+
+const ValueDecl *
+CVerification::pointerCalleeDeclaration(const CInstruction &Call) const {
+  return pointerCalleeOf(Call, IR, [&](const COperand &Of) {
+    return definition(Of);
+  });
 }
 
 static const ValueDecl *localCapturedVariable(const FieldDecl *Field);
@@ -6158,6 +6176,266 @@ bool CVerification::neverEnds(const COperand &Object) const {
          partOfItsRoot(Solver, Object.Id, 0, Context);
 }
 
+/// The function whose body \p Made is written in, a closure's call operator
+/// too; null when none is.
+static const DeclContext *functionAround(const Expr *Made, ASTContext &Context) {
+  DynTypedNodeList Parents = parentsOf(Context, *Made);
+  for (int Depth = 0; Depth < 1024 && !Parents.empty(); ++Depth) {
+    // (Of a closure's body, both its operator and its expression are parents;
+    // what initializes a capture isn't in the body.)
+    for (const DynTypedNode &Parent : Parents)
+      if (const auto *Function = Parent.get<FunctionDecl>())
+        return Function;
+    Parents = parentsOf(Context, Parents[0]);
+  }
+  return nullptr;
+}
+
+/// The types of \p Type and of its parts by value (bases, members, elements).
+static void partTypes(QualType Type, const ASTContext &Context,
+                      llvm::SmallPtrSetImpl<const clang::Type *> &Parts) {
+  if (Type.isNull())
+    return;
+  Type = Context.getBaseElementType(Type).getCanonicalType();
+  if (!Parts.insert(Type.getTypePtr()).second)
+    return;
+  const CXXRecordDecl *Class =
+      Type->isReferenceType() ? nullptr : Type->getAsCXXRecordDecl();
+  if (!Class || !Class->hasDefinition())
+    return;
+  for (const CXXBaseSpecifier &Base : Class->getDefinition()->bases())
+    partTypes(Base.getType(), Context, Parts);
+  for (const FieldDecl *Field : Class->getDefinition()->fields())
+    partTypes(Field->getType(), Context, Parts);
+}
+
+/// Beside its parts by value (\p Parts), the types of what an object of them
+/// holds in storage of its own: what an owner owns, the elements of a
+/// collection or of a template with a pointer to its argument, what the
+/// pointers of a class that writes a destructor point to.
+static void heldTypes(const ASTContext &Context,
+                      llvm::SmallPtrSetImpl<const Type *> &Parts) {
+  llvm::SmallVector<const Type *, 16> Work(Parts.begin(), Parts.end());
+  while (!Work.empty()) {
+    const CXXRecordDecl *Class = Work.pop_back_val()->getAsCXXRecordDecl();
+    Class = Class ? Class->getDefinition() : nullptr;
+    if (!Class)
+      continue;
+    const QualType Whole = Context.getCanonicalTagType(Class);
+    llvm::SmallVector<QualType, 4> Held;
+    if (ownerKindOf(Whole, Context) != EOwnerKind::None)
+      if (const QualType Owned = ownedPointee(Whole); !Owned.isNull())
+        Held.push_back(Owned);
+    const CXXDestructorDecl *Destructor = Class->getDestructor();
+    const bool bWritten = Destructor && Destructor->isUserProvided();
+    const bool bCollection = isCollectionType(Whole);
+    llvm::SmallVector<QualType, 4> Pointees;
+    for (const FieldDecl *Field : Class->fields())
+      if (Field->getType()->isPointerType())
+        Pointees.push_back(Field->getType()->getPointeeType());
+    if (bWritten)
+      Held.append(Pointees.begin(), Pointees.end());
+    if (const auto *Template = dyn_cast<ClassTemplateSpecializationDecl>(Class))
+      for (const TemplateArgument &Argument :
+           Template->getTemplateArgs().asArray())
+        if (Argument.getKind() == TemplateArgument::Type &&
+            (bCollection || llvm::any_of(Pointees, [&](QualType Each) {
+               return Context.hasSameUnqualifiedType(Each,
+                                                     Argument.getAsType());
+             })))
+          Held.push_back(Argument.getAsType());
+    for (const QualType Each : Held) {
+      llvm::SmallPtrSet<const Type *, 16> More;
+      partTypes(Each, Context, More);
+      for (const Type *Part : More)
+        if (Parts.insert(Part).second)
+          Work.push_back(Part);
+    }
+  }
+}
+
+/// Whether an object of \p Holder can hold a view of one of \p Viewed, or of
+/// what is part of it or held in its own storage (heldTypes), by its pointers
+/// and references: one to such a type, to
+/// a class derived from one, or to what can't be told (void, bytes, a class
+/// without a definition).
+static bool canHoldViewOf(QualType Holder, QualType Viewed,
+                          const ASTContext &Context) {
+  llvm::SmallPtrSet<const Type *, 16> Held;
+  llvm::SmallPtrSet<const Type *, 16> Parts;
+  partTypes(Holder, Context, Held);
+  partTypes(Viewed, Context, Parts);
+  heldTypes(Context, Parts);
+  return llvm::any_of(Held, [&](const Type *Each) {
+    if (!Each->isPointerType() && !Each->isReferenceType())
+      return false;
+    const QualType Pointee =
+        Context.getBaseElementType(Each->getPointeeType())
+            .getCanonicalType()
+            .getUnqualifiedType();
+    if (Pointee->isFunctionType())
+      return false;
+    if (Pointee->isVoidType() || Pointee->isAnyCharacterType() ||
+        Pointee->isStdByteType())
+      return true;
+    const CXXRecordDecl *Class = Pointee->getAsCXXRecordDecl();
+    if (Class && !Class->hasDefinition())
+      return true;
+    return llvm::any_of(Parts, [&](const Type *Part) {
+      const CXXRecordDecl *Of = Part->getAsCXXRecordDecl();
+      return Part == Pointee.getTypePtr() ||
+             (Class && Of && Of->hasDefinition() &&
+              (Class->isDerivedFrom(Of) || Of->isDerivedFrom(Class)));
+    });
+  });
+}
+
+/// Whether \p Class keeps a callable: a constructor or member function template
+/// of it declares so of a parameter written as its template parameter.
+static bool keepsCallable(const CXXRecordDecl *Class) {
+  return llvm::any_of(Class->decls(), [](const Decl *Each) {
+    const auto *Template = dyn_cast<FunctionTemplateDecl>(Each);
+    const FunctionDecl *Function =
+        Template ? Template->getTemplatedDecl() : nullptr;
+    for (unsigned i = 0; Function && i < Function->getNumParams(); ++i)
+      if (keepsArgument(Function, i) && Function->getParamDecl(i)
+                                            ->getType()
+                                            .getNonReferenceType()
+                                            ->isTemplateTypeParmType())
+        return true;
+    return false;
+  });
+}
+
+/// Whether an object of \p Type can be called, or is a function object made of
+/// what can: what keeps it copies it.
+static bool callableObject(QualType Type) {
+  const CXXRecordDecl *Class = Type->getAsCXXRecordDecl();
+  Class = Class ? Class->getDefinition() : nullptr;
+  return Class && (Class->isLambda() || keepsCallable(Class) ||
+                   llvm::any_of(Class->methods(), [](const CXXMethodDecl *Each) {
+                     return Each->getOverloadedOperator() == OO_Call;
+                   }));
+}
+
+CTemporaries viewedTemporaries(const CFunctionIR &IR) {
+  CTemporaries Viewed;
+  if (llvm::none_of(IR.Places, [](const CPlace &Place) {
+        return Place.Root == ERoot::Temporary;
+      }))
+    return Viewed;
+  llvm::DenseMap<unsigned, const CInstruction *> Defined;
+  for (const CBlock &Block : IR.Blocks)
+    for (const CInstruction &Made : Block.Instructions)
+      if (Made.Result)
+        Defined.try_emplace(Made.Result, &Made);
+  // The contexts of the default arguments used so.
+  llvm::DenseSet<unsigned> Defaults;
+  // The temporary an operand is, or designates by the steps and conversions it
+  // is made by.
+  auto Add = [&](COperand Given) {
+    for (int Depth = 0; Depth < 32; ++Depth) {
+      if (Given.Kind == EOperand::Address || Given.Kind == EOperand::Place ||
+          Given.Kind == EOperand::Object) {
+        if (Given.Id < IR.Places.size() &&
+            IR.Places[Given.Id].Root == ERoot::Temporary)
+          Viewed.insert({IR.Places[Given.Id].anchorKey(),
+                         IR.Places[Given.Id].Context});
+        return;
+      }
+      const auto Found = Given.Kind == EOperand::Register
+                             ? Defined.find(Given.Id)
+                             : Defined.end();
+      if (Found == Defined.end())
+        return;
+      const CInstruction &Made = *Found->second;
+      switch (Made.Op) {
+      case EOp::Field:
+      case EOp::Base:
+      case EOp::Element:
+      case EOp::Deref:
+      case EOp::Addr:
+        Given = Made.Target;
+        break;
+      case EOp::Pointer:
+      case EOp::PtrAdd:
+        if (Made.Operands.empty())
+          return;
+        Given = Made.Operands[0];
+        break;
+      // A default argument: what its own temporaries are is told by its root.
+      case EOp::Default:
+        Defaults.insert(Made.Context);
+        return;
+      // (Any other gives a value of its own.)
+      default:
+        return;
+      }
+    }
+  };
+  for (const CBlock &Block : IR.Blocks)
+    for (const CInstruction &Made : Block.Instructions)
+      switch (Made.Op) {
+      // Another name of it: by what that is used in.
+      case EOp::Field:
+      case EOp::Base:
+      case EOp::Element:
+      case EOp::Deref:
+      case EOp::Addr:
+      case EOp::Pointer:
+      case EOp::PtrAdd:
+        break;
+      // Its making, its end, an await of it, a value computed.
+      case EOp::Decl:
+      case EOp::Ends:
+      case EOp::Unwound:
+      case EOp::EndLife:
+      case EOp::Suspend:
+      case EOp::Compute:
+        break;
+      case EOp::Call:
+      case EOp::Construct: {
+        const auto *Callee = dyn_cast_or_null<FunctionDecl>(Made.Declaration);
+        const auto *Method = dyn_cast_or_null<CXXMethodDecl>(Callee);
+        const unsigned Offset =
+            Made.Op == EOp::Call && Method &&
+                    Method->isImplicitObjectMemberFunction() &&
+                    !isa<CXXConstructorDecl>(Method)
+                ? 1
+                : 0;
+        llvm::SmallVector<const ParmVarDecl *, 4> Declared;
+        if (!Callee && Made.Op == EOp::Call)
+          Declared = declaredPointerParameters(
+              pointerCalleeOf(Made, IR, [&](const COperand &Of) {
+                return Of.Kind == EOperand::Register ? Defined.lookup(Of.Id)
+                                                     : nullptr;
+              }));
+        for (unsigned k = 0; k < Made.Operands.size(); ++k)
+          if (Callee ? givesArgumentBack(Callee, k) ||
+                           (k >= Offset && k - Offset < Callee->getNumParams() &&
+                            keepsArgument(Callee, k - Offset))
+                     : k < Declared.size() &&
+                           Declared[k]->hasAttr<AnnotateAttr>())
+            Add(Made.Operands[k]);
+        break;
+      }
+      default:
+        for (const COperand &Given : Made.Operands)
+          Add(Given);
+        break;
+      }
+  for (const CPlace &Place : IR.Places)
+    if (Place.Root == ERoot::Temporary && Defaults.contains(Place.Context))
+      Viewed.insert({Place.anchorKey(), Place.Context});
+  return Viewed;
+}
+
+bool CVerification::viewedTemporary(const CPlace &Place) {
+  if (!ViewedTemporaries)
+    ViewedTemporaries = viewedTemporaries(IR);
+  return ViewedTemporaries->contains({Place.anchorKey(), Place.Context});
+}
+
 void CVerification::constParameterKept(const CInstruction &Instruction,
                                        unsigned iOperand, CState &S,
                                        const CValue &Own) {
@@ -6187,6 +6465,11 @@ void CVerification::constParameterKept(const CInstruction &Instruction,
   // Held by the result object of a call (bIntoResult): a local given so is
   // kept where the result is.
   bool bHeldByResult = false;
+  // Given to a parameter by value or by rvalue reference: what is kept is the
+  // value of the argument.
+  bool bGivenAsRvalue = false;
+  // Of a copy, or of a result by value: the type of what holds it.
+  QualType HeldIn;
   CValue Carried;
   // What objects in it designate by what they keep (the solver's keptBy, of
   // each place and what holds it), and of a value read out of such an
@@ -6460,12 +6743,21 @@ void CVerification::constParameterKept(const CInstruction &Instruction,
       Carried = Designated(Own);
       if (!bKeptItself && Carried.Targets.empty())
         return;
+      // (A callable given as an rvalue: the result has its value.)
+      bGivenAsRvalue = Parameter &&
+                       Parameter->getType()->isRValueReferenceType() &&
+                       callableObject(Parameter->getType()->getPointeeType());
+      HeldIn = Callee->getReturnType();
       bGiven = !bReturned;
       bHeldByResult = bKeptItself;
       break;
     }
     const ParmVarDecl *Parameter = Callee->getParamDecl(iOperand - Offset);
     bKeptItself = !bCopy && keepsArgumentItself(Callee, iOperand - Offset);
+    bGivenAsRvalue = !Parameter->getType()->isLValueReferenceType() &&
+                     !Parameter->getType()->isPointerType() && !bCopy;
+    if (bCopy)
+      HeldIn = Parameter->getType().getNonReferenceType();
     // (A static or thread_local variable made with it never ends, 7.5.6: what
     // it keeps, a local given by reference too, is kept beyond the call.)
     bFreeKeeps = bKeptItself && !bIntoResult &&
@@ -6672,10 +6964,73 @@ void CVerification::constParameterKept(const CInstruction &Instruction,
   if (bFreeKeeps)
     LocalsKept.join(Own);
   LocalsKept.join(Designations);
+  // (A temporary given to what an object keeps of its constructor's or its
+  // member function's argument: the argument itself.)
+  if (bGiven && bKeptItself)
+    for (const CTarget Target : Own.Targets)
+      if (Target.kind() == ETarget::Place &&
+          Solver.place(Target.id()).Root == ERoot::Temporary)
+        LocalsKept.add(Target);
   for (const CTarget Target : LocalsKept.Targets) {
     if (Target.kind() != ETarget::Place)
       continue;
     const CPlace &Place = Solver.place(Target.id());
+    if (Place.Root == ERoot::Temporary && !closureCopyAt(Target.id())) {
+      // A temporary, or a part of it by value (R184). What it points to, or
+      // owns, needn't end with it.
+      const auto *Made = dyn_cast_or_null<Expr>(Place.anchorStmt());
+      if (!Made || bGivenAsRvalue || !viewedTemporary(Place) ||
+          llvm::any_of(Place.Path, [](const CStep &Step) {
+            return Step.Kind == EStep::Deref || Step.Kind == EStep::Any;
+          }))
+        continue;
+      // (A shared owner: what an access of it gives is what it owns, which its
+      // copies keep. A callable: what keeps it copies it.)
+      const EOwnerKind Kind = ownerKindOf(Made->getType(), Context);
+      const bool bItself = llvm::any_of(Own.Targets, [&](const CTarget Each) {
+        return Each.kind() == ETarget::Place && Each.id() == Target.id();
+      });
+      if (Kind == EOwnerKind::Shared || Kind == EOwnerKind::SharedBuffer ||
+          Kind == EOwnerKind::Weak ||
+          ((bGiven || !bItself) && callableObject(Made->getType())))
+        continue;
+      // (Copied out of it, or given by value of it: a copy of a part, unless
+      // that can hold a view of it.)
+      if (!HeldIn.isNull() && !canHoldViewOf(HeldIn, Made->getType(), Context))
+        continue;
+      const CTemporaryEnd End = temporaryEnd(Made, Context);
+      if (End.bNever)
+        continue;
+      const VarDecl *Holder = nullptr;
+      if (bOwnHolders) {
+        // (A local of a closure that is called while the temporary lives, which
+        // is made around it, ends first.)
+        const DeclContext *MadeIn = functionAround(Made, Context);
+        // (The iterators and the variable of a range-based `for` over it: reported
+        // at its range.)
+        for (const VarDecl *Each : Holders.Locals)
+          if (!Holder && Each != End.Extending &&
+              !Each->isCXXForRangeDecl() &&
+              (!Each->isImplicit() || Each->isInitCapture() ||
+               Each->getInit() == End.Expression) &&
+              (End.Extending
+                   ? outlivesLocal(Each, End.Extending, Context)
+                   : (!MadeIn || MadeIn == Each->getDeclContext() ||
+                      !MadeIn->Encloses(Each->getDeclContext())) &&
+                         !onlyNamedWithin(Each, End.Expression, Context)))
+            Holder = Each;
+        if (!Holder)
+          continue;
+      } else if (bStored && !leavesBeyond(Target.id(), Holders))
+        continue;
+      report(bReturned ? CRowFinding::EKind::Unproven
+                       : CRowFinding::EKind::Unfollowed,
+             Instruction,
+             iOperand < Instruction.Operands.size() ? iOperand : ~0u,
+             End.Extending, EAnnotation::KeepsArgument, Holder,
+             /*bLocalView=*/false, /*bTemporary=*/true);
+      continue;
+    }
     const auto *Local = Place.Root == ERoot::Local &&
                                 partOfItsRoot(Solver, Target.id(), 0, Context)
                             ? dyn_cast_or_null<VarDecl>(Place.anchorDecl())
@@ -7136,9 +7491,10 @@ void CVerification::leavesAt(unsigned Block, unsigned Index,
                                       ? Instruction.Callee
                                       : Instruction.Target)
                                : Instruction.Operands[iOperand];
-  // A default argument is judged where it is written.
+  // A default argument is judged where it is written; but a temporary it makes
+  // ends here, with the call's full expression.
   if (Operand.Kind == EOperand::Register && Defaults.contains(Operand.Id))
-    return;
+    return constParameterKept(Instruction, iOperand, S, Own);
   // Given to a function declared DMibDropsAnnotation (`fg_Unannotated`): the
   // user's explicit word that what it names loses its annotation there
   // (Assignment 91 item 2).

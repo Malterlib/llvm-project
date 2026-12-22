@@ -86,6 +86,7 @@ struct CEngineFinding {
   const NamedDecl *Holder = nullptr;
   bool bHolderOwner = false;
   bool bLocalView = false;
+  bool bTemporary = false;
   const VarDecl *ThroughLocal = nullptr;
   const Stmt *ThroughValue = nullptr;
   /// Of PhaseFlag: moved out (else made again or ended).

@@ -2805,10 +2805,11 @@ void ActorPhaseCheck::runNewEngine(ASTContext &Context) {
         case flow::EAnnotation::SetInConstructor:
         case flow::EAnnotation::ConstMember:
           return flow::carries(Finding.Declared, Finding.Annotation);
-        // A parameter the axiom is checked on, or a local lent to a call
-        // that gives it back.
+        // A parameter the axiom is checked on, a local lent to a call that
+        // gives it back, or a temporary.
         case flow::EAnnotation::KeepsArgument:
-          return flow::carries(Finding.Declared, Finding.Annotation) ||
+          return Finding.bTemporary ||
+                 flow::carries(Finding.Declared, Finding.Annotation) ||
                  flow::shortLivedLocal(Finding.Declared);
         // The local rule: its findings carry their own text.
         case flow::EAnnotation::LocalEntries:
@@ -3209,6 +3210,25 @@ void ActorPhaseCheck::reportStatic(const CStaticFinding &Each,
     // caller: kept beyond its life.
     if (Each.Annotation == flow::EAnnotation::KeepsArgument) {
       const auto *Parameter = dyn_cast_or_null<ParmVarDecl>(Each.Declared);
+      // A temporary (R37, R184).
+      if (Each.bTemporary) {
+        const unsigned Kept =
+            Each.Holder ? (Each.Holder->isImplicit() ? 3 : 2)
+                        : (Each.Kind == EStaticKind::Unfollowed ? 1 : 0);
+        diag(Each.At,
+             "%select{a temporary made in this function ends with its full "
+             "expression|the temporary %1 is bound to ends with %1|the "
+             "temporary that a loop goes over ends with the loop}0, but a "
+             "view of it is %select{returned here|kept here (stored where it "
+             "can be read after that)|kept here in %3, which can be read after "
+             "that|kept here as the range of the loop, which reads it after "
+             "that (only from C++23 on does the temporary live to the loop's "
+             "end)}2; keep it only in what ends no later, or give what is kept "
+             "a variable of its own")
+            << (!Each.Declared ? 0 : Each.Declared->isImplicit() ? 2 : 1)
+            << Each.Declared << Kept << Each.Holder;
+        return;
+      }
       // A local of the function: held by a local that outlives it, or a
       // view of it the function forms kept.
       if (!flow::carries(Each.Declared, flow::EAnnotation::KeepsArgument) &&

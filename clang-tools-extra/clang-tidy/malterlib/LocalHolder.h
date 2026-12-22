@@ -116,6 +116,13 @@ bool changeableHolder(const ParmVarDecl *Parameter, ASTContext &Context);
 void usesThatLeave(const ParmVarDecl *Parameter, ASTContext &Context,
                    llvm::SmallVectorImpl<const DeclRefExpr *> &Out);
 
+/// Whether the local pointer \p Holder, declared outside the full expression
+/// \p Expression, is only assigned and read, and only in that expression: what
+/// it is given there isn't read after it. False for any other local, and when
+/// \p Expression is null.
+bool onlyNamedWithin(const VarDecl *Holder, const Stmt *Expression,
+                     ASTContext &Context);
+
 /// The local variable whose own storage \p Object is (a glvalue, or a pointer
 /// to it): the variable, a member or an array element of it held by value,
 /// also through a local reference, or a local pointer that is never changed,

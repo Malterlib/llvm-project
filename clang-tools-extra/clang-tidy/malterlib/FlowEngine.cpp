@@ -274,6 +274,19 @@ static bool keptArgumentScoped(const CRoot &Root) {
       if (llvm::any_of(Declared->decls(),
                        [](const Decl *Each) { return shortLivedLocal(Each); }))
         return true;
+    // (A temporary that a reference extends, one a cast makes a glvalue of, an
+    // array in one that becomes a pointer: a view of it is formed so.)
+    if (const auto *Extended = dyn_cast<MaterializeTemporaryExpr>(At);
+        Extended && Extended->getExtendingDecl())
+      return true;
+    if (const auto *Cast = dyn_cast<CastExpr>(At);
+        Cast && ((isa<ExplicitCastExpr>(Cast) && Cast->isGLValue() &&
+                  cast<ExplicitCastExpr>(Cast)
+                      ->getSubExprAsWritten()
+                      ->isPRValue()) ||
+                 (Cast->getCastKind() == CK_ArrayToPointerDecay &&
+                  !Cast->getSubExpr()->isLValue())))
+      return true;
     for (const Stmt *Child : childrenOnce(At))
       Work.push_back(Child);
   }
@@ -564,7 +577,9 @@ static bool resultHoldsArgument(const FunctionDecl *Callee) {
 /// reference or pointer, a closure that leaves); or the function calls or
 /// constructs with a parameter declared DMibKeepsArgument.
 static bool givenBackLocalCanBeKept(const CFunctionIR &IR, bool bGivesView) {
-  bool bGivenBack = false;
+  // (Of a temporary, a view of it that is formed.)
+  const bool bTemporary = !viewedTemporaries(IR).empty();
+  bool bGivenBack = bTemporary;
   bool bKeeps = false;
   // A register's defining instructions, for an argument converted from a
   // local's address (`fg_Pointer(&Local)`) or loaded from a local pointer or
@@ -625,6 +640,11 @@ static bool givenBackLocalCanBeKept(const CFunctionIR &IR, bool bGivesView) {
           for (unsigned i = 0; i < Callee->getNumParams(); ++i)
             if (keepsArgument(Callee, i))
               return true;
+        // A result object holding a view of a temporary, which it can outlive
+        // (of a local, it is asked where that object is put).
+        if (Made.Op == EOp::Call && resultHoldsArgument(Callee) &&
+            bTemporary)
+          return true;
         // A result object holding a view of a local.
         if (Made.Op == EOp::Call && resultHoldsArgument(Callee))
           for (unsigned k = 0; k < Made.Operands.size() && !bGivenBack; ++k)
@@ -676,6 +696,13 @@ static bool constParameterCanBeKept(const CFunctionIR &IR) {
     return false;
   const QualType Result = Function->getReturnType();
   const bool bGivesView = Result->isReferenceType() || Result->isPointerType();
+  // (A class by value can hold a view of a local: of a call whose result holds
+  // what it is given.)
+  auto LocalCanBeKept = [&] {
+    return givenBackLocalCanBeKept(
+        IR, bGivesView || (Result->isRecordType() &&
+                           canReferBack(Result, Function->getASTContext())));
+  };
   bool bClosureResult = false;
   for (const CBlock &Block : IR.Blocks)
     for (const CInstruction &Made : Block.Instructions)
@@ -687,11 +714,7 @@ static bool constParameterCanBeKept(const CFunctionIR &IR) {
       llvm::none_of(Function->parameters(), [](const ParmVarDecl *Parameter) {
         return carries(Parameter, EAnnotation::KeepsArgument);
       }))
-    // (A class by value can hold a view of a local: of a call whose result
-    // holds what it is given.)
-    return givenBackLocalCanBeKept(
-        IR, bGivesView || (Result->isRecordType() &&
-                           canReferBack(Result, Function->getASTContext())));
+    return LocalCanBeKept();
   for (const CBlock &Block : IR.Blocks)
     for (const CInstruction &Made : Block.Instructions)
       switch (Made.Op) {
@@ -730,7 +753,8 @@ static bool constParameterCanBeKept(const CFunctionIR &IR) {
       default:
         break;
       }
-  return false;
+  // (And its own locals and temporaries.)
+  return LocalCanBeKept();
 }
 
 bool CFlowEngine::solveNeeded(const CRoot &Root, const CFunctionIR &IR,

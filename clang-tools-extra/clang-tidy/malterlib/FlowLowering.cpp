@@ -11256,6 +11256,18 @@ static const CallExpr *scopeEndCall(const LambdaExpr *Lambda,
   return nullptr;
 }
 
+CTemporaryEnd temporaryEnd(const Expr *Made, ASTContext &Context) {
+  const CFullExpressionEnd End =
+      fullExpressionEnd(Made, Context, /*bMaybe=*/false, /*Top=*/nullptr);
+  // (Of a declaration or a `return`, the expression in it.)
+  const Stmt *Within = End.bLeft ? nullptr : End.At;
+  if (Within && End.Variable)
+    Within = End.Variable->getInit();
+  else if (const auto *Return = dyn_cast_or_null<ReturnStmt>(Within))
+    Within = Return->getRetValue();
+  return {End.Extending, End.bStatic, Within};
+}
+
 bool runsAtScopeEnd(const LambdaExpr *Lambda, ASTContext &Context) {
   bool bAsyncDestroy;
   return scopeEndCall(Lambda, Context, bAsyncDestroy) != nullptr;

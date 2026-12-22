@@ -4469,4 +4469,38 @@ bool ownedStaysLocal(const VarDecl *Owner, ASTContext &Context) {
   return bStays;
 }
 
+bool onlyNamedWithin(const VarDecl *Holder, const Stmt *Expression,
+                     ASTContext &Context) {
+  if (!Holder || !isa_and_nonnull<Expr>(Expression) ||
+      !Holder->hasLocalStorage() || !Holder->getType()->isPointerType())
+    return false;
+  const auto pNames = namesAround(Holder, Context);
+  if (!pNames)
+    return false;
+  const auto Found = pNames->find(Holder);
+  if (Found == pNames->end())
+    return false;
+  TraversalKindScope AsIs(Context, TK_AsIs);
+  return llvm::all_of(Found->second, [&](const DeclRefExpr *Name) {
+    const Expr *Above = Name;
+    if (const auto Parents = parentsOf(Context, *Name); Parents.size() == 1)
+      if (const auto *Assigned = Parents[0].get<BinaryOperator>();
+          Assigned && Assigned->getOpcode() == BO_Assign &&
+          Assigned->getLHS() == Name)
+        Above = Assigned;
+    // (The assignment's own value, used: another name of the variable.)
+    if (Above == Name && !onlyRead(Name, Context))
+      return false;
+    for (int Depth = 0; Depth < 256; ++Depth) {
+      if (Above == Expression)
+        return true;
+      const auto Parents = parentsOf(Context, *Above);
+      Above = Parents.size() == 1 ? Parents[0].get<Expr>() : nullptr;
+      if (!Above || isa<LambdaExpr>(Above))
+        return false;
+    }
+    return false;
+  });
+}
+
 } // namespace clang::tidy::malterlib
