@@ -21,6 +21,7 @@ void f_c5() { int x = 1; [c = x]() mutable { g_pNode = fg_ByReference(c); }(); }
 void f_c6() { int x = 1; int &r = x; auto l = [&] { g_pNode = fg_ByReference(r); }; l(); } // C another name of a whole local
 void f_c7(int _n) { auto l = [&] { g_pNode = fg_ByPointer(&_n); }; l(); } // C a parameter by value
 void f_c8() { int x = 1; auto l = [&] { auto m = [&] { g_pNode = fg_ByReference(x); }; m(); }; l(); } // C two deep
+void f_c9() { int x = 1; [&r = x] { g_pNode = fg_ByReference(r); }(); } // C an init capture by reference of a whole local
 void f_w1() { int x = 1; auto l = [&] { g_pMemory = fg_Memory(x); }; l(); } // W
 // CHECK-MESSAGES: :[[@LINE-1]]:53: warning: 'x' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that captures it){{.*}}
 void f_w2() { CPair P; int &r = P.m_a; auto l = [&] { g_pNode = fg_ByReference(r); }; l(); } // W a member by its name

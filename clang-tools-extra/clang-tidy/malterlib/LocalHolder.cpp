@@ -888,8 +888,10 @@ struct CHolderWalk {
         return !carries(Call->getType()) ||
                stays(Call, valueOf(Made, Call->getType(), Call->isGLValue()));
       };
+      // (What it held is replaced: what the right side brings is asked by the
+      // right side's own names.)
       if (Operands[0] == E)
-        return ResultStays(What);
+        return true;
       if (Operands[1] != E)
         return false;
       if (What == EWhat::Object && wholeHolder(E) && !CopiedInto)

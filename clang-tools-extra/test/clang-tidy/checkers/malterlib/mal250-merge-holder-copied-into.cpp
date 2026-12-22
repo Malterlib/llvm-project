@@ -36,3 +36,4 @@ void f_w11() { CD L; CVec A; CVec C; CVec D; D.f_Insert([&] { (void)L; }); A = C
 // CHECK-MESSAGES: :[[@LINE-1]]:58: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that captures it){{.*}}
 void f_c3() { CD L; CVec C; CVec D; D.f_Insert([&] { (void)L; }); CVec &r = C = D; r.m_f(); } // C
 void f_c4() { CD L; CVec A; CVec C; CVec D; D.f_Insert([&] { (void)L; }); A = C = D; } // C
+void f_c5() { CD L; CVec D; D.f_Insert([&] { (void)L; }); CVec E; g_Vec = (D = E); } // C what D held is replaced

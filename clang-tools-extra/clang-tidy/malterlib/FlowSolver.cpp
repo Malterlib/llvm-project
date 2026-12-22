@@ -1853,12 +1853,27 @@ static bool wholeVariable(const VarDecl *Variable) {
 /// by reference the variable, by copy the closure's own member.
 static bool wholeLocalPlace(const CPlace &Place) {
   const bool bClosureMember = [&] {
-    if (Place.Path.size() != 1 || Place.Path[0].Kind != EStep::Field)
+    if (Place.Path.empty() || Place.Path[0].Kind != EStep::Field)
       return false;
     const auto *Field =
         dyn_cast_or_null<FieldDecl>(Place.Path[0].Declaration);
-    return Field && Field->getParent()->isLambda() &&
-           !Field->getType()->isReferenceType();
+    const auto *Closure =
+        Field ? dyn_cast<CXXRecordDecl>(Field->getParent()) : nullptr;
+    if (!Closure || !Closure->isLambda())
+      return false;
+    if (!Field->getType()->isReferenceType())
+      return Place.Path.size() == 1;
+    // (By reference: what the variable is, an init capture's its initializer.)
+    if (Place.Path.size() > 2 ||
+        (Place.Path.size() == 2 && Place.Path[1].Kind != EStep::Deref))
+      return false;
+    llvm::DenseMap<const ValueDecl *, FieldDecl *> Captures;
+    FieldDecl *ThisField = nullptr;
+    Closure->getCaptureFields(Captures, ThisField);
+    for (const auto &[Variable, Captured] : Captures)
+      if (Captured == Field)
+        return wholeVariable(dyn_cast<VarDecl>(Variable));
+    return false;
   }();
   switch (Place.Root) {
   case ERoot::Local:
