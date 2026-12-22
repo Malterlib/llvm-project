@@ -710,6 +710,9 @@ static bool constParameterCanBeKept(const CFunctionIR &IR) {
               return true;
           if (Made.Op == EOp::Call && resultHoldsArgument(Callee))
             return true;
+          // A copy or move the compiler makes, of an object that holds a view.
+          if (copiesDesignations(Callee))
+            return true;
         }
         break;
       case EOp::MkClosure:

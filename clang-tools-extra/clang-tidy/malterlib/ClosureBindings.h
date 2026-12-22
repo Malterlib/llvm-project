@@ -43,6 +43,11 @@ struct CClosureCall {
   /// Not of a function the closure is given to, whose arguments its own body
   /// makes (unless it is one that hands on the ones after the callable).
   bool bArgumentsTold = true;
+  /// The closure in whose body the call is written, or null.
+  const LambdaExpr *Within = nullptr;
+  /// Whether the closure can run after the call too, before what it gives
+  /// completes.
+  bool bLater = false;
 };
 
 /// The calls of the call operator of the closure class \p Closure in the
@@ -59,15 +64,25 @@ const Expr *argumentOf(const CClosureCall &Call, const ParmVarDecl *Parameter);
 /// the value of where \p At is evaluated: its initializer, what the calls give
 /// it, and what is assigned to it anywhere in the function, in a closure and
 /// through a closure's reference parameter included. A value another assignment
-/// replaces on every way to \p At is left out.
+/// replaces on every way to \p At is left out, by the control flow of the
+/// function's IR; without \p At, or where that can't tell, every value is
+/// given. With \p NotOf only what bodies of other closures than that owner's
+/// assign.
 void heldValues(const VarDecl *Variable, const Stmt *At, ASTContext &Context,
-                llvm::SmallVectorImpl<const Expr *> &Out);
+                llvm::SmallVectorImpl<const Expr *> &Out,
+                const Decl *NotOf = nullptr);
 
 /// What is assigned to \p Variable (not its initializer, nor what a call gives
 /// it) in the body of \p Function, itself.
 void valuesAssignedIn(const VarDecl *Variable, const FunctionDecl *Function,
                       ASTContext &Context,
                       llvm::SmallVectorImpl<const Expr *> &Out);
+
+/// Whether \p Variable, a local of \p Owner, is assigned in the body of a
+/// closure written there: by its name, or through a reference parameter it is
+/// lent to.
+bool assignedInAnotherBody(const VarDecl *Variable, const Decl *Owner,
+                           ASTContext &Context);
 
 /// The values the returns of \p Function give.
 void returnedValues(const FunctionDecl *Function,
@@ -87,14 +102,28 @@ bool givesCallableBack(const FunctionDecl *Callee, unsigned iParameter);
 /// \p Value without what only makes, keeps, converts, moves or forwards it.
 const Expr *withoutKeeping(const Expr *Value);
 
+/// The pointer that \p Value, a sum or a difference of a pointer and a number,
+/// steps from, or null.
+const Expr *steppedPointer(const Expr *Value);
+
 /// The variables whose storage \p Value, a pointer or a reference (or with
 /// \p bPlace an lvalue), designates, or a part of it held by value: through the
 /// variables, parameters and results of closures in place it goes through. A
 /// pointer parameter of a function stands for what its caller gave.
 void designatedVariables(const Expr *Value, bool bPlace, ASTContext &Context,
-                         llvm::SmallVectorImpl<const VarDecl *> &Out,
-                         const CClosureCall *Through = nullptr,
-                         unsigned Depth = 0);
+                         llvm::SmallVectorImpl<const VarDecl *> &Out);
+
+/// An expression whose value is a view: a pointer, or with bPlace an lvalue
+/// that is bound to a reference.
+struct CView {
+  const Expr *Value = nullptr;
+  bool bPlace = false;
+};
+
+/// The views the object of class type that \p Value makes holds: the pointers
+/// and references its aggregate initializer sets, what a constructor declared
+/// DMibKeepsArgument is given.
+void viewsMadeIn(const Expr *Value, llvm::SmallVectorImpl<CView> &Out);
 
 /// Whether \p Owner is the call operator of a closure that runs in place within
 /// the function \p Variable is declared in (through the closures between).

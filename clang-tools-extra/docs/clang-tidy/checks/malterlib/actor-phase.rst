@@ -1328,7 +1328,12 @@ the returns give to that call, also to a call of a function of
 ``InPlaceCallees`` that gives back what the callable does (``std::invoke``);
 a variable given to a reference parameter holds afterwards what the closure
 left in it. Where the bindings don't tell that a collection is named on the
-other side, the crossing is reported as at any boundary. A closure held by an
+other side, the crossing is reported as at any boundary; and where one of the
+values given can't be told, the collection named is one of any object, which
+the authority of a phase function doesn't cover. What a variable of the
+function holds when a closure reads it is what reaches the closure's call
+along the function's control flow; a value replaced on every way to it isn't
+judged. A closure held by an
 init capture lives in the closure that captures it, and is in place only when
 that one is. A coroutine lambda is in place
 only where it is awaited to completion where it is called: its frame
@@ -2323,9 +2328,11 @@ rules of the checks analyse such a function as they do without this rule.
    such a parameter whose result (a class by value) can hold a view gives the
    argument to the result: a result that is a temporary the same full
    expression consumes (given to a parameter that runs it in place, or
-   discarded) ends with the expression. The address of a closure given to a
-   pointer or reference to const that isn't declared to keep it is a use that
-   keeps nothing. A closure given to a local closure's parameter of a declared
+   discarded) ends with the expression. With this option the
+   address of a closure given to a parameter by pointer or reference to const
+   that isn't declared to keep it is a use that keeps nothing: the callee's
+   body is checked not to keep it. With the option off nothing checks that, and
+   the closure leaves. A closure given to a local closure's parameter of a declared
    function-object type that the local closure only tests and calls is in
    place. A lambda whose closure type only a template's type makes (an alias
    template, a default template argument, one a precompiled header

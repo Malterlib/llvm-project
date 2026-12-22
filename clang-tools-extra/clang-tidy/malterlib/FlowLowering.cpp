@@ -10,6 +10,7 @@
 #include "ASTSnapshot.h"
 #include "ActorAnnotations.h"
 #include "AnnotationVerifier.h"
+#include "ClosureBindings.h"
 #include "CoroutineUtils.h"
 #include "ExprEffects.h"
 #include "FlowCells.h"
@@ -10863,7 +10864,9 @@ bool runsAtScopeEnd(const LambdaExpr *Lambda, ASTContext &Context) {
   return scopeEndCall(Lambda, Context, bAsyncDestroy) != nullptr;
 }
 
-static bool holderStaysLocal(const VarDecl *Holder, ASTContext &Context);
+static bool
+holderStaysLocal(const VarDecl *Holder, ASTContext &Context,
+                 llvm::SmallVectorImpl<const VarDecl *> *CopiedInto = nullptr);
 bool localOwnerStaysLocal(const VarDecl *Owner, ASTContext &Context);
 
 /// The local object that keeps \p Lambda (keptByLocalObject), or null.
@@ -11550,6 +11553,10 @@ static bool holderEndsBefore(const VarDecl *Holder, const ValueDecl *Name,
 /// call (KeptConstParameters), as for any local, so the closure doesn't leave
 /// by that.
 static bool addressGivenToConstParameter(const Expr *Name, ASTContext &Context) {
+  // (Only where every body is verified not to keep it: with the option off a
+  // closure given so leaves, R55.)
+  if (!vocabulary().KeptConstParameters)
+    return false;
   TraversalKindScope AsIs(Context, TK_AsIs);
   const Expr *Given = Name;
   bool bAddress = false;
@@ -11715,7 +11722,9 @@ static bool givenToKeepingFunctionOfTemporary(const Expr *Name,
 /// Whether the local \p Holder stays where it is: no name of it is returned,
 /// moved from, copied into another object or assigned to anything, so it ends
 /// with its scope.
-static bool holderStaysLocal(const VarDecl *Holder, ASTContext &Context) {
+static bool
+holderStaysLocal(const VarDecl *Holder, ASTContext &Context,
+                 llvm::SmallVectorImpl<const VarDecl *> *CopiedInto) {
   const auto *Function = dyn_cast_or_null<FunctionDecl>(Holder->getDeclContext());
   if (!Function || !Function->getBody())
     return false;
@@ -11723,6 +11732,7 @@ static bool holderStaysLocal(const VarDecl *Holder, ASTContext &Context) {
   struct CUses : TCVisitOnce<CUses> {
     const VarDecl *Holder;
     ASTContext *Context;
+    llvm::SmallVectorImpl<const VarDecl *> *CopiedInto;
     bool bStays = true;
     bool shouldVisitImplicitCode() const { return true; }
     bool VisitDeclRefExpr(DeclRefExpr *E) {
@@ -11758,6 +11768,22 @@ static bool holderStaysLocal(const VarDecl *Holder, ASTContext &Context) {
         if (const auto *Assign = dyn_cast_or_null<CXXOperatorCallExpr>(Parent);
             Assign && Assign->getOperator() == OO_Equal &&
             Assign->getNumArgs() == 2 && Assign->getArg(1) == Below) {
+          // (Into other locals: the caller asks for them in turn.)
+          if (CopiedInto) {
+            llvm::SmallVector<const VarDecl *, 2> Into;
+            designatedVariables(Assign->getArg(0), /*bPlace=*/true, *Context,
+                                Into);
+            if (!Into.empty() &&
+                llvm::all_of(Into,
+                             [](const VarDecl *Each) {
+                               return Each->hasLocalStorage() &&
+                                      !isa<ParmVarDecl>(Each);
+                             }) &&
+                isa<DeclRefExpr>(withoutKeeping(Assign->getArg(0)))) {
+              CopiedInto->append(Into.begin(), Into.end());
+              return true;
+            }
+          }
           bStays = false;
           return false;
         }
@@ -11780,8 +11806,26 @@ static bool holderStaysLocal(const VarDecl *Holder, ASTContext &Context) {
   } Uses;
   Uses.Holder = Holder;
   Uses.Context = &Context;
+  Uses.CopiedInto = CopiedInto;
   Uses.TraverseStmt(const_cast<Stmt *>(Function->getBody()));
   return Uses.bStays;
+}
+
+bool localsHoldingClosure(const LambdaExpr *Lambda, ASTContext &Context,
+                          llvm::SmallVectorImpl<const VarDecl *> &Out) {
+  const VarDecl *Keeper = localKeepingObject(Lambda, Context);
+  if (!Keeper)
+    return false;
+  Out.push_back(Keeper);
+  for (unsigned i = 0; i < Out.size(); ++i) {
+    llvm::SmallVector<const VarDecl *, 2> CopiedInto;
+    if (!holderStaysLocal(Out[i], Context, &CopiedInto))
+      return false;
+    for (const VarDecl *Each : CopiedInto)
+      if (!llvm::is_contained(Out, Each))
+        Out.push_back(Each);
+  }
+  return true;
 }
 
 /// Whether the local shared owner \p Owner stays local: it is no returned,

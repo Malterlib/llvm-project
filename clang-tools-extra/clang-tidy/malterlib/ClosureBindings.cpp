@@ -89,6 +89,8 @@ namespace {
 struct CAssigned {
   const Expr *Value = nullptr;
   const Expr *At = nullptr;
+  /// The closure in whose body it is written, or null.
+  const LambdaExpr *Within = nullptr;
 };
 
 /// What the closures of one function are bound to: one walk of its body, with
@@ -101,8 +103,6 @@ struct CBodyBindings {
   /// The non-const reference parameters of closures a variable is given to.
   llvm::DenseMap<const VarDecl *, llvm::SmallVector<const ParmVarDecl *, 1>>
       Lent;
-  /// Whether the body has a label: control can come from anywhere.
-  bool bLabels = false;
 };
 
 struct CBindingsOfBodies {
@@ -154,24 +154,28 @@ static void bodiesOf(const LambdaExpr *Lambda,
     Out.push_back(Lambda->getBody());
 }
 
-/// \p Each and what is evaluated in it, for a walk: the children, a closure's
-/// captures and bodies, a block's body.
-static void pushEvaluated(const Stmt *Each,
-                          llvm::SmallVectorImpl<const Stmt *> &Work) {
+/// What is evaluated in \p Each, written in the body of the closure \p Within,
+/// for a walk: the children, a closure's captures and bodies, a block's body.
+static void pushEvaluated(
+    const Stmt *Each, const LambdaExpr *Within,
+    llvm::SmallVectorImpl<std::pair<const Stmt *, const LambdaExpr *>> &Work) {
   if (const auto *Lambda = dyn_cast<LambdaExpr>(Each)) {
     for (const Expr *Init : Lambda->capture_inits())
-      Work.push_back(Init);
-    bodiesOf(Lambda, Work);
+      Work.push_back({Init, Within});
+    llvm::SmallVector<const Stmt *, 2> Bodies;
+    bodiesOf(Lambda, Bodies);
+    for (const Stmt *Body : Bodies)
+      Work.push_back({Body, Lambda});
     return;
   }
   for (const Stmt *Child : childrenOnce(Each))
-    Work.push_back(Child);
+    Work.push_back({Child, Within});
   if (const auto *Block = dyn_cast<BlockExpr>(Each))
-    Work.push_back(Block->getBody());
+    Work.push_back({Block->getBody(), Within});
 }
 
 const Expr *withoutKeeping(const Expr *Value) {
-  for (int Depth = 0; Value && Depth < 24; ++Depth) {
+  while (Value) {
     const Expr *Below = Value->IgnoreParenImpCasts();
     if (const auto *Temporary = dyn_cast<MaterializeTemporaryExpr>(Below))
       Below = Temporary->getSubExpr();
@@ -259,33 +263,48 @@ static const CXXMethodDecl *operatorOf(const CXXRecordDecl *Closure,
   return Found;
 }
 
+/// How many arguments of \p Call, which calls the call operator \p Operator,
+/// are the closure: one, but called by its name, `l.operator()(...)`, only for
+/// an explicit object parameter.
+static unsigned objectArguments(const CallExpr *Call,
+                                const CXXMethodDecl *Operator) {
+  return isa<CXXOperatorCallExpr>(Call) ||
+         (!isa<CXXMemberCallExpr>(Call) &&
+          Operator->isExplicitObjectMemberFunction());
+}
+
 /// Records what \p Each, a call, runs.
-static void recordCall(const CallExpr *Each, CBodyBindings &Into) {
+static void recordCall(const CallExpr *Each, const LambdaExpr *Within,
+                       CBodyBindings &Into) {
   auto Arguments = [&](unsigned First) {
     return llvm::SmallVector<const Expr *, 4>(
         Each->getArgs() + First, Each->getArgs() + Each->getNumArgs());
   };
-  const FunctionDecl *Callee = Each->getDirectCallee();
-  const auto *Method = dyn_cast_or_null<CXXMethodDecl>(Callee);
-  if (Method && Method->getOverloadedOperator() == OO_Call &&
-      Method->getParent()->isLambda()) {
-    const unsigned First = isa<CXXMemberCallExpr>(Each) ? 0 : 1;
-    if (Each->getNumArgs() < First)
-      return;
-    Into.Calls[Method->getParent()].push_back({Each, Arguments(First), true});
-    // What is lent to a reference parameter can be written through it.
+  // What is lent to a reference parameter can be written through it.
+  auto Lend = [&](const CXXMethodDecl *Operator, unsigned First) {
     for (unsigned k = First; k < Each->getNumArgs(); ++k) {
       const unsigned i =
-          k - First + (Method->isExplicitObjectMemberFunction() ? 1 : 0);
-      if (i >= Method->getNumParams())
+          k - First + (Operator->isExplicitObjectMemberFunction() ? 1 : 0);
+      if (i >= Operator->getNumParams())
         break;
-      const ParmVarDecl *Parameter = Method->getParamDecl(i);
+      const ParmVarDecl *Parameter = Operator->getParamDecl(i);
       const QualType Type = Parameter->getType();
       if (Type->isReferenceType() &&
           !Type.getNonReferenceType().isConstQualified())
         if (const VarDecl *Lent = variableNamed(Each->getArg(k)))
           Into.Lent[Lent].push_back(Parameter);
     }
+  };
+  const FunctionDecl *Callee = Each->getDirectCallee();
+  const auto *Method = dyn_cast_or_null<CXXMethodDecl>(Callee);
+  if (Method && Method->getOverloadedOperator() == OO_Call &&
+      Method->getParent()->isLambda()) {
+    const unsigned First = objectArguments(Each, Method);
+    if (Each->getNumArgs() < First)
+      return;
+    Into.Calls[Method->getParent()].push_back(
+        {Each, Arguments(First), true, Within});
+    Lend(Method, First);
     return;
   }
   // (A generic closure's call in a pattern names no call operator: the
@@ -302,13 +321,15 @@ static void recordCall(const CallExpr *Each, CBodyBindings &Into) {
       continue;
     const CXXMethodDecl *Operator =
         operatorOf(Closure, Each->getNumArgs() - k - 1);
-    if (givesCallableResult(Callee, k - Offset, Operator))
-      Into.Calls[Closure].push_back({Each, Arguments(k + 1), true});
-    else if (k - Offset < Callee->getNumParams() &&
-             (runsInPlaceParameter(Callee, k - Offset) ||
-              runsToCompletionParameter(Callee, k - Offset) ||
-              runsBeforeCompletionParameter(Callee, k - Offset)))
-      Into.Calls[Closure].push_back({Each, {}, false});
+    if (givesCallableResult(Callee, k - Offset, Operator)) {
+      Into.Calls[Closure].push_back({Each, Arguments(k + 1), true, Within});
+      Lend(Operator, k + 1);
+    } else if (k - Offset < Callee->getNumParams() &&
+               (runsInPlaceParameter(Callee, k - Offset) ||
+                runsToCompletionParameter(Callee, k - Offset) ||
+                runsBeforeCompletionParameter(Callee, k - Offset)))
+      Into.Calls[Closure].push_back(
+          {Each, {}, false, Within, !runsInPlaceParameter(Callee, k - Offset)});
   }
 }
 
@@ -317,26 +338,26 @@ static const CBodyBindings &bindingsOf(const Stmt *Body, ASTContext &Context) {
   if (const auto Found = All.find(Body); Found != All.end())
     return *Found->second;
   auto Bindings = std::make_unique<CBodyBindings>();
-  llvm::SmallVector<const Stmt *, 32> Work{Body};
+  llvm::SmallVector<std::pair<const Stmt *, const LambdaExpr *>, 32> Work{
+      {Body, nullptr}};
   llvm::SmallPtrSet<const Stmt *, 32> Seen;
   while (!Work.empty()) {
-    const Stmt *Each = Work.pop_back_val();
+    const auto [Each, Within] = Work.pop_back_val();
     if (!Each || !Seen.insert(Each).second)
       continue;
-    if (isa<LabelStmt>(Each))
-      Bindings->bLabels = true;
     if (const auto *Call = dyn_cast<CallExpr>(Each)) {
       if (const auto *Assign = dyn_cast<CXXOperatorCallExpr>(Call);
           Assign && Assign->getOperator() == OO_Equal &&
           Assign->getNumArgs() == 2)
         if (const VarDecl *Into = variableNamed(Assign->getArg(0)))
-          Bindings->Assigned[Into].push_back({Assign->getArg(1), Assign});
-      recordCall(Call, *Bindings);
+          Bindings->Assigned[Into].push_back(
+              {Assign->getArg(1), Assign, Within});
+      recordCall(Call, Within, *Bindings);
     } else if (const auto *Assign = dyn_cast<BinaryOperator>(Each);
                Assign && Assign->getOpcode() == BO_Assign)
       if (const VarDecl *Into = variableNamed(Assign->getLHS()))
-        Bindings->Assigned[Into].push_back({Assign->getRHS(), Assign});
-    pushEvaluated(Each, Work);
+        Bindings->Assigned[Into].push_back({Assign->getRHS(), Assign, Within});
+    pushEvaluated(Each, Within, Work);
   }
   return *(astCache<CBindingsOfBodies>(Context).Of[Body] = std::move(Bindings));
 }
@@ -415,20 +436,159 @@ static void assignedTo(const VarDecl *Variable, const CBodyBindings &Bindings,
       assignedTo(Parameter, Bindings, Out, Seen);
 }
 
+/// Whether \p Assigned is written in the body of a closure other than the one
+/// \p Owner is the call operator of.
+static bool ofAnotherBody(const CAssigned &Assigned, const Decl *Owner) {
+  const auto *Method = dyn_cast_or_null<CXXMethodDecl>(Owner);
+  return Assigned.Within &&
+         !(Method && Assigned.Within->getLambdaClass() == Method->getParent());
+}
+
+namespace {
+/// Where the statements of one body are evaluated in its IR (FlowLowering.h):
+/// the control flow is the engine's, of every construct it lowers.
+struct CBodyOrder {
+  struct CPosition {
+    unsigned Block = 0;
+    unsigned Index = 0;
+  };
+  llvm::DenseMap<const Stmt *, llvm::SmallVector<CPosition, 1>> Of;
+  /// Of each block those it is reached from, and whether by an exception.
+  std::vector<llvm::SmallVector<std::pair<unsigned, bool>, 2>> Before;
+  std::vector<unsigned> Sizes;
+};
+
+struct COrdersOfBodies {
+  llvm::DenseMap<const FunctionDecl *, std::unique_ptr<CBodyOrder>> Of;
+};
+} // namespace
+
+/// The order of the body of \p Function, or null when it isn't lowered.
+static const CBodyOrder *orderOf(const FunctionDecl *Function,
+                                 ASTContext &Context) {
+  if (!Function || !Function->doesThisDeclarationHaveABody())
+    return nullptr;
+  auto &All = astCache<COrdersOfBodies>(Context).Of;
+  if (const auto Found = All.find(Function); Found != All.end())
+    return Found->second.get();
+  CRoot Root;
+  Root.Function = Function;
+  if (isLambdaFunction(Function)) {
+    Root.Kind = ERootKind::Lambda;
+    Root.Lambda =
+        lambdaOfClosure(cast<CXXMethodDecl>(Function)->getParent(), Context);
+  }
+  CLoweringStats Unused;
+  const std::unique_ptr<CFunctionIR> IR = lowerRoot(Root, Context, Unused);
+  std::unique_ptr<CBodyOrder> Order;
+  if (IR) {
+    Order = std::make_unique<CBodyOrder>();
+    Order->Before.resize(IR->Blocks.size());
+    for (unsigned Block = 0; Block < IR->Blocks.size(); ++Block) {
+      const CBlock &Made = IR->Blocks[Block];
+      Order->Sizes.push_back(Made.Instructions.size());
+      for (const CEdge &Edge : Made.Successors)
+        if (Edge.Block < IR->Blocks.size())
+          Order->Before[Edge.Block].push_back(
+              {Block, Edge.Kind == EEdge::Exception});
+      // (Where something ends is no evaluation of the expression it ends at.)
+      for (unsigned Index = 0; Index < Made.Instructions.size(); ++Index)
+        if (const CInstruction &Each = Made.Instructions[Index];
+            Each.Source && Each.Op != EOp::Ends && Each.Op != EOp::Unwound &&
+            Each.Op != EOp::EndLife)
+          Order->Of[Each.Source].push_back({Block, Index});
+    }
+  }
+  return (astCache<COrdersOfBodies>(Context).Of[Function] = std::move(Order))
+      .get();
+}
+
+/// The closures \p At is written in the bodies of, innermost first, up to the
+/// body of \p Function. False when the parents can't tell.
+static bool closuresAround(const Stmt *At, const FunctionDecl *Function,
+                           ASTContext &Context,
+                           llvm::SmallVectorImpl<const LambdaExpr *> &Out) {
+  TraversalKindScope AsIs(Context, TK_AsIs);
+  DynTypedNode Node = DynTypedNode::create(*At);
+  const Stmt *Below = nullptr;
+  while (true) {
+    if (const Stmt *Here = Node.get<Stmt>()) {
+      if (Here == Function->getBody())
+        return true;
+      // (Out of a closure's body; out of a capture's initializer is still the
+      // maker.)
+      if (const auto *Lambda = dyn_cast<LambdaExpr>(Here);
+          Lambda && Below &&
+          !llvm::is_contained(Lambda->capture_inits(), Below))
+        Out.push_back(Lambda);
+      Below = Here;
+    } else if (const auto *Operator = Node.get<CXXMethodDecl>();
+               Operator && Operator->getParent()->isLambda()) {
+      if (Operator == Function)
+        return true;
+      const LambdaExpr *Lambda =
+          lambdaOfClosure(Operator->getParent(), Context);
+      if (!Lambda)
+        return false;
+      Out.push_back(Lambda);
+      Node = DynTypedNode::create(*static_cast<const Stmt *>(Lambda));
+      Below = Lambda;
+    }
+    const auto Parents = parentsOf(Context, Node);
+    // (A closure's body is its lambda expression's and its call operator's.)
+    const auto *OfLambda =
+        llvm::find_if(Parents, [&](const DynTypedNode &Parent) {
+          const auto *Lambda = Parent.get<LambdaExpr>();
+          return Lambda && Lambda->getBody() == Below;
+        });
+    if (OfLambda == Parents.end() && Parents.size() != 1)
+      return false;
+    Node = OfLambda != Parents.end() ? *OfLambda : Parents[0];
+  }
+}
+
+/// The calls written in the body of \p Function itself that run the body of
+/// \p Lambda, through the closures that call it. False when they can't all be
+/// told, or it runs later than the call.
+static bool sitesOf(const LambdaExpr *Lambda, const FunctionDecl *Function,
+                    ASTContext &Context,
+                    llvm::SmallVectorImpl<const Stmt *> &Out,
+                    llvm::SmallPtrSetImpl<const CXXRecordDecl *> &Seen) {
+  const CXXRecordDecl *Closure = Lambda->getLambdaClass();
+  if (!Seen.insert(Closure).second)
+    return true;
+  const llvm::ArrayRef<CClosureCall> Calls = closureCalls(Closure, Context);
+  if (Calls.empty())
+    return false;
+  for (const CClosureCall &Call : Calls) {
+    if (Call.bLater)
+      return false;
+    if (!Call.Within ? !isLambdaFunction(Function)
+                     : isLambdaFunction(Function) &&
+                           Call.Within->getLambdaClass() ==
+                               cast<CXXMethodDecl>(Function)->getParent())
+      Out.push_back(Call.Site);
+    else if (!Call.Within ||
+             !sitesOf(Call.Within, Function, Context, Out, Seen))
+      return false;
+  }
+  return true;
+}
+
 void heldValues(const VarDecl *Variable, const Stmt *At, ASTContext &Context,
-                llvm::SmallVectorImpl<const Expr *> &Out) {
+                llvm::SmallVectorImpl<const Expr *> &Out, const Decl *NotOf) {
   if (!Variable || !Variable->hasLocalStorage())
     return;
-  if (const auto *Parameter = dyn_cast<ParmVarDecl>(Variable)) {
-    const auto *Operator =
-        dyn_cast_or_null<CXXMethodDecl>(Parameter->getDeclContext());
-    if (Operator && Operator->getParent()->isLambda())
-      for (const CClosureCall &Call :
-           closureCalls(Operator->getParent(), Context))
-        if (const Expr *Given = argumentOf(Call, Parameter))
-          Out.push_back(Given);
-  }
-  const Expr *Init = isa<ParmVarDecl>(Variable) ? nullptr : Variable->getInit();
+  const auto *Function =
+      dyn_cast_or_null<FunctionDecl>(Variable->getDeclContext());
+  if (isa<ParmVarDecl>(Variable) && Function && !NotOf &&
+      isLambdaFunction(Function))
+    for (const CClosureCall &Call :
+         closureCalls(cast<CXXMethodDecl>(Function)->getParent(), Context))
+      if (const Expr *Given = argumentOf(Call, cast<ParmVarDecl>(Variable)))
+        Out.push_back(Given);
+  const Expr *Init =
+      isa<ParmVarDecl>(Variable) || NotOf ? nullptr : Variable->getInit();
   const CBodyBindings *Bindings = Variable->getType()->isReferenceType()
                                       ? nullptr
                                       : bindingsOfVariable(Variable, Context);
@@ -437,71 +597,165 @@ void heldValues(const VarDecl *Variable, const Stmt *At, ASTContext &Context,
     llvm::SmallPtrSet<const VarDecl *, 4> Seen;
     assignedTo(Variable, *Bindings, Assigned, Seen);
   }
-  if (Assigned.empty()) {
+  auto Every = [&] {
     if (Init)
       Out.push_back(Init);
-    return;
-  }
-  // The statements \p At is in, inside the scope of the variable, and whether
-  // what is written after it can run before it (a loop, a closure that is
-  // called later).
-  const SourceManager &SM = Context.getSourceManager();
-  TraversalKindScope AsIs(Context, TK_AsIs);
-  llvm::SmallPtrSet<const Stmt *, 16> Around;
-  bool bLater = !At || Bindings->bLabels;
-  for (const Stmt *Each = At; Each;) {
-    if (isa<LambdaExpr, BlockExpr, WhileStmt, DoStmt, ForStmt, CXXForRangeStmt>(
-            Each))
-      bLater = true;
-    if (isa<CompoundStmt>(Each))
-      Around.insert(Each);
-    const auto Parents = parentsOf(Context, *Each);
-    if (Parents.size() != 1) {
-      bLater = true;
+    for (const CAssigned &Each : Assigned)
+      if (!NotOf || ofAnotherBody(Each, NotOf))
+        Out.push_back(Each.Value);
+  };
+  // (An init capture keeps what an earlier call of the closure left in it.)
+  if (Assigned.empty() || !At || !Function || Variable->isInitCapture())
+    return Every();
+  const CBodyOrder *Order = orderOf(Function, Context);
+  if (!Order)
+    return Every();
+
+  // Where the variable is read, in the function's own body: \p At, or for one
+  // in a closure where the closure runs; where a closure around takes a copy of
+  // it, that is what is read.
+  llvm::SmallVector<const LambdaExpr *, 4> Around;
+  if (!closuresAround(At, Function, Context, Around))
+    return Every();
+  auto Captures = [&](const LambdaExpr *Lambda, bool bCopy) {
+    return llvm::any_of(Lambda->captures(), [&](const LambdaCapture &Each) {
+      return Each.capturesVariable() && Each.getCapturedVar() == Variable &&
+             (Each.getCaptureKind() == LCK_ByCopy) == bCopy;
+    });
+  };
+  if (const auto *Lambda = dyn_cast<LambdaExpr>(At);
+      Lambda && !Captures(Lambda, /*bCopy=*/true))
+    Around.insert(Around.begin(), Lambda);
+  for (unsigned i = Around.size(); i-- > 0;)
+    if (Captures(Around[i], /*bCopy=*/true)) {
+      At = Around[i];
+      Around.erase(Around.begin(), Around.begin() + i + 1);
       break;
     }
-    if (const auto *Declared = Parents[0].get<Decl>()) {
-      // (The initializer of a variable of the body; a call operator's body.)
-      if (isa<FunctionDecl>(Declared))
-        bLater = true;
-      const auto Above = parentsOf(Context, *Declared);
-      Each = Above.size() == 1 ? Above[0].get<Stmt>() : nullptr;
+  llvm::SmallVector<const Stmt *, 4> Reads;
+  if (Around.empty())
+    Reads.push_back(At);
+  else {
+    llvm::SmallPtrSet<const CXXRecordDecl *, 4> Seen;
+    if (!sitesOf(Around.front(), Function, Context, Reads, Seen))
+      return Every();
+  }
+  // Where one is evaluated: itself, or what it is converted by.
+  TraversalKindScope AsIs(Context, TK_AsIs);
+  auto PositionsOf =
+      [&](const Stmt *Each) -> llvm::ArrayRef<CBodyOrder::CPosition> {
+    while (Each) {
+      if (const auto Found = Order->Of.find(Each); Found != Order->Of.end())
+        return Found->second;
+      const auto Parents = parentsOf(Context, *Each);
+      Each = Parents.size() == 1 ? Parents[0].get<Stmt>() : nullptr;
+      if (!isa_and_nonnull<ImplicitCastExpr, ParenExpr>(Each))
+        break;
+    }
+    return {};
+  };
+  llvm::SmallVector<CBodyOrder::CPosition, 4> From;
+  for (const Stmt *Each : Reads) {
+    const llvm::ArrayRef<CBodyOrder::CPosition> Positions = PositionsOf(Each);
+    if (Positions.empty())
+      return Every();
+    From.append(Positions.begin(), Positions.end());
+  }
+
+  // What each assignment does there: one of the body itself replaces what was
+  // held; a closure's is made where the closure runs, or isn't.
+  struct CEvent {
+    CBodyOrder::CPosition At;
+    unsigned iAssigned = 0;
+    bool bReplaces = false;
+  };
+  llvm::SmallVector<CEvent, 8> Events;
+  llvm::BitVector Reaches(Assigned.size());
+  for (unsigned i = 0; i < Assigned.size(); ++i) {
+    if (const auto Own = Order->Of.find(Assigned[i].At);
+        Own != Order->Of.end()) {
+      for (const CBodyOrder::CPosition &Each : Own->second)
+        Events.push_back({Each, i, true});
       continue;
     }
-    Each = Parents[0].get<Stmt>();
+    llvm::SmallVector<const Stmt *, 4> Sites;
+    llvm::SmallPtrSet<const CXXRecordDecl *, 4> Seen;
+    if (!Assigned[i].Within ||
+        !sitesOf(Assigned[i].Within, Function, Context, Sites, Seen)) {
+      Reaches.set(i);
+      continue;
+    }
+    for (const Stmt *Site : Sites) {
+      const llvm::ArrayRef<CBodyOrder::CPosition> Positions = PositionsOf(Site);
+      // (Made and read in what one call runs: in either order.)
+      if (Positions.empty() || llvm::is_contained(Reads, Site))
+        Reaches.set(i);
+      for (const CBodyOrder::CPosition &Each : Positions)
+        Events.push_back({Each, i, false});
+    }
   }
-  // The assignment every way to \p At passes last: a statement of a block
-  // around it, before it.
-  const Expr *Last = nullptr;
-  if (At && !Bindings->bLabels)
-    for (const CAssigned &Each : Assigned) {
-      if (!SM.isBeforeInTranslationUnit(Each.At->getBeginLoc(),
-                                        At->getBeginLoc()))
+  llvm::sort(Events, [](const CEvent &A, const CEvent &B) {
+    return std::tie(A.At.Block, A.At.Index, A.iAssigned) <
+           std::tie(B.At.Block, B.At.Index, B.iAssigned);
+  });
+  // Back from there to what replaces it, or to the entry.
+  bool bEntry = false;
+  auto Within = [&](unsigned Block, unsigned Limit) {
+    for (const CEvent &Each : llvm::reverse(Events)) {
+      if (Each.At.Block != Block || Each.At.Index >= Limit)
         continue;
-      const Stmt *Above = Each.At;
-      for (int Depth = 0; Depth < 4; ++Depth) {
-        const auto Parents = parentsOf(Context, *Above);
-        Above = Parents.size() == 1 ? Parents[0].get<Stmt>() : nullptr;
-        if (!isa_and_nonnull<ExprWithCleanups>(Above))
-          break;
-      }
-      if (isa_and_nonnull<CompoundStmt>(Above) && Around.contains(Above) &&
-          (!Last || SM.isBeforeInTranslationUnit(Last->getBeginLoc(),
-                                                 Each.At->getBeginLoc())))
-        Last = Each.At;
+      Reaches.set(Each.iAssigned);
+      if (Each.bReplaces)
+        return true;
     }
-  if (Init && !Last)
-    Out.push_back(Init);
-  for (const CAssigned &Each : Assigned) {
-    if (Last && Each.At != Last &&
-        SM.isBeforeInTranslationUnit(Each.At->getBeginLoc(),
-                                     Last->getBeginLoc()))
+    return false;
+  };
+  llvm::SmallVector<unsigned, 16> Work;
+  llvm::BitVector Searched(Order->Before.size());
+  llvm::BitVector Passed(Order->Before.size());
+  llvm::SmallVector<unsigned, 4> Thrown;
+  auto Before = [&](unsigned Block) {
+    if (Block == 0)
+      bEntry = true;
+    for (const auto &[Predecessor, bException] : Order->Before[Block]) {
+      // (Thrown anywhere in the block.)
+      if (bException)
+        for (const CEvent &Each : Events)
+          if (Each.At.Block == Predecessor)
+            Reaches.set(Each.iAssigned);
+      if (bException && !Passed.test(Predecessor)) {
+        // (Also before its first assignment.)
+        Passed.set(Predecessor);
+        Thrown.push_back(Predecessor);
+      }
+      if (!Searched.test(Predecessor))
+        Work.push_back(Predecessor);
+    }
+  };
+  for (const CBodyOrder::CPosition &Each : From)
+    if (!Within(Each.Block, Each.Index) && !Passed.test(Each.Block)) {
+      Passed.set(Each.Block);
+      Before(Each.Block);
+    }
+  while (!Work.empty() || !Thrown.empty()) {
+    if (!Thrown.empty()) {
+      Before(Thrown.pop_back_val());
       continue;
-    if (!bLater && !SM.isBeforeInTranslationUnit(Each.At->getBeginLoc(),
-                                                 At->getBeginLoc()))
+    }
+    const unsigned Block = Work.pop_back_val();
+    if (Searched.test(Block))
       continue;
-    Out.push_back(Each.Value);
+    Searched.set(Block);
+    if (!Within(Block, Order->Sizes[Block]) && !Passed.test(Block)) {
+      Passed.set(Block);
+      Before(Block);
+    }
   }
+  if (Init && bEntry)
+    Out.push_back(Init);
+  for (unsigned i = 0; i < Assigned.size(); ++i)
+    if (Reaches.test(i) && (!NotOf || ofAnotherBody(Assigned[i], NotOf)))
+      Out.push_back(Assigned[i].Value);
 }
 
 void valuesAssignedIn(const VarDecl *Variable, const FunctionDecl *Function,
@@ -515,6 +769,23 @@ void valuesAssignedIn(const VarDecl *Variable, const FunctionDecl *Function,
   assignedTo(Variable, *Bindings, Assigned, Seen);
   for (const CAssigned &Each : Assigned)
     Out.push_back(Each.Value);
+}
+
+bool assignedInAnotherBody(const VarDecl *Variable, const Decl *Owner,
+                           ASTContext &Context) {
+  if (!Variable->hasLocalStorage() ||
+      dyn_cast<Decl>(Variable->getDeclContext()) != Owner ||
+      Variable->getType()->isReferenceType())
+    return false;
+  const CBodyBindings *Bindings = bindingsOfVariable(Variable, Context);
+  if (!Bindings)
+    return false;
+  llvm::SmallVector<CAssigned, 4> Assigned;
+  llvm::SmallPtrSet<const VarDecl *, 4> Seen;
+  assignedTo(Variable, *Bindings, Assigned, Seen);
+  return llvm::any_of(Assigned, [&](const CAssigned &Each) {
+    return ofAnotherBody(Each, Owner);
+  });
 }
 
 void returnedValues(const FunctionDecl *Function,
@@ -544,14 +815,14 @@ const CXXMethodDecl *resultOfClosure(const CallExpr *Call, ASTContext &Context,
     if (Method->getOverloadedOperator() != OO_Call ||
         !closureInPlace(Method->getParent(), Context))
       return nullptr;
-    const unsigned First = isa<CXXMemberCallExpr>(Call) ? 0 : 1;
+    const unsigned First = objectArguments(Call, Method);
     if (Call->getNumArgs() < First)
       return nullptr;
     Through = {Call,
                llvm::SmallVector<const Expr *, 4>(Call->getArgs() + First,
                                                   Call->getArgs() +
                                                       Call->getNumArgs()),
-               true};
+               true, nullptr};
     return Method;
   }
   for (unsigned k = 0; k < Call->getNumArgs() && k < Callee->getNumParams();
@@ -568,22 +839,41 @@ const CXXMethodDecl *resultOfClosure(const CallExpr *Call, ASTContext &Context,
                llvm::SmallVector<const Expr *, 4>(Call->getArgs() + k + 1,
                                                   Call->getArgs() +
                                                       Call->getNumArgs()),
-               true};
+               true, nullptr};
     return Operator;
   }
   return nullptr;
 }
 
-void designatedVariables(const Expr *Value, bool bPlace, ASTContext &Context,
-                         llvm::SmallVectorImpl<const VarDecl *> &Out,
-                         const CClosureCall *Through, unsigned Depth) {
-  if (!Value || Depth > 8)
+const Expr *steppedPointer(const Expr *Value) {
+  const auto *Sum = dyn_cast<BinaryOperator>(Value);
+  if (!Sum || !Sum->isAdditiveOp() || !Sum->getType()->isPointerType())
+    return nullptr;
+  return Sum->getLHS()->getType()->isPointerType() ? Sum->getLHS()
+                                                   : Sum->getRHS();
+}
+
+namespace {
+/// What one query of designatedVariables asked already: of a value, as a place
+/// or as what it holds, in which call.
+using CDesignationsAsked = llvm::DenseSet<
+    std::pair<llvm::PointerIntPair<const Expr *, 1, bool>, const CallExpr *>>;
+} // namespace
+
+static void designatedVariables(const Expr *Value, bool bPlace,
+                                ASTContext &Context,
+                                llvm::SmallVectorImpl<const VarDecl *> &Out,
+                                const CClosureCall *Through,
+                                CDesignationsAsked &Asked) {
+  if (!Value ||
+      !Asked.insert({{Value, bPlace}, Through ? Through->Site : nullptr})
+           .second)
     return;
   auto Add = [&](const VarDecl *Variable) {
     if (!llvm::is_contained(Out, Variable))
       Out.push_back(Variable);
   };
-  for (int Steps = 0; Steps < 24; ++Steps) {
+  while (true) {
     Value = withoutKeeping(Value);
     if (const auto *Unary = dyn_cast<UnaryOperator>(Value)) {
       if (Unary->getOpcode() == UO_AddrOf) {
@@ -605,7 +895,16 @@ void designatedVariables(const Expr *Value, bool bPlace, ASTContext &Context,
         bPlace = false;
         continue;
       }
+      // (A pointer stepped: into the same object.)
+      if (Unary->isIncrementDecrementOp()) {
+        Value = Unary->getSubExpr();
+        continue;
+      }
       return;
+    }
+    if (const Expr *Stepped = steppedPointer(Value); Stepped && !bPlace) {
+      Value = Stepped;
+      continue;
     }
     // A part held by value of the object it is named on.
     if (const auto *Member = dyn_cast<MemberExpr>(Value)) {
@@ -628,9 +927,15 @@ void designatedVariables(const Expr *Value, bool bPlace, ASTContext &Context,
   }
   if (const auto *Either = dyn_cast<AbstractConditionalOperator>(Value)) {
     designatedVariables(Either->getTrueExpr(), bPlace, Context, Out, Through,
-                        Depth + 1);
+                        Asked);
     designatedVariables(Either->getFalseExpr(), bPlace, Context, Out, Through,
-                        Depth + 1);
+                        Asked);
+    return;
+  }
+  if (const auto *Comma = dyn_cast<BinaryOperator>(Value)) {
+    if (Comma->getOpcode() == BO_Comma)
+      designatedVariables(Comma->getRHS(), bPlace, Context, Out, Through,
+                          Asked);
     return;
   }
   if (const auto *Call = dyn_cast<CallExpr>(Value)) {
@@ -643,7 +948,7 @@ void designatedVariables(const Expr *Value, bool bPlace, ASTContext &Context,
     returnedValues(Operator, Returned);
     for (const Expr *Each : Returned)
       designatedVariables(Each, Operator->getReturnType()->isReferenceType(),
-                          Context, Out, &Inner, Depth + 1);
+                          Context, Out, &Inner, Asked);
     return;
   }
   const auto *Name = dyn_cast<DeclRefExpr>(Value);
@@ -671,14 +976,65 @@ void designatedVariables(const Expr *Value, bool bPlace, ASTContext &Context,
     // (Of the call asked about, what that gives.)
     if (const Expr *Given = argumentOf(*Through, Parameter))
       designatedVariables(Given, bReference && bPlace, Context, Out, nullptr,
-                          Depth + 1);
+                          Asked);
     return;
   }
   llvm::SmallVector<const Expr *, 4> Values;
   heldValues(Variable, Value, Context, Values);
   for (const Expr *Each : Values)
     designatedVariables(Each, bReference && bPlace, Context, Out, nullptr,
-                        Depth + 1);
+                        Asked);
+}
+
+void designatedVariables(const Expr *Value, bool bPlace, ASTContext &Context,
+                         llvm::SmallVectorImpl<const VarDecl *> &Out) {
+  CDesignationsAsked Asked;
+  designatedVariables(Value, bPlace, Context, Out, nullptr, Asked);
+}
+
+void viewsMadeIn(const Expr *Value, llvm::SmallVectorImpl<CView> &Out) {
+  if (!Value)
+    return;
+  Value = withoutKeeping(Value);
+  auto Held = [&](const Expr *Given, QualType Into) {
+    if (Into->isReferenceType())
+      Out.push_back({Given, true});
+    else if (Into->isPointerType())
+      Out.push_back({Given, false});
+    else if (Into->isRecordType())
+      viewsMadeIn(Given, Out);
+  };
+  auto Aggregate = [&](llvm::ArrayRef<const Expr *> Initializers) {
+    const CXXRecordDecl *Class = Value->getType()->getAsCXXRecordDecl();
+    if (!Class || !Class->hasDefinition() || Class->isUnion())
+      return;
+    unsigned i = 0;
+    for (const CXXBaseSpecifier &Base : Class->bases())
+      if (i < Initializers.size())
+        Held(Initializers[i++], Base.getType());
+    for (const FieldDecl *Field : Class->fields()) {
+      if (Field->isUnnamedBitField())
+        continue;
+      if (i >= Initializers.size())
+        break;
+      Held(Initializers[i++], Field->getType());
+    }
+  };
+  if (const auto *List = dyn_cast<InitListExpr>(Value)) {
+    if (const InitListExpr *Semantic = List->getSemanticForm())
+      List = Semantic;
+    Aggregate(llvm::SmallVector<const Expr *, 4>(List->inits().begin(),
+                                                 List->inits().end()));
+  } else if (const auto *Paren = dyn_cast<CXXParenListInitExpr>(Value))
+    Aggregate(llvm::SmallVector<const Expr *, 4>(Paren->getInitExprs().begin(),
+                                                 Paren->getInitExprs().end()));
+  else if (const auto *Construct = dyn_cast<CXXConstructExpr>(Value)) {
+    const CXXConstructorDecl *Constructor = Construct->getConstructor();
+    for (unsigned k = 0;
+         k < Construct->getNumArgs() && k < Constructor->getNumParams(); ++k)
+      if (keepsArgument(Constructor, k))
+        Held(Construct->getArg(k), Constructor->getParamDecl(k)->getType());
+  }
 }
 
 bool runsWithinFunctionOf(const Decl *Owner, const VarDecl *Variable,

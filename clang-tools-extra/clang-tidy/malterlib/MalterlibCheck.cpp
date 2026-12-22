@@ -480,8 +480,8 @@ MalterlibCheck::MalterlibCheck(StringRef Name, ClangTidyContext *Context)
     for (const std::string &Problem : Problems)
       ReportOnce(Problem, Problem);
   }
-  Vocabulary = std::make_shared<const CVocabulary>(
-      [&](StringRef Option, StringRef BuiltIn) {
+  auto Made =
+      std::make_shared<CVocabulary>([&](StringRef Option, StringRef BuiltIn) {
         std::string List = BuiltIn.str();
         if (std::optional<StringRef> Edit = ofFile(Option))
           List = editList(List, *Edit);
@@ -493,6 +493,9 @@ MalterlibCheck::MalterlibCheck(StringRef Name, ClangTidyContext *Context)
             List = editList(List, Edit);
         return List;
       });
+  Made->KeptConstParameters =
+      boolOptionOf("malterlib-actor-phase", "KeptConstParameters", false);
+  Vocabulary = std::move(Made);
   // Two entries of an entry list naming a function equally specifically
   // (the same name, the same arity or none) with different kinds: which one
   // decides can't be told (entryListingOf takes the most specific entry,

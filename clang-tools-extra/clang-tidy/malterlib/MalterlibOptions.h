@@ -148,6 +148,12 @@ struct CVocabulary {
       llvm::function_ref<std::string(StringRef Name, StringRef BuiltIn)>
           Resolve);
 
+  /// malterlib-actor-phase's KeptConstParameters: that a parameter by reference
+  /// or pointer to const isn't kept beyond a call is verified in every body.
+  /// Beside the lists, for what every check that asks whether a closure is in
+  /// place must answer alike.
+  bool KeptConstParameters = false;
+
   /// The names the language and the standard library have of the list of
   /// the option \p Name, the base of a check's own option of that name.
   static StringRef builtIn(StringRef Name);

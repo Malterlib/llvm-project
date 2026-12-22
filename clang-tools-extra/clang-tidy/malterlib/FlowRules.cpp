@@ -434,6 +434,11 @@ bool givesNothingBack(const FunctionDecl *Callee, unsigned iOperand) {
   if (iOperand < Offset + Callee->getNumParams() &&
       declaresResultSources(Callee))
     return true;
+  // What a closure in place gives is what its body returns (3.3.4), never the
+  // closure by itself.
+  if (iOperand == 0 && Method && Method->getParent()->isLambda() &&
+      closureInPlace(Method->getParent(), Callee->getASTContext()))
+    return true;
   if (iOperand < Offset || iOperand - Offset >= Callee->getNumParams())
     return false;
   const unsigned iParameter = iOperand - Offset;
@@ -954,6 +959,7 @@ public:
                 (closureInPlace(Class, Context) ||
                  runsAtScopeEnd(lambdaOfClosure(Class, Context), Context) ||
                  keptByLocalObject(lambdaOfClosure(Class, Context), Context) ||
+                 keptByEndingLocals(lambdaOfClosure(Class, Context), Context) ||
                  givenIntoResult(lambdaOfClosure(Class, Context), Context))))
             KeptLeavingClosures.insert(Each.Target.Id);
         }
@@ -2793,9 +2799,22 @@ public:
   /// variables of the bodies it runs within is kept there as those bodies'
   /// own code would; in any root, what is kept of a call that gives what a
   /// closure's returns designate.
+  /// \p Own: what is kept of a parameter, \p Copied: what a copy of the value
+  /// carries. With \p bCopyKept only that is kept of a local (given by
+  /// reference to an object that keeps it).
   void makerVariablesKept(const CInstruction &Instruction, unsigned iOperand,
-                          const CValue &Own, bool bStored, bool bReturned,
+                          const CValue &Own, const CValue &Copied,
+                          bool bCopyKept, bool bStored, bool bReturned,
                           bool bGiven, CState &S);
+  /// Adds the variables of the bodies around that the place \p Id of a
+  /// closure's root is (a captured one) or is reached through (a capture or a
+  /// parameter that points or refers to them).
+  void outerVariablesAt(unsigned Id,
+                        llvm::SmallVectorImpl<const VarDecl *> &Out);
+  /// The variable a closure in place of this body, or the one this root is of,
+  /// holds its own copy of at \p Place (a by-copy or init capture), or null:
+  /// that copy ends with the closure.
+  const VarDecl *closureCopyAt(unsigned Place) const;
   /// Of KeptConstParameters' local lifetime: where what is stored into (or
   /// kept by an object at) a place is held.
   struct CHolders {
@@ -4163,7 +4182,21 @@ static bool outlivesLocal(const VarDecl *Holder, const VarDecl *Viewed,
   TraversalKindScope AsIs(Context, TK_AsIs);
   DynTypedNodeList Parents = parentsOf(Context, *Inner);
   for (int Depth = 0; Depth < 256 && !Parents.empty(); ++Depth) {
-    const Stmt *At = Parents[0].get<Stmt>();
+    const Stmt *At = nullptr;
+    // (A closure's body is its call operator's and its lambda expression's:
+    // the scope the closure is written in is around it.)
+    for (const DynTypedNode &Parent : Parents)
+      if (const auto *Above = Parent.get<Stmt>();
+          Above && (!At || isa<LambdaExpr>(Above)))
+        At = Above;
+    if (const auto *Operator = Parents[0].get<CXXMethodDecl>();
+        !At && Operator && Operator->getParent()->isLambda())
+      At = lambdaOfClosure(Operator->getParent(), Context);
+    // (A closure that initializes a variable.)
+    if (const auto *Declared = Parents[0].get<VarDecl>(); !At && Declared) {
+      Parents = parentsOf(Context, *Declared);
+      continue;
+    }
     if (!At)
       return false;
     if (At == Outer)
@@ -4171,6 +4204,44 @@ static bool outlivesLocal(const VarDecl *Holder, const VarDecl *Viewed,
     Parents = parentsOf(Context, *At);
   }
   return false;
+}
+
+/// Whether the local \p Held ends no later than \p Viewed: in the same scope
+/// and declared after it, or in a scope within its (7.5.2).
+static bool endsNoLater(const VarDecl *Held, const VarDecl *Viewed,
+                        ASTContext &Context) {
+  if (outlivesLocal(Viewed, Held, Context))
+    return true;
+  const Stmt *Scope = localScope(Held, Context);
+  return Scope && !isa<ParmVarDecl>(Held) &&
+         Scope == localScope(Viewed, Context) &&
+         Context.getSourceManager().isBeforeInTranslationUnit(
+             Viewed->getLocation(), Held->getLocation());
+}
+
+bool keptByEndingLocals(const LambdaExpr *Lambda, ASTContext &Context) {
+  if (!Lambda)
+    return false;
+  // (What a copy holds can be a view of anything.)
+  llvm::SmallVector<const VarDecl *, 4> Viewed;
+  for (const LambdaCapture &Each : Lambda->captures()) {
+    if (Each.capturesThis() || Each.capturesVLAType())
+      continue;
+    const auto *Variable = dyn_cast<VarDecl>(Each.getCapturedVar());
+    if (!Variable || Each.getCaptureKind() != LCK_ByRef ||
+        Variable->isInitCapture() || Variable->getType()->isReferenceType() ||
+        Variable->getType()->isPointerType() || !Variable->hasLocalStorage())
+      return false;
+    Viewed.push_back(Variable);
+  }
+  llvm::SmallVector<const VarDecl *, 4> Holders;
+  if (!localsHoldingClosure(Lambda, Context, Holders))
+    return false;
+  return llvm::all_of(Holders, [&](const VarDecl *Holder) {
+    return llvm::all_of(Viewed, [&](const VarDecl *Each) {
+      return endsNoLater(Holder, Each, Context);
+    });
+  });
 }
 
 namespace {
@@ -4752,6 +4823,13 @@ void CVerification::holderOfPlace(unsigned Id, CHolders &Into) {
   const CPlace &Place = Solver.place(Id);
   switch (Place.Root) {
   case ERoot::Local:
+    // (A static or thread_local variable never ends: 7.5.6.)
+    if (const auto *Local = dyn_cast_or_null<VarDecl>(Place.anchorDecl());
+        Local && !Local->hasLocalStorage()) {
+      Into.Within.push_back({-1, false});
+      return;
+    }
+    break;
   case ERoot::Temporary:
     break;
   case ERoot::ParamReferent:
@@ -4934,6 +5012,41 @@ CVerification::pointerCalleeDeclaration(const CInstruction &Call) const {
   return Place.Path.empty()
              ? dyn_cast_or_null<ValueDecl>(declarationNamed(Place))
              : nullptr;
+}
+
+static const ValueDecl *localCapturedVariable(const FieldDecl *Field);
+
+/// Whether \p Local is declared in a closure whose body is lowered where it is
+/// called in the body of \p Owner (through the closures between).
+static bool loweredWithin(const VarDecl *Local, const Decl *Owner) {
+  const DeclContext *Each = Local->getDeclContext();
+  while (const auto *Method = dyn_cast_or_null<CXXMethodDecl>(Each)) {
+    if (!Method->getParent()->isLambda())
+      return false;
+    Each = Method->getParent()->getDeclContext();
+    if (dyn_cast_or_null<Decl>(Each) == Owner)
+      return true;
+  }
+  return false;
+}
+
+const VarDecl *CVerification::closureCopyAt(unsigned Place) const {
+  if (!partOfItsRoot(Solver, Place, 0, Context))
+    return nullptr;
+  const CPlace &At = Solver.place(Place);
+  const auto *Field =
+      !At.Path.empty() && At.Path.front().Kind == EStep::Field &&
+              (At.Root == ERoot::Temporary || At.Root == ERoot::Local ||
+               At.Root == ERoot::This)
+          ? dyn_cast_or_null<FieldDecl>(At.Path.front().Declaration)
+          : nullptr;
+  if (!Field || Field->getType()->isReferenceType())
+    return nullptr;
+  const auto *Closure = dyn_cast<CXXRecordDecl>(Field->getParent());
+  // (One that leaves is judged where it is made.)
+  if (!Closure || !Closure->isLambda() || !closureInPlace(Closure, Context))
+    return nullptr;
+  return dyn_cast_or_null<VarDecl>(localCapturedVariable(Field));
 }
 
 void CVerification::constParameterKept(const CInstruction &Instruction,
@@ -5250,9 +5363,13 @@ void CVerification::constParameterKept(const CInstruction &Instruction,
     else if (canReferBack(Parameter->getType().getNonReferenceType(), Context))
       Carried =
           Parameter->getType()->isReferenceType() ? Solver.load(S, Own) : Own;
-    if (!bKeptItself && Carried.Targets.empty())
-      return;
     bGiven = !bReturned;
+    if (!bKeptItself && Carried.Targets.empty())
+      // (What it holds of the bodies around a closure in place isn't the
+      // solve's.)
+      return makerVariablesKept(Instruction, iOperand, Carried, Carried,
+                                /*bCopyKept=*/true, bStored, bReturned, bGiven,
+                                S);
     break;
   }
   case EOp::RampRet:
@@ -5265,9 +5382,6 @@ void CVerification::constParameterKept(const CInstruction &Instruction,
   // forward), else reported as returned (Unproven); kept otherwise
   // (Unfollowed).
   const auto *Owner = dyn_cast_or_null<FunctionDecl>(IR.Owner);
-  // What crosses out of a closure in place by its result is its maker's
-  // question, where the call gives it (below).
-  makerVariablesKept(Instruction, iOperand, Own, bStored, bReturned, bGiven, S);
   // What a parameter declared DMibStaticStorage designates has static storage
   // and never ends: kept by a member or variable declared so, or returned
   // from a function whose result is declared so, it is no lifetime question
@@ -5429,6 +5543,14 @@ void CVerification::constParameterKept(const CInstruction &Instruction,
         carries(Parameter, EAnnotation::KeepsArgument))
       Kept(Parameter, iOperand < Instruction.Operands.size() ? iOperand : ~0u);
   }
+  // What crosses into or out of a closure in place.
+  {
+    CValue All = KeptValue;
+    All.join(Carried);
+    makerVariablesKept(Instruction, iOperand, All, Carried,
+                       /*bCopyKept=*/bGiven && !bHeldByResult && !bFreeKeeps,
+                       bStored, bReturned, bGiven, S);
+  }
   // A local of the function (its address, a view of a part of it; given
   // back by a call that gives it back by its declaration, givenBackLocal;
   // what a copy of a value given to a parameter declared DMibKeepsArgument
@@ -5455,8 +5577,13 @@ void CVerification::constParameterKept(const CInstruction &Instruction,
                                 partOfItsRoot(Solver, Target.id(), 0, Context)
                             ? dyn_cast_or_null<VarDecl>(Place.anchorDecl())
                             : nullptr;
-    if (!shortLivedLocal(Local) ||
-        dyn_cast<Decl>(Local->getDeclContext()) != IR.Owner)
+    // (The closure's own copy of what it captures ends with the closure, a
+    // temporary or a local of this body, or the one this root is of.)
+    if (const VarDecl *Copied = closureCopyAt(Target.id()))
+      Local = Copied;
+    else if (!shortLivedLocal(Local) ||
+             (dyn_cast<Decl>(Local->getDeclContext()) != IR.Owner &&
+              !loweredWithin(Local, IR.Owner)))
       continue;
     // (An owner whose ownership leaves before its scope ends: what it owned
     // doesn't end with it.)
@@ -5507,8 +5634,65 @@ void CVerification::constParameterKept(const CInstruction &Instruction,
 static const ParmVarDecl *ownParameterOf(const CInstruction &Made,
                                          unsigned iOperand);
 
+void CVerification::outerVariablesAt(
+    unsigned Id, llvm::SmallVectorImpl<const VarDecl *> &Out) {
+  const CPlace &Place = Solver.place(Id);
+  auto Add = [&](llvm::ArrayRef<const VarDecl *> Found) {
+    for (const VarDecl *Each : Found)
+      if (!llvm::is_contained(Out, Each))
+        Out.push_back(Each);
+  };
+  // The variable the place is of or, stepped through once, points to, and the
+  // step it is stepped by.
+  const VarDecl *Variable = nullptr;
+  size_t First = 0;
+  switch (Place.Root) {
+  case ERoot::Captured:
+  case ERoot::ParamReferent:
+    Variable = dyn_cast_or_null<VarDecl>(Place.anchorDecl());
+    break;
+  case ERoot::Local:
+    Variable = dyn_cast_or_null<ParmVarDecl>(Place.anchorDecl());
+    break;
+  case ERoot::This:
+    if (!Place.Path.empty() && Place.Path.front().Kind == EStep::Field)
+      Variable = dyn_cast_or_null<VarDecl>(localCapturedVariable(
+          dyn_cast_or_null<FieldDecl>(Place.Path.front().Declaration)));
+    First = 1;
+    break;
+  default:
+    break;
+  }
+  if (!Variable)
+    return;
+  const bool bThrough =
+      Place.Path.size() > First && Place.Path[First].Kind == EStep::Deref;
+  if (!partOfItsRoot(Solver, Id, First + (bThrough ? 1 : 0), Context))
+    return;
+  // (The closure's own copy, closureCopyAt; a reference it holds is what it is
+  // bound to.)
+  if (Place.Root == ERoot::This && !bThrough)
+    return;
+  if (Place.Root == ERoot::Captured && !bThrough &&
+      !Variable->getType()->isReferenceType())
+    return Add(Variable);
+  if (!bThrough && Place.Root != ERoot::Captured &&
+      Place.Root != ERoot::ParamReferent)
+    return;
+  llvm::SmallVector<const Expr *, 4> Values;
+  heldValues(Variable, nullptr, Context, Values);
+  if (Values.empty() && isa<ParmVarDecl>(Variable))
+    return Add(Variable);
+  llvm::SmallVector<const VarDecl *, 2> Found;
+  for (const Expr *Each : Values)
+    designatedVariables(Each, !Variable->getType()->isPointerType(), Context,
+                        Found);
+  Add(Found);
+}
+
 void CVerification::makerVariablesKept(const CInstruction &Instruction,
                                        unsigned iOperand, const CValue &Own,
+                                       const CValue &Copied, bool bCopyKept,
                                        bool bStored, bool bReturned,
                                        bool bGiven, CState &S) {
   // The expression that is kept: what it designates by the bindings of the
@@ -5516,7 +5700,7 @@ void CVerification::makerVariablesKept(const CInstruction &Instruction,
   // doesn't see itself: in the root of a closure in place the variables of the
   // bodies it runs within, in any root what the call of one gives.
   if ((!bStored && !bReturned && !bGiven) ||
-      iOperand >= Instruction.OperandSources.size())
+      iOperand >= Instruction.Operands.size())
     return;
   const auto *Owner = dyn_cast_or_null<CXXMethodDecl>(IR.Owner);
   const bool bClosure = Owner && Owner->getParent()->isLambda() &&
@@ -5525,13 +5709,15 @@ void CVerification::makerVariablesKept(const CInstruction &Instruction,
   if (bClosure && bReturned)
     return;
   const auto *Given =
-      dyn_cast_or_null<Expr>(Instruction.OperandSources[iOperand]);
-  if (!Given)
-    return;
-  // Whether it is a view: a pointer, or an lvalue bound to a reference.
-  const Expr *Value = withoutKeeping(Given);
-  bool bPlace = !Given->getType()->isPointerType();
-  if (bPlace) {
+      iOperand < Instruction.OperandSources.size()
+          ? dyn_cast_or_null<Expr>(Instruction.OperandSources[iOperand])
+          : nullptr;
+  // Whether it is a view: a pointer, an lvalue bound to a reference, or an
+  // object made here that holds some (viewsMadeIn).
+  llvm::SmallVector<CView, 2> Views;
+  if (Given && Given->getType()->isPointerType())
+    Views.push_back({Given, false});
+  else if (Given) {
     QualType Into = Instruction.Type;
     if (bGiven || bReturned || Into.isNull()) {
       if (const auto *Callee =
@@ -5546,34 +5732,95 @@ void CVerification::makerVariablesKept(const CInstruction &Instruction,
       } else if (bReturned)
         Into = cast<FunctionDecl>(IR.Owner)->getReturnType();
     }
+    // (A copy or move the compiler makes copies what the object holds.)
     const bool bBinds =
-        (bStored && static_cast<EStore>(Instruction.Kind) == EStore::Bind) ||
-        (!Into.isNull() && Into->isReferenceType());
-    if (!bBinds)
-      return;
-  }
-  // Only what this root doesn't follow: a name of another body's variable, or
-  // the result of a closure.
-  const Expr *Named = Value;
-  while (true) {
-    Named = withoutKeeping(Named);
-    if (const auto *Unary = dyn_cast<UnaryOperator>(Named))
-      Named = Unary->getSubExpr();
-    else if (const auto *Member = dyn_cast<MemberExpr>(Named))
-      Named = Member->getBase();
-    else if (const auto *Subscript = dyn_cast<ArraySubscriptExpr>(Named))
-      Named = Subscript->getBase();
+        ((bStored && static_cast<EStore>(Instruction.Kind) == EStore::Bind) ||
+         (!Into.isNull() && Into->isReferenceType())) &&
+        !copiesDesignations(
+            dyn_cast_or_null<FunctionDecl>(Instruction.Declaration));
+    if (bBinds)
+      Views.push_back({Given, true});
     else
-      break;
+      viewsMadeIn(Given, Views);
   }
-  CClosureCall Through;
-  if (!bClosure && !(isa<CallExpr>(Named) &&
-                     resultOfClosure(cast<CallExpr>(Named), Context, Through)))
-    return;
+  // Only what this root doesn't follow: a name of another body's variable, the
+  // result of a closure, a local of this root that a closure in place assigned
+  // (2.1.5), also through the references and pointers of this root.
+  llvm::SmallPtrSet<const VarDecl *, 4> Through;
+  auto NotFollowed = [&](const Expr *Named, auto &&Self) -> bool {
+    while (true) {
+      Named = withoutKeeping(Named);
+      if (const auto *Unary = dyn_cast<UnaryOperator>(Named))
+        Named = Unary->getSubExpr();
+      else if (const auto *Member = dyn_cast<MemberExpr>(Named))
+        Named = Member->getBase();
+      else if (const auto *Subscript = dyn_cast<ArraySubscriptExpr>(Named))
+        Named = Subscript->getBase();
+      else if (const auto *Comma = dyn_cast<BinaryOperator>(Named);
+               Comma && Comma->getOpcode() == BO_Comma)
+        Named = Comma->getRHS();
+      else if (const Expr *Stepped = steppedPointer(Named))
+        Named = Stepped;
+      else
+        break;
+    }
+    if (const auto *Either = dyn_cast<AbstractConditionalOperator>(Named))
+      return Self(Either->getTrueExpr(), Self) ||
+             Self(Either->getFalseExpr(), Self);
+    CClosureCall Result;
+    if (const auto *Call = dyn_cast<CallExpr>(Named))
+      return resultOfClosure(Call, Context, Result);
+    const auto *Name = dyn_cast<DeclRefExpr>(Named);
+    const auto *Held = Name ? dyn_cast<VarDecl>(Name->getDecl()) : nullptr;
+    if (!Held || !Through.insert(Held).second)
+      return false;
+    if (assignedInAnotherBody(Held, IR.Owner, Context))
+      return true;
+    if (!Held->hasLocalStorage() || isa<ParmVarDecl>(Held) ||
+        dyn_cast<Decl>(Held->getDeclContext()) != IR.Owner ||
+        !(Held->getType()->isReferenceType() ||
+          Held->getType()->isPointerType()))
+      return false;
+    llvm::SmallVector<const Expr *, 4> Values;
+    heldValues(Held, Named, Context, Values);
+    return llvm::any_of(Values,
+                        [&](const Expr *Each) { return Self(Each, Self); });
+  };
   llvm::SmallVector<const VarDecl *, 2> Variables;
-  designatedVariables(Given, bPlace, Context, Variables);
+  llvm::SmallPtrSet<const VarDecl *, 2> NotSolved;
+  for (const CView &Each : Views) {
+    Through.clear();
+    const bool bNotFollowed = NotFollowed(Each.Value, NotFollowed);
+    if (!bClosure && !bNotFollowed)
+      continue;
+    llvm::SmallVector<const VarDecl *, 2> Of;
+    designatedVariables(Each.Value, Each.bPlace, Context, Of);
+    for (const VarDecl *Variable : Of) {
+      if (!llvm::is_contained(Variables, Variable))
+        Variables.push_back(Variable);
+      if (bNotFollowed)
+        NotSolved.insert(Variable);
+    }
+  }
+  // (What the solve carries of them: a view held in an object of this root.)
+  if (bClosure)
+    for (const CTarget Target : Own.Targets)
+      if (Target.kind() == ETarget::Place)
+        outerVariablesAt(Target.id(), Variables);
   if (Variables.empty())
     return;
+  // (Of a local bound to the parameter of an object that keeps what it is
+  // given, what its value refers to.)
+  llvm::SmallVector<const VarDecl *, 2> OfCopy;
+  bool bBound = false;
+  if (bCopyKept) {
+    bBound = !Views.empty() && Views.front().bPlace && Given &&
+             Views.front().Value == Given;
+    if (bBound && bClosure)
+      for (const CTarget Target : Copied.Targets)
+        if (Target.kind() == ETarget::Place)
+          outerVariablesAt(Target.id(), OfCopy);
+  }
   // Where it is put: a variable of the bodies around, which holds it as a
   // local of the body does.
   bool bHeldAround = false;
@@ -5585,22 +5832,35 @@ void CVerification::makerVariablesKept(const CInstruction &Instruction,
         bStored && Assign && Assign->isAssignmentOp())
       Object = Assign->getLHS();
     else if (const auto *Call =
-                 dyn_cast_or_null<CXXMemberCallExpr>(Instruction.Source);
-             bGiven && Call)
+                 dyn_cast_or_null<CXXMemberCallExpr>(Instruction.Source))
       Object = Call->getImplicitObjectArgument();
     else if (const auto *Operator =
                  dyn_cast_or_null<CXXOperatorCallExpr>(Instruction.Source);
-             bGiven && Operator && Operator->getNumArgs() > 0 &&
+             Operator && Operator->getNumArgs() > 0 &&
              isa_and_nonnull<CXXMethodDecl>(Operator->getDirectCallee()))
       Object = Operator->getArg(0);
     if (Object)
       designatedVariables(Object,
                           !Object->getType()->isPointerType() || bStored,
                           Context, Around);
+    // (What a pointer parameter points to isn't the function's: only the
+    // parameter named itself is.)
+    const auto *Directly =
+        Object ? dyn_cast<DeclRefExpr>(withoutKeeping(Object)) : nullptr;
     bHeldAround =
-        !Around.empty() && llvm::all_of(Around, [](const VarDecl *Each) {
-          return shortLivedLocal(Each) && !Each->isStaticLocal();
+        !Around.empty() && llvm::all_of(Around, [&](const VarDecl *Each) {
+          return shortLivedLocal(Each) && !Each->isStaticLocal() &&
+                 (!isa<ParmVarDecl>(Each) ||
+                  !Each->getType()->isPointerType() ||
+                  (Directly && Directly->getDecl() == Each));
         });
+    // (A function that keeps what it is given keeps it nowhere this root
+    // follows.)
+    const auto *Callee =
+        dyn_cast_or_null<CXXMethodDecl>(Instruction.Declaration);
+    const bool bIntoObject =
+        bStored || Instruction.Op != EOp::Call ||
+        (Callee && Callee->isImplicitObjectMemberFunction());
     // The function's own storage: followed there.
     const CValue Destination = Solver.valueOf(
         S, Instruction.Op == EOp::Call && !Instruction.Operands.empty()
@@ -5608,7 +5868,7 @@ void CVerification::makerVariablesKept(const CInstruction &Instruction,
                : Instruction.Target);
     CHolders Holders;
     holdersOf(Destination, S, Holders);
-    if (!bHeldAround && Holders.bOwn && !Holders.bLeaves)
+    if (bIntoObject && !bHeldAround && Holders.bOwn && !Holders.bLeaves)
       return;
   }
   for (const VarDecl *Variable : Variables) {
@@ -5617,7 +5877,7 @@ void CVerification::makerVariablesKept(const CInstruction &Instruction,
     const bool bOwn = dyn_cast<Decl>(Variable->getDeclContext()) == IR.Owner;
     if (!bOwn && !runsWithinFunctionOf(IR.Owner, Variable, Context))
       continue;
-    if (bOwn && !resultOfClosure(dyn_cast<CallExpr>(Named), Context, Through))
+    if (bOwn && !NotSolved.contains(Variable))
       continue;
     const auto *Parameter = dyn_cast<ParmVarDecl>(Variable);
     const auto *Of = dyn_cast_or_null<FunctionDecl>(Variable->getDeclContext());
@@ -5631,7 +5891,8 @@ void CVerification::makerVariablesKept(const CInstruction &Instruction,
              Instruction, iOperand, Parameter, EAnnotation::KeepsArgument);
       continue;
     }
-    if (!shortLivedLocal(Variable) || ownershipLeaves(Variable, Context))
+    if (!shortLivedLocal(Variable) || ownershipLeaves(Variable, Context) ||
+        (bBound && !llvm::is_contained(OfCopy, Variable)))
       continue;
     const VarDecl *Holder = nullptr;
     if (bHeldAround) {
@@ -16248,16 +16509,84 @@ namespace {
 struct CLocalName {
   const NamedDecl *Declared = nullptr;
   bool bThis = false;
+  /// Of a member named on a parameter of the function the closures are made in:
+  /// that parameter (a phase function's own, 5.3.4).
+  const ParmVarDecl *Through = nullptr;
+  /// The object the member is named on, as written.
+  const Expr *Object = nullptr;
   bool operator==(const CLocalName &Other) const {
-    return Declared == Other.Declared && bThis == Other.bThis;
+    return Declared == Other.Declared && bThis == Other.bThis &&
+           Through == Other.Through;
   }
 };
 using CLocalNames = llvm::SmallVector<CLocalName, 2>;
+
+/// One question for the names (localNamesOf, localIteratorNamesOf) of the
+/// values of one variable, parameter or result: each value is asked once in
+/// each call.
+struct CLocalNameQuery {
+  CLocalNames Names;
+  /// Whether some value can be of a collection that couldn't be told: then the
+  /// names found are of any object.
+  bool bUntold = false;
+  llvm::DenseSet<std::pair<const Expr *, const CallExpr *>> Asked;
+
+  bool ask(const Expr *E, const CClosureCall *Through) {
+    return E && Asked.insert({E, Through ? Through->Site : nullptr}).second;
+  }
+  /// The names, of any object where a value couldn't be told.
+  CLocalNames names() const;
+};
 } // namespace
 
 static void addLocalName(CLocalNames &Into, const CLocalName &Name) {
   if (!llvm::is_contained(Into, Name))
     Into.push_back(Name);
+}
+
+CLocalNames CLocalNameQuery::names() const {
+  if (!bUntold)
+    return Names;
+  CLocalNames Any;
+  for (CLocalName Each : Names) {
+    Each.bThis = false;
+    Each.Through = nullptr;
+    addLocalName(Any, Each);
+  }
+  return Any;
+}
+
+/// The parameter of a function that isn't a closure's that \p Object, what a
+/// member is named on, designates by members held by value, or null.
+static const ParmVarDecl *localObjectParameter(const Expr *Object) {
+  for (int Steps = 0; Object && Steps < 16; ++Steps) {
+    Object = Object->IgnoreParenImpCasts();
+    if (const auto *Unary = dyn_cast<UnaryOperator>(Object);
+        Unary &&
+        (Unary->getOpcode() == UO_Deref || Unary->getOpcode() == UO_AddrOf)) {
+      Object = Unary->getSubExpr();
+      continue;
+    }
+    if (const auto *Member = dyn_cast<MemberExpr>(Object)) {
+      const ValueDecl *Named = Member->getMemberDecl();
+      if (!isa<FieldDecl>(Named) || Named->getType()->isPointerType() ||
+          Named->getType()->isReferenceType())
+        return nullptr;
+      Object = Member->getBase();
+      continue;
+    }
+    const auto *Name = dyn_cast<DeclRefExpr>(Object);
+    const auto *Parameter =
+        Name ? dyn_cast<ParmVarDecl>(Name->getDecl()) : nullptr;
+    return Parameter &&
+                   (Parameter->getType()->isPointerType() ||
+                    Parameter->getType()->isReferenceType()) &&
+                   !isLambdaFunction(dyn_cast_or_null<FunctionDecl>(
+                       Parameter->getDeclContext()))
+               ? Parameter
+               : nullptr;
+  }
+  return nullptr;
 }
 
 /// The collection the member \p Member names: declared DMibActorEntries, or
@@ -16268,15 +16597,12 @@ static std::optional<CLocalName> localMemberName(const MemberExpr *Member) {
   if (!Field ||
       (!localEntriesPhases(Field) && entryClearedPointers(Field).empty()))
     return std::nullopt;
-  return CLocalName{Field, !Field->getType()->isReferenceType() &&
-                               !Field->getType()->isPointerType() &&
-                               localDesignatesThis(Member->getBase())};
+  const bool bHeld = !Field->getType()->isReferenceType() &&
+                     !Field->getType()->isPointerType();
+  return CLocalName{Field, bHeld && localDesignatesThis(Member->getBase()),
+                    bHeld ? localObjectParameter(Member->getBase()) : nullptr,
+                    localObjectOf(Member, Field)};
 }
-
-static void localResultNames(const CallExpr *Call, ASTContext &Context,
-                             const CLocalEntriesConfig *Config,
-                             CLocalNames &Out, bool *bIterator,
-                             unsigned Depth = 0);
 
 /// Whether \p Parameter is of a closure that runs in place: what it is is what
 /// the calls give it (D2).
@@ -16287,68 +16613,120 @@ static bool localClosureParameter(const ParmVarDecl *Parameter,
          closureInPlace(Of->getParent(), Context);
 }
 
+/// \p E past `&`, `*` and what only makes, keeps, converts or moves it, to what
+/// a comma, an assignment or a step gives.
+static const Expr *localNamedBy(const Expr *E) {
+  while (true) {
+    E = withoutKeeping(E);
+    if (const auto *Unary = dyn_cast<UnaryOperator>(E);
+        Unary &&
+        (Unary->getOpcode() == UO_AddrOf || Unary->getOpcode() == UO_Deref ||
+         Unary->getOpcode() == UO_Extension))
+      E = Unary->getSubExpr();
+    else if (const auto *Binary = dyn_cast<BinaryOperator>(E);
+             Binary && Binary->getOpcode() == BO_Comma)
+      E = Binary->getRHS();
+    else if (Binary && Binary->isAssignmentOp())
+      E = Binary->getLHS();
+    else if (const auto *Assign = dyn_cast<CXXOperatorCallExpr>(E);
+             Assign && Assign->getOperator() == OO_Equal)
+      E = Assign->getArg(0);
+    else
+      return E;
+  }
+}
+
+/// What the local variable or the parameter \p Variable, read at \p E, can
+/// hold; of a parameter of the closure \p Through calls what that gives.
+static void localHeldValues(const VarDecl *Variable, const Expr *E,
+                            const CClosureCall *Through, ASTContext &Context,
+                            llvm::SmallVectorImpl<const Expr *> &Values) {
+  if (const auto *Parameter = dyn_cast<ParmVarDecl>(Variable)) {
+    // (Of a function's own, what its caller names by its declaration.)
+    if (!localClosureParameter(Parameter, Context))
+      return;
+    if (Through && Through->Site)
+      if (const Expr *Given = argumentOf(*Through, Parameter)) {
+        Values.push_back(Given);
+        return;
+      }
+  }
+  heldValues(Variable, E, Context, Values);
+}
+
 /// The names \p E can designate a collection by, through `&` and `*`: an
 /// annotated member (of the own object when named on `this` by members held
 /// by value, else of any object), a variable declared DMibActorEntries, what a
 /// local reference is bound to or a local pointer can hold (heldValues), what
 /// the calls of a closure in place give its parameter, what one gives back
 /// (D2). \p Through: of the parameters of the closure it calls, what that call
-/// gives.
-static void localNamesOf(const Expr *E, ASTContext &Context, CLocalNames &Out,
-                         const CClosureCall *Through = nullptr,
-                         unsigned Depth = 0) {
-  if (!E || Depth > 8)
+/// gives. What isn't one of a collection by the declarations names nothing;
+/// what can't be told is told so (bUntold).
+static void localNamesOf(const Expr *E, ASTContext &Context,
+                         CLocalNameQuery &Query,
+                         const CClosureCall *Through = nullptr) {
+  if (!E)
     return;
-  for (int Steps = 0; Steps < 16; ++Steps) {
-    E = withoutKeeping(E);
-    const auto *Unary = dyn_cast<UnaryOperator>(E);
-    if (!Unary ||
-        (Unary->getOpcode() != UO_AddrOf && Unary->getOpcode() != UO_Deref))
-      break;
-    E = Unary->getSubExpr();
-  }
+  E = localNamedBy(E);
+  if (!Query.ask(E, Through))
+    return;
   if (const auto *Either = dyn_cast<AbstractConditionalOperator>(E)) {
-    localNamesOf(Either->getTrueExpr(), Context, Out, Through, Depth + 1);
-    localNamesOf(Either->getFalseExpr(), Context, Out, Through, Depth + 1);
+    localNamesOf(Either->getTrueExpr(), Context, Query, Through);
+    localNamesOf(Either->getFalseExpr(), Context, Query, Through);
     return;
   }
+  if (const auto *Opaque = dyn_cast<OpaqueValueExpr>(E))
+    return localNamesOf(Opaque->getSourceExpr(), Context, Query, Through);
+  // (A member that isn't declared to hold a collection's holds none: what is
+  // put in it is judged there.)
   if (const auto *Member = dyn_cast<MemberExpr>(E)) {
     if (const std::optional<CLocalName> Name = localMemberName(Member))
-      addLocalName(Out, *Name);
+      addLocalName(Query.Names, *Name);
     return;
   }
   if (const auto *Call = dyn_cast<CallExpr>(E)) {
-    bool bIterator = false;
-    CLocalNames Names;
-    localResultNames(Call, Context, nullptr, Names, &bIterator, Depth + 1);
-    if (!bIterator)
-      for (const CLocalName &Each : Names)
-        addLocalName(Out, Each);
+    CClosureCall Inner;
+    const CXXMethodDecl *Operator = resultOfClosure(Call, Context, Inner);
+    if (Operator && !localEntriesPhases(Operator)) {
+      if (!Operator->getReturnType()->isReferenceType() &&
+          !Operator->getReturnType()->isPointerType())
+        return;
+      llvm::SmallVector<const Expr *, 2> Returned;
+      returnedValues(Operator, Returned);
+      for (const Expr *Each : Returned)
+        localNamesOf(Each, Context, Query, &Inner);
+      return;
+    }
+    // (A function gives a collection only declared so; what it is given is
+    // judged at the call.)
+    if (const FunctionDecl *Callee = Call->getDirectCallee();
+        !Callee || localEntriesPhases(Callee) || !Callee->getIdentifier())
+      Query.bUntold = true;
     return;
   }
-  const auto *Ref = dyn_cast<DeclRefExpr>(E);
-  const auto *Variable = Ref ? dyn_cast<VarDecl>(Ref->getDecl()) : nullptr;
-  if (!Variable)
-    return;
-  if (localEntriesPhases(Variable))
-    return addLocalName(Out, {Variable, localMadeFromThis(Variable, &Context)});
-  if (!Variable->hasLocalStorage() ||
-      !(Variable->getType()->isReferenceType() ||
-        Variable->getType()->isPointerType()))
-    return;
-  llvm::SmallVector<const Expr *, 4> Values;
-  if (const auto *Parameter = dyn_cast<ParmVarDecl>(Variable)) {
-    if (!localClosureParameter(Parameter, Context))
+  if (const auto *Ref = dyn_cast<DeclRefExpr>(E)) {
+    const auto *Variable = dyn_cast<VarDecl>(Ref->getDecl());
+    if (!Variable)
       return;
-    if (Through && Through->Site) {
-      if (const Expr *Given = argumentOf(*Through, Parameter))
-        Values.push_back(Given);
-    } else
-      heldValues(Variable, E, Context, Values);
-  } else
-    heldValues(Variable, E, Context, Values);
-  for (const Expr *Each : Values)
-    localNamesOf(Each, Context, Out, nullptr, Depth + 1);
+    if (localEntriesPhases(Variable))
+      return addLocalName(Query.Names,
+                          {Variable, localMadeFromThis(Variable, &Context)});
+    if (!Variable->hasLocalStorage() ||
+        !(Variable->getType()->isReferenceType() ||
+          Variable->getType()->isPointerType()))
+      return;
+    llvm::SmallVector<const Expr *, 4> Values;
+    localHeldValues(Variable, E, Through, Context, Values);
+    for (const Expr *Each : Values)
+      localNamesOf(Each, Context, Query);
+    return;
+  }
+  // (An object made here, a null pointer: no collection of an actor.)
+  if (isa<CXXConstructExpr, CXXNullPtrLiteralExpr, GNUNullExpr, IntegerLiteral,
+          CXXNewExpr, InitListExpr, CXXParenListInitExpr, ImplicitValueInitExpr,
+          CXXScalarValueInitExpr, CXXThisExpr, LambdaExpr, StringLiteral>(E))
+    return;
+  Query.bUntold = true;
 }
 
 /// Whether the call operator \p Operator of a closure that runs in place,
@@ -16399,29 +16777,35 @@ static bool localClosureGivesBack(const CXXMethodDecl *Operator,
 /// parameter or a result that is one can hold, through copies and temporaries.
 static void localIteratorNamesOf(const Expr *E, ASTContext &Context,
                                  const CLocalEntriesConfig *Config,
-                                 CLocalNames &Out,
-                                 const CClosureCall *Through = nullptr,
-                                 unsigned Depth = 0) {
-  if (!E || Depth > 8)
+                                 CLocalNameQuery &Query,
+                                 const CClosureCall *Through = nullptr) {
+  if (!E)
     return;
-  E = withoutKeeping(E);
+  E = localNamedBy(E);
+  if (!Query.ask(E, Through))
+    return;
   if (const auto *Either = dyn_cast<AbstractConditionalOperator>(E)) {
-    localIteratorNamesOf(Either->getTrueExpr(), Context, Config, Out, Through,
-                         Depth + 1);
-    localIteratorNamesOf(Either->getFalseExpr(), Context, Config, Out, Through,
-                         Depth + 1);
+    localIteratorNamesOf(Either->getTrueExpr(), Context, Config, Query,
+                         Through);
+    localIteratorNamesOf(Either->getFalseExpr(), Context, Config, Query,
+                         Through);
     return;
   }
+  if (const auto *Opaque = dyn_cast<OpaqueValueExpr>(E))
+    return localIteratorNamesOf(Opaque->getSourceExpr(), Context, Config, Query,
+                                Through);
   if (const auto *Call = dyn_cast<CXXMemberCallExpr>(E);
       Call && !(Call->getMethodDecl() &&
                 Call->getMethodDecl()->getParent()->isLambda())) {
     const CXXMethodDecl *Method = Call->getMethodDecl();
     const Expr *Object = Call->getImplicitObjectArgument();
-    CLocalNames Names;
+    CLocalNameQuery Of;
     if (Method && Object)
-      localNamesOf(Object, Context, Names, Through, Depth + 1);
-    if (Names.empty())
+      localNamesOf(Object, Context, Of, Through);
+    if (Of.Names.empty()) {
+      Query.bUntold |= Of.bUntold;
       return;
+    }
     if (Config) {
       QualType Collection = Object->getType().getNonReferenceType();
       if (Collection->isPointerType())
@@ -16435,38 +16819,56 @@ static void localIteratorNamesOf(const Expr *E, ASTContext &Context,
           EListEffect::MakesIterator)
         return;
     }
-    for (const CLocalName &Each : Names)
-      addLocalName(Out, Each);
+    for (const CLocalName &Each : Of.names())
+      addLocalName(Query.Names, Each);
     return;
   }
   if (const auto *Call = dyn_cast<CallExpr>(E)) {
-    bool bIterator = false;
-    CLocalNames Names;
-    localResultNames(Call, Context, Config, Names, &bIterator, Depth + 1);
-    if (bIterator)
-      for (const CLocalName &Each : Names)
-        addLocalName(Out, Each);
+    CClosureCall Inner;
+    const CXXMethodDecl *Operator = resultOfClosure(Call, Context, Inner);
+    if (!Operator || localEntriesPhases(Operator))
+      return;
+    llvm::SmallVector<const Expr *, 2> Returned;
+    returnedValues(Operator, Returned);
+    for (const Expr *Each : Returned)
+      localIteratorNamesOf(Each, Context, Config, Query, &Inner);
     return;
   }
   const auto *Ref = dyn_cast<DeclRefExpr>(E);
   const auto *Variable = Ref ? dyn_cast<VarDecl>(Ref->getDecl()) : nullptr;
-  if (!Variable || !Variable->hasLocalStorage() ||
-      !Variable->getType().getNonReferenceType()->isRecordType() ||
+  QualType Held =
+      Variable ? Variable->getType().getNonReferenceType() : QualType();
+  while (!Held.isNull() && Held->isPointerType())
+    Held = Held->getPointeeType();
+  if (!Variable || !Variable->hasLocalStorage() || !Held->isRecordType() ||
       localEntriesPhases(Variable))
     return;
   llvm::SmallVector<const Expr *, 4> Values;
-  if (const auto *Parameter = dyn_cast<ParmVarDecl>(Variable)) {
-    if (!localClosureParameter(Parameter, Context))
-      return;
-    if (Through && Through->Site) {
-      if (const Expr *Given = argumentOf(*Through, Parameter))
-        Values.push_back(Given);
-    } else
-      heldValues(Variable, E, Context, Values);
-  } else
-    heldValues(Variable, E, Context, Values);
+  localHeldValues(Variable, E, Through, Context, Values);
   for (const Expr *Each : Values)
-    localIteratorNamesOf(Each, Context, Config, Out, nullptr, Depth + 1);
+    localIteratorNamesOf(Each, Context, Config, Query);
+}
+
+/// The names \p Values designate a collection by, with \p bView, or, when they
+/// designate none, those they are iterators of (\p bIterator).
+static CLocalNames localNamesOfAll(llvm::ArrayRef<const Expr *> Values,
+                                   bool bView, ASTContext &Context,
+                                   const CLocalEntriesConfig *Config,
+                                   bool &bIterator,
+                                   const CClosureCall *Through = nullptr) {
+  bIterator = false;
+  if (bView) {
+    CLocalNameQuery Query;
+    for (const Expr *Each : Values)
+      localNamesOf(Each, Context, Query, Through);
+    if (!Query.Names.empty())
+      return Query.names();
+  }
+  CLocalNameQuery Query;
+  for (const Expr *Each : Values)
+    localIteratorNamesOf(Each, Context, Config, Query, Through);
+  bIterator = !Query.Names.empty();
+  return Query.names();
 }
 
 /// Of \p Call, which gives what a closure in place gives back (resultOfClosure)
@@ -16476,25 +16878,18 @@ static void localIteratorNamesOf(const Expr *E, ASTContext &Context,
 /// reference or pointer is what the engine follows, localClosureGivesBack.)
 static void localResultNames(const CallExpr *Call, ASTContext &Context,
                              const CLocalEntriesConfig *Config,
-                             CLocalNames &Out, bool *bIterator,
-                             unsigned Depth) {
+                             CLocalNames &Out, bool *bIterator) {
   CClosureCall Through;
-  const CXXMethodDecl *Operator =
-      Depth > 8 ? nullptr : resultOfClosure(Call, Context, Through);
+  const CXXMethodDecl *Operator = resultOfClosure(Call, Context, Through);
   if (!Operator || localEntriesPhases(Operator))
     return;
   const QualType Result = Operator->getReturnType();
   const bool bView = Result->isReferenceType() || Result->isPointerType();
   if (!bView && !Result->isRecordType())
     return;
-  *bIterator = !bView;
   llvm::SmallVector<const Expr *, 2> Returned;
   returnedValues(Operator, Returned);
-  for (const Expr *Each : Returned)
-    if (bView)
-      localNamesOf(Each, Context, Out, &Through, Depth + 1);
-    else
-      localIteratorNamesOf(Each, Context, Config, Out, &Through, Depth + 1);
+  Out = localNamesOfAll(Returned, bView, Context, Config, *bIterator, &Through);
 }
 
 /// Whether a call of \p Callee may give a name a closure in place gives back:
@@ -16515,12 +16910,8 @@ static bool localClosureGivesName(const FunctionDecl *Callee,
     return false;
   llvm::SmallVector<const Expr *, 2> Returned;
   returnedValues(Operator, Returned);
-  CLocalNames Names;
-  for (const Expr *Each : Returned) {
-    localNamesOf(Each, Context, Names);
-    localIteratorNamesOf(Each, Context, nullptr, Names);
-  }
-  return !Names.empty();
+  bool bIterator;
+  return !localNamesOfAll(Returned, true, Context, nullptr, bIterator).empty();
 }
 
 namespace {
@@ -16549,21 +16940,18 @@ localClosureParameterNames(const CXXMethodDecl *Operator, ASTContext &Context,
     const bool bView = Parameter->getType()->isReferenceType() ||
                        Parameter->getType()->isPointerType();
     CLocalGiven Given{Parameter, {}, false};
-    CLocalNames Iterators;
+    // (Also an iterator of the collection given: the parameter is that
+    // iterator.)
+    llvm::SmallVector<const Expr *, 4> Arguments;
     for (const CClosureCall &Call :
-         closureCalls(Operator->getParent(), Context)) {
-      const Expr *Argument = argumentOf(Call, Parameter);
-      if (!Argument)
-        continue;
-      if (bView)
-        localNamesOf(Argument, Context, Given.Names);
-      // An iterator of the collection given: the parameter is that iterator.
-      localIteratorNamesOf(Argument, Context, Config, Iterators);
-    }
-    if (Given.Names.empty()) {
-      Given.Names = std::move(Iterators);
-      Given.bIterator = true;
-    }
+         closureCalls(Operator->getParent(), Context))
+      if (const Expr *Argument = argumentOf(Call, Parameter))
+        Arguments.push_back(Argument);
+    // (And what a closure assigns to it.)
+    if (bView && !Parameter->getType()->isReferenceType())
+      heldValues(Parameter, nullptr, Context, Arguments);
+    Given.Names =
+        localNamesOfAll(Arguments, bView, Context, Config, Given.bIterator);
     if (!Given.Names.empty())
       Out.push_back(std::move(Given));
   }
@@ -16587,15 +16975,7 @@ static CLocalNames localCapturedNames(const VarDecl *Variable,
   heldValues(Variable, bEver ? nullptr : Lambda, Context, Values);
   const bool bView = Variable->getType()->isReferenceType() ||
                      Variable->getType()->isPointerType();
-  if (bView)
-    for (const Expr *Each : Values)
-      localNamesOf(Each, Context, Names);
-  if (!Names.empty())
-    return Names;
-  for (const Expr *Each : Values)
-    localIteratorNamesOf(Each, Context, Config, Names);
-  bIterator = !Names.empty();
-  return Names;
+  return localNamesOfAll(Values, bView, Context, Config, bIterator);
 }
 
 /// The variable a closure's data member \p Field captures, or null.
@@ -19094,7 +19474,7 @@ static bool localRootWrittenOnce(ERootKind Kind, const Decl *Owner,
           bool bIterator;
           if (!localCapturedNames(dyn_cast_or_null<VarDecl>(Variable),
                                   lambdaOfClosure(Method->getParent(), Context),
-                                  Context, nullptr, bIterator)
+                                  Context, nullptr, bIterator, true)
                    .empty())
             return true;
         }
@@ -19546,22 +19926,40 @@ void CVerification::localUses() {
   // captures of a name of that function (a local reference or pointer made
   // from an annotated member of `this`, an init-capture of one, a variable
   // declared DMibActorEntries) are that name here.
-  llvm::DenseMap<const Decl *,
-                 llvm::SmallVector<std::pair<const NamedDecl *, ELocalRoot>, 1>>
-      CapturedNames;
+  llvm::DenseMap<const Decl *, CLocalNames> CapturedNames;
   auto AddCaptured = [&](const Decl *Of, const CLocalNames &Names) {
-    for (const CLocalName &Each : Names)
-      CapturedNames[Of].push_back(
-          {Each.Declared, Each.bThis ? ELocalRoot::This : ELocalRoot::Other});
+    CapturedNames[Of].append(Names.begin(), Names.end());
   };
   // The view of a name a capture or a parameter is.
-  auto ViewOfName = [](const std::pair<const NamedDecl *, ELocalRoot> &Name) {
+  auto ViewOfName = [](const CLocalName &Name) {
     CLocalView View;
-    View.Declared = Name.first;
-    View.Phases = localEntriesPhases(Name.first).value_or(0);
-    View.bClearedOnly = !localEntriesPhases(Name.first);
-    View.Root = Name.second;
-    View.bOfMakerObject = Name.second == ELocalRoot::This;
+    View.Declared = Name.Declared;
+    View.Phases = localEntriesPhases(Name.Declared).value_or(0);
+    View.bClearedOnly = !localEntriesPhases(Name.Declared);
+    View.Root = Name.bThis     ? ELocalRoot::This
+                : Name.Through ? ELocalRoot::Received
+                               : ELocalRoot::Other;
+    if (!Name.bThis)
+      View.Through = Name.Through;
+    View.bOfMakerObject = Name.bThis;
+    View.Object = Name.Object;
+    return View;
+  };
+  // How many pointers and references \p Type goes through to the object: none,
+  // the object; one, a view of it; two, a view of a variable that holds one.
+  auto Levels = [](QualType Type) {
+    unsigned nLevels = Type->isReferenceType() ? 1 : 0;
+    for (Type = Type.getNonReferenceType(); Type->isPointerType();
+         Type = Type->getPointeeType())
+      ++nLevels;
+    return nLevels;
+  };
+  // The kind of view a value that goes through \p nLevels gives of a name, an
+  // iterator of it with \p bIterator.
+  auto AsHeld = [](CLocalView View, bool bIterator) {
+    View.Kind = bIterator ? ELocalKind::Handle : ELocalKind::Pointer;
+    if (bIterator)
+      View.Receiver = EListReceiver::Iterator;
     return View;
   };
   // Of those parameters, the ones given an iterator of the name: the
@@ -19603,8 +20001,9 @@ void CVerification::localUses() {
         const ELocalRoot Root = bInPlace && Found != LocalCapturedRoots.end()
                                     ? Found->second
                                     : ELocalRoot::Other;
-        CapturedNames[Field].push_back({Variable, Root});
-        CapturedNames[Variable].push_back({Variable, Root});
+        const CLocalName Name = {Variable, Root == ELocalRoot::This};
+        CapturedNames[Field].push_back(Name);
+        CapturedNames[Variable].push_back(Name);
         continue;
       }
     }
@@ -19760,8 +20159,8 @@ void CVerification::localUses() {
   // assignment of it (its copy or move assignment operator called on it)
   // replaces what it held, so a view of it reaches a use only on a way back
   // from the use that meets no such assignment, or one that put that view
-  // there (heldValues' whole assignments a whole new value", as a
-  // re-pointed pointer's stores). (The uses each view was given, once.)
+  // there (as a re-pointed pointer's stores). (The uses each view was given,
+  // once.)
   llvm::DenseMap<unsigned, llvm::SmallVector<std::pair<CLocalView, CUse>, 4>>
       HandleUsesGiven;
   auto WholeAssignment = [&](const CInstruction &Made, unsigned Place) {
@@ -19975,47 +20374,40 @@ void CVerification::localUses() {
         const bool bIterator =
             (Parameter && IteratorParameters.contains(Parameter)) ||
             IteratorCaptures.contains(Place.anchorDecl());
+        // (The place is the variable, or what a reference refers to: an
+        // object, or a pointer to one.)
         const auto *Variable = dyn_cast<ValueDecl>(Place.anchorDecl());
         const bool bSlotVariable =
-            Variable && Variable->getType()->isPointerType();
-        for (const auto &Name : Found->second) {
+            Variable && Levels(Variable->getType().getNonReferenceType()) == 1;
+        if (Variable && Levels(Variable->getType().getNonReferenceType()) > 1)
+          return;
+        const bool bThrough = bSlotVariable && Place.Path.size() == 1 &&
+                              Place.Path[0].Kind == EStep::Deref;
+        if (!Place.Path.empty() && !bThrough)
+          return;
+        for (const CLocalName &Name : Found->second) {
           CLocalView View = ViewOfName(Name);
-          // A parameter given an iterator of the name, a capture of one: the
-          // iterator object.
-          if (bIterator) {
-            if (!Place.Path.empty())
-              return;
-            View.Kind = ELocalKind::Handle;
-            View.Receiver = EListReceiver::Iterator;
-            Seed(OperandAt(Made, Position), View);
-            Work.push_back({Block, Index, Position, View, false});
-            continue;
-          }
-          if (!Place.Path.empty() &&
-              !(bSlotVariable && Place.Path.size() == 1 &&
-                Place.Path[0].Kind == EStep::Deref))
-            return;
-          View.Kind = Operand.Kind == EOperand::Address || bSlotVariable
-                          ? ELocalKind::Pointer
-                          : ELocalKind::Object;
-          if (bSlotVariable && !Place.Path.empty())
-            View.Kind = Operand.Kind == EOperand::Address ? ELocalKind::Pointer
-                                                          : ELocalKind::Object;
+          if (bIterator)
+            View = AsHeld(View, true);
+          else
+            View.Kind = Operand.Kind == EOperand::Address ||
+                                (bSlotVariable && !bThrough)
+                            ? ELocalKind::Pointer
+                            : ELocalKind::Object;
           Seed(OperandAt(Made, Position), View);
-          Work.push_back({Block, Index, Position, View,
-                          bSlotVariable && Place.Path.empty()});
+          Work.push_back(
+              {Block, Index, Position, View, bSlotVariable && !bThrough});
         }
         return;
       }
     // An iterator of a name the closure captured by copy: its member (D2).
     if (Place.Root == ERoot::This && Place.Path.size() == 1 &&
         Place.Path[0].Kind == EStep::Field && Position != TargetOperand &&
-        IteratorCaptures.contains(Place.Path[0].Declaration)) {
-      for (const auto &Name :
+        IteratorCaptures.contains(Place.Path[0].Declaration) &&
+        Levels(cast<FieldDecl>(Place.Path[0].Declaration)->getType()) == 0) {
+      for (const CLocalName &Name :
            CapturedNames.find(Place.Path[0].Declaration)->second) {
-        CLocalView View = ViewOfName(Name);
-        View.Kind = ELocalKind::Handle;
-        View.Receiver = EListReceiver::Iterator;
+        const CLocalView View = AsHeld(ViewOfName(Name), true);
         Seed(OperandAt(Made, Position), View);
         Work.push_back({Block, Index, Position, View, false});
       }
@@ -20132,25 +20524,39 @@ void CVerification::localUses() {
       if (Made.Op == EOp::Load && Made.Target.Kind == EOperand::Place &&
           !CapturedNames.empty()) {
         const CPlace &Place = Solver.place(Made.Target.Id);
+        const bool bMember = Place.Root == ERoot::This &&
+                             Place.Path.size() == 1 &&
+                             Place.Path[0].Kind == EStep::Field;
         const Decl *Captured =
-            Place.Root == ERoot::This && Place.Path.size() == 1 &&
-                    Place.Path[0].Kind == EStep::Field
-                ? Place.Path[0].Declaration
+            bMember ? Place.Path[0].Declaration
             : (Place.Root == ERoot::Captured ||
-               (Place.Root == ERoot::Local &&
+               ((Place.Root == ERoot::Local ||
+                 Place.Root == ERoot::ParamReferent) &&
                 isa_and_nonnull<ParmVarDecl>(Place.anchorDecl()))) &&
                     Place.Path.empty()
                 ? Place.anchorDecl()
                 : nullptr;
         if (Captured)
           if (const auto Found = CapturedNames.find(Captured);
-              Found != CapturedNames.end())
-            for (const auto &Name : Found->second) {
-              CLocalView View = ViewOfName(Name);
-              View.Kind = ELocalKind::Pointer;
+              Found != CapturedNames.end()) {
+            // (What is loaded: a pointer or reference member's value, a
+            // variable's, what a reference parameter refers to.)
+            const QualType Type = cast<ValueDecl>(Captured)->getType();
+            const unsigned nLevels =
+                Levels(bMember ? Type : Type.getNonReferenceType());
+            const bool bIterator =
+                IteratorCaptures.contains(Captured) ||
+                (isa<ParmVarDecl>(Captured) &&
+                 IteratorParameters.contains(cast<ParmVarDecl>(Captured)));
+            for (const CLocalName &Name : Found->second) {
+              const CLocalView View = AsHeld(ViewOfName(Name), bIterator);
               Seed(Made.Source, View);
-              AddRegister(Made.Result, View);
+              if (nLevels == 1)
+                AddRegister(Made.Result, View);
+              else if (nLevels == 2)
+                AddSlotRegister(Made.Result, View);
             }
+          }
       }
       if (Made.Op == EOp::Load && Made.Target.Kind == EOperand::Place) {
         const CPlace &Place = Solver.place(Made.Target.Id);
@@ -20220,70 +20626,56 @@ void CVerification::localUses() {
         for (const CLocalName &Name : Names) {
           if (!Callee)
             break;
-          CLocalView View =
-              ViewOfName({Name.Declared,
-                          Name.bThis ? ELocalRoot::This : ELocalRoot::Other});
+          CLocalView View = ViewOfName(Name);
           const QualType Result = Callee->getReturnType();
           Seed(Made.Source, View);
-          if (bIterator) {
-            View.Kind = ELocalKind::Handle;
-            View.Receiver = EListReceiver::Iterator;
+          switch (Levels(Result)) {
+          case 0:
             if (Followed(Made.Target))
-              AddPlace(Made.Target.Id, View);
-            continue;
+              AddPlace(Made.Target.Id, AsHeld(View, bIterator));
+            break;
+          case 1:
+            if (bIterator)
+              View = AsHeld(View, true);
+            else
+              View.Kind = Result->isPointerType() ? ELocalKind::Pointer
+                                                  : ELocalKind::Object;
+            View.bConst = Result->isPointerType()
+                              ? Result->getPointeeType().isConstQualified()
+                              : Result.getNonReferenceType().isConstQualified();
+            AddRegister(Made.Result, View);
+            break;
+          // (A view of the variable that holds one.)
+          default:
+            AddSlotRegister(Made.Result, AsHeld(View, bIterator));
+            break;
           }
-          View.Kind = Result->isPointerType() ? ELocalKind::Pointer
-                                              : ELocalKind::Object;
-          View.bConst = Result->isPointerType()
-                            ? Result->getPointeeType().isConstQualified()
-                            : Result.getNonReferenceType().isConstQualified();
-          AddRegister(Made.Result, View);
         }
-        // What a closure that runs in place leaves in a variable lent to its
-        // reference parameter (an out parameter): the variable holds that name
-        // from the call on.
-        if (const auto *Operator = dyn_cast_or_null<CXXMethodDecl>(Callee);
-            Operator && Operator->getParent()->isLambda() &&
-            closureInPlace(Operator->getParent(), Context)) {
-          const unsigned Offset =
-              Operator->isImplicitObjectMemberFunction() ? 1 : 0;
-          for (unsigned i = 0; i < Operator->getNumParams() &&
-                               i + Offset < Made.Operands.size();
-               ++i) {
-            const ParmVarDecl *Parameter = Operator->getParamDecl(i);
+        // What a closure that runs in place leaves in what isn't a variable (a
+        // member lent to its reference parameter) isn't followed.
+        CClosureCall Through;
+        if (const CXXMethodDecl *Operator = resultOfClosure(
+                dyn_cast_or_null<CallExpr>(Made.Source), Context, Through))
+          for (const ParmVarDecl *Parameter : Operator->parameters()) {
+            const Expr *Lent = flow::argumentOf(Through, Parameter);
             const QualType Type = Parameter->getType();
-            if (!Type->isLValueReferenceType() ||
-                Type.getNonReferenceType().isConstQualified())
+            if (!Lent || !Type->isLValueReferenceType() ||
+                Type.getNonReferenceType().isConstQualified() ||
+                isa<DeclRefExpr>(withoutKeeping(Lent)))
               continue;
             llvm::SmallVector<const Expr *, 2> Values;
             valuesAssignedIn(Parameter, Operator, Context, Values);
-            const bool bPointer = Type.getNonReferenceType()->isPointerType();
-            CLocalNames Left;
-            for (const Expr *Each : Values)
-              if (bPointer)
-                localNamesOf(Each, Context, Left);
-              else
-                localIteratorNamesOf(Each, Context, &Config, Left);
-            const COperand &Lent = Made.Operands[i + Offset];
-            for (const CLocalName &Name : Left) {
-              CLocalView View =
-                  ViewOfName({Name.Declared, Name.bThis ? ELocalRoot::This
-                                                        : ELocalRoot::Other});
-              View.Kind = bPointer ? ELocalKind::Pointer : ELocalKind::Handle;
-              if (!bPointer)
-                View.Receiver = EListReceiver::Iterator;
-              Seed(Made.Source, View);
-              if (Followed(Lent))
-                AddPlace(Lent.Id, View);
-              else if (!View.bClearedOnly)
+            bool bLeftIterator;
+            for (const CLocalName &Name : localNamesOfAll(
+                     Values, Type.getNonReferenceType()->isPointerType(),
+                     Context, &Config, bLeftIterator))
+              if (const CLocalView View = ViewOfName(Name); !View.bClearedOnly)
                 Record(Block, Index, Made.Source, Name.Declared,
                        localWhat(Name.Declared, View.Phases) +
                            ", but a closure called here leaves a changeable "
                            "view of it where the body doesn't follow it (names "
                            "rule N1d)");
-            }
           }
-        }
       }
       // What a function declared so gives.
       if (Made.Op == EOp::Call)
@@ -20320,6 +20712,44 @@ void CVerification::localUses() {
           }
         }
     }
+
+  // A VARIABLE OF THIS BODY THAT A CLOSURE IN PLACE ASSIGNED (2.1.5, R40), by
+  // its name or through a reference parameter it is lent to: at a load after
+  // it, a pointer holds what the closure stored; an iterator is one of what it
+  // was given.
+  for (unsigned Id = 0; Id < IR.Places.size(); ++Id) {
+    const CPlace &Place = Solver.place(Id);
+    const auto *Variable = Place.Root == ERoot::Local && Place.Path.empty()
+                               ? dyn_cast_or_null<VarDecl>(Place.anchorDecl())
+                               : nullptr;
+    if (!Variable || localEntriesPhases(Variable) ||
+        !assignedInAnotherBody(Variable, IR.Owner, Context))
+      continue;
+    const unsigned nLevels = Levels(Variable->getType());
+    auto HeldAt = [&](const Stmt *At, bool &bIterator) {
+      llvm::SmallVector<const Expr *, 4> Values;
+      heldValues(Variable, At, Context, Values, IR.Owner);
+      return localNamesOfAll(Values, nLevels != 0, Context, &Config, bIterator);
+    };
+    bool bIterator = false;
+    if (nLevels == 0) {
+      for (const CLocalName &Name : HeldAt(nullptr, bIterator))
+        if (Followed({EOperand::Place, Id}))
+          AddPlace(Id, AsHeld(ViewOfName(Name), true));
+      continue;
+    }
+    for (const auto &[LoadBlock, LoadIndex, Loaded] : LoadsAt.lookup(Id)) {
+      const Stmt *At = IR.Blocks[LoadBlock].Instructions[LoadIndex].Source;
+      for (const CLocalName &Name : HeldAt(At, bIterator)) {
+        const CLocalView View = AsHeld(ViewOfName(Name), bIterator);
+        Seed(At, View);
+        if (nLevels == 1)
+          AddRegister(Loaded, View);
+        else if (nLevels == 2)
+          AddSlotRegister(Loaded, View);
+      }
+    }
+  }
 
   // ENTRIES BY DECLARATION, for what unlinks them (the chain of
   // DMibUnlinksEntry): what is declared DMibActorEntriesOf(Member) of a
@@ -20589,23 +21019,30 @@ void CVerification::localUses() {
     // it; else of the result, what the returns designate. A crossing they
     // can't tell is judged as any boundary: being in place frees only what is
     // judged there.
+    // (Of the own object only where the view is of it; one of any object is
+    // judged so on the other side. That a view is of a phase function's
+    // parameter this body can't tell of one it captures: the bindings do.)
+    auto SameName = [&](const CLocalName &Each) {
+      return Each.Declared == View.Declared &&
+             (!Each.bThis || View.Root == ELocalRoot::This ||
+              View.bOfMakerObject) &&
+             (!Each.Through || View.Through == Each.Through ||
+              View.Root == ELocalRoot::Other);
+    };
     auto CrossesBound = [&](const CXXMethodDecl *Closure,
                             const ParmVarDecl *Parameter) {
       auto Has = [&](const CLocalNames &Names) {
-        return llvm::any_of(Names, [&](const CLocalName &Each) {
-          return Each.Declared == View.Declared;
-        });
+        return llvm::any_of(
+            Names, [&](const CLocalName &Each) { return SameName(Each); });
       };
       if (!Parameter) {
         // (Its own parameter given back is what each call follows.)
         llvm::SmallVector<const Expr *, 2> Returned;
         returnedValues(Closure, Returned);
-        CLocalNames Names;
-        for (const Expr *Each : Returned) {
-          localNamesOf(Each, Context, Names);
-          localIteratorNamesOf(Each, Context, &Config, Names);
-        }
-        return Has(Names);
+        bool bNames, bIterators;
+        return Has(localNamesOfAll(Returned, true, Context, &Config, bNames)) ||
+               Has(localNamesOfAll(Returned, false, Context, &Config,
+                                   bIterators));
       }
       // (Left in its own reference parameter: what the maker follows where it
       // calls the closure.)
@@ -20626,9 +21063,7 @@ void CVerification::localUses() {
                                              lambdaOfClosure(Closure, Context),
                                              Context, &Config, bIterator,
                                              /*bEver=*/true),
-                          [&](const CLocalName &Each) {
-                            return Each.Declared == View.Declared;
-                          });
+                          SameName);
     };
     // A changeable view crossing a boundary into \p Receiver: allowed when
     // the receiving declaration carries DMibActorEntries itself.
@@ -20748,6 +21183,13 @@ void CVerification::localUses() {
           anchorKindOf(Place.Root) == EAnchorKind::Declaration
               ? dyn_cast_or_null<NamedDecl>(Place.anchorDecl())
               : nullptr;
+      // (A variable of a body around that this closure in place assigns: that
+      // body and the closures that read it have the name, 2.1.5.)
+      if (const auto *Outer = dyn_cast_or_null<VarDecl>(Variable);
+          Outer && Place.Root == ERoot::Captured && Place.Path.empty() &&
+          runsWithinFunctionOf(IR.Owner, Outer, Context) &&
+          CaptureBound(cast<CXXMethodDecl>(IR.Owner)->getParent(), Outer))
+        return Trace(Where, "D2 allowed closure-in-place");
       Leaves(Where, Variable ? "is bound here to"
                              : "is stored here where the body doesn't follow it,",
              Variable);

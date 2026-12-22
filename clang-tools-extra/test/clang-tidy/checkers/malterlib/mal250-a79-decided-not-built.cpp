@@ -386,14 +386,13 @@ namespace NU4
 namespace NF1
 {
 	struct CApp : CPhaseActor
-	{ // W [switch R3 section 2]
+	{ // C [R40, 2.1.5]
 		DMibActorEntries(Destroy) CMap mp_Items;
 		void f_Store()
 		{
 			CMap *pItems = nullptr;
 			// F1: a closure's store into a local it captured by reference is the maker's own store: followed, then only read: silent.
 			auto fSet = [&] { pItems = &mp_Items; }; // F1
-// CHECK-MESSAGES: :[[@LINE-1]]:32: warning: 'mp_Items' is declared to lose entries only in Destroy, but it is bound here to 'pItems', which doesn't declare it DMibActorEntries; declare it, or hand it on explicitly by a function declared DMibDropsAnnotation (fg_Unannotated) (names rule N1d)
 			fSet();
 			(void)pItems->f_FindEqual("a");
 		}

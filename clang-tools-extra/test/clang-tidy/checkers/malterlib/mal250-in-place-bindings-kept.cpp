@@ -43,12 +43,10 @@ void fg_ParameterLocal() { int L = 0; auto l = [](int &r) { g_p = &r; }; l(L); }
 // CHECK-MESSAGES: :[[@LINE-1]]:67: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that c{{.*}}
 void fg_Result(int const &_c) { auto l = [&] { return &_c; }; g_p = l(); } // W
 // CHECK-MESSAGES: :[[@LINE-1]]:69: warning: '_c' is given by reference to const, which callers trust not to be kept beyond the call, but what it designate{{.*}}
-// CHECK-MESSAGES: :[[@LINE-2]]:69: warning: 'l' ends with its scope, but what is kept here refers to it (given to a parameter declared DMibKeepsArgument, {{.*}}
 void fg_ResultInvoked(int const &_c) { g_p = std::invoke([&] { return &_c; }); } // W
 // CHECK-MESSAGES: :[[@LINE-1]]:46: warning: '_c' is given by reference to const, which callers trust not to be kept beyond the call, but what it designate{{.*}}
 int const *fg_ResultReturned(int const &_c) { auto l = [&] { return &_c; }; return l(); } // W
 // CHECK-MESSAGES: :[[@LINE-1]]:84: warning: '_c' is given by reference to const, which callers trust not to be kept beyond the call, but what it designate{{.*}}
-// CHECK-MESSAGES: :[[@LINE-2]]:84: warning: 'l' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that c{{.*}}
 int fg_Read(int const &_c) { int Sum = 0; auto l = [&] { Sum += _c + fg_Use(_c); }; l(); fg_InPlace(l); return Sum; } // C
 int fg_KeptInLocal(int const &_c) { int const *p = nullptr; auto l = [&] { p = &_c; }; l(); return p ? *p : 0; } // C: a local of the function
 int fg_LocalInLocal() { int L = 1; int const *p = nullptr; auto l = [&] { p = &L; }; l(); return *p; } // C

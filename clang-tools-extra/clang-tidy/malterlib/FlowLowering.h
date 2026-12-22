@@ -433,6 +433,18 @@ bool runsAtScopeEnd(const LambdaExpr *Lambda, ASTContext &Context);
 /// function (KeptConstParameters).
 bool keptByLocalObject(const LambdaExpr *Lambda, ASTContext &Context);
 
+/// The locals that hold \p Lambda, kept by a local object, when each of them
+/// stays local: that object and the locals it is assigned to, also of a body
+/// around that this one is in place in. False when one doesn't, or none keeps
+/// it.
+bool localsHoldingClosure(const LambdaExpr *Lambda, ASTContext &Context,
+                          llvm::SmallVectorImpl<const VarDecl *> &Out);
+
+/// Whether \p Lambda, whose by-reference captures are locals, is held only by
+/// locals that end no later than each of those (7.5.2), by scope and order of
+/// declaration.
+bool keptByEndingLocals(const LambdaExpr *Lambda, ASTContext &Context);
+
 /// Whether the local shared owner \p Owner stays local (localOwnerStaysLocal): what it
 /// owns ends no later than the last of the locals that share it.
 bool localOwnerStaysLocal(const VarDecl *Owner, ASTContext &Context);

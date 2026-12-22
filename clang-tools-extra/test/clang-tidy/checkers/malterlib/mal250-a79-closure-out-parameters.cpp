@@ -24,8 +24,7 @@ struct CApp : CPhaseActor
 	TCFunction<void ()> mp_fLater;
 	// The review's F1 to F5: a local closure called in its maker re-points the maker's pointer local.
 	void f_F1() { CState *pCur = &mp_A; auto f = [&] { pCur = &mp_B; }; f(); (void)pCur->m_Items.f_FindEqual(1); } // C
-	void f_F2() { CMap *pCur = nullptr; auto f = [&] { pCur = &mp_Items; }; f(); (void)pCur->f_FindEqual(1); } // W [switch R3 section 2]
-// CHECK-MESSAGES: :[[@LINE-1]]:61: warning: 'mp_Items' is declared to lose entries only in Destroy, but it is bound here to 'pCur', which doesn't declare it DMibActorEntries; declare it, or hand it on explicitly by a function declared DMibDropsAnnotation (fg_Unannotated) (names rule N1d)
+	void f_F2() { CMap *pCur = nullptr; auto f = [&] { pCur = &mp_Items; }; f(); (void)pCur->f_FindEqual(1); } // C [R40, 2.1.5] the maker's variable has the name, and is only read
 	void f_F3() { CState *pCur = &mp_A; auto f = [&](int k) { if (auto *pE = mp_Plain.f_FindEqual(k)) pCur = pE; }; f(1); (void)pCur->m_Items.f_FindEqual(1); } // C
 	void f_F5() { CState *pCur = &mp_A; auto f = [&] { pCur = &mp_B; }; f(); pCur->m_Items.f_Clear(); } // W
 // CHECK-MESSAGES: :[[@LINE-1]]:75: warning: 'm_Items' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the authority of those phases on its own object (names rule N1a)
