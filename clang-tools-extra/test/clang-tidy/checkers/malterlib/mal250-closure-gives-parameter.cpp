@@ -78,7 +78,8 @@ void e26() { int *p = nullptr; auto f = [&](int *_p) -> int * { int *r = nullptr
 // CHECK-MESSAGES-ON: :[[@LINE-1]]:140: warning: 'L' ends with its scope, but what refers to it is kept here in 'p', which is declared in a scope enclosing 'L'{{.*}}
 void e27() { int *p = nullptr; auto f = [&](int *_p) -> int * { int *r = nullptr; fg_Sw(r, _p); return r; }; { int L = 0; p = f(&L); } fg_May(); (void)p; } // C|W by an undeclared swap
 // CHECK-MESSAGES-ON: :[[@LINE-1]]:127: warning: 'L' ends with its scope, but what refers to it is kept here in 'p', which is declared in a scope enclosing 'L'{{.*}}
-void e28() { int *p = nullptr; auto f = [&](int *_p) -> int * { alignas(8) char b[8]; new (b) (int *)(_p); return *reinterpret_cast<int **>(b); }; { int L = 0; p = f(&L); } fg_May(); (void)p; } // C|C by placement new
+void e28() { int *p = nullptr; auto f = [&](int *_p) -> int * { alignas(8) char b[8]; new (b) (int *)(_p); return *reinterpret_cast<int **>(b); }; { int L = 0; p = f(&L); } fg_May(); (void)p; } // C|W by placement new
+// CHECK-MESSAGES-ON: :[[@LINE-1]]:165: warning: 'L' ends with its scope, but what refers to it is kept here in 'p', which is declared in a scope enclosing 'L'{{.*}}
 void e29() { int *p = nullptr; auto f = [&](int *_p) -> int * { auto *v = new CV1{_p}; return v->m_p; }; { int L = 0; p = f(&L); } fg_May(); (void)p; } // C|W by the heap
 // CHECK-MESSAGES-ON: :[[@LINE-1]]:83: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that c{{.*}}
 // CHECK-MESSAGES-ON: :[[@LINE-2]]:123: warning: 'L' ends with its scope, but what refers to it is kept here in 'p', which is declared in a scope enclosing 'L'{{.*}}

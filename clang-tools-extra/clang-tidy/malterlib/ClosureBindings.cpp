@@ -1902,11 +1902,15 @@ struct CReached : TCVisitOnce<CReached> {
                 E->getCastKind() == CK_IntegralToPointer ||
                 E->getCastKind() == CK_LValueBitCast ||
                 E->getCastKind() == CK_LValueToRValueBitCast;
-    // (The address of what holds a pointer, as one of something else.)
+    // (The address of what holds a pointer, as one of something else, or of
+    // something else as one of that.)
     if (E->getCastKind() == CK_BitCast && isa<ExplicitCastExpr>(E)) {
-      const QualType From = E->getSubExpr()->getType()->getPointeeType();
-      bRetyped |= !From.isNull() && !From->isVoidType() &&
-                  !From->isFunctionType() && !independent(From);
+      auto Holds = [&](QualType Pointer) {
+        const QualType To = Pointer->getPointeeType();
+        return !To.isNull() && !To->isVoidType() && !To->isFunctionType() &&
+               !independent(To);
+      };
+      bRetyped |= Holds(E->getSubExpr()->getType()) || Holds(E->getType());
     }
     return true;
   }
