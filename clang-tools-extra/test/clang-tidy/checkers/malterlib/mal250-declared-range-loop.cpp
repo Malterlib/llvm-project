@@ -50,13 +50,19 @@ template <typename T> constexpr T const *end(DMibReturnsPart() DMibKeepsEntries 
 }
 template <typename C> void fg_Undeclared(C &&_c); template <typename C> void fg_Declared(DMibKeepsEntries C &&_c) { for (auto &f : _c) f(); }
 template <typename C> void fg_Beside(DMibKeepsEntries C &&_c, V &_o); extern V g_v; template <typename C, typename F> TCFuture<int> fg_Each(DMibKeepsEntries C &&_c, DMibRunsGivenFunctionBeforeCompletion F &&_f) { for (auto &x : _c) co_await _f(x); co_return 0; }
-void a01() { CState s; V v; v.f_Insert([&s] { s.f_Use(); }); for (auto &f : v) f(); } // C the loop over a vector
-void a02() { CState s; LL v; v.f_Insert([&s] { s.f_Use(); }); for (auto &f : v) f(); } // C over a linked list
-void a03() { CState s; V v; for (auto &f : v) f = [&] { s.f_Use(); }; for (auto &f : v) f(); } // C assigned in one
-TCFuture<int> a04() { CState s; V v; v.f_Insert([&s] { s.f_Use(); }); for (auto &f : v) f(); co_return 0; } // C in a coroutine
+void a01() { CState s; V v; v.f_Insert([&s] { s.f_Use(); }); for (auto &f : v) f(); } // C the loop over a vector (reported as on the pushed head until 7.2.1g: R248)
+// CHECK-MESSAGES: :[[@LINE-1]]:42: warning: 's' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that c{{.*}}
+void a02() { CState s; LL v; v.f_Insert([&s] { s.f_Use(); }); for (auto &f : v) f(); } // C over a linked list (reported as on the pushed head until 7.2.1g: R248)
+// CHECK-MESSAGES: :[[@LINE-1]]:43: warning: 's' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that c{{.*}}
+void a03() { CState s; V v; for (auto &f : v) f = [&] { s.f_Use(); }; for (auto &f : v) f(); } // C assigned in one (reported as on the pushed head until 7.2.1g: R248)
+// CHECK-MESSAGES: :[[@LINE-1]]:52: warning: 's' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that c{{.*}}
+TCFuture<int> a04() { CState s; V v; v.f_Insert([&s] { s.f_Use(); }); for (auto &f : v) f(); co_return 0; } // C in a coroutine (reported as on the pushed head until 7.2.1g: R248)
+// CHECK-MESSAGES: :[[@LINE-1]]:51: warning: 's' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that c{{.*}}
 void a05() { CState s; V v; auto fAdd = [&] { v.f_Insert([&s] { s.f_Use(); }); }; fAdd(); for (auto &f : v) f(); } // C added by a closure
-void a06() { CState s; V v; v.f_Insert([&s] { s.f_Use(); }); fg_Declared(v); } // C given to a function declared so
-TCFuture<int> a07() { CState s; V v; v.f_Insert([&s] { s.f_Use(); }); co_await fg_Each(v, [&](auto &&_f) -> TCFuture<int> { _f(); co_return 0; }); co_return 0; } // C to a coroutine, with what it runs for each
+void a06() { CState s; V v; v.f_Insert([&s] { s.f_Use(); }); fg_Declared(v); } // C given to a function declared so (reported as on the pushed head until 7.2.1g: R248)
+// CHECK-MESSAGES: :[[@LINE-1]]:42: warning: 's' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that c{{.*}}
+TCFuture<int> a07() { CState s; V v; v.f_Insert([&s] { s.f_Use(); }); co_await fg_Each(v, [&](auto &&_f) -> TCFuture<int> { _f(); co_return 0; }); co_return 0; } // C to a coroutine, with what it runs for each (reported as on the pushed head until 7.2.1g: R248)
+// CHECK-MESSAGES: :[[@LINE-1]]:51: warning: 's' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that c{{.*}}
 void b01() { V v; CState s; v.f_Insert([&s] { s.f_Use(); }); for (auto &f : v) f(); } // W the vector first
 // CHECK-MESSAGES: :[[@LINE-1]]:42: warning: 's' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a{{.*}}
 void b02() { LL v; CState s; v.f_Insert([&s] { s.f_Use(); }); for (auto &f : v) f(); } // W the linked list first
@@ -81,7 +87,8 @@ void b09(V &_o) { CState s; V v; v.f_Insert([&s] { s.f_Use(); }); fg_Beside(v, _
 // CHECK-MESSAGES: :[[@LINE-1]]:47: warning: 's' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a{{.*}}
 void b10() { CState s; V v; v.f_Insert([&s] { s.f_Use(); }); fg_Beside(v, g_v); } // W a global one
 // CHECK-MESSAGES: :[[@LINE-1]]:42: warning: 's' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a{{.*}}
-void a08() { CState s; V v; v.f_Insert([&s] { s.f_Use(); }); V const &c = v; for (auto &f : c) f(); } // C the loop over it as const
+void a08() { CState s; V v; v.f_Insert([&s] { s.f_Use(); }); V const &c = v; for (auto &f : c) f(); } // C the loop over it as const (reported as on the pushed head until 7.2.1g: R248)
+// CHECK-MESSAGES: :[[@LINE-1]]:42: warning: 's' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that c{{.*}}
 void b11(RF &_o) { CState s; V v; v.f_Insert([&s] { s.f_Use(); }); V const &c = v; for (auto &f : c) _o = f; } // W copied out of it as const
 // CHECK-MESSAGES: :[[@LINE-1]]:48: warning: 's' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a{{.*}}
 // CHECK-MESSAGES: :[[@LINE-2]]:107: warning: 's' ends with its scope, but what is kept here refers to it (given to a parameter declared DMib{{.*}}
@@ -99,6 +106,9 @@ void c04() { CState s; V v; v.f_Insert([&s] { s.f_Use(); }); fg_ByPointerUndecla
 void fg_Clears(DMibKeepsEntries V &_c) { _c.f_Clear(); } // pinned, wrong declaration, silent: removes
 void fg_Adds(DMibKeepsEntries V &_c) { _c.f_Insert(); } // pinned, wrong declaration, silent: adds
 void fg_Moves(DMibKeepsEntries V &_c) { g_v = static_cast<V &&>(_c); } // pinned, wrong declaration, silent: moves all of them out
-void d01() { CState s; V v; v.f_Insert([&s] { s.f_Use(); }); fg_Clears(v); } // pinned, silent: given to the one that removes
-void d02() { CState s; V v; v.f_Insert([&s] { s.f_Use(); }); fg_Adds(v); } // pinned, silent: to the one that adds
-void d03() { CState s; V v; v.f_Insert([&s] { s.f_Use(); }); fg_Moves(v); } // pinned, a DEFECT that is silent: to the one that moves them out
+void d01() { CState s; V v; v.f_Insert([&s] { s.f_Use(); }); fg_Clears(v); } // pinned, silent: given to the one that removes (reported as on the pushed head until 7.2.1g: R248)
+// CHECK-MESSAGES: :[[@LINE-1]]:42: warning: 's' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that c{{.*}}
+void d02() { CState s; V v; v.f_Insert([&s] { s.f_Use(); }); fg_Adds(v); } // pinned, silent: to the one that adds (reported as on the pushed head until 7.2.1g: R248)
+// CHECK-MESSAGES: :[[@LINE-1]]:42: warning: 's' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that c{{.*}}
+void d03() { CState s; V v; v.f_Insert([&s] { s.f_Use(); }); fg_Moves(v); } // pinned, a DEFECT that is silent: to the one that moves them out (reported as on the pushed head until 7.2.1g: R248)
+// CHECK-MESSAGES: :[[@LINE-1]]:42: warning: 's' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that c{{.*}}

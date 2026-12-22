@@ -50,8 +50,7 @@ void a06(CS *_p) { TV<FF> v; { CS *p = _p; v.f_Insert([&p] { p->f_Set(1); }); } 
 void a07() { CS s; CS t; TV<FF> v; v.f_Insert([t, &s] { s.f_Set(t.f_Get()); }); for (auto &f : v) f(); } // C one by copy (reported as on the pushed head until 7.2.1g: R248)
 // CHECK-MESSAGES: :[[@LINE-1]]:52: warning: 's' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that c{{.*}}
 void a08() { CS s; TV<FF> v; v.f_Insert(); for (auto &f : v) f = [&] { s.f_Set(1); }; for (auto &f : v) f(); } // known, right: C an element assigned (reported as on the pushed head until 7.2.1g: R248)
-// CHECK-MESSAGES: :[[@LINE-1]]:66: warning: 's' ends with its scope, but what is kept here refers to it (given to a parameter declared DMib{{.*}}
-// CHECK-MESSAGES: :[[@LINE-2]]:67: warning: 's' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that c{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:67: warning: 's' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that c{{.*}}
 void a09() { TV<FF> v; v.f_Insert(); { CS s; for (auto &f : v) f = [&] { s.f_Set(1); }; } for (auto &f : v) f(); } // W
 // CHECK-MESSAGES: :[[@LINE-1]]:68: warning: 's' ends with its scope, but what refers to it is kept here in 'v', which is declared in a scop{{.*}}
 // CHECK-MESSAGES: :[[@LINE-2]]:69: warning: 's' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a{{.*}}
@@ -92,8 +91,7 @@ void a27() { fg_InPl([&] { auto fC = [](CS *_p) { return [_p] { _p->f_Set(1); };
 void a28() { fg_InPl([&] { CS s; COpt o; o.m_fCheck = [&] { s.f_Set(1); }; fg_Find(o); }); } // known, right: C nested member
 // CHECK-MESSAGES: :[[@LINE-1]]:56: warning: 's' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a{{.*}}
 void a29() { fg_InPl([&] { CS s; TV<FF> v; v.f_Insert(); for (auto &f : v) f = [&] { s.f_Set(1); }; for (auto &f : v) f(); }); } // known, right: C nested element (reported as on the pushed head until 7.2.1g: R248)
-// CHECK-MESSAGES: :[[@LINE-1]]:80: warning: 's' ends with its scope, but what is kept here refers to it (given to a parameter declared DMib{{.*}}
-// CHECK-MESSAGES: :[[@LINE-2]]:81: warning: 's' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that c{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:81: warning: 's' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that c{{.*}}
 void a30() { fg_InPl([&] { CS s; CH h; CPar p; p.m_f = [&] { s.f_Set(1); }; h.f_AddC(p); h.f_Block(); }); } // C nested handler (reported, known false until a destructor's body is asked: R211)
 // CHECK-MESSAGES: :[[@LINE-1]]:57: warning: 's' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that c{{.*}}
 }

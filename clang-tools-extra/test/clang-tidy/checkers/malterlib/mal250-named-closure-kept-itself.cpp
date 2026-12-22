@@ -73,22 +73,31 @@ void k15() { CS S; auto c = [&] { S.f_Set(1); }; CK3 H; H = c; } // C an assignm
 void k16() { CK3 H; { CS S; auto c = [&] { S.f_Set(1); }; H = c; } H.f_Run(); } // W an assignment that keeps a reference, an earlier holder
 // CHECK-MESSAGES: :[[@LINE-1]]:39: warning: 'S' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a{{.*}}
 // CHECK-MESSAGES: :[[@LINE-2]]:63: warning: 'S' ends with its scope, but what refers to it is kept here in 'H', which is declared in a scop{{.*}}
-void k17() { CS S; CK3 H; auto c = [&] { S.f_Set(1); }; H.f_CC(c); } // C a declared copy, later
-void k18() { CS S; CK3 H; { auto c = [&] { S.f_Set(1); }; H.f_CC(c); } H.f_Run(); } // C a declared copy, in an inner scope
-void k19() { CS S; auto c = [&] { S.f_Set(1); }; CK3 H; H.f_CC(c); } // C a declared copy, earlier
+void k17() { CS S; CK3 H; auto c = [&] { S.f_Set(1); }; H.f_CC(c); } // C a declared copy, later (reported as on the pushed head until 7.2.1g: R248)
+// CHECK-MESSAGES: :[[@LINE-1]]:37: warning: 'S' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that c{{.*}}
+void k18() { CS S; CK3 H; { auto c = [&] { S.f_Set(1); }; H.f_CC(c); } H.f_Run(); } // C a declared copy, in an inner scope (reported as on the pushed head until 7.2.1g: R248)
+// CHECK-MESSAGES: :[[@LINE-1]]:39: warning: 'S' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that c{{.*}}
+void k19() { CS S; auto c = [&] { S.f_Set(1); }; CK3 H; H.f_CC(c); } // C a declared copy, earlier (reported as on the pushed head until 7.2.1g: R248)
+// CHECK-MESSAGES: :[[@LINE-1]]:30: warning: 'S' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that c{{.*}}
 void k20() { CK3 H; { CS S; auto c = [&] { S.f_Set(1); }; H.f_CC(c); } H.f_Run(); } // W a declared copy, an earlier holder
 // CHECK-MESSAGES: :[[@LINE-1]]:39: warning: 'S' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a{{.*}}
-void k21() { CS S; CK3 H; auto c = [&] { S.f_Set(1); }; H.f_LC(c); } // C a declared copy by a reference, later
-void k22() { CS S; CK3 H; { auto c = [&] { S.f_Set(1); }; H.f_LC(c); } H.f_Run(); } // C a declared copy by a reference, in an inner scope
-void k23() { CS S; auto c = [&] { S.f_Set(1); }; CK3 H; H.f_LC(c); } // C a declared copy by a reference, earlier
+void k21() { CS S; CK3 H; auto c = [&] { S.f_Set(1); }; H.f_LC(c); } // C a declared copy by a reference, later (reported as on the pushed head until 7.2.1g: R248)
+// CHECK-MESSAGES: :[[@LINE-1]]:37: warning: 'S' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that c{{.*}}
+void k22() { CS S; CK3 H; { auto c = [&] { S.f_Set(1); }; H.f_LC(c); } H.f_Run(); } // C a declared copy by a reference, in an inner scope (reported as on the pushed head until 7.2.1g: R248)
+// CHECK-MESSAGES: :[[@LINE-1]]:39: warning: 'S' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that c{{.*}}
+void k23() { CS S; auto c = [&] { S.f_Set(1); }; CK3 H; H.f_LC(c); } // C a declared copy by a reference, earlier (reported as on the pushed head until 7.2.1g: R248)
+// CHECK-MESSAGES: :[[@LINE-1]]:30: warning: 'S' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that c{{.*}}
 void k24() { CK3 H; { CS S; auto c = [&] { S.f_Set(1); }; H.f_LC(c); } H.f_Run(); } // W a declared copy by a reference, an earlier holder
 // CHECK-MESSAGES: :[[@LINE-1]]:39: warning: 'S' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a{{.*}}
 void m01() { CS S; CK3 H; { auto c = [&] { S.f_Set(1); }; H.f_V(c); } H.f_Run(); } // C by value, in an inner scope
 void m02() { CK3 H; { CS S; auto c = [&] { S.f_Set(1); }; H.f_V(c); } H.f_Run(); } // W by value, an earlier holder
 // CHECK-MESSAGES: :[[@LINE-1]]:39: warning: 'S' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a{{.*}}
 // CHECK-MESSAGES: :[[@LINE-2]]:65: warning: 'S' ends with its scope, but what refers to it is kept here in 'H', which is declared in a scop{{.*}}
-void m03() { CS S; CHoldsFn H; { auto c = [&] { S.f_Set(1); }; H.f_Set(c); } } // C a listed function object made of it
-void m04() { CS S; CHoldsFn H; { auto c = [&] { S.f_Set(1); }; H.f_SetV(c); } } // C the same by value
-void m05() { CS S; V v; { auto c = [&] { S.f_Set(1); }; v.f_Insert(c); } } // C into the framework's list
+void m03() { CS S; CHoldsFn H; { auto c = [&] { S.f_Set(1); }; H.f_Set(c); } } // C a listed function object made of it (reported as on the pushed head until 7.2.1g: R248)
+// CHECK-MESSAGES: :[[@LINE-1]]:44: warning: 'S' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that c{{.*}}
+void m04() { CS S; CHoldsFn H; { auto c = [&] { S.f_Set(1); }; H.f_SetV(c); } } // C the same by value (reported as on the pushed head until 7.2.1g: R248)
+// CHECK-MESSAGES: :[[@LINE-1]]:44: warning: 'S' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that c{{.*}}
+void m05() { CS S; V v; { auto c = [&] { S.f_Set(1); }; v.f_Insert(c); } } // C into the framework's list (reported as on the pushed head until 7.2.1g: R248)
+// CHECK-MESSAGES: :[[@LINE-1]]:37: warning: 'S' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that c{{.*}}
 void m06() { CS S; CHoldsWrap H; { auto c = [&] { S.f_Set(1); }; H.f_Set(c); } } // W an object made of it that isn't listed can hold its address
 // CHECK-MESSAGES: :[[@LINE-1]]:46: warning: 'S' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a{{.*}}

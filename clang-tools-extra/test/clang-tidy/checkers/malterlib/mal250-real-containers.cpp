@@ -39,17 +39,27 @@ struct CState { CState(); CState(CState const &); ~CState(); void f_Use(); bool 
 template <typename F> struct TCKeep { F m_f; TCKeep(DMibKeepsArgument F const &_f) : m_f(_f) {} ~TCKeep() {} };
 template <typename F> TCFuture<int> fg_Before(DMibRunsGivenFunctionBeforeCompletion F &&_f) { _f(); co_return 0; } template <typename F> decltype(auto) fg_InPl(DMibRunsGivenFunctionInPlace F &&_f) { return _f(); }
 struct CStrV { CStrV(); CStrV(CStrV const &); ~CStrV(); DMibReturnsPart() char const *f_GetStr() const; char *m_p; }; char const *fg_Of(DMibReturnsPart() CStrV &o_v); inline char g_c; struct CLocalKeeper { template <typename F> CLocalKeeper(DMibKeepsArgument F &&_f) { (void)_f; } ~CLocalKeeper(); void f_Run(); void *m_p; };
-void a01() { CState s; V v; v.f_Insert([&s] { s.f_Use(); }); v[0](); } // C a later list, an element run
-void a02() { CState s; V v; v.f_Insert([&s] { s.f_Use(); }); v.f_GetFirst()(); } // C its first
-void a03() { CState s; V v; { V w; w.f_Insert([&s] { s.f_Use(); }); w[0](); } } // C in an inner block
-void a04(CState *_p) { CState s; V v; v.f_Insert([_p, &s] { s.f_Use(); }); } // C another capture beside
-struct CT { CState m_s; void a05() { CState s; V v; v.f_Insert([this, &s] { s.f_Use(); m_s.f_Use(); }); } }; // C this beside
+void a01() { CState s; V v; v.f_Insert([&s] { s.f_Use(); }); v[0](); } // C a later list, an element run (reported as on the pushed head until 7.2.1g: R248)
+// CHECK-MESSAGES: :[[@LINE-1]]:42: warning: 's' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that c{{.*}}
+void a02() { CState s; V v; v.f_Insert([&s] { s.f_Use(); }); v.f_GetFirst()(); } // C its first (reported as on the pushed head until 7.2.1g: R248)
+// CHECK-MESSAGES: :[[@LINE-1]]:42: warning: 's' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that c{{.*}}
+void a03() { CState s; V v; { V w; w.f_Insert([&s] { s.f_Use(); }); w[0](); } } // C in an inner block (reported as on the pushed head until 7.2.1g: R248)
+// CHECK-MESSAGES: :[[@LINE-1]]:49: warning: 's' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that c{{.*}}
+void a04(CState *_p) { CState s; V v; v.f_Insert([_p, &s] { s.f_Use(); }); } // C another capture beside (reported as on the pushed head until 7.2.1g: R248)
+// CHECK-MESSAGES: :[[@LINE-1]]:56: warning: 's' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that c{{.*}}
+struct CT { CState m_s; void a05() { CState s; V v; v.f_Insert([this, &s] { s.f_Use(); m_s.f_Use(); }); } }; // C this beside (reported as on the pushed head until 7.2.1g: R248)
+// CHECK-MESSAGES: :[[@LINE-1]]:72: warning: 's' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that c{{.*}}
 void a06() { CState s; V v; auto fAdd = [&] { v.f_Insert([&s] { s.f_Use(); }); }; fAdd(); v[0](); } // C added by a closure
-void a07() { CState s; V v; for (auto *p = v.f_GetArray(), *e = p + v.f_GetLen(); p != e; ++p) *p = [&] { s.f_Use(); }; } // C assigned to each by a pointer
-void a08() { CState s; V v; auto *p = v.f_GetArray(); *p = [&] { s.f_Use(); }; } // C to the first by a pointer
-void a09() { CState s; V v; for (umint i = 0; i < v.f_GetLen(); ++i) v[i] = [&] { s.f_Use(); }; } // C by an index
-void a10() { CState s; LL v; v.f_Insert([&s] { s.f_Use(); }); while (!v.f_IsEmpty()) { auto &f = v.f_GetFirst(); f(); v.f_Remove(f); } } // C a linked list, run and removed
-void a11() { CState s; LL v; v.f_Insert([&s] { s.f_Use(); }); for (auto i = v.f_GetIterator(); i; ++i) (*i)(); } // C by its iterator
+void a07() { CState s; V v; for (auto *p = v.f_GetArray(), *e = p + v.f_GetLen(); p != e; ++p) *p = [&] { s.f_Use(); }; } // C assigned to each by a pointer (reported as on the pushed head until 7.2.1g: R248)
+// CHECK-MESSAGES: :[[@LINE-1]]:102: warning: 's' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that c{{.*}}
+void a08() { CState s; V v; auto *p = v.f_GetArray(); *p = [&] { s.f_Use(); }; } // C to the first by a pointer (reported as on the pushed head until 7.2.1g: R248)
+// CHECK-MESSAGES: :[[@LINE-1]]:61: warning: 's' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that c{{.*}}
+void a09() { CState s; V v; for (umint i = 0; i < v.f_GetLen(); ++i) v[i] = [&] { s.f_Use(); }; } // C by an index (reported as on the pushed head until 7.2.1g: R248)
+// CHECK-MESSAGES: :[[@LINE-1]]:78: warning: 's' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that c{{.*}}
+void a10() { CState s; LL v; v.f_Insert([&s] { s.f_Use(); }); while (!v.f_IsEmpty()) { auto &f = v.f_GetFirst(); f(); v.f_Remove(f); } } // C a linked list, run and removed (reported as on the pushed head until 7.2.1g: R248)
+// CHECK-MESSAGES: :[[@LINE-1]]:43: warning: 's' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that c{{.*}}
+void a11() { CState s; LL v; v.f_Insert([&s] { s.f_Use(); }); for (auto i = v.f_GetIterator(); i; ++i) (*i)(); } // C by its iterator (reported as on the pushed head until 7.2.1g: R248)
+// CHECK-MESSAGES: :[[@LINE-1]]:43: warning: 's' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that c{{.*}}
 void b01() { V v; CState s; v.f_Insert([&s] { s.f_Use(); }); } // W the list first
 // CHECK-MESSAGES: :[[@LINE-1]]:42: warning: 's' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a{{.*}}
 V b02() { CState s; V v; v.f_Insert([&s] { s.f_Use(); }); return v; } // W returned

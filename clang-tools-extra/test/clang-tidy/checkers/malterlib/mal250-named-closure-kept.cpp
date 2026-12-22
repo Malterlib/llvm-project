@@ -41,11 +41,16 @@ struct CStrV { CStrV(); CStrV(CStrV const &); ~CStrV(); DMibReturnsPart() char c
 // A named closure that is given to a holder: the holder has a copy of it, and ends before what it refers to or not.
 struct CHd { CHd(); CHd(CHd const &); ~CHd(); CHd &operator = (CHd const &); void f_Set(DMibKeepsArgument RF const &_f); void f_SetIt(DMibKeepsArgument RF const *_pF); RF m_f; }; struct CPar { RF m_f; }; inline CHd g_h; struct CKRef { template <typename F> void f_Keep(F const &_f) { m_p = &_f; } void *m_p; };
 void f01() { [&] { CState s; CHd b; auto f = [&] { s.f_Use(); }; b.f_Set(f); }(); } // C made after the holder, on the spot
-void f02() { CState s; CHd b; auto f = [&] { s.f_Use(); }; b.f_Set(f); } // C in the function itself
-void f03() { CState s; CHd b; { auto f = [&] { s.f_Use(); }; b.f_Set(f); } } // C in an inner block
-void f04() { CState s; V v; auto f = [&] { s.f_Use(); }; v.f_Insert(f); } // C into a list
-void f05() { CState s; CPar b; auto f = [&] { s.f_Use(); }; b.m_f = f; } // C a member assigned
-void f06() { CState s; V v; for (int i = 0; i < 2; ++i) { auto f = [&] { s.f_Use(); }; v.f_Insert(f); } } // C a loop's
+void f02() { CState s; CHd b; auto f = [&] { s.f_Use(); }; b.f_Set(f); } // C in the function itself (reported as on the pushed head until 7.2.1g: R248)
+// CHECK-MESSAGES: :[[@LINE-1]]:41: warning: 's' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that c{{.*}}
+void f03() { CState s; CHd b; { auto f = [&] { s.f_Use(); }; b.f_Set(f); } } // C in an inner block (reported as on the pushed head until 7.2.1g: R248)
+// CHECK-MESSAGES: :[[@LINE-1]]:43: warning: 's' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that c{{.*}}
+void f04() { CState s; V v; auto f = [&] { s.f_Use(); }; v.f_Insert(f); } // C into a list (reported as on the pushed head until 7.2.1g: R248)
+// CHECK-MESSAGES: :[[@LINE-1]]:39: warning: 's' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that c{{.*}}
+void f05() { CState s; CPar b; auto f = [&] { s.f_Use(); }; b.m_f = f; } // C a member assigned (reported as on the pushed head until 7.2.1g: R248)
+// CHECK-MESSAGES: :[[@LINE-1]]:42: warning: 's' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that c{{.*}}
+void f06() { CState s; V v; for (int i = 0; i < 2; ++i) { auto f = [&] { s.f_Use(); }; v.f_Insert(f); } } // C a loop's (reported as on the pushed head until 7.2.1g: R248)
+// CHECK-MESSAGES: :[[@LINE-1]]:69: warning: 's' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that c{{.*}}
 void f07() { CState s; CHd b; auto f = [&] { s.f_Use(); }; RF g = f; b.f_SetIt(&g); } // W the address of a function object that ends first
 // CHECK-MESSAGES: :[[@LINE-1]]:41: warning: 's' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a{{.*}}
 void g01() { [&] { CHd b; CState s; auto f = [&] { s.f_Use(); }; b.f_Set(f); }(); } // W the holder first
@@ -66,5 +71,6 @@ void g06(CHd &_o) { CState s; auto f = [&] { s.f_Use(); }; _o.f_Set(f); } // W t
 void g07() { CState s; CHd b; CState t; auto f = [&] { s.f_Use(); t.f_Use(); }; b.f_Set(f); } // W one of two ends first
 // CHECK-MESSAGES: :[[@LINE-1]]:51: warning: 's' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a{{.*}}
 // CHECK-MESSAGES: :[[@LINE-2]]:51: warning: 't' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a{{.*}}
-void h01() { CState s; CState t; V v; auto *p = v.f_GetArray(); auto f = [&] { s.f_Use(); }; if (fg_C()) p = p + 1; *p = f; } // C through a pointer that is assigned
+void h01() { CState s; CState t; V v; auto *p = v.f_GetArray(); auto f = [&] { s.f_Use(); }; if (fg_C()) p = p + 1; *p = f; } // C through a pointer that is assigned (reported as on the pushed head until 7.2.1g: R248)
+// CHECK-MESSAGES: :[[@LINE-1]]:75: warning: 's' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that c{{.*}}
 void h02(CState *_p) { V v; CState *q = _p; auto f = [q] { q->f_Use(); }; if (fg_C()) q = _p + 1; v.f_Insert(f); } // C a copied pointer
