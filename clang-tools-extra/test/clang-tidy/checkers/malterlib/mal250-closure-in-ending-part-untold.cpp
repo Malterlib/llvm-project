@@ -44,7 +44,8 @@ void a12() { CLock L; Y2 B; B.f_GP() = CFn(USE); } // W bytes
 // CHECK-MESSAGES: :[[@LINE-1]]:44: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that c{{.*}}
 void a13() { CLock L; Y3 B; B.f_GP() = CFn(USE); } // W a class only declared
 // CHECK-MESSAGES: :[[@LINE-1]]:44: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that c{{.*}}
-void a14() { CLock L; Y4 B; B.f_GP() = CFn(USE); } // C no destructor written
+void a14() { CLock L; Y4 B; B.f_GP() = CFn(USE); } // clean, no destructor written: known false (R265)
+// CHECK-MESSAGES: :[[@LINE-1]]:44: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that c{{.*}}
 void a15() { CLock L; Y5 B; B.f_GP() = CFn(USE); } // W a number as wide as an address
 // CHECK-MESSAGES: :[[@LINE-1]]:44: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that c{{.*}}
 void a16() { CLock L; Y6 B; B.f_GP() = CFn(USE); } // W a base

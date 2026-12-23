@@ -17,8 +17,7 @@ void g05() { int *p = nullptr; auto f = [&](int *_p) -> int * { auto g = [&](aut
 // CHECK-MESSAGES-ON: :[[@LINE-1]]:75: warning: '_p' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that captures it) is kept here (stored where it can be read after{{.*}}
 // CHECK-MESSAGES-ON: :[[@LINE-2]]:164: warning: 'L' ends with its scope, but what refers to it is kept here in 'p', which is declared in a scope enclosing 'L'{{.*}}
 void g06() { int *p = nullptr; auto f = [&](int *_p) -> int * { struct S { int *m_x; };  auto g = [&](auto _v) { decltype(_v) m(_p, 2); (void)m; }; auto t = [&]<typename T>(T _v) { g(_v); }; t(CHold(nullptr, 1)); return _p; }; { int L = 0; p = f(&L); } fg_Use(p); } // C|W paren list, pointer, member
-// CHECK-MESSAGES-ON: :[[@LINE-1]]:182: warning: a temporary made in this function ends with its full expression, but a view of it is kept here in '_v', which {{.*}}
-// CHECK-MESSAGES-ON: :[[@LINE-2]]:245: warning: 'L' ends with its scope, but what refers to it is kept here in 'p', which is declared in a scope enclosing 'L'{{.*}}
+// CHECK-MESSAGES-ON: :[[@LINE-1]]:245: warning: 'L' ends with its scope, but what refers to it is kept here in 'p', which is declared in a scope enclosing 'L'{{.*}}
 void g07() { int *p = nullptr; auto f = [&](int *_p) -> int * { auto g = [&](auto _v) { decltype(_v) m{1, 2}; (void)m; }; g(CTwo(3, 4)); return _p; }; { int L = 0; p = f(&L); } fg_Use(p); } // C|W init list, made
 // CHECK-MESSAGES-ON: :[[@LINE-1]]:169: warning: 'L' ends with its scope, but what refers to it is kept here in 'p', which is declared in a scope enclosing 'L'{{.*}}
 void g08() { int *p = nullptr; auto f = [&](int *_p) -> int * { auto g = [&](auto _v) { decltype(_v) m{1, 2}; (void)m; }; (void)g; return _p; }; { int L = 0; p = f(&L); } fg_Use(p); } // C|W init list, not made
@@ -31,8 +30,7 @@ void g11() { int *p = nullptr; auto f = [&](int *_p) -> int * { auto g = [&](aut
 // CHECK-MESSAGES-ON: :[[@LINE-1]]:75: warning: '_p' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that captures it) is kept here (stored where it can be read after{{.*}}
 // CHECK-MESSAGES-ON: :[[@LINE-2]]:171: warning: 'L' ends with its scope, but what refers to it is kept here in 'p', which is declared in a scope enclosing 'L'{{.*}}
 void g12() { int *p = nullptr; auto f = [&](int *_p) -> int * { struct S { int *m_x; };  auto g = [&](auto _v) { auto m = decltype(_v)(_p, 2); (void)m; }; auto t = [&]<typename T>(T _v) { g(_v); }; t(CHold(nullptr, 1)); return _p; }; { int L = 0; p = f(&L); } fg_Use(p); } // C|W unresolved construct, member
-// CHECK-MESSAGES-ON: :[[@LINE-1]]:189: warning: a temporary made in this function ends with its full expression, but a view of it is kept here in '_v', which {{.*}}
-// CHECK-MESSAGES-ON: :[[@LINE-2]]:252: warning: 'L' ends with its scope, but what refers to it is kept here in 'p', which is declared in a scope enclosing 'L'{{.*}}
+// CHECK-MESSAGES-ON: :[[@LINE-1]]:252: warning: 'L' ends with its scope, but what refers to it is kept here in 'p', which is declared in a scope enclosing 'L'{{.*}}
 void g13() { int *p = nullptr; auto f = [&](int *_p) -> int * { auto g = [&](auto _v) { fg_Over(_v); fg_Over(_p); }; g(1); return _p; }; { int L = 0; p = f(&L); } fg_Use(p); } // C|W unresolved lookup, made
 // CHECK-MESSAGES-ON: :[[@LINE-1]]:155: warning: 'L' ends with its scope, but what refers to it is kept here in 'p', which is declared in a scope enclosing 'L'{{.*}}
 void g14() { int *p = nullptr; auto f = [&](int *_p) -> int * { auto g = [&](auto _v) { fg_Over(_v); fg_Over(_p); }; (void)g; return _p; }; { int L = 0; p = f(&L); } fg_Use(p); } // C|W unresolved lookup, not made

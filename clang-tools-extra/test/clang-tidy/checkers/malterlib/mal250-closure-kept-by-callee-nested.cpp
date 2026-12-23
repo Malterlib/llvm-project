@@ -56,7 +56,11 @@ void b04() { CD L; fg_OK([&] { g_n = L.m_V; }); } // right, direct
 // CHECK-MESSAGES: :[[@LINE-1]]:27: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that c{{.*}}
 void b05() { auto k = [&](int n) { fg_OK([c = n] { g_n = c; }); }; k(1); } // C right, a number
 struct CPr { int m_a; int m_b; }; inline CD g_L; CD *fg_AnyD(); CD *fg_Of(CD *_p, CD *_q);
-void c01() { CD L; [&](this auto &&) { fg_N1([&] { g_n = L.m_V; }); }(); } // not told here: explicit object, called where written
+void c01() { CD L; [&](this auto &&) { fg_N1([&] { g_n = L.m_V; }); }(); } // silent, R264: explicit object, called where written
+void e01() { CD L; [&](this auto &&) { fg_FN([&] { g_n = L.m_V; }); }(); } // silent, R264: forwards
+void e02() { CD L; [&](this auto &&, int) { fg_N1([p = &L] { g_n = p->m_V; }); }(1); } // silent, R264: an init capture
+void e03() { [&](this auto &&) { CD M; fg_N1([&] { g_n = M.m_V; }); }(); } // W its own local
+// CHECK-MESSAGES: :[[@LINE-1]]:47: warning: 'M' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that c{{.*}}
 void c02() { CD L; [&] { CD M; [&] { fg_N1([p = &M] { g_n = p->m_V; }); }(); }(); } // W init capture of the way
 // CHECK-MESSAGES: :[[@LINE-1]]:49: warning: 'M' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that c{{.*}}
 void c03() { CD L; auto k = [&] { CD M; fg_N1([p = &M] { g_n = p->m_V; }); }; k(); } // W init capture of its own
