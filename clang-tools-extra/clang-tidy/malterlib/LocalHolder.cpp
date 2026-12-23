@@ -3093,23 +3093,23 @@ struct CHolderWalk {
     return callGivesEntry(Pointer, Asked);
   }
 
-  /// Whether \p Given, what a call gives, is an entry or a part of one: of a
-  /// container or an iterator, by what a function declares to give back of a
-  /// container (`begin`), or of an entry itself.
+  /// Whether \p Given, what a call gives, is an entry or a part of one: of the
+  /// declared container or an iterator of it (goesOverKept), by what a function
+  /// declares to give back of it (`begin`), or of an entry itself.
   bool callGivesEntry(const Expr *Given,
                       llvm::SmallPtrSetImpl<const VarDecl *> &Asked) const {
     const auto *Call = dyn_cast<CallExpr>(Given);
     if (!Call)
       return false;
     if (const Expr *Object = objectOfCall(Call))
-      return goesOverEntries(Object) ||
+      return goesOverKept(Object, Asked) ||
              (givesArgumentBack(Call->getDirectCallee(), 0) &&
               (Object->getType()->isPointerType()
                    ? shownAtEntry(Object, Asked)
                    : shownInEntry(Object, Asked)));
     const FunctionDecl *Callee = Call->getDirectCallee();
     for (unsigned i = 0; Callee && i < Call->getNumArgs(); ++i)
-      if (givesArgumentBack(Callee, i) && goesOverEntries(Call->getArg(i)))
+      if (givesArgumentBack(Callee, i) && goesOverKept(Call->getArg(i), Asked))
         return true;
     return false;
   }
@@ -3128,8 +3128,127 @@ struct CHolderWalk {
     const QualType Type = Object->getType();
     return Type->isPointerType() ? Type->getPointeeType() : Type;
   }
-  /// Whether \p Object is a container or an iterator: what its functions give is
-  /// an entry.
+  /// Whether \p Class says itself that it is an iterator (`DMibEntryIterator`), or
+  /// is one of a container's own classes and doesn't say that it is a container.
+  static bool iteratorClass(const CXXRecordDecl *Class) {
+    if (!Class)
+      return false;
+    const CXXRecordDecl *Pattern = Class;
+    if (const auto *Made = dyn_cast<ClassTemplateSpecializationDecl>(Class))
+      Pattern = Made->getSpecializedTemplate()->getTemplatedDecl();
+    for (const CXXRecordDecl *Each : {Class, Pattern})
+      for (const auto *Annotation : Each->specific_attrs<AnnotateAttr>()) {
+        if (Annotation->getAnnotation() == "malterlib-entry-iterator")
+          return true;
+        if (Annotation->getAnnotation() == "malterlib-entry-container")
+          return false;
+      }
+    const auto *Around = dyn_cast<CXXRecordDecl>(Class->getDeclContext());
+    return Around && flow::localAnnotatedContainer(Around).first;
+  }
+
+  /// Whether \p Object is the declared container, an iterator or a view that is
+  /// made from it, or a container or an iterator inside one of its entries
+  /// (R277 (a)). A container of the function's own isn't: what is read out of it
+  /// can be anything that was put there.
+  bool goesOverKept(const Expr *Object,
+                    llvm::SmallPtrSetImpl<const VarDecl *> &Asked) const {
+    if (!goesOverEntries(Object))
+      return false;
+    Object = Object->IgnoreParenImpCasts();
+    while (true) {
+      if (const auto *Whole = dyn_cast<ExprWithCleanups>(Object))
+        Object = Whole->getSubExpr()->IgnoreParenImpCasts();
+      else if (const auto *Kept = dyn_cast<MaterializeTemporaryExpr>(Object))
+        Object = Kept->getSubExpr()->IgnoreParenImpCasts();
+      else if (const auto *Ends = dyn_cast<CXXBindTemporaryExpr>(Object))
+        Object = Ends->getSubExpr()->IgnoreParenImpCasts();
+      else
+        break;
+    }
+    if (namesContainer(Object))
+      return true;
+    const bool bIterator = iteratorClass(classTypeOf(Object)->getAsCXXRecordDecl());
+    if (const auto *Named = dyn_cast<DeclRefExpr>(Object)) {
+      const auto *Variable = dyn_cast<VarDecl>(Named->getDecl());
+      if (!Variable || !Asked.insert(Variable).second)
+        return false;
+      if (Variable->getType()->isReferenceType())
+        return Variable->getInit() &&
+               (goesOverKept(Variable->getInit(), Asked) ||
+                shownInEntry(Variable->getInit(), Asked));
+      llvm::SmallVector<const Expr *, 4> Values;
+      return bIterator && Variable->hasLocalStorage() &&
+             !isa<ParmVarDecl>(Variable) && objectValuesOf(Variable, Values) &&
+             llvm::all_of(Values, [&](const Expr *Each) {
+               return goesOverKept(Each, Asked);
+             });
+    }
+    // (Made from it, or a copy of such: `CIterator i(_Map)`.)
+    if (const auto *Made = dyn_cast<CXXConstructExpr>(Object))
+      return bIterator && Made->getNumArgs() > 0 &&
+             goesOverKept(Made->getArg(0), Asked);
+    // (What a function of such gives by value, `_Map.f_GetIterator()`, or one that
+    // is given it and no other, a range loop's `begin(_Map)`.)
+    if (const auto *Call = dyn_cast<CallExpr>(Object);
+        Call && Object->isPRValue() && Object->getType()->isRecordType()) {
+      if (const Expr *Of = objectOfCall(Call))
+        return bIterator && goesOverKept(Of, Asked);
+      bool bKept = false;
+      for (const Expr *Given : Call->arguments())
+        if (goesOverEntries(Given)) {
+          if (!goesOverKept(Given, Asked))
+            return false;
+          bKept = true;
+        }
+      return bIterator && bKept;
+    }
+    return Object->isGLValue() && shownInEntry(Object, Asked);
+  }
+
+  /// Each value that the local object \p Variable, an iterator, is given as a
+  /// whole; false when it can be given one otherwise: its address or a changeable
+  /// reference to it is handed on.
+  bool objectValuesOf(const VarDecl *Variable,
+                      llvm::SmallVectorImpl<const Expr *> &Values) const {
+    if (Variable->getInit())
+      Values.push_back(Variable->getInit());
+    const auto Names = pNames->find(Variable);
+    if (Names != pNames->end())
+      for (const DeclRefExpr *Name : Names->second) {
+        const Expr *Below = Name;
+        const Expr *Above = nullptr;
+        bool bConst = false;
+        while (true) {
+          const auto Parents = parentsOf(Context, *Below);
+          Above = Parents.size() == 1 ? Parents[0].get<Expr>() : nullptr;
+          if (!isa_and_nonnull<ParenExpr, ImplicitCastExpr>(Above))
+            break;
+          Below = Above;
+          bConst |= Below->getType().isConstQualified();
+        }
+        if (bConst || isa_and_nonnull<LambdaExpr, MemberExpr>(Above))
+          continue;
+        const auto *Call = dyn_cast_or_null<CXXOperatorCallExpr>(Above);
+        // (A range loop's `__begin != __end`, by a free operator.)
+        if (Call && Call->isComparisonOp())
+          continue;
+        if (!objectIsFirst(Call, Below))
+          return false;
+        if (Call->getOperator() == OO_Equal)
+          Values.push_back(Call->getArg(1));
+      }
+    return !Values.empty();
+  }
+  /// Whether \p Object is what the operator that \p Call calls is a member of.
+  static bool objectIsFirst(const CXXOperatorCallExpr *Call,
+                            const Expr *Object) {
+    return Call && Call->getNumArgs() > 0 && Call->getArg(0) == Object &&
+           isa_and_nonnull<CXXMethodDecl>(Call->getDirectCallee());
+  }
+
+  /// Whether \p Object is a container or an iterator, of anything: what its
+  /// functions give is an entry of it.
   bool goesOverEntries(const Expr *Object) const {
     const CXXRecordDecl *Class = classTypeOf(Object)->getAsCXXRecordDecl();
     return Class && (flow::localAnnotatedContainer(Class).first ||

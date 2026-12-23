@@ -27601,6 +27601,9 @@ void CVerification::localUsesDecided() {
               (Effect.Effect == EListEffect::Adds ||
                (Effect.Effect == EListEffect::Lookup &&
                 isLookupOperator(Method->getOverloadedOperator()) &&
+                // (One that is declared to give an entry adds none.)
+                !(localDeclaredEntries(Method) &&
+                  localDeclaredEntries(Method)->Kind == "gives") &&
                 ownerKindOf(Collection, Context) != EOwnerKind::Buffer)))
             Record(Block, Index, Made.Source, View.Declared,
                    What() + ", but it can get one more by '" +
