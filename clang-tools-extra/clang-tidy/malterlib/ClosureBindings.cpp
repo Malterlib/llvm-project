@@ -3003,9 +3003,18 @@ namespace {
 struct CDesignations {
   using CKey =
       std::pair<llvm::PointerIntPair<const Expr *, 1, bool>, const CallExpr *>;
+  /// (All of it only grows: what several give together is the union of each,
+  /// CDesignationSearch::join.)
   struct CAnswer {
     llvm::SmallVector<const VarDecl *, 2> Variables;
+    /// Those of them that were found as places, and the pointer parameters that
+    /// were found for what they point to.
+    llvm::SmallVector<const VarDecl *, 2> Places;
+    llvm::SmallVector<const VarDecl *, 1> PointedTo;
     bool bUntold = false;
+    /// Whether what a function gives by declaration of its object or an argument
+    /// was gone through.
+    bool bPart = false;
     bool bRestsOnLowering = false;
   };
   llvm::DenseMap<CKey, std::shared_ptr<const CAnswer>> Of;
@@ -3036,29 +3045,37 @@ struct CDesignationSearch {
                ? Found->second.get()
                : nullptr;
   }
+  static void add(const VarDecl *Variable,
+                  llvm::SmallVectorImpl<const VarDecl *> &To) {
+    if (!llvm::is_contained(To, Variable))
+      To.push_back(Variable);
+  }
   static void join(const CDesignations::CAnswer &Answer,
-                   llvm::SmallVectorImpl<const VarDecl *> &Out, bool &bUntold) {
+                   CDesignations::CAnswer &Into) {
     for (const VarDecl *Each : Answer.Variables)
-      if (!llvm::is_contained(Out, Each))
-        Out.push_back(Each);
-    bUntold |= Answer.bUntold;
+      add(Each, Into.Variables);
+    for (const VarDecl *Each : Answer.Places)
+      add(Each, Into.Places);
+    for (const VarDecl *Each : Answer.PointedTo)
+      add(Each, Into.PointedTo);
+    Into.bUntold |= Answer.bUntold;
+    Into.bPart |= Answer.bPart;
   }
   void follow(const Expr *Value, bool bPlace, const CClosureCall *Through,
-              llvm::SmallVectorImpl<const VarDecl *> &Out, bool &bUntold);
+              CDesignations::CAnswer &Into);
 };
 } // namespace
 
 static void designatedVariables(const Expr *Value, bool bPlace,
                                 ASTContext &Context,
-                                llvm::SmallVectorImpl<const VarDecl *> &Out,
                                 const CClosureCall *Through,
-                                CDesignationSearch &Search, bool &bUntold) {
+                                CDesignationSearch &Search,
+                                CDesignations::CAnswer &Into) {
   auto Add = [&](const VarDecl *Variable) {
-    if (!llvm::is_contained(Out, Variable))
-      Out.push_back(Variable);
+    CDesignationSearch::add(Variable, Into.Variables);
   };
   // What it designates isn't told by the names in it.
-  auto Untold = [&] { bUntold = true; };
+  auto Untold = [&] { Into.bUntold = true; };
   while (true) {
     Value = withoutKeeping(Value);
     if (const auto *Unary = dyn_cast<UnaryOperator>(Value)) {
@@ -3112,13 +3129,13 @@ static void designatedVariables(const Expr *Value, bool bPlace,
     break;
   }
   if (const auto *Either = dyn_cast<AbstractConditionalOperator>(Value)) {
-    Search.follow(Either->getTrueExpr(), bPlace, Through, Out, bUntold);
-    Search.follow(Either->getFalseExpr(), bPlace, Through, Out, bUntold);
+    Search.follow(Either->getTrueExpr(), bPlace, Through, Into);
+    Search.follow(Either->getFalseExpr(), bPlace, Through, Into);
     return;
   }
   if (const auto *Comma = dyn_cast<BinaryOperator>(Value)) {
     if (Comma->getOpcode() == BO_Comma)
-      return Search.follow(Comma->getRHS(), bPlace, Through, Out, bUntold);
+      return Search.follow(Comma->getRHS(), bPlace, Through, Into);
     return Untold();
   }
   if (const auto *Call = dyn_cast<CallExpr>(Value)) {
@@ -3144,8 +3161,8 @@ static void designatedVariables(const Expr *Value, bool bPlace,
                                  : nullptr;
         if (Object) {
           bDeclared = true;
-          designatedVariables(Object, !Object->getType()->isPointerType(),
-                              Context, Out, Through, Asked, bUntold);
+          Search.follow(Object, !Object->getType()->isPointerType(), Through,
+                        Into);
         }
       }
       for (unsigned i = 0; i < Callee->getNumParams(); ++i) {
@@ -3156,13 +3173,13 @@ static void designatedVariables(const Expr *Value, bool bPlace,
         const QualType Type = Callee->getParamDecl(i)->getType();
         bDeclared = true;
         if (Type->isReferenceType() || Type->isPointerType())
-          designatedVariables(Call->getArg(iArgument), Type->isReferenceType(),
-                              Context, Out, Through, Asked, bUntold);
+          Search.follow(Call->getArg(iArgument), Type->isReferenceType(),
+                        Through, Into);
         else
           Untold();
       }
       if (bDeclared) {
-        Asked.bPart = true;
+        Into.bPart = true;
         return;
       }
     }
@@ -3173,7 +3190,7 @@ static void designatedVariables(const Expr *Value, bool bPlace,
     returnedValues(Operator, Returned);
     for (const Expr *Each : Returned)
       Search.follow(Each, Operator->getReturnType()->isReferenceType(), &Inner,
-                    Out, bUntold);
+                    Into);
     if (Returned.empty())
       Untold();
     return;
@@ -3194,7 +3211,7 @@ static void designatedVariables(const Expr *Value, bool bPlace,
   const bool bReference = Variable->getType()->isReferenceType();
   const bool bPointer = Variable->getType()->isPointerType();
   if (bPlace && !bReference) {
-    Asked.Places.insert(Variable);
+    CDesignationSearch::add(Variable, Into.Places);
     return Add(Variable);
   }
   if (!bPlace && !bPointer && !bReference)
@@ -3207,13 +3224,13 @@ static void designatedVariables(const Expr *Value, bool bPlace,
   if (Parameter && !(Of && Of->getParent()->isLambda() &&
                      closureInPlace(Of->getParent(), Context))) {
     if (bPointer || (bReference && !bPlace))
-      Asked.PointedTo.insert(Variable);
+      CDesignationSearch::add(Variable, Into.PointedTo);
     return Add(Variable);
   }
   if (Parameter && Through && Through->Site) {
     // (Of the call asked about, what that gives.)
     if (const Expr *Given = argumentOf(*Through, Parameter))
-      return Search.follow(Given, bReference && bPlace, nullptr, Out, bUntold);
+      return Search.follow(Given, bReference && bPlace, nullptr, Into);
     return Untold();
   }
   llvm::SmallVector<const Expr *, 4> Values;
@@ -3222,20 +3239,19 @@ static void designatedVariables(const Expr *Value, bool bPlace,
   if (Values.empty())
     Untold();
   for (const Expr *Each : Values)
-    Search.follow(Each, bReference && bPlace, nullptr, Out, bUntold);
+    Search.follow(Each, bReference && bPlace, nullptr, Into);
 }
 
 void CDesignationSearch::follow(const Expr *Value, bool bPlace,
                                 const CClosureCall *Through,
-                                llvm::SmallVectorImpl<const VarDecl *> &Out,
-                                bool &bUntold) {
+                                CDesignations::CAnswer &Into) {
   if (!Value)
     return;
   const CDesignations::CKey Key{{Value, bPlace},
                                 Through ? Through->Site : nullptr};
   if (const CDesignations::CAnswer *Known = known(Key)) {
     s_bRestsOnLowering |= Known->bRestsOnLowering;
-    return join(*Known, Out, bUntold);
+    return join(*Known, Into);
   }
   if (const auto Found = Open.find(Key); Found != Open.end()) {
     nLowest = std::min(nLowest, Found->second);
@@ -3247,11 +3263,10 @@ void CDesignationSearch::follow(const Expr *Value, bool bPlace,
   const unsigned nOuter = std::exchange(nLowest, Own);
   const bool bOuter = std::exchange(s_bRestsOnLowering, false);
   auto Answer = std::make_shared<CDesignations::CAnswer>();
-  designatedVariables(Value, bPlace, Context, Answer->Variables, Through, *this,
-                      Answer->bUntold);
+  designatedVariables(Value, bPlace, Context, Through, *this, *Answer);
   Answer->bRestsOnLowering = s_bRestsOnLowering;
   s_bRestsOnLowering |= bOuter;
-  join(*Answer, Out, bUntold);
+  join(*Answer, Into);
   if (nLowest < Own) {
     nLowest = std::min(nLowest, nOuter);
     return;
@@ -3267,17 +3282,21 @@ void CDesignationSearch::follow(const Expr *Value, bool bPlace,
 
 void designatedVariables(const Expr *Value, bool bPlace, ASTContext &Context,
                          llvm::SmallVectorImpl<const VarDecl *> &Out,
-                         bool *pUntold) {
+                         bool *pUntold,
+                         llvm::SmallPtrSetImpl<const VarDecl *> *pPointedTo,
+                         bool *pPart) {
   CDesignationSearch Search(Context);
-  bool bUntold = false;
-  Search.follow(Value, bPlace, nullptr, Out, bUntold);
+  CDesignations::CAnswer Answer;
+  Search.follow(Value, bPlace, nullptr, Answer);
+  for (const VarDecl *Each : Answer.Variables)
+    CDesignationSearch::add(Each, Out);
   if (pUntold)
-    *pUntold = bUntold;
+    *pUntold = Answer.bUntold;
   if (pPart)
-    *pPart = Asked.bPart;
+    *pPart = Answer.bPart;
   if (pPointedTo)
-    for (const VarDecl *Each : Asked.PointedTo)
-      if (!Asked.Places.contains(Each))
+    for (const VarDecl *Each : Answer.PointedTo)
+      if (!llvm::is_contained(Answer.Places, Each))
         pPointedTo->insert(Each);
 }
 
