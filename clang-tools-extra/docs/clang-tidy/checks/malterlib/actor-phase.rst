@@ -1653,9 +1653,32 @@ reference parameter too, of a free function that is given a container, as the
 ``begin`` and ``end`` of a range loop are: the call is then judged as one of a
 member function of that container that is declared so, for whether what the
 container keeps stays in it. It isn't read on a parameter by value or by a
-pointer. The body of the function isn't checked against the word yet: one that
-removes, adds or moves out an entry isn't reported, nor is what follows from it
-at its calls. A const member function keeps
+pointer. The body of a function whose parameter, a reference
+or a pointer, is declared so is held to the word: in it the container is a
+collection that never loses entries, in no phase, and it gets none either
+(``operator []`` of a map adds what it doesn't find: look it up by
+``f_FindEqual``). And nothing that an entry holds is copied or moved out, nor its
+address, when that can hold or lead to something: a pointer, a view, a function
+object, an owner, a number that an address fits in; not a smaller number or a
+text. It may go into the function's own result, and to what the function is given
+and declares to run, in place or before its completion. An entry given
+changeably to a function that declares nothing, or an entry's own function that
+isn't const, can hand it on. A closure that is dispatched stays when it is awaited
+in its full expression, or by a guard, in a function that runs to completion; a
+join by another way can't be told, and needs ``DMibUnverified`` with the reason
+beside it. A member function declared so isn't held to it yet.
+
+.. code-block:: c++
+
+  void fg_Count(DMibKeepsEntries TCMap<CKey, CItem> &_Items)
+  {
+    for (auto &Item : _Items)
+      g_nTotal += Item.m_nCount; // fine: a number
+    g_Last = *_Items.f_FindEqual(Key); // reported: copied out
+    _Items[Key]; // reported: it can add one
+  }
+
+A const member function keeps
 entries unless declared otherwise; a non-const one that neither a declaration nor
 a list classifies needs authority, also on a listed container (declare it or
 list it). A helper declares what it does to what a

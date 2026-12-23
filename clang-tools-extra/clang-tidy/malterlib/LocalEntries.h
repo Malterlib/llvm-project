@@ -123,8 +123,14 @@ bool localRemovesParameter(const FunctionDecl *Callee, unsigned iParameter);
 
 /// Whether parameter \p iParameter of \p Callee is declared to keep every entry
 /// of the collection it is given where it is (`DMibKeepsEntries`). The
-/// function's body isn't checked against that yet.
+/// function's body is held to it (localKeptByWord).
 bool localKeepsParameter(const FunctionDecl *Callee, unsigned iParameter);
+
+/// Whether \p D is a parameter declared so whose function's body is held to it:
+/// of a container, by a reference or a pointer. In that body it is a collection
+/// that never loses entries (localEntriesPhases), and none is added to it or
+/// copied out of it either.
+bool localKeptByWord(const Decl *D);
 
 /// What a function's declaration says it does to what one of its parameters
 /// designates (or, of a member function declared so, its object): ends it

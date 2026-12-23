@@ -26127,6 +26127,29 @@ void CVerification::localUsesDecided() {
     (*LocalFound)[{Block, Index}].push_back(
         {At, IR.Blocks[Block].Instructions[Index].Anchor, Declared, Text});
   };
+  // What a container's entries hold, of a parameter declared to keep them (R259,
+  // R271): each use of it that lets some out.
+  if (const auto *Function = dyn_cast_or_null<FunctionDecl>(IR.Owner);
+      Function && IR.Kind == ERootKind::Function && Function->getBody())
+    for (const ParmVarDecl *Parameter : Function->parameters()) {
+      if (!localKeptByWord(Parameter))
+        continue;
+      const auto First = llvm::find_if(IR.Blocks, [](const CBlock &Each) {
+        return !Each.Instructions.empty();
+      });
+      if (First == IR.Blocks.end())
+        continue;
+      llvm::SmallVector<const DeclRefExpr *, 4> Out;
+      usesThatGiveOut(Parameter, Context, Out);
+      for (const DeclRefExpr *Each : Out)
+        Record(static_cast<unsigned>(First - IR.Blocks.begin()), 0, Each,
+               Parameter,
+               localWhat(Parameter, 0) +
+                   ", which says too that nothing an entry holds is copied or "
+                   "moved out, but it can get out by this use; give it only as "
+                   "this function's own result, or to what it is given to run in "
+                   "place or before its completion (names rule N1g)");
+    }
   auto RootName = [](ELocalRoot Root) {
     switch (Root) {
     case ELocalRoot::This:
@@ -26758,6 +26781,20 @@ void CVerification::localUsesDecided() {
     const bool bCollection = View.Kind == ELocalKind::Object ||
                              View.Kind == ELocalKind::Pointer;
     auto What = [&]() { return localWhat(View.Declared, View.Phases); };
+    // (Of a parameter declared to keep its entries: no phase can answer it.)
+    const bool bByWord = localKeptByWord(View.Declared);
+    auto Said = [&](std::string Text) {
+      if (bByWord)
+        for (const auto &[Phase, Word] :
+             {std::pair<llvm::StringRef, llvm::StringRef>{
+                  " without the authority of those phases on its own object", ""},
+              {"doesn't declare it DMibActorEntries; declare it, or",
+               "doesn't declare that it keeps them; declare it "
+               "DMibKeepsEntries, or"}})
+          if (const size_t At = Text.find(Phase.str()); At != std::string::npos)
+            Text.replace(At, Phase.size(), Word.str());
+      return Text;
+    };
     auto With = [&](ELocalKind Kind) {
       CLocalView Other = View;
       Other.Kind = Kind;
@@ -26845,7 +26882,7 @@ void CVerification::localUsesDecided() {
       Cleared(Where);
       if (View.bClearedOnly)
         return;
-      Record(Block, Index, Where, View.Declared, What() + ", but " + Text);
+      Record(Block, Index, Where, View.Declared, What() + ", but " + Said(Text));
     };
     auto NeedsAuthority = [&](const Stmt *Where, const std::string &How,
                               llvm::StringRef Arm) {
@@ -26856,10 +26893,10 @@ void CVerification::localUsesDecided() {
       if (const char *Reason = localAuthority(Made, View))
         return Trace(Where, (Arm + " allowed " + Reason).str());
       Record(Block, Index, Where, View.Declared,
-             What() + ", but it " + How +
-                 " here without the authority of those phases on its own "
-                 "object (names rule " +
-                 Arm.str() + ")");
+             What() + ", but it " +
+                 Said(How + " here without the authority of those phases on its "
+                            "own object (names rule " +
+                      Arm.str() + ")"));
     };
     // Whether the view is a name on the other side of a crossing into or out
     // of a closure in place, by the bindings its body is judged with
@@ -26933,6 +26970,11 @@ void CVerification::localUsesDecided() {
         Cleared(Where);
         return Trace(Where, "N1d allowed declared-receiver");
       }
+      // (What a function declared to keep the entries gives is its result.)
+      if (const auto *Gives = dyn_cast_or_null<FunctionDecl>(Receiver);
+          bByWord && Gives &&
+          Gives == dyn_cast<FunctionDecl>(View.Declared->getDeclContext()))
+        return;
       // A parameter or the result of a closure that runs in place: a local
       // alias, a value of the body (D2, D9); its uses are judged in its body
       // as the name it is given.
@@ -27549,6 +27591,18 @@ void CVerification::localUsesDecided() {
         case EListEffect::Copies:
         case EListEffect::MakesIterator:
         case EListEffect::MakesView:
+          // (Declared to keep its entries it gets none either; `operator []` of
+          // a map adds what it doesn't find.)
+          if (bByWord && !Method->isConst() &&
+              (Effect.Effect == EListEffect::Adds ||
+               (Effect.Effect == EListEffect::Lookup &&
+                isLookupOperator(Method->getOverloadedOperator()) &&
+                ownerKindOf(Collection, Context) != EOwnerKind::Buffer)))
+            Record(Block, Index, Made.Source, View.Declared,
+                   What() + ", but it can get one more by '" +
+                       Method->getNameAsString() +
+                       "' here; look it up by a function that adds none, or "
+                       "declare it DMibAddsEntry (names rule N1a)");
           // A reference to the iterator or view itself: it.
           if (View.Kind == ELocalKind::Handle && Made.Result) {
             const QualType Result = Method->getReturnType();
@@ -27863,7 +27917,8 @@ void CVerification::localUsesDecided() {
       // a phase function, which may act on it in that phase: the caller's
       // own object (D6). (Undeclared: a boundary, below; and judged by its
       // type at the call.)
-      if (!bActor && contextPhases(Target) && localEntriesPhases(Parameter)) {
+      if (!bActor && contextPhases(Target) && localEntriesPhases(Parameter) &&
+          !localKeptByWord(Parameter)) {
         D6Judged.insert({&Made, Position});
         if (View.bClearedOnly || OwnForPhaseCall(View.Root, View.Through)) {
           // (The phase function's removals through its parameter aren't
@@ -27963,6 +28018,10 @@ void CVerification::localUsesDecided() {
         break;
       }
       const auto *Function = dyn_cast_or_null<FunctionDecl>(IR.Owner);
+      // (What a function declared to keep the entries gives is its result.)
+      if (bByWord && Function &&
+          View.Declared->getDeclContext() == Function)
+        break;
       const QualType Result =
           Function ? Function->getReturnType() : QualType();
       // By value or as a const view: a copy or a read.

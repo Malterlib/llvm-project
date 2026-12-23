@@ -36,10 +36,32 @@ const AnnotateAttr *localAnnotation(const Decl *D, llvm::StringRef Name) {
   return nullptr;
 }
 
+bool localKeptByWord(const Decl *D) {
+  const auto *Parameter = dyn_cast_or_null<ParmVarDecl>(D);
+  const auto *Function =
+      Parameter ? dyn_cast<FunctionDecl>(Parameter->getDeclContext()) : nullptr;
+  if (!Function || Function->isDependentContext() ||
+      Parameter->getFunctionScopeIndex() >= Function->getNumParams() ||
+      !localKeepsParameter(Function, Parameter->getFunctionScopeIndex()) ||
+      unverifiedFunction(Function))
+    return false;
+  QualType Type = Parameter->getType();
+  if (!Type->isReferenceType() && !Type->isPointerType())
+    return false;
+  Type = Type->getPointeeType();
+  return !Type->isDependentType() && Type->getAsCXXRecordDecl() &&
+         (localAnnotatedContainer(Type->getAsCXXRecordDecl()).first ||
+          isListedContainer(Type.getUnqualifiedType(),
+                            Parameter->getASTContext()));
+}
+
 std::optional<unsigned> localEntriesPhases(const Decl *D) {
   if (const std::optional<unsigned> Phases =
           annotatedPhases(D, AnnotationActorEntries))
     return Phases;
+  // (No phase: nothing has authority to take an entry out of it.)
+  if (localKeptByWord(D))
+    return 0u;
   // A member of a container that declares its element by annotation (not
   // one the lists name): from the annotation itself.
   const AnnotateAttr *Attribute = localAnnotation(D, AnnotationActorEntries);
@@ -502,6 +524,9 @@ bool localBytesFunction(const FunctionDecl *Callee) {
 
 std::string localWhat(const NamedDecl *Declared, unsigned Phases) {
   const unsigned EntryPhases = Phases & ~ActorPhase_Owner;
+  if (localKeptByWord(Declared))
+    return "'" + Declared->getNameAsString() +
+           "' is declared to keep its entries where they are (DMibKeepsEntries)";
   return "'" + Declared->getNameAsString() + "'" +
          (EntryPhases ? " is declared to lose entries only in " +
                             phaseNames(EntryPhases)

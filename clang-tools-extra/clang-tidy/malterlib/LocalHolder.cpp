@@ -18,6 +18,7 @@
 #include "NamingUtils.h"
 #include "OncePerTypeVisitor.h"
 #include "StorageModel.h"
+#include "RunsToCompletion.h"
 #include "clang/AST/ParentMap.h"
 #include "clang/AST/ExprCXX.h"
 #include "clang/AST/ParentMapContext.h"
@@ -591,6 +592,10 @@ struct CHolderWalk {
   /// Whether a part of the holder that is given out leaves too, not only what
   /// the holder holds (usesThatLeave).
   bool bPartsToo = false;
+  /// The function that declares that the holder, a parameter of it, keeps its
+  /// entries (usesThatGiveOut), or null: what an entry holds may go into the
+  /// function's own result, and to what it is given to run.
+  const FunctionDecl *KeepsOf = nullptr;
   /// Whether what is followed left by a use that is over when it returns
   /// (over): the only one that counts for nothing before Since.
   bool bOver = false;
@@ -617,6 +622,15 @@ struct CHolderWalk {
       const EOwnerKind Kind = ownerKindOf(Type.getNonReferenceType(), Context);
       return Kind == EOwnerKind::Shared || Kind == EOwnerKind::SharedBuffer ||
              Kind == EOwnerKind::Unique || Kind == EOwnerKind::Buffer;
+    }
+    // (R271: also a number that an address fits in, R240 (a).)
+    if (KeepsOf) {
+      const QualType Of(
+          Type.getNonReferenceType()->getBaseElementTypeUnsafe(), 0);
+      if (Of->isIntegralOrEnumerationType() && !Of->isBooleanType() &&
+          !Of->isIncompleteType() &&
+          Context.getTypeSize(Of) >= Context.getTypeSize(Context.VoidPtrTy))
+        return true;
     }
     if (Holds == EHolds::Parts)
       return !isIndependentType(Type.getNonReferenceType(), Context);
@@ -679,10 +693,10 @@ struct CHolderWalk {
           bodyCache<CLocalHolders>(Context).InBlocks.contains(Name))
         return false;
       const unsigned iHolds = static_cast<unsigned>(Holds);
-      if (bOwnName &&
+      if (bOwnName && !KeepsOf &&
           bodyCache<CLocalHolders>(Context).Harmless[iHolds].contains(Name))
         return true;
-      if (bOwnName && !CopiedInto &&
+      if (bOwnName && !CopiedInto && !KeepsOf &&
           bodyCache<CLocalHolders>(Context).OverOnly[iHolds].contains(Name)) {
         bConditional = true;
         return beforeGiven(Name);
@@ -699,12 +713,12 @@ struct CHolderWalk {
       if (stays(Name, What)) {
         bOver = false;
         // (What is asked of a container isn't told of any holder.)
-        if (bOwnName && !bConditional && !Linked)
+        if (bOwnName && !bConditional && !Linked && !KeepsOf)
           bodyCache<CLocalHolders>(Context).Harmless[iHolds].insert(Name);
         bConditional |= bOuterConditional;
         return true;
       }
-      if (bOwnName && bOver && !bConditional && !CopiedInto)
+      if (bOwnName && bOver && !bConditional && !CopiedInto && !KeepsOf)
         bodyCache<CLocalHolders>(Context).OverOnly[iHolds].insert(Name);
       bConditional = true;
       const bool bBefore = bOver && beforeGiven(Name);
@@ -876,6 +890,10 @@ struct CHolderWalk {
     }
     // (A pointer variable too, given another address.)
     const VarDecl *Local = objectNamedBy(Into, Context);
+    // (Into another entry of what keeps its entries: a pointer to that one names
+    // other content then.)
+    if (KeepsOf && Local == Holder)
+      return false;
     return Local && (Local == Holder || variableStays(Local, What));
   }
 
@@ -2556,6 +2574,22 @@ struct CHolderWalk {
         !Method->isCopyAssignmentOperator() &&
         !Method->isMoveAssignmentOperator() && OwnedObject() && !OnlyPutsInto())
       return false;
+    // (An entry's own function that can change it, and declares nothing, can hand
+    // on what it holds: as one that is given the entry changeably. Not one of
+    // the container, or of an iterator of it: what those do is declared or
+    // listed, and asked by the names rule.)
+    if (const auto *Method = dyn_cast_or_null<CXXMethodDecl>(Callee);
+        KeepsOf && Given == EGiven::CalledOn && Method && !Method->isConst() &&
+        Method->isUserProvided() && !isa<CXXDestructorDecl>(Method) &&
+        !Method->getParent()->isLambda() &&
+        !flow::localAnnotatedContainer(Method->getParent()).first &&
+        !isListedContainer(Context.getCanonicalTagType(Method->getParent()),
+                           Context) &&
+        !wholeHolder(Operands[iOperand]) &&
+        carries(Operands[iOperand]->getType()->isPointerType()
+                    ? Operands[iOperand]->getType()->getPointeeType()
+                    : Operands[iOperand]->getType()))
+      return false;
     switch (Given) {
     case EGiven::RunInPlace:
     case EGiven::ValueKept:
@@ -2568,7 +2602,7 @@ struct CHolderWalk {
     case EGiven::Changeable:
       // (To a member function of the holder itself, beside which it was given
       // what the holder holds: back into it.)
-      if (bObjectFirst && What == EWhat::Content &&
+      if (bObjectFirst && What == EWhat::Content && !KeepsOf &&
           objectNamedBy(Operands[0], Context) == Holder)
         return true;
       // (What a function that declares nothing does with an element that it can
@@ -2717,15 +2751,73 @@ struct CHolderWalk {
       if (!variableStays(Variable, What))
         return false;
       // (An init capture: the closure holds it.)
-      if (Variable->isInitCapture() && What == EWhat::Content)
+      if (Variable->isInitCapture() && (What == EWhat::Content || KeepsOf))
         for (const DynTypedNode &Each : parentsOf(Context, *Variable))
           if (const auto *Lambda = Each.get<LambdaExpr>();
-              Lambda && !stays(Lambda, EWhat::Content))
+              Lambda && !closureStays(Lambda))
             return false;
       return true;
     }
     return !carries(Variable->getType()) ||
            variableStays(Variable, EWhat::Content);
+  }
+
+  /// Whether a closure that holds something of the holder stays, by where it
+  /// goes; or, of what is declared to keep its entries, by being joined before
+  /// the function ends: dispatched in one that runs to completion, and awaited in
+  /// its full expression or by a guard (lambdaJoin). What it does with what it
+  /// holds is asked of its names.
+  bool closureStays(const LambdaExpr *Lambda) {
+    bool bAbortable = false;
+    if (KeepsOf && inRunsToCompletionContext(Lambda, Context) &&
+        lambdaJoin(Lambda, Context, &bAbortable) && !bAbortable)
+      return true;
+    return stays(Lambda, EWhat::Content);
+  }
+
+  /// Whether \p Return gives the result of the function that is walked, not of a
+  /// closure in it.
+  bool ownResult(const Stmt *Return) const {
+    DynTypedNode Node = DynTypedNode::create(*Return);
+    for (int Depth = 0; Depth < 4096; ++Depth) {
+      const auto Parents = parentsOf(Context, Node);
+      if (Parents.empty())
+        return false;
+      Node = Parents[0];
+      if (Node.get<LambdaExpr>())
+        return false;
+      if (const auto *Of = Node.get<FunctionDecl>())
+        return !(isa<CXXMethodDecl>(Of) &&
+                 cast<CXXMethodDecl>(Of)->getParent()->isLambda());
+    }
+    return false;
+  }
+
+  /// Whether \p Call calls what the function that declares the word is given to
+  /// run, in place or before its completion.
+  bool runsOwnGiven(const CallExpr *Call) const {
+    const auto *Operator = dyn_cast<CXXOperatorCallExpr>(Call);
+    const Expr *Called =
+        Operator && Operator->getOperator() == OO_Call && Call->getNumArgs() > 0
+            ? Call->getArg(0)
+            : Call->getCallee();
+    for (int Depth = 0; Called && Depth < 8; ++Depth) {
+      Called = withoutKeeping(Called);
+      const auto *Moved = dyn_cast_or_null<CallExpr>(Called);
+      if (!Moved || !isRecognisedMoveOrForward(Moved) ||
+          Moved->getNumArgs() != 1)
+        break;
+      Called = Moved->getArg(0);
+    }
+    const auto *Named = dyn_cast_or_null<DeclRefExpr>(Called);
+    const auto *Given =
+        Named ? dyn_cast<ParmVarDecl>(Named->getDecl()) : nullptr;
+    if (!Given || Given->getDeclContext() != KeepsOf)
+      return false;
+    const unsigned i = Given->getFunctionScopeIndex();
+    return runsInPlaceParameter(KeepsOf, i) ||
+           runsBeforeCompletionParameter(KeepsOf, i) ||
+           runsToCompletionParameter(KeepsOf, i);
   }
 
   bool staysIn(const Stmt *Parent, const Expr *E, EWhat What) {
@@ -2737,6 +2829,8 @@ struct CHolderWalk {
           return true;
         [[fallthrough]];
       case Stmt::CoreturnStmtClass:
+        if (KeepsOf && ownResult(Parent))
+          return true;
         return What != EWhat::Holding && !carries(E->getType()) &&
                !E->isGLValue();
       case Stmt::CompoundStmtClass: {
@@ -2944,7 +3038,7 @@ struct CHolderWalk {
       // the closure holds it.
       // (A closure that refers to a part carries it where it goes.)
       if (What != EWhat::Content)
-        return Holds != EHolds::Parts || stays(Above, EWhat::Content);
+        return Holds != EHolds::Parts || closureStays(cast<LambdaExpr>(Above));
       const auto *Lambda = cast<LambdaExpr>(Above);
       auto Init = Lambda->capture_init_begin();
       for (const LambdaCapture &Capture : Lambda->captures()) {
@@ -3037,6 +3131,8 @@ struct CHolderWalk {
         return false;
       return givenStays(Call, Method, nullptr, Operands, 0, true, What);
     }
+    if (KeepsOf && runsOwnGiven(Call))
+      return true;
     const FunctionDecl *Callee = Call->getDirectCallee();
     if (isRecognisedMoveOrForward(Call)) {
       if (What == EWhat::Object && Call->isXValue() && wholeHolder(E))
@@ -3100,6 +3196,9 @@ struct CHolderWalk {
                : What == EWhat::Address && keepsArgument(Method, 0) &&
                      linkedInto(Operands[0])))
         return ResultStays(EWhat::Content);
+      // (Of an entry that leads nowhere, a text: R271.)
+      if (KeepsOf && bCopy && !wholeHolder(E) && !carries(E->getType()))
+        return true;
 
       if (What != EWhat::Content && !bCopy &&
           (What != EWhat::Object || !keepsValueOf(Method, 0)))
@@ -3536,6 +3635,26 @@ void usesThatLeave(const ParmVarDecl *Parameter, ASTContext &Context,
     CHolderWalk Walk{Context, Parameter, EHolds::Kept, pNames,
                      functionAround(Parameter->getDeclContext())};
     Walk.bPartsToo = true;
+    if (!Walk.stays(Name, Parameter->getType()->isPointerType()
+                              ? CHolderWalk::EWhat::Address
+                              : CHolderWalk::EWhat::Object))
+      Out.push_back(Name);
+  }
+}
+
+void usesThatGiveOut(const ParmVarDecl *Parameter, ASTContext &Context,
+                     llvm::SmallVectorImpl<const DeclRefExpr *> &Out) {
+  const auto pNames = namesAround(Parameter, Context);
+  if (!pNames)
+    return;
+  const auto It = pNames->find(Parameter);
+  if (It == pNames->end())
+    return;
+  TraversalKindScope AsIs(Context, TK_AsIs);
+  for (const DeclRefExpr *Name : It->second) {
+    CHolderWalk Walk{Context, Parameter, EHolds::Parts, pNames,
+                     functionAround(Parameter->getDeclContext())};
+    Walk.KeepsOf = dyn_cast<FunctionDecl>(Parameter->getDeclContext());
     if (!Walk.stays(Name, Parameter->getType()->isPointerType()
                               ? CHolderWalk::EWhat::Address
                               : CHolderWalk::EWhat::Object))

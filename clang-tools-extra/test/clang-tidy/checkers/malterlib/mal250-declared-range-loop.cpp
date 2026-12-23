@@ -102,10 +102,14 @@ void c03() { CState s; V v; v.f_Insert([&s] { s.f_Use(); }); fg_ByPointer(&v); }
 // CHECK-MESSAGES: :[[@LINE-1]]:42: warning: 's' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a{{.*}}
 void c04() { CState s; V v; v.f_Insert([&s] { s.f_Use(); }); fg_ByPointerUndeclared(&v); } // pinned, reported: by a pointer, not declared
 // CHECK-MESSAGES: :[[@LINE-1]]:42: warning: 's' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a{{.*}}
-// The declarations of these are wrong: the body is not checked against the word yet: R256. Pinned as silent, the bodies and the calls.
-void fg_Clears(DMibKeepsEntries V &_c) { _c.f_Clear(); } // pinned, wrong declaration, silent: removes
-void fg_Adds(DMibKeepsEntries V &_c) { _c.f_Insert(); } // pinned, wrong declaration, silent: adds
-void fg_Moves(DMibKeepsEntries V &_c) { g_v = static_cast<V &&>(_c); } // pinned, wrong declaration, silent: moves all of them out
+// The declarations of these are wrong, which is reported in their bodies (R256's body check). Their calls go by the word.
+void fg_Clears(DMibKeepsEntries V &_c) { _c.f_Clear(); } // W wrong declaration: removes
+// CHECK-MESSAGES: :[[@LINE-1]]:42: warning: '_c' is declared to keep its entries where they are (DMibKeepsEntries), but it loses or moves entries by 'f_Clear' here (names rule N1a) [ma{{.*}}
+void fg_Adds(DMibKeepsEntries V &_c) { _c.f_Insert(); } // W wrong declaration: adds
+// CHECK-MESSAGES: :[[@LINE-1]]:40: warning: '_c' is declared to keep its entries where they are (DMibKeepsEntries), but it loses or moves entries by 'f_Insert' here (names rule N1a) [m{{.*}}
+void fg_Moves(DMibKeepsEntries V &_c) { g_v = static_cast<V &&>(_c); } // W wrong declaration: moves all of them out
+// CHECK-MESSAGES: :[[@LINE-1]]:41: warning: '_c' is declared to keep its entries where they are (DMibKeepsEntries), but it is moved from here (names rule N1e) [malterlib-actor-phase]{{.*}}
+// CHECK-MESSAGES: :[[@LINE-2]]:65: warning: '_c' is declared to keep its entries where they are (DMibKeepsEntries), which says too that nothing an entry holds is copied or moved out, b{{.*}}
 void d01() { CState s; V v; v.f_Insert([&s] { s.f_Use(); }); fg_Clears(v); } // pinned, silent: given to the one that removes (reported as on the pushed head until 7.2.1g: R248)
 // CHECK-MESSAGES: :[[@LINE-1]]:42: warning: 's' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that c{{.*}}
 void d02() { CState s; V v; v.f_Insert([&s] { s.f_Use(); }); fg_Adds(v); } // pinned, silent: to the one that adds (reported as on the pushed head until 7.2.1g: R248)

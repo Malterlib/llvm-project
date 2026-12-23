@@ -146,6 +146,14 @@ bool changeableHolder(const ParmVarDecl *Parameter, ASTContext &Context);
 void usesThatLeave(const ParmVarDecl *Parameter, ASTContext &Context,
                    llvm::SmallVectorImpl<const DeclRefExpr *> &Out);
 
+/// The names of the container parameter \p Parameter, declared to keep its
+/// entries (DMibKeepsEntries), whose use lets out what can hold or lead to
+/// something (R271) of an entry, or the address of one: but into the function's
+/// own result, or to what the function is given to run in place or before its
+/// completion (R259, R260).
+void usesThatGiveOut(const ParmVarDecl *Parameter, ASTContext &Context,
+                     llvm::SmallVectorImpl<const DeclRefExpr *> &Out);
+
 /// Whether the local pointer \p Holder, declared outside the full expression
 /// \p Expression, is only assigned and read, and only in that expression: what
 /// it is given there isn't read after it. False for any other local, and when
