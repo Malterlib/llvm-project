@@ -13564,9 +13564,10 @@ static const VarDecl *elementOfLocal(const Expr *Element) {
 }
 
 /// Whether an object of \p Type can give out a callable stored in it when it
-/// ends: it, or what it holds by value or as a collection's element, has a
-/// destructor of its own and can hold one. Not a listed container itself, nor a
-/// function type of the configuration, which only end what they hold.
+/// ends: it, or what it holds by value or as a container's element, has a
+/// destructor of its own, whether or not it shows what it holds. What can't is
+/// a closed list: a container and a function type of the configuration, which
+/// only end what they hold.
 static bool endsWithCallable(QualType Type, const ASTContext &Context) {
   llvm::SmallVector<StringRef, 8> Functions;
   for (const StringRef Each : vocabulary().SynchronousFunctionTypes.names())
@@ -13579,8 +13580,7 @@ static bool endsWithCallable(QualType Type, const ASTContext &Context) {
         Context.getBaseElementType(Work.pop_back_val()).getCanonicalType();
     const CXXRecordDecl *Class = Each->getAsCXXRecordDecl();
     if (!Class || !Seen.insert(Class->getCanonicalDecl()).second ||
-        matchesTypeName(Each, Functions, Context) ||
-        !holdsCallableAnywhere(Each, Context))
+        matchesTypeName(Each, Functions, Context))
       continue;
     if (!Class->hasDefinition())
       return true;
@@ -13891,26 +13891,65 @@ static CHeldFunctionUse heldFunctionUse(const Expr *Name, ASTContext &Context) {
   return Kept;
 }
 
+/// The variables and bindings that an expression names.
+struct CNamedInValue : TCVisitOnce<CNamedInValue> {
+  llvm::SmallVector<const ValueDecl *, 4> Named;
+  bool VisitDeclRefExpr(DeclRefExpr *E) {
+    if (isa<VarDecl, BindingDecl>(E->getDecl()))
+      Named.push_back(E->getDecl());
+    return true;
+  }
+};
+
+/// Whether \p Lambda captures something of the body it is written in, or of one
+/// around that which runs it as its own: the body of a closure called where it
+/// is written is part of the body around it. Of an init capture, what its
+/// initializer names; yes when that names nothing.
+static bool capturesOfBodyAround(const LambdaExpr *Lambda,
+                                 ASTContext &Context) {
+  llvm::SmallPtrSet<const DeclContext *, 4> Bodies;
+  const DeclContext *Body = Lambda->getLambdaClass()->getDeclContext();
+  while (Body && Bodies.insert(Body).second) {
+    const auto *Operator = dyn_cast<CXXMethodDecl>(Body);
+    if (!Operator || !Operator->getParent()->isLambda() ||
+        !inPlaceOperator(lambdaOfClosure(Operator->getParent(), Context),
+                         Context))
+      break;
+    Body = Operator->getParent()->getDeclContext();
+  }
+  auto OfBody = [&](const ValueDecl *Each) {
+    return Bodies.contains(Each->getDeclContext());
+  };
+  return llvm::any_of(Lambda->captures(), [&](const LambdaCapture &Each) {
+    if (!Each.capturesVariable())
+      return false;
+    const ValueDecl *Captured = Each.getCapturedVar();
+    if (!Lambda->isInitCapture(&Each))
+      return OfBody(Captured);
+    const auto *Made = dyn_cast<VarDecl>(Captured);
+    CNamedInValue Names;
+    if (Made && Made->getInit())
+      Names.TraverseStmt(const_cast<Expr *>(Made->getInit()));
+    return Names.Named.empty() || llvm::any_of(Names.Named, OfBody);
+  });
+}
+
 /// Whether the closure \p Lambda, written as the argument of \p Call for its
 /// parameter \p iParameter, a reference declared DMibReturnsPart() or
 /// DMibForwardsArgument, leaves, whatever is done with the result (R252): that
 /// the callee keeps it isn't verified for every such parameter yet, and is
 /// judged here, where the closure captures something of the body it is written
-/// in. ONE condition, to be taken out when the callee's body answers (7.2.1f).
+/// in (capturesOfBodyAround; not one written in a closure that is called later:
+/// R262). ONE condition, to be taken out when the callee's body answers
+/// (7.2.1f).
 static bool judgedWhereGiven(const LambdaExpr *Lambda, const CallExpr *Call,
-                             unsigned iParameter) {
+                             unsigned iParameter, ASTContext &Context) {
   const FunctionDecl *Callee = Call->getDirectCallee();
-  if (!vocabulary().KeptConstParameters || !Callee ||
-      iParameter >= Callee->getNumParams() ||
-      !Callee->getParamDecl(iParameter)->getType()->isReferenceType() ||
-      !resultRefersToParameter(Callee, iParameter))
-    return false;
-  const DeclContext *Body = Lambda->getLambdaClass()->getDeclContext();
-  return llvm::any_of(Lambda->captures(), [&](const LambdaCapture &Each) {
-    return Each.capturesVariable() &&
-           (Lambda->isInitCapture(&Each) ||
-            Each.getCapturedVar()->getDeclContext() == Body);
-  });
+  return vocabulary().KeptConstParameters && Callee &&
+         iParameter < Callee->getNumParams() &&
+         Callee->getParamDecl(iParameter)->getType()->isReferenceType() &&
+         resultRefersToParameter(Callee, iParameter) &&
+         capturesOfBodyAround(Lambda, Context);
 }
 
 /// How \p Lambda's closure object is held where it is made, and the local
@@ -13972,7 +14011,7 @@ inPlaceHolder(const LambdaExpr *Lambda, ASTContext &Context) {
                       ? EInPlaceHolder::GivenInPlace
                   : resultRefersToParameter(Callee, k - Offset) &&
                           resultStaysLocal(Call, Context) &&
-                          !judgedWhereGiven(Lambda, Call, k - Offset)
+                          !judgedWhereGiven(Lambda, Call, k - Offset, Context)
                       ? EInPlaceHolder::GivenInPlace
                   : calleeClosureParameter(Lambda, Context)
                       ? EInPlaceHolder::GivenToClosure

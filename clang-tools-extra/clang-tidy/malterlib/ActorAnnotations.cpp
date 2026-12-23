@@ -1070,6 +1070,8 @@ bool resultRefersToParameter(const FunctionDecl *Function,
 }
 
 bool onlyGivenBack(const FunctionDecl *Function, unsigned iParameter) {
+  // (Of the function's own words these are all that say it keeps or runs what
+  // it is given: a new one has to be asked here too.)
   if (!resultRefersToParameter(Function, iParameter) ||
       keepsArgument(Function, iParameter) || keepsGivenFunction(Function) ||
       runsGivenFunction(Function))
