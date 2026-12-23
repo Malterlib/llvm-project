@@ -35,14 +35,20 @@ struct SGr { CC m_P; DMibReturnsPart() CC &f_GP(); DMibReturnsPart() CC *f_GPp()
 // a function of the local given the copy
 struct Sz0 { void *m_p; ~Sz0(); void f_Set(K CFn const &_f); template <typename F> void f_It(K F &&_f) { m_p = new CFn(_f); } CFn &f_G(); DMibReturnsPart() CFn &f_GP(); }; struct Sz1 { Sz0 m_v; }; struct Sz2 { CFn *m_p; ~Sz2(); void f_Set(K CFn const &_f); }; struct Sz3 { alignas(8) char m_b[32]; ~Sz3(); void f_Set(K CFn const &_f); }; struct Sz5; struct Sz4 { Sz5 *m_p; ~Sz4(); void f_Set(K CFn const &_f); };
 template <typename T> struct Tz3 { Tz3(); ~Tz3(); DMibReturnsPart() T &operator [] (int); void f_Insert(K T const &_v); T *m_p; }; using NMib::NContainer::TCVector;
-void a01() { CLock L; Sz0 B[2]; B[0].f_Set(USE); } // not told here: storage behind a void *
-void a02() { CLock L; Sz0 B[2]; B[0].f_It(USE); } // not told here: the closure itself
+void a01() { CLock L; Sz0 B[2]; B[0].f_Set(USE); } // W storage behind a void *
+// CHECK-MESSAGES: :[[@LINE-1]]:44: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that c{{.*}}
+void a02() { CLock L; Sz0 B[2]; B[0].f_It(USE); } // W the closure itself
+// CHECK-MESSAGES: :[[@LINE-1]]:43: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that c{{.*}}
 void a03() { CLock L; Sz0 B; B.f_GP() = CFn(USE); } // W by a getter
 // CHECK-MESSAGES: :[[@LINE-1]]:45: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that c{{.*}}
-void a04() { CLock L; Sz1 B[2]; B[0].m_v.f_Set(USE); } // not told here: a member of an element
-void a05() { CLock L; Sz2 B[2]; B[0].f_Set(USE); } // not told here: a pointer to one
-void a06() { CLock L; Sz3 B[2]; B[0].f_Set(USE); } // not told here: bytes
-void a07() { CLock L; Sz4 B[2]; B[0].f_Set(USE); } // not told here: a class only declared
+void a04() { CLock L; Sz1 B[2]; B[0].m_v.f_Set(USE); } // W a member of an element
+// CHECK-MESSAGES: :[[@LINE-1]]:48: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that c{{.*}}
+void a05() { CLock L; Sz2 B[2]; B[0].f_Set(USE); } // W a pointer to one
+// CHECK-MESSAGES: :[[@LINE-1]]:44: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that c{{.*}}
+void a06() { CLock L; Sz3 B[2]; B[0].f_Set(USE); } // W bytes
+// CHECK-MESSAGES: :[[@LINE-1]]:44: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that c{{.*}}
+void a07() { CLock L; Sz4 B[2]; B[0].f_Set(USE); } // W a class only declared
+// CHECK-MESSAGES: :[[@LINE-1]]:44: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that c{{.*}}
 void a08() { CLock L; Tz3<SGr> B; B[0].f_GP().m_f = CFn(USE); } // W a user container of such
 // CHECK-MESSAGES: :[[@LINE-1]]:57: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that c{{.*}}
 void a09() { CLock L; TCVector<SGr> B; B[0].f_GP().m_f = CFn(USE); } // W a listed container of such

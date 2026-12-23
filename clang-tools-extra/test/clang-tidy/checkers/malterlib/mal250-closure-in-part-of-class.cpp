@@ -58,7 +58,8 @@ void a31() { CLock L; Z5 B; B.f_GP() = CFn(USE); } // known false: C seen, nothi
 // CHECK-MESSAGES: :[[@LINE-1]]:44: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that c{{.*}}
 void a32() { CLock L; Z5 B; B.m_f = CFn(USE); B.f_Give(); } // W by the member
 // CHECK-MESSAGES: :[[@LINE-1]]:41: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that c{{.*}}
-void a33() { CLock L; Z5 B[2]; B[0].f_Set(USE); B[0].f_Give(); } // not told here: an element, a function after
+void a33() { CLock L; Z5 B[2]; B[0].f_Set(USE); B[0].f_Give(); } // W an element, a function after
+// CHECK-MESSAGES: :[[@LINE-1]]:43: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that c{{.*}}
 void a34() { CLock L; Z5 B[2]; B[0].m_f = CFn(USE); B[0].f_Give(); } // W an element's member, a function after
 // CHECK-MESSAGES: :[[@LINE-1]]:47: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that c{{.*}}
 void a35() { CLock L; static Z4 B; B.f_GP() = CFn(USE); } // W static
