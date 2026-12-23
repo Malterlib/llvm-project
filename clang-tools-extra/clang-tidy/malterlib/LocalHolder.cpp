@@ -570,6 +570,20 @@ struct CHolderWalk {
   llvm::SmallPtrSet<const VarDecl *, 2> PointsToKeeper;
   /// What was added to Followed, in order.
   llvm::SmallVector<std::pair<const VarDecl *, uint8_t>, 8> FollowedOrder;
+  /// Of the walks of the names of one container that is kept (KeepsOf): whether
+  /// what each local is given stays, answered once for all of them. Only a final
+  /// answer is here: that it leaves, and that it stays once no local that it was
+  /// asked with is still being asked (a ring of locals is answered together).
+  enum class ESettled : uint8_t { Stays, Leaves, Ends };
+  using CSettled =
+      llvm::DenseMap<std::pair<const VarDecl *, uint8_t>, ESettled>;
+  CSettled *pSettled = nullptr;
+  /// With pSettled: where each of FollowedOrder is in it, the first of them that
+  /// what is asked now rests on, and how many answers were "leaves".
+  llvm::DenseMap<std::pair<const VarDecl *, uint8_t>, size_t> FollowedAt =
+      llvm::DenseMap<std::pair<const VarDecl *, uint8_t>, size_t>();
+  size_t RestsOn = ~size_t(0);
+  unsigned nLeft = 0;
   unsigned nBudget = 20000;
   /// What the holder is given to keep (holderStaysLocal), or null.
   const Expr *Since = nullptr;
@@ -676,12 +690,45 @@ struct CHolderWalk {
           objectNamedBy(Variable->getInit(), Context)) &&
         !holderEndsBefore(Variable, Holder, Context))
       return false;
-    if (!Followed.insert({Variable, static_cast<uint8_t>(What)}).second) {
+    const std::pair<const VarDecl *, uint8_t> Asked{Variable,
+                                                    static_cast<uint8_t>(What)};
+    if (pSettled)
+      if (const auto Known = pSettled->find(Asked); Known != pSettled->end()) {
+        bEnded |= Known->second == ESettled::Ends;
+        return Known->second == ESettled::Stays;
+      }
+    if (!Followed.insert(Asked).second) {
       // (Asked before, or being asked: how isn't known here.)
       bConditional = true;
+      if (const auto At = FollowedAt.find(Asked); At != FollowedAt.end())
+        RestsOn = std::min(RestsOn, At->second);
       return true;
     }
-    FollowedOrder.push_back({Variable, static_cast<uint8_t>(What)});
+    const size_t nOwn = FollowedOrder.size();
+    FollowedOrder.push_back(Asked);
+    if (!pSettled)
+      return eachNameStays(Variable, What);
+    FollowedAt[Asked] = nOwn;
+    const size_t OuterRestsOn = std::exchange(RestsOn, nOwn);
+    const unsigned nLeftBefore = nLeft;
+    const bool bOuterEnded = std::exchange(bEnded, false);
+    const bool bStays = eachNameStays(Variable, What);
+    if (!bStays) {
+      ++nLeft;
+      // (Not where the walk gave up, or by a use that is over when it returns.)
+      if (nBudget != 0 && !bOver)
+        pSettled->try_emplace(Asked,
+                              bEnded ? ESettled::Ends : ESettled::Leaves);
+    } else if (RestsOn >= nOwn && nLeft == nLeftBefore)
+      for (size_t i = nOwn; i < FollowedOrder.size(); ++i)
+        pSettled->try_emplace(FollowedOrder[i], ESettled::Stays);
+    bEnded |= bOuterEnded;
+    RestsOn = std::min(OuterRestsOn, RestsOn);
+    return bStays;
+  }
+
+  /// Of variableStays: each name of \p Variable.
+  bool eachNameStays(const VarDecl *Variable, EWhat What) {
     const auto It = pNames->find(Variable);
     if (It == pNames->end())
       return true;
@@ -731,8 +778,10 @@ struct CHolderWalk {
         return false;
       // (What was asked for it, with an answer that doesn't count, is asked
       // anew for a use after it.)
-      while (FollowedOrder.size() > nFollowed)
+      while (FollowedOrder.size() > nFollowed) {
+        FollowedAt.erase(FollowedOrder.back());
         Followed.erase(FollowedOrder.pop_back_val());
+      }
       if (CopiedInto)
         CopiedInto->truncate(nCopied);
       return true;
@@ -4182,9 +4231,11 @@ void usesThatGiveOut(
   if (It == pNames->end())
     return;
   TraversalKindScope AsIs(Context, TK_AsIs);
+  CHolderWalk::CSettled Settled;
   for (const DeclRefExpr *Name : It->second) {
     CHolderWalk Walk{Context, Parameter, EHolds::Parts, pNames,
                      functionAround(Parameter->getDeclContext())};
+    Walk.pSettled = &Settled;
     Walk.KeepsOf = dyn_cast<FunctionDecl>(Parameter->getDeclContext());
     if (!Walk.stays(Name, Parameter->getType()->isPointerType()
                               ? CHolderWalk::EWhat::Address
