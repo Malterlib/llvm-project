@@ -1209,10 +1209,10 @@ struct CHolderWalk {
   /// it. By value, by reference to const or by rvalue reference it is of the
   /// class's key parameter; or of a template parameter of the function's own (a
   /// lookup by another type): each one of a function that is declared to add an
-  /// entry, and the first one of a function that is declared to give or find one,
-  /// after no other key.
-  /// Any other, `f_Exists(&Key)`, `f_FindTo(&Key, &Out)`, only when \p Given is the
-  /// container's key up to const and to a class derived from the key's.
+  /// entry, and the first parameter of all of one that is declared to give or find
+  /// one. Any other, `f_Exists(&Key)`, `f_FindTo(&Key, &Out)`, `f_TryGet(0, &Out)`,
+  /// only when \p Given is the container's key up to const and to a class derived
+  /// from the key's.
   static bool takesKey(const CXXMethodDecl *Method, unsigned i,
                        QualType Given) {
     const auto *Special =
@@ -1224,36 +1224,25 @@ struct CHolderWalk {
     const std::optional<unsigned> Key = keyIndex(Template);
     if (!Key || i >= Written->getNumParams())
       return false;
-    // The template parameter that a parameter takes a value of, or null.
-    auto ValueOf = [&](unsigned k) -> const TemplateTypeParmType * {
-      QualType Type = Written->getParamDecl(k)->getType();
-      if (const auto *Pack = Type->getAs<PackExpansionType>())
-        Type = Pack->getPattern();
-      if (Type->isLValueReferenceType() &&
-          !Type->getPointeeType().isConstQualified())
-        return nullptr;
-      return Type.getNonReferenceType()->getAs<TemplateTypeParmType>();
-    };
-    const unsigned ClassDepth = Template->getTemplateParameters()->getDepth();
-    const TemplateTypeParmType *Parameter = ValueOf(i);
+    QualType Type = Written->getParamDecl(i)->getType();
+    if (const auto *Pack = Type->getAs<PackExpansionType>())
+      Type = Pack->getPattern();
+    if (Type->isLValueReferenceType() &&
+        !Type->getPointeeType().isConstQualified())
+      return false;
+    const auto *Parameter =
+        Type.getNonReferenceType()->getAs<TemplateTypeParmType>();
     if (!Parameter)
       return false;
-    if (Parameter->getDepth() == ClassDepth)
+    if (Parameter->getDepth() == Template->getTemplateParameters()->getDepth())
       return Parameter->getIndex() == *Key;
     const auto Entries = localDeclaredEntries(Method);
     if (Entries && Entries->Kind == "adds")
       return true;
-    if ((Entries && Entries->Kind == "gives") || returnsPartOfObject(Method) ||
-        returnsReachableOfObject(Method)) {
-      bool bFirst = true;
-      for (unsigned k = 0; k < i; ++k)
-        if (const TemplateTypeParmType *Before = ValueOf(k);
-            Before && (Before->getDepth() != ClassDepth ||
-                       Before->getIndex() == *Key))
-          bFirst = false;
-      if (bFirst)
-        return true;
-    }
+    if (i == 0 &&
+        ((Entries && Entries->Kind == "gives") || returnsPartOfObject(Method) ||
+         returnsReachableOfObject(Method)))
+      return true;
     const TemplateArgument &Argument = Special->getTemplateArgs()[*Key];
     if (Argument.getKind() != TemplateArgument::Type)
       return false;
