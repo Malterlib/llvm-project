@@ -1,4 +1,4 @@
-// RUN: %check_clang_tidy -std=c++23-or-later %s malterlib-actor-phase %t -- -config="{CheckOptions: {malterlib.OptionsFile: '%S/Inputs/ClangTidyOptions.yaml', malterlib-actor-phase.KeptConstParameters: true}}" -- -I %S/Inputs
+// RUN: %check_clang_tidy -std=c++23-or-later %s malterlib-actor-phase %t -- -config="{CheckOptions: {malterlib.OptionsFile: '%S/Inputs/ClangTidyOptions.yaml', malterlib-actor-phase.KeptConstParameters: true}}" -- -fblocks -I %S/Inputs
 // A closure that is lowered where it runs keeps its own root (R180 (d), R223): lifetimes that the closed list may clear, each wrong by one way.
 #include "mal250-closure-own-root.h"
 template <typename F> void fg_Run(DMibRunsGivenFunctionInPlace F &&_f) { _f(); } template <typename F> void fg_EachD(DMibRunsGivenFunctionInPlace F &&_f) { for (int i = 0; i < 2; ++i) { CD t; _f(t); } }  bool fg_B(); void fg_May(); void fg_Keep(DMibKeepsArgument CD const &_d); int fg_KeepN(DMibKeepsArgument CD const &_d); void fg_Take(CMap &_m); int fg_TakeN(CMap &_m, int); struct CV { CD const *m_p = nullptr; }; void fg_Fill(CV &_v, CD const *_p);

@@ -1,4 +1,4 @@
-// RUN: %check_clang_tidy -std=c++23 %s malterlib-thread-local-storage %t -- -config="{CheckOptions: {malterlib.OptionsFile: '%S/Inputs/ClangTidyOptions.yaml'}}" -- -nostdinc++ -I %S/Inputs
+// RUN: %check_clang_tidy -std=c++23 %s malterlib-thread-local-storage %t -- -config="{CheckOptions: {malterlib.OptionsFile: '%S/Inputs/ClangTidyOptions.yaml'}}" -- -fblocks -nostdinc++ -I %S/Inputs
 
 // What can throw, each written in a try before a store. (silent: a stated row)
 // W: wrong, C: clean; "reported" beside C: a false report that is known. (silent: a stated row)
