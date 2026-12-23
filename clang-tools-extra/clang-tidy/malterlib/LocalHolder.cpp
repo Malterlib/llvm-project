@@ -1197,15 +1197,98 @@ struct CHolderWalk {
   }
   /// Whether \p Given, a pointer that isn't a variable, is given to the member
   /// function \p Callee of a class that declares to be a container
-  /// (DMibEntryContainer), which says what it does with the entries or is const:
-  /// a key, `Map[&Key]`, that nothing of the container gets into.
+  /// (DMibEntryContainer), which says what it does with the entries or is const,
+  /// and nothing of the container can be written through it: a key, `Map[&Key]`.
   static bool keyOfContainer(const FunctionDecl *Callee, const Expr *Given) {
     const auto *Method = dyn_cast_or_null<CXXMethodDecl>(Callee);
     return Method && !Given->isLValue() && Given->getType()->isPointerType() &&
            !Given->getType()->isFunctionPointerType() &&
            localAnnotatedContainer(Method->getParent()).first ==
                Method->getParent() &&
-           (Method->isConst() || localDeclaredEntries(Method));
+           (Method->isConst() || localDeclaredEntries(Method)) &&
+           (Given->getType()->getPointeeType().isConstQualified() ||
+            !canHoldFrom(Given->getType()->getPointeeType(),
+                         Method->getParent()));
+  }
+  /// Whether an object of \p Type, or what it leads to, can hold a pointer that
+  /// the container \p Container holds, or one to an entry, by the types.
+  static bool canHoldFrom(QualType Type, const CXXRecordDecl *Container) {
+    // The entries and keys, by the container's template arguments, and what the
+    // pointers in them point to. (Not a key of the type that is given: another
+    // key can lead to it, which is no view that was put into the container.)
+    llvm::SmallPtrSet<const clang::Type *, 16> Targets;
+    bool bAny = false;
+    auto KeyOf = [](QualType Each) {
+      return Each.getCanonicalType().getUnqualifiedType().getTypePtr();
+    };
+    auto Opaque = [](QualType To) {
+      return To->isVoidType() || To->isCharType() || To->isIncompleteType();
+    };
+    llvm::SmallVector<QualType, 16> Work;
+    if (const auto *Special = dyn_cast<ClassTemplateSpecializationDecl>(Container))
+      for (const TemplateArgument &Each : Special->getTemplateArgs().asArray())
+        if (Each.getKind() == TemplateArgument::Type) {
+          const QualType To = Each.getAsType()->isPointerType()
+                                  ? Each.getAsType()->getPointeeType()
+                                  : QualType();
+          if (To.isNull() || !To.isConstQualified() ||
+              KeyOf(To) != KeyOf(Type))
+            Work.push_back(Each.getAsType());
+        }
+    if (Work.empty())
+      return true;
+    for (const QualType Each : Work)
+      Targets.insert(KeyOf(Each));
+    llvm::SmallPtrSet<const clang::Type *, 32> Seen;
+    auto Parts = [&](QualType Each) {
+      const auto *Class = Each->getAsCXXRecordDecl();
+      if (!Class || !Class->hasDefinition())
+        return;
+      for (const FieldDecl *Field : Class->getDefinition()->fields())
+        Work.push_back(Field->getType());
+      for (const CXXBaseSpecifier &Base : Class->getDefinition()->bases())
+        Work.push_back(Base.getType());
+    };
+    while (!Work.empty()) {
+      const QualType Each(Work.pop_back_val()->getBaseElementTypeUnsafe(), 0);
+      if (!Seen.insert(KeyOf(Each)).second)
+        continue;
+      if (const QualType To = Each->getPointeeType(); !To.isNull()) {
+        bAny |= Opaque(To);
+        Targets.insert(KeyOf(To));
+      }
+      Parts(Each);
+    }
+    auto Related = [&](QualType To) {
+      if (Targets.contains(KeyOf(To)))
+        return true;
+      const auto *Class = To->getAsCXXRecordDecl();
+      if (!Class)
+        return false;
+      if (Class->isPolymorphic() && !Class->isEffectivelyFinal())
+        return true;
+      return llvm::any_of(Targets, [&](const clang::Type *Each) {
+        const auto *Other = Each->getAsCXXRecordDecl();
+        return Other && Other->hasDefinition() &&
+               (Class->isDerivedFrom(Other) || Other->isDerivedFrom(Class));
+      });
+    };
+    Seen.clear();
+    Work.push_back(Type);
+    while (!Work.empty()) {
+      const QualType Each(Work.pop_back_val()->getBaseElementTypeUnsafe(), 0);
+      if (!Seen.insert(KeyOf(Each)).second)
+        continue;
+      if (Each->isIncompleteType())
+        return true;
+      if (const QualType To = Each->getPointeeType(); !To.isNull()) {
+        if (bAny || Opaque(To) || Related(To))
+          return true;
+        Work.push_back(To);
+      }
+      Parts(Each);
+    }
+    return false;
   }
   /// Whether \p Return is in a closure that runs in place, and what its calls
   /// give, which is \p What of the holder, stays at each of them.

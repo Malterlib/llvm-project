@@ -8809,6 +8809,247 @@ static void pointersPutInto(const VarDecl *Variable, ASTContext &Context,
 }
 
 namespace {
+/// What a function (with the closures in it) does with its locals that hold
+/// pointers beside what pointersPutInto and heldValues know.
+struct CUntoldLocals {
+  struct CFunction {
+    /// The locals that something can be put into in another way.
+    llvm::DenseSet<const VarDecl *> Untold;
+    /// Whether a closure that isn't only called plainly (onlyCalledPlainly)
+    /// gives something else than a number or nothing.
+    bool bResults = false;
+  };
+  llvm::DenseMap<const Decl *, std::unique_ptr<CFunction>> Of;
+};
+} // namespace
+
+/// Notes what the use \p Name of \p Local is, its own or that of a reference to it
+/// or to a part of it (\p bThrough). Known are what reads it, what gives it to
+/// const, and what is put into it by its own name. A local reference that it
+/// initializes is added to \p References: its uses are uses of \p Local.
+static void useOfHolding(const DeclRefExpr *Name, const VarDecl *Local,
+                         bool bThrough, ASTContext &Context,
+                         CUntoldLocals::CFunction &Out,
+                         llvm::SmallVectorImpl<const VarDecl *> &References) {
+  auto Untold = [&] { Out.Untold.insert(Local); };
+  auto ToConst = [](QualType Type) {
+    const QualType To = Type->getPointeeType();
+    return !To.isNull() && To.isConstQualified();
+  };
+  const Expr *Each = Name;
+  for (int Depth = 0; Depth < 64; ++Depth) {
+    const auto Parents = parentsOf(Context, *Each);
+    if (Parents.size() != 1)
+      return Untold();
+    if (const auto *Variable = Parents[0].get<VarDecl>()) {
+      const QualType Type = Variable->getType();
+      const auto Above = parentsOf(Context, *Variable);
+      const auto *Statement =
+          Above.size() == 1 ? Above[0].get<DeclStmt>() : nullptr;
+      const auto In = Statement ? parentsOf(Context, *Statement)
+                                : parentsOf(Context, *Variable);
+      const auto *Loop = In.size() == 1 ? In[0].get<CXXForRangeStmt>() : nullptr;
+      // (The loop's own reference to it: what its variable can do.)
+      if (Loop && Statement == Loop->getRangeStmt()) {
+        const VarDecl *Element = Loop->getLoopVariable();
+        if (isa<DecompositionDecl>(Element))
+          Untold();
+        else if (Element->getType()->isReferenceType() &&
+                 !ToConst(Element->getType()))
+          References.push_back(Element);
+        return;
+      }
+      if (Type->isReferenceType() && Variable->hasLocalStorage() &&
+          !isa<DecompositionDecl>(Variable))
+        return References.push_back(Variable);
+      if ((Type->isReferenceType() || Each->getType()->isPointerType()) &&
+          !ToConst(Type))
+        Untold();
+      return;
+    }
+    const auto *Above = Parents[0].get<Expr>();
+    if (!Above) {
+      // (A statement of its own, a condition.)
+      if (!Parents[0].get<Stmt>() || Parents[0].get<ReturnStmt>())
+        Untold();
+      return;
+    }
+    if (isa<LambdaExpr>(Above))
+      return;
+    if (isa<ParenExpr, ArraySubscriptExpr, ExprWithCleanups, ConstantExpr,
+            MaterializeTemporaryExpr>(Above)) {
+      Each = Above;
+      continue;
+    }
+    if (const auto *Member = dyn_cast<MemberExpr>(Above)) {
+      if (!Member->isArrow() && isa<FieldDecl>(Member->getMemberDecl())) {
+        Each = Above;
+        continue;
+      }
+      const auto Calls = parentsOf(Context, *Above);
+      const auto *Call =
+          Calls.size() == 1 ? Calls[0].get<CXXMemberCallExpr>() : nullptr;
+      const CXXMethodDecl *Method = Call ? Call->getMethodDecl() : nullptr;
+      if (!Method)
+        return Untold();
+      if (returnsPartOfObject(Method)) {
+        Each = Call;
+        continue;
+      }
+      for (unsigned i = 0; !Method->isConst() && i < Call->getNumArgs(); ++i)
+        if (!bThrough && keepsArgument(Method, i))
+          return;
+      if (!Method->isConst())
+        Untold();
+      return;
+    }
+    if (const auto *Cast = dyn_cast<CastExpr>(Above)) {
+      switch (Cast->getCastKind()) {
+      case CK_LValueToRValue:
+        // (Read: a pointer of it, or a copy.)
+        return;
+      case CK_NoOp:
+        if (Cast->getType().isConstQualified() || ToConst(Cast->getType()))
+          return;
+        [[fallthrough]];
+      case CK_DerivedToBase:
+      case CK_UncheckedDerivedToBase:
+      case CK_ArrayToPointerDecay:
+        Each = Above;
+        continue;
+      case CK_ToVoid:
+        return;
+      default:
+        return Untold();
+      }
+    }
+    if (const auto *Unary = dyn_cast<UnaryOperator>(Above)) {
+      if (Unary->getOpcode() == UO_Deref) {
+        Each = Above;
+        continue;
+      }
+      if (Unary->isIncrementDecrementOp() || Unary->getOpcode() == UO_LNot)
+        return;
+      return Untold();
+    }
+    if (const auto *Binary = dyn_cast<BinaryOperator>(Above)) {
+      // (Put into it: pointersPutInto, heldValues.)
+      if (Binary->isAssignmentOp() && Binary->getLHS() == Each) {
+        if (bThrough && Each->getType()->isPointerType())
+          Untold();
+        return;
+      }
+      if (Binary->isComparisonOp())
+        return;
+      if (Binary->getOpcode() == BO_Comma) {
+        if (Binary->getLHS() == Each)
+          return;
+        Each = Above;
+        continue;
+      }
+      return Untold();
+    }
+    if (const auto *Call = dyn_cast<CXXOperatorCallExpr>(Above);
+        Call && Call->getNumArgs() > 0 && Call->getArg(0) == Each) {
+      const FunctionDecl *Callee = Call->getDirectCallee();
+      if (returnsPartOfObject(Callee)) {
+        Each = Above;
+        continue;
+      }
+      const auto *Method = dyn_cast_or_null<CXXMethodDecl>(Callee);
+      if (!Method || !Method->isConst())
+        Untold();
+      return;
+    }
+    if (const auto *Construct = dyn_cast<CXXConstructExpr>(Above);
+        Construct && Construct->getConstructor()->isCopyOrMoveConstructor()) {
+      // (A copy: asked through what it initializes.)
+      if (Construct->getConstructor()->isMoveConstructor() ||
+          ToConst(Construct->getConstructor()->getParamDecl(0)->getType()))
+        return;
+    }
+    // (A copy of an array, element by element.)
+    if (isa<OpaqueValueExpr, ArrayInitLoopExpr>(Above))
+      return;
+    return Untold();
+  }
+  Untold();
+}
+
+/// What the outermost function around \p Local does with its locals.
+static const CUntoldLocals::CFunction *untoldLocals(const VarDecl *Local,
+                                                    ASTContext &Context) {
+  const DeclContext *Around = nullptr;
+  for (const DeclContext *Each = Local->getDeclContext(); Each;
+       Each = Each->getParent())
+    if (isa<FunctionDecl>(Each))
+      Around = Each;
+  const auto *Function = dyn_cast_or_null<FunctionDecl>(Around);
+  if (!Function || !Function->getBody())
+    return nullptr;
+  if (const auto &Known = bodyCache<CUntoldLocals>(Context).Of[Function])
+    return Known.get();
+  struct CWalk : TCVisitOnce<CWalk> {
+    llvm::MapVector<const VarDecl *, llvm::SmallVector<const DeclRefExpr *, 4>>
+        Names;
+    llvm::SmallVector<const CallExpr *, 8> Calls;
+    bool shouldVisitImplicitCode() const { return true; }
+    bool VisitDeclRefExpr(DeclRefExpr *E) {
+      const auto *Variable = dyn_cast<VarDecl>(E->getDecl());
+      const CXXRecordDecl *Class =
+          Variable ? Variable->getType()->getAsCXXRecordDecl() : nullptr;
+      // (What a closure gives is asked by its calls.)
+      if (Variable && Variable->hasLocalStorage() &&
+          !isa<ParmVarDecl>(Variable) && !(Class && Class->isLambda()) &&
+          (Variable->getType()->isReferenceType() ||
+           Variable->getType()->isPointerType() ||
+           Variable->getType()->isArrayType() || Class))
+        Names[Variable].push_back(E);
+      return true;
+    }
+    bool VisitCallExpr(CallExpr *E) {
+      if (!E->getType()->isVoidType() && !E->getType()->isArithmeticType() &&
+          !E->getType()->isEnumeralType())
+        Calls.push_back(E);
+      return true;
+    }
+  } Walk;
+  Walk.TraverseStmt(const_cast<Stmt *>(Function->getBody()));
+  auto Made = std::make_unique<CUntoldLocals::CFunction>();
+  for (const CallExpr *Each : Walk.Calls) {
+    CClosureCall Through;
+    const CXXMethodDecl *Operator = resultOfClosure(Each, Context, Through);
+    if (Operator &&
+        !onlyCalledPlainly(lambdaOfClosure(Operator->getParent(), Context),
+                           Context)) {
+      Made->bResults = true;
+      break;
+    }
+  }
+  if (Made->bResults) {
+    TraversalKindScope AsIs(Context, TK_AsIs);
+    for (const auto &Each : Walk.Names) {
+      const VarDecl *Local = Each.first;
+      if (Local->getType()->isReferenceType())
+        continue;
+      llvm::SmallVector<const VarDecl *, 4> Through{Local};
+      llvm::SmallPtrSet<const VarDecl *, 4> Asked;
+      while (!Through.empty() && !Made->Untold.contains(Local)) {
+        const VarDecl *By = Through.pop_back_val();
+        if (!Asked.insert(By).second)
+          continue;
+        if (const auto Uses = Walk.Names.find(By); Uses != Walk.Names.end())
+          for (const DeclRefExpr *Use : Uses->second)
+            useOfHolding(Use, Local, By != Local, Context, *Made, Through);
+      }
+    }
+  }
+  auto &Known = bodyCache<CUntoldLocals>(Context).Of[Function];
+  Known = std::move(Made);
+  return Known.get();
+}
+
+namespace {
 /// How the place of a store is reached (keptInLeavingElement).
 struct CWayToPlace {
   /// Whether by the result of a closure that isn't only called by its name or
@@ -8818,23 +9059,47 @@ struct CWayToPlace {
   /// and whether what that is a part of leaves, or can't be told.
   bool bHeld = false;
   bool bHeldLeaves = false;
+  /// The same of what is held whole, a pointer to a container: for what is read
+  /// out of the local, not for a place in the local itself.
+  bool bWholeLeaves = false;
+  /// Whether through a local that something can be put into in a way that isn't
+  /// known, where a closure's result can be it (CUntoldLocals).
+  bool bUntold = false;
+  void join(const CWayToPlace &Other) {
+    bByResult |= Other.bByResult;
+    bHeld |= Other.bHeld;
+    bHeldLeaves |= Other.bHeldLeaves;
+    bWholeLeaves |= Other.bWholeLeaves;
+    bUntold |= Other.bUntold;
+  }
 };
-/// Of each local that holds pointers, the way to what they point to.
+/// Of each local that holds pointers, the way to what they point to. Locals that
+/// are filled from each other have one way: it is known when all of them are
+/// asked, never by what one is taken for meanwhile.
 struct CWaysThroughLocals {
+  struct COpen {
+    const VarDecl *Local;
+    CWayToPlace Way;
+    llvm::SmallVector<const Expr *, 4> Values;
+  };
   llvm::DenseMap<const VarDecl *, CWayToPlace> Of;
+  /// Those that are being asked, and where in it each is.
+  std::vector<COpen> Open;
+  llvm::DenseMap<const VarDecl *, unsigned> Place;
 };
 } // namespace
 
 /// Whether \p Place, a pointer or an lvalue, is of a part that a function gives of
-/// a local container that doesn't stay here; \p bUntold: it can't be told.
+/// a local container that doesn't stay here, with \p bWhole also of one itself;
+/// \p bUntold: it can't be told.
 static bool partOfLeaving(const Expr *Place, bool bPlace, ASTContext &Context,
-                          bool &bUntold) {
+                          bool &bUntold, bool bWhole = false) {
   llvm::SmallVector<const VarDecl *, 2> Of;
   bool bPart = false;
   designatedVariables(Place, bPlace, Context, Of, &bUntold,
                       /*pPointedTo=*/nullptr, &bPart);
   // (What a pointer or reference parameter refers to is the caller's.)
-  return bPart && llvm::any_of(Of, [&](const VarDecl *Each) {
+  return (bPart || bWhole) && llvm::any_of(Of, [&](const VarDecl *Each) {
            return shortLivedLocal(Each) &&
                   !(isa<ParmVarDecl>(Each) &&
                     (Each->getType()->isPointerType() ||
@@ -8844,45 +9109,108 @@ static bool partOfLeaving(const Expr *Place, bool bPlace, ASTContext &Context,
 }
 
 static CWayToPlace wayToPlace(llvm::ArrayRef<const Expr *> From,
-                              ASTContext &Context);
+                              ASTContext &Context, unsigned &Lowest);
 
 /// The way to what the pointers that \p Local holds point to: asked once, for all
-/// the stores through it.
-static CWayToPlace wayThroughLocal(const VarDecl *Local, ASTContext &Context) {
-  // (Asked of itself: nothing of its own.)
-  if (const auto [It, bNew] =
-          bodyCache<CWaysThroughLocals>(Context).Of.try_emplace(Local);
-      !bNew)
-    return It->second;
+/// the stores through it. \p Lowest: made the place of the first of the locals
+/// being asked that the answer depends on; it is part of that one's then.
+static CWayToPlace wayThroughLocal(const VarDecl *Local, ASTContext &Context,
+                                   unsigned &Lowest) {
+  auto &Ways = bodyCache<CWaysThroughLocals>(Context);
+  if (const auto Known = Ways.Of.find(Local); Known != Ways.Of.end())
+    return Known->second;
+  if (const auto Asked = Ways.Place.find(Local); Asked != Ways.Place.end()) {
+    Lowest = std::min(Lowest, Asked->second);
+    return {};
+  }
+  const unsigned iOwn = Ways.Open.size();
+  Ways.Place[Local] = iOwn;
+  Ways.Open.push_back({Local, {}, {}});
   llvm::SmallVector<const Expr *, 4> Values;
   pointersPutInto(Local, Context, Values);
-  CWayToPlace Way = wayToPlace(Values, Context);
-  if (Way.bByResult)
-    while (!Values.empty() && !Way.bHeldLeaves) {
-      const Expr *Value = Values.pop_back_val();
+  unsigned LowestOwn = iOwn;
+  CWayToPlace Way = wayToPlace(Values, Context, LowestOwn);
+  Way.bHeld = true;
+  auto &Now = bodyCache<CWaysThroughLocals>(Context);
+  Now.Open[iOwn].Way = Way;
+  Now.Open[iOwn].Values = std::move(Values);
+  if (LowestOwn < iOwn) {
+    Lowest = std::min(Lowest, LowestOwn);
+    return Way;
+  }
+  // The first of those that depend on each other: all from here on.
+  const std::vector<CWaysThroughLocals::COpen> Together(
+      std::make_move_iterator(Now.Open.begin() + iOwn),
+      std::make_move_iterator(Now.Open.end()));
+  Now.Open.resize(iOwn);
+  for (const auto &Each : Together) {
+    Now.Place.erase(Each.Local);
+    Way.join(Each.Way);
+  }
+  for (const auto &Each : Together)
+    bodyCache<CWaysThroughLocals>(Context).Of[Each.Local] = Way;
+  for (const auto &Each : Together) {
+    llvm::SmallVector<const Expr *, 4> Work(Each.Values);
+    while (Way.bByResult && !Work.empty() && !Way.bHeldLeaves) {
+      const Expr *Value = Work.pop_back_val();
       if (const auto *List = dyn_cast<InitListExpr>(Value))
-        Values.append(List->inits().begin(), List->inits().end());
+        Work.append(List->inits().begin(), List->inits().end());
       else if (Value->getType()->isPointerType()) {
         bool bUntold = false;
         Way.bHeldLeaves =
-            partOfLeaving(Value, /*bPlace=*/false, Context, bUntold) || bUntold;
+            partOfLeaving(Value, /*bPlace=*/false, Context, bUntold);
+        if (!Way.bHeldLeaves && !Way.bWholeLeaves)
+          Way.bWholeLeaves = partOfLeaving(Value, /*bPlace=*/false, Context,
+                                           bUntold, /*bWhole=*/true);
+        // (Read out of another local, that one's way tells it.)
+        unsigned None = ~0u;
+        if (bUntold && !Way.bHeldLeaves)
+          Way.bHeldLeaves = !wayToPlace(Value, Context, None).bHeld;
       }
     }
-  Way.bHeld = true;
-  bodyCache<CWaysThroughLocals>(Context).Of[Local] = Way;
+  }
+  for (const auto &Each : Together)
+    bodyCache<CWaysThroughLocals>(Context).Of[Each.Local] = Way;
   return Way;
+}
+
+/// Whether \p Call gives by its declaration a part of \p Of, its object or an
+/// argument, not what a pointer in that points to.
+static bool partGivenBy(const CallExpr *Call, const Expr *Of) {
+  const FunctionDecl *Callee = Call->getDirectCallee();
+  if (Callee && returnsPartOfObject(Callee))
+    return true;
+  for (unsigned i = 0; Callee && i < Call->getNumArgs() &&
+                       i < Callee->getNumParams();
+       ++i)
+    if (Call->getArg(i) == Of)
+      return returnsPartOfParameter(Callee, i);
+  return false;
 }
 
 /// The way on which the places or pointers \p From are reached.
 static CWayToPlace wayToPlace(llvm::ArrayRef<const Expr *> From,
-                              ASTContext &Context) {
+                              ASTContext &Context, unsigned &Lowest) {
   CWayToPlace Way;
-  llvm::SmallVector<const Expr *, 4> Work(From.begin(), From.end());
-  llvm::SmallPtrSet<const Decl *, 8> Asked;
+  // With each how often a pointer is read out of it on the way: `a[0]->m` is one
+  // read out of `a`, `a[0]` and `(&n)->m` none. Of a pointer, on the way from what
+  // it points to; of an object that holds some, one more.
+  using CReads = std::pair<const Stmt *, unsigned>;
+  auto ReadsOf = [](const Expr *Value) {
+    return Value->isPRValue() && Value->getType()->isRecordType() ? 1u : 0u;
+  };
+  llvm::SmallVector<CReads, 4> Work;
+  for (const Expr *Each : From)
+    Work.push_back({Each, isa<InitListExpr>(Each) ? 1u : ReadsOf(Each)});
+  auto AddAll = [&](llvm::ArrayRef<const Expr *> Values, unsigned nReads) {
+    for (const Expr *Value : Values)
+      Work.push_back({Value, nReads});
+  };
+  llvm::SmallDenseSet<std::pair<const Decl *, unsigned>, 8> Asked;
   while (!Work.empty()) {
-    llvm::SmallVector<const Stmt *, 8> Open{Work.pop_back_val()};
+    llvm::SmallVector<CReads, 8> Open{Work.pop_back_val()};
     while (!Open.empty()) {
-      const Stmt *Each = Open.pop_back_val();
+      const auto [Each, nReads] = Open.pop_back_val();
       if (!Each || isa<LambdaExpr, BlockExpr>(Each))
         continue;
       // (An index, a condition: a number is no way to a place.)
@@ -8891,27 +9219,54 @@ static CWayToPlace wayToPlace(llvm::ArrayRef<const Expr *> From,
           (Value->getType()->isArithmeticType() ||
            Value->getType()->isEnumeralType() || Value->getType()->isVoidType()))
         continue;
-      for (const Stmt *Child : Each->children())
-        Open.push_back(Child);
+      for (const Stmt *Child : Each->children()) {
+        const auto *Part = dyn_cast_or_null<Expr>(Child);
+        unsigned nOf = nReads;
+        if (Part && Part->isPRValue() && Part->getType()->isPointerType() &&
+            isa<InitListExpr, CXXConstructExpr>(Each))
+          nOf = nReads ? nReads - 1 : 0;
+        else if (const auto *Cast = dyn_cast<CastExpr>(Each);
+                 Cast && Cast->getCastKind() == CK_LValueToRValue &&
+                 Cast->getType()->isPointerType())
+          ++nOf;
+        else if (const auto *Call = dyn_cast<CallExpr>(Each);
+                 Call && Call->getType()->isPointerType() &&
+                 !partGivenBy(Call, Part))
+          ++nOf;
+        Open.push_back({Child, std::min(nOf, 3u)});
+      }
+      // (What a copy of an array is made of.)
+      if (const auto *Opaque = dyn_cast<OpaqueValueExpr>(Each))
+        Open.push_back({Opaque->getSourceExpr(), nReads});
       if (const auto *Call = dyn_cast<CallExpr>(Each)) {
         CClosureCall Through;
         const CXXMethodDecl *Operator =
             resultOfClosure(Call, Context, Through);
-        if (!Operator || !Asked.insert(Operator).second)
+        if (!Operator || !Asked.insert({Operator, nReads}).second)
           continue;
         Way.bByResult |= !onlyCalledPlainly(
             lambdaOfClosure(Operator->getParent(), Context), Context);
-        returnedValues(Operator, Work);
+        llvm::SmallVector<const Expr *, 4> Values;
+        returnedValues(Operator, Values);
+        AddAll(Values, nReads);
         continue;
       }
       const auto *Name = dyn_cast<DeclRefExpr>(Each);
-      if (!Name || !Asked.insert(Name->getDecl()).second)
+      if (!Name)
+        continue;
+      if (const auto *Local = dyn_cast<VarDecl>(Name->getDecl());
+          Local && nReads && !Way.bUntold && Local->hasLocalStorage() &&
+          !isa<ParmVarDecl>(Local))
+        if (const auto *Untold = untoldLocals(Local, Context);
+            Untold && Untold->bResults && Untold->Untold.contains(Local))
+          Way.bUntold = true;
+      if (!Asked.insert({Name->getDecl(), nReads}).second)
         continue;
       if (const auto *Binding = dyn_cast<BindingDecl>(Name->getDecl())) {
         const auto *Of = dyn_cast_or_null<VarDecl>(Binding->getDecomposedDecl());
         if (!Of || !Of->getInit())
           continue;
-        Work.push_back(Of->getInit());
+        Work.push_back({Of->getInit(), nReads});
         Way.bHeld = true;
         bool bUntold = false;
         Way.bHeldLeaves |=
@@ -8923,13 +9278,18 @@ static CWayToPlace wayToPlace(llvm::ArrayRef<const Expr *> From,
       if (!Named)
         continue;
       if (Named->getType()->isReferenceType() ||
-          Named->getType()->isPointerType())
-        heldValues(Named, Name, Context, Work);
+          Named->getType()->isPointerType()) {
+        llvm::SmallVector<const Expr *, 4> Values;
+        heldValues(Named, Name, Context, Values);
+        AddAll(Values, nReads && Named->getType()->isPointerType() ? nReads - 1
+                                                                   : nReads);
+      }
       else if (Named->hasLocalStorage() && !isa<ParmVarDecl>(Named)) {
-        const CWayToPlace Held = wayThroughLocal(Named, Context);
-        Way.bByResult |= Held.bByResult;
-        Way.bHeld |= Held.bHeld;
-        Way.bHeldLeaves |= Held.bHeldLeaves;
+        CWayToPlace Held = wayThroughLocal(Named, Context, Lowest);
+        // (A place in the local itself: what it holds is no part of the way.)
+        Held.bWholeLeaves &= nReads > 0;
+        Held.bUntold &= nReads > 0;
+        Way.join(Held);
       }
     }
   }
@@ -8941,7 +9301,10 @@ static CWayToPlace wayToPlace(llvm::ArrayRef<const Expr *> From,
 /// here: the solve knows that local, but not what goes on with the part. The
 /// place can be reached through references, pointers, a structured binding, and
 /// pointers that are held in an array or another object. Where it can't be told
-/// what it is of then, the container leaves. Not by the result of a closure that
+/// what it is of then, the container leaves; so it does where the pointer is read
+/// out of a local that something can be put into in a way that isn't known
+/// (useOfHolding), in a function where such a result is something else than a
+/// number. Not by the result of a closure that
 /// is only called by its name or where it is written (onlyCalledPlainly), as
 /// when the container is named itself.
 static bool keptInLeavingElement(const CInstruction &Store,
@@ -8956,12 +9319,15 @@ static bool keptInLeavingElement(const CInstruction &Store,
       Name && isa<VarDecl>(Name->getDecl()) &&
       !Name->getDecl()->getType()->isReferenceType())
     return false;
-  const CWayToPlace Way = wayToPlace(Object, Context);
+  unsigned Lowest = ~0u;
+  const CWayToPlace Way = wayToPlace(Object, Context, Lowest);
+  if (Way.bUntold)
+    return true;
   if (!Way.bByResult)
     return false;
   bool bUntold = false;
   return partOfLeaving(Object, /*bPlace=*/true, Context, bUntold) ||
-         (bUntold && (!Way.bHeld || Way.bHeldLeaves));
+         (bUntold && (!Way.bHeld || Way.bHeldLeaves || Way.bWholeLeaves));
 }
 
 void CVerification::makerVariablesKept(const CInstruction &Instruction,
