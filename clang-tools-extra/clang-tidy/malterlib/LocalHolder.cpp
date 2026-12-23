@@ -598,6 +598,8 @@ struct CHolderWalk {
   const FunctionDecl *KeepsOf = nullptr;
   /// Whether an entry of it is ended by hand: a destructor's call, a delete.
   bool bEnded = false;
+  /// The local pointers met by one question of pointsToEntry.
+  llvm::SmallPtrSet<const VarDecl *, 4> AskedPointers;
   /// Whether what is followed left by a use that is over when it returns
   /// (over): the only one that counts for nothing before Since.
   bool bOver = false;
@@ -2436,6 +2438,18 @@ struct CHolderWalk {
         !ownNumber(Made, Method, Operands[iOperand], Given) &&
         (!Callee || givesArgumentBack(Callee, iOperand) ||
          (Given != EGiven::RunInPlace && !givesNothingBack(Callee, iOperand)));
+    // (A number or a base of an entry that is read by a reference to const: what
+    // the call gives can refer to it. Not the object it is called on, given back,
+    // where the result's type is neither the argument's nor a base of it, R275.)
+    if (KeepsOf && !bGives && What == EWhat::Object && carriesAt(Made) &&
+        !bObject && nothingGiven(Parameter, What) &&
+        !(bObjectFirst &&
+          Context.hasSameUnqualifiedType(Result, Operands[0]->getType()) &&
+          !sameOrBase(Result, Operands[iOperand]->getType()) &&
+          !sameOrBase(Result, Parameter->getPointeeType())))
+      return stays(Made, valueOf(What, Result, Made->isGLValue())) &&
+             givenItselfStays(Made, Callee, Parameter, Given, ParameterOf,
+                              Operands, iOperand, Offset, What);
     if (bGives && carriesAt(Made) && !intoOwnElement(Made)) {
       if (!stays(Made, valueOf(What, Result, Made->isGLValue()))) {
         // (Over by what is done with the result says nothing of the call.)
@@ -2471,7 +2485,9 @@ struct CHolderWalk {
                  const Expr *Object, EGiven Given) const {
     return KeepsOf && Method && Given == EGiven::CalledOn &&
            Made->isPRValue() && Made->getType()->isIntegralOrEnumerationType() &&
-           namesContainer(Object) && !givesArgumentBack(Method, 0) && !flow::localDeclaredEntries(Method);
+           (namesContainer(Object) ||
+            goesOverEntries(Object)) &&
+           !givesArgumentBack(Method, 0) && !flow::localDeclaredEntries(Method);
   }
 
   /// Whether \p Given is an element of the holder itself, also one just
@@ -2843,16 +2859,282 @@ struct CHolderWalk {
     return false;
   }
 
-  /// Whether what is made by \p New of what it is given, in storage that it is
-  /// given too, stays: that is a local's, by its name.
+  /// Whether what is made by \p New of what it is given, where it says where,
+  /// stays: each of what it is given for that is a local's storage, by its name,
+  /// or a tag, which leads to none.
   bool placedStays(const CXXNewExpr *New) {
     if (!carries(New->getAllocatedType()))
       return true;
-    const auto *Address = dyn_cast<UnaryOperator>(
-        New->getPlacementArg(0)->IgnoreParenCasts());
-    return Address && Address->getOpcode() == UO_AddrOf &&
-           storedStays(Address->getSubExpr(), EWhat::Content) &&
-           stays(New, EWhat::Content);
+    for (const Expr *Given : New->placement_arguments()) {
+      const QualType Type = Given->getType().getNonReferenceType();
+      if (!Type->isPointerType()) {
+        if (isIndependentType(Type, Context))
+          continue;
+        return false;
+      }
+      const Expr *Place = nullptr;
+      for (const Expr *Below = Given; !Place;) {
+        Below = Below->IgnoreParens();
+        const auto *Cast = dyn_cast<CastExpr>(Below);
+        const auto *Address = dyn_cast<UnaryOperator>(Below);
+        if (Cast && Cast->getCastKind() == CK_ArrayToPointerDecay)
+          Place = Cast->getSubExpr();
+        else if (Cast && Cast->getSubExpr()->getType()->isPointerType() &&
+                 Cast->getCastKind() != CK_LValueToRValue)
+          Below = Cast->getSubExpr();
+        else if (Cast && Cast->getCastKind() == CK_BitCast)
+          Below = Cast->getSubExpr();
+        else if (Address && Address->getOpcode() == UO_AddrOf)
+          Place = Address->getSubExpr();
+        else
+          return false;
+      }
+      if (!storedStays(Place, EWhat::Content))
+        return false;
+    }
+    return stays(New, EWhat::Content);
+  }
+
+  /// Each value that the local pointer \p Variable is given, also in a closure;
+  /// false when it can be given one otherwise than by an assignment of it.
+  bool valuesOf(const VarDecl *Variable,
+                llvm::SmallVectorImpl<const Expr *> &Values) const {
+    if (Variable->getInit())
+      Values.push_back(Variable->getInit());
+    const auto Names = pNames->find(Variable);
+    if (Names != pNames->end())
+      for (const DeclRefExpr *Name : Names->second) {
+        const Stmt *Below = Name;
+        const Stmt *Above = nullptr;
+        while (true) {
+          const auto Parents = parentsOf(Context, *Below);
+          Above = Parents.size() == 1 ? Parents[0].get<Stmt>() : nullptr;
+          if (!isa_and_nonnull<ParenExpr>(Above))
+            break;
+          Below = Above;
+        }
+        if (const auto *Assign = dyn_cast_or_null<BinaryOperator>(Above);
+            Assign && Assign->getOpcode() == BO_Assign &&
+            Assign->getLHS() == Below) {
+          Values.push_back(Assign->getRHS());
+          continue;
+        }
+        if (const auto *Step = dyn_cast_or_null<UnaryOperator>(Above);
+            Step && Step->isIncrementDecrementOp())
+          continue;
+        const auto *Read = dyn_cast_or_null<ImplicitCastExpr>(Above);
+        if (!isa_and_nonnull<LambdaExpr>(Above) &&
+            !(Read && Read->getCastKind() == CK_LValueToRValue))
+          return false;
+      }
+    return !Values.empty();
+  }
+
+  /// Of what comes out of the container as Content: whether \p Pointer can point
+  /// to an entry or a part of one (R275 (a)). Only what is shown not to doesn't: a
+  /// pointer that is read from inside an entry, its own content, what a `new` here
+  /// gives, and the address of a local that isn't a reference.
+  bool pointsToEntry(const Expr *Pointer, int Depth = 0) {
+    if (Depth == 0)
+      AskedPointers.clear();
+    if (Depth > 32)
+      return true;
+    Pointer = Pointer->IgnoreParens();
+    if (const auto *Cast = dyn_cast<CastExpr>(Pointer)) {
+      const Expr *Below = Cast->getSubExpr();
+      if (Cast->getCastKind() == CK_ArrayToPointerDecay)
+        return inEntry(Below, Depth + 1);
+      if (Cast->getCastKind() != CK_LValueToRValue)
+        return pointsToEntry(Below, Depth + 1);
+      if (const VarDecl *Variable = pointerVariable(Below)) {
+        // (Asked once: what it is given counts where it is met first.)
+        if (!AskedPointers.insert(Variable).second)
+          return false;
+        llvm::SmallVector<const Expr *, 4> Values;
+        return !valuesOf(Variable, Values) ||
+               llvm::any_of(Values, [&](const Expr *Each) {
+                 return pointsToEntry(Each, Depth + 1);
+               });
+      }
+      llvm::SmallPtrSet<const VarDecl *, 4> Asked;
+      return !shownInEntry(Below, Asked);
+    }
+    if (isa<CXXNewExpr, CXXNullPtrLiteralExpr, GNUNullExpr>(Pointer))
+      return false;
+    if (const auto *Whole = dyn_cast<ExprWithCleanups>(Pointer))
+      return pointsToEntry(Whole->getSubExpr(), Depth + 1);
+    if (const auto *Address = dyn_cast<UnaryOperator>(Pointer);
+        Address && Address->getOpcode() == UO_AddrOf)
+      return inEntry(Address->getSubExpr(), Depth + 1);
+    if (const auto *Choice = dyn_cast<ConditionalOperator>(Pointer))
+      return pointsToEntry(Choice->getTrueExpr(), Depth + 1) ||
+             pointsToEntry(Choice->getFalseExpr(), Depth + 1);
+    return true;
+  }
+
+  /// The same of the object \p Place designates.
+  bool inEntry(const Expr *Place, int Depth = 0) {
+    if (Depth == 0)
+      AskedPointers.clear();
+    if (Depth > 32)
+      return true;
+    Place = Place->IgnoreParenNoopCasts(Context);
+    if (const auto *Cast = dyn_cast<CastExpr>(Place);
+        Cast && Cast->isGLValue() && Cast->getSubExpr()->isGLValue())
+      return inEntry(Cast->getSubExpr(), Depth + 1);
+    if (isa<MaterializeTemporaryExpr>(Place))
+      return false;
+    if (const auto *Named = dyn_cast<DeclRefExpr>(Place)) {
+      const auto *Variable = dyn_cast<VarDecl>(Named->getDecl());
+      if (!Variable || isa<DecompositionDecl>(Variable))
+        return true;
+      // (A local of its own is a copy.)
+      if (!Variable->getType()->isReferenceType())
+        return !Variable->hasLocalStorage();
+      return !Variable->getInit() || inEntry(Variable->getInit(), Depth + 1);
+    }
+    if (const auto *Member = dyn_cast<MemberExpr>(Place))
+      return Member->isArrow() ? pointsToEntry(Member->getBase(), Depth + 1)
+                               : inEntry(Member->getBase(), Depth + 1);
+    if (const auto *Behind = dyn_cast<UnaryOperator>(Place);
+        Behind && Behind->getOpcode() == UO_Deref)
+      return pointsToEntry(Behind->getSubExpr(), Depth + 1);
+    if (const auto *Element = dyn_cast<ArraySubscriptExpr>(Place))
+      return pointsToEntry(Element->getBase(), Depth + 1);
+    // (What an owner inside an entry owns is no part of the entry.)
+    // (An entry of an entry is a part of it.)
+    if (const Expr *Object = objectOfCall(Place);
+        Object && !goesOverEntries(Object) &&
+        ownerKindOf(classTypeOf(Object), Context) != EOwnerKind::None) {
+      llvm::SmallPtrSet<const VarDecl *, 4> Asked;
+      return !(Object->getType()->isPointerType() ? shownAtEntry(Object, Asked)
+                                                  : shownInEntry(Object, Asked));
+    }
+    return true;
+  }
+
+  /// Whether \p Result is the type \p Given or a base of it.
+  bool sameOrBase(QualType Result, QualType Given) const {
+    const CXXRecordDecl *Base = Result->getAsCXXRecordDecl();
+    const CXXRecordDecl *Class = Given->getAsCXXRecordDecl();
+    return Context.hasSameUnqualifiedType(Result, Given) ||
+           (Base && Class && Class->hasDefinition() && Base->hasDefinition() &&
+            Class->isDerivedFrom(Base));
+  }
+
+  /// The local pointer, not a reference to one, that \p Place names, or null.
+  static const VarDecl *pointerVariable(const Expr *Place) {
+    const auto *Named = dyn_cast<DeclRefExpr>(Place->IgnoreParens());
+    const auto *Variable = Named ? dyn_cast<VarDecl>(Named->getDecl()) : nullptr;
+    return Variable && Variable->hasLocalStorage() &&
+                   !isa<ParmVarDecl>(Variable) &&
+                   Variable->getType()->isPointerType()
+               ? Variable
+               : nullptr;
+  }
+
+  /// Whether \p Place is shown to be an entry of the container or a part of one:
+  /// what a container or an iterator gives by a reference, a member, an element or
+  /// a part by declaration of that, by a pointer that is shown to point to one, or
+  /// by a reference that is bound to one. The rest isn't shown.
+  bool shownInEntry(const Expr *Place,
+                    llvm::SmallPtrSetImpl<const VarDecl *> &Asked) const {
+    Place = Place->IgnoreParenNoopCasts(Context);
+    if (const auto *Whole = dyn_cast<ExprWithCleanups>(Place))
+      return shownInEntry(Whole->getSubExpr(), Asked);
+    if (const auto *Cast = dyn_cast<CastExpr>(Place))
+      return Cast->isGLValue() && Cast->getSubExpr()->isGLValue() &&
+             shownInEntry(Cast->getSubExpr(), Asked);
+    if (const auto *Named = dyn_cast<DeclRefExpr>(Place)) {
+      if (const auto *Binding = dyn_cast<BindingDecl>(Named->getDecl()))
+        return Binding->getBinding() && !Binding->getHoldingVar() &&
+               shownInEntry(Binding->getBinding(), Asked);
+      const auto *Variable = dyn_cast<VarDecl>(Named->getDecl());
+      return Variable && Variable->getType()->isReferenceType() &&
+             Variable->getInit() && Asked.insert(Variable).second &&
+             shownInEntry(Variable->getInit(), Asked);
+    }
+    if (const auto *Member = dyn_cast<MemberExpr>(Place))
+      return isa<FieldDecl>(Member->getMemberDecl()) &&
+             !Member->getMemberDecl()->getType()->isReferenceType() &&
+             (Member->isArrow() ? shownAtEntry(Member->getBase(), Asked)
+                                : shownInEntry(Member->getBase(), Asked));
+    if (const auto *Behind = dyn_cast<UnaryOperator>(Place))
+      return Behind->getOpcode() == UO_Deref &&
+             shownAtEntry(Behind->getSubExpr(), Asked);
+    if (const auto *Element = dyn_cast<ArraySubscriptExpr>(Place))
+      return shownAtEntry(Element->getBase(), Asked);
+    return Place->isGLValue() && callGivesEntry(Place, Asked);
+  }
+
+  /// Whether \p Pointer is shown to point to such a place.
+  bool shownAtEntry(const Expr *Pointer,
+                    llvm::SmallPtrSetImpl<const VarDecl *> &Asked) const {
+    Pointer = Pointer->IgnoreParens();
+    if (const auto *Whole = dyn_cast<ExprWithCleanups>(Pointer))
+      return shownAtEntry(Whole->getSubExpr(), Asked);
+    if (const auto *Cast = dyn_cast<CastExpr>(Pointer)) {
+      if (Cast->getCastKind() == CK_ArrayToPointerDecay)
+        return shownInEntry(Cast->getSubExpr(), Asked);
+      if (Cast->getCastKind() != CK_LValueToRValue)
+        return Cast->getSubExpr()->getType()->isPointerType() &&
+               shownAtEntry(Cast->getSubExpr(), Asked);
+      const VarDecl *Variable = pointerVariable(Cast->getSubExpr());
+      llvm::SmallVector<const Expr *, 4> Values;
+      return Variable && Asked.insert(Variable).second &&
+             valuesOf(Variable, Values) &&
+             llvm::all_of(Values, [&](const Expr *Each) {
+               return shownAtEntry(Each, Asked);
+             });
+    }
+    if (const auto *Address = dyn_cast<UnaryOperator>(Pointer))
+      return Address->getOpcode() == UO_AddrOf &&
+             shownInEntry(Address->getSubExpr(), Asked);
+    return callGivesEntry(Pointer, Asked);
+  }
+
+  /// Whether \p Given, what a call gives, is an entry or a part of one: of a
+  /// container or an iterator, by what a function declares to give back of a
+  /// container (`begin`), or of an entry itself.
+  bool callGivesEntry(const Expr *Given,
+                      llvm::SmallPtrSetImpl<const VarDecl *> &Asked) const {
+    const auto *Call = dyn_cast<CallExpr>(Given);
+    if (!Call)
+      return false;
+    if (const Expr *Object = objectOfCall(Call))
+      return goesOverEntries(Object) ||
+             (givesArgumentBack(Call->getDirectCallee(), 0) &&
+              (Object->getType()->isPointerType()
+                   ? shownAtEntry(Object, Asked)
+                   : shownInEntry(Object, Asked)));
+    const FunctionDecl *Callee = Call->getDirectCallee();
+    for (unsigned i = 0; Callee && i < Call->getNumArgs(); ++i)
+      if (givesArgumentBack(Callee, i) && goesOverEntries(Call->getArg(i)))
+        return true;
+    return false;
+  }
+
+    /// The object that \p Call calls a member function on, or null.
+  static const Expr *objectOfCall(const Expr *Call) {
+    if (const auto *Named = dyn_cast<CXXMemberCallExpr>(Call))
+      return Named->getImplicitObjectArgument();
+    const auto *Operator = dyn_cast<CXXOperatorCallExpr>(Call);
+    return Operator && Operator->getNumArgs() > 0 &&
+                   isa_and_nonnull<CXXMethodDecl>(Operator->getDirectCallee())
+               ? Operator->getArg(0)
+               : nullptr;
+  }
+  static QualType classTypeOf(const Expr *Object) {
+    const QualType Type = Object->getType();
+    return Type->isPointerType() ? Type->getPointeeType() : Type;
+  }
+  /// Whether \p Object is a container or an iterator: what its functions give is
+  /// an entry.
+  bool goesOverEntries(const Expr *Object) const {
+    const CXXRecordDecl *Class = classTypeOf(Object)->getAsCXXRecordDecl();
+    return Class && (flow::localAnnotatedContainer(Class).first ||
+                     isListedContainer(Context.getCanonicalTagType(Class),
+                                       Context));
   }
 
   /// Whether \p Call calls what the function that declares the word is given to
@@ -3110,10 +3392,15 @@ struct CHolderWalk {
     case Stmt::CXXNewExprClass:
       if (const auto *New = dyn_cast<CXXNewExpr>(Above);
           KeepsOf && What == EWhat::Content && New &&
-          New->getNumPlacementArgs() > 0 &&
-          New->getPlacementArg(0)->getType()->isPointerType() &&
-          New->getInitializer() == E)
-        return placedStays(New);
+          New->getNumPlacementArgs() > 0) {
+        if (New->getInitializer() == E)
+          return placedStays(New);
+        // (Something is made over the entry.)
+        if (E->getType()->isPointerType() && pointsToEntry(E)) {
+          bEnded = true;
+          return false;
+        }
+      }
       if (Holds == EHolds::Ownership && What != EWhat::Content)
         return true;
       // (A reference or pointer to it: only in a plain object.)
@@ -3138,7 +3425,9 @@ struct CHolderWalk {
       return true;
     }
     case Stmt::CXXDeleteExprClass:
-      if (!KeepsOf || What != EWhat::Address)
+      if (!KeepsOf ||
+          (What != EWhat::Address &&
+           !pointsToEntry(cast<CXXDeleteExpr>(Above)->getArgument())))
         return true;
       bEnded = true;
       return false;
@@ -3223,8 +3512,11 @@ struct CHolderWalk {
       if (!Method)
         return false;
       // (Of the container itself the names rule tells it.)
-      if (KeepsOf && isa<CXXDestructorDecl>(Method) && What != EWhat::Content &&
-          !namesContainer(Operands[0])) {
+      if (KeepsOf && isa<CXXDestructorDecl>(Method) &&
+          !namesContainer(Operands[0]) &&
+          (What != EWhat::Content ||
+           (Member->isArrow() ? pointsToEntry(Operands[0])
+                              : inEntry(Operands[0])))) {
         bEnded = true;
         return false;
       }
@@ -3234,11 +3526,12 @@ struct CHolderWalk {
       return true;
     // (What that is given may go into it. What it gives back is followed; of a
     // future, what that gives: the future itself is only its end.)
-    if (KeepsOf && runsOwnGiven(Call))
-      return !carriesAt(Call) ||
-             (Call->isPRValue() && !futureValueType(Call->getType()).isNull() &&
-              !carries(futureValueType(Call->getType()))) ||
+    if (KeepsOf && runsOwnGiven(Call)) {
+      const QualType Value =
+          Call->isPRValue() ? futureValueType(Call->getType()) : QualType();
+      return (Value.isNull() ? !carriesAt(Call) : !carries(Value)) ||
              stays(Call, valueOf(What, Call->getType(), Call->isGLValue()));
+    }
     const FunctionDecl *Callee = Call->getDirectCallee();
     if (isRecognisedMoveOrForward(Call)) {
       if (What == EWhat::Object && Call->isXValue() && wholeHolder(E))
@@ -3306,8 +3599,12 @@ struct CHolderWalk {
       if (KeepsOf && bCopy && !wholeHolder(E) && !carries(E->getType()))
         return true;
 
+      // (An iterator that is given an entry's address, and declares that it keeps
+      // it: followed where it goes, R275 (e).)
       if (What != EWhat::Content && !bCopy &&
-          (What != EWhat::Object || !keepsValueOf(Method, 0)))
+          (What != EWhat::Object || !keepsValueOf(Method, 0)) &&
+          !(KeepsOf && What == EWhat::Address && !wholeHolder(E) &&
+            keepsArgument(Method, 0)))
         return false;
       // (Into another holder, which the caller asks. By an assignment that is
       // known by declaration: a written one that declares nothing can take the
