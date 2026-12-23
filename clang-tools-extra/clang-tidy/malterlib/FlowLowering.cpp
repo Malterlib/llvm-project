@@ -14343,7 +14343,12 @@ static CInPlaceOfFunction inPlaceOf(const FunctionDecl *Function,
         Use.bAccepted = true;
         return;
       }
-      if (const VarDecl *Keeper = localKeepingObject(E, Context)) {
+      bool bItself = false;
+      llvm::SmallVector<const Expr *, 1> Beside;
+      if (const VarDecl *Keeper =
+              localKeepingObject(E, Context, &bItself, &Beside);
+          Keeper && (bItself || (Way == EGivenWay::Any &&
+                                 targetLocals(Beside, Context, Use.Beside)))) {
         Use.bAccepted = true;
         Use.KeptBy = Keeper;
         Use.KeptAt = E;
@@ -14538,7 +14543,7 @@ static CInPlaceOfFunction inPlaceOf(const FunctionDecl *Function,
     return Of && Result.InPlace.lookup(Of) &&
            Result.ParameterInPlace.lookup(Parameter);
   };
-  CWalk Uses(Context, bPatterns, Function);
+  CWalk Uses(Context, bPatterns, Function, Way);
   if (!Names.empty() || !Parameters.empty()) {
     Uses.Names = &Names;
     Uses.Parameters = &Parameters;
@@ -14557,9 +14562,19 @@ static CInPlaceOfFunction inPlaceOf(const FunctionDecl *Function,
       return false;
     if (Coroutines.contains(Held))
       return llvm::all_of(Use.Within, Stays);
-    return (!Use.KeptBy || (holderEndsBefore(Use.KeptBy, Held, Context) &&
-                            holderStaysLocal(Use.KeptBy, Context, EHolds::Kept,
-                                             Use.KeptAt))) &&
+    return (!Use.KeptBy ||
+            // (One that keeps a copy ends before what the closure refers to,
+            // whatever the end of what is named is, 7.5.2.)
+            ((holderEndsBefore(Use.KeptBy, Held, Context) ||
+              (keptAsCopy(Use.KeptAt, Context) &&
+               llvm::all_of(Names.lookup(Held), [&](const LambdaExpr *Each) {
+                 return plainCapturesOutlive(Each, Use.KeptBy, Context);
+               }))) &&
+             holderStaysLocal(Use.KeptBy, Context, EHolds::Kept, Use.KeptAt) &&
+             llvm::all_of(Use.Beside, [&](const VarDecl *Each) {
+               return holderEndsBefore(Each, Held, Context) &&
+                      holderStaysLocal(Each, Context);
+             }))) &&
            llvm::all_of(Use.Within, [&](const LambdaExpr *Within) {
              // (In a container: one that ends no later than what is named.)
              if (Stays(Within)) {
@@ -14569,7 +14584,11 @@ static CInPlaceOfFunction inPlaceOf(const FunctionDecl *Function,
              }
              // (Kept by a local object that is destroyed no later than what is
              // named: nothing it keeps outlives it.)
-             const VarDecl *Keeper = localKeepingObject(Within, Context);
+             bool bItself = false;
+             const VarDecl *Keeper =
+                 localKeepingObject(Within, Context, &bItself);
+             if (!bItself && Way == EGivenWay::Itself && Keeper)
+               return false;
              llvm::SmallVector<const VarDecl *, 2> Copies;
              // (Given into a call's result, which holds it: where that goes is
              // followed, and with it the reference to this one.)
@@ -14636,16 +14655,18 @@ static CInPlaceOfFunction inPlaceOf(const FunctionDecl *Function,
 /// tells (the specializations' walk first, then the patterns'), or null.
 static const CInPlaceOfFunction *
 inPlaceAnalysisWith(const FunctionDecl *Outer, ASTContext &Context,
-                    llvm::function_ref<bool(const CInPlaceOfFunction &)> Has) {
+                    llvm::function_ref<bool(const CInPlaceOfFunction &)> Has,
+                    EGivenWay Way = EGivenWay::Itself) {
+  const unsigned iWay = static_cast<unsigned>(Way);
   // (A lambda of a generic lambda's pattern: the analysis that walks the
   // patterns.)
   for (const bool bPatterns : {false, true}) {
-    auto &Analyses = bodyCache<CInPlaceAnalyses>(Context).Of[bPatterns];
+    auto &Analyses = bodyCache<CInPlaceAnalyses>(Context).Of[iWay][bPatterns];
     auto It = Analyses.find(Outer);
     if (It == Analyses.end()) {
-      CInPlaceOfFunction Analysis = inPlaceOf(Outer, bPatterns, Context);
+      CInPlaceOfFunction Analysis = inPlaceOf(Outer, bPatterns, Way, Context);
       It = bodyCache<CInPlaceAnalyses>(Context)
-               .Of[bPatterns]
+               .Of[iWay][bPatterns]
                .try_emplace(Outer, std::move(Analysis))
                .first;
     }
@@ -14662,13 +14683,15 @@ bool endsAfterItsContainer(const LambdaExpr *Lambda, ASTContext &Context) {
 }
 
 /// The one of the function \p Lambda is written in that has it.
-static const CInPlaceOfFunction *inPlaceAnalysisOf(const LambdaExpr *Lambda,
-                                                   const FunctionDecl *Outer,
-                                                   ASTContext &Context) {
-  return inPlaceAnalysisWith(Outer, Context,
-                             [&](const CInPlaceOfFunction &Each) {
-                               return Each.InPlace.contains(Lambda);
-                             });
+static const CInPlaceOfFunction *
+inPlaceAnalysisOf(const LambdaExpr *Lambda, const FunctionDecl *Outer,
+                  ASTContext &Context, EGivenWay Way = EGivenWay::Itself) {
+  return inPlaceAnalysisWith(
+      Outer, Context,
+      [&](const CInPlaceOfFunction &Each) {
+        return Each.InPlace.contains(Lambda);
+      },
+      Way);
 }
 
 bool pointsToFunctionObject(QualType Type) {
@@ -14905,7 +14928,8 @@ heldFunctionsKeptBy(const ParmVarDecl *Parameter, const FunctionDecl *Function,
   return Kept;
 }
 
-bool calledOnlyInPlace(const LambdaExpr *Lambda, ASTContext &Context) {
+bool calledOnlyInPlace(const LambdaExpr *Lambda, ASTContext &Context,
+                       EGivenWay Way) {
   if (!Lambda)
     return false;
   // Called where it is written, given to a parameter that runs it in place,
