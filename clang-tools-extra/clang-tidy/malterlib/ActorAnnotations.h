@@ -329,9 +329,10 @@ bool keepsArgument(const FunctionDecl *Function, unsigned iParameter);
 /// Of the parameter \p iParameter of \p Callee declared `DMibKeepsArgument`:
 /// whether it keeps the object its argument designates itself, as written: a
 /// parameter whose type in the template it is instantiated from doesn't name
-/// a template parameter (or of no template). A parameter whose type does
-/// (`T const &` of a generic container) keeps only what a copy of its value
-/// refers to, by the instantiated type (canReferBack): of `TC<CD>` nothing.
+/// a template parameter (or of no template), or is a reference to one that
+/// isn't to const (`T &` of a guard). Any other whose type does (`T const &`
+/// of a generic container) keeps only what a copy of its value refers to, by
+/// the instantiated type (canReferBack): of `TC<CD>` nothing.
 bool keepsArgumentItself(const FunctionDecl *Callee, unsigned iParameter);
 /// Whether \p Function, or the template it is made from, is declared
 /// `DMibDropsAnnotation`: a non-const view of an annotated declaration given

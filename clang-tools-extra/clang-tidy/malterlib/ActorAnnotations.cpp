@@ -1338,6 +1338,26 @@ bool annotatedLambda(const LambdaExpr *Lambda, StringRef Kind) {
                       [&](const ParmVarDecl *Parameter) { return Has(Parameter); });
 }
 
+/// Whether the parameter \p iParameter of \p Function, declared
+/// DMibKeepsArgument, keeps the object it is given itself, as it is written:
+/// any but one that names a template parameter and can be given a copy's source
+/// (by value, `T const &`, `T &&`), of which only what a copy refers to is
+/// kept. A `T &` that isn't to const isn't given to be copied, unless it is
+/// declared so.
+static bool keepsObjectAsWritten(const FunctionDecl *Function,
+                                 unsigned iParameter) {
+  const FunctionDecl *Pattern = Function->getTemplateInstantiationPattern();
+  if (!Pattern || iParameter >= Pattern->getNumParams())
+    return true;
+  QualType Written = Pattern->getParamDecl(iParameter)->getType();
+  if (const auto *Pack = Written->getAs<PackExpansionType>())
+    Written = Pack->getPattern();
+  return !Written->isDependentType() ||
+         (Written->isLValueReferenceType() &&
+          !Written->getPointeeType().isConstQualified() &&
+          !keepsCopyOfArgument(Function, iParameter));
+}
+
 /// Whether the parameter \p iParameter of \p Function, an instantiation, is
 /// one a forwarding function passes on, and nothing else: its pattern's
 /// parameter is a forwarding reference (`tf_CParam &&`, also a pack element),
@@ -1480,17 +1500,10 @@ static unsigned forwardedKeeping(const FunctionDecl *Function,
                    : parameterFact(Target, k, AnnotationKeepsArgument)) ||
               Derived) {
             bKept = true;
-            // (Itself: of a declared parameter, its type is not dependent;
-            // of a forwarder, by what it forwards to.)
+            // (Itself: of a declared parameter, as it is written; of a
+            // forwarder, by what it forwards to.)
             const bool bItself =
-                Derived ? Derived == 2
-                        : !Target->getTemplateInstantiationPattern() ||
-                              k >= Target->getTemplateInstantiationPattern()
-                                       ->getNumParams() ||
-                              !Target->getTemplateInstantiationPattern()
-                                   ->getParamDecl(k)
-                                   ->getType()
-                                   ->isDependentType();
+                Derived ? Derived == 2 : keepsObjectAsWritten(Target, k);
             bAllItself = bAllItself && bItself;
           }
         }
@@ -1526,9 +1539,7 @@ bool keepsArgumentItself(const FunctionDecl *Callee, unsigned iParameter) {
   // A forwarder keeps the argument itself where what it forwards it to does.
   if (!parameterFact(Callee, iParameter, AnnotationKeepsArgument))
     return forwardedKeeping(Callee, iParameter, 0) == 2;
-  const FunctionDecl *Pattern = Callee->getTemplateInstantiationPattern();
-  return !Pattern || iParameter >= Pattern->getNumParams() ||
-         !Pattern->getParamDecl(iParameter)->getType()->isDependentType();
+  return keepsObjectAsWritten(Callee, iParameter);
 }
 
 bool keepsThis(const ParmVarDecl *Parameter) {

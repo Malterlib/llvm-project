@@ -2374,7 +2374,10 @@ rules of the checks analyse such a function as they do without this rule.
    of ``TCContainer<CPlain>`` nothing; of ``TCContainer<CD const *>`` what
    the pointer points to: the caller's own parameter or a local whose address
    it is is then kept (reported at the caller). One written without a
-   template parameter keeps the object its argument designates itself.
+   template parameter keeps the object its argument designates itself, and so
+   does a ``T &`` that isn't to const (a guard's constructor,
+   ``TCLock(DMibKeepsArgument t_CType &_ToLock)``), which isn't given to be
+   copied.
 
    What is kept of a parameter is a part of it: the object itself, its
    subobjects held by value, and what an owner member of it owns (of a
