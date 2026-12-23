@@ -19281,8 +19281,10 @@ struct CAwaitableWalk {
   llvm::SmallVector<CAsked, 16> Work;
   llvm::DenseSet<CKey> Seen;
 
+  // (Without its qualifiers, which leads doesn't ask of either: an object that
+  // is const is asked by the names its class has all the same.)
   static CKey keyOf(const CAsked &Asked) {
-    return CKey(Asked.Type.getCanonicalType().getAsOpaquePtr(),
+    return CKey(Asked.Type.getCanonicalType().getTypePtr(),
                 (Asked.bAddress ? 1U : 0U) | (Asked.bOwn ? 2U : 0U));
   }
 

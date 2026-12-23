@@ -1277,12 +1277,17 @@ struct CDecideSpliced {
   }
 
   /// One pass of what takes a closure out of the set; false when none does.
-  bool narrow() {
-    auto &Spliced = Bindings.Spliced;
+  /// (The bodies are lowered for the last alone, with what the others leave.)
+  bool narrow() { return calledOutside() || overBudget() || refused(); }
+
+  /// Takes out what is called in a body that isn't lowered into the one that
+  /// makes it. (One whose every call is in code no way through the graphs
+  /// evaluates runs nowhere: nothing of it is judged, as of that code itself.)
+  bool calledOutside() {
     bool bChanged = false;
     for (const LambdaExpr *Lambda : Bindings.Made) {
       const CXXRecordDecl *Closure = Lambda->getLambdaClass();
-      if (Spliced.contains(Closure) &&
+      if (Bindings.Spliced.contains(Closure) &&
           llvm::any_of(Bindings.Calls.find(Closure)->second,
                        [&](const CClosureCall &Call) {
                          return Call.Within && !part(Call.Within) &&
@@ -1290,47 +1295,63 @@ struct CDecideSpliced {
                        }))
         bChanged |= drop(Closure);
     }
-    if (bChanged)
-      return true;
-    // (One whose every call is in code no way through the graphs evaluates runs
-    // nowhere: nothing of it is judged, as of that code itself.)
-    return bChanged || overBudget() || refused();
+    return bChanged;
   }
 
-  /// Takes out what calls itself, and of a root that would get more than the
-  /// budget the closure that adds most, each by itself: on the graph of the
-  /// calls, saturating.
+  using CCalledIn = llvm::DenseMap<const LambdaExpr *,
+                                   llvm::SmallVector<const LambdaExpr *, 4>>;
+
+  /// Takes out what calls itself, and of each root that lowering would add more
+  /// to than the budget what adds most, until it doesn't: on the graph of the
+  /// calls alone, saturating. No body is lowered for it, and what is taken out
+  /// doubles from round to round: as many rounds as the logarithm of the number
+  /// of closures, and as the calls are deep. What is lowered into a root is so
+  /// what is written there and at most the budget, 16 times what is written in
+  /// all, taken as 250 to 2,500 expressions and statements.
   bool overBudget() {
-    // (In proportion to what is written: closures that call each other twice,
-    // level by level, double what is lowered with each.)
     unsigned nWritten = 0;
     for (const auto &[Within, nSize] : Bindings.Size)
       nWritten += nSize;
     const unsigned nMost = std::clamp(nWritten, 250u, 2500u) * 16;
-    llvm::DenseMap<const CXXRecordDecl *, unsigned> Weight;
-    llvm::DenseMap<const LambdaExpr *, llvm::SmallVector<const LambdaExpr *, 4>>
-        CalledIn;
+    bool bAny = false;
+    for (unsigned nTake = 1;; nTake *= 2) {
+      while (calledOutside())
+        bAny = true;
+      if (!lighten(nMost, nTake))
+        return bAny;
+      bAny = true;
+    }
+  }
+
+  /// One round of overBudget: takes at most \p nTake closures out of each root.
+  bool lighten(unsigned nMost, unsigned nTake) {
+    CCalledIn CalledIn;
     for (const LambdaExpr *Lambda : Bindings.Made)
       if (const auto Calls = Bindings.Calls.find(Lambda->getLambdaClass());
           Calls != Bindings.Calls.end() && part(Lambda))
         for (const CClosureCall &Call : Calls->second)
           CalledIn[Call.Within].push_back(Lambda);
-    auto WeightOf = [&](const LambdaExpr *Within) -> std::optional<unsigned> {
-      unsigned nWeight = Bindings.Size.lookup(Within);
-      for (const LambdaExpr *Called : CalledIn.lookup(Within)) {
-        const auto Known = Weight.find(Called->getLambdaClass());
-        if (Known == Weight.end())
-          return std::nullopt;
-        nWeight = std::min(nWeight + Known->second, nMost + 1);
-      }
-      return nWeight;
+    // (What each closure adds where it is called: its own and what is called in
+    // it, once all of that is known.)
+    llvm::DenseMap<const CXXRecordDecl *, unsigned> Weight;
+    auto AddedTo = [&](const LambdaExpr *Within) -> std::optional<unsigned> {
+      unsigned nAdded = 0;
+      if (const auto Found = CalledIn.find(Within); Found != CalledIn.end())
+        for (const LambdaExpr *Called : Found->second) {
+          const auto Known = Weight.find(Called->getLambdaClass());
+          if (Known == Weight.end())
+            return std::nullopt;
+          nAdded = std::min(nAdded + Known->second, nMost + 1);
+        }
+      return nAdded;
     };
     for (bool bMore = true; bMore;) {
       bMore = false;
       for (const LambdaExpr *Lambda : Bindings.Made)
         if (part(Lambda) && !Weight.contains(Lambda->getLambdaClass()))
-          if (const std::optional<unsigned> nWeight = WeightOf(Lambda)) {
-            Weight[Lambda->getLambdaClass()] = *nWeight;
+          if (const std::optional<unsigned> nAdded = AddedTo(Lambda)) {
+            Weight[Lambda->getLambdaClass()] =
+                std::min(*nAdded + Bindings.Size.lookup(Lambda), nMost + 1);
             bMore = true;
           }
     }
@@ -1341,27 +1362,39 @@ struct CDecideSpliced {
         bChanged |= drop(Closure);
     if (bChanged)
       return true;
-    auto Lighten = [&](const LambdaExpr *Root) {
-      const std::optional<unsigned> nWeight = WeightOf(Root);
-      if (nWeight && *nWeight <= nMost)
-        return false;
-      // (The calls written in this root's own body; the first of the most.)
-      llvm::DenseMap<const CXXRecordDecl *, uint64_t> Adds;
-      const CXXRecordDecl *Most = nullptr;
-      for (const LambdaExpr *Called : CalledIn.lookup(Root)) {
-        const CXXRecordDecl *Closure = Called->getLambdaClass();
-        if (!Bindings.Spliced.contains(Closure))
-          continue;
-        Adds[Closure] += Weight.lookup(Closure);
-        if (!Most || Adds[Closure] > Adds[Most])
-          Most = Closure;
-      }
-      return Most && drop(Most);
-    };
-    bChanged = Lighten(nullptr);
+    bChanged = lightenRoot(nullptr, CalledIn, Weight, nMost, nTake);
     for (const LambdaExpr *Lambda : Bindings.Made)
       if (!part(Lambda))
-        bChanged |= Lighten(Lambda);
+        bChanged |= lightenRoot(Lambda, CalledIn, Weight, nMost, nTake);
+    return bChanged;
+  }
+
+  bool
+  lightenRoot(const LambdaExpr *Root, const CCalledIn &CalledIn,
+              const llvm::DenseMap<const CXXRecordDecl *, unsigned> &Weight,
+              unsigned nMost, unsigned nTake) {
+    const auto Found = CalledIn.find(Root);
+    if (Found == CalledIn.end())
+      return false;
+    uint64_t nAdded = 0;
+    llvm::MapVector<const CXXRecordDecl *, uint64_t> Adds;
+    for (const LambdaExpr *Called : Found->second) {
+      const CXXRecordDecl *Closure = Called->getLambdaClass();
+      const unsigned nWeight = Weight.lookup(Closure);
+      nAdded += nWeight;
+      if (Bindings.Spliced.contains(Closure))
+        Adds[Closure] += nWeight;
+    }
+    auto Most = Adds.takeVector();
+    llvm::stable_sort(
+        Most, [](const auto &A, const auto &B) { return A.second > B.second; });
+    bool bChanged = false;
+    for (const auto &[Closure, nWeight] : Most) {
+      if (nAdded <= nMost || nTake-- == 0)
+        break;
+      nAdded -= nWeight;
+      bChanged |= drop(Closure);
+    }
     return bChanged;
   }
 
@@ -1659,20 +1692,91 @@ static const CBodyBindings *bindingsOfVariable(const VarDecl *Variable,
   return Body ? &bindingsOf(Body, Function, Context) : nullptr;
 }
 
-/// The assignments of \p Variable: by its name, and through the reference
-/// parameters of the closures it is lent to.
-static void assignedTo(const VarDecl *Variable, const CBodyBindings &Bindings,
-                       llvm::SmallVectorImpl<CAssigned> &Out,
-                       llvm::SmallPtrSetImpl<const VarDecl *> &Seen) {
-  if (!Seen.insert(Variable).second)
+/// Of the assignments in \p Out from \p nFirst on, made through \p Parameter,
+/// which \p Variable is lent to: a value that is another parameter of the same
+/// closure, never assigned itself, is what the calls that lend \p Variable give
+/// for that one. As it is written where that isn't told of each such call, or
+/// where these are many: then it is much the same.
+static void valuesOfCalls(const VarDecl *Variable, const ParmVarDecl *Parameter,
+                          const CBodyBindings &Bindings, size_t nFirst,
+                          llvm::SmallVectorImpl<CAssigned> &Out) {
+  const auto *Operator = dyn_cast<CXXMethodDecl>(Parameter->getDeclContext());
+  const auto Calls = Operator ? Bindings.Calls.find(Operator->getParent())
+                              : Bindings.Calls.end();
+  if (Calls == Bindings.Calls.end())
     return;
+  llvm::SmallVector<CAssigned, 4> Made;
+  for (const CAssigned &Each : llvm::ArrayRef(Out).drop_front(nFirst)) {
+    const auto *Given = dyn_cast_or_null<ParmVarDecl>(
+        variableNamed(Each.Value->IgnoreParenImpCasts()));
+    llvm::SmallVector<const Expr *, 2> Values;
+    bool bTold = Given && Given->getDeclContext() == Operator &&
+                 Given->getType()->isPointerType() &&
+                 !Bindings.Assigned.count(Given) && !Bindings.Lent.count(Given);
+    for (const CClosureCall &Call : Calls->second) {
+      if (!bTold)
+        break;
+      const Expr *Lent = argumentOf(Call, Parameter);
+      const VarDecl *To = Lent ? variableNamed(Lent) : nullptr;
+      if (To && To != Variable)
+        continue;
+      const Expr *Value = To ? argumentOf(Call, Given) : nullptr;
+      bTold = Value != nullptr;
+      if (Value)
+        Values.push_back(Value);
+    }
+    if (!bTold || Values.empty() || Values.size() > 4) {
+      Made.push_back(Each);
+      continue;
+    }
+    for (const Expr *Value : Values) {
+      Made.push_back(Each);
+      Made.back().Value = Value;
+    }
+  }
+  Out.truncate(nFirst);
+  Out.append(Made.begin(), Made.end());
+}
+
+/// The assignments of \p Variable: by its name, and through the reference
+/// parameters of the closures it is lent to. False where one of these is lent
+/// to itself again.
+static bool assignedTo(const VarDecl *Variable, const CBodyBindings &Bindings,
+                       llvm::SmallVectorImpl<CAssigned> &Out,
+                       llvm::SmallPtrSetImpl<const VarDecl *> &Seen,
+                       bool bByCall) {
+  if (!Seen.insert(Variable).second)
+    return false;
   if (const auto Found = Bindings.Assigned.find(Variable);
       Found != Bindings.Assigned.end())
     Out.append(Found->second.begin(), Found->second.end());
-  if (const auto Found = Bindings.Lent.find(Variable);
-      Found != Bindings.Lent.end())
-    for (const ParmVarDecl *Parameter : Found->second)
-      assignedTo(Parameter, Bindings, Out, Seen);
+  const auto Found = Bindings.Lent.find(Variable);
+  if (Found == Bindings.Lent.end())
+    return true;
+  bool bOnce = true;
+  llvm::SmallPtrSet<const ParmVarDecl *, 4> Lent;
+  for (const ParmVarDecl *Parameter : Found->second) {
+    if (!Lent.insert(Parameter).second)
+      continue;
+    const size_t nBefore = Out.size();
+    bOnce &= assignedTo(Parameter, Bindings, Out, Seen, bByCall);
+    if (bByCall)
+      valuesOfCalls(Variable, Parameter, Bindings, nBefore, Out);
+  }
+  return bOnce;
+}
+
+/// All of them, each value as the calls that lend \p Variable give it. (Of a
+/// closure that can run itself, as they are written: which run gives what isn't
+/// told.)
+static void assignedTo(const VarDecl *Variable, const CBodyBindings &Bindings,
+                       llvm::SmallVectorImpl<CAssigned> &Out) {
+  llvm::SmallPtrSet<const VarDecl *, 4> Seen;
+  if (assignedTo(Variable, Bindings, Out, Seen, /*bByCall=*/true))
+    return;
+  Out.clear();
+  Seen.clear();
+  assignedTo(Variable, Bindings, Out, Seen, /*bByCall=*/false);
 }
 
 /// Whether \p Assigned is written in the body of a closure other than the one
@@ -2231,8 +2335,7 @@ static void searchHeldValues(const VarDecl *Variable, const Stmt *At,
   // (The first of them by the variable's own name.)
   unsigned nNamed = 0;
   if (Bindings) {
-    llvm::SmallPtrSet<const VarDecl *, 4> Seen;
-    assignedTo(Variable, *Bindings, Assigned, Seen);
+    assignedTo(Variable, *Bindings, Assigned);
     if (const auto Found = Bindings->Assigned.find(Variable);
         Found != Bindings->Assigned.end())
       nNamed = Found->second.size();
@@ -2274,13 +2377,17 @@ static void searchHeldValues(const VarDecl *Variable, const Stmt *At,
       Lambda && !Captures(Lambda, /*bCopy=*/true))
     Around.insert(Around.begin(), Lambda);
   // (And with it all that is assigned to the copies it is read from, in any run:
-  // a closure keeps its copy.)
-  llvm::SmallPtrSet<const LambdaExpr *, 2> Copies;
-  for (const LambdaExpr *Each : Around)
-    if (Captures(Each, /*bCopy=*/true))
-      Copies.insert(Each);
+  // a closure that can be changed keeps its copy.)
+  llvm::SmallVector<const LambdaExpr *, 2> Copies;
   for (unsigned i = Around.size(); i-- > 0;)
     if (Captures(Around[i], /*bCopy=*/true)) {
+      for (unsigned k = 0; k <= i; ++k) {
+        const CXXMethodDecl *Operator =
+            Around[k]->getLambdaClass()->getLambdaCallOperator();
+        if (Captures(Around[k], /*bCopy=*/true) &&
+            !(Operator && (Operator->isConst() || Operator->isStatic())))
+          Copies.push_back(Around[k]);
+      }
       At = Around[i];
       Around.erase(Around.begin(), Around.begin() + i + 1);
       break;
@@ -2327,13 +2434,17 @@ static void searchHeldValues(const VarDecl *Variable, const Stmt *At,
         In, [&](const CHeldEvents::CEvent &Each) {
           return Each.At.Index < Limit;
         });
+    std::optional<unsigned> Replaced;
     for (const CHeldEvents::CEvent &Each :
          llvm::reverse(llvm::make_range(In.begin(), End))) {
+      // (What one assignment gives by several calls is all at its place.)
+      if (Replaced && *Replaced != Each.At.Index)
+        break;
       Reaches.set(Each.iAssigned);
       if (Each.bReplaces)
-        return true;
+        Replaced = Each.At.Index;
     }
-    return false;
+    return Replaced.has_value();
   };
   llvm::SmallVector<unsigned, 16> Work;
   llvm::BitVector Searched(Order->Before.size());
@@ -2419,8 +2530,7 @@ void valuesAssignedIn(const VarDecl *Variable, const FunctionDecl *Function,
   if (!Bindings || !Function->getBody())
     return;
   llvm::SmallVector<CAssigned, 4> Assigned;
-  llvm::SmallPtrSet<const VarDecl *, 4> Seen;
-  assignedTo(Variable, *Bindings, Assigned, Seen);
+  assignedTo(Variable, *Bindings, Assigned);
   for (const CAssigned &Each : Assigned)
     Out.push_back(Each.Value);
 }
@@ -2435,8 +2545,7 @@ bool assignedInAnotherBody(const VarDecl *Variable, const Decl *Owner,
   if (!Bindings)
     return false;
   llvm::SmallVector<CAssigned, 4> Assigned;
-  llvm::SmallPtrSet<const VarDecl *, 4> Seen;
-  assignedTo(Variable, *Bindings, Assigned, Seen);
+  assignedTo(Variable, *Bindings, Assigned);
   // (Not to the copy a closure has of it.)
   const auto Found = Bindings->Assigned.find(Variable);
   const unsigned nNamed =
@@ -2470,9 +2579,27 @@ struct CGivesOfClosures {
   llvm::DenseMap<const CXXMethodDecl *, EClosureGives> Of;
 };
 
+/// A change of a variable by its name: written in the closure \p Within, or by
+/// the closure \p Through, whose parameter \p To refers to it.
+struct CChange {
+  const VarDecl *Variable;
+  const LambdaExpr *Within;
+  const CXXRecordDecl *Through = nullptr;
+  const VarDecl *To = nullptr;
+};
+
+/// The variables of a body that are changed in a closure that isn't lowered
+/// where it runs: the lowered body around it doesn't tell of that change
+/// (R268).
+struct CChangedNotLowered {
+  llvm::DenseSet<const FunctionDecl *> Read;
+  llvm::DenseSet<const VarDecl *> Of;
+};
+
 /// The pointers of the bodies read that are changed by more than their name
 /// (CToldValues::everyChangeTold).
 struct CPointersChanged {
+  llvm::DenseMap<const FunctionDecl *, llvm::SmallVector<CChange, 4>> Changes;
   llvm::DenseSet<const FunctionDecl *> Read;
   llvm::DenseSet<const VarDecl *> Untold;
   /// Those that are stepped by a number.
@@ -2495,6 +2622,10 @@ struct CToldValues {
   llvm::DenseSet<
       std::pair<llvm::PointerIntPair<const Expr *, 1, bool>, const CallExpr *>>
       AskedStepped = {};
+
+  /// Whether a change made in a closure is told only where the closure is
+  /// lowered: asked of what the lowered body around it is to have judged.
+  bool bLoweredOnly = false;
 
   /// Whether nothing in \p Value names a local of a body: what it gives can't
   /// come from one.
@@ -2706,7 +2837,89 @@ struct CToldValues {
     CPointersChanged &Known = bodyCache<CPointersChanged>(Context);
     if (Known.Read.insert(Function).second)
       untoldChanges(Function, Known);
-    return !Known.Untold.contains(Variable);
+    if (Known.Untold.contains(Variable))
+      return false;
+    if (!bLoweredOnly)
+      return true;
+    CChangedNotLowered &NotLowered = astCache<CChangedNotLowered>(Context);
+    if (NotLowered.Read.insert(Function).second)
+      changedNotLowered(Known.Changes.lookup(Function), NotLowered);
+    return !NotLowered.Of.contains(Variable);
+  }
+
+  /// Whether the body of \p Lambda is lowered where it runs, by what is
+  /// decided, whichever way the bodies are asked now; no while it isn't
+  /// decided.
+  bool lowered(const LambdaExpr *Lambda) {
+    if (inlinedOperator(Lambda, Context))
+      return true;
+    const CXXRecordDecl *Closure = Lambda->getLambdaClass();
+    const CBodyBindings *Bindings = bindingsAround(Closure, Context);
+    return Bindings && Bindings->bSplicedDecided &&
+           Bindings->Spliced.contains(Closure);
+  }
+
+  void changedNotLowered(llvm::ArrayRef<CChange> Changes,
+                         CChangedNotLowered &Into) {
+    llvm::DenseMap<const LambdaExpr *, bool> Known;
+    auto Lowered = [&](const LambdaExpr *Lambda) {
+      const auto [It, bNew] = Known.try_emplace(Lambda, false);
+      return bNew ? It->second = lowered(Lambda) : It->second;
+    };
+    // (Each closure from the one the change is in out to the body that the
+    // variable is of.)
+    auto InLowered = [&](const CChange &Change) {
+      for (const LambdaExpr *Within = Change.Within; Within;) {
+        const CXXRecordDecl *Closure = Within->getLambdaClass();
+        const auto *Of =
+            dyn_cast<CXXMethodDecl>(Change.Variable->getDeclContext());
+        if (Of && Of->getParent() == Closure)
+          return true;
+        if (!Lowered(Within))
+          return false;
+        const auto *Around = dyn_cast<CXXMethodDecl>(Closure->getDeclContext());
+        Within = Around && Around->getParent()->isLambda()
+                     ? lambdaOfClosure(Around->getParent(), Context)
+                     : nullptr;
+      }
+      return true;
+    };
+    llvm::DenseMap<const VarDecl *, llvm::SmallVector<const VarDecl *, 2>>
+        GivenTo;
+    llvm::SmallVector<const VarDecl *, 8> Work;
+    for (const CChange &Each : Changes) {
+      const LambdaExpr *Through =
+          Each.Through ? lambdaOfClosure(Each.Through, Context) : nullptr;
+      if (!InLowered(Each) || (Each.Through && !(Through && Lowered(Through))))
+        Work.push_back(Each.Variable);
+      if (Each.To)
+        GivenTo[Each.To].push_back(Each.Variable);
+    }
+    while (!Work.empty()) {
+      const VarDecl *Each = Work.pop_back_val();
+      if (Into.Of.insert(Each).second)
+        llvm::append_range(Work, GivenTo.lookup(Each));
+    }
+  }
+
+  /// Adds the variables that \p Call gives to a changeable reference parameter
+  /// of the closure operator \p Method.
+  static void givenChangeably(const CallExpr *Call, const CXXMethodDecl *Method,
+                              const LambdaExpr *Within,
+                              llvm::SmallVectorImpl<CChange> &Changes) {
+    const unsigned Offset = isa<CXXOperatorCallExpr>(Call) &&
+                                    !Method->isExplicitObjectMemberFunction()
+                                ? 1
+                                : 0;
+    for (const ParmVarDecl *Each : Method->parameters()) {
+      const unsigned k = Each->getFunctionScopeIndex() + Offset;
+      if (k >= Call->getNumArgs())
+        break;
+      if (const VarDecl *Given = variableNamed(Call->getArg(k));
+          Given && Each->getType()->isReferenceType() &&
+          !Each->getType()->getPointeeType().isConstQualified())
+        Changes.push_back({Given, Within, Method->getParent(), Each});
+    }
   }
 
   void untoldChanges(const FunctionDecl *Function, CPointersChanged &Into) {
@@ -2716,6 +2929,7 @@ struct CToldValues {
         {Function->getBody(), nullptr}};
     llvm::SmallPtrSet<const Stmt *, 32> Seen;
     llvm::SmallVector<const DeclRefExpr *, 16> Names;
+    llvm::SmallVector<CChange, 4> Changes;
     while (!Work.empty()) {
       const auto [Each, Within] = Work.pop_back_val();
       if (!Each || !Seen.insert(Each).second)
@@ -2728,14 +2942,18 @@ struct CToldValues {
       else if (const auto *Assign = dyn_cast<BinaryOperator>(Each);
                Assign && Assign->isAssignmentOp()) {
         Told.insert(Assign->getLHS()->IgnoreParens());
+        if (const VarDecl *Changed = variableNamed(Assign->getLHS()))
+          Changes.push_back({Changed, Within});
         if (const VarDecl *Stepped = variableNamed(Assign->getLHS());
             Stepped && Assign->isCompoundAssignmentOp())
           Into.Stepped.insert(Stepped);
       } else if (const auto *Step = dyn_cast<UnaryOperator>(Each);
                  Step && Step->isIncrementDecrementOp()) {
         Told.insert(Step->getSubExpr()->IgnoreParens());
-        if (const VarDecl *Stepped = variableNamed(Step->getSubExpr()))
+        if (const VarDecl *Stepped = variableNamed(Step->getSubExpr())) {
           Into.Stepped.insert(Stepped);
+          Changes.push_back({Stepped, Within});
+        }
       } else if (const auto *Lambda = dyn_cast<LambdaExpr>(Each)) {
         for (const auto &[Capture, Init] :
              llvm::zip(Lambda->captures(), Lambda->capture_inits())) {
@@ -2752,9 +2970,11 @@ struct CToldValues {
         const auto *Method =
             dyn_cast_or_null<CXXMethodDecl>(Call->getDirectCallee());
         if (Method && Method->getParent()->isLambda() &&
-            closureInPlace(Method->getParent(), Context))
+            closureInPlace(Method->getParent(), Context)) {
           for (const Expr *Given : Call->arguments())
             Told.insert(Given->IgnoreParens());
+          givenChangeably(Call, Method, Within, Changes);
+        }
       }
       if (const auto *Name = dyn_cast<DeclRefExpr>(Each))
         Names.push_back(Name);
@@ -2764,6 +2984,7 @@ struct CToldValues {
           Variable && Variable->getType()->isPointerType() &&
           !Told.contains(Name) && !Name->getType().isConstQualified())
         Into.Untold.insert(Variable);
+    Into.Changes[Function] = std::move(Changes);
   }
 
   bool returned(const CXXMethodDecl *Operator, const CClosureCall *Through,
@@ -2787,6 +3008,7 @@ bool toldByBindings(const Expr *Value, ASTContext &Context) {
     return false;
   CToldValues Told{Context};
   Told.bStepsTold = false;
+  Told.bLoweredOnly = true;
   if (Value->isGLValue() && !Value->getType()->isPointerType())
     return Told.value(Value, true, nullptr);
   return Value->getType()->isPointerType() ? Told.value(Value, false, nullptr)
