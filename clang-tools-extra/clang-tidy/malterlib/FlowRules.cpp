@@ -40,6 +40,10 @@
 #include <set>
 #include <unordered_map>
 
+// Every switch over a kind of clang's lists all of them, no default, so that
+// one added there is an error here until it is classified.
+#pragma clang diagnostic error "-Wswitch"
+
 namespace clang::tidy::malterlib::flow {
 
 llvm::ArrayRef<CRow> staticStorageRows() {
@@ -8602,13 +8606,16 @@ static const LambdaExpr *closureWithCopy(const Expr *Object,
 static bool partStaysAround(const Expr *Object, const VarDecl *Variable,
                             ASTContext &Context,
                             const VarDecl *Viewed = nullptr,
-                            const Expr *View = nullptr) {
+                            const Expr *View = nullptr,
+                            bool bUntoldLeaves = false) {
   const ParmVarDecl *Through = View ? parameterBehind(View) : nullptr;
   if (holderStaysLocal(Variable, Context) ||
-      containerStaysLocal(Variable, /*Copy=*/nullptr, Context, Viewed, Through))
+      containerStaysLocal(Variable, /*Copy=*/nullptr, Context, Viewed, Through,
+                          bUntoldLeaves))
     return true;
   const LambdaExpr *Copy = closureWithCopy(Object, Variable, Context);
-  return Copy && containerStaysLocal(Variable, Copy, Context, Viewed, Through);
+  return Copy && containerStaysLocal(Variable, Copy, Context, Viewed, Through,
+                                     bUntoldLeaves);
 }
 
 namespace {
@@ -9011,6 +9018,8 @@ struct CWayToPlace {
   /// The same of what is held whole, a pointer to a container: for what is read
   /// out of the local, not for a place in the local itself.
   bool bWholeLeaves = false;
+  /// Whether through what isn't followed (onWay).
+  bool bUnknown = false;
   /// Whether through a local that something can be put into in a way that isn't
   /// known, where a closure's result can be it (CUntoldLocals).
   bool bUntold = false;
@@ -9019,6 +9028,7 @@ struct CWayToPlace {
     bHeld |= Other.bHeld;
     bHeldLeaves |= Other.bHeldLeaves;
     bWholeLeaves |= Other.bWholeLeaves;
+    bUnknown |= Other.bUnknown;
     bUntold |= Other.bUntold;
   }
 };
@@ -9040,20 +9050,24 @@ struct CWaysThroughLocals {
 
 /// Whether \p Place, a pointer or an lvalue, is of a part that a function gives of
 /// a local container that doesn't stay here, with \p bWhole also of one itself;
-/// \p bUntold: it can't be told.
+/// \p bUntold: it can't be told. \p pNone: whether no variable is found.
 static bool partOfLeaving(const Expr *Place, bool bPlace, ASTContext &Context,
-                          bool &bUntold, bool bWhole = false) {
+                          bool &bUntold, bool bWhole = false,
+                          bool *pNone = nullptr) {
   llvm::SmallVector<const VarDecl *, 2> Of;
   bool bPart = false;
   designatedVariables(Place, bPlace, Context, Of, &bUntold,
                       /*pPointedTo=*/nullptr, &bPart);
+  if (pNone)
+    *pNone = Of.empty();
   // (What a pointer or reference parameter refers to is the caller's.)
   return (bPart || bWhole) && llvm::any_of(Of, [&](const VarDecl *Each) {
            return shortLivedLocal(Each) &&
                   !(isa<ParmVarDecl>(Each) &&
                     (Each->getType()->isPointerType() ||
                      Each->getType()->isReferenceType())) &&
-                  !partStaysAround(Place, Each, Context);
+                  !partStaysAround(Place, Each, Context, /*Viewed=*/nullptr,
+                                   /*View=*/nullptr, /*bUntoldLeaves=*/true);
          });
 }
 
@@ -9076,7 +9090,21 @@ static CWayToPlace wayThroughLocal(const VarDecl *Local, ASTContext &Context,
   Ways.Place[Local] = iOwn;
   Ways.Open.push_back({Local, {}, {}});
   llvm::SmallVector<const Expr *, 4> Values;
-  pointersPutInto(Local, Context, Values);
+  {
+    // (A list that initializes it: the elements.)
+    llvm::SmallVector<const Expr *, 4> Put;
+    pointersPutInto(Local, Context, Put);
+    while (!Put.empty()) {
+      const Expr *Value = Put.pop_back_val();
+      const Expr *Bare = Value->isPRValue() ? withoutKeeping(Value) : Value;
+      if (const auto *List = dyn_cast<InitListExpr>(Bare);
+          List && (List->getType()->isRecordType() ||
+                   List->getType()->isArrayType()))
+        Put.append(List->inits().begin(), List->inits().end());
+      else
+        Values.push_back(Value);
+    }
+  }
   unsigned LowestOwn = iOwn;
   CWayToPlace Way = wayToPlace(Values, Context, LowestOwn);
   Way.bHeld = true;
@@ -9102,19 +9130,21 @@ static CWayToPlace wayThroughLocal(const VarDecl *Local, ASTContext &Context,
     llvm::SmallVector<const Expr *, 4> Work(Each.Values);
     while (Way.bByResult && !Work.empty() && !Way.bHeldLeaves) {
       const Expr *Value = Work.pop_back_val();
-      if (const auto *List = dyn_cast<InitListExpr>(Value))
-        Work.append(List->inits().begin(), List->inits().end());
-      else if (Value->getType()->isPointerType()) {
+      if (Value->getType()->isPointerType()) {
         bool bUntold = false;
-        Way.bHeldLeaves =
-            partOfLeaving(Value, /*bPlace=*/false, Context, bUntold);
+        bool bNone = false;
+        Way.bHeldLeaves = partOfLeaving(Value, /*bPlace=*/false, Context,
+                                        bUntold, /*bWhole=*/false, &bNone);
         if (!Way.bHeldLeaves && !Way.bWholeLeaves)
           Way.bWholeLeaves = partOfLeaving(Value, /*bPlace=*/false, Context,
                                            bUntold, /*bWhole=*/true);
         // (Read out of another local, that one's way tells it.)
+        // (And that it is of nothing isn't so of a closure's result.)
         unsigned None = ~0u;
-        if (bUntold && !Way.bHeldLeaves)
-          Way.bHeldLeaves = !wayToPlace(Value, Context, None).bHeld;
+        if ((bUntold || bNone) && !Way.bHeldLeaves) {
+          const CWayToPlace Own = wayToPlace(Value, Context, None);
+          Way.bHeldLeaves = !Own.bHeld && (bUntold || Own.bByResult);
+        }
       }
     }
   }
@@ -9127,67 +9157,466 @@ static CWayToPlace wayThroughLocal(const VarDecl *Local, ASTContext &Context,
 /// argument, not what a pointer in that points to.
 static bool partGivenBy(const CallExpr *Call, const Expr *Of) {
   const FunctionDecl *Callee = Call->getDirectCallee();
-  if (Callee && returnsPartOfObject(Callee))
-    return true;
-  for (unsigned i = 0; Callee && i < Call->getNumArgs() &&
-                       i < Callee->getNumParams();
-       ++i)
+  if (!Callee)
+    return false;
+  // (The object of an operator is its first operand; of another function what
+  // names it, `Map.f_Find`.)
+  const auto *Method = dyn_cast<CXXMethodDecl>(Callee);
+  const unsigned Offset = isa<CXXOperatorCallExpr>(Call) && Method &&
+                                  Method->isImplicitObjectMemberFunction()
+                              ? 1
+                              : 0;
+  if (Offset ? Of == Call->getArg(0) : Of == Call->getCallee())
+    return returnsPartOfObject(Callee);
+  for (unsigned i = Offset; i < Call->getNumArgs(); ++i)
     if (Call->getArg(i) == Of)
-      return returnsPartOfParameter(Callee, i);
+      return i - Offset < Callee->getNumParams() &&
+             returnsPartOfParameter(Callee, i - Offset);
   return false;
+}
+
+/// Whether \p Call says by its declaration what it gives a part of.
+static bool saysPart(const CallExpr *Call) {
+  const FunctionDecl *Callee = Call->getDirectCallee();
+  if (!Callee)
+    return false;
+  if (returnsPartOfObject(Callee))
+    return true;
+  for (unsigned i = 0; i < Callee->getNumParams(); ++i)
+    if (returnsPartOfParameter(Callee, i))
+      return true;
+  return false;
+}
+
+/// What an expression is on the way to a place.
+enum class EOnWay : uint8_t {
+  /// The way goes on through what it is made of (wayThroughParts).
+  Goes,
+  /// It is no way to a place of a container: a constant, a type, a closure, the
+  /// object a function is called on.
+  Nothing,
+  /// An object that is made there. A place in it is its own, but a pointer that
+  /// is read out of it comes from what it is made from.
+  Made,
+  /// What it leads to can't be told.
+  Untold,
+};
+
+/// What \p E is on the way to a place, for every kind of expression that clang
+/// has. A kind is followed only where what it leads to is all in its operands.
+static EOnWay onWay(const Expr *E) {
+  switch (E->getStmtClass()) {
+  // A name: what it holds or refers to is asked by itself. A member, an element:
+  // of what it is a member or an element of.
+  case Stmt::DeclRefExprClass:
+  case Stmt::ArraySubscriptExprClass:
+    return EOnWay::Goes;
+  case Stmt::MemberExprClass:
+    // (A static one is no part of the object.)
+    return isa<VarDecl>(cast<MemberExpr>(E)->getMemberDecl()) ? EOnWay::Untold
+                                                              : EOnWay::Goes;
+  // The same value or place as the operand's, kept, written or chosen.
+  case Stmt::ParenExprClass:
+  case Stmt::ConstantExprClass:
+  case Stmt::ExprWithCleanupsClass:
+  case Stmt::MaterializeTemporaryExprClass:
+  case Stmt::CXXBindTemporaryExprClass:
+  case Stmt::SubstNonTypeTemplateParmExprClass:
+  case Stmt::OpaqueValueExprClass:
+  case Stmt::CXXDefaultArgExprClass:
+  case Stmt::CXXDefaultInitExprClass:
+  // One of the operands.
+  case Stmt::ConditionalOperatorClass:
+  case Stmt::BinaryConditionalOperatorClass:
+  // An array's copy, element by element.
+  case Stmt::ArrayInitLoopExprClass:
+    return EOnWay::Goes;
+  case Stmt::UnaryOperatorClass:
+    switch (cast<UnaryOperator>(E)->getOpcode()) {
+    case UO_AddrOf:
+      // (`&CClass::m_Member` is none.)
+      return E->getType()->isMemberPointerType() ? EOnWay::Untold
+                                                 : EOnWay::Goes;
+    case UO_Deref:
+    case UO_PreInc:
+    case UO_PreDec:
+    case UO_PostInc:
+    case UO_PostDec:
+    case UO_Extension:
+      return EOnWay::Goes;
+    case UO_Plus:
+      // (Of a pointer it is that.)
+      return EOnWay::Goes;
+    case UO_Minus:
+    case UO_Not:
+    case UO_LNot:
+    case UO_Real:
+    case UO_Imag:
+    case UO_Coawait:
+      return EOnWay::Untold;
+    }
+    llvm_unreachable("every operator is handled");
+  case Stmt::BinaryOperatorClass:
+  case Stmt::CompoundAssignOperatorClass:
+    switch (cast<BinaryOperator>(E)->getOpcode()) {
+    // A pointer that steps, the place that is assigned, the right side.
+    case BO_Add:
+    case BO_Sub:
+    case BO_AddAssign:
+    case BO_SubAssign:
+    case BO_Assign:
+    case BO_Comma:
+      return EOnWay::Goes;
+    // Which member it is isn't told.
+    case BO_PtrMemD:
+    case BO_PtrMemI:
+    case BO_Mul:
+    case BO_Div:
+    case BO_Rem:
+    case BO_Shl:
+    case BO_Shr:
+    case BO_Cmp:
+    case BO_LT:
+    case BO_GT:
+    case BO_LE:
+    case BO_GE:
+    case BO_EQ:
+    case BO_NE:
+    case BO_And:
+    case BO_Xor:
+    case BO_Or:
+    case BO_LAnd:
+    case BO_LOr:
+    case BO_MulAssign:
+    case BO_DivAssign:
+    case BO_RemAssign:
+    case BO_ShlAssign:
+    case BO_ShrAssign:
+    case BO_AndAssign:
+    case BO_XorAssign:
+    case BO_OrAssign:
+      return EOnWay::Untold;
+    }
+    llvm_unreachable("every operator is handled");
+  case Stmt::ImplicitCastExprClass:
+  case Stmt::CStyleCastExprClass:
+  case Stmt::CXXFunctionalCastExprClass:
+  case Stmt::CXXStaticCastExprClass:
+  case Stmt::CXXConstCastExprClass:
+  case Stmt::CXXReinterpretCastExprClass:
+  case Stmt::CXXDynamicCastExprClass:
+  case Stmt::CXXAddrspaceCastExprClass:
+  case Stmt::BuiltinBitCastExprClass:
+    // The same pointer or place by another type, or what is read there.
+    switch (cast<CastExpr>(E)->getCastKind()) {
+    case CK_NoOp:
+    case CK_LValueToRValue:
+    case CK_BitCast:
+    case CK_LValueBitCast:
+    case CK_ArrayToPointerDecay:
+    case CK_DerivedToBase:
+    case CK_UncheckedDerivedToBase:
+    case CK_BaseToDerived:
+    case CK_Dynamic:
+    case CK_AddressSpaceConversion:
+    case CK_ConstructorConversion:
+    case CK_UserDefinedConversion:
+      return EOnWay::Goes;
+    case CK_NullToPointer:
+    case CK_FunctionToPointerDecay:
+    case CK_BuiltinFnToFnPtr:
+      return EOnWay::Nothing;
+    // (A pointer made from a number, of another language, a vector.)
+    case CK_Dependent:
+    case CK_LValueToRValueBitCast:
+    case CK_ToUnion:
+    case CK_NullToMemberPointer:
+    case CK_BaseToDerivedMemberPointer:
+    case CK_DerivedToBaseMemberPointer:
+    case CK_MemberPointerToBoolean:
+    case CK_ReinterpretMemberPointer:
+    case CK_IntegralToPointer:
+    case CK_PointerToIntegral:
+    case CK_PointerToBoolean:
+    case CK_ToVoid:
+    case CK_MatrixCast:
+    case CK_VectorSplat:
+    case CK_IntegralCast:
+    case CK_IntegralToBoolean:
+    case CK_IntegralToFloating:
+    case CK_FloatingToFixedPoint:
+    case CK_FixedPointToFloating:
+    case CK_FixedPointCast:
+    case CK_FixedPointToIntegral:
+    case CK_IntegralToFixedPoint:
+    case CK_FixedPointToBoolean:
+    case CK_FloatingToIntegral:
+    case CK_FloatingToBoolean:
+    case CK_BooleanToSignedIntegral:
+    case CK_FloatingCast:
+    case CK_CPointerToObjCPointerCast:
+    case CK_BlockPointerToObjCPointerCast:
+    case CK_AnyPointerToBlockPointerCast:
+    case CK_ObjCObjectLValueCast:
+    case CK_FloatingRealToComplex:
+    case CK_FloatingComplexToReal:
+    case CK_FloatingComplexToBoolean:
+    case CK_FloatingComplexCast:
+    case CK_FloatingComplexToIntegralComplex:
+    case CK_IntegralRealToComplex:
+    case CK_IntegralComplexToReal:
+    case CK_IntegralComplexToBoolean:
+    case CK_IntegralComplexCast:
+    case CK_IntegralComplexToFloatingComplex:
+    case CK_ARCProduceObject:
+    case CK_ARCConsumeObject:
+    case CK_ARCReclaimReturnedObject:
+    case CK_ARCExtendBlockObject:
+    case CK_AtomicToNonAtomic:
+    case CK_NonAtomicToAtomic:
+    case CK_CopyAndAutoreleaseBlockObject:
+    case CK_ZeroToOCLOpaqueType:
+    case CK_IntToOCLSampler:
+    case CK_HLSLVectorTruncation:
+    case CK_HLSLMatrixTruncation:
+    case CK_HLSLArrayRValue:
+    case CK_HLSLElementwiseCast:
+    case CK_HLSLAggregateSplatCast:
+      return EOnWay::Untold;
+    }
+    llvm_unreachable("every cast is handled");
+  // What a function gives: by its declaration a part of its object or of an
+  // argument, else of any of them; a closure's by what it returns.
+  case Stmt::CallExprClass:
+  case Stmt::CXXMemberCallExprClass:
+  case Stmt::CXXOperatorCallExprClass:
+  case Stmt::UserDefinedLiteralClass:
+    return EOnWay::Goes;
+  // The object a function is called on is the caller's.
+  case Stmt::CXXThisExprClass:
+  // A closure: what it gives is asked where it is called.
+  case Stmt::LambdaExprClass:
+  // Constants, types, and values of nothing: no container of the function.
+  case Stmt::IntegerLiteralClass:
+  case Stmt::CharacterLiteralClass:
+  case Stmt::FloatingLiteralClass:
+  case Stmt::FixedPointLiteralClass:
+  case Stmt::ImaginaryLiteralClass:
+  case Stmt::StringLiteralClass:
+  case Stmt::PredefinedExprClass:
+  case Stmt::SourceLocExprClass:
+  case Stmt::EmbedExprClass:
+  case Stmt::CXXBoolLiteralExprClass:
+  case Stmt::CXXNullPtrLiteralExprClass:
+  case Stmt::GNUNullExprClass:
+  case Stmt::ImplicitValueInitExprClass:
+  case Stmt::CXXScalarValueInitExprClass:
+  case Stmt::NoInitExprClass:
+  case Stmt::ArrayInitIndexExprClass:
+  case Stmt::UnaryExprOrTypeTraitExprClass:
+  case Stmt::OffsetOfExprClass:
+  case Stmt::TypeTraitExprClass:
+  case Stmt::ArrayTypeTraitExprClass:
+  case Stmt::ExpressionTraitExprClass:
+  case Stmt::ConceptSpecializationExprClass:
+  case Stmt::RequiresExprClass:
+  case Stmt::CXXNoexceptExprClass:
+  case Stmt::SizeOfPackExprClass:
+  case Stmt::CXXTypeidExprClass:
+  case Stmt::CXXUuidofExprClass:
+    return EOnWay::Nothing;
+  // An object that is made there.
+  case Stmt::InitListExprClass:
+    // (Of a pointer or a reference: that, in braces.)
+    return E->getType()->isRecordType() || E->getType()->isArrayType()
+               ? EOnWay::Made
+               : EOnWay::Goes;
+  case Stmt::CXXConstructExprClass:
+  case Stmt::CXXTemporaryObjectExprClass: {
+    // (A copy is what it copies. Made from nothing, it holds nothing of ours.)
+    const auto *Construct = cast<CXXConstructExpr>(E);
+    if (Construct->getNumArgs() == 0)
+      return EOnWay::Nothing;
+    return Construct->getConstructor()->isCopyOrMoveConstructor() &&
+                   Construct->getNumArgs() == 1
+               ? EOnWay::Goes
+               : EOnWay::Made;
+  }
+  case Stmt::CXXParenListInitExprClass:
+  case Stmt::CXXInheritedCtorInitExprClass:
+  case Stmt::CXXStdInitializerListExprClass:
+  case Stmt::CompoundLiteralExprClass:
+  case Stmt::DesignatedInitExprClass:
+  case Stmt::DesignatedInitUpdateExprClass:
+  case Stmt::CXXNewExprClass:
+    return EOnWay::Made;
+  // Nobody says what these lead to: statements in an expression, what is waited
+  // for, extensions, other languages, and what only a template has.
+  case Stmt::StmtExprClass:
+  case Stmt::CoawaitExprClass:
+  case Stmt::CoyieldExprClass:
+  case Stmt::DependentCoawaitExprClass:
+  case Stmt::CXXThrowExprClass:
+  case Stmt::CXXDeleteExprClass:
+  case Stmt::CXXPseudoDestructorExprClass:
+  case Stmt::CXXRewrittenBinaryOperatorClass:
+  case Stmt::CXXReflectExprClass:
+  case Stmt::CXXExpansionSelectExprClass:
+  case Stmt::BlockExprClass:
+  case Stmt::VAArgExprClass:
+  case Stmt::AtomicExprClass:
+  case Stmt::AddrLabelExprClass:
+  case Stmt::ChooseExprClass:
+  case Stmt::GenericSelectionExprClass:
+  case Stmt::PseudoObjectExprClass:
+  case Stmt::ShuffleVectorExprClass:
+  case Stmt::ConvertVectorExprClass:
+  case Stmt::ExtVectorElementExprClass:
+  case Stmt::MatrixSubscriptExprClass:
+  case Stmt::MatrixSingleSubscriptExprClass:
+  case Stmt::MatrixElementExprClass:
+  case Stmt::AsTypeExprClass:
+  case Stmt::HLSLOutArgExprClass:
+  case Stmt::SYCLUniqueStableNameExprClass:
+  case Stmt::CUDAKernelCallExprClass:
+  case Stmt::MSPropertyRefExprClass:
+  case Stmt::MSPropertySubscriptExprClass:
+  case Stmt::ArraySectionExprClass:
+  case Stmt::OMPArrayShapingExprClass:
+  case Stmt::OMPIteratorExprClass:
+  case Stmt::OpenACCAsteriskSizeExprClass:
+  case Stmt::ObjCStringLiteralClass:
+  case Stmt::ObjCBoxedExprClass:
+  case Stmt::ObjCArrayLiteralClass:
+  case Stmt::ObjCDictionaryLiteralClass:
+  case Stmt::ObjCEncodeExprClass:
+  case Stmt::ObjCSelectorExprClass:
+  case Stmt::ObjCProtocolExprClass:
+  case Stmt::ObjCIvarRefExprClass:
+  case Stmt::ObjCPropertyRefExprClass:
+  case Stmt::ObjCSubscriptRefExprClass:
+  case Stmt::ObjCMessageExprClass:
+  case Stmt::ObjCIsaExprClass:
+  case Stmt::ObjCIndirectCopyRestoreExprClass:
+  case Stmt::ObjCBoolLiteralExprClass:
+  case Stmt::ObjCAvailabilityCheckExprClass:
+  case Stmt::ObjCBridgedCastExprClass:
+  case Stmt::RecoveryExprClass:
+  case Stmt::ParenListExprClass:
+  case Stmt::PackExpansionExprClass:
+  case Stmt::PackIndexingExprClass:
+  case Stmt::CXXFoldExprClass:
+  case Stmt::FunctionParmPackExprClass:
+  case Stmt::SubstNonTypeTemplateParmPackExprClass:
+  case Stmt::UnresolvedLookupExprClass:
+  case Stmt::UnresolvedMemberExprClass:
+  case Stmt::DependentScopeDeclRefExprClass:
+  case Stmt::CXXDependentScopeMemberExprClass:
+  case Stmt::CXXUnresolvedConstructExprClass:
+    return EOnWay::Untold;
+  // No expressions.
+  case Stmt::NoStmtClass:
+#define ABSTRACT_STMT(Type)
+#define EXPR(Type, Base)
+#define STMT(Type, Base) case Stmt::Type##Class:
+#include "clang/AST/StmtNodes.inc"
+    return EOnWay::Untold;
+  }
+  llvm_unreachable("an expression of a kind clang doesn't have");
 }
 
 /// The way on which the places or pointers \p From are reached.
 static CWayToPlace wayToPlace(llvm::ArrayRef<const Expr *> From,
                               ASTContext &Context, unsigned &Lowest) {
   CWayToPlace Way;
-  // With each how often a pointer is read out of it on the way: `a[0]->m` is one
-  // read out of `a`, `a[0]` and `(&n)->m` none. Of a pointer, on the way from what
-  // it points to; of an object that holds some, one more.
-  using CReads = std::pair<const Stmt *, unsigned>;
-  auto ReadsOf = [](const Expr *Value) {
-    return Value->isPRValue() && Value->getType()->isRecordType() ? 1u : 0u;
+  struct CStep {
+    const Stmt *Each;
+    /// How often a pointer is read out of it on the way: `a[0]->m` is one read out
+    /// of `a`, `a[0]` and `(&n)->m` none. Of a pointer, on the way from what it
+    /// points to; of an object that holds some, one more.
+    unsigned nReads;
+    /// Under what can't be told (EOnWay::Untold): a number can be an address.
+    bool bNumbers = false;
   };
-  llvm::SmallVector<CReads, 4> Work;
+  auto IsObject = [](const Expr *Value) {
+    return Value->isPRValue() &&
+           (Value->getType()->isRecordType() || Value->getType()->isArrayType());
+  };
+  llvm::SmallVector<CStep, 4> Work;
   for (const Expr *Each : From)
-    Work.push_back({Each, isa<InitListExpr>(Each) ? 1u : ReadsOf(Each)});
-  auto AddAll = [&](llvm::ArrayRef<const Expr *> Values, unsigned nReads) {
+    Work.push_back({Each, IsObject(Each) ? 1u : 0u});
+  auto AddAll = [&](llvm::ArrayRef<const Expr *> Values, unsigned nReads,
+                    bool bNumbers) {
     for (const Expr *Value : Values)
-      Work.push_back({Value, nReads});
+      Work.push_back({Value, nReads, bNumbers});
   };
   llvm::SmallDenseSet<std::pair<const Decl *, unsigned>, 8> Asked;
   while (!Work.empty()) {
-    llvm::SmallVector<CReads, 8> Open{Work.pop_back_val()};
+    llvm::SmallVector<CStep, 8> Open{Work.pop_back_val()};
     while (!Open.empty()) {
-      const auto [Each, nReads] = Open.pop_back_val();
-      if (!Each || isa<LambdaExpr, BlockExpr>(Each))
+      const CStep Step = Open.pop_back_val();
+      const Stmt *Each = Step.Each;
+      const unsigned nReads = Step.nReads;
+      bool bNumbers = Step.bNumbers;
+      if (!Each)
         continue;
-      // (An index, a condition: a number is no way to a place.)
-      if (const auto *Value = dyn_cast<Expr>(Each);
-          Value && Value->isPRValue() &&
-          (Value->getType()->isArithmeticType() ||
-           Value->getType()->isEnumeralType() || Value->getType()->isVoidType()))
-        continue;
+      if (const auto *Value = dyn_cast<Expr>(Each)) {
+        // (An index, a condition: a number is no way to a place.)
+        if (!bNumbers && Value->isPRValue() &&
+            (Value->getType()->isArithmeticType() ||
+             Value->getType()->isEnumeralType() ||
+             Value->getType()->isVoidType()))
+          continue;
+        switch (onWay(Value)) {
+        case EOnWay::Goes:
+          break;
+        case EOnWay::Nothing:
+          continue;
+        case EOnWay::Made:
+          Way.bUnknown |= nReads > 0;
+          break;
+        case EOnWay::Untold:
+          Way.bUnknown = true;
+          bNumbers = true;
+          break;
+        }
+      }
+      const auto *Comma = dyn_cast<BinaryOperator>(Each);
+      if (Comma && Comma->getOpcode() != BO_Comma)
+        Comma = nullptr;
+      const auto *Call = dyn_cast<CallExpr>(Each);
       for (const Stmt *Child : Each->children()) {
+        // (The left side of a comma is thrown away.)
+        if (Comma && Child == Comma->getLHS())
+          continue;
         const auto *Part = dyn_cast_or_null<Expr>(Child);
         unsigned nOf = nReads;
-        if (Part && Part->isPRValue() && Part->getType()->isPointerType() &&
-            isa<InitListExpr, CXXConstructExpr>(Each))
+        if (const auto *Cast = dyn_cast<CastExpr>(Each)) {
+          if (Cast->getCastKind() == CK_LValueToRValue &&
+              Cast->getType()->isPointerType())
+            ++nOf;
+        } else if (Call) {
+          // (What the declaration says it isn't a part of is an index, a key.)
+          if (Part && !partGivenBy(Call, Part)) {
+            if (saysPart(Call))
+              continue;
+            if (Call->getType()->isPointerType())
+              ++nOf;
+          }
+        } else if (Part && isa<Expr>(Each) && Part->isPRValue() &&
+                   Part->getType()->isPointerType() &&
+                   IsObject(cast<Expr>(Each)))
           nOf = nReads ? nReads - 1 : 0;
-        else if (const auto *Cast = dyn_cast<CastExpr>(Each);
-                 Cast && Cast->getCastKind() == CK_LValueToRValue &&
-                 Cast->getType()->isPointerType())
-          ++nOf;
-        else if (const auto *Call = dyn_cast<CallExpr>(Each);
-                 Call && Call->getType()->isPointerType() &&
-                 !partGivenBy(Call, Part))
-          ++nOf;
-        Open.push_back({Child, std::min(nOf, 3u)});
+        Open.push_back({Child, std::min(nOf, 3u), bNumbers});
       }
-      // (What a copy of an array is made of.)
+      // (What a copy of an array is made of, what isn't written.)
       if (const auto *Opaque = dyn_cast<OpaqueValueExpr>(Each))
-        Open.push_back({Opaque->getSourceExpr(), nReads});
-      if (const auto *Call = dyn_cast<CallExpr>(Each)) {
+        Open.push_back({Opaque->getSourceExpr(), nReads, bNumbers});
+      else if (const auto *Argument = dyn_cast<CXXDefaultArgExpr>(Each))
+        Open.push_back({Argument->getExpr(), nReads, bNumbers});
+      else if (const auto *Init = dyn_cast<CXXDefaultInitExpr>(Each))
+        Open.push_back({Init->getExpr(), nReads, bNumbers});
+      if (Call) {
         CClosureCall Through;
         const CXXMethodDecl *Operator =
             resultOfClosure(Call, Context, Through);
@@ -9197,7 +9626,7 @@ static CWayToPlace wayToPlace(llvm::ArrayRef<const Expr *> From,
             lambdaOfClosure(Operator->getParent(), Context), Context);
         llvm::SmallVector<const Expr *, 4> Values;
         returnedValues(Operator, Values);
-        AddAll(Values, nReads);
+        AddAll(Values, nReads, bNumbers);
         continue;
       }
       const auto *Name = dyn_cast<DeclRefExpr>(Each);
@@ -9215,7 +9644,7 @@ static CWayToPlace wayToPlace(llvm::ArrayRef<const Expr *> From,
         const auto *Of = dyn_cast_or_null<VarDecl>(Binding->getDecomposedDecl());
         if (!Of || !Of->getInit())
           continue;
-        Work.push_back({Of->getInit(), nReads});
+        Work.push_back({Of->getInit(), nReads, bNumbers});
         Way.bHeld = true;
         bool bUntold = false;
         Way.bHeldLeaves |=
@@ -9227,16 +9656,22 @@ static CWayToPlace wayToPlace(llvm::ArrayRef<const Expr *> From,
       if (!Named)
         continue;
       if (Named->getType()->isReferenceType() ||
-          Named->getType()->isPointerType()) {
+          Named->getType()->isPointerType() ||
+          (bNumbers && (Named->getType()->isArithmeticType() ||
+                        Named->getType()->isEnumeralType()))) {
         llvm::SmallVector<const Expr *, 4> Values;
         heldValues(Named, Name, Context, Values);
         AddAll(Values, nReads && Named->getType()->isPointerType() ? nReads - 1
-                                                                   : nReads);
+                                                                   : nReads,
+               bNumbers);
       }
       else if (Named->hasLocalStorage() && !isa<ParmVarDecl>(Named)) {
         CWayToPlace Held = wayThroughLocal(Named, Context, Lowest);
         // (A place in the local itself: what it holds is no part of the way.)
+        Held.bHeld &= nReads > 0;
+        Held.bHeldLeaves &= nReads > 0;
         Held.bWholeLeaves &= nReads > 0;
+        Held.bUnknown &= nReads > 0;
         Held.bUntold &= nReads > 0;
         Way.join(Held);
       }
@@ -9253,7 +9688,7 @@ static CWayToPlace wayToPlace(llvm::ArrayRef<const Expr *> From,
 /// what it is of then, the container leaves; so it does where the pointer is read
 /// out of a local that something can be put into in a way that isn't known
 /// (useOfHolding), in a function where such a result is something else than a
-/// number. Not by the result of a closure that
+/// number, and where the result is on a way that isn't followed (onWay). Not by the result of a closure that
 /// is only called by its name or where it is written (onlyCalledPlainly), as
 /// when the container is named itself.
 static bool keptInLeavingElement(const CInstruction &Store,
@@ -9270,13 +9705,16 @@ static bool keptInLeavingElement(const CInstruction &Store,
     return false;
   unsigned Lowest = ~0u;
   const CWayToPlace Way = wayToPlace(Object, Context, Lowest);
-  if (Way.bUntold)
+  if (Way.bUntold || (Way.bUnknown && Way.bByResult))
     return true;
   if (!Way.bByResult)
     return false;
   bool bUntold = false;
-  return partOfLeaving(Object, /*bPlace=*/true, Context, bUntold) ||
-         (bUntold && (!Way.bHeld || Way.bHeldLeaves || Way.bWholeLeaves));
+  bool bNone = false;
+  // (The way has a closure's result: that it is of nothing can't be so.)
+  return partOfLeaving(Object, /*bPlace=*/true, Context, bUntold,
+                       /*bWhole=*/false, &bNone) ||
+         ((bUntold || bNone) && (!Way.bHeld || Way.bHeldLeaves || Way.bWholeLeaves));
 }
 
 void CVerification::makerVariablesKept(const CInstruction &Instruction,

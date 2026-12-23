@@ -88,7 +88,7 @@ struct CLocalHolders {
   /// Of a container, a closure that has a copy of it, or null, and what the view
   /// is of, or null (containerStaysLocal).
   std::map<std::tuple<const VarDecl *, const LambdaExpr *, const VarDecl *,
-                      const VarDecl *>,
+                      const VarDecl *, bool>,
            bool>
       ContainerStays;
   /// Of each local owner, whether it owns one object all its life
@@ -576,6 +576,9 @@ struct CHolderWalk {
   /// given the address of a part of it, or are made as a copy of it (true). It
   /// stays when they do.
   llvm::SmallVectorImpl<std::pair<const VarDecl *, bool>> *Linked = nullptr;
+  /// Whether a function that declares nothing is asked what it does with what it
+  /// is given (takenAway); else that is lent to it.
+  bool bUntoldLeaves = false;
   /// Beside it, the other locals that what a container holds is put into and that
   /// don't end before it: who asks of a view of one says whether it stays there.
   /// Also a parameter of a closure that is given the container in the same call.
@@ -2052,6 +2055,23 @@ struct CHolderWalk {
     return isa<CXXScalarValueInitExpr, ImplicitValueInitExpr>(Given);
   }
 
+  /// Whether \p Given, the container or a part of it, can be taken away by \p
+  /// Callee, a function that declares nothing of its parameter \p i: by what its
+  /// body does with it (usesThatLeave). Without a body it can when it is given the
+  /// whole container to change; a part, or what is given to const, is lent.
+  bool takenAway(const FunctionDecl *Callee, unsigned i, const Expr *Given,
+                 bool bChangeable) const {
+    if (!bUntoldLeaves)
+      return false;
+    const FunctionDecl *Defined = Callee ? Callee->getDefinition() : nullptr;
+    if (Defined && Defined->getBody() && i < Defined->getNumParams()) {
+      llvm::SmallVector<const DeclRefExpr *, 2> Leaving;
+      usesThatLeave(Defined->getParamDecl(i), Context, Leaving);
+      return !Leaving.empty();
+    }
+    return bChangeable && objectNamedBy(Given, Context) == Holder;
+  }
+
   /// Whether the holder stays when its operand \p iOperand of \p Made is given to
   /// const: it is lent for the call (lentToConst), and what it holds comes out of
   /// that call by none of the ways it has (R184, R202): what it gives, unless a
@@ -2557,12 +2577,15 @@ struct CHolderWalk {
       // (What a function that declares nothing does with an element that it can
       // change can't be told: a container's is taken for lent.)
       return nothingGiven(Parameter, What) ||
-             (Linked && lentStays(Made, Callee, ParameterOf, Operands, iOperand,
-                                  Offset));
+             (Linked && !takenAway(Callee, iOperand - Offset, Operands[iOperand],
+                                   /*bChangeable=*/true) &&
+              lentStays(Made, Callee, ParameterOf, Operands, iOperand, Offset));
     case EGiven::ToConst:
       // (Of an owner too: what is given it can take a share, R197.)
       return nothingGiven(Parameter, What) ||
-             lentStays(Made, Callee, ParameterOf, Operands, iOperand, Offset);
+             (!takenAway(Callee, iOperand - Offset, Operands[iOperand],
+                         /*bChangeable=*/false) &&
+              lentStays(Made, Callee, ParameterOf, Operands, iOperand, Offset));
     case EGiven::Unknown:
       return Holds == EHolds::Ownership;
     case EGiven::CalledOn:
@@ -5151,14 +5174,15 @@ struct CContainersAlone {
     llvm::SmallVector<std::pair<const VarDecl *, bool>, 2> Linked;
     llvm::SmallVector<const VarDecl *, 2> GoesInto;
   };
-  std::map<std::tuple<const VarDecl *, const LambdaExpr *, bool>, CAlone> Of;
+  std::map<std::tuple<const VarDecl *, const LambdaExpr *, bool, bool>, CAlone>
+      Of;
 };
 } // namespace
 
 static const CContainersAlone::CAlone &
 containerAlone(const VarDecl *Holder, const LambdaExpr *Copy, bool bMadeOf,
-               ASTContext &Context) {
-  const std::tuple Key{Holder, Copy, bMadeOf};
+               bool bUntoldLeaves, ASTContext &Context) {
+  const std::tuple Key{Holder, Copy, bMadeOf, bUntoldLeaves};
   auto &Known = bodyCache<CContainersAlone>(Context).Of;
   if (const auto It = Known.find(Key); It != Known.end())
     return It->second;
@@ -5168,6 +5192,7 @@ containerAlone(const VarDecl *Holder, const LambdaExpr *Copy, bool bMadeOf,
     CHolderWalk Walk{Context, Holder, EHolds::Kept, pNames,
                      functionAround(Holder->getDeclContext()), nullptr};
     Walk.CopyOf = Copy;
+    Walk.bUntoldLeaves = bUntoldLeaves;
     Walk.Linked = &Alone.Linked;
     Walk.GoesInto = &Alone.GoesInto;
     // (Made as a copy of one that is asked: it can share what that has.)
@@ -5181,11 +5206,11 @@ containerAlone(const VarDecl *Holder, const LambdaExpr *Copy, bool bMadeOf,
 
 bool containerStaysLocal(const VarDecl *Holder, const LambdaExpr *Copy,
                          ASTContext &Context, const VarDecl *Viewed,
-                         const ParmVarDecl *Through) {
+                         const ParmVarDecl *Through, bool bUntoldLeaves) {
   if (!Holder || !Holder->hasLocalStorage())
     return false;
   const std::tuple Key{Holder, Copy, Viewed,
-                       static_cast<const VarDecl *>(Through)};
+                       static_cast<const VarDecl *>(Through), bUntoldLeaves};
   auto &Known = bodyCache<CLocalHolders>(Context).ContainerStays;
   if (const auto It = Known.find(Key); It != Known.end())
     return It->second;
@@ -5196,7 +5221,8 @@ bool containerStaysLocal(const VarDecl *Holder, const LambdaExpr *Copy,
   bool bStays = true;
   for (unsigned i = 0; bStays && i < All.size(); ++i) {
     const CContainersAlone::CAlone &Alone = containerAlone(
-        All[i].first, i == 0 ? Copy : nullptr, All[i].second, Context);
+        All[i].first, i == 0 ? Copy : nullptr, All[i].second, bUntoldLeaves,
+        Context);
     // (A view of what it is put into, or of what ends later, is no longer there
     // than that. An owner's object isn't asked for what goes on with it.)
     bStays = Alone.bStays && llvm::all_of(Alone.GoesInto, [&](const VarDecl *Each) {

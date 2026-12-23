@@ -59,9 +59,12 @@ bool holderStaysLocal(const VarDecl *Holder, ASTContext &Context,
 /// \p Viewed itself, or what ends before that, as well.
 /// \p Through: the reference parameter of a closure that the view is given by
 /// (parameterBehind), or null: into what that refers to, too.
+/// \p bUntoldLeaves: a function that declares nothing is asked what it does with
+/// what it is given; else that is lent to it.
 bool containerStaysLocal(const VarDecl *Holder, const LambdaExpr *Copy,
                          ASTContext &Context, const VarDecl *Viewed = nullptr,
-                         const ParmVarDecl *Through = nullptr);
+                         const ParmVarDecl *Through = nullptr,
+                         bool bUntoldLeaves = false);
 
 /// The reference parameter that \p Place, or what the pointer \p Place points to,
 /// is a part of, by members, elements, what functions give by their declaration
