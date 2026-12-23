@@ -2638,6 +2638,8 @@ private:
   llvm::DenseSet<std::tuple<unsigned, unsigned, unsigned, const void *>> Done;
   /// How many times report was asked, also again for what it reported.
   unsigned nReports = 0;
+  /// What it was when constParameterKept was asked (judgeKept).
+  unsigned nReportsBefore = 0;
   unsigned CurrentBlock = 0;
   unsigned CurrentIndex = 0;
   /// The registers a `default` defines, and the addresses taken of them.
@@ -7323,6 +7325,7 @@ void CVerification::constParameterKept(const CInstruction &Instruction,
   if (!hasRow(Rows, EAnnotation::KeepsArgument, ECell::Leaving,
               ESite::ConstParameterKept))
     return;
+  nReportsBefore = nReports;
   if (!bJudgedTwice)
     return judgeKept(Instruction, iOperand, S, Own);
   for (const EJudged Each : {EJudged::OwnLocals, EJudged::Elsewhere}) {
@@ -7335,7 +7338,6 @@ void CVerification::constParameterKept(const CInstruction &Instruction,
 void CVerification::judgeKept(const CInstruction &Instruction,
                               unsigned iOperand, CState &S,
                               const CValue &Own) {
-  const unsigned nReportsBefore = nReports;
   // Kept by a store or returned (else given to a keeping parameter, or what
   // can't be told).
   bool bStored = false;
@@ -7702,36 +7704,17 @@ void CVerification::judgeKept(const CInstruction &Instruction,
   // (Unfollowed).
   const auto *Owner = dyn_cast_or_null<FunctionDecl>(IR.Owner);
   // What a parameter declared DMibStaticStorage designates has static storage
-  // and never ends: kept by a member or variable declared so, or returned
-  // from a function whose result is declared so, it is no lifetime question
-  // (callers give it what is static; what is kept is that again).
-  auto KeptAsStatic = [&](const ParmVarDecl *Parameter) {
-    if (!staticStorageOfDeclaration(Parameter))
-      return false;
-    if (bReturned)
-      return Owner && staticStorageOfDeclaration(Owner);
-    if (!bStored)
-      return false;
-    // The member it is stored into, named by a place, or by a member step on
-    // an object a pointer designates (`pPreBlock->m_pFile = _pFile`): any
-    // object's, the member's own declaration deciding.
-    if (Instruction.Target.Kind == EOperand::Register) {
-      const CInstruction *Member = definition(Instruction.Target);
-      return Member && Member->Op == EOp::Field &&
-             staticStorageOfDeclaration(Member->Declaration);
-    }
-    if (Instruction.Target.Kind != EOperand::Place ||
-        Instruction.Target.Id >= IR.Places.size())
-      return false;
-    const CPlace &Into = Solver.place(Instruction.Target.Id);
-    const Decl *Held = Into.Path.empty() ? Into.anchorDecl() : nullptr;
-    if (!Into.Path.empty() && Into.Path.back().Kind == EStep::Field)
-      Held = Into.Path.back().Declaration;
-    return Held && staticStorageOfDeclaration(Held);
-  };
+  // and never ends: wherever it is kept, or returned, it is no lifetime
+  // question (callers give it what is static). Of an array of pointers
+  // declared so, that is what its elements point to, not the array.
   // (\p Slot: the parameter's own, when it is a pointer.)
   auto Kept = [&](const ParmVarDecl *Parameter, unsigned At,
                   std::optional<unsigned> Slot = std::nullopt) {
+    // (Of a closure that is lowered here the order of the ends decides.)
+    if (Judged != EJudged::All &&
+        (Judged == EJudged::OwnLocals) !=
+            (dyn_cast<Decl>(Parameter->getDeclContext()) == IR.Owner))
+      return;
     // (Held by the function's own storage only: still the call's; of a closure
     // lowered here, the run's.)
     if (bOwnHolders && (!Slot || !Solver.place(*Slot).Context ||
@@ -7943,35 +7926,6 @@ void CVerification::judgeKept(const CInstruction &Instruction,
     if (nReports != nReportsBefore && ofClosure(Target))
       break;
     const CPlace &Place = Solver.place(Target.id());
-    // (A temporary, or a part of it by value, held by a local: it ends with its
-    // full expression.)
-    // (What an object given here holds isn't asked: it was judged where it was
-    // put in it.)
-    if (Place.Root == ERoot::Temporary && bOwnHolders && bStored &&
-        Instruction.Operands[0].Kind != EOperand::Object &&
-        llvm::any_of(Own.Targets,
-                     [&](const CTarget Each) {
-                       return Each.kind() == ETarget::Place &&
-                              Each.id() == Target.id();
-                     }) &&
-        llvm::none_of(Place.Path, [](const CStep &Step) {
-          return Step.Kind == EStep::Deref || Step.Kind == EStep::Any;
-        }))
-      if (const auto *Made = dyn_cast_or_null<Expr>(Place.anchorStmt());
-          Made && !closureCopyAt(Target.id())) {
-        // (An undeclared result can refer to anything given.)
-        const auto *Closure = Made->getType()->getAsCXXRecordDecl();
-        if ((Closure && Closure->isLambda()) || givenUndeclared(Instruction))
-          continue;
-        for (const VarDecl *Each : Holders.Locals)
-          if (readAfterEnd(Each, Target.id())) {
-            report(CRowFinding::EKind::Unfollowed, Instruction,
-                   iOperand < Instruction.Operands.size() ? iOperand : ~0u,
-                   Each, EAnnotation::KeepsArgument, Each);
-            break;
-          }
-        continue;
-      }
     const auto *Local = Place.Root == ERoot::Local &&
                                 partOfItsRoot(Solver, Target.id(), 0, Context)
                             ? dyn_cast_or_null<VarDecl>(Place.anchorDecl())
