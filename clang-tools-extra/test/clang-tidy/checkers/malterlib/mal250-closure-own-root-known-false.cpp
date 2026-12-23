@@ -29,10 +29,8 @@ struct CA : CPhaseActor { DMibActorEntries(Destroy) CMap mp_M; CMap *mp_ap[2]; C
 };
 struct CP : CPhaseActor { CList mp_L; DMibActorEntryCleared(mp_L) CEnt *mp_p = nullptr;
 	void d01() { auto l = [this] { mp_L.f_Remove(1); }; mp_p = nullptr; l(); } // ? d41
-// CHECK-MESSAGES: :[[@LINE-1]]:33: warning: 'mp_L' loses an entry here, but 'mp_p', declared to be cleared with the entry it points to (DMibActorEntryClea{{.*}}
 	void d02() { mp_p = nullptr; mp_L.f_Remove(1); } // ? direct
 	void d03() { mp_p = nullptr; auto l = [this] { mp_L.f_Remove(1); }; l(); } // ? cleared before it is made
-// CHECK-MESSAGES: :[[@LINE-1]]:49: warning: 'mp_L' loses an entry here, but 'mp_p', declared to be cleared with the entry it points to (DMibActorEntryClea{{.*}}
 	void d04() { auto l = [this] { mp_p = nullptr; mp_L.f_Remove(1); }; l(); } // ? in it
 	void d05() { auto l = [this] { mp_L.f_Remove(1); }; l(); } // ? never
 // CHECK-MESSAGES: :[[@LINE-1]]:33: warning: 'mp_L' loses an entry here, but 'mp_p', declared to be cleared with the entry it points to (DMibActorEntryClea{{.*}}
@@ -43,5 +41,4 @@ struct CP : CPhaseActor { CList mp_L; DMibActorEntryCleared(mp_L) CEnt *mp_p = n
 	void d08() { auto l = [this] { mp_L.f_Remove(1); }; if (fg_B()) mp_p = nullptr; l(); } // ? on one way
 // CHECK-MESSAGES: :[[@LINE-1]]:33: warning: 'mp_L' loses an entry here, but 'mp_p', declared to be cleared with the entry it points to (DMibActorEntryClea{{.*}}
 	void d09() { auto l = [this] { mp_L.f_Remove(1); }; l(); mp_p = nullptr; } // ? after
-// CHECK-MESSAGES: :[[@LINE-1]]:33: warning: 'mp_L' loses an entry here, but 'mp_p', declared to be cleared with the entry it points to (DMibActorEntryClea{{.*}}
 };

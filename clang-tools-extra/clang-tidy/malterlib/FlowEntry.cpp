@@ -738,6 +738,35 @@ static bool keptInLocalObject(const Stmt *Site, ASTContext &Context) {
   return true;
 }
 
+/// Whether the closure that \p Site is written in is lowered at each of its
+/// runs, so that what it does there was judged with what lies around them.
+static bool inLoweredClosure(const Stmt *Site, ASTContext &Context) {
+  if (!Site)
+    return false;
+  TraversalKindScope AsIs(Context, TK_AsIs);
+  DynTypedNode Node = DynTypedNode::create(*Site);
+  while (true) {
+    const CXXRecordDecl *Closure = nullptr;
+    if (const auto *Lambda = Node.get<LambdaExpr>())
+      Closure = Lambda->getLambdaClass();
+    else if (const auto *Function = Node.get<FunctionDecl>()) {
+      const auto *Operator = dyn_cast<CXXMethodDecl>(Function);
+      if (!Operator || !Operator->getParent()->isLambda())
+        return false;
+      Closure = Operator->getParent();
+    } else if (Node.get<BlockDecl>())
+      return false;
+    if (Closure) {
+      const flow::CClosuresAsWritten Lowered(flow::EClosuresAsked::Lowered);
+      return flow::splicedWhereCalled(Closure, Context);
+    }
+    const auto Parents = instantiatedParents(Node, Context);
+    if (Parents.empty())
+      return false;
+    Node = Parents[0];
+  }
+}
+
 /// THE list of what the bodies that a closure is lowered into are judged
 /// completely of: what only the closure's own root reports of it is no defect
 /// (R180 (d)). Of anything else the report of the own root is kept.
@@ -777,6 +806,13 @@ static bool judgedWrittenDirectly(const CEngineFinding &Finding,
     return !Type->isAnyPointerType() && !isOwnerOfAnyKind(Type, Context) &&
            !(Class && Class->isLambda());
   }
+  // A pointer declared to be cleared with the entry it points to: what clears
+  // it lies on the ways to and from the removal, which only the bodies around
+  // the runs have whole.
+  case flow::EAnnotation::LocalEntries:
+    return isa_and_nonnull<FieldDecl>(Finding.Declared) &&
+           entryClearedName(Finding.Declared) &&
+           inLoweredClosure(Finding.Site, Context);
   case flow::EAnnotation::StaticStorage:
   case flow::EAnnotation::ActorEntriesOf:
   case flow::EAnnotation::ReturnsThreadLocal:
@@ -789,7 +825,6 @@ static bool judgedWrittenDirectly(const CEngineFinding &Finding,
   case flow::EAnnotation::ConstMember:
   case flow::EAnnotation::ActorEntryCleared:
   case flow::EAnnotation::ActorEntries:
-  case flow::EAnnotation::LocalEntries:
   case flow::EAnnotation::AdvancesWithin:
   case flow::EAnnotation::FreshStorage:
     return false;

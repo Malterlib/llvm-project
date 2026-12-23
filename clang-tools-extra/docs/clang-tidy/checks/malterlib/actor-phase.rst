@@ -1808,10 +1808,15 @@ done through its result isn't judged. On a holder it means nothing.
 entry of ``Member``. Every removal from ``Member``, with or without
 ``DMibActorEntries``, has the pointer of the same object set to null on every
 way to it with nothing between that can set it again, or on every way from it
-before anything can read it. A test of the pointer for null or against the
-removed entry settles its way, and so does the end of the object that holds
-the pointer. Else the removal is reported, naming the pointer. Between, any
-call but the collection's own functions and moves disturbs, and so do a
+before anything can read it. A chain of assignments (``m_pA = m_pB = nullptr``)
+sets both, and another value put there after the removal that is set to null
+again before anything reads it doesn't matter. A test of the pointer for null
+settles its way, and so does one against the removed entry, unless the variable
+the entry is removed by is pointed elsewhere between the two, and the end of the
+object that holds the pointer. Else the removal is reported, naming the pointer.
+A removal in a closure that runs where it is called is judged by what lies
+around each of its runs. Between, any call but the collection's own functions,
+its iterators' held in locals, an owner's access and moves disturbs, and so do a
 suspension, a default member initializer that has side effects, and a store
 into what isn't a local (a number member outside a union doesn't). A
 construction disturbs unless it runs no written code: a trivial one, or one the

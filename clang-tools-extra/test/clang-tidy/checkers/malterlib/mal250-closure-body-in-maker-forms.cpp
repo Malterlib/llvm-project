@@ -75,7 +75,6 @@ struct CApp : CPhaseActor
 	void f4() { CMap M; auto l = [](CMap &_M) { _M.f_Clear(); }; l(M); } // C
 	// Cleared before, with only the making of closures between; awaited, other code can have run between.
 	void g1() { mp_pE = nullptr; auto l = [&](CMap &_M) { _M.f_Clear(); }; auto k = [&, l] { l(mp_L); }; k(); } // C
-// CHECK-MESSAGES: :[[@LINE-1]]:56: warning: 'mp_L' loses an entry here, but 'mp_pE', declared to be cleared with the entry it points to (DMibActorEntryCleared), isn't set to null on ev{{.*}}
 	FI g2() { mp_pE = nullptr; co_await [&]() -> FI { mp_L.f_Clear(); co_return 0; }(); co_return 0; } // W
 // CHECK-MESSAGES: :[[@LINE-1]]:52: warning: 'mp_L' loses an entry here, but 'mp_pE', declared to be cleared with the entry it points to (DMibActorEntryCle{{.*}}
 	FI g2d() { mp_pE = nullptr; co_await fg_Wait(); mp_L.f_Clear(); co_return 0; } // W

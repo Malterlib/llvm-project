@@ -24033,6 +24033,29 @@ bool CVerification::localClearedOf(
            isElementTypeOf(Context.getCanonicalTagType(Class),
                            Member->getType(), Context);
   };
+  // An iterator or a view of a collection of Member's class: a class nested in
+  // it (or in a class it derives from), or one declared DMibEntryIterator that
+  // is made of it.
+  auto OfMemberIterator = [&](const CXXRecordDecl *Class) {
+    auto OfMember = [&](const CXXRecordDecl *Of) {
+      return Of && MemberClass &&
+             (Of->getCanonicalDecl() == MemberClass->getCanonicalDecl() ||
+              (MemberClass->hasDefinition() && Of->hasDefinition() &&
+               MemberClass->getDefinition()->isDerivedFrom(Of)));
+    };
+    if (!Class)
+      return false;
+    if (OfMember(dyn_cast<CXXRecordDecl>(Class->getDeclContext())))
+      return true;
+    const auto *Made = dyn_cast<ClassTemplateSpecializationDecl>(Class);
+    const auto [Declared, iElement] = localAnnotatedContainer(Class);
+    return Made && Declared == Class && iElement == LocalNoElement &&
+           llvm::any_of(Made->getTemplateArgs().asArray(),
+                        [&](const TemplateArgument &Each) {
+                          return Each.getKind() == TemplateArgument::Type &&
+                                 OfMember(Each.getAsType()->getAsCXXRecordDecl());
+                        });
+  };
   // Null: also through the conversions of a null pointer constant.
   std::function<bool(const COperand &, unsigned)> IsNullAt =
       [&](const COperand &Value, unsigned Depth) {
@@ -24042,6 +24065,25 @@ bool CVerification::localClearedOf(
         const CInstruction *Made =
             Value.Kind == EOperand::Register && Depth < 4 ? definition(Value)
                                                           : nullptr;
+        // (What an assignment gives, `mp_p = mp_q = nullptr`: read from the
+        // variable it just wrote, with nothing between that can write it.)
+        if (Made && Made->Op == EOp::Load) {
+          const auto [LoadBlock, LoadIndex] = Definitions.lookup(Value.Id)[0];
+          for (unsigned i = LoadIndex; i-- > 0;) {
+            const CInstruction &Before =
+                IR.Blocks[LoadBlock].Instructions[i];
+            if (Before.Op == EOp::Store)
+              return Before.Target.Kind == Made->Target.Kind &&
+                     Before.Target.Id == Made->Target.Id &&
+                     !Before.Operands.empty() &&
+                     IsNullAt(Before.Operands[0], Depth + 1);
+            if (Before.Op != EOp::Load && Before.Op != EOp::Field &&
+                Before.Op != EOp::Deref && Before.Op != EOp::Addr &&
+                Before.Op != EOp::Base && Before.Op != EOp::Pointer)
+              return false;
+          }
+          return false;
+        }
         return Made &&
                (Made->Op == EOp::Pointer || Made->Op == EOp::Compute) &&
                Made->Operands.size() == 1 &&
@@ -24096,37 +24138,12 @@ bool CVerification::localClearedOf(
       if (const int Local = LocalOf(Removal.Operands[k]); Local >= 0)
         EntryPlaces.push_back(static_cast<unsigned>(Local));
   }
-  // Whether the local \p Local is given another value on some way from the end
-  // of the block \p Code to the removal that doesn't test it there again: what
-  // the test told is of another entry.
-  auto GivenSince = [&](const CBlock &Code, unsigned Local) {
-    llvm::DenseSet<std::pair<unsigned, unsigned>> Seen;
-    llvm::SmallVector<std::pair<unsigned, unsigned>, 16> Work;
-    for (const CEdge &Edge : Code.Successors)
-      Work.push_back({Edge.Block, 0});
-    while (!Work.empty()) {
-      auto [At, bGiven] = Work.pop_back_val();
-      if (At >= IR.Blocks.size() || &IR.Blocks[At] == &Code ||
-          !Seen.insert({At, bGiven}).second)
-        continue;
-      const auto &Instructions = IR.Blocks[At].Instructions;
-      for (unsigned I = 0; I < Instructions.size(); ++I) {
-        if (At == Block && I == Index && bGiven)
-          return true;
-        if (Instructions[I].Op == EOp::Store &&
-            Instructions[I].Target.Kind == EOperand::Place &&
-            Instructions[I].Target.Id == Local)
-          bGiven = 1;
-      }
-      for (const CEdge &Edge : IR.Blocks[At].Successors)
-        Work.push_back({Edge.Block, bGiven});
-    }
-    return false;
-  };
   // Of a block ending in a test of the pointer, the successor on which it
   // is null or isn't the removed entry (`if (p)`, `if (!p)`, `p == nullptr`,
-  // `p != nullptr`, `p == pEntry`, `p != pEntry`), or -1.
-  auto SafeSuccessor = [&](const CBlock &Code) -> int {
+  // `p != nullptr`, `p == pEntry`, `p != pEntry`), or -1. (\p bEntryMoved:
+  // the variable the removal is given its entry in is pointed elsewhere
+  // between the test and the removal: the test is of another entry.)
+  auto SafeSuccessor = [&](const CBlock &Code, bool bEntryMoved) -> int {
     if (Code.Terminator != ETerminator::Branch || Code.Successors.size() != 2)
       return -1;
     bool bInvert = false;
@@ -24169,9 +24186,8 @@ bool CVerification::localClearedOf(
           if (IsNull(Other))
             return Edge(bEqual);
           if (const int Local = LocalOf(Other);
-              Local >= 0 &&
-              llvm::is_contained(EntryPlaces, static_cast<unsigned>(Local)) &&
-              !GivenSince(Code, static_cast<unsigned>(Local)))
+              Local >= 0 && !bEntryMoved &&
+              llvm::is_contained(EntryPlaces, static_cast<unsigned>(Local)))
             return Edge(!bEqual);
         }
         return -1;
@@ -24237,12 +24253,18 @@ bool CVerification::localClearedOf(
                       bool bTest = false) {
     switch (Each.Op) {
     case EOp::Store: {
+      // (After the removal another value stored into it that nothing read
+      // replaces the pointer to the entry removed: it still must be cleared.)
       if (IsPointer(Each.Target))
         return !Each.Operands.empty() && IsNull(Each.Operands[0])
                    ? EEffect::Clears
-                   : EEffect::Disturbs;
-      if (IsSibling(Each.Target) && !Each.Operands.empty() &&
-          IsNull(Each.Operands[0]))
+               : bAfter ? EEffect::Neither
+                        : EEffect::Disturbs;
+      // (Another such pointer: a store by its name changes that one only, and
+      // its own clearing is asked of it. Before the removal only null: another
+      // value can be the entry removed, R82 Q74.)
+      if ((bAfter || (!Each.Operands.empty() && IsNull(Each.Operands[0]))) &&
+          IsSibling(Each.Target))
         return EEffect::Neither;
       // A member of a number or enumeration type named on its object (not
       // one of a union, which can hold the pointer's storage), as a place or
@@ -24258,7 +24280,7 @@ bool CVerification::localClearedOf(
                                                         : EEffect::Neither;
     // The end of an object with a destructor runs code, but of Member's own
     // class (a value a removal assigns, `Member = {}`, and its temporary's
-    // end), which runs the collection's own code.
+    // end) or an iterator of it, which runs the collection's own code.
     // After the removal, the end of the object holding the pointer (or of
     // what holds it): nothing can read it any more. The ends before it run
     // in their order.
@@ -24268,7 +24290,9 @@ bool CVerification::localClearedOf(
         if (bAfter && !End.bMaybe && EndsPointer(End.Object))
           return EEffect::Clears;
         if (End.Destructor &&
-            !OfMemberClass(dyn_cast<CXXMethodDecl>(End.Destructor)))
+            !OfMemberClass(dyn_cast<CXXMethodDecl>(End.Destructor)) &&
+            !OfMemberIterator(
+                cast<CXXMethodDecl>(End.Destructor)->getParent()))
           return EEffect::Disturbs;
       }
       return EEffect::Neither;
@@ -24282,6 +24306,16 @@ bool CVerification::localClearedOf(
           Method && Method->isImplicitObjectMemberFunction() &&
           !Each.Operands.empty() && IsCollection(Each.Operands[0]))
         return EEffect::Neither;
+      // (What an owner owns, by its access; a function of an iterator of such
+      // a collection, held in the function's own variable: the container's own
+      // code, as the collection's functions are. R23.)
+      if (Callee && !ownerAccessOf(Callee).isNull())
+        return EEffect::Neither;
+      if (const auto *Method = dyn_cast_or_null<CXXMethodDecl>(Callee);
+          Method && Method->isImplicitObjectMemberFunction() &&
+          !Each.Operands.empty() && OwnLocal(Each.Operands[0]) &&
+          OfMemberIterator(Method->getParent()))
+        return EEffect::Neither;
       return EEffect::Disturbs;
     }
     case EOp::Construct: {
@@ -24291,6 +24325,8 @@ bool CVerification::localClearedOf(
       const auto *Constructor =
           dyn_cast_or_null<CXXConstructorDecl>(Each.Declaration);
       return OfMemberClass(Constructor) ||
+                     (Constructor && OwnLocal(Each.Target) &&
+                      OfMemberIterator(Constructor->getParent())) ||
                      runsNoWrittenCode(Constructor, Context,
                                        bAfter ? &Unread : nullptr)
                  ? EEffect::Neither
@@ -24351,15 +24387,23 @@ bool CVerification::localClearedOf(
   // by instruction, over the edges that aren't exceptional (an exception is
   // thrown by what disturbs).
   auto EveryWay = [&](bool bAfter) {
-    llvm::SmallVector<std::pair<unsigned, int>, 16> Work;
-    llvm::DenseSet<unsigned> Seen;
-    Work.push_back({Block, static_cast<int>(Index)});
+    // (Each with whether the removed entry's variable was pointed elsewhere on
+    // the way: SafeSuccessor.)
+    llvm::SmallVector<std::tuple<unsigned, int, bool>, 16> Work;
+    llvm::DenseSet<std::pair<unsigned, unsigned>> Seen;
+    auto MovesEntry = [&](const CInstruction &Each) {
+      return Each.Op == EOp::Store && Each.Target.Kind == EOperand::Place &&
+             llvm::is_contained(EntryPlaces, Each.Target.Id);
+    };
+    Work.push_back({Block, static_cast<int>(Index), false});
     while (!Work.empty()) {
-      auto [At, From] = Work.pop_back_val();
+      auto [At, From, bMoved] = Work.pop_back_val();
       const auto &Code = IR.Blocks[At].Instructions;
       bool bDone = false;
       if (bAfter) {
-        const bool bTest = SafeSuccessor(IR.Blocks[At]) >= 0;
+        for (size_t i = From + 1; i < Code.size(); ++i)
+          bMoved |= MovesEntry(Code[i]);
+        const bool bTest = SafeSuccessor(IR.Blocks[At], bMoved) >= 0;
         for (size_t i = From + 1; i < Code.size() && !bDone; ++i)
           switch (EffectOf(Code[i], true, bTest)) {
           case EEffect::Clears:
@@ -24377,16 +24421,17 @@ bool CVerification::localClearedOf(
           return false;
         // (Past a test of the pointer, only the way on which it isn't
         // null or the removed entry.)
-        const int Null = SafeSuccessor(IR.Blocks[At]);
+        const int Null = SafeSuccessor(IR.Blocks[At], bMoved);
         for (size_t k = 0; k < IR.Blocks[At].Successors.size(); ++k) {
           const CEdge &Edge = IR.Blocks[At].Successors[k];
           if (static_cast<int>(k) != Null && Edge.Kind != EEdge::Exception &&
-              Seen.insert(Edge.Block).second)
-            Work.push_back({Edge.Block, -1});
+              Seen.insert({Edge.Block, bMoved ? 1u : 0u}).second)
+            Work.push_back({Edge.Block, -1, bMoved});
         }
       } else {
         for (int i = (From < 0 ? static_cast<int>(Code.size()) : From) - 1;
-             i >= 0 && !bDone; --i)
+             i >= 0 && !bDone; --i) {
+          bMoved |= MovesEntry(Code[i]);
           switch (EffectOf(Code[i], false)) {
           case EEffect::Clears:
             bDone = true;
@@ -24396,6 +24441,7 @@ bool CVerification::localClearedOf(
           case EEffect::Neither:
             break;
           }
+        }
         if (bDone)
           continue;
         if (At == IR.Entry)
@@ -24409,10 +24455,10 @@ bool CVerification::localClearedOf(
             if (Edge.Block != At || Edge.Kind == EEdge::Exception)
               continue;
             bAny = true;
-            if (SafeSuccessor(IR.Blocks[Other]) == static_cast<int>(k))
+            if (SafeSuccessor(IR.Blocks[Other], bMoved) == static_cast<int>(k))
               continue;
-            if (Seen.insert(Other).second)
-              Work.push_back({Other, -1});
+            if (Seen.insert({Other, bMoved ? 1u : 0u}).second)
+              Work.push_back({Other, -1, bMoved});
           }
         if (!bAny)
           return false;
