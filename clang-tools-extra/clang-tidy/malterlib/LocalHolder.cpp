@@ -261,9 +261,9 @@ std::shared_ptr<CNames> namesIn(const FunctionDecl *Function,
   auto pNames = std::make_shared<CNames>();
   CNamesVisitor Visitor;
   Visitor.Names = pNames.get();
-  Visitor.InBlocks = &astCache<CLocalHolders>(Context).InBlocks;
+  Visitor.InBlocks = &bodyCache<CLocalHolders>(Context).InBlocks;
   Visitor.InBlocksOfClosures =
-      &astCache<CLocalHolders>(Context).InBlocksOfClosures;
+      &bodyCache<CLocalHolders>(Context).InBlocksOfClosures;
   Visitor.TraverseStmt(Function->getBody());
   if (const auto *Constructor = dyn_cast<CXXConstructorDecl>(Function))
     for (const CXXCtorInitializer *Initializer : Constructor->inits())
@@ -650,8 +650,8 @@ struct CHolderWalk {
       // into it, which its copy shows, but not in a closure that names it; another
       // name of it, or the address of a `__block` variable, goes with it.)
       if ((!bOwnName || Variable->hasAttr<BlocksAttr>() ||
-           astCache<CLocalHolders>(Context).InBlocksOfClosures.contains(Name)) &&
-          astCache<CLocalHolders>(Context).InBlocks.contains(Name))
+           bodyCache<CLocalHolders>(Context).InBlocksOfClosures.contains(Name)) &&
+          bodyCache<CLocalHolders>(Context).InBlocks.contains(Name))
         return false;
       const unsigned iHolds = static_cast<unsigned>(Holds);
       if (bOwnName &&
@@ -3063,7 +3063,7 @@ bool onlyReachedThrough(const VarDecl *Owner, const CXXRecordDecl *Class,
 /// given to a parameter declared to end it. Collected once for each function.
 static const std::vector<const Expr *> &endedByHand(const FunctionDecl *Function,
                                                     ASTContext &Context) {
-  auto &Known = astCache<CLocalHolders>(Context).Ended;
+  auto &Known = bodyCache<CLocalHolders>(Context).Ended;
   if (const auto It = Known.find(Function); It != Known.end())
     return It->second;
   struct CEnds : TCVisitOnce<CEnds> {
@@ -3102,7 +3102,7 @@ static const std::vector<const Expr *> &endedByHand(const FunctionDecl *Function
     }
   } Ends;
   Ends.TraverseStmt(Function->getBody());
-  return astCache<CLocalHolders>(Context).Ended[Function] =
+  return bodyCache<CLocalHolders>(Context).Ended[Function] =
              std::vector<const Expr *>(Ends.Ended.begin(), Ends.Ended.end());
 }
 
@@ -4721,7 +4721,7 @@ bool holderStaysLocal(const VarDecl *Holder, ASTContext &Context,
 }
 
 bool ownedStaysLocal(const VarDecl *Owner, ASTContext &Context) {
-  auto &Known = astCache<CLocalHolders>(Context).OwnedStays;
+  auto &Known = bodyCache<CLocalHolders>(Context).OwnedStays;
   if (const auto It = Known.find(Owner); It != Known.end())
     return It->second;
   const auto pNames = namesAround(Owner, Context);
@@ -4738,7 +4738,7 @@ bool ownedStaysLocal(const VarDecl *Owner, ASTContext &Context) {
             Class->getTemplateArgs()[0].getAsType()->getAsCXXRecordDecl())
       Walk.Owned = Owned->getDefinition();
   const bool bStays = Walk.variableStays(Owner, CHolderWalk::EWhat::Object);
-  astCache<CLocalHolders>(Context).OwnedStays[Owner] = bStays;
+  bodyCache<CLocalHolders>(Context).OwnedStays[Owner] = bStays;
   return bStays;
 }
 

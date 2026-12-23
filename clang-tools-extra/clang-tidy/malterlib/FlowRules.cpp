@@ -19977,7 +19977,7 @@ enum class ETakes { Cannot, Can, NotTold };
 /// reference in one points to is seen whole only when it is final. One search,
 /// each class once.
 static ETakes localConstTakes(QualType Type, ASTContext &Context) {
-  auto &Known = astCache<CNameChanges>(Context).CannotTake;
+  auto &Known = bodyCache<CNameChanges>(Context).CannotTake;
   // (Each, and whether it is reached through a pointer.)
   llvm::SmallVector<std::pair<QualType, bool>, 16> Work{{Type, false}};
   llvm::SmallVector<const CXXRecordDecl *, 16> Classes;
@@ -20504,14 +20504,14 @@ static bool localRunsAgain(const Stmt *Made, ASTContext &Context) {
       return true;
     if (const auto *Function = Node.get<FunctionDecl>())
       return isLambdaFunction(Function) ||
-             astCache<CNameChanges>(Context).Labels.contains(Function);
+             bodyCache<CNameChanges>(Context).Labels.contains(Function);
   }
 }
 
 /// What can point \p Variable elsewhere, found once (CNameChanges).
 static CNameChanges::COf &localChangesOf(const VarDecl *Variable,
                                          ASTContext &Context) {
-  auto &All = astCache<CNameChanges>(Context);
+  auto &All = bodyCache<CNameChanges>(Context);
   const auto [It, bNew] = All.Variables.try_emplace(Variable);
   CNameChanges::COf &Of = It->second;
   if (!bNew)
@@ -21083,13 +21083,13 @@ static llvm::ArrayRef<CLocalGiven>
 localGivenNames(const CXXMethodDecl *Operator, ASTContext &Context,
                 const CLocalEntriesConfig &Config) {
   const CLocalGivenNames::CKey Key{Operator, Config.Lists};
-  const auto &Known = astCache<CLocalGivenNames>(Context).Parameters;
+  const auto &Known = bodyCache<CLocalGivenNames>(Context).Parameters;
   if (const auto It = Known.find(Key); It != Known.end())
     return *It->second;
   // Made before it is added: making it can add others.
   auto Given = std::make_unique<llvm::SmallVector<CLocalGiven, 2>>();
   localClosureParameterNames(Operator, Context, *Given, &Config);
-  return *(astCache<CLocalGivenNames>(Context).Parameters[Key] =
+  return *(bodyCache<CLocalGivenNames>(Context).Parameters[Key] =
                std::move(Given));
 }
 
@@ -21099,7 +21099,7 @@ static const std::array<CLocalNames, 2> &
 localReturnedNames(const CXXMethodDecl *Operator, ASTContext &Context,
                    const CLocalEntriesConfig &Config) {
   const CLocalGivenNames::CKey Key{Operator, Config.Lists};
-  const auto &Known = astCache<CLocalGivenNames>(Context).Results;
+  const auto &Known = bodyCache<CLocalGivenNames>(Context).Results;
   if (const auto It = Known.find(Key); It != Known.end())
     return *It->second;
   llvm::SmallVector<const Expr *, 2> Returned;
@@ -21109,7 +21109,7 @@ localReturnedNames(const CXXMethodDecl *Operator, ASTContext &Context,
   for (const bool bView : {true, false})
     (*Names)[bView ? 0 : 1] =
         localNamesOfAll(Returned, bView, Context, &Config, bIterator);
-  return *(astCache<CLocalGivenNames>(Context).Results[Key] =
+  return *(bodyCache<CLocalGivenNames>(Context).Results[Key] =
                std::move(Names));
 }
 

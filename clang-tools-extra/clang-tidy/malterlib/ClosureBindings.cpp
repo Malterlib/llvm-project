@@ -2150,7 +2150,7 @@ static const CHeldEvents &eventsOf(const VarDecl *Variable,
                                    const FunctionDecl *Function,
                                    const CBodyOrder &Order,
                                    ASTContext &Context) {
-  const auto &Known = astCache<CEventsOfVariables>(Context).Of;
+  const auto &Known = bodyCache<CEventsOfVariables>(Context).Of;
   if (const auto Found = Known.find(Variable); Found != Known.end())
     return *Found->second;
   auto Made = std::make_unique<CHeldEvents>();
@@ -2196,7 +2196,7 @@ static const CHeldEvents &eventsOf(const VarDecl *Variable,
   for (unsigned i = 0; i < Made->Events.size(); ++i)
     Made->OfBlock.try_emplace(Made->Events[i].At.Block, i, i)
         .first->second.second = i + 1;
-  return *(astCache<CEventsOfVariables>(Context).Of[Variable] =
+  return *(bodyCache<CEventsOfVariables>(Context).Of[Variable] =
                std::move(Made));
 }
 

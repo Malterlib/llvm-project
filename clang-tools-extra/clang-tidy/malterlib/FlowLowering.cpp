@@ -11670,7 +11670,7 @@ bool closureOnlyReads(const CXXRecordDecl *Closure, const VarDecl *Captured,
   if (!Closure || !Closure->isLambda() || !Captured)
     return false;
   const auto [It, bNew] =
-      astCache<CReads>(Context).Of.try_emplace({Closure, Captured}, false);
+      bodyCache<CReads>(Context).Of.try_emplace({Closure, Captured}, false);
   if (!bNew)
     return It->second;
   if (const FunctionTemplateDecl *Template =
@@ -12260,13 +12260,13 @@ bool keptByEndingLocals(const LambdaExpr *Lambda, ASTContext &Context,
         Object, Context, [&](llvm::ArrayRef<const VarDecl *> Holders) {
           return llvm::all_of(Holders, [&](const VarDecl *Holder) {
             // (Each closure and local once: all its calls ask the same.)
-            auto &Known = astCache<COutlives>(Context).Of;
+            auto &Known = bodyCache<COutlives>(Context).Of;
             const std::pair<const LambdaExpr *, const VarDecl *> Key{Lambda,
                                                                      Holder};
             if (const auto It = Known.find(Key); It != Known.end())
               return It->second;
             const bool bOutlive = capturesOutlive(Lambda, Holder, Context);
-            astCache<COutlives>(Context).Of[Key] = bOutlive;
+            bodyCache<COutlives>(Context).Of[Key] = bOutlive;
             return bOutlive;
           });
         },
@@ -13281,7 +13281,7 @@ bool localsHoldingClosure(
     };
     llvm::DenseMap<const VarDecl *, CHolders> Of;
   };
-  auto &Known = astCache<CAtAnyTime>(Context).Of;
+  auto &Known = bodyCache<CAtAnyTime>(Context).Of;
   auto It = Known.find(Keeper);
   if (It == Known.end()) {
     CAtAnyTime::CHolders Holders;
