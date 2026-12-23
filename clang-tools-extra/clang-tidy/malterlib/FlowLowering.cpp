@@ -13082,8 +13082,202 @@ static bool firstOfComma(const Expr *Above, const Expr *Held) {
   return Comma && Comma->getOpcode() == BO_Comma && Comma->getLHS() == Held;
 }
 
-bool temporaryResultConsumedInPlace(const CallExpr *Call, ASTContext &Context,
-                                    bool bByMembers) {
+bool onlyResultHolds(const FunctionDecl *Callee, unsigned iParameter,
+                     const ASTContext &Context) {
+  if (!onlyGivenBack(Callee, iParameter) || Callee->isVariadic())
+    return false;
+  // (Another argument that is written through, called with it, or an object
+  // that can hold where to put it: to const, not one that owns what it holds, a
+  // string.)
+  return llvm::none_of(Callee->parameters(), [&](const ParmVarDecl *Each) {
+    // (One that is only given back too takes nothing.)
+    if (Each->getFunctionScopeIndex() == iParameter ||
+        (Each->getType()->isReferenceType() &&
+         Each->getType()->getPointeeType().isConstQualified() &&
+         onlyGivenBack(Callee, Each->getFunctionScopeIndex())))
+      return false;
+    const QualType Type = Each->getType();
+    const bool bIndirect = Type->isReferenceType() || Type->isPointerType();
+    const QualType Given = bIndirect ? Type->getPointeeType() : Type;
+    return (bIndirect && !Given.isConstQualified()) ||
+           holdsCallableAnywhere(Given, Context) ||
+           (bIndirect ? copySharesPointees(Given, Context)
+                      : canReferBack(Given, Context));
+  });
+}
+
+static const VarDecl *elementOfLocal(const Expr *Element);
+
+/// Whether \p Object, which a member function is called on, is a temporary of
+/// the same full expression.
+static bool temporaryObject(const Expr *Object) {
+  for (int Depth = 0; Object && Depth < 16; ++Depth) {
+    Object = Object->IgnoreParens();
+    if (isa<MaterializeTemporaryExpr>(Object) || Object->isPRValue())
+      return !Object->getType()->isPointerType();
+    if (const auto *Cast = dyn_cast<ImplicitCastExpr>(Object))
+      Object = Cast->getSubExpr();
+    // (What a member function of it gives back of it.)
+    else if (const auto *Call = dyn_cast<CXXOperatorCallExpr>(Object);
+             Call && Call->getNumArgs() > 0)
+      Object = Call->getArg(0);
+    else
+      return false;
+  }
+  return false;
+}
+
+bool usedUpInExpression(const Expr *Made, ASTContext &Context) {
+  TraversalKindScope AsIs(Context, TK_AsIs);
+  const Expr *Held = Made;
+  for (int Up = 0; Up < 32; ++Up) {
+    // (Nothing that can refer to it is left.)
+    if (Held != Made && !Held->isGLValue() &&
+        !canReferBack(Held->getType(), Context))
+      return true;
+    const auto Above = parentsOf(Context, *Held);
+    if (Above.size() != 1)
+      return false;
+    const auto *Consumer = Above[0].get<Expr>();
+    if (!Consumer)
+      return dropsValue(Above[0].get<Stmt>(), Held, Context);
+    if (const auto *Cast = dyn_cast<ExplicitCastExpr>(Consumer);
+        (Cast && Cast->getType()->isVoidType()) || firstOfComma(Consumer, Held))
+      return true;
+    if (isa<ImplicitCastExpr, ParenExpr, MaterializeTemporaryExpr,
+            CXXBindTemporaryExpr, ExprWithCleanups>(Consumer) ||
+        dropsAsOperand(Consumer, Held)) {
+      Held = Consumer;
+      continue;
+    }
+    // Called on it, or a part of it.
+    if (const auto *Access = dyn_cast<MemberExpr>(Consumer)) {
+      const auto *Method = dyn_cast<CXXMethodDecl>(Access->getMemberDecl());
+      if (!Method) {
+        Held = Access;
+        continue;
+      }
+      const auto Calls = parentsOf(Context, *Access);
+      Held = Calls.size() == 1 ? Calls[0].get<CXXMemberCallExpr>() : nullptr;
+      if (!Held)
+        return false;
+      continue;
+    }
+    const auto *Call = dyn_cast<CallExpr>(Consumer);
+    const FunctionDecl *Callee = Call ? Call->getDirectCallee() : nullptr;
+    if (!Callee)
+      return false;
+    const auto *Method = dyn_cast<CXXMethodDecl>(Callee);
+    const unsigned Offset = isa<CXXOperatorCallExpr>(Call) && Method &&
+                                    Method->isImplicitObjectMemberFunction()
+                                ? 1
+                                : 0;
+    bool bOnly = Offset && Call->getArg(0) == Held;
+    for (unsigned k = Offset; k < Call->getNumArgs(); ++k)
+      if (Call->getArg(k) == Held)
+        // (Or given to a member function of another temporary, which says
+        // nothing of it: that can hold it no longer, and what it gives is
+        // followed.)
+        bOnly = k - Offset < Callee->getNumParams() &&
+                (onlyResultHolds(Callee, k - Offset, Context) ||
+                 (Offset && temporaryObject(Call->getArg(0)) &&
+                  declaresNoKeeping(Callee, k - Offset)));
+    if (!bOnly)
+      return false;
+    Held = Call;
+  }
+  return false;
+}
+
+/// Whether each name of \p Local is acted on, not given, copied or captured, in
+/// an expression that uses up what that gives.
+static bool onlyActedOn(const VarDecl *Local, ASTContext &Context) {
+  return eachName(Local, Context, [&](const DeclRefExpr *Name) {
+    const Expr *Use = Name;
+    do {
+      const auto On = parentsOf(Context, *Use);
+      Use = On.size() == 1 ? On[0].get<Expr>() : nullptr;
+    } while (isa_and_nonnull<ImplicitCastExpr, ParenExpr>(Use));
+    const auto *Operator = dyn_cast_or_null<CXXOperatorCallExpr>(Use);
+    return (Operator ? Operator->getArg(0)->IgnoreParenImpCasts() == Name
+                     : isa_and_nonnull<MemberExpr>(Use)) &&
+           usedUpInExpression(Name, Context);
+  });
+}
+
+const VarDecl *heldByLocalActedOn(const Expr *Made, ASTContext &Context) {
+  TraversalKindScope AsIs(Context, TK_AsIs);
+  auto Own = [&](const VarDecl *Local) {
+    return Local && Local->isLocalVarDecl() && Local->hasLocalStorage() &&
+                   onlyActedOn(Local, Context)
+               ? Local
+               : nullptr;
+  };
+  // (What a reference is bound to, as long as that lives.)
+  const ValueDecl *Extended = nullptr;
+  for (int Up = 0; Up < 16; ++Up) {
+    const auto Above = parentsOf(Context, *Made);
+    if (Above.size() != 1)
+      return nullptr;
+    if (const auto *Local = Above[0].get<VarDecl>())
+      return !Local->getType()->isReferenceType() || Extended == Local
+                 ? Own(Local)
+                 : nullptr;
+    const auto *Held = Above[0].get<Expr>();
+    // Put into a container: assigned to an element, or given to it.
+    if (const auto *Call = dyn_cast_or_null<CallExpr>(Held)) {
+      const VarDecl *Into = nullptr;
+      if (const auto *Assign = dyn_cast<CXXOperatorCallExpr>(Call);
+          Assign && Assign->getOperator() == OO_Equal &&
+          Assign->getNumArgs() == 2 && Assign->getArg(1) == Made)
+        Into = elementOfLocal(Assign->getArg(0));
+      else if (const auto *Member = dyn_cast<CXXMemberCallExpr>(Call))
+        if (const auto *Name = dyn_cast<DeclRefExpr>(
+                Member->getImplicitObjectArgument()->IgnoreParenImpCasts()))
+          Into = dyn_cast<VarDecl>(Name->getDecl());
+      return Into && isListedContainer(Into->getType(), Context) &&
+                     usedUpInExpression(Call, Context)
+                 ? Own(Into)
+                 : nullptr;
+    }
+    // (Also converted by a constructor that is given it alone: an owner of a
+    // class into one of its base.)
+    const auto *Copy = dyn_cast_or_null<CXXConstructExpr>(Held);
+    if (!(Copy ? Copy->getNumArgs() > 0 && Copy->getArg(0) == Made &&
+                     llvm::all_of(llvm::drop_begin(Copy->arguments()),
+                                  [](const Expr *Each) {
+                                    return isa<CXXDefaultArgExpr>(Each);
+                                  })
+               : isa_and_nonnull<ImplicitCastExpr, ParenExpr,
+                                 MaterializeTemporaryExpr, CXXBindTemporaryExpr,
+                                 ExprWithCleanups>(Held)))
+      return nullptr;
+    if (const auto *Temporary = dyn_cast<MaterializeTemporaryExpr>(Held))
+      Extended = Temporary->getExtendingDecl();
+    Made = Held;
+  }
+  return nullptr;
+}
+
+bool madeInBodyOf(const Expr *Made, const VarDecl *Local, ASTContext &Context) {
+  DynTypedNode At = DynTypedNode::create(*Made);
+  while (true) {
+    const auto Parents = parentsOf(Context, At);
+    if (Parents.empty())
+      return false;
+    At = Parents[0];
+    if (const auto *Lambda = At.get<LambdaExpr>()) {
+      const auto *Of = dyn_cast<CXXMethodDecl>(Local->getDeclContext());
+      return Of && Of->getParent() == Lambda->getLambdaClass();
+    }
+    if (const auto *Function = At.get<FunctionDecl>()) {
+      const auto *Of = dyn_cast<FunctionDecl>(Local->getDeclContext());
+      return Of && Of->getCanonicalDecl() == Function->getCanonicalDecl();
+    }
+  }
+}
+
+bool temporaryResultConsumedInPlace(const CallExpr *Call, ASTContext &Context) {
   TraversalKindScope AsIs(Context, TK_AsIs);
   const Expr *Held = Call;
   for (int Up = 0; Up < 16; ++Up) {
@@ -13112,8 +13306,6 @@ bool temporaryResultConsumedInPlace(const CallExpr *Call, ASTContext &Context,
       Held = Consumer;
       continue;
     }
-    if (!bByMembers && !isa<CallExpr>(Consumer))
-      return false;
     // The object of a member function: the temporary ends with the full
     // expression, and what the function gives back holds a view of it only by
     // its declaration (or, a pointer or reference, where it declares nothing).
@@ -13126,7 +13318,7 @@ bool temporaryResultConsumedInPlace(const CallExpr *Call, ASTContext &Context,
       if (!OnIt || !Outer)
         return false;
     } else if (const auto *Operator = dyn_cast<CXXOperatorCallExpr>(Consumer);
-               bByMembers && Operator && Operator->getNumArgs() > 0 &&
+               Operator && Operator->getNumArgs() > 0 &&
                Operator->getArg(0) == Held)
       if (const auto *Method =
               dyn_cast_or_null<CXXMethodDecl>(Operator->getDirectCallee());
@@ -14050,6 +14242,18 @@ static bool givesUntoldResult(const FunctionDecl *Callee, unsigned iParameter,
 /// parameter that runs it in place or to completion (declared, or of
 /// InPlaceCallees): it doesn't leave by that giving; what the callee does
 /// with it is its own verification.
+/// Whether the result of \p Call is held by a local that is only acted on and
+/// ends before the closure object that \p Name names (R269).
+static bool resultEndsBefore(const CallExpr *Call, const Expr *Name,
+                             ASTContext &Context) {
+  const auto *Named = dyn_cast<DeclRefExpr>(Name);
+  const auto *Object = Named ? dyn_cast<VarDecl>(Named->getDecl()) : nullptr;
+  const VarDecl *Holder = Object && Object->hasLocalStorage()
+                              ? heldByLocalActedOn(Call, Context)
+                              : nullptr;
+  return Holder && holderEndsBefore(Holder, Object, Context);
+}
+
 static bool givenToInPlaceParameter(const Expr *Name, ASTContext &Context,
                                     bool bResultToo) {
   const Expr *Given = Name;
@@ -14141,7 +14345,8 @@ static bool givenToInPlaceParameter(const Expr *Name, ASTContext &Context,
                 (runsBeforeCompletionParameter(Callee, k - Offset) &&
                  awaitedResult(Call, Context)) ||
                 (bResultToo && resultRefersToParameter(Callee, k - Offset) &&
-                 resultStaysLocal(Call, Context)));
+                 (resultStaysLocal(Call, Context) ||
+                  resultEndsBefore(Call, Name, Context))));
     return false;
   }
   return false;

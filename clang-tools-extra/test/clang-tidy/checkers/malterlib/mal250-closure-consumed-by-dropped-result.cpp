@@ -1,5 +1,5 @@
 // RUN: %check_clang_tidy -std=c++23-or-later %s malterlib-actor-phase %t -- -config="{CheckOptions: {malterlib.OptionsFile: '%S/Inputs/ClangTidyOptions.yaml', malterlib-actor-phase.KeptConstParameters: true}}" -- -I %S/Inputs
-// A closure held by a dropped result only: clear where the parameter declares nothing else, nothing beside can take it, and no member function is called on the result (R180 (d)).
+// A closure held by a dropped result only: clear where the parameter declares nothing else and nothing beside can take it, whatever is called on the result (R180 (d), R269).
 #define A(x) [[clang::annotate(x)]]
 struct CStr { char *m_p; CStr(CStr const &); CStr(); ~CStr(); };
 CStr fg_Str(int _x); extern bool g_b; inline int g_n;
@@ -20,8 +20,7 @@ template <typename F> TCExpr7<F> fg_EKC7(A("malterlib-returns-part") A("malterli
 template <typename F> TCExpr7<F> fg_EK7(A("malterlib-returns-part") A("malterlib-keeps-argument") F _f) { g_a = CAny(_f); return TCExpr7<F>(_f); }
 void n01() { int Value = 3; auto fStr = [&](int _x) -> CStr { return fg_Str(_x + Value); }; auto fNested = [&](int _x) { (void)fg_E2([&]() { return fStr(_x); }); }; fNested(1); } // C 2 discarded
 void n02() { int Value = 3; auto fStr = [&](int _x) -> CStr { return fg_Str(_x + Value); }; auto fNested = [&](int _x) { fg_E2([&]() { return fStr(_x); }); }; fNested(1); } // C 2 discarded, no cast
-void n03() { int Value = 3; auto fStr = [&](int _x) -> CStr { return fg_Str(_x + Value); }; auto fNested = [&](int _x) { (void)fg_E2([&]() { return fStr(_x); }).f_Eval(); }; fNested(1); } // W 2 a member function that is not declared
-// CHECK-MESSAGES: :[[@LINE-1]]:134: warning: 'fStr' ends with its scope, but what is kept here refers to it (given to a parameter declared DMibKeepsArgumen{{.*}}
+void n03() { int Value = 3; auto fStr = [&](int _x) -> CStr { return fg_Str(_x + Value); }; auto fNested = [&](int _x) { (void)fg_E2([&]() { return fStr(_x); }).f_Eval(); }; fNested(1); } // C 2 evaluated at once
 void n08() { int Value = 3; auto fStr = [&](int _x) -> CStr { return fg_Str(_x + Value); }; auto fNested = [&](int _x) { static auto s_e = fg_E2([&]() { return fStr(_x); }); (void)s_e; }; fNested(1); } // W 2 a static
 // CHECK-MESSAGES: :[[@LINE-1]]:146: warning: 'Value' ends with its scope, but what is kept here refers to it (given to a parameter declared DMibKeepsArgume{{.*}}
 // CHECK-MESSAGES: :[[@LINE-2]]:146: warning: '_x' ends with its scope, but what is kept here refers to it (given to a parameter declared DMibKeepsArgument,{{.*}}
@@ -31,8 +30,7 @@ void n13() { int Value = 3; auto fStr = [&](int _x) -> CStr { return fg_Str(_x +
 // CHECK-MESSAGES: :[[@LINE-1]]:131: warning: 'Value' ends with its scope, but what is kept here refers to it (given to a parameter declared DMibKeepsArgume{{.*}}
 // CHECK-MESSAGES: :[[@LINE-2]]:131: warning: '_x' ends with its scope, but what is kept here refers to it (given to a parameter declared DMibKeepsArgument,{{.*}}
 // CHECK-MESSAGES: :[[@LINE-3]]:137: warning: 'fStr' ends with its scope, but what is kept here refers to it (given to a parameter declared DMibKeepsArgumen{{.*}}
-void n14() { int Value = 3; auto fStr = [&](int _x) -> CStr { return fg_Str(_x + Value); }; auto fNested = [&](int _x) { fg_E2([&]() { return fStr(_x); }).f_Reg(); }; fNested(1); } // W? 2 registers itself, undeclared
-// CHECK-MESSAGES: :[[@LINE-1]]:128: warning: 'fStr' ends with its scope, but what is kept here refers to it (given to a parameter declared DMibKeepsArgumen{{.*}}
+void n14() { int Value = 3; auto fStr = [&](int _x) -> CStr { return fg_Str(_x + Value); }; auto fNested = [&](int _x) { fg_E2([&]() { return fStr(_x); }).f_Reg(); }; fNested(1); } // known silent (7.5.3 (1); 7.2.1g): 2 registers itself, undeclared
 void n17() { int Value = 3; auto fStr = [&](int _x) -> CStr { return fg_Str(_x + Value); }; auto fNested = [&](int _x) { (void)fg_EKC2([&]() { return fStr(_x); }); }; fNested(1); } // W 2 a copy is kept beside
 // CHECK-MESSAGES: :[[@LINE-1]]:136: warning: 'fStr' ends with its scope, but what is kept here refers to it (given to a parameter declared DMibKeepsArgumen{{.*}}
 void n18() { int Value = 3; auto fStr = [&](int _x) -> CStr { return fg_Str(_x + Value); }; auto fNested = [&](int _x) { (void)fg_EK2([&]() { return fStr(_x); }); }; fNested(1); } // W 2 it is kept beside
@@ -42,8 +40,7 @@ void n19() { int Value = 3; auto fStr = [&](int _x) -> CStr { return fg_Str(_x +
 // CHECK-MESSAGES: :[[@LINE-2]]:134: warning: '_x' ends with its scope, but what is kept here refers to it (given to a parameter declared DMibKeepsArgument,{{.*}}
 void n25() { int Value = 3; auto fStr = [&](int _x) -> CStr { return fg_Str(_x + Value); }; auto fNested = [&](int _x) { (void)fg_E7([&]() { return fStr(_x); }); }; fNested(1); } // C 7 discarded
 void n26() { int Value = 3; auto fStr = [&](int _x) -> CStr { return fg_Str(_x + Value); }; auto fNested = [&](int _x) { fg_E7([&]() { return fStr(_x); }); }; fNested(1); } // C 7 discarded, no cast
-void n38() { int Value = 3; auto fStr = [&](int _x) -> CStr { return fg_Str(_x + Value); }; auto fNested = [&](int _x) { fg_E7([&]() { return fStr(_x); }).f_Reg(); }; fNested(1); } // W? 7 registers itself, undeclared
-// CHECK-MESSAGES: :[[@LINE-1]]:128: warning: 'fStr' ends with its scope, but what is kept here refers to it (given to a parameter declared DMibKeepsArgumen{{.*}}
+void n38() { int Value = 3; auto fStr = [&](int _x) -> CStr { return fg_Str(_x + Value); }; auto fNested = [&](int _x) { fg_E7([&]() { return fStr(_x); }).f_Reg(); }; fNested(1); } // known silent (7.5.3 (1); 7.2.1g): 7 registers itself, undeclared
 void n41() { int Value = 3; auto fStr = [&](int _x) -> CStr { return fg_Str(_x + Value); }; auto fNested = [&](int _x) { (void)fg_EKC7([&]() { return fStr(_x); }); }; fNested(1); } // W 7 a copy is kept beside
 // CHECK-MESSAGES: :[[@LINE-1]]:136: warning: 'fStr' ends with its scope, but what is kept here refers to it (given to a parameter declared DMibKeepsArgumen{{.*}}
 template <typename F> TCExpr2<F> fg_D0v(A("malterlib-returns-part") A("malterlib-keeps-copy-of-argument") F _f) { return TCExpr2<F>(_f); }

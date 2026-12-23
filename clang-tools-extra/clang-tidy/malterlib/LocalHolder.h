@@ -63,6 +63,11 @@ bool containerStaysLocal(const VarDecl *Holder, const LambdaExpr *Copy,
 /// made here, and that no share of it leaves, is asked apart.
 bool ownedStaysLocal(const VarDecl *Owner, ASTContext &Context);
 
+/// Whether \p Ask says yes of each name of \p Local in the body it is declared
+/// in, with those of the closures written there; no when that has none.
+bool eachName(const VarDecl *Local, ASTContext &Context,
+              llvm::function_ref<bool(const DeclRefExpr *)> Ask);
+
 /// Whether no function that \p Made, a call or construction of \p Callee, can
 /// run has a body in the translation unit: the callee, or what it is
 /// instantiated from, and with \p bDispatches every override the object can be

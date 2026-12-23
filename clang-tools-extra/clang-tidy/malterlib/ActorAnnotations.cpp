@@ -1070,9 +1070,14 @@ bool resultRefersToParameter(const FunctionDecl *Function,
 }
 
 bool onlyGivenBack(const FunctionDecl *Function, unsigned iParameter) {
+  return resultRefersToParameter(Function, iParameter) &&
+         declaresNoKeeping(Function, iParameter);
+}
+
+bool declaresNoKeeping(const FunctionDecl *Function, unsigned iParameter) {
   // (Of the function's own words these are all that say it keeps or runs what
   // it is given: a new one has to be asked here too.)
-  if (!resultRefersToParameter(Function, iParameter) ||
+  if (!Function || iParameter >= Function->getNumParams() ||
       keepsArgument(Function, iParameter) || keepsGivenFunction(Function) ||
       runsGivenFunction(Function))
     return false;

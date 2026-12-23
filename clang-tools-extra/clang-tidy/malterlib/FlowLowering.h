@@ -63,10 +63,25 @@ DynTypedNodeList parentsOf(ASTContext &Context, const NodeT &Node) {
 /// call returns, not at a scope's end), discarded as a statement, or the object
 /// of a member function whose result isn't declared to hold a view of it
 /// (`g_ActorSubscription(_Actor) / [...]`): nothing of it outlives the
-/// expression. With \p bByMembers false, the last isn't enough: a member
-/// function can store its object away.
-bool temporaryResultConsumedInPlace(const CallExpr *Call, ASTContext &Context,
-                                    bool bByMembers = true);
+/// expression.
+bool temporaryResultConsumedInPlace(const CallExpr *Call, ASTContext &Context);
+/// Whether what \p Callee is given for its parameter \p iParameter can only be
+/// held by its result: the parameter declares nothing else (onlyGivenBack), and
+/// no other argument can take it.
+bool onlyResultHolds(const FunctionDecl *Callee, unsigned iParameter,
+                     const ASTContext &Context);
+/// Whether the full expression that \p Made is in uses it up: it is dropped, or
+/// what is called on it, or a call that only gives it back, gives nothing that
+/// can refer to it, through any number of these (R269).
+bool usedUpInExpression(const Expr *Made, ASTContext &Context);
+/// The local variable that holds \p Made, a call's result by value or the
+/// temporary that a reference extends, or that is a container of the
+/// configuration which it is put into, where each use of its name is only acted
+/// on in an expression that uses that up; or null.
+const VarDecl *heldByLocalActedOn(const Expr *Made, ASTContext &Context);
+/// Whether \p Local is of the body, a function's or a closure's, that \p Made
+/// is written in.
+bool madeInBodyOf(const Expr *Made, const VarDecl *Local, ASTContext &Context);
 /// Whether what a parameter of \p Callee declared DMibKeepsArgument keeps can
 /// only be kept by the call's result: the function has no object, or one of a
 /// class that holds nothing (a global helper made to be called).

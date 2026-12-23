@@ -13,8 +13,7 @@ template <typename t_F> TCHold<t_F> fg_Hold(PART t_F const &_f) { return TCHold<
 void a1() { CObj Root; auto fT = [&] { auto H = fg_Hold([&] { (void)Root.f_Get(); }); }; fT(); } // C
 void a1d() { CObj Root; { auto H = fg_Hold([&] { (void)Root.f_Get(); }); } } // C
 void a1i() { CObj Root; [&] { auto H = fg_Hold([&] { (void)Root.f_Get(); }); }(); } // C
-void a2() { CObj Root; auto fT = [&] { (void)(fg_Hold([&] { (void)Root.f_Get(); }) == 1); }; fT(); } // W: a member function that is not declared is called on what holds it
-// CHECK-MESSAGES: :[[@LINE-1]]:55: warning: {{.*}}
+void a2() { CObj Root; auto fT = [&] { (void)(fg_Hold([&] { (void)Root.f_Get(); }) == 1); }; fT(); } // C
 void a3() { CObj Root; auto fT = [&] { TCHold H([&] { (void)Root.f_Get(); }); }; fT(); } // C
 void a4() { CObj Root; auto fT = [&] { static auto s_H = fg_Hold([&] { (void)Root.f_Get(); }); }; fT(); } // W
 // CHECK-MESSAGES: :[[@LINE-1]]:66: warning: 'Root' ends with its scope, but what is kept here refers to it (given to a parameter declared DMibKeepsArgumen{{.*}}

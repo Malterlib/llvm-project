@@ -655,29 +655,18 @@ static bool givenIsTold(const ParmVarDecl *Parameter,
          });
 }
 
-/// Whether another argument of \p Callee than the one of \p iParameter can take
-/// a closure given there: written through, called with it, or an object that
-/// can hold where to put it.
-static bool canTakeBeside(const FunctionDecl *Callee, unsigned iParameter,
-                          const ASTContext &Context) {
-  for (const ParmVarDecl *Each : Callee->parameters()) {
-    if (Each->getFunctionScopeIndex() == iParameter)
-      continue;
-    const QualType Type = Each->getType();
-    const QualType Given = Type->isReferenceType() || Type->isPointerType()
-                               ? Type->getPointeeType()
-                               : Type;
-    if (((Type->isReferenceType() || Type->isPointerType()) &&
-         !Given.isConstQualified()) ||
-        holdsCallableAnywhere(Given, Context) || canReferBack(Given, Context))
-      return true;
-  }
-  return Callee->isVariadic();
+/// Whether the result of \p Call is held by a local of the same body that is
+/// only acted on.
+static bool heldByLocalOfRun(const CallExpr *Call, ASTContext &Context) {
+  const VarDecl *Local = flow::heldByLocalActedOn(Call, Context);
+  return Local && flow::madeInBodyOf(Call, Local, Context);
 }
 
 /// Whether \p Site is given to a call whose result alone can refer to it, a
-/// temporary that ends with the full expression in the same run: nothing is
-/// kept, a closure neither.
+/// temporary that ends with the full expression in the same run, whatever is
+/// called on it (R269), or a local of the run that is only acted on: nothing is
+/// kept, a closure neither. (A member function that isn't declared can store
+/// its object away: known silent, for the body of the class, 7.2.1g.)
 bool flow::heldByConsumedResult(const Stmt *Site, ASTContext &Context) {
   if (!Site)
     return false;
@@ -691,15 +680,15 @@ bool flow::heldByConsumedResult(const Stmt *Site, ASTContext &Context) {
       return false;
     if (const auto *Call = dyn_cast<CallExpr>(Parent)) {
       const FunctionDecl *Callee = Call->getDirectCallee();
-      if (!Callee || isa<CXXMethodDecl>(Callee))
+      if (!Callee || (isa<CXXMethodDecl>(Callee) &&
+                      !cast<CXXMethodDecl>(Callee)->isStatic()))
         return false;
       for (unsigned k = 0; k < Call->getNumArgs() && k < Callee->getNumParams();
            ++k)
         if (Call->getArg(k) == At)
-          return onlyGivenBack(Callee, k) &&
-                 !canTakeBeside(Callee, k, Context) &&
-                 flow::temporaryResultConsumedInPlace(Call, Context,
-                                                      /*bByMembers=*/false);
+          return flow::onlyResultHolds(Callee, k, Context) &&
+                 (flow::usedUpInExpression(Call, Context) ||
+                  heldByLocalOfRun(Call, Context));
       return false;
     }
     if (const auto *Copy = dyn_cast<CXXConstructExpr>(Parent);

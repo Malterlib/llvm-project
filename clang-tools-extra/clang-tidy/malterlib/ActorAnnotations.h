@@ -521,6 +521,8 @@ bool resultRefersToParameter(const FunctionDecl *Function, unsigned iParameter);
 /// run in place: every word on it is in that closed list, one that isn't known
 /// here is a no. Nor does the function declare to keep or run what it is given.
 bool onlyGivenBack(const FunctionDecl *Function, unsigned iParameter);
+/// The same, or that it declares nothing at all.
+bool declaresNoKeeping(const FunctionDecl *Function, unsigned iParameter);
 
 /// Whether the member function \p Method ends or replaces a value its object
 /// holds by value, by its declaration: `DMibReplacesHeldValue` on any

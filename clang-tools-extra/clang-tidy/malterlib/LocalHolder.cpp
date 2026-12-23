@@ -4803,6 +4803,15 @@ bool usedBeforeGiven(const Expr *Use, ASTContext &Context) {
          });
 }
 
+bool eachName(const VarDecl *Local, ASTContext &Context,
+              llvm::function_ref<bool(const DeclRefExpr *)> Ask) {
+  const std::shared_ptr<CNames> pNames = namesAround(Local, Context);
+  if (!pNames)
+    return false;
+  const auto Found = pNames->find(Local);
+  return Found == pNames->end() || llvm::all_of(Found->second, Ask);
+}
+
 bool holderStaysLocal(const VarDecl *Holder, ASTContext &Context,
                       EHolds Holds, const Expr *Since,
                       llvm::SmallVectorImpl<const VarDecl *> *CopiedInto) {
