@@ -13565,7 +13565,7 @@ static const VarDecl *elementOfLocal(const Expr *Element) {
 
 /// Whether an object of \p Type can give out a callable stored in it when it
 /// ends: it, or what it holds by value or as a collection's element, has a
-/// destructor of its own and can hold one. Not the collection itself, nor a
+/// destructor of its own and can hold one. Not a listed container itself, nor a
 /// function type of the configuration, which only end what they hold.
 static bool endsWithCallable(QualType Type, const ASTContext &Context) {
   llvm::SmallVector<StringRef, 8> Functions;
@@ -13585,7 +13585,7 @@ static bool endsWithCallable(QualType Type, const ASTContext &Context) {
     if (!Class->hasDefinition())
       return true;
     Class = Class->getDefinition();
-    if (isListedContainer(Each, Context) || isCollectionType(Each)) {
+    if (isListedContainer(Each, Context)) {
       for (const QualType Element : templateTypeArguments(Class))
         Work.push_back(Element);
       continue;
@@ -13604,12 +13604,37 @@ static bool endsWithCallable(QualType Type, const ASTContext &Context) {
 static const VarDecl *storedIntoContainer(const Expr *Given,
                                           ASTContext &Context);
 
-/// storedIntoContainer, where nothing gives the closure out when the container
-/// ends (endsWithCallable).
+/// Whether what \p Given, a closure or a name of what holds one, is stored as is
+/// told to be a callable: the closure itself, or the object it is converted to.
+/// One that shows none has it where its type doesn't tell.
+static bool storedAsCallable(const Expr *Given, ASTContext &Context) {
+  for (int Depth = 0; Depth < 12; ++Depth) {
+    const auto Parents = parentsOf(Context, *Given);
+    const auto *Above = Parents.size() == 1 ? Parents[0].get<Expr>() : nullptr;
+    if (!isa_and_nonnull<MaterializeTemporaryExpr, CXXBindTemporaryExpr,
+                         ImplicitCastExpr, ParenExpr, ExprWithCleanups,
+                         CXXConstructExpr, CXXFunctionalCastExpr>(Above))
+      break;
+    Given = Above;
+  }
+  return holdsCallableAnywhere(Given->getType().getNonReferenceType(), Context);
+}
+
+/// storedIntoContainer, of an array or a listed container, where nothing gives
+/// the closure out when the container ends (endsWithCallable). (Any other class,
+/// one that has the functions of a collection too, can give out what it is
+/// declared to keep: the end-of-holder rule judges it, R248.)
 static const VarDecl *containerHolder(const Expr *Given, ASTContext &Context) {
   const VarDecl *Local = storedIntoContainer(Given, Context);
-  return Local && !endsWithCallable(Local->getType(), Context) ? Local
-                                                               : nullptr;
+  if (!Local)
+    return nullptr;
+  const QualType Type = Context.getBaseElementType(Local->getType());
+  return (isListedContainer(Type, Context) ||
+          Local->getType()->isArrayType()) &&
+                 storedAsCallable(Given, Context) &&
+                 !endsWithCallable(Local->getType(), Context)
+             ? Local
+             : nullptr;
 }
 
 /// The local container \p Given (a closure, or a name of what holds one) is
