@@ -2593,7 +2593,9 @@ struct CChange {
 /// (R268).
 struct CChangedNotLowered {
   llvm::DenseSet<const FunctionDecl *> Read;
-  llvm::DenseSet<const VarDecl *> Of;
+  /// Each with the closure whose own copy of it is changed (copyHolder), or
+  /// null: the variable itself.
+  llvm::DenseSet<std::pair<const VarDecl *, const LambdaExpr *>> Of;
 };
 
 /// The pointers of the bodies read that are changed by more than their name
@@ -2776,7 +2778,7 @@ struct CToldValues {
         if (!argumentOf(Call, Parameter))
           return false;
     }
-    if (!bReference && !everyChangeTold(Variable))
+    if (!bReference && !everyChangeTold(Name, Variable))
       return false;
     bStepped |= !bReference && !bStepsTold &&
                 bodyCache<CPointersChanged>(Context).Stepped.contains(Variable);
@@ -2815,11 +2817,11 @@ struct CToldValues {
     return true;
   }
 
-  /// Whether each use of the pointer \p Variable reads it or is a change that
-  /// heldValues tells: an assignment to its name, a step, a closure's parameter
-  /// that refers to it. Another name of it, its address, or a call that can
-  /// change it is none.
-  bool everyChangeTold(const VarDecl *Variable) {
+  /// Whether each use of the pointer \p Variable, which is read at \p Name,
+  /// reads it or is a change that heldValues tells: an assignment to its name, a
+  /// step, a closure's parameter that refers to it. Another name of it, its
+  /// address, or a call that can change it is none.
+  bool everyChangeTold(const DeclRefExpr *Name, const VarDecl *Variable) {
     const auto *Function =
         dyn_cast_or_null<FunctionDecl>(Variable->getParentFunctionOrMethod());
     while (Function && isLambdaFunction(Function)) {
@@ -2844,7 +2846,17 @@ struct CToldValues {
     CChangedNotLowered &NotLowered = astCache<CChangedNotLowered>(Context);
     if (NotLowered.Read.insert(Function).second)
       changedNotLowered(Known.Changes.lookup(Function), NotLowered);
-    return !NotLowered.Of.contains(Variable);
+    // (Of the variable itself, and of each copy that it is read through here.)
+    llvm::SmallVector<const LambdaExpr *, 4> Around;
+    const auto *Own = dyn_cast<FunctionDecl>(Variable->getDeclContext());
+    if (!Own || !closuresAround(Name, Own, Context, Around))
+      return llvm::none_of(NotLowered.Of, [&](const auto &Each) {
+        return Each.first == Variable;
+      });
+    return !NotLowered.Of.contains({Variable, nullptr}) &&
+           llvm::none_of(Around, [&](const LambdaExpr *Each) {
+             return NotLowered.Of.contains({Variable, Each});
+           });
   }
 
   /// Whether the body of \p Lambda is lowered where it runs, by what is
@@ -2884,21 +2896,24 @@ struct CToldValues {
       }
       return true;
     };
-    llvm::DenseMap<const VarDecl *, llvm::SmallVector<const VarDecl *, 2>>
-        GivenTo;
-    llvm::SmallVector<const VarDecl *, 8> Work;
+    // (A closure's own copy is another variable than the one around.)
+    using CChanged = std::pair<const VarDecl *, const LambdaExpr *>;
+    llvm::DenseMap<const VarDecl *, llvm::SmallVector<CChanged, 2>> GivenTo;
+    llvm::SmallVector<CChanged, 8> Work;
     for (const CChange &Each : Changes) {
       const LambdaExpr *Through =
           Each.Through ? lambdaOfClosure(Each.Through, Context) : nullptr;
+      const CChanged Changed{Each.Variable,
+                             copyHolder(Each.Within, Each.Variable, Context)};
       if (!InLowered(Each) || (Each.Through && !(Through && Lowered(Through))))
-        Work.push_back(Each.Variable);
+        Work.push_back(Changed);
       if (Each.To)
-        GivenTo[Each.To].push_back(Each.Variable);
+        GivenTo[Each.To].push_back(Changed);
     }
     while (!Work.empty()) {
-      const VarDecl *Each = Work.pop_back_val();
+      const CChanged Each = Work.pop_back_val();
       if (Into.Of.insert(Each).second)
-        llvm::append_range(Work, GivenTo.lookup(Each));
+        llvm::append_range(Work, GivenTo.lookup(Each.first));
     }
   }
 
