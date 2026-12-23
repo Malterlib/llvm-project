@@ -580,6 +580,24 @@ static bool resultHoldsArgument(const FunctionDecl *Callee) {
   return false;
 }
 
+/// Whether \p Asked holds of a parameter of a pointer that the function of \p
+/// IR calls through, as the pointer's own declaration declares it (D28): the
+/// question about a callee's parameters, of a call that names no callee.
+static bool
+calledPointerParameter(const CFunctionIR &IR,
+                       llvm::function_ref<bool(const ParmVarDecl *)> Asked) {
+  for (const CBlock &Block : IR.Blocks)
+    for (const CInstruction &Made : Block.Instructions)
+      if (Made.Op == EOp::Call && !Made.Declaration &&
+          static_cast<ECall>(Made.Kind) == ECall::Indirect)
+        for (unsigned k = 0; k < Made.Operands.size(); ++k)
+          if (llvm::any_of(calledPointerParameters(
+                               dyn_cast_or_null<CallExpr>(Made.Source), k),
+                           Asked))
+            return true;
+  return false;
+}
+
 /// Whether a local of the function of \p IR that ends with its scope can be
 /// kept beyond its life: a view of it is formed (its address, also as a
 /// closure's capture; the object of a member function call giving a
@@ -701,7 +719,8 @@ static bool givenBackLocalCanBeKept(const CFunctionIR &IR, bool bGivesView) {
 /// checked on (EAnnotation::KeepsArgument), and an instruction through which
 /// what it designates could be kept: a store not named a local's, a return,
 /// a closure that leaves, a call or construction (a parameter declared
-/// DMibKeepsArgument), what can't be told; or, without such a parameter, a
+/// DMibKeepsArgument, of the callee or of the pointer called through), what
+/// can't be told; or, without such a parameter, a
 /// local given back by a call that can be kept (givenBackLocalCanBeKept).
 static bool constParameterCanBeKept(const CFunctionIR &IR) {
   const auto *Function = dyn_cast_or_null<FunctionDecl>(IR.Owner);
@@ -709,6 +728,9 @@ static bool constParameterCanBeKept(const CFunctionIR &IR) {
     return false;
   const QualType Result = Function->getReturnType();
   const bool bGivesView = Result->isReferenceType() || Result->isPointerType();
+  // What a call through a pointer keeps, of a parameter or a local alike.
+  if (calledPointerParameter(IR, pointerParameterKeeps))
+    return true;
   // (A class by value can hold a view of a local: of a call whose result holds
   // what it is given.)
   auto LocalCanBeKept = [&] {
@@ -928,6 +950,8 @@ bool CFlowEngine::solveNeeded(const CRoot &Root, const CFunctionIR &IR,
   if (Named(IR.Owner))
     return true;
   if (!NamedRules.empty()) {
+    if (calledPointerParameter(IR, Named))
+      return true;
     for (const CPlace &Place : IR.Places) {
       switch (Place.Root) {
       case ERoot::Local:

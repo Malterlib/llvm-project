@@ -1724,7 +1724,6 @@ private:
   bool partResultObject(unsigned Place, CProofs &Seen);
   /// The declaration of the pointer a call through a value calls (a variable,
   /// data member or parameter holding a function pointer), or null.
-  const ValueDecl *pointerCalleeDeclaration(const CInstruction &Call) const;
   /// Of partResultObject, an object that no construction writes whole, the
   /// result object, a temporary or a local variable by value: AGGREGATE
   /// initialization binds reference and pointer members, and they keep what
@@ -4645,20 +4644,21 @@ void CVerification::call(const CInstruction &Instruction, CState &S) {
     if (Instruction.Op != EOp::Call ||
         static_cast<ECall>(Instruction.Kind) != ECall::Indirect)
       return;
-    const llvm::SmallVector<const ParmVarDecl *, 4> Declared =
-        declaredPointerParameters(pointerCalleeDeclaration(Instruction));
-    for (unsigned iOperand = 0;
-         iOperand < Instruction.Operands.size() && iOperand < Declared.size();
+    const auto *Through = dyn_cast_or_null<CallExpr>(Instruction.Source);
+    for (unsigned iOperand = 0; iOperand < Instruction.Operands.size();
          ++iOperand) {
       const COperand &Operand = Instruction.Operands[iOperand];
       if (Operand.Kind == EOperand::Register && Defaults.contains(Operand.Id))
         continue;
-      EAnnotation Annotation;
-      if (!sinkOf(Declared[iOperand], ESite::Argument, Annotation) ||
-          Annotation != EAnnotation::StaticStorage)
-        continue;
-      prove(Annotation, proven(Operand, S), Instruction, iOperand,
-            Declared[iOperand]);
+      for (const ParmVarDecl *Declared :
+           calledPointerParameters(Through, iOperand)) {
+        EAnnotation Annotation;
+        if (!sinkOf(Declared, ESite::Argument, Annotation) ||
+            Annotation != EAnnotation::StaticStorage)
+          continue;
+        prove(Annotation, proven(Operand, S), Instruction, iOperand, Declared);
+        break;
+      }
     }
     return;
   }
@@ -6386,43 +6386,6 @@ bool CVerification::leavesBeyond(unsigned Place,
   });
 }
 
-/// The declaration of the pointer that \p Call, a call through one, calls:
-/// CVerification::pointerCalleeDeclaration, \p Definition giving what makes a
-/// register.
-static const ValueDecl *pointerCalleeOf(
-    const CInstruction &Call, const CFunctionIR &IR,
-    llvm::function_ref<const CInstruction *(const COperand &)> Definition) {
-  // What the callee value is: a load of a variable, a member or a parameter
-  // holding a pointer (`m_fFunction(...)`, `pTable->m_fFunction(...)`).
-  const CInstruction *Load = Call.Callee.Kind == EOperand::Register
-                                 ? Definition(Call.Callee)
-                                 : nullptr;
-  if (!Load || Load->Op != EOp::Load)
-    return nullptr;
-  if (Load->Target.Kind == EOperand::Register) {
-    const CInstruction *Member = Definition(Load->Target);
-    return Member && Member->Op == EOp::Field
-               ? dyn_cast_or_null<FieldDecl>(Member->Declaration)
-               : nullptr;
-  }
-  if (Load->Target.Kind != EOperand::Place &&
-      Load->Target.Kind != EOperand::Address)
-    return nullptr;
-  const CPlace &Place = IR.Places[Load->Target.Id];
-  if (!Place.Path.empty() && Place.Path.back().Kind == EStep::Field)
-    return dyn_cast_or_null<FieldDecl>(Place.Path.back().Declaration);
-  return Place.Path.empty()
-             ? dyn_cast_or_null<ValueDecl>(declarationNamed(Place))
-             : nullptr;
-}
-
-const ValueDecl *
-CVerification::pointerCalleeDeclaration(const CInstruction &Call) const {
-  return pointerCalleeOf(Call, IR, [&](const COperand &Of) {
-    return definition(Of);
-  });
-}
-
 /// Whether \p Local is declared in a closure whose body is lowered where it is
 /// called in the body of \p Owner (through the closures between).
 static bool loweredWithin(const VarDecl *Local, const Decl *Owner) {
@@ -6713,19 +6676,18 @@ CTemporaries viewedTemporaries(const CFunctionIR &IR) {
                     !isa<CXXConstructorDecl>(Method)
                 ? 1
                 : 0;
-        llvm::SmallVector<const ParmVarDecl *, 4> Declared;
-        if (!Callee && Made.Op == EOp::Call)
-          Declared = declaredPointerParameters(
-              pointerCalleeOf(Made, IR, [&](const COperand &Of) {
-                return Of.Kind == EOperand::Register ? Defined.lookup(Of.Id)
-                                                     : nullptr;
-              }));
+        const auto *Through =
+            !Callee && Made.Op == EOp::Call
+                ? dyn_cast_or_null<CallExpr>(Made.Source)
+                : nullptr;
         for (unsigned k = 0; k < Made.Operands.size(); ++k)
           if (Callee ? givesArgumentBack(Callee, k) ||
                            (k >= Offset && k - Offset < Callee->getNumParams() &&
                             keepsArgument(Callee, k - Offset))
-                     : k < Declared.size() &&
-                           Declared[k]->hasAttr<AnnotateAttr>())
+                     : llvm::any_of(calledPointerParameters(Through, k),
+                                    [](const ParmVarDecl *Declared) {
+                                      return Declared->hasAttr<AnnotateAttr>();
+                                    }))
             Add(Made.Operands[k]);
         break;
       }
@@ -7480,16 +7442,13 @@ void CVerification::judgeKept(const CInstruction &Instruction,
     if (!Callee && Instruction.Op == EOp::Call &&
         static_cast<ECall>(Instruction.Kind) == ECall::Indirect &&
         iOperand < Instruction.Operands.size()) {
-      const llvm::SmallVector<const ParmVarDecl *, 4> Declared =
-          declaredPointerParameters(pointerCalleeDeclaration(Instruction));
-      if (iOperand >= Declared.size() ||
-          !llvm::any_of(Declared[iOperand]->specific_attrs<AnnotateAttr>(),
-                        [](const AnnotateAttr *Attribute) {
-                          return Attribute->getAnnotation() ==
-                                 AnnotationKeepsArgument;
-                        }))
+      const llvm::SmallVector<const ParmVarDecl *, 2> Declared =
+          calledPointerParameters(
+              dyn_cast_or_null<CallExpr>(Instruction.Source), iOperand);
+      const auto Keeps = llvm::find_if(Declared, pointerParameterKeeps);
+      if (Keeps == Declared.end())
         return;
-      const ParmVarDecl *Parameter = Declared[iOperand];
+      const ParmVarDecl *Parameter = *Keeps;
       bKeptItself = !Parameter->getType()->isDependentType();
       bFreeKeeps = bKeptItself;
       if (canReferBack(Parameter->getType().getNonReferenceType(), Context))

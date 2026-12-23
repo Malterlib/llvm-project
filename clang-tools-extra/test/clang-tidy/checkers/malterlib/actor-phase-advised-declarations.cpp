@@ -14,7 +14,7 @@ namespace t1 { void f() { void (*p)(CD const &) = &fg_K; (void)p; } } // T
 namespace f1 { void f() { void (*p)(DMibKeepsArgument CD const &) = &fg_K; CD L; p(L); } } // F
 // CHECK-MESSAGES: :[[@LINE-1]]:84: warning: 'L' ends with its scope, but what is kept here refers to it (given to a parameter declared DMibKeepsArgument, or an object that keeps it); keep there only what outlives what keeps it
 namespace f2 { void f(CM &m) { void (CM::*p)(DMibKeepsArgument CD const &) = &CM::f_K; CD L; (m.*p)(L); } } // F
-// CHECK-MESSAGES: :[[@LINE-1]]:95: warning: 'L' ends with its scope, but what is kept here refers to it (given to a parameter declared DMibKeepsArgument, or an object that keeps it); keep there only what outlives what keeps it
+// CHECK-MESSAGES: :[[@LINE-1]]:101: warning: 'L' ends with its scope, but what is kept here refers to it (given to a parameter declared DMibKeepsArgument, or an object that keeps it); keep there only what outlives what keeps it
 namespace t2 { void f() { CD const *(*p)(CD const &) = &fg_P; (void)p; } } // T
 // CHECK-MESSAGES: :[[@LINE-1]]:57: warning: 'fg_P' is declared DMibReturnsPart, which its callers rely on, but it is converted here to what carries no declaration (a pointer, a pointer to member, a type-erased callable), so a call through it is no longer judged as that declaration says; call it directly, or hand it on explicitly by a function declared DMibDropsAnnotation (fg_Unannotated) (names rule N1d)
 namespace t3 { void h(CD const &_d) { g_p = &_d; } } // T

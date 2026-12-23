@@ -2352,7 +2352,12 @@ rules of the checks analyse such a function as they do without this rule.
    (``void (*m_fAlloc)(DMibKeepsArgument char const *_pFile, int _Line)``).
    A call through such a pointer reads only ``DMibKeepsArgument`` and
    ``DMibStaticStorage`` of them as a declared function's (an argument given to
-   a parameter declared ``DMibKeepsArgument`` is kept); the others, and any of
+   a parameter declared ``DMibKeepsArgument`` is kept), whatever else the
+   function does. The pointer is the one the callee is read out of: a variable,
+   a parameter or a data member, also through a reference, an element of an
+   array or a pointer to it (of one declared ``auto`` what it is made of), and
+   of a conditional each arm; the result of another call and a cast's own type
+   declare no parameter. The others, and any of
    them on the pointer itself, aren't read there, so such a function is called
    directly or handed on through ``fg_Unannotated``. A
    result annotation can't be written on a pointer: ``DMibReturnsPart()`` and

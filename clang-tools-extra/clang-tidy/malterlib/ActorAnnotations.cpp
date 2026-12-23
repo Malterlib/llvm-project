@@ -1355,6 +1355,8 @@ declaredPointerParameters(const ValueDecl *Declared) {
       Loc = Member.getPointeeLoc();
     else if (auto Paren = Loc.getAs<ParenTypeLoc>())
       Loc = Paren.getInnerLoc();
+    else if (auto Array = Loc.getAs<ArrayTypeLoc>())
+      Loc = Array.getElementLoc();
     else if (auto Attributed = Loc.getAs<AttributedTypeLoc>())
       Loc = Attributed.getModifiedLoc();
     else if (auto Typedef = Loc.getAs<TypedefTypeLoc>()) {
@@ -1379,6 +1381,82 @@ declaredPointerParameters(const ValueDecl *Declared) {
       return Out;
   }
   return Out;
+}
+
+llvm::SmallVector<const ParmVarDecl *, 2>
+calledPointerParameters(const CallExpr *Call, unsigned iOperand) {
+  llvm::SmallVector<const ParmVarDecl *, 2> Out;
+  if (!Call || Call->getDirectCallee())
+    return Out;
+  llvm::SmallVector<const Expr *, 4> Work;
+  const Expr *Callee = Call->getCallee()->IgnoreParens();
+  if (const auto *Member = dyn_cast<BinaryOperator>(Callee);
+      Member && Member->isPtrMemOp()) {
+    if (iOperand == 0)
+      return Out;
+    --iOperand;
+    Callee = Member->getRHS();
+  }
+  Work.push_back(Callee);
+  auto Declared = [&](const ValueDecl *Of) {
+    const llvm::SmallVector<const ParmVarDecl *, 4> Parameters =
+        declaredPointerParameters(Of);
+    if (iOperand < Parameters.size())
+      Out.push_back(Parameters[iOperand]);
+  };
+  llvm::SmallPtrSet<const VarDecl *, 4> Followed;
+  while (!Work.empty()) {
+    const Expr *Each = Work.pop_back_val()->IgnoreParenImpCasts();
+    if (const auto *Name = dyn_cast<DeclRefExpr>(Each)) {
+      const auto *Binding = dyn_cast<BindingDecl>(Name->getDecl());
+      const auto *Variable = dyn_cast<VarDecl>(Name->getDecl());
+      // Another name of a member, and a variable whose type is what it is made
+      // of (`auto`): declared as that is.
+      if (Binding && Binding->getBinding())
+        Work.push_back(Binding->getBinding());
+      else if (Variable && Variable->getInit() &&
+               Variable->getType()->getContainedDeducedType()) {
+        if (Followed.insert(Variable).second)
+          Work.push_back(Variable->getInit());
+      }
+      // (A function named: reported where its pointer is made, the conversion
+      // that loses its declaration.)
+      else if (!isa<FunctionDecl>(Name->getDecl()))
+        Declared(Name->getDecl());
+    } else if (const auto *Member = dyn_cast<MemberExpr>(Each))
+      Declared(Member->getMemberDecl());
+    // What the pointer points to, its address, an element of an array of them.
+    else if (const auto *Unary = dyn_cast<UnaryOperator>(Each))
+      Work.push_back(Unary->getSubExpr());
+    else if (const auto *Subscript = dyn_cast<ArraySubscriptExpr>(Each))
+      Work.push_back(Subscript->getBase());
+    else if (const auto *Arms = dyn_cast<AbstractConditionalOperator>(Each)) {
+      Work.push_back(Arms->getFalseExpr());
+      Work.push_back(Arms->getTrueExpr());
+    } else if (const auto *Opaque = dyn_cast<OpaqueValueExpr>(Each);
+               Opaque && Opaque->getSourceExpr())
+      Work.push_back(Opaque->getSourceExpr());
+    else if (const auto *Binary = dyn_cast<BinaryOperator>(Each)) {
+      // The last one's value; what is assigned to; an array's step.
+      if (Binary->getOpcode() == BO_Comma || Binary->isPtrMemOp())
+        Work.push_back(Binary->getRHS());
+      else if (Binary->isAssignmentOp())
+        Work.push_back(Binary->getLHS());
+      else if (Binary->isAdditiveOp())
+        Work.push_back(Binary->getLHS()->getType()->isIntegerType()
+                           ? Binary->getRHS()
+                           : Binary->getLHS());
+    }
+  }
+  return Out;
+}
+
+bool pointerParameterKeeps(const ParmVarDecl *Parameter) {
+  return llvm::any_of(Parameter->specific_attrs<AnnotateAttr>(),
+                      [](const AnnotateAttr *Attribute) {
+                        return Attribute->getAnnotation() ==
+                               AnnotationKeepsArgument;
+                      });
 }
 
 /// Whether the parameter \p iParameter of \p Function, an instantiation, is
