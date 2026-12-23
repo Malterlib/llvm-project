@@ -13518,8 +13518,8 @@ static bool discardedResult(const Expr *Made, ASTContext &Context) {
   return false;
 }
 
-/// The local variable whose element \p Element designates (`V[Key]`,
-/// `V[Key].m_f`, an accessor declared to give what its object holds), or null.
+/// The local variable whose element \p Element designates (`V[Key]`, an
+/// accessor declared to give what its object holds), or null.
 static const VarDecl *elementOfLocal(const Expr *Element) {
   bool bElement = false;
   for (int Depth = 0; Element && Depth < 8; ++Depth) {
@@ -13545,12 +13545,6 @@ static const VarDecl *elementOfLocal(const Expr *Element) {
       bElement = true;
       continue;
     }
-    if (const auto *Member = dyn_cast<MemberExpr>(Element);
-        Member && !Member->isArrow() &&
-        isa<FieldDecl>(Member->getMemberDecl())) {
-      Element = Member->getBase();
-      continue;
-    }
     const auto *Name = dyn_cast<DeclRefExpr>(Element);
     const auto *Local = Name ? dyn_cast<VarDecl>(Name->getDecl()) : nullptr;
     return bElement && Local && Local->isLocalVarDecl() &&
@@ -13563,40 +13557,29 @@ static const VarDecl *elementOfLocal(const Expr *Element) {
   return nullptr;
 }
 
-/// Whether an object of \p Type can give out a callable stored in it when it
-/// ends: it, or what it holds by value or as a container's element, has a
-/// destructor of its own, whether or not it shows what it holds. What can't is
-/// a closed list: a container and a function type of the configuration, which
-/// only end what they hold.
-static bool endsWithCallable(QualType Type, const ASTContext &Context) {
+/// Whether an object of \p Type does nothing with a callable stored in it but
+/// hold it and end it: a closed list (R265). A function type of the
+/// configuration, and an array or a container of the configuration whose
+/// elements are on the list. Every other class can give the callable out, when
+/// it ends or in any function of it, whether or not it shows what it holds.
+static bool onlyHoldsCallable(QualType Type, const ASTContext &Context) {
   llvm::SmallVector<StringRef, 8> Functions;
   for (const StringRef Each : vocabulary().SynchronousFunctionTypes.names())
     if (Each.contains("::"))
       Functions.push_back(Each);
-  llvm::SmallVector<QualType, 8> Work{Type};
-  llvm::SmallPtrSet<const void *, 8> Seen;
-  while (!Work.empty()) {
-    const QualType Each =
-        Context.getBaseElementType(Work.pop_back_val()).getCanonicalType();
-    const CXXRecordDecl *Class = Each->getAsCXXRecordDecl();
-    if (!Class || !Seen.insert(Class->getCanonicalDecl()).second ||
-        matchesTypeName(Each, Functions, Context))
-      continue;
-    if (!Class->hasDefinition())
+  for (int Depth = 0; Depth < 16; ++Depth) {
+    Type = Context.getBaseElementType(Type).getCanonicalType();
+    if (matchesTypeName(Type, Functions, Context))
       return true;
-    Class = Class->getDefinition();
-    if (isListedContainer(Each, Context)) {
-      for (const QualType Element : templateTypeArguments(Class))
-        Work.push_back(Element);
-      continue;
-    }
-    if (const CXXDestructorDecl *End = Class->getDestructor();
-        End && End->isUserProvided())
-      return true;
-    for (const CXXBaseSpecifier &Base : Class->bases())
-      Work.push_back(Base.getType());
-    for (const FieldDecl *Field : Class->fields())
-      Work.push_back(Field->getType());
+    if (!isListedContainer(Type, Context))
+      return false;
+    // (One element type, told by the configuration or by the container itself.)
+    llvm::SmallVector<QualType, 4> Elements;
+    bool bGuessed = false;
+    elementTypesOf(Type, Context, Elements, &bGuessed);
+    if (bGuessed || Elements.size() != 1)
+      return false;
+    Type = Elements[0];
   }
   return false;
 }
@@ -13604,37 +13587,12 @@ static bool endsWithCallable(QualType Type, const ASTContext &Context) {
 static const VarDecl *storedIntoContainer(const Expr *Given,
                                           ASTContext &Context);
 
-/// Whether what \p Given, a closure or a name of what holds one, is stored as is
-/// told to be a callable: the closure itself, or the object it is converted to.
-/// One that shows none has it where its type doesn't tell.
-static bool storedAsCallable(const Expr *Given, ASTContext &Context) {
-  for (int Depth = 0; Depth < 12; ++Depth) {
-    const auto Parents = parentsOf(Context, *Given);
-    const auto *Above = Parents.size() == 1 ? Parents[0].get<Expr>() : nullptr;
-    if (!isa_and_nonnull<MaterializeTemporaryExpr, CXXBindTemporaryExpr,
-                         ImplicitCastExpr, ParenExpr, ExprWithCleanups,
-                         CXXConstructExpr, CXXFunctionalCastExpr>(Above))
-      break;
-    Given = Above;
-  }
-  return holdsCallableAnywhere(Given->getType().getNonReferenceType(), Context);
-}
-
-/// storedIntoContainer, of an array or a listed container, where nothing gives
-/// the closure out when the container ends (endsWithCallable). (Any other class,
-/// one that has the functions of a collection too, can give out what it is
-/// declared to keep: the end-of-holder rule judges it, R248.)
+/// storedIntoContainer, where the container only holds the closure
+/// (onlyHoldsCallable).
 static const VarDecl *containerHolder(const Expr *Given, ASTContext &Context) {
   const VarDecl *Local = storedIntoContainer(Given, Context);
-  if (!Local)
-    return nullptr;
-  const QualType Type = Context.getBaseElementType(Local->getType());
-  return (isListedContainer(Type, Context) ||
-          Local->getType()->isArrayType()) &&
-                 storedAsCallable(Given, Context) &&
-                 !endsWithCallable(Local->getType(), Context)
-             ? Local
-             : nullptr;
+  return Local && onlyHoldsCallable(Local->getType(), Context) ? Local
+                                                               : nullptr;
 }
 
 /// The local container \p Given (a closure, or a name of what holds one) is

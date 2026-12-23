@@ -1,5 +1,5 @@
 // RUN: %check_clang_tidy -std=c++23-or-later %s malterlib-actor-phase %t -- -config="{CheckOptions: {malterlib.OptionsFile: '%S/Inputs/ClangTidyOptions.yaml', malterlib-actor-phase.KeptConstParameters: true}}" -- -I %S/Inputs
-// A closure put into a part of a local whose class writes a destructor: it can give the closure out, whether or not it shows what it holds.
+// A closure put into a part of a local of a class: it can give the closure out, whether or not it shows what it holds.
 #include "malterlib-actor-phase.h"
 #include "malterlib-concurrency.h"
 #include "malterlib-runs-in-place.h"
@@ -44,7 +44,7 @@ void a12() { CLock L; Y2 B; B.f_GP() = CFn(USE); } // W bytes
 // CHECK-MESSAGES: :[[@LINE-1]]:44: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that c{{.*}}
 void a13() { CLock L; Y3 B; B.f_GP() = CFn(USE); } // W a class only declared
 // CHECK-MESSAGES: :[[@LINE-1]]:44: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that c{{.*}}
-void a14() { CLock L; Y4 B; B.f_GP() = CFn(USE); } // clean, no destructor written: known false (R265)
+void a14() { CLock L; Y4 B; B.f_GP() = CFn(USE); } // known false (R265): no destructor written
 // CHECK-MESSAGES: :[[@LINE-1]]:44: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that c{{.*}}
 void a15() { CLock L; Y5 B; B.f_GP() = CFn(USE); } // W a number as wide as an address
 // CHECK-MESSAGES: :[[@LINE-1]]:44: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that c{{.*}}
