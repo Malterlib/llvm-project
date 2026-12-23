@@ -10,6 +10,7 @@
 #include "../utils/ASTUtils.h"
 #include "ASTSnapshot.h"
 #include "ActorAnnotations.h"
+#include "CalledPointers.h"
 #include "AnnotationVerifier.h"
 #include "CheckedAccess.h"
 #include "CoroutineUtils.h"
@@ -458,7 +459,7 @@ bool staticParametersCarried(const FunctionDecl *Function, const Expr *Site,
   const CConversion Conversion = conversionOf(Written, Context);
   if (!Conversion.bConverted)
     return true;
-  const llvm::SmallVector<const ParmVarDecl *, 4> Declared =
+  const llvm::ArrayRef<const ParmVarDecl *> Declared =
       declaredPointerParameters(dyn_cast_or_null<ValueDecl>(Conversion.Receiver));
   for (unsigned i = 0; i < Function->getNumParams(); ++i)
     if ((staticStorageOfDeclaration(Function->getParamDecl(i)) ||
@@ -542,7 +543,7 @@ void ActorPhaseCheck::checkLostAtConversion(const DeclRefExpr *Ref,
   // on.
   // (D28: a function pointer's own declaration carries the parameter
   // annotations, parameter by parameter.)
-  const llvm::SmallVector<const ParmVarDecl *, 4> Written =
+  const llvm::ArrayRef<const ParmVarDecl *> Written =
       declaredPointerParameters(dyn_cast_or_null<ValueDecl>(Receiver));
   llvm::SmallVector<CReliedAt, 4> Lost;
   for (const CReliedAt &Each : Relied) {

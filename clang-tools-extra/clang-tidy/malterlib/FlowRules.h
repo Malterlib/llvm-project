@@ -448,7 +448,7 @@ using CTemporaries = llvm::DenseSet<std::pair<const void *, unsigned>>;
 /// solver counts whatever it is given among what its result can be: what a
 /// closure run in place gives is asked by its own returns, and an assignment
 /// gives its left side.
-CTemporaries viewedTemporaries(const CFunctionIR &IR);
+CTemporaries viewedTemporaries(const CFunctionIR &IR, ASTContext &Context);
 /// Whether \p Field is a reference or a pointer to a listed container itself
 /// declared DMibActorEntries: it names its referent (what is done through it
 /// is done to the collection; keeping the collection in it is no hand-out

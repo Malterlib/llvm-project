@@ -326,28 +326,6 @@ bool runsGivenFunction(const FunctionDecl *Function);
 /// keeps the pointer, reference or view it is given beyond the call, the
 /// object a constructor makes keeps it. Read once for each declaration.
 bool keepsArgument(const FunctionDecl *Function, unsigned iParameter);
-/// The parameters as written in the declaration of a function pointer or a
-/// pointer to member function (a variable, data member, parameter or alias of
-/// that type): their declarations carry the parameter annotations of
-/// \p Declared's own declarator (D28), the way a declared function's do. Empty
-/// when \p Declared isn't declared of such a type, or its parameters aren't
-/// written (an alias made of another type).
-llvm::SmallVector<const ParmVarDecl *, 4>
-declaredPointerParameters(const ValueDecl *Declared);
-/// The parameters that the argument \p iOperand of \p Call, a call that names
-/// no callee, is given to by the declaration of each pointer that it can call
-/// (of a conditional, one for each arm): the variables, parameters and data
-/// members its callee is read out of, also through a reference, an element of
-/// an array or a pointer to it (one declared `auto`: what it is made of). The
-/// arguments are counted as the call's
-/// operands are: of a call through a pointer to member the object is the first,
-/// which is given to no parameter. Empty of a callee that is read out of
-/// nothing declared (another call's result, a cast's own type).
-llvm::SmallVector<const ParmVarDecl *, 2>
-calledPointerParameters(const CallExpr *Call, unsigned iOperand);
-/// Whether \p Parameter, one of those (calledPointerParameters), is declared
-/// `DMibKeepsArgument`: a call through the pointer keeps what it is given there.
-bool pointerParameterKeeps(const ParmVarDecl *Parameter);
 /// Of the parameter \p iParameter of \p Callee declared `DMibKeepsArgument`:
 /// whether it keeps the object its argument designates itself, as written: a
 /// parameter whose type in the template it is instantiated from doesn't name

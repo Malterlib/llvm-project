@@ -9,6 +9,7 @@
 #include "FlowRules.h"
 #include "ASTSnapshot.h"
 #include "ActorAnnotations.h"
+#include "CalledPointers.h"
 #include "AnnotationVerifier.h"
 #include "CheckedAccess.h"
 #include "ClosureBindings.h"
@@ -4651,7 +4652,7 @@ void CVerification::call(const CInstruction &Instruction, CState &S) {
       if (Operand.Kind == EOperand::Register && Defaults.contains(Operand.Id))
         continue;
       for (const ParmVarDecl *Declared :
-           calledPointerParameters(Through, iOperand)) {
+           calledPointerParameters(Through, iOperand, Context)) {
         EAnnotation Annotation;
         if (!sinkOf(Declared, ESite::Argument, Annotation) ||
             Annotation != EAnnotation::StaticStorage)
@@ -6591,7 +6592,7 @@ static bool callableObject(QualType Type) {
                    }));
 }
 
-CTemporaries viewedTemporaries(const CFunctionIR &IR) {
+CTemporaries viewedTemporaries(const CFunctionIR &IR, ASTContext &Context) {
   CTemporaries Viewed;
   if (llvm::none_of(IR.Places, [](const CPlace &Place) {
         return Place.Root == ERoot::Temporary;
@@ -6684,7 +6685,7 @@ CTemporaries viewedTemporaries(const CFunctionIR &IR) {
           if (Callee ? givesArgumentBack(Callee, k) ||
                            (k >= Offset && k - Offset < Callee->getNumParams() &&
                             keepsArgument(Callee, k - Offset))
-                     : llvm::any_of(calledPointerParameters(Through, k),
+                     : llvm::any_of(calledPointerParameters(Through, k, Context),
                                     [](const ParmVarDecl *Declared) {
                                       return Declared->hasAttr<AnnotateAttr>();
                                     }))
@@ -6704,7 +6705,7 @@ CTemporaries viewedTemporaries(const CFunctionIR &IR) {
 
 bool CVerification::viewedTemporary(const CPlace &Place) {
   if (!ViewedTemporaries)
-    ViewedTemporaries = viewedTemporaries(IR);
+    ViewedTemporaries = viewedTemporaries(IR, Context);
   return ViewedTemporaries->contains({Place.anchorKey(), Place.Context});
 }
 
@@ -7444,18 +7445,20 @@ void CVerification::judgeKept(const CInstruction &Instruction,
         iOperand < Instruction.Operands.size()) {
       const llvm::SmallVector<const ParmVarDecl *, 2> Declared =
           calledPointerParameters(
-              dyn_cast_or_null<CallExpr>(Instruction.Source), iOperand);
+              dyn_cast_or_null<CallExpr>(Instruction.Source), iOperand,
+              Context);
       const auto Keeps = llvm::find_if(Declared, pointerParameterKeeps);
       if (Keeps == Declared.end())
         return;
       const ParmVarDecl *Parameter = *Keeps;
-      bKeptItself = !Parameter->getType()->isDependentType();
-      bFreeKeeps = bKeptItself;
-      if (canReferBack(Parameter->getType().getNonReferenceType(), Context))
-        Carried =
-            Parameter->getType()->isReferenceType() ? Solver.load(S, Own) : Own;
-      if (!bKeptItself && Carried.Targets.empty())
-        return;
+      // (Of an alias template the pattern's: `T const &` is the type of the one
+      // it is instantiated for, as if it were written.)
+      const QualType Kept = Parameter->getType();
+      bKeptItself = true;
+      bFreeKeeps = true;
+      if (Kept->isDependentType() ||
+          canReferBack(Kept.getNonReferenceType(), Context))
+        Carried = Kept->isReferenceType() ? Solver.load(S, Own) : Own;
       bGiven = !bReturned;
       break;
     }

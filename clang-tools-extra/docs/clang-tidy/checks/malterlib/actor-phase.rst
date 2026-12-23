@@ -2356,8 +2356,9 @@ rules of the checks analyse such a function as they do without this rule.
    function does. The pointer is the one the callee is read out of: a variable,
    a parameter or a data member, also through a reference, an element of an
    array or a pointer to it (of one declared ``auto`` what it is made of), and
-   of a conditional each arm; the result of another call and a cast's own type
-   declare no parameter. The others, and any of
+   of a conditional each arm, through every cast. Where that declares nothing,
+   the type that the value is written with is read: an alias, a function's
+   result, a cast. The others, and any of
    them on the pointer itself, aren't read there, so such a function is called
    directly or handed on through ``fg_Unannotated``. A
    result annotation can't be written on a pointer: ``DMibReturnsPart()`` and

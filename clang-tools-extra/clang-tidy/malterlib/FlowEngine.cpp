@@ -8,6 +8,7 @@
 
 #include "FlowEngine.h"
 #include "ActorAnnotations.h"
+#include "CalledPointers.h"
 #include "ClosureBindings.h"
 #include "CoroutineUtils.h"
 #include "FlowCells.h"
@@ -584,7 +585,7 @@ static bool resultHoldsArgument(const FunctionDecl *Callee) {
 /// IR calls through, as the pointer's own declaration declares it (D28): the
 /// question about a callee's parameters, of a call that names no callee.
 static bool
-calledPointerParameter(const CFunctionIR &IR,
+calledPointerParameter(const CFunctionIR &IR, ASTContext &Context,
                        llvm::function_ref<bool(const ParmVarDecl *)> Asked) {
   for (const CBlock &Block : IR.Blocks)
     for (const CInstruction &Made : Block.Instructions)
@@ -592,7 +593,8 @@ calledPointerParameter(const CFunctionIR &IR,
           static_cast<ECall>(Made.Kind) == ECall::Indirect)
         for (unsigned k = 0; k < Made.Operands.size(); ++k)
           if (llvm::any_of(calledPointerParameters(
-                               dyn_cast_or_null<CallExpr>(Made.Source), k),
+                               dyn_cast_or_null<CallExpr>(Made.Source), k,
+                               Context),
                            Asked))
             return true;
   return false;
@@ -607,9 +609,10 @@ calledPointerParameter(const CFunctionIR &IR,
 /// be kept (a store, into a local that may outlive it too; a return of a
 /// reference or pointer, a closure that leaves); or the function calls or
 /// constructs with a parameter declared DMibKeepsArgument.
-static bool givenBackLocalCanBeKept(const CFunctionIR &IR, bool bGivesView) {
+static bool givenBackLocalCanBeKept(const CFunctionIR &IR, bool bGivesView,
+                                    ASTContext &Context) {
   // (Of a temporary, a view of it that is formed.)
-  const bool bTemporary = !viewedTemporaries(IR).empty();
+  const bool bTemporary = !viewedTemporaries(IR, Context).empty();
   bool bGivenBack = bTemporary;
   bool bKeeps = false;
   // A register's defining instructions, for an argument converted from a
@@ -729,14 +732,15 @@ static bool constParameterCanBeKept(const CFunctionIR &IR) {
   const QualType Result = Function->getReturnType();
   const bool bGivesView = Result->isReferenceType() || Result->isPointerType();
   // What a call through a pointer keeps, of a parameter or a local alike.
-  if (calledPointerParameter(IR, pointerParameterKeeps))
+  if (calledPointerParameter(IR, Function->getASTContext(), pointerParameterKeeps))
     return true;
   // (A class by value can hold a view of a local: of a call whose result holds
   // what it is given.)
   auto LocalCanBeKept = [&] {
     return givenBackLocalCanBeKept(
         IR, bGivesView || (Result->isRecordType() &&
-                           canReferBack(Result, Function->getASTContext())));
+                           canReferBack(Result, Function->getASTContext())),
+        Function->getASTContext());
   };
   bool bClosureResult = false;
   for (const CBlock &Block : IR.Blocks)
@@ -950,7 +954,7 @@ bool CFlowEngine::solveNeeded(const CRoot &Root, const CFunctionIR &IR,
   if (Named(IR.Owner))
     return true;
   if (!NamedRules.empty()) {
-    if (calledPointerParameter(IR, Named))
+    if (calledPointerParameter(IR, Context, Named))
       return true;
     for (const CPlace &Place : IR.Places) {
       switch (Place.Root) {

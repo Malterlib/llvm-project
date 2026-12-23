@@ -10,6 +10,7 @@
 #include "FlowRules.h"
 #include "ASTSnapshot.h"
 #include "ActorAnnotations.h"
+#include "CalledPointers.h"
 #include "AnnotationVerifier.h"
 #include "ClosureBindings.h"
 #include "CoroutineUtils.h"
@@ -15052,7 +15053,7 @@ CGivenRunner givenFunctionRunsItsArgument(const Expr *Given,
     const ValueDecl *Declared = Name     ? Name->getDecl()
                                 : Member ? Member->getMemberDecl()
                                          : nullptr;
-    const llvm::SmallVector<const ParmVarDecl *, 4> Written =
+    const llvm::ArrayRef<const ParmVarDecl *> Written =
         declaredPointerParameters(Declared);
     const auto *Prototype = Type->getPointeeType()->getAs<FunctionProtoType>();
     if (!Prototype)
