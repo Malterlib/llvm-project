@@ -1195,27 +1195,89 @@ struct CHolderWalk {
            !Operator->Encloses(Holder->getDeclContext()) &&
            closureInPlace(Operator->getParent(), Context);
   }
-  /// Whether \p Given, a pointer that isn't a variable, is given to the member
+  /// The key of the container \p Container: the first type among its template
+  /// parameters.
+  static std::optional<unsigned> keyIndex(const ClassTemplateDecl *Template) {
+    const TemplateParameterList *List = Template->getTemplateParameters();
+    for (unsigned i = 0; i < List->size(); ++i)
+      if (const auto *Type = dyn_cast<TemplateTypeParmDecl>(List->getParam(i)))
+        return Type->isParameterPack() ? std::nullopt : std::optional(i);
+    return std::nullopt;
+  }
+  /// Whether the parameter \p i of \p Method, a function of a container, takes a
+  /// key, a value to compare or to store: as the container's declaration writes
+  /// it. By value, by reference to const or by rvalue reference it is of the
+  /// class's key parameter; or of a template parameter of the function's own (a
+  /// lookup by another type), on one that is declared to give or find an entry.
+  /// On another one, `f_Exists(&Key)`, only when \p Given is the container's key
+  /// up to const and to a class derived from the key's.
+  static bool takesKey(const CXXMethodDecl *Method, unsigned i,
+                       QualType Given) {
+    const auto *Special =
+        dyn_cast<ClassTemplateSpecializationDecl>(Method->getParent());
+    const FunctionDecl *Written = Method->getTemplateInstantiationPattern();
+    if (!Special || !Written)
+      return false;
+    const ClassTemplateDecl *Template = Special->getSpecializedTemplate();
+    const std::optional<unsigned> Key = keyIndex(Template);
+    if (!Key || i >= Written->getNumParams())
+      return false;
+    QualType Type = Written->getParamDecl(i)->getType();
+    if (const auto *Pack = Type->getAs<PackExpansionType>())
+      Type = Pack->getPattern();
+    if (Type->isLValueReferenceType() &&
+        !Type->getPointeeType().isConstQualified())
+      return false;
+    const auto *Parameter =
+        Type.getNonReferenceType()->getAs<TemplateTypeParmType>();
+    if (!Parameter)
+      return false;
+    if (Parameter->getDepth() == Template->getTemplateParameters()->getDepth())
+      return Parameter->getIndex() == *Key;
+    if (returnsPartOfObject(Method) || returnsReachableOfObject(Method))
+      return true;
+    if (const auto Entries = localDeclaredEntries(Method);
+        Entries && (Entries->Kind == "gives" || Entries->Kind == "adds"))
+      return true;
+    const TemplateArgument &Argument = Special->getTemplateArgs()[*Key];
+    if (Argument.getKind() != TemplateArgument::Type)
+      return false;
+    const QualType Of = Argument.getAsType()->getPointeeType();
+    const QualType To = Given->getPointeeType();
+    if (Of.isNull() || To.isNull())
+      return false;
+    const CXXRecordDecl *Class = To->getAsCXXRecordDecl();
+    const CXXRecordDecl *Base = Of->getAsCXXRecordDecl();
+    return To.getCanonicalType().getUnqualifiedType() ==
+               Of.getCanonicalType().getUnqualifiedType() ||
+           (Class && Base && Class->hasDefinition() && Base->hasDefinition() &&
+            Class->isDerivedFrom(Base));
+  }
+  /// Whether \p Given, a pointer, is given for the parameter \p i of the member
   /// function \p Callee of a class that declares to be a container
-  /// (DMibEntryContainer), which says what it does with the entries or is const,
-  /// and nothing of the container can be written through it: a key, `Map[&Key]`.
-  static bool keyOfContainer(const FunctionDecl *Callee, const Expr *Given) {
+  /// (DMibEntryContainer), and nothing of the container can be written through
+  /// it: it is a key (takesKey), which is no place to write to; or the function
+  /// says what it does with the entries or is const, and the pointer isn't a
+  /// variable, and is to const or can't hold what the container holds.
+  static bool keyOfContainer(const FunctionDecl *Callee, unsigned i,
+                             const Expr *Given) {
     const auto *Method = dyn_cast_or_null<CXXMethodDecl>(Callee);
-    return Method && !Given->isLValue() && Given->getType()->isPointerType() &&
+    return Method && Given->getType()->isPointerType() &&
            !Given->getType()->isFunctionPointerType() &&
            localAnnotatedContainer(Method->getParent()).first ==
                Method->getParent() &&
-           (Method->isConst() || localDeclaredEntries(Method)) &&
-           (Given->getType()->getPointeeType().isConstQualified() ||
-            !canHoldFrom(Given->getType()->getPointeeType(),
-                         Method->getParent()));
+           (takesKey(Method, i, Given->getType()) ||
+            ((Method->isConst() || localDeclaredEntries(Method)) &&
+             !Given->isLValue() &&
+             (Given->getType()->getPointeeType().isConstQualified() ||
+              !canHoldFrom(Given->getType()->getPointeeType(),
+                           Method->getParent()))));
   }
   /// Whether an object of \p Type, or what it leads to, can hold a pointer that
   /// the container \p Container holds, or one to an entry, by the types.
   static bool canHoldFrom(QualType Type, const CXXRecordDecl *Container) {
     // The entries and keys, by the container's template arguments, and what the
-    // pointers in them point to. (Not a key of the type that is given: another
-    // key can lead to it, which is no view that was put into the container.)
+    // pointers in them point to.
     llvm::SmallPtrSet<const clang::Type *, 16> Targets;
     bool bAny = false;
     auto KeyOf = [](QualType Each) {
@@ -1225,16 +1287,11 @@ struct CHolderWalk {
       return To->isVoidType() || To->isCharType() || To->isIncompleteType();
     };
     llvm::SmallVector<QualType, 16> Work;
-    if (const auto *Special = dyn_cast<ClassTemplateSpecializationDecl>(Container))
+    if (const auto *Special =
+            dyn_cast<ClassTemplateSpecializationDecl>(Container))
       for (const TemplateArgument &Each : Special->getTemplateArgs().asArray())
-        if (Each.getKind() == TemplateArgument::Type) {
-          const QualType To = Each.getAsType()->isPointerType()
-                                  ? Each.getAsType()->getPointeeType()
-                                  : QualType();
-          if (To.isNull() || !To.isConstQualified() ||
-              KeyOf(To) != KeyOf(Type))
-            Work.push_back(Each.getAsType());
-        }
+        if (Each.getKind() == TemplateArgument::Type)
+          Work.push_back(Each.getAsType());
     if (Work.empty())
       return true;
     for (const QualType Each : Work)
@@ -1267,7 +1324,7 @@ struct CHolderWalk {
         return false;
       if (Class->isPolymorphic() && !Class->isEffectivelyFinal())
         return true;
-      return llvm::any_of(Targets, [&](const clang::Type *Each) {
+      return Class->hasDefinition() && llvm::any_of(Targets, [&](const clang::Type *Each) {
         const auto *Other = Each->getAsCXXRecordDecl();
         return Other && Other->hasDefinition() &&
                (Class->isDerivedFrom(Other) || Other->isDerivedFrom(Class));
@@ -2516,7 +2573,7 @@ struct CHolderWalk {
       // (What the call keeps goes into the holder, not out of it.)
       if (i == iOperand || ownElement(Operands[i]) ||
           (Linked && Given == EGiven::CalledOn &&
-           keyOfContainer(Callee, Operands[i])))
+           keyOfContainer(Callee, i - Offset, Operands[i])))
         continue;
       if (Callee && keepsValueOf(Callee, i - Offset)) {
         // (A callback that is kept is given it later.)
@@ -2546,7 +2603,7 @@ struct CHolderWalk {
         if (i != iOperand && !ownElement(Operands[i]) &&
             !goesIntoHolder(Callee, i - Offset) &&
             !(Linked && (keepsArgument(Callee, i - Offset) ||
-                         keyOfContainer(Callee, Operands[i]))) &&
+                         keyOfContainer(Callee, i - Offset, Operands[i]))) &&
             !keepsNoAddress(Operands[i],
                             Other.isNull() ? Operands[i]->getType() : Other))
           return false;
