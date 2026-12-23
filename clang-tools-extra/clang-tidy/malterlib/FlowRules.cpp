@@ -2574,18 +2574,44 @@ private:
   EJudged Judged = EJudged::All;
   /// Whether the two can differ in this root.
   bool bJudgedTwice = false;
-  EGivenWay givenWay() const {
-    return Judged == EJudged::Elsewhere ? EGivenWay::Any : EGivenWay::Itself;
+  /// Those that are made in the body of a closure that is lowered where it runs,
+  /// not in one that is called where it is written: the pushed head doesn't read
+  /// that as this body, so the order of the ends decides for all that they refer
+  /// to (R255).
+  llvm::DenseSet<unsigned> MadeInLowered;
+  bool orderDecides(unsigned Id) const {
+    return Judged == EJudged::Elsewhere || MadeInLowered.contains(Id);
+  }
+  EGivenWay givenWay(unsigned Id) const {
+    return orderDecides(Id) ? EGivenWay::Any : EGivenWay::Itself;
+  }
+  bool madeInLowered(const LambdaExpr *Lambda) const {
+    const DeclContext *Around = Lambda->getLambdaClass()->getDeclContext();
+    while (dyn_cast_or_null<Decl>(Around) != IR.Owner) {
+      const auto *Method = dyn_cast_or_null<CXXMethodDecl>(Around);
+      const LambdaExpr *Maker =
+          Method && Method->getParent()->isLambda()
+              ? lambdaOfClosure(Method->getParent(), Context)
+              : nullptr;
+      if (!Maker)
+        return false;
+      if (!inlinedOperator(Maker, Context))
+        return true;
+      Around = Maker->getLambdaClass()->getDeclContext();
+    }
+    return false;
   }
   /// Whether the closure at the place \p Id leaves for what is judged.
   bool closureLeaves(unsigned Id) const {
     return KeptLeavingClosures.contains(Id) &&
-           !(Judged == EJudged::Elsewhere && EndingClosures.contains(Id));
+           !(orderDecides(Id) && EndingClosures.contains(Id));
   }
   /// Fills EndingClosures and bJudgedTwice for \p Lambda, at the place \p Id.
   void askElsewhere(unsigned Id, const LambdaExpr *Lambda) {
     if (!Lambda)
       return;
+    if (madeInLowered(Lambda))
+      MadeInLowered.insert(Id);
     if (calledOnlyInPlace(Lambda, Context, EGivenWay::Any) ||
         keptByEndingLocals(Lambda, Context, EGivenWay::Any))
       EndingClosures.insert(Id);
@@ -6210,7 +6236,7 @@ void CVerification::holderOfPlace(unsigned Id, CHolders &Into) {
         Closure != ClosurePlaces.end() &&
         !closureLeaves(static_cast<unsigned>(Up)) &&
         keptByEndingLocals(lambdaOfClosure(Closure->second, Context), Context,
-                           givenWay())) {
+                           givenWay(static_cast<unsigned>(Up)))) {
       Into.bOwn = true;
       return;
     }
@@ -6312,7 +6338,8 @@ void CVerification::holderOfPlace(unsigned Id, CHolders &Into) {
           if (Field &&
               captureKeptByEndingLocals(
                   lambdaOfClosure(Closure->second, Context),
-                  localCapturedVariable(Field), Context, givenWay())) {
+                  localCapturedVariable(Field), Context,
+                  givenWay(static_cast<unsigned>(Up)))) {
             Into.bOwn = true;
             return;
           }
@@ -8073,7 +8100,7 @@ void CVerification::judgeKept(const CInstruction &Instruction,
            Local, EAnnotation::KeepsArgument, Holder,
            !bGiven && !bHeldByResult && !bDesignated &&
                !Solver.givenBackLocal(Local),
-           Copied != nullptr);
+           /*bTemporary=*/false, /*bClosureCopy=*/Copied != nullptr);
   }
 }
 
