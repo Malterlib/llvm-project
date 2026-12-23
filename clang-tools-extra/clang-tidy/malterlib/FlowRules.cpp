@@ -8740,6 +8740,11 @@ static bool keptInLeavingElement(const CInstruction &Store,
   if (!Assign || Assign->getOpcode() != BO_Assign)
     return false;
   const Expr *Object = Assign->getLHS();
+  // (A variable by its own name is no part of anything: not all that it can
+  // hold is looked through for each store into it.)
+  if (const auto *Name = dyn_cast<DeclRefExpr>(Object->IgnoreParens());
+      Name && !Name->getDecl()->getType()->isReferenceType())
+    return false;
   bool bByResult = false;
   llvm::SmallVector<const Expr *, 4> Work{Object};
   llvm::SmallPtrSet<const Decl *, 8> Asked;
