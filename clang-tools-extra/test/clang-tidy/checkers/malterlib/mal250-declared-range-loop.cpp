@@ -94,6 +94,7 @@ void b11(RF &_o) { CState s; V v; v.f_Insert([&s] { s.f_Use(); }); V const &c = 
 // CHECK-MESSAGES: :[[@LINE-2]]:107: warning: 's' ends with its scope, but what is kept here refers to it (given to a parameter declared DMib{{.*}}
 // The word is read on a reference only: by value or by a pointer the declared one is judged as the one that declares nothing.
 void fg_ByValue(DMibKeepsEntries V _c); void fg_ByValueUndeclared(V _c); void fg_ByPointer(DMibKeepsEntries V *_pC); void fg_ByPointerUndeclared(V *_pC);
+// CHECK-MESSAGES: :[[@LINE-1]]:36: warning: '_c' is declared to keep the entries of the container it is given (DMibKeepsEntries), but 'V' (aka 'NReal::NContainer::TCVector<NReal::NFunc{{.*}}
 void c01() { CState s; V v; v.f_Insert([&s] { s.f_Use(); }); fg_ByValue(v); } // pinned, right but reported: by value, declared
 // CHECK-MESSAGES: :[[@LINE-1]]:42: warning: 's' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a{{.*}}
 void c02() { CState s; V v; v.f_Insert([&s] { s.f_Use(); }); fg_ByValueUndeclared(v); } // pinned, right but reported: by value, not declared

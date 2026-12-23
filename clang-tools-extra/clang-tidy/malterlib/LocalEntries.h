@@ -122,12 +122,19 @@ bool localUnlinksAnyEntry(const FunctionDecl *Callee);
 bool localRemovesParameter(const FunctionDecl *Callee, unsigned iParameter);
 
 /// Whether parameter \p iParameter of \p Callee is declared to keep every entry
-/// of the collection it is given where it is (`DMibKeepsEntries`). The
-/// function's body is held to it (localKeptByWord).
+/// of the collection it is given where it is (`DMibKeepsEntries`), itself or by
+/// what \p Callee overrides. The function's body is held to it
+/// (localKeptByWord): the word credits nothing where that can't be
+/// (localWordCanHold).
 bool localKeepsParameter(const FunctionDecl *Callee, unsigned iParameter);
 
+/// Whether the body of a function can be held to `DMibKeepsEntries` on
+/// \p Parameter: a reference or a pointer to a container, or to a class that is
+/// derived from one.
+bool localWordCanHold(const ParmVarDecl *Parameter);
+
 /// Whether \p D is a parameter declared so whose function's body is held to it:
-/// of a container, by a reference or a pointer. In that body it is a collection
+/// each, but of a function declared `DMibUnverified`. In that body it is a collection
 /// that never loses entries (localEntriesPhases), and none is added to it or
 /// copied out of it either.
 bool localKeptByWord(const Decl *D);

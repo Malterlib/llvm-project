@@ -2022,6 +2022,24 @@ void ActorPhaseCheck::check(const MatchFinder::MatchResult &Result) {
     if (const auto *Function =
             dyn_cast<FunctionDecl>(Parameter->getDeclContext()))
       ReportBodiless(Function);
+  // DMibKeepsEntries where no body can be held to it: it credits nothing. (In a
+  // template it is for the containers that this is instantiated with.)
+  if (const auto *Parameter =
+          Result.Nodes.getNodeAs<ParmVarDecl>("annotatedParameter");
+      Parameter && writtenAnnotation(Parameter, "malterlib-keeps-entries") &&
+      !Parameter->getType()->isDependentType() &&
+      !flow::localWordCanHold(Parameter))
+    if (const auto *Function =
+            dyn_cast<FunctionDecl>(Parameter->getDeclContext());
+        Function && !Function->getTemplateInstantiationPattern())
+      diag(Parameter->getLocation(),
+           "%0 is declared to keep the entries of the container it is given "
+           "(DMibKeepsEntries), but %1 is no reference or pointer to a "
+           "container, or to a class derived from one, so nothing holds the "
+           "body of %2 to it, and no call is judged by it; declare it on the "
+           "container's own parameter, or declare the class "
+           "DMibEntryContainer(...)")
+          << Parameter << Parameter->getType() << Function;
   if (const auto *Parameter =
           Result.Nodes.getNodeAs<ParmVarDecl>("annotatedParameter");
       Parameter && writtenAnnotation(Parameter, AnnotationReturnsPart))

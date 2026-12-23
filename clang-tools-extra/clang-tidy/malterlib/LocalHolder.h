@@ -150,9 +150,10 @@ void usesThatLeave(const ParmVarDecl *Parameter, ASTContext &Context,
 /// entries (DMibKeepsEntries), whose use lets out what can hold or lead to
 /// something (R271) of an entry, or the address of one: but into the function's
 /// own result, or to what the function is given to run in place or before its
-/// completion (R259, R260).
-void usesThatGiveOut(const ParmVarDecl *Parameter, ASTContext &Context,
-                     llvm::SmallVectorImpl<const DeclRefExpr *> &Out);
+/// completion (R259, R260). Each with whether it ends an entry instead.
+void usesThatGiveOut(
+    const ParmVarDecl *Parameter, ASTContext &Context,
+    llvm::SmallVectorImpl<std::pair<const DeclRefExpr *, bool>> &Out);
 
 /// Whether the local pointer \p Holder, declared outside the full expression
 /// \p Expression, is only assigned and read, and only in that expression: what

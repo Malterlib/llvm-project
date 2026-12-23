@@ -26130,7 +26130,9 @@ void CVerification::localUsesDecided() {
   // What a container's entries hold, of a parameter declared to keep them (R259,
   // R271): each use of it that lets some out.
   if (const auto *Function = dyn_cast_or_null<FunctionDecl>(IR.Owner);
-      Function && IR.Kind == ERootKind::Function && Function->getBody())
+      Function &&
+      (IR.Kind == ERootKind::Function || IR.Kind == ERootKind::Lambda) &&
+      Function->getBody())
     for (const ParmVarDecl *Parameter : Function->parameters()) {
       if (!localKeptByWord(Parameter))
         continue;
@@ -26139,16 +26141,18 @@ void CVerification::localUsesDecided() {
       });
       if (First == IR.Blocks.end())
         continue;
-      llvm::SmallVector<const DeclRefExpr *, 4> Out;
+      llvm::SmallVector<std::pair<const DeclRefExpr *, bool>, 4> Out;
       usesThatGiveOut(Parameter, Context, Out);
-      for (const DeclRefExpr *Each : Out)
+      for (const auto &[Each, bEnded] : Out)
         Record(static_cast<unsigned>(First - IR.Blocks.begin()), 0, Each,
                Parameter,
                localWhat(Parameter, 0) +
-                   ", which says too that nothing an entry holds is copied or "
+                   (bEnded ? ", but an entry of it is ended by this use (names "
+                             "rule N1a)"
+                           : ", which says too that nothing an entry holds is copied or "
                    "moved out, but it can get out by this use; give it only as "
                    "this function's own result, or to what it is given to run in "
-                   "place or before its completion (names rule N1g)");
+                   "place or before its completion (names rule N1g)"));
     }
   auto RootName = [](ELocalRoot Root) {
     switch (Root) {

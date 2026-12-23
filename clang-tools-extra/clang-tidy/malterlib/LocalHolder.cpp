@@ -596,6 +596,8 @@ struct CHolderWalk {
   /// entries (usesThatGiveOut), or null: what an entry holds may go into the
   /// function's own result, and to what it is given to run.
   const FunctionDecl *KeepsOf = nullptr;
+  /// Whether an entry of it is ended by hand: a destructor's call, a delete.
+  bool bEnded = false;
   /// Whether what is followed left by a use that is over when it returns
   /// (over): the only one that counts for nothing before Since.
   bool bOver = false;
@@ -1396,7 +1398,9 @@ struct CHolderWalk {
       return false;
     const auto Calls = closureCalls(Closure, Context);
     return !Calls.empty() && llvm::all_of(Calls, [&](const CClosureCall &Each) {
-      return Each.Site && !Each.bLater &&
+      // (Not by what it is given to: what that does with what it gives isn't
+      // told. Of a link, what it can give is asked by its declaration.)
+      return Each.Site && !Each.bLater && !(KeepsOf && Each.iGiven >= 0) &&
              stays(Each.Site,
                    valueOf(What, Each.Site->getType(), Each.Site->isGLValue()));
     });
@@ -1885,9 +1889,13 @@ struct CHolderWalk {
   /// is given can't be, or hold, what must stay. A name or an address of the
   /// holder is it whatever it is given as: a base, its bytes.
   bool nothingGiven(QualType Parameter, EWhat What) const {
-    if (What != EWhat::Content)
-      return false;
     const QualType Pointee = Parameter->getPointeeType();
+    // (Of what is declared to keep its entries, a number or a text of an entry
+    // read by a reference to const: formatted, logged, R271.)
+    if (What != EWhat::Content &&
+        !(KeepsOf && What == EWhat::Object && Parameter->isLValueReferenceType() &&
+          Pointee.isConstQualified()))
+      return false;
     return !Pointee->isVoidType() && !carries(Pointee);
   }
 
@@ -2425,8 +2433,9 @@ struct CHolderWalk {
     const QualType Result = Made->getType();
     // (Run in place: what is declared; else the callable gives it.)
     const bool bGives =
-        !Callee || givesArgumentBack(Callee, iOperand) ||
-        (Given != EGiven::RunInPlace && !givesNothingBack(Callee, iOperand));
+        !ownNumber(Made, Method, Operands[iOperand], Given) &&
+        (!Callee || givesArgumentBack(Callee, iOperand) ||
+         (Given != EGiven::RunInPlace && !givesNothingBack(Callee, iOperand)));
     if (bGives && carriesAt(Made) && !intoOwnElement(Made)) {
       if (!stays(Made, valueOf(What, Result, Made->isGLValue()))) {
         // (Over by what is done with the result says nothing of the call.)
@@ -2440,6 +2449,29 @@ struct CHolderWalk {
     }
     return givenItselfStays(Made, Callee, Parameter, Given, ParameterOf,
                             Operands, iOperand, Offset, What);
+  }
+
+  /// Whether \p E is the container itself, by the parameter's own name.
+  bool namesContainer(const Expr *E) const {
+    for (E = E->IgnoreParenImpCasts();;) {
+      const auto *Operator = dyn_cast<UnaryOperator>(E);
+      if (!Operator || (Operator->getOpcode() != UO_Deref &&
+                        Operator->getOpcode() != UO_AddrOf))
+        break;
+      E = Operator->getSubExpr()->IgnoreParenImpCasts();
+    }
+    const auto *Named = dyn_cast<DeclRefExpr>(E);
+    return Named && Named->getDecl() == Holder;
+  }
+
+  /// Whether \p Made, a call of \p Method on \p Object, gives a number that the
+  /// container tells of itself: its length, not what an entry holds. One that
+  /// isn't declared to give an entry or a part.
+  bool ownNumber(const Expr *Made, const CXXMethodDecl *Method,
+                 const Expr *Object, EGiven Given) const {
+    return KeepsOf && Method && Given == EGiven::CalledOn &&
+           Made->isPRValue() && Made->getType()->isIntegralOrEnumerationType() &&
+           namesContainer(Object) && !givesArgumentBack(Method, 0) && !flow::localDeclaredEntries(Method);
   }
 
   /// Whether \p Given is an element of the holder itself, also one just
@@ -2582,6 +2614,8 @@ struct CHolderWalk {
         KeepsOf && Given == EGiven::CalledOn && Method && !Method->isConst() &&
         Method->isUserProvided() && !isa<CXXDestructorDecl>(Method) &&
         !Method->getParent()->isLambda() &&
+        // (Declared what it gives: that is followed.)
+        !givesArgumentBack(Method, 0) && !flow::localDeclaredEntries(Method) &&
         !flow::localAnnotatedContainer(Method->getParent()).first &&
         !isListedContainer(Context.getCanonicalTagType(Method->getParent()),
                            Context) &&
@@ -2775,8 +2809,8 @@ struct CHolderWalk {
     return stays(Lambda, EWhat::Content);
   }
 
-  /// Whether \p Return gives the result of the function that is walked, not of a
-  /// closure in it.
+  /// Whether \p Return gives the result of the function that declares the word,
+  /// not of a closure in it.
   bool ownResult(const Stmt *Return) const {
     DynTypedNode Node = DynTypedNode::create(*Return);
     for (int Depth = 0; Depth < 4096; ++Depth) {
@@ -2784,13 +2818,41 @@ struct CHolderWalk {
       if (Parents.empty())
         return false;
       Node = Parents[0];
-      if (Node.get<LambdaExpr>())
-        return false;
+      if (const auto *Lambda = Node.get<LambdaExpr>())
+        return Lambda->getCallOperator() == KeepsOf;
       if (const auto *Of = Node.get<FunctionDecl>())
-        return !(isa<CXXMethodDecl>(Of) &&
-                 cast<CXXMethodDecl>(Of)->getParent()->isLambda());
+        return Of->getCanonicalDecl() == KeepsOf->getCanonicalDecl();
     }
     return false;
+  }
+
+  /// Whether \p Call gives the promise of the function that declares the word
+  /// what it returns (`co_return`).
+  bool givesOwnResult(const CallExpr *Call) const {
+    const Expr *Below = Call;
+    for (int Depth = 0; Depth < 4; ++Depth) {
+      const auto Parents = parentsOf(Context, *Below);
+      if (Parents.size() != 1)
+        return false;
+      if (const auto *Return = Parents[0].get<CoreturnStmt>())
+        return Return->getPromiseCall() == Below && ownResult(Return);
+      Below = Parents[0].get<ExprWithCleanups>();
+      if (!Below)
+        return false;
+    }
+    return false;
+  }
+
+  /// Whether what is made by \p New of what it is given, in storage that it is
+  /// given too, stays: that is a local's, by its name.
+  bool placedStays(const CXXNewExpr *New) {
+    if (!carries(New->getAllocatedType()))
+      return true;
+    const auto *Address = dyn_cast<UnaryOperator>(
+        New->getPlacementArg(0)->IgnoreParenCasts());
+    return Address && Address->getOpcode() == UO_AddrOf &&
+           storedStays(Address->getSubExpr(), EWhat::Content) &&
+           stays(New, EWhat::Content);
   }
 
   /// Whether \p Call calls what the function that declares the word is given to
@@ -2825,9 +2887,13 @@ struct CHolderWalk {
     if (!Above) {
       switch (Parent->getStmtClass()) {
       case Stmt::ReturnStmtClass:
-        if (Linked && What != EWhat::Holding && returnedToHere(Parent, What))
+        if (KeepsOf && ownResult(Parent))
           return true;
-        [[fallthrough]];
+        if ((Linked || KeepsOf) && What != EWhat::Holding &&
+            returnedToHere(Parent, What))
+          return true;
+        return What != EWhat::Holding && !carries(E->getType()) &&
+               !E->isGLValue();
       case Stmt::CoreturnStmtClass:
         if (KeepsOf && ownResult(Parent))
           return true;
@@ -2911,6 +2977,11 @@ struct CHolderWalk {
       case CK_ArrayToPointerDecay:
         return stays(Above,
                      What == EWhat::Object ? EWhat::Address : What);
+      case CK_IntegralCast:
+        // (A number that an address fits in, made one that none does.)
+        return (KeepsOf && What == EWhat::Content &&
+                !carries(Above->getType())) ||
+               Same();
       default:
         return Same();
       }
@@ -2995,6 +3066,18 @@ struct CHolderWalk {
                         carries(Operator->getLHS()->getType()) &&
                         contentInto(Operator->getLHS()))))
           return As(What);
+        // (Into a member of a local object: that is followed, with all its
+        // uses.)
+        if (const auto *Into =
+                dyn_cast<MemberExpr>(Operator->getLHS()->IgnoreParens());
+            KeepsOf && What == EWhat::Address && Into && !Into->isArrow())
+          if (const auto *Named =
+                  dyn_cast<DeclRefExpr>(Into->getBase()->IgnoreParens()))
+            if (const auto *Local = dyn_cast<VarDecl>(Named->getDecl());
+                Local && Local->hasLocalStorage() && !isa<ParmVarDecl>(Local) &&
+                Local->getType()->isRecordType() &&
+                !Local->getType()->isUnionType())
+              return variableStays(Local, EWhat::Holding) && As(What);
         // (Its address into anything but a plain local pointer.)
         if (What == EWhat::Address && !plainLocalPointer(Operator->getLHS()))
           return false;
@@ -3025,6 +3108,12 @@ struct CHolderWalk {
     case Stmt::ArrayInitLoopExprClass:
     case Stmt::DesignatedInitExprClass:
     case Stmt::CXXNewExprClass:
+      if (const auto *New = dyn_cast<CXXNewExpr>(Above);
+          KeepsOf && What == EWhat::Content && New &&
+          New->getNumPlacementArgs() > 0 &&
+          New->getPlacementArg(0)->getType()->isPointerType() &&
+          New->getInitializer() == E)
+        return placedStays(New);
       if (Holds == EHolds::Ownership && What != EWhat::Content)
         return true;
       // (A reference or pointer to it: only in a plain object.)
@@ -3048,11 +3137,15 @@ struct CHolderWalk {
       }
       return true;
     }
+    case Stmt::CXXDeleteExprClass:
+      if (!KeepsOf || What != EWhat::Address)
+        return true;
+      bEnded = true;
+      return false;
     // Not evaluated, or only read.
     case Stmt::UnaryExprOrTypeTraitExprClass:
     case Stmt::CXXNoexceptExprClass:
     case Stmt::CXXTypeidExprClass:
-    case Stmt::CXXDeleteExprClass:
     case Stmt::RequiresExprClass:
     case Stmt::CXXPseudoDestructorExprClass:
     case Stmt::SizeOfPackExprClass:
@@ -3129,10 +3222,23 @@ struct CHolderWalk {
       const auto *Method = MemberCall->getMethodDecl();
       if (!Method)
         return false;
+      // (Of the container itself the names rule tells it.)
+      if (KeepsOf && isa<CXXDestructorDecl>(Method) && What != EWhat::Content &&
+          !namesContainer(Operands[0])) {
+        bEnded = true;
+        return false;
+      }
       return givenStays(Call, Method, nullptr, Operands, 0, true, What);
     }
-    if (KeepsOf && runsOwnGiven(Call))
+    if (KeepsOf && givesOwnResult(Call))
       return true;
+    // (What that is given may go into it. What it gives back is followed; of a
+    // future, what that gives: the future itself is only its end.)
+    if (KeepsOf && runsOwnGiven(Call))
+      return !carriesAt(Call) ||
+             (Call->isPRValue() && !futureValueType(Call->getType()).isNull() &&
+              !carries(futureValueType(Call->getType()))) ||
+             stays(Call, valueOf(What, Call->getType(), Call->isGLValue()));
     const FunctionDecl *Callee = Call->getDirectCallee();
     if (isRecognisedMoveOrForward(Call)) {
       if (What == EWhat::Object && Call->isXValue() && wholeHolder(E))
@@ -3642,8 +3748,9 @@ void usesThatLeave(const ParmVarDecl *Parameter, ASTContext &Context,
   }
 }
 
-void usesThatGiveOut(const ParmVarDecl *Parameter, ASTContext &Context,
-                     llvm::SmallVectorImpl<const DeclRefExpr *> &Out) {
+void usesThatGiveOut(
+    const ParmVarDecl *Parameter, ASTContext &Context,
+    llvm::SmallVectorImpl<std::pair<const DeclRefExpr *, bool>> &Out) {
   const auto pNames = namesAround(Parameter, Context);
   if (!pNames)
     return;
@@ -3658,7 +3765,7 @@ void usesThatGiveOut(const ParmVarDecl *Parameter, ASTContext &Context,
     if (!Walk.stays(Name, Parameter->getType()->isPointerType()
                               ? CHolderWalk::EWhat::Address
                               : CHolderWalk::EWhat::Object))
-      Out.push_back(Name);
+      Out.push_back({Name, Walk.bEnded});
   }
 }
 

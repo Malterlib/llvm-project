@@ -40,19 +40,37 @@ bool localKeptByWord(const Decl *D) {
   const auto *Parameter = dyn_cast_or_null<ParmVarDecl>(D);
   const auto *Function =
       Parameter ? dyn_cast<FunctionDecl>(Parameter->getDeclContext()) : nullptr;
-  if (!Function || Function->isDependentContext() ||
-      Parameter->getFunctionScopeIndex() >= Function->getNumParams() ||
-      !localKeepsParameter(Function, Parameter->getFunctionScopeIndex()) ||
-      unverifiedFunction(Function))
-    return false;
+  return Function && !Function->isDependentContext() &&
+         localKeepsParameter(Function, Parameter->getFunctionScopeIndex()) &&
+         !unverifiedFunction(Function);
+}
+
+/// Whether \p Class is a container, or is derived from one.
+static bool containerOrDerived(const CXXRecordDecl *Class, ASTContext &Context) {
+  llvm::SmallVector<const CXXRecordDecl *, 4> Work{Class};
+  llvm::SmallPtrSet<const CXXRecordDecl *, 4> Seen;
+  while (!Work.empty()) {
+    const CXXRecordDecl *Each = Work.pop_back_val();
+    if (!Each || !Seen.insert(Each->getCanonicalDecl()).second)
+      continue;
+    if (localAnnotatedContainer(Each).first ||
+        isListedContainer(Context.getCanonicalTagType(Each), Context))
+      return true;
+    if (Each->hasDefinition())
+      for (const CXXBaseSpecifier &Base : Each->bases())
+        Work.push_back(Base.getType()->getAsCXXRecordDecl());
+  }
+  return false;
+}
+
+bool localWordCanHold(const ParmVarDecl *Parameter) {
   QualType Type = Parameter->getType();
   if (!Type->isReferenceType() && !Type->isPointerType())
     return false;
   Type = Type->getPointeeType();
-  return !Type->isDependentType() && Type->getAsCXXRecordDecl() &&
-         (localAnnotatedContainer(Type->getAsCXXRecordDecl()).first ||
-          isListedContainer(Type.getUnqualifiedType(),
-                            Parameter->getASTContext()));
+  return !Type->isDependentType() &&
+         containerOrDerived(Type->getAsCXXRecordDecl(),
+                            Parameter->getASTContext());
 }
 
 std::optional<unsigned> localEntriesPhases(const Decl *D) {
@@ -431,10 +449,23 @@ bool localRemovesParameter(const FunctionDecl *Callee, unsigned iParameter) {
                          "malterlib-removes-entries");
 }
 
+/// Whether the parameter carries the word, also by what \p Callee overrides.
+static bool keepsByWord(const FunctionDecl *Callee, unsigned iParameter) {
+  if (localAnnotation(Callee->getParamDecl(iParameter),
+                      "malterlib-keeps-entries"))
+    return true;
+  const auto *Method = dyn_cast<CXXMethodDecl>(Callee);
+  return Method &&
+         llvm::any_of(Method->overridden_methods(),
+                      [&](const CXXMethodDecl *Each) {
+                        return keepsByWord(Each, iParameter);
+                      });
+}
+
 bool localKeepsParameter(const FunctionDecl *Callee, unsigned iParameter) {
   return Callee && iParameter < Callee->getNumParams() &&
-         localAnnotation(Callee->getParamDecl(iParameter),
-                         "malterlib-keeps-entries");
+         keepsByWord(Callee, iParameter) &&
+         localWordCanHold(Callee->getParamDecl(iParameter));
 }
 
 /// The function itself, the pattern it is instantiated from, and so on.
