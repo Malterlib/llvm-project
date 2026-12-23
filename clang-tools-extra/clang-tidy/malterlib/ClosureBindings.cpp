@@ -15,6 +15,7 @@
 #include "FlowRules.h"
 #include "ListEffects.h"
 #include "LocalEntries.h"
+#include "LocalHolder.h"
 #include "NamingUtils.h"
 #include "OncePerTypeVisitor.h"
 #include "StorageModel.h"
@@ -1692,13 +1693,34 @@ static const CBodyBindings *bindingsOfVariable(const VarDecl *Variable,
   return Body ? &bindingsOf(Body, Function, Context) : nullptr;
 }
 
+/// Whether each name of the parameter \p Given reads its value: nothing changes
+/// it, by its name or another one, its address, or what it is given to.
+static bool onlyItsValueRead(const ParmVarDecl *Given, ASTContext &Context) {
+  TraversalKindScope AsIs(Context, TK_AsIs);
+  return eachName(Given, Context, [&](const DeclRefExpr *Name) {
+    const Expr *At = Name;
+    while (true) {
+      const auto Above = parentsOf(Context, *At);
+      At = Above.size() == 1 ? Above[0].get<Expr>() : nullptr;
+      const auto *Cast = dyn_cast_or_null<ImplicitCastExpr>(At);
+      if (Cast && Cast->getCastKind() == CK_LValueToRValue)
+        return true;
+      // (What is returned is named as one that ends, then read.)
+      if (!isa_and_nonnull<ParenExpr>(At) &&
+          !(Cast && Cast->getCastKind() == CK_NoOp))
+        return false;
+    }
+  });
+}
+
 /// Of the assignments in \p Out from \p nFirst on, made through \p Parameter,
 /// which \p Variable is lent to: a value that is another parameter of the same
-/// closure, never assigned itself, is what the calls that lend \p Variable give
+/// closure, which that only reads, is what the calls that lend \p Variable give
 /// for that one. As it is written where that isn't told of each such call, or
 /// where these are many: then it is much the same.
 static void valuesOfCalls(const VarDecl *Variable, const ParmVarDecl *Parameter,
-                          const CBodyBindings &Bindings, size_t nFirst,
+                          const CBodyBindings &Bindings, ASTContext &Context,
+                          size_t nFirst,
                           llvm::SmallVectorImpl<CAssigned> &Out) {
   const auto *Operator = dyn_cast<CXXMethodDecl>(Parameter->getDeclContext());
   const auto Calls = Operator ? Bindings.Calls.find(Operator->getParent())
@@ -1712,7 +1734,7 @@ static void valuesOfCalls(const VarDecl *Variable, const ParmVarDecl *Parameter,
     llvm::SmallVector<const Expr *, 2> Values;
     bool bTold = Given && Given->getDeclContext() == Operator &&
                  Given->getType()->isPointerType() &&
-                 !Bindings.Assigned.count(Given) && !Bindings.Lent.count(Given);
+                 onlyItsValueRead(Given, Context);
     for (const CClosureCall &Call : Calls->second) {
       if (!bTold)
         break;
@@ -1744,7 +1766,7 @@ static void valuesOfCalls(const VarDecl *Variable, const ParmVarDecl *Parameter,
 static bool assignedTo(const VarDecl *Variable, const CBodyBindings &Bindings,
                        llvm::SmallVectorImpl<CAssigned> &Out,
                        llvm::SmallPtrSetImpl<const VarDecl *> &Seen,
-                       bool bByCall) {
+                       bool bByCall, ASTContext &Context) {
   if (!Seen.insert(Variable).second)
     return false;
   if (const auto Found = Bindings.Assigned.find(Variable);
@@ -1759,9 +1781,9 @@ static bool assignedTo(const VarDecl *Variable, const CBodyBindings &Bindings,
     if (!Lent.insert(Parameter).second)
       continue;
     const size_t nBefore = Out.size();
-    bOnce &= assignedTo(Parameter, Bindings, Out, Seen, bByCall);
+    bOnce &= assignedTo(Parameter, Bindings, Out, Seen, bByCall, Context);
     if (bByCall)
-      valuesOfCalls(Variable, Parameter, Bindings, nBefore, Out);
+      valuesOfCalls(Variable, Parameter, Bindings, Context, nBefore, Out);
   }
   return bOnce;
 }
@@ -1770,13 +1792,14 @@ static bool assignedTo(const VarDecl *Variable, const CBodyBindings &Bindings,
 /// closure that can run itself, as they are written: which run gives what isn't
 /// told.)
 static void assignedTo(const VarDecl *Variable, const CBodyBindings &Bindings,
+                       ASTContext &Context,
                        llvm::SmallVectorImpl<CAssigned> &Out) {
   llvm::SmallPtrSet<const VarDecl *, 4> Seen;
-  if (assignedTo(Variable, Bindings, Out, Seen, /*bByCall=*/true))
+  if (assignedTo(Variable, Bindings, Out, Seen, /*bByCall=*/true, Context))
     return;
   Out.clear();
   Seen.clear();
-  assignedTo(Variable, Bindings, Out, Seen, /*bByCall=*/false);
+  assignedTo(Variable, Bindings, Out, Seen, /*bByCall=*/false, Context);
 }
 
 /// Whether \p Assigned is written in the body of a closure other than the one
@@ -2335,7 +2358,7 @@ static void searchHeldValues(const VarDecl *Variable, const Stmt *At,
   // (The first of them by the variable's own name.)
   unsigned nNamed = 0;
   if (Bindings) {
-    assignedTo(Variable, *Bindings, Assigned);
+    assignedTo(Variable, *Bindings, Context, Assigned);
     if (const auto Found = Bindings->Assigned.find(Variable);
         Found != Bindings->Assigned.end())
       nNamed = Found->second.size();
@@ -2530,7 +2553,7 @@ void valuesAssignedIn(const VarDecl *Variable, const FunctionDecl *Function,
   if (!Bindings || !Function->getBody())
     return;
   llvm::SmallVector<CAssigned, 4> Assigned;
-  assignedTo(Variable, *Bindings, Assigned);
+  assignedTo(Variable, *Bindings, Context, Assigned);
   for (const CAssigned &Each : Assigned)
     Out.push_back(Each.Value);
 }
@@ -2545,7 +2568,7 @@ bool assignedInAnotherBody(const VarDecl *Variable, const Decl *Owner,
   if (!Bindings)
     return false;
   llvm::SmallVector<CAssigned, 4> Assigned;
-  assignedTo(Variable, *Bindings, Assigned);
+  assignedTo(Variable, *Bindings, Context, Assigned);
   // (Not to the copy a closure has of it.)
   const auto Found = Bindings->Assigned.find(Variable);
   const unsigned nNamed =
