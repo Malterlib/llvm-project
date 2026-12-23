@@ -5370,10 +5370,11 @@ COperand CLowering::inlineLambda(unsigned Ctx, const CallExpr *E,
       In.ResultRegister = IR.registerOf(E, E->isGLValue());
     }
   }
-  // (Of an explicit object by reference, what that refers to.)
+  // (Of an explicit object by reference, what that refers to; one written where
+  // it is called is given as the place it is.)
   if (const COperand Object = Contexts[Inlined].Closure;
       bExplicit && !bHandedOn && Object.Kind != EOperand::Unknown &&
-      Object.Kind != EOperand::Object &&
+      Object.Kind != EOperand::Object && Object.Kind != EOperand::Place &&
       Operator->getParamDecl(0)->getType()->isReferenceType()) {
     const COperand Closure = derefOf(Ctx, E, Object);
     Contexts[Inlined].Closure = Closure;
