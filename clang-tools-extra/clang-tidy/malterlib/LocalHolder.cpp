@@ -37,6 +37,8 @@ using namespace flow;
 static bool replacedByDeclaration(const CXXMethodDecl *Assign);
 static bool declaredCopy(const CXXMethodDecl *Copy);
 
+static const VarDecl *variableBehind(const Expr *Place, bool bUndeclared);
+
 namespace {
 
 /// What a class does with what its functions are given to keep (keptBy).
@@ -83,9 +85,12 @@ struct CLocalHolders {
   /// Of each class, what keeps what it is given (keptBy).
   std::map<const CXXRecordDecl *, CKeptBy> Keepers;
   llvm::DenseMap<std::pair<const VarDecl *, const Expr *>, bool> Stays[3];
-  /// Of a container and a closure that has a copy of it, or null
-  /// (containerStaysLocal).
-  llvm::DenseMap<std::pair<const VarDecl *, const Expr *>, bool> ContainerStays;
+  /// Of a container, a closure that has a copy of it, or null, and what the view
+  /// is of, or null (containerStaysLocal).
+  std::map<std::tuple<const VarDecl *, const LambdaExpr *, const VarDecl *,
+                      const VarDecl *>,
+           bool>
+      ContainerStays;
   /// Of each local owner, whether it owns one object all its life
   /// (ownsOneObject).
   llvm::DenseMap<const VarDecl *, bool> OwnsOne;
@@ -571,6 +576,10 @@ struct CHolderWalk {
   /// given the address of a part of it, or are made as a copy of it (true). It
   /// stays when they do.
   llvm::SmallVectorImpl<std::pair<const VarDecl *, bool>> *Linked = nullptr;
+  /// Beside it, the other locals that what a container holds is put into and that
+  /// don't end before it: who asks of a view of one says whether it stays there.
+  /// Also a parameter of a closure that is given the container in the same call.
+  llvm::SmallVectorImpl<const VarDecl *> *GoesInto = nullptr;
   /// The closure whose copy of the holder is asked (containerStaysLocal), or null:
   /// the holder's names in its body are that copy's, the others another object's.
   const LambdaExpr *CopyOf = nullptr;
@@ -640,6 +649,7 @@ struct CHolderWalk {
         !(CopiedInto && llvm::is_contained(*CopiedInto, Variable)) &&
         !(isa<ParmVarDecl>(Holder) && !isa<ParmVarDecl>(Variable)) &&
         !PointsToKeeper.contains(Variable) &&
+        !(Linked && endsWithRun(Variable)) &&
         // (Another name of a local that is followed itself.)
         !(Variable->getType()->isReferenceType() &&
           objectNamedBy(Variable->getInit(), Context)) &&
@@ -1176,6 +1186,27 @@ struct CHolderWalk {
     return !bUntold && bPart && Of.size() == 1 && Of[0] == Holder;
   }
 
+  /// Whether \p Variable is a local of a closure that runs in place and that the
+  /// holder isn't a local of: it ends with the run, which was given the holder,
+  /// also where that is declared after the closure.
+  bool endsWithRun(const VarDecl *Variable) const {
+    const auto *Operator = dyn_cast<CXXMethodDecl>(Variable->getDeclContext());
+    return Operator && Operator->getParent()->isLambda() &&
+           !Operator->Encloses(Holder->getDeclContext()) &&
+           closureInPlace(Operator->getParent(), Context);
+  }
+  /// Whether \p Given, a pointer that isn't a variable, is given to the member
+  /// function \p Callee of a class that declares to be a container
+  /// (DMibEntryContainer), which says what it does with the entries or is const:
+  /// a key, `Map[&Key]`, that nothing of the container gets into.
+  static bool keyOfContainer(const FunctionDecl *Callee, const Expr *Given) {
+    const auto *Method = dyn_cast_or_null<CXXMethodDecl>(Callee);
+    return Method && !Given->isLValue() && Given->getType()->isPointerType() &&
+           !Given->getType()->isFunctionPointerType() &&
+           localAnnotatedContainer(Method->getParent()).first ==
+               Method->getParent() &&
+           (Method->isConst() || localDeclaredEntries(Method));
+  }
   /// Whether \p Return is in a closure that runs in place, and what its calls
   /// give, which is \p What of the holder, stays at each of them.
   bool returnedToHere(const Stmt *Return, EWhat What) {
@@ -1207,7 +1238,8 @@ struct CHolderWalk {
   }
   /// Whether \p Into, given the address of a part of the holder, is a part of
   /// locals only: of the holder itself, or of others that are asked for it. With
-  /// \p bContent, given what the holder holds: only of those that end before it.
+  /// \p bContent, given what the holder holds: those that don't end before it are
+  /// told apart (GoesInto).
   bool linkedInto(const Expr *Into, bool bContent = false) {
     llvm::SmallVector<const VarDecl *, 2> Locals;
     bool bUntold = false;
@@ -1218,15 +1250,79 @@ struct CHolderWalk {
         !llvm::all_of(Locals, [&](const VarDecl *Each) {
           return Each->hasLocalStorage() && !isa<ParmVarDecl>(Each) &&
                  !Each->getType()->isReferenceType() &&
-                 (!bContent || Each == Holder ||
-                  (Each->getType()->isRecordType() &&
-                   holderEndsBefore(Each, Holder, Context)));
+                 (!bContent || Each->getType()->isRecordType());
         }))
       return false;
     for (const VarDecl *Each : Locals)
-      if (Each != Holder)
-        Linked->push_back({Each, false});
+      if (Each != Holder) {
+        if (bContent && !holderEndsBefore(Each, Holder, Context))
+          GoesInto->push_back(Each);
+        else
+          Linked->push_back({Each, false});
+      }
     return true;
+  }
+  /// Whether what the holder holds, put into \p Into, is in locals then: one that
+  /// can't be told is taken for the object of the member functions on the way.
+  bool contentInto(const Expr *Into) {
+    if (linkedInto(Into, /*bContent=*/true) || intoBeside(Into))
+      return true;
+    const VarDecl *Behind = variableBehind(Into, /*bUndeclared=*/true);
+    if (!Behind || !Behind->hasLocalStorage() || isa<ParmVarDecl>(Behind) ||
+        !Behind->getType()->isRecordType())
+      return false;
+    if (Behind != Holder)
+      GoesInto->push_back(Behind);
+    return true;
+  }
+  /// Whether \p Into, given what the holder holds, is a part of what a reference
+  /// parameter of a closure refers to that is given the holder too, in one call,
+  /// which runs once for each holder.
+  bool intoBeside(const Expr *Into) {
+    const ParmVarDecl *Beside = parameterBehind(Into);
+    const auto *Operator =
+        Beside ? dyn_cast<CXXMethodDecl>(Beside->getDeclContext()) : nullptr;
+    if (!Operator || !Operator->getParent()->isLambda() ||
+        !closureInPlace(Operator->getParent(), Context))
+      return false;
+    const CallExpr *Site = nullptr;
+    for (const CClosureCall &Each :
+         closureCalls(Operator->getParent(), Context)) {
+      bool bGiven = false;
+      for (const Expr *Argument : Each.Arguments)
+        bGiven |= objectNamedBy(Argument, Context) == Holder;
+      if (!bGiven)
+        continue;
+      if (Site || !Each.Site)
+        return false;
+      Site = Each.Site;
+    }
+    // (Not in a loop that the holder is declared around.)
+    if (!Site)
+      return false;
+    const auto Declared = parentsOf(Context, *Holder);
+    const Stmt *Scope = nullptr;
+    if (Declared.size() == 1)
+      if (const auto *Statement = Declared[0].get<DeclStmt>())
+        if (const auto Around = parentsOf(Context, *Statement);
+            Around.size() == 1)
+          Scope = Around[0].get<Stmt>();
+    DynTypedNode Node = DynTypedNode::create(*Site);
+    for (int Depth = 0; Scope && Depth < 64; ++Depth) {
+      const auto Parents = parentsOf(Context, Node);
+      if (Parents.size() != 1)
+        return false;
+      Node = Parents[0];
+      const auto *Each = Node.get<Stmt>();
+      if (Each == Scope) {
+        GoesInto->push_back(Beside);
+        return true;
+      }
+      if (!Each || isa<ForStmt, WhileStmt, DoStmt, CXXForRangeStmt, LambdaExpr>(
+                       Each))
+        return false;
+    }
+    return false;
   }
   /// Whether \p Copy, a copy of the whole holder or what is made to keep the
   /// address of a part of it, makes a local, which is asked for it.
@@ -1846,9 +1942,9 @@ struct CHolderWalk {
       if (Other.isNull())
         return false;
       if (!notGivenBackParameter(Callee, i - Offset) &&
+          !besideStays(Operands[i], Other) &&
           !(Linked && Operands[i]->isLValue() &&
-            linkedInto(Operands[i], /*bContent=*/true)) &&
-          !besideStays(Operands[i], Other))
+            linkedInto(Operands[i], /*bContent=*/true)))
         return false;
     }
     return true;
@@ -2335,7 +2431,9 @@ struct CHolderWalk {
     for (unsigned i = Offset; i < Operands.size(); ++i) {
       const QualType Other = ParameterOf(i);
       // (What the call keeps goes into the holder, not out of it.)
-      if (i == iOperand || ownElement(Operands[i]))
+      if (i == iOperand || ownElement(Operands[i]) ||
+          (Linked && Given == EGiven::CalledOn &&
+           keyOfContainer(Callee, Operands[i])))
         continue;
       if (Callee && keepsValueOf(Callee, i - Offset)) {
         // (A callback that is kept is given it later.)
@@ -2364,7 +2462,8 @@ struct CHolderWalk {
         // (What a container is given to keep is in it, a pointer too.)
         if (i != iOperand && !ownElement(Operands[i]) &&
             !goesIntoHolder(Callee, i - Offset) &&
-            !(Linked && keepsArgument(Callee, i - Offset)) &&
+            !(Linked && (keepsArgument(Callee, i - Offset) ||
+                         keyOfContainer(Callee, Operands[i]))) &&
             !keepsNoAddress(Operands[i],
                             Other.isNull() ? Operands[i]->getType() : Other))
           return false;
@@ -2638,7 +2737,7 @@ struct CHolderWalk {
                         linkedInto(Operator->getLHS())) ||
                        (What == EWhat::Content &&
                         carries(Operator->getLHS()->getType()) &&
-                        linkedInto(Operator->getLHS(), /*bContent=*/true))))
+                        contentInto(Operator->getLHS()))))
           return As(What);
         // (Its address into anything but a plain local pointer.)
         if (What == EWhat::Address && !plainLocalPointer(Operator->getLHS()))
@@ -2821,7 +2920,9 @@ struct CHolderWalk {
         // the holder.)
         if (!bCopy)
           return givenStays(Call, Method, nullptr, Operands, 0, true, What);
-        return (copiedByDeclaration(Method) || goesIntoHolder(Method, 0) ||
+        // (A copy or move into a part of a container brings something in.)
+        return (Linked || copiedByDeclaration(Method) ||
+                goesIntoHolder(Method, 0) ||
                 keepsNoAddress(Operands[1],
                                Method->getParamDecl(0)->getType())) &&
                ((replacedByDeclaration(Method) && copiedOn(Call)) ||
@@ -2829,6 +2930,14 @@ struct CHolderWalk {
       }
       if (Operands[1] != E)
         return false;
+      // (Of a container: into what is assigned, by a pointer class's assignment
+      // as by the built-in one.)
+      if (Linked && carries(Operands[0]->getType()) &&
+          (What == EWhat::Content
+               ? contentInto(Operands[0])
+               : What == EWhat::Address && keepsArgument(Method, 0) &&
+                     linkedInto(Operands[0])))
+        return ResultStays(EWhat::Content);
 
       if (What != EWhat::Content && !bCopy &&
           (What != EWhat::Object || !keepsValueOf(Method, 0)))
@@ -4473,6 +4582,52 @@ void keptMemberStores(
       Out.push_back({Field, Variable->getInit()});
 }
 
+/// The variable that \p Place, or what the pointer \p Place points to, is a part
+/// of, by members, elements, what functions give by their declaration and local
+/// references; with \p bUndeclared also what a member function gives that
+/// declares nothing: of its object, as C-N2 takes it. Or null.
+static const VarDecl *variableBehind(const Expr *Place, bool bUndeclared) {
+  for (int Depth = 0; Place && Depth < 32; ++Depth) {
+    Place = Place->IgnoreParenImpCasts();
+    if (const auto *Unary = dyn_cast<UnaryOperator>(Place);
+        Unary && (Unary->getOpcode() == UO_AddrOf ||
+                  Unary->getOpcode() == UO_Deref))
+      Place = Unary->getSubExpr();
+    else if (const auto *Member = dyn_cast<MemberExpr>(Place);
+             Member && !Member->isArrow())
+      Place = Member->getBase();
+    else if (const auto *Element = dyn_cast<ArraySubscriptExpr>(Place))
+      Place = Element->getBase();
+    else if (const auto *Call = dyn_cast<CallExpr>(Place)) {
+      if (!returnsPartOfObject(Call->getDirectCallee()) &&
+          !(bUndeclared &&
+            isa_and_nonnull<CXXMethodDecl>(Call->getDirectCallee())))
+        return nullptr;
+      if (const auto *Named = dyn_cast<CXXMemberCallExpr>(Call))
+        Place = Named->getImplicitObjectArgument();
+      else if (isa<CXXOperatorCallExpr>(Call) && Call->getNumArgs() > 0)
+        Place = Call->getArg(0);
+      else
+        return nullptr;
+    } else {
+      const auto *Name = dyn_cast<DeclRefExpr>(Place);
+      const auto *Variable = Name ? dyn_cast<VarDecl>(Name->getDecl()) : nullptr;
+      if (!Variable || isa<ParmVarDecl>(Variable) ||
+          !Variable->getType()->isReferenceType())
+        return Variable;
+      Place = Variable->getInit();
+    }
+  }
+  return nullptr;
+}
+
+const ParmVarDecl *parameterBehind(const Expr *Place) {
+  const auto *Parameter = dyn_cast_or_null<ParmVarDecl>(
+      variableBehind(Place, /*bUndeclared=*/false));
+  return Parameter && Parameter->getType()->isReferenceType() ? Parameter
+                                                              : nullptr;
+}
+
 const VarDecl *localObjectOf(const Expr *Object, ASTContext &Context) {
   return objectNamedBy(Object, Context);
 }
@@ -4850,6 +5005,7 @@ struct CContainersAlone {
   struct CAlone {
     bool bStays = false;
     llvm::SmallVector<std::pair<const VarDecl *, bool>, 2> Linked;
+    llvm::SmallVector<const VarDecl *, 2> GoesInto;
   };
   std::map<std::tuple<const VarDecl *, const LambdaExpr *, bool>, CAlone> Of;
 };
@@ -4869,6 +5025,7 @@ containerAlone(const VarDecl *Holder, const LambdaExpr *Copy, bool bMadeOf,
                      functionAround(Holder->getDeclContext()), nullptr};
     Walk.CopyOf = Copy;
     Walk.Linked = &Alone.Linked;
+    Walk.GoesInto = &Alone.GoesInto;
     // (Made as a copy of one that is asked: it can share what that has.)
     Alone.bStays = (Copy || bMadeOf || Walk.madeAlone()) &&
                    Walk.variableStays(Holder, CHolderWalk::EWhat::Object);
@@ -4879,10 +5036,12 @@ containerAlone(const VarDecl *Holder, const LambdaExpr *Copy, bool bMadeOf,
 }
 
 bool containerStaysLocal(const VarDecl *Holder, const LambdaExpr *Copy,
-                         ASTContext &Context) {
+                         ASTContext &Context, const VarDecl *Viewed,
+                         const ParmVarDecl *Through) {
   if (!Holder || !Holder->hasLocalStorage())
     return false;
-  const std::pair<const VarDecl *, const Expr *> Key{Holder, Copy};
+  const std::tuple Key{Holder, Copy, Viewed,
+                       static_cast<const VarDecl *>(Through)};
   auto &Known = bodyCache<CLocalHolders>(Context).ContainerStays;
   if (const auto It = Known.find(Key); It != Known.end())
     return It->second;
@@ -4894,7 +5053,20 @@ bool containerStaysLocal(const VarDecl *Holder, const LambdaExpr *Copy,
   for (unsigned i = 0; bStays && i < All.size(); ++i) {
     const CContainersAlone::CAlone &Alone = containerAlone(
         All[i].first, i == 0 ? Copy : nullptr, All[i].second, Context);
-    bStays = Alone.bStays;
+    // (A view of what it is put into, or of what ends later, is no longer there
+    // than that. An owner's object isn't asked for what goes on with it.)
+    bStays = Alone.bStays && llvm::all_of(Alone.GoesInto, [&](const VarDecl *Each) {
+               if (isa<ParmVarDecl>(Each))
+                 return Each == Through;
+               return Viewed && (Each == Viewed ||
+                                 holderEndsBefore(Each, Viewed, Context));
+             });
+    if (bStays)
+      for (const VarDecl *Each : Alone.GoesInto)
+        if (!isa<ParmVarDecl>(Each) &&
+            ownerKindOf(Each->getType(), Context) == EOwnerKind::None &&
+            Asked.insert(Each).second)
+          All.push_back({Each, false});
     for (const auto &Each : Alone.Linked)
       if (Asked.insert(Each.first).second)
         All.push_back(Each);

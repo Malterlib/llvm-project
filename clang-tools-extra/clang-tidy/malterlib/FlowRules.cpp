@@ -8649,13 +8649,17 @@ static const LambdaExpr *closureWithCopy(const Expr *Object,
 
 /// Whether what is put into \p Object, a part that a function gives of the local
 /// \p Variable, stays in it: in the variable, or in the closure's own copy of it.
+/// \p Viewed: what the view \p View is of, or null.
 static bool partStaysAround(const Expr *Object, const VarDecl *Variable,
-                            ASTContext &Context) {
+                            ASTContext &Context,
+                            const VarDecl *Viewed = nullptr,
+                            const Expr *View = nullptr) {
+  const ParmVarDecl *Through = View ? parameterBehind(View) : nullptr;
   if (holderStaysLocal(Variable, Context) ||
-      containerStaysLocal(Variable, /*Copy=*/nullptr, Context))
+      containerStaysLocal(Variable, /*Copy=*/nullptr, Context, Viewed, Through))
     return true;
   const LambdaExpr *Copy = closureWithCopy(Object, Variable, Context);
-  return Copy && containerStaysLocal(Variable, Copy, Context);
+  return Copy && containerStaysLocal(Variable, Copy, Context, Viewed, Through);
 }
 
 namespace {
@@ -8729,30 +8733,163 @@ static bool onlyCalledPlainly(const LambdaExpr *Lambda, ASTContext &Context) {
   return !Not->contains(Local);
 }
 
-/// Whether \p Store puts something into a part that a function gives of a local
-/// container, which a closure's result names, and the container doesn't stay
-/// here: the solve knows that local, but not what goes on with the part. Not by
-/// the result of a closure that is only called by its name or where it is
-/// written (onlyCalledPlainly), as when the container is named itself.
-static bool keptInLeavingElement(const CInstruction &Store,
-                                 ASTContext &Context) {
-  const auto *Assign = dyn_cast_or_null<BinaryOperator>(Store.Source);
-  if (!Assign || Assign->getOpcode() != BO_Assign)
-    return false;
-  const Expr *Object = Assign->getLHS();
-  // (A variable by its own name is no part of anything: not all that it can
-  // hold is looked through for each store into it.)
-  if (const auto *Name = dyn_cast<DeclRefExpr>(Object->IgnoreParens());
-      Name && !Name->getDecl()->getType()->isReferenceType())
-    return false;
+namespace {
+/// Of each function, the pointers that are put into a part of a local that is no
+/// pointer or reference itself: `a[0] = p`, `v.m_p = p`, `List.f_Insert(p)` with
+/// a parameter that keeps it.
+struct CPointersPutInto {
+  using CValues =
+      llvm::DenseMap<const VarDecl *, llvm::SmallVector<const Expr *, 2>>;
+  llvm::DenseMap<const FunctionDecl *, std::unique_ptr<CValues>> Of;
+};
+} // namespace
+
+/// The pointers put into a part of \p Variable (CPointersPutInto), and what it
+/// is initialized with.
+static void pointersPutInto(const VarDecl *Variable, ASTContext &Context,
+                            llvm::SmallVectorImpl<const Expr *> &Out) {
+  if (const Expr *Init = Variable->getInit())
+    Out.push_back(Init);
+  const auto *Function = dyn_cast<FunctionDecl>(Variable->getDeclContext());
+  if (!Function || !Function->getBody())
+    return;
+  auto &Of = bodyCache<CPointersPutInto>(Context).Of[Function];
+  if (!Of) {
+    struct CWalk : TCVisitOnce<CWalk> {
+      CPointersPutInto::CValues Values;
+      void put(const Expr *Into, const Expr *Value) {
+        if (!Value->getType()->isPointerType())
+          return;
+        bool bPart = false;
+        while (true) {
+          Into = Into->IgnoreParenImpCasts();
+          if (const auto *Member = dyn_cast<MemberExpr>(Into);
+              Member && !Member->isArrow())
+            Into = Member->getBase();
+          else if (const auto *Element = dyn_cast<ArraySubscriptExpr>(Into))
+            Into = Element->getBase();
+          else if (const auto *Call = dyn_cast<CXXOperatorCallExpr>(Into);
+                   Call && Call->getOperator() == OO_Subscript)
+            Into = Call->getArg(0);
+          else
+            break;
+          bPart = true;
+        }
+        const auto *Name = dyn_cast<DeclRefExpr>(Into);
+        const auto *Named = Name ? dyn_cast<VarDecl>(Name->getDecl()) : nullptr;
+        if (bPart && Named && !Named->getType()->isPointerType() &&
+            !Named->getType()->isReferenceType())
+          Values[Named].push_back(Value);
+      }
+      bool shouldVisitImplicitCode() const { return true; }
+      bool VisitBinaryOperator(BinaryOperator *E) {
+        if (E->getOpcode() == BO_Assign)
+          put(E->getLHS(), E->getRHS());
+        return true;
+      }
+      bool VisitCXXMemberCallExpr(CXXMemberCallExpr *E) {
+        const CXXMethodDecl *Method = E->getMethodDecl();
+        const auto *Object =
+            dyn_cast<DeclRefExpr>(E->getImplicitObjectArgument()
+                                      ->IgnoreParenImpCasts());
+        const auto *Named =
+            Object ? dyn_cast<VarDecl>(Object->getDecl()) : nullptr;
+        for (unsigned k = 0; Method && Named && k < E->getNumArgs(); ++k)
+          if (keepsArgument(Method, k) &&
+              E->getArg(k)->getType()->isPointerType())
+            Values[Named].push_back(E->getArg(k));
+        return true;
+      }
+    } Walk;
+    Walk.TraverseStmt(const_cast<Stmt *>(Function->getBody()));
+    Of = std::make_unique<CPointersPutInto::CValues>(std::move(Walk.Values));
+  }
+  if (const auto Found = Of->find(Variable); Found != Of->end())
+    Out.append(Found->second.begin(), Found->second.end());
+}
+
+namespace {
+/// How the place of a store is reached (keptInLeavingElement).
+struct CWayToPlace {
+  /// Whether by the result of a closure that isn't only called by its name or
+  /// where it is written (onlyCalledPlainly).
   bool bByResult = false;
-  llvm::SmallVector<const Expr *, 4> Work{Object};
+  /// Whether through something that is held in an object or named by a binding,
+  /// and whether what that is a part of leaves, or can't be told.
+  bool bHeld = false;
+  bool bHeldLeaves = false;
+};
+/// Of each local that holds pointers, the way to what they point to.
+struct CWaysThroughLocals {
+  llvm::DenseMap<const VarDecl *, CWayToPlace> Of;
+};
+} // namespace
+
+/// Whether \p Place, a pointer or an lvalue, is of a part that a function gives of
+/// a local container that doesn't stay here; \p bUntold: it can't be told.
+static bool partOfLeaving(const Expr *Place, bool bPlace, ASTContext &Context,
+                          bool &bUntold) {
+  llvm::SmallVector<const VarDecl *, 2> Of;
+  bool bPart = false;
+  designatedVariables(Place, bPlace, Context, Of, &bUntold,
+                      /*pPointedTo=*/nullptr, &bPart);
+  // (What a pointer or reference parameter refers to is the caller's.)
+  return bPart && llvm::any_of(Of, [&](const VarDecl *Each) {
+           return shortLivedLocal(Each) &&
+                  !(isa<ParmVarDecl>(Each) &&
+                    (Each->getType()->isPointerType() ||
+                     Each->getType()->isReferenceType())) &&
+                  !partStaysAround(Place, Each, Context);
+         });
+}
+
+static CWayToPlace wayToPlace(llvm::ArrayRef<const Expr *> From,
+                              ASTContext &Context);
+
+/// The way to what the pointers that \p Local holds point to: asked once, for all
+/// the stores through it.
+static CWayToPlace wayThroughLocal(const VarDecl *Local, ASTContext &Context) {
+  // (Asked of itself: nothing of its own.)
+  if (const auto [It, bNew] =
+          bodyCache<CWaysThroughLocals>(Context).Of.try_emplace(Local);
+      !bNew)
+    return It->second;
+  llvm::SmallVector<const Expr *, 4> Values;
+  pointersPutInto(Local, Context, Values);
+  CWayToPlace Way = wayToPlace(Values, Context);
+  if (Way.bByResult)
+    while (!Values.empty() && !Way.bHeldLeaves) {
+      const Expr *Value = Values.pop_back_val();
+      if (const auto *List = dyn_cast<InitListExpr>(Value))
+        Values.append(List->inits().begin(), List->inits().end());
+      else if (Value->getType()->isPointerType()) {
+        bool bUntold = false;
+        Way.bHeldLeaves =
+            partOfLeaving(Value, /*bPlace=*/false, Context, bUntold) || bUntold;
+      }
+    }
+  Way.bHeld = true;
+  bodyCache<CWaysThroughLocals>(Context).Of[Local] = Way;
+  return Way;
+}
+
+/// The way on which the places or pointers \p From are reached.
+static CWayToPlace wayToPlace(llvm::ArrayRef<const Expr *> From,
+                              ASTContext &Context) {
+  CWayToPlace Way;
+  llvm::SmallVector<const Expr *, 4> Work(From.begin(), From.end());
   llvm::SmallPtrSet<const Decl *, 8> Asked;
-  while (!bByResult && !Work.empty()) {
+  while (!Work.empty()) {
     llvm::SmallVector<const Stmt *, 8> Open{Work.pop_back_val()};
     while (!Open.empty()) {
       const Stmt *Each = Open.pop_back_val();
       if (!Each || isa<LambdaExpr, BlockExpr>(Each))
+        continue;
+      // (An index, a condition: a number is no way to a place.)
+      if (const auto *Value = dyn_cast<Expr>(Each);
+          Value && Value->isPRValue() &&
+          (Value->getType()->isArithmeticType() ||
+           Value->getType()->isEnumeralType() || Value->getType()->isVoidType()))
         continue;
       for (const Stmt *Child : Each->children())
         Open.push_back(Child);
@@ -8762,32 +8899,69 @@ static bool keptInLeavingElement(const CInstruction &Store,
             resultOfClosure(Call, Context, Through);
         if (!Operator || !Asked.insert(Operator).second)
           continue;
-        bByResult |= !onlyCalledPlainly(
+        Way.bByResult |= !onlyCalledPlainly(
             lambdaOfClosure(Operator->getParent(), Context), Context);
         returnedValues(Operator, Work);
-      } else if (const auto *Name = dyn_cast<DeclRefExpr>(Each))
-        if (const auto *Named = dyn_cast<VarDecl>(Name->getDecl());
-            Named && (Named->getType()->isReferenceType() ||
-                      Named->getType()->isPointerType()) &&
-            Asked.insert(Named).second)
-          heldValues(Named, Name, Context, Work);
+        continue;
+      }
+      const auto *Name = dyn_cast<DeclRefExpr>(Each);
+      if (!Name || !Asked.insert(Name->getDecl()).second)
+        continue;
+      if (const auto *Binding = dyn_cast<BindingDecl>(Name->getDecl())) {
+        const auto *Of = dyn_cast_or_null<VarDecl>(Binding->getDecomposedDecl());
+        if (!Of || !Of->getInit())
+          continue;
+        Work.push_back(Of->getInit());
+        Way.bHeld = true;
+        bool bUntold = false;
+        Way.bHeldLeaves |=
+            partOfLeaving(Of->getInit(), /*bPlace=*/true, Context, bUntold) ||
+            bUntold;
+        continue;
+      }
+      const auto *Named = dyn_cast<VarDecl>(Name->getDecl());
+      if (!Named)
+        continue;
+      if (Named->getType()->isReferenceType() ||
+          Named->getType()->isPointerType())
+        heldValues(Named, Name, Context, Work);
+      else if (Named->hasLocalStorage() && !isa<ParmVarDecl>(Named)) {
+        const CWayToPlace Held = wayThroughLocal(Named, Context);
+        Way.bByResult |= Held.bByResult;
+        Way.bHeld |= Held.bHeld;
+        Way.bHeldLeaves |= Held.bHeldLeaves;
+      }
     }
   }
-  if (!bByResult)
+  return Way;
+}
+
+/// Whether \p Store puts something into a part that a function gives of a local
+/// container, which a closure's result names, and the container doesn't stay
+/// here: the solve knows that local, but not what goes on with the part. The
+/// place can be reached through references, pointers, a structured binding, and
+/// pointers that are held in an array or another object. Where it can't be told
+/// what it is of then, the container leaves. Not by the result of a closure that
+/// is only called by its name or where it is written (onlyCalledPlainly), as
+/// when the container is named itself.
+static bool keptInLeavingElement(const CInstruction &Store,
+                                 ASTContext &Context) {
+  const auto *Assign = dyn_cast_or_null<BinaryOperator>(Store.Source);
+  if (!Assign || Assign->getOpcode() != BO_Assign)
     return false;
-  llvm::SmallVector<const VarDecl *, 2> Of;
+  const Expr *Object = Assign->getLHS();
+  // (A variable by its own name is no part of anything: not all that it can
+  // hold is looked through for each store into it.)
+  if (const auto *Name = dyn_cast<DeclRefExpr>(Object->IgnoreParens());
+      Name && isa<VarDecl>(Name->getDecl()) &&
+      !Name->getDecl()->getType()->isReferenceType())
+    return false;
+  const CWayToPlace Way = wayToPlace(Object, Context);
+  if (!Way.bByResult)
+    return false;
   bool bUntold = false;
-  bool bPart = false;
-  designatedVariables(Object, /*bPlace=*/true, Context, Of, &bUntold,
-                      /*pPointedTo=*/nullptr, &bPart);
-  // (What a pointer or reference parameter refers to is the caller's.)
-  return bPart && llvm::any_of(Of, [&](const VarDecl *Each) {
-           return shortLivedLocal(Each) &&
-                  !(isa<ParmVarDecl>(Each) &&
-                    (Each->getType()->isPointerType() ||
-                     Each->getType()->isReferenceType())) &&
-                  !partStaysAround(Object, Each, Context);
-         });
+  return partOfLeaving(Object, /*bPlace=*/true, Context, bUntold) ||
+         (bUntold && (!Way.bHeld || Way.bHeldLeaves));
 }
 
 void CVerification::makerVariablesKept(const CInstruction &Instruction,
@@ -8951,9 +9125,9 @@ void CVerification::makerVariablesKept(const CInstruction &Instruction,
   // local of the body does.
   bool bHeldAround = false;
   bool bLeavesAround = false;
+  const Expr *Object = nullptr;
   llvm::SmallVector<const VarDecl *, 2> Around;
   if (bStored || bGiven) {
-    const Expr *Object = nullptr;
     if (const auto *Assign =
             dyn_cast_or_null<BinaryOperator>(Instruction.Source);
         bStored && Assign && Assign->isAssignmentOp())
@@ -9008,6 +9182,12 @@ void CVerification::makerVariablesKept(const CInstruction &Instruction,
         !Holders.bLeaves)
       return;
   }
+  // Whether a view of \p Of leaves with what it is put into.
+  auto LeavesWith = [&](const VarDecl *Of) {
+    return bLeavesAround && !llvm::all_of(Around, [&](const VarDecl *Each) {
+             return partStaysAround(Object, Each, Context, Of, Given);
+           });
+  };
   for (const VarDecl *Variable : Variables) {
     // (One of this root's own is followed by the solve, but for what a
     // closure's result gives.)
@@ -9043,7 +9223,7 @@ void CVerification::makerVariablesKept(const CInstruction &Instruction,
       continue;
     const auto *Of = dyn_cast_or_null<FunctionDecl>(Variable->getDeclContext());
     if (Parameter && carries(Parameter, EAnnotation::KeepsArgument)) {
-      if ((bHeldAround && !bLeavesAround) || unverifiedFunction(Of) ||
+      if ((bHeldAround && !LeavesWith(Parameter)) || unverifiedFunction(Of) ||
           (bReturned && returnedAsDeclared(Of, Parameter)) ||
           staticStorageOfDeclaration(Parameter))
         continue;
@@ -9060,7 +9240,7 @@ void CVerification::makerVariablesKept(const CInstruction &Instruction,
       for (const VarDecl *Each : Around)
         if (!Holder && outlivesLocal(Each, Variable, Context))
           Holder = Each;
-      if (!Holder && !bLeavesAround)
+      if (!Holder && !LeavesWith(Variable))
         continue;
     }
     report(bReturned ? CRowFinding::EKind::Unproven

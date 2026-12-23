@@ -55,8 +55,18 @@ bool holderStaysLocal(const VarDecl *Holder, ASTContext &Context,
 /// long as nothing is taken out of any of them. What a function that declares
 /// nothing is given to const it doesn't keep. With \p Copy, of the copy of \p Holder that
 /// this closure captured: by what the closure's body does with it only.
+/// \p Viewed: what the view that it is given is of, or null: that can be put into
+/// \p Viewed itself, or what ends before that, as well.
+/// \p Through: the reference parameter of a closure that the view is given by
+/// (parameterBehind), or null: into what that refers to, too.
 bool containerStaysLocal(const VarDecl *Holder, const LambdaExpr *Copy,
-                         ASTContext &Context);
+                         ASTContext &Context, const VarDecl *Viewed = nullptr,
+                         const ParmVarDecl *Through = nullptr);
+
+/// The reference parameter that \p Place, or what the pointer \p Place points to,
+/// is a part of, by members, elements, what functions give by their declaration
+/// and local references; or null.
+const ParmVarDecl *parameterBehind(const Expr *Place);
 
 /// Whether what the object that the local owner \p Owner owns is given to keep
 /// stays with it: every use of the owner and of the object. That the object is
