@@ -24383,21 +24383,66 @@ bool CVerification::localClearedOf(
     }
     return EEffect::Disturbs;
   };
+  // After the removal a test of the pointer reads it (R285), and settles its
+  // way only where it guards the clearing itself (5.8.2, `if (p) p = nullptr`):
+  // whether \p Each, met on the way on which it isn't settled, only names what
+  // is cleared next. A value made of the test, or anything else done on that
+  // way, is a use of what was read.
+  auto OnlyNames = [&](const CInstruction &Each) {
+    switch (Each.Op) {
+    case EOp::Field:
+    case EOp::Base:
+    case EOp::Element:
+    case EOp::Deref:
+    case EOp::Addr:
+    case EOp::Load:
+    case EOp::Pointer:
+    case EOp::Compute:
+    case EOp::Decl:
+    case EOp::Ends:
+    case EOp::Unwound:
+    case EOp::EndLife:
+    case EOp::Point:
+      return true;
+    // (Another such pointer set to null in the same chain.)
+    case EOp::Store:
+      return IsSibling(Each.Target);
+    case EOp::PtrAdd:
+    case EOp::Move:
+    case EOp::Call:
+    case EOp::Construct:
+    case EOp::MkClosure:
+    case EOp::Suspend:
+    case EOp::Ret:
+    case EOp::Coret:
+    case EOp::RampRet:
+    case EOp::Throw:
+    case EOp::InitDone:
+    case EOp::Param:
+    case EOp::CatchParam:
+    case EOp::FormFn:
+    case EOp::Default:
+    case EOp::Unknown:
+      return false;
+    }
+    return false;
+  };
   // Every way from the removal (forward) or to it (backward), instruction
   // by instruction, over the edges that aren't exceptional (an exception is
   // thrown by what disturbs).
   auto EveryWay = [&](bool bAfter) {
     // (Each with whether the removed entry's variable was pointed elsewhere on
-    // the way: SafeSuccessor.)
-    llvm::SmallVector<std::tuple<unsigned, int, bool>, 16> Work;
+    // the way, SafeSuccessor, and whether a test of the pointer led there,
+    // OnlyNames.)
+    llvm::SmallVector<std::tuple<unsigned, int, bool, bool>, 16> Work;
     llvm::DenseSet<std::pair<unsigned, unsigned>> Seen;
     auto MovesEntry = [&](const CInstruction &Each) {
       return Each.Op == EOp::Store && Each.Target.Kind == EOperand::Place &&
              llvm::is_contained(EntryPlaces, Each.Target.Id);
     };
-    Work.push_back({Block, static_cast<int>(Index), false});
+    Work.push_back({Block, static_cast<int>(Index), false, false});
     while (!Work.empty()) {
-      auto [At, From, bMoved] = Work.pop_back_val();
+      auto [At, From, bMoved, bTested] = Work.pop_back_val();
       const auto &Code = IR.Blocks[At].Instructions;
       bool bDone = false;
       if (bAfter) {
@@ -24412,6 +24457,8 @@ bool CVerification::localClearedOf(
           case EEffect::Disturbs:
             return false;
           case EEffect::Neither:
+            if (bTested && !OnlyNames(Code[i]))
+              return false;
             break;
           }
         if (bDone)
@@ -24425,8 +24472,10 @@ bool CVerification::localClearedOf(
         for (size_t k = 0; k < IR.Blocks[At].Successors.size(); ++k) {
           const CEdge &Edge = IR.Blocks[At].Successors[k];
           if (static_cast<int>(k) != Null && Edge.Kind != EEdge::Exception &&
-              Seen.insert({Edge.Block, bMoved ? 1u : 0u}).second)
-            Work.push_back({Edge.Block, -1, bMoved});
+              Seen.insert({Edge.Block, (bMoved ? 1u : 0u) |
+                                           (bTested || Null >= 0 ? 2u : 0u)})
+                  .second)
+            Work.push_back({Edge.Block, -1, bMoved, bTested || Null >= 0});
         }
       } else {
         for (int i = (From < 0 ? static_cast<int>(Code.size()) : From) - 1;
@@ -24458,7 +24507,7 @@ bool CVerification::localClearedOf(
             if (SafeSuccessor(IR.Blocks[Other], bMoved) == static_cast<int>(k))
               continue;
             if (Seen.insert({Other, bMoved ? 1u : 0u}).second)
-              Work.push_back({Other, -1, bMoved});
+              Work.push_back({Other, -1, bMoved, false});
           }
         if (!bAny)
           return false;

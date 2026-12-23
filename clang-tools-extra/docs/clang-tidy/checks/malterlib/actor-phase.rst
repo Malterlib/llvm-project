@@ -1813,7 +1813,9 @@ sets both, and another value put there after the removal that is set to null
 again before anything reads it doesn't matter. A test of the pointer for null
 settles its way, and so does one against the removed entry, unless the variable
 the entry is removed by is pointed elsewhere between the two, and the end of the
-object that holds the pointer. Else the removal is reported, naming the pointer.
+object that holds the pointer. After the removal that holds of a test that only
+guards the clearing (``if (m_p) m_p = nullptr;``); any other test of the pointer
+there reads it (``bool b = m_p != nullptr;``). Else the removal is reported, naming the pointer.
 A removal in a closure that runs where it is called is judged by what lies
 around each of its runs. Between, any call but the collection's own functions,
 its iterators' held in locals, an owner's access and moves disturbs, and so do a
