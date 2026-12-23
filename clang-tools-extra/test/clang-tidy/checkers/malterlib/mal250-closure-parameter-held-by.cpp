@@ -62,21 +62,18 @@ void y17() { int *p = nullptr; auto f = [&](int *_p) -> int * { CRf r{_p}; CV1o 
 void y18() { int *p = nullptr; auto f = [&](int *_p) -> int * { void *v = &_p; int *r; void *w = &r; for (int i = 0; i < 8; ++i) ((char *)w)[i] = ((char *)v)[i]; return r; }; { int L = 0; p = f(&L); } fg_May(); (void)p; } // C|W bytes through void
 // CHECK-MESSAGES-ON: :[[@LINE-1]]:193: warning: 'L' ends with its scope, but what refers to it is kept here in 'p', which is declared in a scope enclosing 'L'{{.*}}
 void y19() { int const *p = nullptr; auto f = [&](int const *_p) -> int const * { int const *r = nullptr; auto i = [&](int const *_q) { r = _q; }; i(_p); return r; }; { int L = 0; p = f(&L); } fg_May(); (void)p; } // C|W const, an inner closure stores
-// CHECK-MESSAGES-ON: :[[@LINE-1]]:141: warning: '_q' is given by pointer to const, which callers trust not to be kept beyond the call, but what it designates {{.*}}
-// CHECK-MESSAGES-ON: :[[@LINE-2]]:185: warning: 'L' ends with its scope, but what refers to it is kept here in 'p', which is declared in a scope enclosing 'L'{{.*}}
+// CHECK-MESSAGES-ON: :[[@LINE-1]]:185: warning: 'L' ends with its scope, but what refers to it is kept here in 'p', which is declared in a scope enclosing 'L'{{.*}}
 void y20() { int const *p = nullptr; int const *r = nullptr; auto i = [&](int const *_q) { r = _q; }; auto f = [&](int const *_p) -> int const * { i(_p); return r; }; { int L = 0; p = f(&L); } fg_May(); (void)p; } // C|W const, a closure beside it stores
 // CHECK-MESSAGES-ON: :[[@LINE-1]]:96: warning: 'L' ends with its scope, but what refers to it is kept here in 'r', which is declared in a scope enclosing 'L'{{.*}}
-// CHECK-MESSAGES-ON: :[[@LINE-2]]:96: warning: '_q' is given by pointer to const, which callers trust not to be kept beyond the call, but what it designates {{.*}}
-// CHECK-MESSAGES-ON: :[[@LINE-3]]:185: warning: 'L' ends with its scope, but what refers to it is kept here in 'p', which is declared in a scope enclosing 'L'{{.*}}
+// CHECK-MESSAGES-ON: :[[@LINE-2]]:185: warning: 'L' ends with its scope, but what refers to it is kept here in 'p', which is declared in a scope enclosing 'L'{{.*}}
 void y21() { int const *p = nullptr; auto f = [&](int const *_p) -> int const * { auto i = [&](int const *_q) { return _q; }; return i(_p); }; { int L = 0; p = f(&L); } fg_May(); (void)p; } // C|W const, an inner closure gives it back
 // CHECK-MESSAGES-ON: :[[@LINE-1]]:120: warning: '_q' is given by pointer to const, which callers trust not to be kept beyond the call, but what it designates {{.*}}
-// CHECK-MESSAGES-ON: :[[@LINE-2]]:161: warning: 'L' ends with its scope, but what refers to it is kept here in 'p', which is declared in a scope enclosing 'L'{{.*}}
+// CHECK-MESSAGES-ON: :[[@LINE-2]]:134: warning: '_p' is given by pointer to const, which callers trust not to be kept beyond the call, but what it designates {{.*}}
+// CHECK-MESSAGES-ON: :[[@LINE-3]]:161: warning: 'L' ends with its scope, but what refers to it is kept here in 'p', which is declared in a scope enclosing 'L'{{.*}}
 void y22() { int const *p = nullptr; auto f = [&](int const *_p) -> int const * { auto i = [&](int const *_q) { g_pcK = _q; }; i(_p); return g_pcK; }; { int L = 0; p = f(&L); } fg_May(); (void)p; } // C|W const, an inner closure stores outside
 // CHECK-MESSAGES-ON: :[[@LINE-1]]:121: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that c{{.*}}
-// CHECK-MESSAGES-ON: :[[@LINE-2]]:121: warning: '_q' is given by pointer to const, which callers trust not to be kept beyond the call, but what it designates {{.*}}
 void y23() { int const *p = nullptr; auto f = [&](int const &_r) -> int const * { int const *r = nullptr; auto i = [&](int const &_q) { r = &_q; }; i(_r); return r; }; { int L = 0; p = f(L); } fg_May(); (void)p; } // C|W const reference, an inner closure stores
-// CHECK-MESSAGES-ON: :[[@LINE-1]]:141: warning: '_q' is given by reference to const, which callers trust not to be kept beyond the call, but what it designate{{.*}}
-// CHECK-MESSAGES-ON: :[[@LINE-2]]:186: warning: 'L' ends with its scope, but what refers to it is kept here in 'p', which is declared in a scope enclosing 'L'{{.*}}
+// CHECK-MESSAGES-ON: :[[@LINE-1]]:186: warning: 'L' ends with its scope, but what refers to it is kept here in 'p', which is declared in a scope enclosing 'L'{{.*}}
 void y24() { int const *p = nullptr; auto f = [&](int const *_p) -> int const * { CCc c(_p); return c.m_p; }; { int L = 0; p = f(&L); } fg_May(); (void)p; } // C|C const, a constructor whose body keeps it
 void y25() { int const *p = nullptr; auto f = [&](int const *_p) -> int const * { return CCc(_p).m_p; }; { int L = 0; p = f(&L); } fg_May(); (void)p; } // C|W const, a temporary of it
 // CHECK-MESSAGES-ON: :[[@LINE-1]]:123: warning: 'L' ends with its scope, but what refers to it is kept here in 'p', which is declared in a scope enclosing 'L'{{.*}}

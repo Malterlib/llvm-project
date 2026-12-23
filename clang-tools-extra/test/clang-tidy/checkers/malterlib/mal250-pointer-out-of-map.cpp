@@ -31,23 +31,28 @@ void w04(MG &_G) { CGr L; auto f = [](MG &o_G, CGr &_l) { o_G[1].m_pParent = &_l
 // CHECK-MESSAGES-ON: :[[@LINE-1]]:78: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that c{{.*}}
 void w05(MG &_G) { CGr L; CGr *q = &L; auto f = [](MG &o_G, CGr *&_q) { o_G[1].m_pParent = _q; }; f(_G, q); } // C|W a pointer to a local, by reference
 // CHECK-MESSAGES-ON: :[[@LINE-1]]:92: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that c{{.*}}
-// CHECK-MESSAGES-ON: :[[@LINE-2]]:92: warning: 'q' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that c{{.*}}
-void w06(MG &_G) { CGr L; CGr *q = &L; auto f = [](MG &o_G, CGr **_q) { o_G[1].m_pParent = *_q; }; f(_G, &q); } // C|C known (right: C|W) by its address
+void w06(MG &_G) { CGr L; CGr *q = &L; auto f = [](MG &o_G, CGr **_q) { o_G[1].m_pParent = *_q; }; f(_G, &q); } // C|W by its address
+// CHECK-MESSAGES-ON: :[[@LINE-1]]:92: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that c{{.*}}
 void w07() { auto f = [](CWs _w) { g_p = &_w.m_G[1]; }; f(CWs()); } // C|W its own copy
 // CHECK-MESSAGES-ON: :[[@LINE-1]]:42: warning: '_w' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that {{.*}}
 void w08() { CWs W; auto f = [](CWs *_p) { auto &g = _p->m_G[1]; g_p = &g; }; f(&W); } // C|W behind the pointer a local
 // CHECK-MESSAGES-ON: :[[@LINE-1]]:72: warning: 'W' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that c{{.*}}
 struct CVw { CGr const *m_p; }; inline CVw g_Vw; struct CVk { CGr const *m_p; CVk(DMibKeepsArgument CGr const &_r); CVk(CVk const &); CVk &operator = (CVk const &); }; void fg_KeepP(DMibKeepsArgument CGr *_p);
-void w09() { CGr L; auto f = [](CVw const &_v) { g_Vw = _v; }; f(CVw{&L}); } // C|C known (right: C|W) a view given
-void w10() { CGr L; CVw V{&L}; auto f = [](CVw const &_v) { g_Vw = _v; }; f(V); } // C|C known (right: C|W) a named view
-void w11() { CGr L; CVw V{&L}; auto f = [](CVw const &_v) { g_Vw.m_p = _v.m_p; }; f(V); } // C|C known (right: C|W) its pointer
+void w09() { CGr L; auto f = [](CVw const &_v) { g_Vw = _v; }; f(CVw{&L}); } // C|W a view given
+// CHECK-MESSAGES-ON: :[[@LINE-1]]:57: warning: 'L' ends with its scope, but what is kept here refers to it (given to a parameter declared DMibKeepsArgument, {{.*}}
+void w10() { CGr L; CVw V{&L}; auto f = [](CVw const &_v) { g_Vw = _v; }; f(V); } // C|W a named view
+// CHECK-MESSAGES-ON: :[[@LINE-1]]:68: warning: 'L' ends with its scope, but what is kept here refers to it (given to a parameter declared DMibKeepsArgument, {{.*}}
+void w11() { CGr L; CVw V{&L}; auto f = [](CVw const &_v) { g_Vw.m_p = _v.m_p; }; f(V); } // C|W its pointer
+// CHECK-MESSAGES-ON: :[[@LINE-1]]:72: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that c{{.*}}
 void w12() { CGr L; MP M; M[1] = &L; auto f = [](MP &o_M) { g_p = o_M[1]; }; f(M); } // C|C known (right: C|W) a pointer to a local in the map (a miss)
-void w13() { CGr L; CGr *A[2] = {&L, &L}; auto f = [](CGr *(&_a)[2]) { g_p = _a[1]; }; f(A); } // C|C known (right: C|W) an array of pointers
+void w13() { CGr L; CGr *A[2] = {&L, &L}; auto f = [](CGr *(&_a)[2]) { g_p = _a[1]; }; f(A); } // C|W an array of pointers
+// CHECK-MESSAGES-ON: :[[@LINE-1]]:78: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that c{{.*}}
 void w14() { CGr L; auto f = [](CGr *_p) { fg_KeepP(_p); }; f(&L); } // C|W given on
 // CHECK-MESSAGES-ON: :[[@LINE-1]]:53: warning: 'L' ends with its scope, but what is kept here refers to it (given to a parameter declared DMibKeepsArgument, {{.*}}
 void w15() { CGr L; CGr *q = &L; auto f = [&] { g_p = q; }; f(); } // C|W a captured pointer
 // CHECK-MESSAGES-ON: :[[@LINE-1]]:55: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that c{{.*}}
-void w16() { MG M; auto &r = M[1]; auto f = [&] { g_p = &r; }; f(); } // C|C known (right: C|W) a captured reference
+void w16() { MG M; auto &r = M[1]; auto f = [&] { g_p = &r; }; f(); } // C|W a captured reference
+// CHECK-MESSAGES-ON: :[[@LINE-1]]:57: warning: 'M' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that c{{.*}}
 void w17() { MG M; auto f = [](MG &o_M) { for (auto &r : o_M) g_p = &r; }; f(M); } // C|W an entry, ranged
 // CHECK-MESSAGES-ON: :[[@LINE-1]]:69: warning: 'M' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that c{{.*}}
 void a16() { MP M; auto f = [](MP &o_M) { fg_KeepP(o_M[1]); }; f(M); } // C|C given on

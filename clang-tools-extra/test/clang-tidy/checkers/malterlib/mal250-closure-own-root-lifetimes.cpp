@@ -38,7 +38,7 @@ void a16() { CD const *p = nullptr; auto l = [&](CD const &_d) { p = &_d; }; { C
 void a17() { CD const *p = nullptr; auto l = [&](CD const &_d) { p = &_d; }; CD K; l(K); { CD L; l(L); } g_n = p->m_V; } // W by the second call
 // CHECK-MESSAGES: :[[@LINE-1]]:70: warning: 'L' ends with its scope, but what refers to it is kept here in 'p', which is declared in a scope enclosing 'L'{{.*}}
 void a18() { CD const *p = nullptr; auto l = [&](CD const &_d) { p = &_d; }; l(CD()); g_n = p->m_V; } // W a temporary
-// CHECK-MESSAGES: :[[@LINE-1]]:70: warning: what is kept here in 'p' refers to a temporary, which ends with this full expression, and 'p' can be read afte{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:70: warning: a temporary made in this function ends with its full expression, but a view of it is kept here in 'p', which can be read after that; keep it only in what ends no later, o{{.*}}
 void a19() { CD L; auto l = [&]() -> CD const * { return &L; }; g_pc = l(); } // W
 // CHECK-MESSAGES: :[[@LINE-1]]:72: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that c{{.*}}
 void a20() { auto l = [&]() -> CD const & { CD L; CD const &r = L; return r; }; g_n = l().m_V; } // W

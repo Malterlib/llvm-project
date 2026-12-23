@@ -17,19 +17,16 @@ void a04() { T(CS1, o_S = fg_Env(_p); return o_S.f_GetStr();) } // C|C what a ca
 void a05() { T(CS1, return fg_NGB(_p);) } // C|C declared not to give it back
 void a06() { T(CSu, o_S = _p; return o_S.f_GetStr();) } // C|C a view that declares nothing: its own body is held to it
 void w01() { T(CSv, o_S = _p; return o_S.f_GetStr();) } // C|W a view that declares it
-// CHECK-MESSAGES-ON: :[[@LINE-1]]:14: warning: 'N' ends with its scope, but what refers to it is kept here in 'p', which is declared in a scope enclosing 'N'{{.*}}
-// CHECK-MESSAGES-ON: :[[@LINE-2]]:27: warning: '_p' is given by pointer to const, which callers trust not to be kept beyond the call, but what it designates {{.*}}
-// CHECK-MESSAGES-ON: :[[@LINE-3]]:38: warning: '_p' is given by pointer to const, which callers trust not to be kept beyond the call, but what it designates {{.*}}
+// CHECK-MESSAGES-ON: :[[@LINE-1]]:27: warning: 'N' ends with its scope, but what refers to it is kept here in 'S', which is declared in a scope enclosing 'N''s and can be read after 'N' ends; keep it only in what ends{{.*}}
 void w02() { T(CSv, CSv t(_p); return t.f_GetStr();) } // C|W a view made
 // CHECK-MESSAGES-ON: :[[@LINE-1]]:14: warning: 'N' ends with its scope, but what refers to it is kept here in 'p', which is declared in a scope enclosing 'N'{{.*}}
-// CHECK-MESSAGES-ON: :[[@LINE-2]]:39: warning: '_p' is given by pointer to const, which callers trust not to be kept beyond the call, but what it designates {{.*}}
-// CHECK-MESSAGES-ON: :[[@LINE-3]]:39: warning: 't' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that c{{.*}}
+// CHECK-MESSAGES-ON: :[[@LINE-2]]:32: warning: 't' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that c{{.*}}
 void w03() { T(TCOpt<char const *>, o_S.f_Set(_p); return o_S.f_Get();) } // C|W an optional: the pointer by reference
 // CHECK-MESSAGES-ON: :[[@LINE-1]]:14: warning: 'N' ends with its scope, but what refers to it is kept here in 'p', which is declared in a scope enclosing 'N'{{.*}}
 void w04() { T(CS1, return _p;) } // C|W itself
 // CHECK-MESSAGES-ON: :[[@LINE-1]]:14: warning: 'N' ends with its scope, but what refers to it is kept here in 'p', which is declared in a scope enclosing 'N'{{.*}}
-// CHECK-MESSAGES-ON: :[[@LINE-2]]:28: warning: '_p' is given by pointer to const, which callers trust not to be kept beyond the call, but what it designates {{.*}}
-void w05() { T(CS1, o_S = _p; return fg_Env(_p);) } // C|C by a call (known: right W)
+void w05() { T(CS1, o_S = _p; return fg_Env(_p);) } // C|W by a call
+// CHECK-MESSAGES-ON: :[[@LINE-1]]:14: warning: 'N' ends with its scope, but what refers to it is kept here in 'p', which is declared in a scope enclosing 'N'{{.*}}
 void w06() { M(CSm, o_S.f_Set(_p); return o_S.f_GetStr();) } // C|W changeable, into the object
 // CHECK-MESSAGES-ON: :[[@LINE-1]]:14: warning: 'L' ends with its scope, but what refers to it is kept here in 'p', which is declared in a scope enclosing 'L'{{.*}}
 void w07() { M(CSm, char *r; fg_FillM(&r, _p); return r;) } // C|W changeable, an out

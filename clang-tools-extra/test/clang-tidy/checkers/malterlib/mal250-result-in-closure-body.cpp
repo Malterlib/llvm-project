@@ -31,7 +31,8 @@ void a11() { CL L; N(TCVector<CSt> V; V.f_Insert(CSt::fs_Create([&] { g_n = L.m_
 void a12() { CL L; auto pT = CTh::fs_Start([&] { g_n = L.m_n; }, "A"); pT->f_Stop(); } // C no closure around
 void a13() { CL L; auto La = g_X.f_Create2([&] { g_n = L.m_n; }); La.f_Wait(); } // C
 void w01() { CL L; N(g_pT = CTh::fs_Start([&] { g_n = L.m_n; }, "A");) } // C|C known (right: C|W) into a global
-void w02() { TCUq<CTh> pT; { CL L; N(pT = CTh::fs_Start([&] { g_n = L.m_n; }, "A");) } pT->f_Stop(); } // C|C known (right: C|W) into a longer local
+void w02() { TCUq<CTh> pT; { CL L; N(pT = CTh::fs_Start([&] { g_n = L.m_n; }, "A");) } pT->f_Stop(); } // C|W into a longer local
+// CHECK-MESSAGES-ON: :[[@LINE-1]]:58: warning: 'L' ends with its scope, but what refers to it is kept here in 'pT', which is declared in a scope enclosing 'L{{.*}}
 void w03() { CL L; N(g_La = g_X.f_Create2([&] { g_n = L.m_n; });) } // C|C known (right: C|W)
 void w04() { CL L; N(g_St = CSt::fs_Create([&] { g_n = L.m_n; });) } // C|C known (right: C|W)
 void w05() { CL L; N(auto S = CSt::fs_Create([&] { g_n = L.m_n; }); g_St = S;) } // C|C known (right: C|W) by a local
@@ -39,7 +40,8 @@ void w06() { CL L; N(static auto S = CSt::fs_Create([&] { g_n = L.m_n; }); S.f_R
 void w07() { TCVector<FF> V; { CL L; N(V.f_Insert([&] { g_n = L.m_n; });) } V[0](); } // C|W a longer container
 // CHECK-MESSAGES-ON: :[[@LINE-1]]:52: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that c{{.*}}
 void c01() { CL L; auto f = [&] { g_n = L.m_n; }; N(auto pT = CTh::fs_StartT([&] { f(); }, "A"); pT->f_Stop();) } // C the real one: a static function, by a forwarding reference
-void c02() { CL L; N(CTh::fs_StartT([&] { g_n = L.m_n; }, "A")->f_Stop();) } // C a temporary
+void c02() { CL L; N(CTh::fs_StartT([&] { g_n = L.m_n; }, "A")->f_Stop();) } // C a temporary (known false: what is called on the result declares nothing, R252, R262)
+// CHECK-MESSAGES-ON: :[[@LINE-1]]:37: warning: 'L' ends with its scope, but what is kept here refers to it (given to a parameter declared DMibKeepsArgument, {{.*}}
 void c03() { CL L; N(auto La = g_X.f_CreateT([&] { g_n = L.m_n; }); La.f_Wait();) } // C a member function
 void c04() { CL L; N(auto S = CSt::fs_CreateT([&] { g_n = L.m_n; }); auto T = S; T.f_Run();) } // C into a later local
 void c05() { CL L; N({ auto La = g_X.f_CreateT([&] { g_n = L.m_n; }); La.f_Wait(); }) } // C in a block
@@ -54,6 +56,7 @@ void x01() { CL L; N(g_pT = CTh::fs_StartT([&] { g_n = L.m_n; }, "A");) } // C|W
 // CHECK-MESSAGES-ON: :[[@LINE-1]]:29: warning: 'L' ends with its scope, but what is kept here refers to it (given to a parameter declared DMibKeepsArgument, {{.*}}
 void x02() { TCUq<CTh> pT; { CL L; N(pT = CTh::fs_StartT([&] { g_n = L.m_n; }, "A");) } pT->f_Stop(); } // C|W into a longer local
 // CHECK-MESSAGES-ON: :[[@LINE-1]]:43: warning: 'L' ends with its scope, but what refers to it is kept here in 'pT', which is declared in a scope enclosing 'L{{.*}}
+// CHECK-MESSAGES-ON: :[[@LINE-2]]:59: warning: 'L' ends with its scope, but what refers to it is kept here in 'pT', which is declared in a scope enclosing 'L{{.*}}
 void x03() { CL L; N(g_La = g_X.f_CreateT([&] { g_n = L.m_n; });) } // C|W
 // CHECK-MESSAGES-ON: :[[@LINE-1]]:29: warning: 'L' ends with its scope, but what is kept here refers to it (given to a parameter declared DMibKeepsArgument, {{.*}}
 void x04() { CL L; N(auto S = CSt::fs_CreateT([&] { g_n = L.m_n; }); g_St = S;) } // C|W by a local

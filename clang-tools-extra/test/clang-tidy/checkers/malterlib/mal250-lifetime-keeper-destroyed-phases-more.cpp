@@ -117,7 +117,7 @@ void b13() { CLock L; XHm B = XHm(USE); } // W a copy of a temporary
 // CHECK-MESSAGES: :[[@LINE-1]]:35: warning: 'L' ends with its scope, but a view of it (its address, a re{{.*}}
 void c01() { CLock L; NOw::TCUniquePointer<XPo> p(new XPoD); p->f_Set(USE); } // W an owner of a derived class that writes one
 // CHECK-MESSAGES: :[[@LINE-1]]:71: warning: 'L' ends with its scope, but a view of it (its address, a re{{.*}}
-void c02() { CLock L; TCSharedPointer<XPo> p(new XPoD); p->f_Set(USE); } // W the same, shared (reported as on the pushed head until 7.2.1g: R248)
+void c02() { CLock L; TCSharedPointer<XPo> p(new XPoD); p->f_Set(USE); } // W the same, shared (reported as on the pushed head until the only-owner proof: R234)
 // CHECK-MESSAGES: :[[@LINE-1]]:66: warning: 'L' ends with its scope, but a view of it (its address, a re{{.*}}
 // CHECK-MESSAGES: :[[@LINE-2]]:66: warning: 'L' ends with its scope, but what is kept here refers to it (given to a parameter declared DMibKeepsArgument, {{.*}}
 void c03() { CLock L; XPoD B; XPo &r = B; r.f_Set(USE); } // W by a base reference

@@ -18,12 +18,12 @@ void w01() { [&] { B0 B; CLock L; B.f_Set(USE); }(); } // W on the spot
 // CHECK-MESSAGES: :[[@LINE-1]]:43: warning: 'L' ends with its scope, but a view of it (its address, a re{{.*}}
 void w02() { B0 B; auto l = [&] { CLock L; B.f_Set(USE); }; l(); } // W named, an outer holder
 // CHECK-MESSAGES: :[[@LINE-1]]:52: warning: 'L' ends with its scope, but a view of it (its address, a re{{.*}}
-// CHECK-MESSAGES: :[[@LINE-2]]:52: warning: 'L' ends with its scope, but what is kept here refers to it {{.*}}
+// CHECK-MESSAGES: :[[@LINE-2]]:52: warning: 'L' ends with its scope, but what refers to it is kept here in 'B', which is declared in a scope enclosing 'L''s and can be read after 'L' ends; keep it only in what ends{{.*}}
 void w03() { B0 B; [&] { CLock L; B.f_Cp(USE); }(); } // W a copy
 // CHECK-MESSAGES: :[[@LINE-1]]:42: warning: 'L' ends with its scope, but a view of it (its address, a re{{.*}}
 void w04() { B0 B; auto l = [&](CLock L) { B.f_Set(USE); }; l(CLock()); } // W a parameter
 // CHECK-MESSAGES: :[[@LINE-1]]:52: warning: 'L' ends with its scope, but a view of it (its address, a re{{.*}}
-// CHECK-MESSAGES: :[[@LINE-2]]:52: warning: 'L' ends with its scope, but what is kept here refers to it {{.*}}
+// CHECK-MESSAGES: :[[@LINE-2]]:52: warning: 'L' ends with its scope, but what refers to it is kept here in 'B', which is declared in a scope enclosing 'L''s and can be read after 'L' ends; keep it only in what ends{{.*}}
 void w05() { [&] { CLock L; g_B.f_Set(USE); }(); } // W a global holder
 // CHECK-MESSAGES: :[[@LINE-1]]:39: warning: 'L' ends with its scope, but a view of it (its address, a re{{.*}}
 // CHECK-MESSAGES: :[[@LINE-2]]:39: warning: 'L' ends with its scope, but what is kept here refers to it {{.*}}

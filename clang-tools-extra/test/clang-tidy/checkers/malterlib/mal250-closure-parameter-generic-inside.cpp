@@ -14,13 +14,11 @@ void g03() { int *p = nullptr; auto f = [&](int *_p) -> int * { struct S { int *
 void g04() { int *p = nullptr; auto f = [&](int *_p) -> int * { auto g = [&](auto _v) { decltype(_v) m(_p, 2); (void)m; }; g(CHold(nullptr, 1)); return _p; }; { int L = 0; p = f(&L); } fg_Use(p); } // C|W paren list, pointer, made
 // CHECK-MESSAGES-ON: :[[@LINE-1]]:177: warning: 'L' ends with its scope, but what refers to it is kept here in 'p', which is declared in a scope enclosing 'L'{{.*}}
 void g05() { int *p = nullptr; auto f = [&](int *_p) -> int * { auto g = [&](auto _v) { decltype(_v) m(_p, 2); (void)m; }; (void)g; return _p; }; { int L = 0; p = f(&L); } fg_Use(p); } // C|W paren list, pointer, not made
-// CHECK-MESSAGES-ON: :[[@LINE-1]]:75: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that c{{.*}}
-// CHECK-MESSAGES-ON: :[[@LINE-2]]:75: warning: '_p' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that {{.*}}
-// CHECK-MESSAGES-ON: :[[@LINE-3]]:164: warning: 'L' ends with its scope, but what refers to it is kept here in 'p', which is declared in a scope enclosing 'L'{{.*}}
+// CHECK-MESSAGES-ON: :[[@LINE-1]]:75: warning: '_p' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that captures it) is kept here (stored where it can be read after{{.*}}
+// CHECK-MESSAGES-ON: :[[@LINE-2]]:164: warning: 'L' ends with its scope, but what refers to it is kept here in 'p', which is declared in a scope enclosing 'L'{{.*}}
 void g06() { int *p = nullptr; auto f = [&](int *_p) -> int * { struct S { int *m_x; };  auto g = [&](auto _v) { decltype(_v) m(_p, 2); (void)m; }; auto t = [&]<typename T>(T _v) { g(_v); }; t(CHold(nullptr, 1)); return _p; }; { int L = 0; p = f(&L); } fg_Use(p); } // C|W paren list, pointer, member
-// CHECK-MESSAGES-ON: :[[@LINE-1]]:100: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that c{{.*}}
-// CHECK-MESSAGES-ON: :[[@LINE-2]]:100: warning: '_p' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that {{.*}}
-// CHECK-MESSAGES-ON: :[[@LINE-3]]:245: warning: 'L' ends with its scope, but what refers to it is kept here in 'p', which is declared in a scope enclosing 'L'{{.*}}
+// CHECK-MESSAGES-ON: :[[@LINE-1]]:182: warning: a temporary made in this function ends with its full expression, but a view of it is kept here in '_v', which {{.*}}
+// CHECK-MESSAGES-ON: :[[@LINE-2]]:245: warning: 'L' ends with its scope, but what refers to it is kept here in 'p', which is declared in a scope enclosing 'L'{{.*}}
 void g07() { int *p = nullptr; auto f = [&](int *_p) -> int * { auto g = [&](auto _v) { decltype(_v) m{1, 2}; (void)m; }; g(CTwo(3, 4)); return _p; }; { int L = 0; p = f(&L); } fg_Use(p); } // C|W init list, made
 // CHECK-MESSAGES-ON: :[[@LINE-1]]:169: warning: 'L' ends with its scope, but what refers to it is kept here in 'p', which is declared in a scope enclosing 'L'{{.*}}
 void g08() { int *p = nullptr; auto f = [&](int *_p) -> int * { auto g = [&](auto _v) { decltype(_v) m{1, 2}; (void)m; }; (void)g; return _p; }; { int L = 0; p = f(&L); } fg_Use(p); } // C|W init list, not made
@@ -30,53 +28,39 @@ void g09() { int *p = nullptr; auto f = [&](int *_p) -> int * { struct S { int *
 void g10() { int *p = nullptr; auto f = [&](int *_p) -> int * { auto g = [&](auto _v) { auto m = decltype(_v)(_p, 2); (void)m; }; g(CHold(nullptr, 1)); return _p; }; { int L = 0; p = f(&L); } fg_Use(p); } // C|W unresolved construct, made
 // CHECK-MESSAGES-ON: :[[@LINE-1]]:184: warning: 'L' ends with its scope, but what refers to it is kept here in 'p', which is declared in a scope enclosing 'L'{{.*}}
 void g11() { int *p = nullptr; auto f = [&](int *_p) -> int * { auto g = [&](auto _v) { auto m = decltype(_v)(_p, 2); (void)m; }; (void)g; return _p; }; { int L = 0; p = f(&L); } fg_Use(p); } // C|W unresolved construct, not made
-// CHECK-MESSAGES-ON: :[[@LINE-1]]:75: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that c{{.*}}
-// CHECK-MESSAGES-ON: :[[@LINE-2]]:75: warning: '_p' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that {{.*}}
-// CHECK-MESSAGES-ON: :[[@LINE-3]]:171: warning: 'L' ends with its scope, but what refers to it is kept here in 'p', which is declared in a scope enclosing 'L'{{.*}}
+// CHECK-MESSAGES-ON: :[[@LINE-1]]:75: warning: '_p' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that captures it) is kept here (stored where it can be read after{{.*}}
+// CHECK-MESSAGES-ON: :[[@LINE-2]]:171: warning: 'L' ends with its scope, but what refers to it is kept here in 'p', which is declared in a scope enclosing 'L'{{.*}}
 void g12() { int *p = nullptr; auto f = [&](int *_p) -> int * { struct S { int *m_x; };  auto g = [&](auto _v) { auto m = decltype(_v)(_p, 2); (void)m; }; auto t = [&]<typename T>(T _v) { g(_v); }; t(CHold(nullptr, 1)); return _p; }; { int L = 0; p = f(&L); } fg_Use(p); } // C|W unresolved construct, member
-// CHECK-MESSAGES-ON: :[[@LINE-1]]:100: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that c{{.*}}
-// CHECK-MESSAGES-ON: :[[@LINE-2]]:100: warning: '_p' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that {{.*}}
-// CHECK-MESSAGES-ON: :[[@LINE-3]]:252: warning: 'L' ends with its scope, but what refers to it is kept here in 'p', which is declared in a scope enclosing 'L'{{.*}}
+// CHECK-MESSAGES-ON: :[[@LINE-1]]:189: warning: a temporary made in this function ends with its full expression, but a view of it is kept here in '_v', which {{.*}}
+// CHECK-MESSAGES-ON: :[[@LINE-2]]:252: warning: 'L' ends with its scope, but what refers to it is kept here in 'p', which is declared in a scope enclosing 'L'{{.*}}
 void g13() { int *p = nullptr; auto f = [&](int *_p) -> int * { auto g = [&](auto _v) { fg_Over(_v); fg_Over(_p); }; g(1); return _p; }; { int L = 0; p = f(&L); } fg_Use(p); } // C|W unresolved lookup, made
 // CHECK-MESSAGES-ON: :[[@LINE-1]]:155: warning: 'L' ends with its scope, but what refers to it is kept here in 'p', which is declared in a scope enclosing 'L'{{.*}}
 void g14() { int *p = nullptr; auto f = [&](int *_p) -> int * { auto g = [&](auto _v) { fg_Over(_v); fg_Over(_p); }; (void)g; return _p; }; { int L = 0; p = f(&L); } fg_Use(p); } // C|W unresolved lookup, not made
-// CHECK-MESSAGES-ON: :[[@LINE-1]]:75: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that c{{.*}}
-// CHECK-MESSAGES-ON: :[[@LINE-2]]:75: warning: '_p' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that {{.*}}
-// CHECK-MESSAGES-ON: :[[@LINE-3]]:158: warning: 'L' ends with its scope, but what refers to it is kept here in 'p', which is declared in a scope enclosing 'L'{{.*}}
+// CHECK-MESSAGES-ON: :[[@LINE-1]]:75: warning: '_p' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that captures it) is kept here (stored where it can be read after{{.*}}
+// CHECK-MESSAGES-ON: :[[@LINE-2]]:158: warning: 'L' ends with its scope, but what refers to it is kept here in 'p', which is declared in a scope enclosing 'L'{{.*}}
 void g15() { int *p = nullptr; auto f = [&](int *_p) -> int * { struct S { int *m_x; };  auto g = [&](auto _v) { fg_Over(_v); fg_Over(_p); }; auto t = [&]<typename T>(T _v) { g(_v); }; t(1); return _p; }; { int L = 0; p = f(&L); } fg_Use(p); } // C|W unresolved lookup, member
-// CHECK-MESSAGES-ON: :[[@LINE-1]]:100: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that c{{.*}}
-// CHECK-MESSAGES-ON: :[[@LINE-2]]:100: warning: '_p' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that {{.*}}
-// CHECK-MESSAGES-ON: :[[@LINE-3]]:223: warning: 'L' ends with its scope, but what refers to it is kept here in 'p', which is declared in a scope enclosing 'L'{{.*}}
+// CHECK-MESSAGES-ON: :[[@LINE-1]]:223: warning: 'L' ends with its scope, but what refers to it is kept here in 'p', which is declared in a scope enclosing 'L'{{.*}}
 void g16() { int *p = nullptr; auto f = [&](int *_p) -> int * { auto g = [&](auto _v) { (void)_v.m_n; _v.f_Do(_p); }; g(CMem()); return _p; }; { int L = 0; p = f(&L); } fg_Use(p); } // C|W dependent member, made
 // CHECK-MESSAGES-ON: :[[@LINE-1]]:161: warning: 'L' ends with its scope, but what refers to it is kept here in 'p', which is declared in a scope enclosing 'L'{{.*}}
 void g17() { int *p = nullptr; auto f = [&](int *_p) -> int * { auto g = [&](auto _v) { (void)_v.m_n; _v.f_Do(_p); }; (void)g; return _p; }; { int L = 0; p = f(&L); } fg_Use(p); } // C|W dependent member, not made
-// CHECK-MESSAGES-ON: :[[@LINE-1]]:75: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that c{{.*}}
-// CHECK-MESSAGES-ON: :[[@LINE-2]]:75: warning: '_p' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that {{.*}}
-// CHECK-MESSAGES-ON: :[[@LINE-3]]:159: warning: 'L' ends with its scope, but what refers to it is kept here in 'p', which is declared in a scope enclosing 'L'{{.*}}
+// CHECK-MESSAGES-ON: :[[@LINE-1]]:75: warning: '_p' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that captures it) is kept here (stored where it can be read after{{.*}}
+// CHECK-MESSAGES-ON: :[[@LINE-2]]:159: warning: 'L' ends with its scope, but what refers to it is kept here in 'p', which is declared in a scope enclosing 'L'{{.*}}
 void g18() { int *p = nullptr; auto f = [&](int *_p) -> int * { struct S { int *m_x; };  auto g = [&](auto _v) { (void)_v.m_n; _v.f_Do(_p); }; auto t = [&]<typename T>(T _v) { g(_v); }; t(CMem()); return _p; }; { int L = 0; p = f(&L); } fg_Use(p); } // C|W dependent member, member
-// CHECK-MESSAGES-ON: :[[@LINE-1]]:100: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that c{{.*}}
-// CHECK-MESSAGES-ON: :[[@LINE-2]]:100: warning: '_p' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that {{.*}}
-// CHECK-MESSAGES-ON: :[[@LINE-3]]:229: warning: 'L' ends with its scope, but what refers to it is kept here in 'p', which is declared in a scope enclosing 'L'{{.*}}
+// CHECK-MESSAGES-ON: :[[@LINE-1]]:229: warning: 'L' ends with its scope, but what refers to it is kept here in 'p', which is declared in a scope enclosing 'L'{{.*}}
 void g19() { int *p = nullptr; auto f = [&](int *_p) -> int * { auto g = [&](auto _v) { _v.template f_T<int>(_p); }; g(CMem()); return _p; }; { int L = 0; p = f(&L); } fg_Use(p); } // C|W dependent member template, made
 // CHECK-MESSAGES-ON: :[[@LINE-1]]:160: warning: 'L' ends with its scope, but what refers to it is kept here in 'p', which is declared in a scope enclosing 'L'{{.*}}
 void g20() { int *p = nullptr; auto f = [&](int *_p) -> int * { auto g = [&](auto _v) { _v.template f_T<int>(_p); }; (void)g; return _p; }; { int L = 0; p = f(&L); } fg_Use(p); } // C|W dependent member template, not made
-// CHECK-MESSAGES-ON: :[[@LINE-1]]:75: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that c{{.*}}
-// CHECK-MESSAGES-ON: :[[@LINE-2]]:75: warning: '_p' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that {{.*}}
-// CHECK-MESSAGES-ON: :[[@LINE-3]]:158: warning: 'L' ends with its scope, but what refers to it is kept here in 'p', which is declared in a scope enclosing 'L'{{.*}}
+// CHECK-MESSAGES-ON: :[[@LINE-1]]:75: warning: '_p' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that captures it) is kept here (stored where it can be read after{{.*}}
+// CHECK-MESSAGES-ON: :[[@LINE-2]]:158: warning: 'L' ends with its scope, but what refers to it is kept here in 'p', which is declared in a scope enclosing 'L'{{.*}}
 void g21() { int *p = nullptr; auto f = [&](int *_p) -> int * { struct S { int *m_x; };  auto g = [&](auto _v) { _v.template f_T<int>(_p); }; auto t = [&]<typename T>(T _v) { g(_v); }; t(CMem()); return _p; }; { int L = 0; p = f(&L); } fg_Use(p); } // C|W dependent member template, member
-// CHECK-MESSAGES-ON: :[[@LINE-1]]:100: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that c{{.*}}
-// CHECK-MESSAGES-ON: :[[@LINE-2]]:100: warning: '_p' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that {{.*}}
-// CHECK-MESSAGES-ON: :[[@LINE-3]]:228: warning: 'L' ends with its scope, but what refers to it is kept here in 'p', which is declared in a scope enclosing 'L'{{.*}}
+// CHECK-MESSAGES-ON: :[[@LINE-1]]:228: warning: 'L' ends with its scope, but what refers to it is kept here in 'p', which is declared in a scope enclosing 'L'{{.*}}
 void g22() { int *p = nullptr; auto f = [&](int *_p) -> int * { auto g = [&](auto _v) { [&](auto ..._a) { (fg_Over(_a), ...); return sizeof...(_a); }(_v, _p); }; g(1); return _p; }; { int L = 0; p = f(&L); } fg_Use(p); } // C|W pack, made
 // CHECK-MESSAGES-ON: :[[@LINE-1]]:200: warning: 'L' ends with its scope, but what refers to it is kept here in 'p', which is declared in a scope enclosing 'L'{{.*}}
 void g23() { int *p = nullptr; auto f = [&](int *_p) -> int * { auto g = [&](auto _v) { [&](auto ..._a) { (fg_Over(_a), ...); return sizeof...(_a); }(_v, _p); }; (void)g; return _p; }; { int L = 0; p = f(&L); } fg_Use(p); } // C|W pack, not made
-// CHECK-MESSAGES-ON: :[[@LINE-1]]:75: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that c{{.*}}
-// CHECK-MESSAGES-ON: :[[@LINE-2]]:75: warning: '_p' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that {{.*}}
-// CHECK-MESSAGES-ON: :[[@LINE-3]]:203: warning: 'L' ends with its scope, but what refers to it is kept here in 'p', which is declared in a scope enclosing 'L'{{.*}}
+// CHECK-MESSAGES-ON: :[[@LINE-1]]:75: warning: '_p' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that captures it) is kept here (stored where it can be read after{{.*}}
+// CHECK-MESSAGES-ON: :[[@LINE-2]]:203: warning: 'L' ends with its scope, but what refers to it is kept here in 'p', which is declared in a scope enclosing 'L'{{.*}}
 void g24() { int *p = nullptr; auto f = [&](int *_p) -> int * { struct S { int *m_x; };  auto g = [&](auto _v) { [&](auto ..._a) { (fg_Over(_a), ...); return sizeof...(_a); }(_v, _p); }; auto t = [&]<typename T>(T _v) { g(_v); }; t(1); return _p; }; { int L = 0; p = f(&L); } fg_Use(p); } // C|W pack, member
-// CHECK-MESSAGES-ON: :[[@LINE-1]]:100: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that c{{.*}}
-// CHECK-MESSAGES-ON: :[[@LINE-2]]:100: warning: '_p' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that {{.*}}
-// CHECK-MESSAGES-ON: :[[@LINE-3]]:268: warning: 'L' ends with its scope, but what refers to it is kept here in 'p', which is declared in a scope enclosing 'L'{{.*}}
+// CHECK-MESSAGES-ON: :[[@LINE-1]]:268: warning: 'L' ends with its scope, but what refers to it is kept here in 'p', which is declared in a scope enclosing 'L'{{.*}}
 void g25() { int *p = nullptr; auto f = [&](int *_p) -> int * { auto g = [&](auto _v) { [&](auto ..._a) { return (... + _a); }(_v, 1); }; g(1); return _p; }; { int L = 0; p = f(&L); } fg_Use(p); } // C|W fold, made
 // CHECK-MESSAGES-ON: :[[@LINE-1]]:176: warning: 'L' ends with its scope, but what refers to it is kept here in 'p', which is declared in a scope enclosing 'L'{{.*}}
 void g26() { int *p = nullptr; auto f = [&](int *_p) -> int * { auto g = [&](auto _v) { [&](auto ..._a) { return (... + _a); }(_v, 1); }; (void)g; return _p; }; { int L = 0; p = f(&L); } fg_Use(p); } // C|W fold, not made
@@ -84,27 +68,23 @@ void g26() { int *p = nullptr; auto f = [&](int *_p) -> int * { auto g = [&](aut
 void g27() { int *p = nullptr; auto f = [&](int *_p) -> int * { struct S { int *m_x; };  auto g = [&](auto _v) { [&](auto ..._a) { return (... + _a); }(_v, 1); }; auto t = [&]<typename T>(T _v) { g(_v); }; t(1); return _p; }; { int L = 0; p = f(&L); } fg_Use(p); } // C|W fold, member
 // CHECK-MESSAGES-ON: :[[@LINE-1]]:244: warning: 'L' ends with its scope, but what refers to it is kept here in 'p', which is declared in a scope enclosing 'L'{{.*}}
 void g28() { int *p = nullptr; auto f = [&](int *_p) -> int * { auto g = [&](auto _v) { auto h = [&](auto _w) -> decltype(auto) { return (_w); }; h(_p); h(_v); }; g(1); return _p; }; { int L = 0; p = f(&L); } fg_Use(p); } // C|W decltype(auto), made
-// CHECK-MESSAGES-ON: :[[@LINE-1]]:138: warning: '_w' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that {{.*}}
-// CHECK-MESSAGES-ON: :[[@LINE-2]]:201: warning: 'L' ends with its scope, but what refers to it is kept here in 'p', which is declared in a scope enclosing 'L'{{.*}}
+// CHECK-MESSAGES-ON: :[[@LINE-1]]:131: warning: '_w' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that {{.*}}
+// CHECK-MESSAGES-ON: :[[@LINE-2]]:138: warning: '_w' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that {{.*}}
+// CHECK-MESSAGES-ON: :[[@LINE-3]]:201: warning: 'L' ends with its scope, but what refers to it is kept here in 'p', which is declared in a scope enclosing 'L'{{.*}}
 void g29() { int *p = nullptr; auto f = [&](int *_p) -> int * { auto g = [&](auto _v) { auto h = [&](auto _w) -> decltype(auto) { return (_w); }; h(_p); h(_v); }; (void)g; return _p; }; { int L = 0; p = f(&L); } fg_Use(p); } // C|W decltype(auto), not made
-// CHECK-MESSAGES-ON: :[[@LINE-1]]:75: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that c{{.*}}
-// CHECK-MESSAGES-ON: :[[@LINE-2]]:75: warning: '_p' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that {{.*}}
-// CHECK-MESSAGES-ON: :[[@LINE-3]]:204: warning: 'L' ends with its scope, but what refers to it is kept here in 'p', which is declared in a scope enclosing 'L'{{.*}}
+// CHECK-MESSAGES-ON: :[[@LINE-1]]:75: warning: '_p' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that captures it) is kept here (stored where it can be read after{{.*}}
+// CHECK-MESSAGES-ON: :[[@LINE-2]]:204: warning: 'L' ends with its scope, but what refers to it is kept here in 'p', which is declared in a scope enclosing 'L'{{.*}}
 void g30() { int *p = nullptr; auto f = [&](int *_p) -> int * { struct S { int *m_x; };  auto g = [&](auto _v) { auto h = [&](auto _w) -> decltype(auto) { return (_w); }; h(_p); h(_v); }; auto t = [&]<typename T>(T _v) { g(_v); }; t(1); return _p; }; { int L = 0; p = f(&L); } fg_Use(p); } // C|W decltype(auto), member
-// CHECK-MESSAGES-ON: :[[@LINE-1]]:100: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that c{{.*}}
-// CHECK-MESSAGES-ON: :[[@LINE-2]]:100: warning: '_p' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that {{.*}}
-// CHECK-MESSAGES-ON: :[[@LINE-3]]:163: warning: '_w' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that {{.*}}
-// CHECK-MESSAGES-ON: :[[@LINE-4]]:269: warning: 'L' ends with its scope, but what refers to it is kept here in 'p', which is declared in a scope enclosing 'L'{{.*}}
+// CHECK-MESSAGES-ON: :[[@LINE-1]]:156: warning: '_w' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that {{.*}}
+// CHECK-MESSAGES-ON: :[[@LINE-2]]:163: warning: '_w' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that {{.*}}
+// CHECK-MESSAGES-ON: :[[@LINE-3]]:269: warning: 'L' ends with its scope, but what refers to it is kept here in 'p', which is declared in a scope enclosing 'L'{{.*}}
 void g31() { int *p = nullptr; auto f = [&](int *_p) -> int * { auto g = [&](auto _v) { fg_Call(fg_Over, _v); fg_CallP(fg_OverP, _p); }; g(1); return _p; }; { int L = 0; p = f(&L); } fg_Use(p); } // C|W overloaded name, made
 // CHECK-MESSAGES-ON: :[[@LINE-1]]:175: warning: 'L' ends with its scope, but what refers to it is kept here in 'p', which is declared in a scope enclosing 'L'{{.*}}
 void g32() { int *p = nullptr; auto f = [&](int *_p) -> int * { auto g = [&](auto _v) { fg_Call(fg_Over, _v); fg_CallP(fg_OverP, _p); }; (void)g; return _p; }; { int L = 0; p = f(&L); } fg_Use(p); } // C|W overloaded name, not made
-// CHECK-MESSAGES-ON: :[[@LINE-1]]:75: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that c{{.*}}
-// CHECK-MESSAGES-ON: :[[@LINE-2]]:75: warning: '_p' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that {{.*}}
-// CHECK-MESSAGES-ON: :[[@LINE-3]]:178: warning: 'L' ends with its scope, but what refers to it is kept here in 'p', which is declared in a scope enclosing 'L'{{.*}}
+// CHECK-MESSAGES-ON: :[[@LINE-1]]:75: warning: '_p' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that captures it) is kept here (stored where it can be read after{{.*}}
+// CHECK-MESSAGES-ON: :[[@LINE-2]]:178: warning: 'L' ends with its scope, but what refers to it is kept here in 'p', which is declared in a scope enclosing 'L'{{.*}}
 void g33() { int *p = nullptr; auto f = [&](int *_p) -> int * { struct S { int *m_x; };  auto g = [&](auto _v) { fg_Call(fg_Over, _v); fg_CallP(fg_OverP, _p); }; auto t = [&]<typename T>(T _v) { g(_v); }; t(1); return _p; }; { int L = 0; p = f(&L); } fg_Use(p); } // C|W overloaded name, member
-// CHECK-MESSAGES-ON: :[[@LINE-1]]:100: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that c{{.*}}
-// CHECK-MESSAGES-ON: :[[@LINE-2]]:100: warning: '_p' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that {{.*}}
-// CHECK-MESSAGES-ON: :[[@LINE-3]]:243: warning: 'L' ends with its scope, but what refers to it is kept here in 'p', which is declared in a scope enclosing 'L'{{.*}}
+// CHECK-MESSAGES-ON: :[[@LINE-1]]:243: warning: 'L' ends with its scope, but what refers to it is kept here in 'p', which is declared in a scope enclosing 'L'{{.*}}
 void g34() { int *p = nullptr; auto f = [&](int *_p) -> int * { auto g = [&](auto _v) { if constexpr (requires { _v.nothing; }) fg_Over(_v.nothing); }; g(1); return _p; }; { int L = 0; p = f(&L); } fg_Use(p); } // C|W requires, made
 // CHECK-MESSAGES-ON: :[[@LINE-1]]:190: warning: 'L' ends with its scope, but what refers to it is kept here in 'p', which is declared in a scope enclosing 'L'{{.*}}
 void g35() { int *p = nullptr; auto f = [&](int *_p) -> int * { auto g = [&](auto _v) { if constexpr (requires { _v.nothing; }) fg_Over(_v.nothing); }; (void)g; return _p; }; { int L = 0; p = f(&L); } fg_Use(p); } // C|W requires, not made
@@ -144,13 +124,10 @@ void g51() { int *p = nullptr; auto f = [&](int *_p) -> int * { struct S { int *
 void g52() { int *p = nullptr; auto f = [&](int *_p) -> int * { auto g = [&](auto _v) { auto h = [&](auto _w) { decltype(_w) m(_p); (void)m; }; h(_p); (void)_v; }; g(1); return _p; }; { int L = 0; p = f(&L); } fg_Use(p); } // C|W nested generic, made
 // CHECK-MESSAGES-ON: :[[@LINE-1]]:202: warning: 'L' ends with its scope, but what refers to it is kept here in 'p', which is declared in a scope enclosing 'L'{{.*}}
 void g53() { int *p = nullptr; auto f = [&](int *_p) -> int * { auto g = [&](auto _v) { auto h = [&](auto _w) { decltype(_w) m(_p); (void)m; }; h(_p); (void)_v; }; (void)g; return _p; }; { int L = 0; p = f(&L); } fg_Use(p); } // C|W nested generic, not made
-// CHECK-MESSAGES-ON: :[[@LINE-1]]:75: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that c{{.*}}
-// CHECK-MESSAGES-ON: :[[@LINE-2]]:75: warning: '_p' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that {{.*}}
-// CHECK-MESSAGES-ON: :[[@LINE-3]]:205: warning: 'L' ends with its scope, but what refers to it is kept here in 'p', which is declared in a scope enclosing 'L'{{.*}}
+// CHECK-MESSAGES-ON: :[[@LINE-1]]:75: warning: '_p' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that captures it) is kept here (stored where it can be read after{{.*}}
+// CHECK-MESSAGES-ON: :[[@LINE-2]]:205: warning: 'L' ends with its scope, but what refers to it is kept here in 'p', which is declared in a scope enclosing 'L'{{.*}}
 void g54() { int *p = nullptr; auto f = [&](int *_p) -> int * { struct S { int *m_x; };  auto g = [&](auto _v) { auto h = [&](auto _w) { decltype(_w) m(_p); (void)m; }; h(_p); (void)_v; }; auto t = [&]<typename T>(T _v) { g(_v); }; t(1); return _p; }; { int L = 0; p = f(&L); } fg_Use(p); } // C|W nested generic, member
-// CHECK-MESSAGES-ON: :[[@LINE-1]]:100: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that c{{.*}}
-// CHECK-MESSAGES-ON: :[[@LINE-2]]:100: warning: '_p' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that {{.*}}
-// CHECK-MESSAGES-ON: :[[@LINE-3]]:270: warning: 'L' ends with its scope, but what refers to it is kept here in 'p', which is declared in a scope enclosing 'L'{{.*}}
+// CHECK-MESSAGES-ON: :[[@LINE-1]]:270: warning: 'L' ends with its scope, but what refers to it is kept here in 'p', which is declared in a scope enclosing 'L'{{.*}}
 void g55() { int *p = nullptr; auto f = [&](int *_p) -> int * { auto g = [&](auto _v) { for (auto e : _v) (void)e; }; g(CArr()); return _p; }; { int L = 0; p = f(&L); } fg_Use(p); } // C|W dependent for, made
 // CHECK-MESSAGES-ON: :[[@LINE-1]]:161: warning: 'L' ends with its scope, but what refers to it is kept here in 'p', which is declared in a scope enclosing 'L'{{.*}}
 void g56() { int *p = nullptr; auto f = [&](int *_p) -> int * { auto g = [&](auto _v) { for (auto e : _v) (void)e; }; (void)g; return _p; }; { int L = 0; p = f(&L); } fg_Use(p); } // C|W dependent for, not made
@@ -184,13 +161,10 @@ void g69() { int *p = nullptr; auto f = [&](int *_p) -> int * { struct S { int *
 void g70() { int *p = nullptr; auto f = [&](int *_p) -> int * { auto g = [&](auto _v) { (void)(_v, _p); }; g(1); return _p; }; { int L = 0; p = f(&L); } fg_Use(p); } // C|W comma, made
 // CHECK-MESSAGES-ON: :[[@LINE-1]]:145: warning: 'L' ends with its scope, but what refers to it is kept here in 'p', which is declared in a scope enclosing 'L'{{.*}}
 void g71() { int *p = nullptr; auto f = [&](int *_p) -> int * { auto g = [&](auto _v) { (void)(_v, _p); }; (void)g; return _p; }; { int L = 0; p = f(&L); } fg_Use(p); } // C|W comma, not made
-// CHECK-MESSAGES-ON: :[[@LINE-1]]:75: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that c{{.*}}
-// CHECK-MESSAGES-ON: :[[@LINE-2]]:75: warning: '_p' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that {{.*}}
-// CHECK-MESSAGES-ON: :[[@LINE-3]]:148: warning: 'L' ends with its scope, but what refers to it is kept here in 'p', which is declared in a scope enclosing 'L'{{.*}}
+// CHECK-MESSAGES-ON: :[[@LINE-1]]:75: warning: '_p' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that captures it) is kept here (stored where it can be read after{{.*}}
+// CHECK-MESSAGES-ON: :[[@LINE-2]]:148: warning: 'L' ends with its scope, but what refers to it is kept here in 'p', which is declared in a scope enclosing 'L'{{.*}}
 void g72() { int *p = nullptr; auto f = [&](int *_p) -> int * { struct S { int *m_x; };  auto g = [&](auto _v) { (void)(_v, _p); }; auto t = [&]<typename T>(T _v) { g(_v); }; t(1); return _p; }; { int L = 0; p = f(&L); } fg_Use(p); } // C|W comma, member
-// CHECK-MESSAGES-ON: :[[@LINE-1]]:100: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that c{{.*}}
-// CHECK-MESSAGES-ON: :[[@LINE-2]]:100: warning: '_p' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that {{.*}}
-// CHECK-MESSAGES-ON: :[[@LINE-3]]:213: warning: 'L' ends with its scope, but what refers to it is kept here in 'p', which is declared in a scope enclosing 'L'{{.*}}
+// CHECK-MESSAGES-ON: :[[@LINE-1]]:213: warning: 'L' ends with its scope, but what refers to it is kept here in 'p', which is declared in a scope enclosing 'L'{{.*}}
 struct CT00 { int *_p; template <typename T> void f(T _v) { decltype(_v) m(1, 2); (void)m; } }; void h00() { int *p = nullptr; auto f = [&](int *_p) -> int * { CT00 c{_p}; c.f(CTwo(3, 4)); return c._p; }; { int L = 0; p = f(&L); } fg_Use(p); } // C|W paren list, a member template
 // CHECK-MESSAGES-ON: :[[@LINE-1]]:223: warning: 'L' ends with its scope, but what refers to it is kept here in 'p', which is declared in a scope enclosing 'L'{{.*}}
 struct CT01 { int *_p; template <typename T> void f(T _v) { decltype(_v) m(_p, 2); (void)m; } }; void h01() { int *p = nullptr; auto f = [&](int *_p) -> int * { CT01 c{_p}; c.f(CHold(nullptr, 1)); return c._p; }; { int L = 0; p = f(&L); } fg_Use(p); } // C|W paren list, pointer, a member template

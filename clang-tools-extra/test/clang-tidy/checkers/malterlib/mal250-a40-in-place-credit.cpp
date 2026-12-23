@@ -81,6 +81,7 @@ namespace NInPlaceCredit
 		CMade()
 			: m_i(({ CE *pEntry = nullptr; fg_Visit(1, [&](int) { pEntry = mp_pLate; mp_pCurrent = pEntry; }); 0; })) // W
 // CHECK-MESSAGES-NEW: :[[@LINE-1]]:48: warning: 'mp_pLate' is declared to point to an entry of 'mp_List' (DMibActorEntriesOf), but is read{{.*}}
+// CHECK-MESSAGES-NEW: :[[@LINE-2]]:91: warning: 'mp_pCurrent' is declared to point to an entry of 'mp_List' (DMibActorEntriesOf), but what is given to it here{{.*}}
 		{
 		}
 	};

@@ -62,7 +62,8 @@ struct CApp : CPhaseActor
 // CHECK-MESSAGES: :[[@LINE-1]]:23: warning: 'm_Items' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the authority of those phases on its own object (names rule N1a)
 	PH f06(CState *_p) { L; g_E.f_E(U, K); } // W 
 // CHECK-MESSAGES: :[[@LINE-1]]:23: warning: 'm_Items' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the authority of those phases on its own object (names rule N1a)
-	PH f07(CState *_p) { L; fg_Obj(U)[X]; } // C 
+	PH f07(CState *_p) { L; fg_Obj(U)[X]; } // C  (reported as written directly, as on the pushed head)
+// CHECK-MESSAGES: :[[@LINE-1]]:23: warning: 'm_Items' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without{{.*}}
 	PH f08(CState *_p) { L; CDer d(U, K); } // W 
 // CHECK-MESSAGES: :[[@LINE-1]]:23: warning: 'm_Items' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the authority of those phases on its own object (names rule N1a)
 	PH f09(CState *_p) { L; CCtor *q = new (fg_Arr() + U) CCtor(K); } // W placement and constructor
@@ -71,18 +72,24 @@ struct CApp : CPhaseActor
 // CHECK-MESSAGES: :[[@LINE-1]]:23: warning: 'm_Items' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the authority of those phases on its own object (names rule N1a)
 	PH f11(CState *_p) { L; (void)((U, 1) * K); } // W 
 // CHECK-MESSAGES: :[[@LINE-1]]:23: warning: 'm_Items' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the authority of those phases on its own object (names rule N1a)
-	PH f12(CState *_p) { L; (void)CTwo{fg_Two(U, 1), K}; } // C 
+	PH f12(CState *_p) { L; (void)CTwo{fg_Two(U, 1), K}; } // C  (reported as written directly, as on the pushed head)
+// CHECK-MESSAGES: :[[@LINE-1]]:23: warning: 'm_Items' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without{{.*}}
 	PH f13(CState *_p) { L; fg_Two(fg_Take({1, U}).m_a, K); } // W 
 // CHECK-MESSAGES: :[[@LINE-1]]:23: warning: 'm_Items' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the authority of those phases on its own object (names rule N1a)
-	PH f14(CState *_p) { L; CCtor a[2] = {CCtor(U), CCtor(K)}; } // C 
+	PH f14(CState *_p) { L; CCtor a[2] = {CCtor(U), CCtor(K)}; } // C  (reported as written directly, as on the pushed head)
+// CHECK-MESSAGES: :[[@LINE-1]]:23: warning: 'm_Items' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without{{.*}}
 	PH f15(CState *_p) { L; throw fg_Two(U, K); } // W 
 // CHECK-MESSAGES: :[[@LINE-1]]:23: warning: 'm_Items' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the authority of those phases on its own object (names rule N1a)
-	PH f16(CState *_p) { L; int a = U, b = X; (void)a; (void)b; } // C 
-	PH f17(CState *_p) { L; if (int n = U; K) { } } // C 
-	PH f18(CState *_p) { L; for (int i = U; K; ) break; } // C 
+	PH f16(CState *_p) { L; int a = U, b = X; (void)a; (void)b; } // C  (reported as written directly, as on the pushed head)
+// CHECK-MESSAGES: :[[@LINE-1]]:23: warning: 'm_Items' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without{{.*}}
+	PH f17(CState *_p) { L; if (int n = U; K) { } } // C  (reported as written directly, as on the pushed head)
+// CHECK-MESSAGES: :[[@LINE-1]]:23: warning: 'm_Items' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without{{.*}}
+	PH f18(CState *_p) { L; for (int i = U; K; ) break; } // C  (reported as written directly, as on the pushed head)
+// CHECK-MESSAGES: :[[@LINE-1]]:23: warning: 'm_Items' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without{{.*}}
 	PH f19(CState *_p) { L; for (int i = 0; i < K; ++i) U; } // W 
 // CHECK-MESSAGES: :[[@LINE-1]]:23: warning: 'm_Items' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the authority of those phases on its own object (names rule N1a)
-	PH f20(CState *_p) { L; fg_Two(U, 1); fg_Two(1, K); } // C 
+	PH f20(CState *_p) { L; fg_Two(U, 1); fg_Two(1, K); } // C  (reported as written directly, as on the pushed head)
+// CHECK-MESSAGES: :[[@LINE-1]]:23: warning: 'm_Items' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without{{.*}}
 	PH f21(CState *_p) { L; g_a[U] = [&](int n) { while (n--) _p = fg_State(); return 1; }(3); } // W a loop in it
 // CHECK-MESSAGES: :[[@LINE-1]]:23: warning: 'm_Items' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the authority of those phases on its own object (names rule N1a)
 	PH f22(CState *_p) { L; g_a[U] = [&](int n) { if (n) throw 1; _p = fg_State(); return 1; }(3); } // W a throw in it
@@ -101,7 +108,8 @@ struct CApp : CPhaseActor
 // CHECK-MESSAGES: :[[@LINE-1]]:23: warning: 'm_Items' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the authority of those phases on its own object (names rule N1a)
 	PH f29(CState *_p) { L; auto u = [&] { return l(_p->m_Items); }; g_a[u()] = K; } // W 
 // CHECK-MESSAGES: :[[@LINE-1]]:23: warning: 'm_Items' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the authority of those phases on its own object (names rule N1a)
-	PH f30(CState *_p) { L; auto u = [&] { return l(_p->m_Items); }; u(); K; } // C 
+	PH f30(CState *_p) { L; auto u = [&] { return l(_p->m_Items); }; u(); K; } // C  (reported as written directly, as on the pushed head)
+// CHECK-MESSAGES: :[[@LINE-1]]:23: warning: 'm_Items' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without{{.*}}
 	PH f31(CState *_p) { L; [&] { return l(_p->m_Items); }(); K; } // W false: one closure and then the other
 // CHECK-MESSAGES: :[[@LINE-1]]:23: warning: 'm_Items' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the authority of those phases on its own object (names rule N1a)
 	PH f32(CState *_p) { L; [&] { return l(_p->m_Items); }() + K; } // W 

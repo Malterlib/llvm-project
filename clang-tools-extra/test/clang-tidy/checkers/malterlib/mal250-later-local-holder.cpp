@@ -120,7 +120,7 @@ void a10() { CS s; COpt o; o.m_fCheck = [&] { s.f_Set(1); }; fg_Find(o); } // kn
 void a11() { COpt o; { CS s; o.m_fCheck = [&] { s.f_Set(1); }; } o.m_fCheck(); } // W
 // CHECK-MESSAGES: :[[@LINE-1]]:44: warning: 's' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a{{.*}}
 void a12() { CS s; auto l = [t = s]() mutable { COpt o; o.m_fCheck = [&] { t.f_Set(1); }; o.m_fCheck(); }; l(); } // known, right: C an init capture
-// CHECK-MESSAGES: :[[@LINE-1]]:71: warning: 't' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:71: warning: the closure's own copy of 't' ends with the closure, but what refers to it is kept here (stored where it can be read after that, or captured by a closure that leaves); ke{{.*}}
 auto a13() { CS s; return [t = s]() mutable { COpt o; o.m_fCheck = [&] { t.f_Set(1); }; o.m_fCheck(); }; } // C in a closure that leaves
 auto a14() { CS s; return [t = s]() mutable { auto m = fs_Man(1, [&] { t.f_Set(1); }); return m; }; } // C? given to a function to const, the result is a later local
 void a15() { CS s; auto m = fs_Man(1, [&] { s.f_Set(1); }); } // C? direct
@@ -259,15 +259,15 @@ void c28(CS *_p, int _n) { CRule R; CBuild b; auto f = [&](int _i) { auto &c = b
 }
 namespace NDPN { using FF = TFP<void ()>; template <typename T> using TV = TVP<T>; struct COpt { COpt(); COpt(int); ~COpt(); FF m_fCheck; int m_n = 0; }; TV<int> fg_Find( COpt const &_o); CS fs_Man(int _n,  FF const &_f, int *_p = nullptr); struct CPar { CPar(); CPar(CPar const &); ~CPar(); FF m_f; FF m_g; }; CPar fs_L(int _n,  FF const &_f); struct CH { CH(); ~CH(); void *f_Add(CPar const &_p); void *f_AddC(KC CPar const &_p); void *f_AddR(RP CPar const &_p); void f_Block(); };
 TCFuture<int> d01(CS *_p, int _n) { TAc<int> p(1); co_await (CDB() / [n = _n, q = p]() { auto m = fs_Man(n, [&] { fg_Chk(q); }); return m.f_Get(); }); co_return 0; } // known, right: C manifest in DMibRunsGivenFunctionBeforeCompletion
-// CHECK-MESSAGES: :[[@LINE-1]]:110: warning: 'q' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:110: warning: the closure's own copy of 'q' ends with the closure, but what refers to it is kept here (stored where it can be read after that, or captured by a closure that leaves); ke{{.*}}
 TCFuture<int> d02(CS *_p, int _n) { TAc<int> p(1); co_await (CDB() / [n = _n, q = p]() { COpt o{n}; o.m_n = 1; o.m_fCheck = [&] { fg_Chk(q); }; for (auto &x : fg_Find(o)) (void)x; return 1; }); co_return 0; } // known, right: C options in DMibRunsGivenFunctionBeforeCompletion
-// CHECK-MESSAGES: :[[@LINE-1]]:126: warning: 'q' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:126: warning: the closure's own copy of 'q' ends with the closure, but what refers to it is kept here (stored where it can be read after that, or captured by a closure that leaves); ke{{.*}}
 TCFuture<int> d03(CS *_p, int _n) { TAc<int> p(1); co_await (CDC() / [n = _n, q = p]() { auto m = fs_Man(n, [&] { fg_Chk(q); }); return m.f_Get(); }); co_return 0; } // C manifest in DMibRunsToCompletion
 TCFuture<int> d04(CS *_p, int _n) { TAc<int> p(1); co_await (CDC() / [n = _n, q = p]() { COpt o{n}; o.m_n = 1; o.m_fCheck = [&] { fg_Chk(q); }; for (auto &x : fg_Find(o)) (void)x; return 1; }); co_return 0; } // C options in DMibRunsToCompletion
 TCFuture<int> d05(CS *_p, int _n) { TAc<int> p(1); co_await (CDI() / [n = _n, q = p]() { auto m = fs_Man(n, [&] { fg_Chk(q); }); return m.f_Get(); }); co_return 0; } // known, right: C manifest in DMibRunsGivenFunctionInPlace
-// CHECK-MESSAGES: :[[@LINE-1]]:110: warning: 'q' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:110: warning: the closure's own copy of 'q' ends with the closure, but what refers to it is kept here (stored where it can be read after that, or captured by a closure that leaves); ke{{.*}}
 TCFuture<int> d06(CS *_p, int _n) { TAc<int> p(1); co_await (CDI() / [n = _n, q = p]() { COpt o{n}; o.m_n = 1; o.m_fCheck = [&] { fg_Chk(q); }; for (auto &x : fg_Find(o)) (void)x; return 1; }); co_return 0; } // known, right: C options in DMibRunsGivenFunctionInPlace
-// CHECK-MESSAGES: :[[@LINE-1]]:126: warning: 'q' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:126: warning: the closure's own copy of 'q' ends with the closure, but what refers to it is kept here (stored where it can be read after that, or captured by a closure that leaves); ke{{.*}}
 TCFuture<int> d07(CS *_p, int _n) { TAc<int> p(1); co_await (CDN() / [n = _n, q = p]() { auto m = fs_Man(n, [&] { fg_Chk(q); }); return m.f_Get(); }); co_return 0; } // C manifest in undeclared
 TCFuture<int> d08(CS *_p, int _n) { TAc<int> p(1); co_await (CDN() / [n = _n, q = p]() { COpt o{n}; o.m_n = 1; o.m_fCheck = [&] { fg_Chk(q); }; for (auto &x : fg_Find(o)) (void)x; return 1; }); co_return 0; } // C options in undeclared
 TCFuture<int> d09(CS *_p, int _n) { CS s; CH h; auto f = [&]() { for (int i = 0; i < 2; ++i) { CPar p = fs_L(1, [&, i] { s.f_Set(i); }); p.m_g = [&, i] { s.f_Set(i); }; h.f_AddC(p); } }; f(); h.f_Block(); co_return 0; } // known, right: C a handler around, by a call
@@ -323,12 +323,12 @@ namespace NDPP { using FF = TFP<void ()>; template <typename T> using TV = TVP<T
 // CHECK-MESSAGES: :[[@LINE-1]]:252: warning: '_f' is declared to be what 'fs_Man' returns a part of (DMibReturnsPart), but 'fs_Man' returns {{.*}}
 TCFuture<int> d01(CS *_p, int _n) { TAc<int> p(1); co_await (CDB() / [n = _n, q = p]() { auto m = fs_Man(n, [&] { fg_Chk(q); }); return m.f_Get(); }); co_return 0; } // C manifest in DMibRunsGivenFunctionBeforeCompletion
 TCFuture<int> d02(CS *_p, int _n) { TAc<int> p(1); co_await (CDB() / [n = _n, q = p]() { COpt o{n}; o.m_n = 1; o.m_fCheck = [&] { fg_Chk(q); }; for (auto &x : fg_Find(o)) (void)x; return 1; }); co_return 0; } // known, right: C options in DMibRunsGivenFunctionBeforeCompletion
-// CHECK-MESSAGES: :[[@LINE-1]]:126: warning: 'q' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:126: warning: the closure's own copy of 'q' ends with the closure, but what refers to it is kept here (stored where it can be read after that, or captured by a closure that leaves); ke{{.*}}
 TCFuture<int> d03(CS *_p, int _n) { TAc<int> p(1); co_await (CDC() / [n = _n, q = p]() { auto m = fs_Man(n, [&] { fg_Chk(q); }); return m.f_Get(); }); co_return 0; } // C manifest in DMibRunsToCompletion
 TCFuture<int> d04(CS *_p, int _n) { TAc<int> p(1); co_await (CDC() / [n = _n, q = p]() { COpt o{n}; o.m_n = 1; o.m_fCheck = [&] { fg_Chk(q); }; for (auto &x : fg_Find(o)) (void)x; return 1; }); co_return 0; } // C options in DMibRunsToCompletion
 TCFuture<int> d05(CS *_p, int _n) { TAc<int> p(1); co_await (CDI() / [n = _n, q = p]() { auto m = fs_Man(n, [&] { fg_Chk(q); }); return m.f_Get(); }); co_return 0; } // C manifest in DMibRunsGivenFunctionInPlace
 TCFuture<int> d06(CS *_p, int _n) { TAc<int> p(1); co_await (CDI() / [n = _n, q = p]() { COpt o{n}; o.m_n = 1; o.m_fCheck = [&] { fg_Chk(q); }; for (auto &x : fg_Find(o)) (void)x; return 1; }); co_return 0; } // known, right: C options in DMibRunsGivenFunctionInPlace
-// CHECK-MESSAGES: :[[@LINE-1]]:126: warning: 'q' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:126: warning: the closure's own copy of 'q' ends with the closure, but what refers to it is kept here (stored where it can be read after that, or captured by a closure that leaves); ke{{.*}}
 TCFuture<int> d07(CS *_p, int _n) { TAc<int> p(1); co_await (CDN() / [n = _n, q = p]() { auto m = fs_Man(n, [&] { fg_Chk(q); }); return m.f_Get(); }); co_return 0; } // C manifest in undeclared
 TCFuture<int> d08(CS *_p, int _n) { TAc<int> p(1); co_await (CDN() / [n = _n, q = p]() { COpt o{n}; o.m_n = 1; o.m_fCheck = [&] { fg_Chk(q); }; for (auto &x : fg_Find(o)) (void)x; return 1; }); co_return 0; } // C options in undeclared
 TCFuture<int> d09(CS *_p, int _n) { CS s; CH h; auto f = [&]() { for (int i = 0; i < 2; ++i) { CPar p = fs_L(1, [&, i] { s.f_Set(i); }); p.m_g = [&, i] { s.f_Set(i); }; h.f_AddC(p); } }; f(); h.f_Block(); co_return 0; } // C a handler around, by a call

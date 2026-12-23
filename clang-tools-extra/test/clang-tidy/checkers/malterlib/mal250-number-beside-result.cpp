@@ -41,8 +41,7 @@ std::byte *a25() { umint n = 1; return fg_By(n); } // C
 void *a26() { CBlock b; return fg_V(reinterpret_cast<umint &>(b)); } // C a number by its reference, whatever it is a part of (as on the pushed head)
 void *a27() { umint n = 1; umint &r = n; return fg_V(r); } // C by a name
 void *a28() { umint n = 1; auto l = [&] { return fg_V(n); }; return l(); } // C|W known (right: C|C) in a closure
-// CHECK-MESSAGES-ON: :[[@LINE-1]]:69: warning: 'l' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that c{{.*}}
-// CHECK-MESSAGES-ON: :[[@LINE-2]]:69: warning: 'n' ends with its scope, but what a call gives back of it by its declaration (a parameter declared DMibReturns{{.*}}
+// CHECK-MESSAGES-ON: :[[@LINE-1]]:69: warning: 'n' ends with its scope, but what a call gives back of it by its declaration (a parameter declared DMibReturnsPart() or DMibForwardsArgument, a forward) is returned here;{{.*}}
 umint *a29() { umint n = 1; return reinterpret_cast<umint *>(fg_V(n)); } // C
 struct CData { int m_Len = 0; }; void *operator new (__SIZE_TYPE__, void *_p) noexcept; void *fg_Thread(int const &_P, umint &_UID);
 struct CStrD { CData *m_pData; void f_1(int _n) { umint Len = _n; m_pData = (CData *)(CA::fs_R(m_pData, Len, 1)); } void f_2(int _n) { umint NewLen = _n; CData *pNew = new(fg_V(NewLen)) CData(); m_pData = pNew; } }; // C a string's own storage

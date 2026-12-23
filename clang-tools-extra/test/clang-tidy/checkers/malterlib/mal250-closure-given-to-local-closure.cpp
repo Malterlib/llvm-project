@@ -44,7 +44,8 @@ void fg_GivenOn(int _Value)
 void fg_Stored(int _Value)
 {
 	CEnc Enc;
-	auto fKeep = [&](auto &&_f) { g_pKept = &_f; };
+	auto fKeep = [&](auto &&_f) { g_pKept = &_f; }; // W the closure given is a temporary
+// CHECK-MESSAGES: :[[@LINE-1]]:42: warning: a temporary made in this function ends with its full expression, but a view of it is kept here (stored where i{{.*}}
 	fKeep([&](int _V) { return Enc.f_Color(_V); }); // W: the local closure keeps what it is given
 // CHECK-MESSAGES: :[[@LINE-1]]:9: warning: 'Enc' ends with its scope, but a view of it (its address, a reference to it or to a p{{.*}}
 }

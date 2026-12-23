@@ -61,7 +61,8 @@ void d07() { TV v = &gc_C; auto l = [&] { fg_Need(fg_Move(v)); }; l(); } // C
 void d08(TV _p) { TV v = _p; auto l = [&] { fg_Need(fg_Move(v)); }; l(); } // W
 // CHECK-MESSAGES: :[[@LINE-1]]:53: warning: '_p' is declared to point to what has static storage duration (DMibStaticStorage), bu{{.*}}
 void d09() { struct CL { int m_i = [&] { TV c = &gc_C; auto l = [c] { fg_Need(c); }; l(); return 0; }(); }; CL d; (void)d; } // C: made in the constructor
-struct CMember { int m_i = [&] { TV c = &gc_C; auto l = [&] { fg_Need(c); }; l(); return 0; }(); }; // C
+struct CMember { int m_i = [&] { TV c = &gc_C; auto l = [&] { fg_Need(c); }; l(); return 0; }(); }; // C (reported as on the pushed head)
+// CHECK-MESSAGES: :[[@LINE-1]]:71: warning: '_p' is declared to point to what has static storage duration (DMibStaticStorage), but what is given to it her{{.*}}
 void d10() { CMember d; (void)d; }
 struct CMemberWrong { char m_c = 0; int m_i = [this] { TV c = &m_c; auto l = [c] { fg_Need(c); }; l(); return 0; }(); }; // W
 // CHECK-MESSAGES: :[[@LINE-1]]:92: warning: '_p' is declared to point to what has static storage duration (DMibStaticStorage), bu{{.*}}

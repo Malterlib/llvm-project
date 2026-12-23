@@ -32,17 +32,16 @@ void a12() { CObj *q; { CObj S; CObj *p = nullptr; auto l = [p, &S](auto _n) mut
 // CHECK-MESSAGES-ON: :[[@LINE-1]]:113: warning: 'S' ends with its scope, but what refers to it is kept here in 'q', which is declared in a scope enclosing 'S'{{.*}}
 void a13(CObj *_p) { CObj *q; { CObj S; auto l = [_p, &S]() mutable { _p = &S; return _p; }; q = l(); } fg_Use(q); } // C|W a copy of a parameter
 // CHECK-MESSAGES-ON: :[[@LINE-1]]:76: warning: 'S' ends with its scope, but what refers to it is kept here in '_p', which is declared in a scope enclosing 'S{{.*}}
+// CHECK-MESSAGES-ON: :[[@LINE-2]]:98: warning: 'S' ends with its scope, but what refers to it is kept here in 'q', which is declared in a scope enclosing 'S'{{.*}}
 void a14() { CObj *q; { CObj S; CObj *p = nullptr; auto l = [p, &S]() mutable { auto f = [](CObj *&_r, CObj *_s) { _r = _s; }; f(p, &S); return p; }; q = l(); } fg_Use(q); } // C|W lent to a closure
 // CHECK-MESSAGES-ON: :[[@LINE-1]]:155: warning: 'S' ends with its scope, but what refers to it is kept here in 'q', which is declared in a scope enclosing 'S'{{.*}}
 void a15() { CObj *q; { CObj S; CObj *p = nullptr; auto l = [p, &S]() mutable { p = &S; return p; }; auto m = l; q = m(); } fg_Use(q); } // C|W by a copy of the closure
 // CHECK-MESSAGES-ON: :[[@LINE-1]]:66: warning: 'S' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that c{{.*}}
 // CHECK-MESSAGES-ON: :[[@LINE-2]]:118: warning: 'S' ends with its scope, but what refers to it is kept here in 'q', which is declared in a scope enclosing 'S'{{.*}}
-// CHECK-MESSAGES-ON: :[[@LINE-3]]:118: warning: 'm' ends with its scope, but what refers to it is kept here in 'q', which is declared in a scope enclosing 'm'{{.*}}
 void a16() { CObj *q; { CObj S; CObj *p = &S; auto l = [p]() mutable { if (g_b) p = &g_R; return p; }; q = l(); } fg_Use(q); } // C|W what it was made with
 // CHECK-MESSAGES-ON: :[[@LINE-1]]:108: warning: 'S' ends with its scope, but what refers to it is kept here in 'q', which is declared in a scope enclosing 'S'{{.*}}
 void a17() { CObj *q; { CObj S; CObj *p = nullptr; auto l = [p, &S]() mutable { return p = &S; }; q = l(); } fg_Use(q); } // C|W the assignment itself
 // CHECK-MESSAGES-ON: :[[@LINE-1]]:103: warning: 'S' ends with its scope, but what refers to it is kept here in 'q', which is declared in a scope enclosing 'S'{{.*}}
-// CHECK-MESSAGES-ON: :[[@LINE-2]]:103: warning: 'l' ends with its scope, but what refers to it is kept here in 'q', which is declared in a scope enclosing 'l'{{.*}}
 void a18() { CObj *q; { CObj S; CObj *p = nullptr; auto l = [&p, &S] { p = &S; return p; }; q = l(); } fg_Use(q); } // C|W by reference
 // CHECK-MESSAGES-ON: :[[@LINE-1]]:97: warning: 'S' ends with its scope, but what refers to it is kept here in 'q', which is declared in a scope enclosing 'S'{{.*}}
 void a19() { CObj *q; { CObj S; CObj *p = nullptr; auto l = [p = p, &S]() mutable { p = &S; return p; }; q = l(); } fg_Use(q); } // C|W an init capture

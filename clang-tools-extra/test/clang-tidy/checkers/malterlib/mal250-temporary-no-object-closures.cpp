@@ -32,9 +32,8 @@ struct CHw { CHw(); CHw(DMibKeepsArgument CValue const *_p); CValue const *m_p; 
 void n01(CValue const &_v, CHc &_c, COwn9 &_ow, CValue &_o, int &_n, CText &_t) { CHt P{}; { CValue y; auto l = [&] { _c.f_SetK(y); }; l(); P.p = fxC(_c).f_Tp(); } fg_Use(*P.p); } // W changed in a closure
 // CHECK-MESSAGES: :[[@LINE-1]]:147: warning: a temporary made in this function ends with its full expression, but a view of it is kept here in 'P', which can be read after that; keep it only in w{{.*}}
 void n02(CValue const &_v, CHc &_c, COwn9 &_ow, CValue &_o, int &_n, CText &_t) { CHt P{}; { CValue y; auto l = [&](CValue const &_y) { _c.m_p = &_y; }; l(y); P.p = fxC(_c).f_Tp(); } fg_Use(*P.p); } // W changed in a closure, a store
-// CHECK-MESSAGES: :[[@LINE-1]]:146: warning: '_y' is given by reference to const, which callers trust not to be kept beyond the call, but what it designates is kept here (stored where it can be r{{.*}}
-// CHECK-MESSAGES: :[[@LINE-2]]:146: warning: 'y' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that captures it) is kept here (stored where i{{.*}}
-// CHECK-MESSAGES: :[[@LINE-3]]:166: warning: a temporary made in this function ends with its full expression, but a view of it is kept here in 'P', which can be read after that; keep it only in w{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:146: warning: 'y' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that captures it) is kept here (stored where it can be read after {{.*}}
+// CHECK-MESSAGES: :[[@LINE-2]]:166: warning: a temporary made in this function ends with its full expression, but a view of it is kept here in 'P', which can be read after that; keep it only in w{{.*}}
 void n03(CValue const &_v, CHc &_c, COwn9 &_ow, CValue &_o, int &_n, CText &_t) { CHt P{}; P.p = fx(*g_pVw).f_Tp(); [&] { delete g_pVw; }(); fg_Use(*P.p); } // W ended in a closure
 // CHECK-MESSAGES: :[[@LINE-1]]:98: warning: a temporary made in this function ends with its full expression, but a view of it is kept here in 'P', which can be read after that; keep it only in w{{.*}}
 void r03(CValue const &_v, CHc &_c, COwn9 &_ow, CValue &_o, int &_n, CText &_t) { CText const &p = fx(*g_pVw).f_T(); [&] { delete g_pVw; }(); fg_Use(p); } // W ended in a closure
@@ -46,7 +45,7 @@ void r04(CValue const &_v, CHc &_c, COwn9 &_ow, CValue &_o, int &_n, CText &_t) 
 void n05(CValue const &_v, CHc &_c, COwn9 &_ow, CValue &_o, int &_n, CText &_t) { CHt P{}; auto l = [&] { return fxC(_c).f_Tp(); }; { CValue y; _c.f_SetK(y); P.p = l(); } fg_Use(*P.p); } // W read in a closure
 // CHECK-MESSAGES: :[[@LINE-1]]:102: warning: 'y' ends with its scope, but what refers to it is kept here in 'l', which is declared in a scope enclosing 'y''s and can be read after 'y' ends; keep {{.*}}
 // CHECK-MESSAGES: :[[@LINE-2]]:114: warning: a temporary made in this function ends with its full expression, but a view of it is returned here; keep it only in what ends no later, or give what i{{.*}}
-// CHECK-MESSAGES: :[[@LINE-3]]:165: warning: 'y' ends with its scope, but what refers to it is kept here in 'P', which is declared in a scope enclosing 'y''s and can be read after 'y' ends; keep {{.*}}
+// CHECK-MESSAGES: :[[@LINE-3]]:165: warning: a temporary made in this function ends with its full expression, but a view of it is kept here in 'P', which can be read after that; keep it only in what ends no later, o{{.*}}
 void n06(CValue const &_v, CHc &_c, COwn9 &_ow, CValue &_o, int &_n, CText &_t) { CHt P{}; P.p = fx(*g_pVw).f_Tp(); CValue *q = g_pVw; delete q; fg_Use(*P.p); } // W ended by a local pointer
 // CHECK-MESSAGES: :[[@LINE-1]]:98: warning: a temporary made in this function ends with its full expression, but a view of it is kept here in 'P', which can be read after that; keep it only in w{{.*}}
 void r06(CValue const &_v, CHc &_c, COwn9 &_ow, CValue &_o, int &_n, CText &_t) { CText const &p = fx(*g_pVw).f_T(); CValue *q = g_pVw; delete q; fg_Use(p); } // W ended by a local pointer

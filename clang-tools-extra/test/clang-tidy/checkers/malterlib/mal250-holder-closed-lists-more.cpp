@@ -62,7 +62,9 @@ void x11() { CD L; CV C; CV *p = g_b ? &C : nullptr; g_pV = p; INS; } // W
 void x12() { CD L; CV C; g_n = (int)(long)&C; INS; } // W an integer
 // CHECK-MESSAGES: :[[@LINE-1]]:47: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that captures it){{.*}}
 void x13() { CD L; CV C; CPl i{&C}; auto l = [i] { g_pV = i.m_p; }; l(); INS; } // W captured by copy
-// CHECK-MESSAGES: :[[@LINE-1]]:74: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that captures it){{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:59: warning: 'C' ends with its scope, but what is kept here refers to it (given to a parameter declared DMibKeepsArgument, {{.*}}
+// CHECK-MESSAGES: :[[@LINE-2]]:59: warning: 'L' ends with its scope, but what is kept here refers to it (given to a parameter declared DMibKeepsArgument, {{.*}}
+// CHECK-MESSAGES: :[[@LINE-3]]:74: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that captures it){{.*}}
 void x14() { CD L; CV C; CPl i{&C}; if (i.m_p) i.m_p->f_Run(); INS; } // W known false until 7.2.1g: only used
 // CHECK-MESSAGES: :[[@LINE-1]]:64: warning: 'L' ends with its scope, but a view of it (its address, a re{{.*}}
 void x15() { CD L; CH3 C; CCount V{}; INS3; C.f_1(V); } // W numbers, but its template takes anything

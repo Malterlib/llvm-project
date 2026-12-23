@@ -39,5 +39,4 @@ void *a23() { umint n = 1; return fg_AP(&n); } // C|W returned
 void a24() { umint n = 1; g_pv = fg_Sc(n); } // C|C signed chars
 void a25() { umint n = 1; g_pv = fg_PP(n); } // C|C a pointer to a pointer
 void a26() { umint n = 1; auto l = [&] { return fg_A(n); }; g_pv = l(); } // C|W known (right: C|C) by a closure
-// CHECK-MESSAGES-ON: :[[@LINE-1]]:68: warning: 'l' ends with its scope, but what is kept here refers to it (given to a parameter declared DMibKeepsArgument, {{.*}}
-// CHECK-MESSAGES-ON: :[[@LINE-2]]:68: warning: 'n' ends with its scope, but what is kept here refers to it (given to a parameter declared DMibKeepsArgument, {{.*}}
+// CHECK-MESSAGES-ON: :[[@LINE-1]]:68: warning: 'n' ends with its scope, but what is kept here refers to it (given to a parameter declared DMibKeepsArgument, or an object that keeps it); keep there only what outlives w{{.*}}

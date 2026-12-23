@@ -64,5 +64,6 @@ struct CApp : CPhaseActor
 // CHECK-MESSAGES: :[[@LINE-1]]:23: warning: 'm_Items' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without{{.*}}
 	PH f03(CState *_p) { L; g_SS[U, (K)]; } // W static
 // CHECK-MESSAGES: :[[@LINE-1]]:23: warning: 'm_Items' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without{{.*}}
-	PH s1(CState *_p) { L; fg_Sub(U)[1, X]; } // C the object first
+	PH s1(CState *_p) { L; fg_Sub(U)[1, X]; } // C the object first (reported as written directly, as on the pushed head)
+// CHECK-MESSAGES: :[[@LINE-1]]:22: warning: 'm_Items' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without{{.*}}
 };

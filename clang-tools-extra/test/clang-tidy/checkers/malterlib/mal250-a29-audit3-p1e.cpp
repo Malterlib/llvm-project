@@ -92,9 +92,10 @@ struct CApp : CPhaseActor
 // CHECK-MESSAGES-BOTH-DAG: :[[@LINE-2]]:35: warning: 'mp_pCur' is declared to point to an entry of 'mp_Pool' (DMibActorEntriesOf), bu{{.*}}
 	//@ W i11-lambda-unconst
 	void i11() { auto fUnc = [](CEntry *const *_p) { return const_cast<CEntry **>(_p); }; *fUnc((fg_Nop(), &mp_pCur)) = &g_Foreign; }
-// CHECK-MESSAGES-NEW: :[[@LINE-1]]:94: warning: 'mp_pCur' is declared to point to an entry of 'mp_Pool' (DMibActorEntriesOf), but is changed or give{{.*}}
-// CHECK-MESSAGES-BOTH-DAG: :[[@LINE-2]]:58: warning: const is taken away here from what '_p' points to, which its callers may give as{{.*}}
-// CHECK-MESSAGES-BOTH-DAG: :[[@LINE-3]]:94: warning: 'mp_pCur' is declared to point to an entry of 'mp_Pool' (DMibActorEntriesOf), bu{{.*}}
+// CHECK-MESSAGES-NEW: :[[@LINE-1]]:89: warning: 'mp_pCur' is declared to point to an entry of 'mp_Pool' (DMibActorEntriesOf), but is changed or give{{.*}}
+// CHECK-MESSAGES-NEW: :[[@LINE-2]]:94: warning: 'mp_pCur' is declared to point to an entry of 'mp_Pool' (DMibActorEntriesOf), but is changed or give{{.*}}
+// CHECK-MESSAGES-BOTH-DAG: :[[@LINE-3]]:58: warning: const is taken away here from what '_p' points to, which its callers may give as{{.*}}
+// CHECK-MESSAGES-BOTH-DAG: :[[@LINE-4]]:94: warning: 'mp_pCur' is declared to point to an entry of 'mp_Pool' (DMibActorEntriesOf), bu{{.*}}
 	//@ W i12-local-class-conversion
 	void i12() { CEntry **p = CUnconstConv{(fg_Nop(), &mp_pCur)}; *p = &g_Foreign; }
 // CHECK-MESSAGES-NEW: :[[@LINE-1]]:41: warning: 'mp_pCur' is declared to point to an entry of 'mp_Pool' (DMibActorEntriesOf), but is changed or give{{.*}}

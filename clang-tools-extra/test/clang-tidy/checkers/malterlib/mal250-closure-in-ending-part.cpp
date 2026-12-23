@@ -32,10 +32,14 @@ void y06() { CLock L; TCVector<CFn> B; B[0] = CFn([&] { L.f_Use(); }); B[0](); }
 // CHECK-MESSAGES: :[[@LINE-1]]:52: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that c{{.*}}
 void y07() { CLock L; TV<CFn> B; B[0] = CFn([&] { L.f_Use(); }); B[0](); } // ? a collection not known
 // CHECK-MESSAGES: :[[@LINE-1]]:46: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that c{{.*}}
-void y08() { CLock L; TV<CFn> B; B.f_Insert([&] { L.f_Use(); }); B[0](); } // ? the same
-void y09() { CLock L; SKs B; B.f_Set([&] { L.f_Use(); }); } // not told here: its destructor gives it out
+void y08() { CLock L; TV<CFn> B; B.f_Insert([&] { L.f_Use(); }); B[0](); } // ? the same (reported as on the pushed head)
+// CHECK-MESSAGES: :[[@LINE-1]]:46: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that c{{.*}}
+void y09() { CLock L; SKs B; B.f_Set([&] { L.f_Use(); }); } // not told here: its destructor gives it out (reported as on the pushed head)
+// CHECK-MESSAGES: :[[@LINE-1]]:39: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that c{{.*}}
 void y10() { CLock L; SKo B; B.f_Set([&] { L.f_Use(); }); } // W? untold
-void y11() { CLock L; SKn B; B.f_Set([&] { L.f_Use(); }); } // C none
+// CHECK-MESSAGES: :[[@LINE-1]]:39: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that c{{.*}}
+void y11() { CLock L; SKn B; B.f_Set([&] { L.f_Use(); }); } // C none (reported as on the pushed head)
+// CHECK-MESSAGES: :[[@LINE-1]]:39: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that c{{.*}}
 void y12() { CLock L; SIn B; B.f_F() = CFn([&] { L.f_Use(); }); } // W a part's
 // CHECK-MESSAGES: :[[@LINE-1]]:45: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that c{{.*}}
 void y13() { CLock L; SBs B; B.f_F() = CFn([&] { L.f_Use(); }); } // W a base's

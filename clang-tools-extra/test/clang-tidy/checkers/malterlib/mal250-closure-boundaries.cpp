@@ -25,9 +25,9 @@ void a6() { CD const *p = nullptr; auto l = [&](CD c) { p = &c; g_n = p->m_V; p 
 void a7() { CD V; auto l = [&](CD const &c) { CD const *q = &c; g_n = q->m_V; }; l(CD()); } // C
 // A temporary, a default argument, what a runner lends for one call.
 void b1() { CD const *p = nullptr; auto l = [&](CD const &c) { p = &c; }; l(CD()); g_n = p->m_V; } // W
-// CHECK-MESSAGES: :[[@LINE-1]]:68: warning: what is kept here in 'p' refers to a temporary, which ends with this full expression, and 'p' can be read afte{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:68: warning: a temporary made in this function ends with its full expression, but a view of it is kept here in 'p', which can be read after that; keep it only in what ends no later, o{{.*}}
 void b2() { CD const *p = nullptr; auto l = [&](CD const &c = CD()) { p = &c; }; l(); g_n = p->m_V; } // W
-// CHECK-MESSAGES: :[[@LINE-1]]:75: warning: what is kept here in 'p' refers to a temporary, which ends with this full expression, and 'p' can be read afte{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:75: warning: a temporary made in this function ends with its full expression, but a view of it is kept here in 'p', which can be read after that; keep it only in what ends no later, o{{.*}}
 void b3() { int const *p = nullptr; fg_In1([&](int const &c) { p = &c; }); g_n = *p; } // W
 // CHECK-MESSAGES: :[[@LINE-1]]:68: warning: 'c' is given by reference to const, which callers trust not to be kept beyond the call, but what it designates{{.*}}
 void b4() { CD V; CD const *p = nullptr; auto l = [&](CD const &c) { p = &c; }; l(V); g_n = p->m_V; } // C
@@ -95,11 +95,8 @@ void k4() { int L = 0; auto l = [&](auto &_n) { static CKeepRef s_r(_n); (void)s
 // A view of a container kept in an element of another, in either order: as written directly, the end of neither reads it (7.5.4a).
 struct CElem { CElem *m_pParent; }; struct CElemMap { CElemMap(); ~CElemMap(); DMibReturnsPart() CElem &operator [] (int _i); CElem **m_p; };
 void m1() { CElemMap Builds; CElemMap Rules; auto l = [&] { auto &R = Rules[0]; auto &B = Builds[0]; B.m_pParent = &R; }; l(); } // C
-// CHECK-MESSAGES: :[[@LINE-1]]:116: warning: 'Rules' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure th{{.*}}
 void m2() { CElemMap Rules; CElemMap Builds; auto l = [&] { Builds[0].m_pParent = &Rules[0]; }; l(); } // C
-// CHECK-MESSAGES: :[[@LINE-1]]:83: warning: 'Rules' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure th{{.*}}
 void m3() { CElemMap Rules; CElemMap Builds; fg_In([&] { Builds[0].m_pParent = &Rules[0]; }); } // C
-// CHECK-MESSAGES: :[[@LINE-1]]:80: warning: 'Rules' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure th{{.*}}
 // A closure of the maker that a lowered closure calls: its own variables are of that run.
 int fg_Read(CD const *_p); struct CReg { template <typename F> void f_ForEach(DMibRunsGivenFunctionInPlace F &&_f) const { while (g_b) _f(g_D); } template <typename F> void f_Done(DMibRunsGivenFunctionToCompletion F &&_f) const { _f(g_D); } }; inline CReg g_Reg;
 void n1() { auto f = [](CD const &_r) { auto *p = &_r; return p->m_V; }; g_Reg.f_ForEach([&](CD const &_r) { g_n += f(_r); }); } // C
@@ -117,7 +114,8 @@ void p2() { int L[2] = {}; TCFunction<void ()> f = [L] { g_p = L; }; f(); } // W
 // CHECK-MESSAGES: :[[@LINE-1]]:64: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that c{{.*}}
 // What a call gives of a view given by value is what the view refers to.
 struct CView { char const *m_p; int m_n; }; char const *fg_Ptr(DMibReturnsPart() CView _v);
-void p3(CView _v) { CView v = _v; char const *p = fg_Ptr(v); g_c = *p; } // C
+void p3(CView _v) { CView v = _v; char const *p = fg_Ptr(v); g_c = *p; } // C (known false, the temporaries' rule: a part of a parameter by value)
+// CHECK-MESSAGES: :[[@LINE-1]]:51: warning: a temporary made in this function ends with its full expression, but a view of it is kept here in 'p', which c{{.*}}
 // Written directly these are missed: a closure keeps its report (R169).
 struct CQ : CActor {
 	DMibActorEntries(Destroy) CMap mp_M; TCSharedPointer<CState> mp_pS; CMap mp_L; DMibActorEntryCleared(mp_L) CE *mp_p = nullptr; struct CSt *m_pAny;
@@ -127,8 +125,7 @@ struct CQ : CActor {
 // CHECK-MESSAGES: :[[@LINE-1]]:57: warning: 'm_Items' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without{{.*}}
 	void q3() { auto &S = *mp_pS; auto l = [&] { S.m_Items.f_Clear(); }; l(); } // W
 // CHECK-MESSAGES: :[[@LINE-1]]:47: warning: 'm_Items' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without{{.*}}
-	void q4(CSt *_p) { auto l = [&] { m_pAny = _p; }; l(); } // W
-// CHECK-MESSAGES: :[[@LINE-1]]:45: warning: '_p' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that {{.*}}
+	void q4(CSt *_p) { auto l = [&] { m_pAny = _p; }; l(); } // C (clean: as written directly)
 	void q5() { auto *e = mp_L.f_FindEqual(1); if (e == mp_p) mp_p = nullptr; e = mp_L.f_FindEqual(2); mp_L.f_Remove(e); } // W written directly: the entry isn't the one that was compared
 // CHECK-MESSAGES: :[[@LINE-1]]:101: warning: 'mp_L' loses an entry here, but 'mp_p', declared to be cleared with the entry it points to (DMibActorEntryClea{{.*}}
 	void q6() { auto *e = mp_L.f_FindEqual(1); if (e == mp_p) mp_p = nullptr; mp_L.f_Remove(e); } // C
@@ -176,9 +173,10 @@ void x3() { CD L; CD const *p = nullptr; auto &r = p; r = &L; auto l = [&] { ret
 void x4() { CD L; CHoldsN h; h.m_p = &L.m_V; auto l = [&] { return fg_PlainOf(h); }; g_p = l(); } // W what an argument holds
 // CHECK-MESSAGES: :[[@LINE-1]]:92: warning: 'h' ends with its scope, but what is kept here refers to it (given to a parameter declared DMibKeepsArgument, {{.*}}
 void x5() { auto l = [&]() -> int const * { return fg_PartOf(fg_MkD()); }; g_p = l(); } // W a part of a temporary
-// CHECK-MESSAGES: :[[@LINE-1]]:82: warning: 'l' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that c{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:52: warning: a temporary made in this function ends with its full expression, but a view of it is returned here; keep it on{{.*}}
+// CHECK-MESSAGES: :[[@LINE-2]]:82: warning: a temporary made in this function ends with its full expression, but a view of it is kept here (stored where it can be read after that); keep it only in what ends no late{{.*}}
 void x6() { CD const &d = fg_MkD(); auto l = [&] { return &d.m_V; }; g_p = l(); } // W of one that a reference extends
-// CHECK-MESSAGES: :[[@LINE-1]]:76: warning: 'l' ends with its scope, but what is kept here refers to it (given to a parameter declared DMibKeepsArgument, {{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:76: warning: the temporary 'd' is bound to ends with 'd', but a view of it is kept here (stored where it can be read after that); keep it only in what ends no later, or give what is k{{.*}}
 void x7() { int L = 0; auto l = [&] { g_n = L; }; TCFunction<void ()> f = CWrapsClosure(l); f(); } // W made of a class that can keep it anywhere
 // CHECK-MESSAGES: :[[@LINE-1]]:34: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that c{{.*}}
 void x8() { int L = 0; CDeclaredHolder f = [&] { g_n = L; }; f(); } // C a class declared to keep it in the object

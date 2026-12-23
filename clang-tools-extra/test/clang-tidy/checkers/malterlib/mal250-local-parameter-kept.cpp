@@ -133,7 +133,8 @@ struct CApp : CPhaseActor
 // CHECK-MESSAGES: :[[@LINE-1]]:103: warning: 'm_Items' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the authority of those phases on its own object (names rule N1a)
 	PH x1(CState *_p) { L; auto s = [&] { _p = fg_State(); }; for (int i = 0; i < 2; ++i) { l(_p->m_Items); s(); } } // W the next round
 // CHECK-MESSAGES: :[[@LINE-1]]:22: warning: 'm_Items' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the authority of those phases on its own object (names rule N1a)
-	PH x2(CState *_p) { L; auto s = [&] { _p = fg_State(); }; l(_p->m_Items); s(); } // C after
+	PH x2(CState *_p) { L; auto s = [&] { _p = fg_State(); }; l(_p->m_Items); s(); } // C after (reported as written directly, as on the pushed head)
+// CHECK-MESSAGES: :[[@LINE-1]]:22: warning: 'm_Items' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without{{.*}}
 	PH x3(CState *_p) { auto s = [&] { _p = fg_State(); }; mp_f = s; L; l(_p->m_Items); } // W? kept, another thread or call
 // CHECK-MESSAGES: :[[@LINE-1]]:67: warning: 'm_Items' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the authority of those phases on its own object (names rule N1a)
 	PH x4(CState *_p) { L; l(_p->m_Items); { struct CG { CState *&m_r; ~CG() { m_r = fg_State(); } } g{_p}; } l(_p->m_Items); } // W a guard

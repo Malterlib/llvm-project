@@ -59,7 +59,8 @@ void fg_TemporaryKept(CActorHandle const &_Actor)
 CSubscription fg_HoldsView(CActorHandle const &_Actor)
 {
 	return g_Subscription(_Actor) % [] {}; // W: declared to hold a view of its object
-// CHECK-MESSAGES: :[[@LINE-1]]:24: warning: '_Actor' is given by reference to const, which callers trust not to be kept beyond the call, but what it desig{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:9: warning: a temporary made in this function ends with its full expression, but a view of it is returned here; keep it on{{.*}}
+// CHECK-MESSAGES: :[[@LINE-2]]:24: warning: '_Actor' is given by reference to const, which callers trust not to be kept beyond the call, but what it desig{{.*}}
 }
 CSubscription fg_ObjectCanKeep(CActorHandle const &_Actor)
 {

@@ -32,12 +32,15 @@ void z04() { int *p = nullptr; auto f = [&](int *_p) -> int * { CGg::fs_Set(_p);
 void z05() { int *p = nullptr; auto f = [&](int *_p) -> int * { g_Rg.f_Reg(_p); return g_Rg.f_Cur(); }; { int L = 0; p = f(&L); } fg_May(); (void)p; } // C|W a registry of numbers, by an object
 // CHECK-MESSAGES-ON: :[[@LINE-1]]:122: warning: 'L' ends with its scope, but what refers to it is kept here in 'p', which is declared in a scope enclosing 'L'{{.*}}
 void z06() { int *p = nullptr; auto f = [&](int *_p) -> int * { CReg r; r.f_Reg(_p); return r.f_Cur(); }; { int L = 0; p = f(&L); } fg_May(); (void)p; } // C|W a local object of a number
-// CHECK-MESSAGES-ON: :[[@LINE-1]]:93: warning: 'r' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that c{{.*}}
+// CHECK-MESSAGES-ON: :[[@LINE-1]]:86: warning: 'r' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that c{{.*}}
+// CHECK-MESSAGES-ON: :[[@LINE-2]]:93: warning: 'r' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that c{{.*}}
 void z07() { int *p = nullptr; auto f = [&](int *_p) -> int * { CEmpty9 r; r.f_Reg(_p); return r.f_Cur(); }; { int L = 0; p = f(&L); } fg_May(); (void)p; } // C|W an empty object with state elsewhere
-// CHECK-MESSAGES-ON: :[[@LINE-1]]:96: warning: 'r' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that c{{.*}}
+// CHECK-MESSAGES-ON: :[[@LINE-1]]:89: warning: 'r' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that c{{.*}}
+// CHECK-MESSAGES-ON: :[[@LINE-2]]:96: warning: 'r' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that c{{.*}}
 void z08() { int *p = nullptr; auto f = [&](int *_p) -> int * { TCIn g([_p] { return _p; }); return g(); }; { int L = 0; p = f(&L); } fg_May(); (void)p; } // C|W kept in bytes
-// CHECK-MESSAGES-ON: :[[@LINE-1]]:101: warning: 'g' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that c{{.*}}
-// CHECK-MESSAGES-ON: :[[@LINE-2]]:126: warning: 'L' ends with its scope, but what refers to it is kept here in 'p', which is declared in a scope enclosing 'L'{{.*}}
+// CHECK-MESSAGES-ON: :[[@LINE-1]]:94: warning: 'g' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that c{{.*}}
+// CHECK-MESSAGES-ON: :[[@LINE-2]]:101: warning: 'g' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that c{{.*}}
+// CHECK-MESSAGES-ON: :[[@LINE-3]]:126: warning: 'L' ends with its scope, but what refers to it is kept here in 'p', which is declared in a scope enclosing 'L'{{.*}}
 void z09() { int *p = nullptr; auto f = [&](int *_p) -> int * { int *r; for (int i = 0; i < 8; ++i) ((char *)&r)[i] = ((char *)&_p)[i]; return r; }; { int L = 0; p = f(&L); } fg_May(); (void)p; } // C|W copied by bytes
 // CHECK-MESSAGES-ON: :[[@LINE-1]]:167: warning: 'L' ends with its scope, but what refers to it is kept here in 'p', which is declared in a scope enclosing 'L'{{.*}}
 void z10() { int *p = nullptr; auto f = [&](int *_p) -> int * { int *r; *(long *)&r = *(long *)&_p; return r; }; { int L = 0; p = f(&L); } fg_May(); (void)p; } // C|W as a long

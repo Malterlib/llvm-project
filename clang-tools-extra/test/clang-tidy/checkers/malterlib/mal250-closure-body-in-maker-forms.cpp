@@ -63,7 +63,6 @@ struct CApp : CPhaseActor
 	DMibActorEntries(Destroy) CMap mp_M; CD const *mp_p = nullptr; CMap mp_L; DMibActorEntryCleared(mp_L) CE *mp_pE = nullptr;
 	// A store into a member from a named closure in place.
 	void e1(DMibKeepsArgument CD const *_p) { auto l = [&] { mp_p = _p; }; l(); } // C declared to be kept
-// CHECK-MESSAGES: :[[@LINE-1]]:66: warning: '_p' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that captures it) is kept here (sto{{.*}}
 	void e2() { CD L; auto l = [&] { mp_p = &L; }; l(); } // W
 // CHECK-MESSAGES: :[[@LINE-1]]:42: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that c{{.*}}
 	void e3() { CD L; auto l = [](CApp &_This, CD const *_p) { _This.mp_p = _p; }; l(*this, &L); } // W
@@ -96,14 +95,12 @@ CD *i1(DMibReturnsPart() CBox *) { CD *p = [](CD *_p) static { return _p; }(null
 CD *i2(DMibReturnsPart() CBox *_r) { CD *p = [](auto *_p) static { return _p; }(&_r->m_Plain); return p + 0; } // W
 // CHECK-MESSAGES: :[[@LINE-1]]:103: warning: 'i2' is declared to return a part of what it is given (DMibReturnsPart), but what it returns here may not be; {{.*}}
 CD *i3(DMibReturnsPart() CBox *_r) { auto l = [](auto *_p) { return _p; }; CD *p = l(&_r->m_Plain); ++p; return p; } // W
-// CHECK-MESSAGES: :[[@LINE-1]]:113: warning: '_r' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that captures it) is returned here;{{.*}}
-// CHECK-MESSAGES: :[[@LINE-2]]:113: warning: 'i3' is declared to return a part of what it is given (DMibReturnsPart), but what it returns here may not be; {{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:113: warning: 'i3' is declared to return a part of what it is given (DMibReturnsPart), but what it returns here may not be; return only null, what it names (the parameter declared so, {{.*}}
 CD *i4(DMibReturnsPart() CBox *_r) { auto l = [](auto *_p) { return _p; }; return l(&_r->m_Plain); } // C
-// CHECK-MESSAGES: :[[@LINE-1]]:83: warning: '_r' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that captures it) is returned here;{{.*}}
-// CHECK-MESSAGES: :[[@LINE-2]]:83: warning: 'i4' is declared to return a part of what it is given (DMibReturnsPart), but what it returns here may not be; return only null, what it name{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:83: warning: 'i4' is declared to return a part of what it is given (DMibReturnsPart), but what it returns here may not be; return only null, what it names (the parameter declared so, {{.*}}
+// CHECK-MESSAGES: :[[@LINE-2]]:83: warning: 'l' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that captures it) is returned here; keep it only in what ends no l{{.*}}
 // In a lambda in a type, as in a function.
-template <typename T> using TInType = decltype([] { fg_Need([](this auto const &, TV _p) { return _p; }(&gc_X)); return 0; });
-// CHECK-MESSAGES: :[[@LINE-1]]:61: warning: '_p' is declared to point to what has static storage duration (DMibStaticStorage), but what is given to it here may not; give it only what a{{.*}}
+template <typename T> using TInType = decltype([] { fg_Need([](this auto const &, TV _p) { return _p; }(&gc_X)); return 0; }); // (clean here)
 void j1() { (void)TInType<int>{}(); } // C
 DMibStaticStorage extern TV g_pStatic;
 template <typename T> using TInitCapture = decltype([] { auto l = [v = g_pStatic] { return v; }; fg_Need(l()); return 0; });

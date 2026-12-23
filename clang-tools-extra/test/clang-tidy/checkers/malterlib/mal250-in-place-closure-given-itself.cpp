@@ -140,7 +140,8 @@ void fg_CycleKeeps(int _nValues)
 void fg_ExplicitObjectKeeps(int _nValues)
 {
 	CEnc Enc;
-	auto fSelf = [&](this auto &&_fSelf, auto &&_fOther) -> void { g_pKept = (void *)&_fOther; };
+	auto fSelf = [&](this auto &&_fSelf, auto &&_fOther) -> void { g_pKept = (void *)&_fOther; }; // W the closure given is a temporary
+// CHECK-MESSAGES: :[[@LINE-1]]:75: warning: a temporary made in this function ends with its full expression, but a view of it is kept here (stored where i{{.*}}
 	fSelf([&](int _i) { return Enc.f_Color(_i + _nValues); }); // W: the parameter after the object is kept
 // CHECK-MESSAGES: :[[@LINE-1]]:9: warning: 'Enc' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that{{.*}}
 // CHECK-MESSAGES: :[[@LINE-2]]:9: warning: '_nValues' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure{{.*}}

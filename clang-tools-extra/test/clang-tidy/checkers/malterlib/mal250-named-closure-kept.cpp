@@ -40,7 +40,8 @@ template <typename F> TCFuture<int> fg_Before(DMibRunsGivenFunctionBeforeComplet
 struct CStrV { CStrV(); CStrV(CStrV const &); ~CStrV(); DMibReturnsPart() char const *f_GetStr() const; char *m_p; }; char const *fg_Of(DMibReturnsPart() CStrV &o_v); inline char g_c; struct CLocalKeeper { template <typename F> CLocalKeeper(DMibKeepsArgument F &&_f) { (void)_f; } ~CLocalKeeper(); void f_Run(); void *m_p; };
 // A named closure that is given to a holder: the holder has a copy of it, and ends before what it refers to or not.
 struct CHd { CHd(); CHd(CHd const &); ~CHd(); CHd &operator = (CHd const &); void f_Set(DMibKeepsArgument RF const &_f); void f_SetIt(DMibKeepsArgument RF const *_pF); RF m_f; }; struct CPar { RF m_f; }; inline CHd g_h; struct CKRef { template <typename F> void f_Keep(F const &_f) { m_p = &_f; } void *m_p; };
-void f01() { [&] { CState s; CHd b; auto f = [&] { s.f_Use(); }; b.f_Set(f); }(); } // C made after the holder, on the spot
+void f01() { [&] { CState s; CHd b; auto f = [&] { s.f_Use(); }; b.f_Set(f); }(); } // C made after the holder, on the spot (reported: what is kept is a reference to a closure that ends first)
+// CHECK-MESSAGES: :[[@LINE-1]]:47: warning: 's' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that c{{.*}}
 void f02() { CState s; CHd b; auto f = [&] { s.f_Use(); }; b.f_Set(f); } // C in the function itself (reported as on the pushed head until 7.2.1g: R248)
 // CHECK-MESSAGES: :[[@LINE-1]]:41: warning: 's' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that c{{.*}}
 void f03() { CState s; CHd b; { auto f = [&] { s.f_Use(); }; b.f_Set(f); } } // C in an inner block (reported as on the pushed head until 7.2.1g: R248)

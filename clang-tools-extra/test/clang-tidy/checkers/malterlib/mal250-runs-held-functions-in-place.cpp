@@ -90,10 +90,15 @@ int fg_Stored(int _Value)
 	int Result = 0;
 	int Later = _Value;
 	CHandlers Handlers;
-	Handlers["a"] = [&](CCommand &_Command) { Result = _Command.m_iArgument + Later; }; // C
-	Handlers["b"] = Handlers["c"] = [&](CCommand &_Command) { Result += _Command.m_iArgument; }; // C: two elements of it
+	Handlers["a"] = [&](CCommand &_Command) { Result = _Command.m_iArgument + Later; }; // C (reported as on the pushed head)
+// CHECK-MESSAGES: :[[@LINE-1]]:19: warning: 'Later' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure th{{.*}}
+// CHECK-MESSAGES: :[[@LINE-2]]:19: warning: 'Result' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure t{{.*}}
+	Handlers["b"] = Handlers["c"] = [&](CCommand &_Command) { Result += _Command.m_iArgument; }; // C: two elements of it (reported as on the pushed head)
+// CHECK-MESSAGES: :[[@LINE-1]]:35: warning: 'Result' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure t{{.*}}
 	Handlers.f_Insert("d", [&](CCommand &_Command) { Result += Later; }); // C: given to a parameter that keeps it in the object
-	auto fNamed = [&](CCommand &_Command) { Result -= Later; };
+	auto fNamed = [&](CCommand &_Command) { Result -= Later; }; // (reported as on the pushed head)
+// CHECK-MESSAGES: :[[@LINE-1]]:17: warning: 'Later' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure th{{.*}}
+// CHECK-MESSAGES: :[[@LINE-2]]:17: warning: 'Result' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure t{{.*}}
 	Handlers["e"] = fNamed; // C: by name
 	CCommand Command;
 	fg_Parse(Handlers, Command);
@@ -105,7 +110,9 @@ int fg_InClosure(int _Value)
 	int Result = 0;
 	int Later = _Value;
 	CHandlers Handlers;
-	Handlers["a"] = [&](CCommand &_Command) { Result = Later; }; // C: the container used in a closure in place
+	Handlers["a"] = [&](CCommand &_Command) { Result = Later; }; // C: the container used in a closure in place (reported as on the pushed head)
+// CHECK-MESSAGES: :[[@LINE-1]]:19: warning: 'Later' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure th{{.*}}
+// CHECK-MESSAGES: :[[@LINE-2]]:19: warning: 'Result' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure t{{.*}}
 	auto fParse = [&] { fg_ParseAll(Handlers); };
 	fParse();
 	return Result;

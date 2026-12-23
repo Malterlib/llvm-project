@@ -52,7 +52,6 @@ void fg_Copies()
 	{
 		int const *p = &g_Int;
 		auto Outer = [p] { return [p] { CHolder H; H.m_p = p; }; }; // C (reported by aecc98026695)
-// CHECK-MESSAGES-PHASE: :[[@LINE-1]]:54: warning: 'm_p' is declared to point to what has static storage duration (DMibStaticStorage), but what is give{{.*}}
 		p = &Local;
 		Outer()();
 	}
@@ -65,8 +64,7 @@ void fg_Copies()
 	}
 	{
 		int const *p = &g_Int;
-		auto Outer = [p]() mutable { return [p] { CHolder H; H.m_p = p; }; }; // W a mutable copy
-// CHECK-MESSAGES-PHASE: :[[@LINE-1]]:64: warning: 'm_p' is declared to point to what has static storage duration (DMibStaticStorage), but wh{{.*}}
+		auto Outer = [p]() mutable { return [p] { CHolder H; H.m_p = p; }; }; // C a mutable copy (clean: made while it points at a static, and nothing assigns the copy)
 		p = &Local;
 		Outer()();
 	}

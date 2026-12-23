@@ -23,7 +23,8 @@ void a05() { CD L; fg_Run1(fg_N1([&] { g_n = L.m_V; })); } // W kept, run in pla
 void a06() { CD L; fg_Run1(fg_Same([&] { g_n = L.m_V; })); } // W the right callee too
 // CHECK-MESSAGES: :[[@LINE-1]]:37: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that c{{.*}}
 void a07() { CD L; auto const &r = fg_Give([&] { g_n = L.m_V; }); (void)r; } // W the right callee too, a reference
-// CHECK-MESSAGES: :[[@LINE-1]]:45: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that c{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:36: warning: a temporary made in this function ends with its full expression, but a view of it is kept here in 'r', which c{{.*}}
+// CHECK-MESSAGES: :[[@LINE-2]]:45: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that c{{.*}}
 void a08() { CD L; auto r = fg_Val([&] { g_n = L.m_V; }); r(); } // C by value
 void a09() { CD L; (void)fg_Val([&] { g_n = L.m_V; })(); } // C by value, run at once
 void a10() { CD L; auto l = [&] { g_n = L.m_V; }; fg_N1(l)(); } // by name: not told here

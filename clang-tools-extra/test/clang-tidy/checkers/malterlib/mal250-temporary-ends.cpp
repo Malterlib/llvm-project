@@ -203,6 +203,7 @@ void j11() { int const &n = 5; g_p = &n; fg_KeepN(5); } // W a number
 // CHECK-MESSAGES: :[[@LINE-1]]:38: warning: the temporary 'n' is bound to ends with 'n', but a view of it is kept here (stored where it can be read after that); keep it only in what ends no late{{.*}}
 // CHECK-MESSAGES: :[[@LINE-2]]:51: warning: a temporary made in this function ends with its full expression, but a view of it is kept here (stored where it can be read after that); keep it only {{.*}}
 void j12() { CD const &d = fg_MkD(); int const *p = &d.m_V; g_n = *p; } // C within its scope
-void j13() { CD const &d = fg_MkD(); auto l = [&] { g_p = &d.m_V; }; l(); } // C (limit) in a named closure: the closure mechanism's
+void j13() { CD const &d = fg_MkD(); auto l = [&] { g_p = &d.m_V; }; l(); } // W in a named closure
+// CHECK-MESSAGES: :[[@LINE-1]]:59: warning: the temporary 'd' is bound to ends with 'd', but a view of it is kept here (stored where it can be read after {{.*}}
 void j14() { CD const &d = fg_MkD(); auto l = [&] { return d.m_V; }; g_n = l(); } // C a value
 void j15() { CPart const &d = fg_MkPart(); g_D = d.m_D; g_p = d.m_D.m_pOut; } // C a copy, and what it points to

@@ -138,7 +138,8 @@ struct CApp : CPhaseActor
 // CHECK-MESSAGES: :[[@LINE-1]]:96: warning: 'm_Items' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the authority of those phases on its own object (names rule N1a)
 	PH g_12(CState *_p) { bool b = false; fg_LookAt(_p, "x", 3, b); fg_LookVoid(&_p); if (_p == fg_State()) return; L; l(_p->m_Items); } // C nothing there holds one
 	PH g_13(CState *_p) { int n = sizeof(_p = fg_State()) + noexcept(_p = fg_State()); (void)n; L; l(_p->m_Items); } // C not evaluated
-	PH g_14(CState *_p) { auto s = [&] { _p = fg_State(); }; L; l(_p->m_Items); s(); } // C the closure runs after
+	PH g_14(CState *_p) { auto s = [&] { _p = fg_State(); }; L; l(_p->m_Items); s(); } // C the closure runs after (reported as written directly, as on the pushed head)
+// CHECK-MESSAGES: :[[@LINE-1]]:59: warning: 'm_Items' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without{{.*}}
 	PH g_15(CState *_p) { auto s = [&] { _p = fg_State(); }; s(); L; l(_p->m_Items); } // W and before
 // CHECK-MESSAGES: :[[@LINE-1]]:64: warning: 'm_Items' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the authority of those phases on its own object (names rule N1a)
 	PH g_16(CState *_p) { L; auto k = [&] { l(_p->m_Items); }; k(); mp_f = k; _p = fg_State(); } // W the closure also runs later
@@ -150,7 +151,8 @@ struct CApp : CPhaseActor
 // CHECK-MESSAGES: :[[@LINE-1]]:23: warning: 'm_Items' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the authority of those phases on its own object (names rule N1a)
 	PH i_3(CState *_p) { L; int a[4]{}; a[l(_p->m_Items)] = [](CState *&r) { r = fg_State(); return 1; }(_p); } // W given to it
 // CHECK-MESSAGES: :[[@LINE-1]]:23: warning: 'm_Items' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the authority of those phases on its own object (names rule N1a)
-	PH i_4(CState *_p) { L; l(_p->m_Items); [&] { _p = fg_State(); }(); } // C after
+	PH i_4(CState *_p) { L; l(_p->m_Items); [&] { _p = fg_State(); }(); } // C after (reported as written directly, as on the pushed head)
+// CHECK-MESSAGES: :[[@LINE-1]]:23: warning: 'm_Items' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without{{.*}}
 	PH i_5(CState *_p) { L; auto s = [&] { _p = fg_State(); return 1; }; int a[4]{}; a[l(_p->m_Items)] = s(); } // W by its name
 // CHECK-MESSAGES: :[[@LINE-1]]:23: warning: 'm_Items' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the authority of those phases on its own object (names rule N1a)
 	// A block.
@@ -161,12 +163,15 @@ struct CApp : CPhaseActor
 	PH h_3(CState *_p) { __block CState *p = _p; ^{ p = fg_State(); }(); L; l(_p->m_Items); (void)p; } // C a copy of it
 	PH h_4(CState *_p) { ^{ (void)_p->m_pRaw; }(); L; l(_p->m_Items); } // C read
 	PH e_1(CState *_p) { L; l(_p->m_Items); } // C
-	PH e_2(CState *_p) { L; l(_p->m_Items); _p = fg_State(); } // C after
-	PH e_3(CState *_p) { L; if (g_b) { _p = fg_State(); return; } l(_p->m_Items); } // C on another way
+	PH e_2(CState *_p) { L; l(_p->m_Items); _p = fg_State(); } // C after (reported as written directly, as on the pushed head)
+// CHECK-MESSAGES: :[[@LINE-1]]:23: warning: 'm_Items' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without{{.*}}
+	PH e_3(CState *_p) { L; if (g_b) { _p = fg_State(); return; } l(_p->m_Items); } // C on another way (reported as written directly, as on the pushed head)
+// CHECK-MESSAGES: :[[@LINE-1]]:23: warning: 'm_Items' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without{{.*}}
 	PH e_4(CState *_p) { CState *&r = _p; if (!r || r == fg_State()) return; L; l(_p->m_Items); } // C only read
 	PH e_5(CState *_p) { CState *const *pp = &_p; fg_Look(*pp); L; l(_p->m_Items); } // C given to const
 	PH e_6(CState *_p) { auto s = [&] { return _p->m_pRaw; }; if (s()) return; L; l(_p->m_Items); } // C a closure that reads
-	PH e_7(CState *_p) { L; int n = l(_p->m_Items) && (_p = fg_State(), true); (void)n; } // C in order
+	PH e_7(CState *_p) { L; int n = l(_p->m_Items) && (_p = fg_State(), true); (void)n; } // C in order (reported as written directly, as on the pushed head)
+// CHECK-MESSAGES: :[[@LINE-1]]:23: warning: 'm_Items' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without{{.*}}
 	PH e_8(CState *_p) { auto l = [&] { _p->m_Items.f_Clear(); }; l(); _p = fg_State(); } // W a pointer captured itself is judged in the closure, whenever it is changed
 // CHECK-MESSAGES: :[[@LINE-1]]:38: warning: 'm_Items' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the authority of those phases on its own object (names rule N1a)
 	PH e_9(CState &_s) { _s.m_pRaw = nullptr; L; l(_s.m_Items); } // C an object by reference
