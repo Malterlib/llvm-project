@@ -13912,6 +13912,9 @@ static bool capturesOfBodyAround(const LambdaExpr *Lambda,
   while (Body && Bodies.insert(Body).second) {
     const auto *Operator = dyn_cast<CXXMethodDecl>(Body);
     if (!Operator || !Operator->getParent()->isLambda() ||
+        // (R264: one with an explicit object parameter stays silent until the
+        // callee's body answers.)
+        Operator->isExplicitObjectMemberFunction() ||
         !inPlaceOperator(lambdaOfClosure(Operator->getParent(), Context),
                          Context))
       break;
