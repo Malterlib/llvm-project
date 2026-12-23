@@ -40,8 +40,7 @@ void w06() { CL L; N(static auto S = CSt::fs_Create([&] { g_n = L.m_n; }); S.f_R
 void w07() { TCVector<FF> V; { CL L; N(V.f_Insert([&] { g_n = L.m_n; });) } V[0](); } // C|W a longer container
 // CHECK-MESSAGES-ON: :[[@LINE-1]]:52: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that c{{.*}}
 void c01() { CL L; auto f = [&] { g_n = L.m_n; }; N(auto pT = CTh::fs_StartT([&] { f(); }, "A"); pT->f_Stop();) } // C the real one: a static function, by a forwarding reference
-void c02() { CL L; N(CTh::fs_StartT([&] { g_n = L.m_n; }, "A")->f_Stop();) } // C a temporary (known false: what is called on the result declares nothing, R252, R262)
-// CHECK-MESSAGES-ON: :[[@LINE-1]]:37: warning: 'L' ends with its scope, but what is kept here refers to it (given to a parameter declared DMibKeepsArgument, {{.*}}
+void c02() { CL L; N(CTh::fs_StartT([&] { g_n = L.m_n; }, "A")->f_Stop();) } // C a temporary (what is called on the result declares nothing: R269)
 void c03() { CL L; N(auto La = g_X.f_CreateT([&] { g_n = L.m_n; }); La.f_Wait();) } // C a member function
 void c04() { CL L; N(auto S = CSt::fs_CreateT([&] { g_n = L.m_n; }); auto T = S; T.f_Run();) } // C into a later local
 void c05() { CL L; N({ auto La = g_X.f_CreateT([&] { g_n = L.m_n; }); La.f_Wait(); }) } // C in a block

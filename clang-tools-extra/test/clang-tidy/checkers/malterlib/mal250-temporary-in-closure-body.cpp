@@ -11,8 +11,7 @@ struct CAny { CAny(); CAny(DMibKeepsArgument auto &&_f) { m_p = new auto(_f); } 
 void a01() { CL L; (void)fg_Ex([&] { return L.m_n; }); } // C|C direct
 void a02() { CL L; auto n = [&] { (void)fg_Ex([&] { return L.m_n; }); }; n(); } // C|C nested
 void a03() { CL L; auto n = [&] { fg_Ex([&] { return L.m_n; }); }; n(); } // C|C discarded
-void a04() { CL L; auto n = [&] { fg_Ex([&] { return L.m_n; }).f_Run(); }; n(); } // C|W used (known false: what is called on the result declares nothing, R252, R262)
-// CHECK-MESSAGES-ON: :[[@LINE-1]]:41: warning: 'L' ends with its scope, but what is kept here refers to it (given to a parameter declared DMibKeepsArgument, {{.*}}
+void a04() { CL L; auto n = [&] { fg_Ex([&] { return L.m_n; }).f_Run(); }; n(); } // C|W used (what is called on the result declares nothing: R269)
 void a05() { CL L; auto n = [&] { auto m = [&] { (void)fg_Ex([&] { return L.m_n; }); }; m(); }; n(); } // C|C two deep
 void a06() { CL L; [&] { (void)fg_Ex([&] { return L.m_n; }); }(); } // C|C direct call
 void a07() { CL L; fg_RunIP([&] { (void)fg_Ex([&] { return L.m_n; }); }); } // C|C in place
