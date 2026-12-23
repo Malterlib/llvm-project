@@ -21,6 +21,7 @@
 #include "StorageModel.h"
 #include "clang/AST/ParentMapContext.h"
 #include "clang/AST/StmtCXX.h"
+#include <deque>
 
 namespace clang::tidy::malterlib::flow {
 
@@ -3642,8 +3643,10 @@ namespace {
 /// What designatedVariables gave: of a value, as a place or as what it holds,
 /// in which call.
 struct CDesignations {
+  /// A value, or a list of them that is kept (valuesHeld), as a place or not,
+  /// and the call it is asked through.
   using CKey =
-      std::pair<llvm::PointerIntPair<const Expr *, 1, bool>, const CallExpr *>;
+      std::pair<llvm::PointerIntPair<const void *, 1, bool>, const CallExpr *>;
   /// (All of it only grows: what several give together is the union of each,
   /// CDesignationSearch::join.)
   struct CAnswer {
@@ -3702,16 +3705,58 @@ struct CDesignationSearch {
     Into.bUntold |= Answer.bUntold;
     Into.bPart |= Answer.bPart;
   }
-  void follow(const Expr *Value, bool bPlace, const CClosureCall *Through,
-              CDesignations::CAnswer &Into);
+  /// Adds to \p Into what \p Value designates.
+  void follow(const Expr *Value, bool bPlace, CDesignations::CAnswer &Into);
+
+  /// Something that what is looked at designates what it does: a value, or each
+  /// of the list \p Values.
+  struct CNext {
+    const Expr *Value = nullptr;
+    llvm::ArrayRef<const Expr *> Values;
+    bool bPlace = false;
+    const CClosureCall *Through = nullptr;
+
+    CDesignations::CKey key() const {
+      const void *What =
+          Values.empty() ? static_cast<const void *>(Value) : Values.data();
+      return {{What, bPlace}, Through ? Through->Site : nullptr};
+    }
+  };
+  /// Of what is being looked at: in the order they are found in.
+  using CFollowed = llvm::SmallVector<CNext, 2>;
+  /// The calls they are asked through.
+  std::deque<CClosureCall> Calls;
+
+private:
+  /// One of Stack that isn't answered yet.
+  struct CAsked {
+    unsigned Own;
+    unsigned nOuter;
+    bool bOuter;
+    std::shared_ptr<CDesignations::CAnswer> Answer;
+    CFollowed Followed;
+    unsigned iNext = 0;
+    CDesignations::CAnswer *Into;
+  };
+  llvm::SmallVector<CAsked, 8> Asked;
+  void ask(const CNext &Of, CDesignations::CAnswer &Into);
+  void answered();
 };
 } // namespace
 
+/// Adds to \p Into what \p Value designates by itself, and to \p Followed what
+/// decides the rest: that comes after it.
 static void designatedVariables(const Expr *Value, bool bPlace,
                                 ASTContext &Context,
                                 const CClosureCall *Through,
-                                CDesignationSearch &Search,
+                                std::deque<CClosureCall> &Calls,
+                                CDesignationSearch::CFollowed &Followed,
                                 CDesignations::CAnswer &Into) {
+  auto Follow = [&](const Expr *Each, bool bEachPlace,
+                    const CClosureCall *EachThrough) {
+    if (Each)
+      Followed.push_back({Each, {}, bEachPlace, EachThrough});
+  };
   auto Add = [&](const VarDecl *Variable) {
     CDesignationSearch::add(Variable, Into.Variables);
   };
@@ -3770,13 +3815,13 @@ static void designatedVariables(const Expr *Value, bool bPlace,
     break;
   }
   if (const auto *Either = dyn_cast<AbstractConditionalOperator>(Value)) {
-    Search.follow(Either->getTrueExpr(), bPlace, Through, Into);
-    Search.follow(Either->getFalseExpr(), bPlace, Through, Into);
+    Follow(Either->getTrueExpr(), bPlace, Through);
+    Follow(Either->getFalseExpr(), bPlace, Through);
     return;
   }
   if (const auto *Comma = dyn_cast<BinaryOperator>(Value)) {
     if (Comma->getOpcode() == BO_Comma)
-      return Search.follow(Comma->getRHS(), bPlace, Through, Into);
+      return Follow(Comma->getRHS(), bPlace, Through);
     return Untold();
   }
   if (const auto *Call = dyn_cast<CallExpr>(Value)) {
@@ -3802,8 +3847,7 @@ static void designatedVariables(const Expr *Value, bool bPlace,
                                  : nullptr;
         if (Object) {
           bDeclared = true;
-          Search.follow(Object, !Object->getType()->isPointerType(), Through,
-                        Into);
+          Follow(Object, !Object->getType()->isPointerType(), Through);
         }
       }
       for (unsigned i = 0; i < Callee->getNumParams(); ++i) {
@@ -3814,8 +3858,7 @@ static void designatedVariables(const Expr *Value, bool bPlace,
         const QualType Type = Callee->getParamDecl(i)->getType();
         bDeclared = true;
         if (Type->isReferenceType() || Type->isPointerType())
-          Search.follow(Call->getArg(iArgument), Type->isReferenceType(),
-                        Through, Into);
+          Follow(Call->getArg(iArgument), Type->isReferenceType(), Through);
         else
           Untold();
       }
@@ -3829,9 +3872,9 @@ static void designatedVariables(const Expr *Value, bool bPlace,
       return Untold();
     llvm::SmallVector<const Expr *, 2> Returned;
     returnedValues(Operator, Returned);
+    Calls.push_back(std::move(Inner));
     for (const Expr *Each : Returned)
-      Search.follow(Each, Operator->getReturnType()->isReferenceType(), &Inner,
-                    Into);
+      Follow(Each, Operator->getReturnType()->isReferenceType(), &Calls.back());
     if (Returned.empty())
       Untold();
     return;
@@ -3871,25 +3914,24 @@ static void designatedVariables(const Expr *Value, bool bPlace,
   if (Parameter && Through && Through->Site) {
     // (Of the call asked about, what that gives.)
     if (const Expr *Given = argumentOf(*Through, Parameter))
-      return Search.follow(Given, bReference && bPlace, nullptr, Into);
+      return Follow(Given, bReference && bPlace, nullptr);
     return Untold();
   }
-  llvm::SmallVector<const Expr *, 4> Values;
   // (A variable that isn't a local of a function holds what anyone stored.)
-  heldValues(Variable, Value, Context, Values);
+  const llvm::ArrayRef<const Expr *> Values =
+      valuesHeld(Variable, Value, Context);
   if (Values.empty())
     Untold();
-  for (const Expr *Each : Values)
-    Search.follow(Each, bReference && bPlace, nullptr, Into);
+  else if (Values.size() == 1)
+    Follow(Values.front(), bReference && bPlace, nullptr);
+  else
+    Followed.push_back({nullptr, Values, bReference && bPlace, nullptr});
 }
 
-void CDesignationSearch::follow(const Expr *Value, bool bPlace,
-                                const CClosureCall *Through,
-                                CDesignations::CAnswer &Into) {
-  if (!Value)
-    return;
-  const CDesignations::CKey Key{{Value, bPlace},
-                                Through ? Through->Site : nullptr};
+/// What \p Of designates: known, being asked already (one of the values that
+/// lead to each other, which all have one answer), or to be asked now.
+void CDesignationSearch::ask(const CNext &Of, CDesignations::CAnswer &Into) {
+  const CDesignations::CKey Key = Of.key();
   if (const CDesignations::CAnswer *Known = known(Key)) {
     s_bRestsOnLowering |= Known->bRestsOnLowering;
     return join(*Known, Into);
@@ -3901,24 +3943,57 @@ void CDesignationSearch::follow(const Expr *Value, bool bPlace,
   const unsigned Own = Stack.size();
   Stack.push_back(Key);
   Open[Key] = Own;
-  const unsigned nOuter = std::exchange(nLowest, Own);
-  const bool bOuter = std::exchange(s_bRestsOnLowering, false);
-  auto Answer = std::make_shared<CDesignations::CAnswer>();
-  designatedVariables(Value, bPlace, Context, Through, *this, *Answer);
-  Answer->bRestsOnLowering = s_bRestsOnLowering;
-  s_bRestsOnLowering |= bOuter;
-  join(*Answer, Into);
-  if (nLowest < Own) {
-    nLowest = std::min(nLowest, nOuter);
+  CAsked Now{Own,
+             std::exchange(nLowest, Own),
+             std::exchange(s_bRestsOnLowering, false),
+             std::make_shared<CDesignations::CAnswer>(),
+             {},
+             0,
+             &Into};
+  if (Of.Values.empty())
+    designatedVariables(Of.Value, Of.bPlace, Context, Of.Through, Calls,
+                        Now.Followed, *Now.Answer);
+  else
+    for (const Expr *Each : Of.Values)
+      Now.Followed.push_back({Each, {}, Of.bPlace, nullptr});
+  Asked.push_back(std::move(Now));
+}
+
+/// All that the last one asked leads to is answered, or being asked before it.
+void CDesignationSearch::answered() {
+  const CAsked Now = Asked.pop_back_val();
+  Now.Answer->bRestsOnLowering = s_bRestsOnLowering;
+  s_bRestsOnLowering |= Now.bOuter;
+  join(*Now.Answer, *Now.Into);
+  if (nLowest < Now.Own) {
+    nLowest = std::min(nLowest, Now.nOuter);
     return;
   }
   auto &Known = bodyCache<CDesignations>(Context).Of;
-  for (unsigned i = Own; i < Stack.size(); ++i) {
-    Known[Stack[i]] = Answer;
+  for (unsigned i = Now.Own; i < Stack.size(); ++i) {
+    Known[Stack[i]] = Now.Answer;
     Open.erase(Stack[i]);
   }
-  Stack.truncate(Own);
-  nLowest = nOuter;
+  Stack.truncate(Now.Own);
+  nLowest = Now.nOuter;
+}
+
+/// (With a list of what is asked: values that lead to each other can be as many
+/// as there are assignments, one after the other.)
+void CDesignationSearch::follow(const Expr *Value, bool bPlace,
+                                CDesignations::CAnswer &Into) {
+  if (!Value)
+    return;
+  ask({Value, {}, bPlace, nullptr}, Into);
+  while (!Asked.empty()) {
+    CAsked &Last = Asked.back();
+    if (Last.iNext == Last.Followed.size()) {
+      answered();
+      continue;
+    }
+    const CNext Next = Last.Followed[Last.iNext++];
+    ask(Next, *Last.Answer);
+  }
 }
 
 void designatedVariables(const Expr *Value, bool bPlace, ASTContext &Context,
@@ -3928,7 +4003,7 @@ void designatedVariables(const Expr *Value, bool bPlace, ASTContext &Context,
                          bool *pPart) {
   CDesignationSearch Search(Context);
   CDesignations::CAnswer Answer;
-  Search.follow(Value, bPlace, nullptr, Answer);
+  Search.follow(Value, bPlace, Answer);
   for (const VarDecl *Each : Answer.Variables)
     CDesignationSearch::add(Each, Out);
   if (pUntold)

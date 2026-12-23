@@ -3188,6 +3188,12 @@ public:
   /// Whether \p Instruction gives a place back the pointer that was read out of
   /// it, saved in a local meanwhile: it holds nothing it didn't hold.
   bool givenBackItsOwn(const CInstruction &Instruction);
+  /// The stores into the place \p Place itself, in their order.
+  llvm::ArrayRef<const CInstruction *> storesInto(unsigned Place);
+  /// Of each place, once asked for.
+  std::optional<
+      llvm::DenseMap<unsigned, llvm::SmallVector<const CInstruction *, 1>>>
+      StoresByPlace;
   /// Whether the way of an exception to the block \p To leaves the run \p Run
   /// for a handler around it.
   bool leavesRun(unsigned To, unsigned Run) const;
@@ -7725,10 +7731,7 @@ void CVerification::judgeKept(const CInstruction &Instruction,
       if (Slot.Root == ERoot::Local && Slot.Path.empty() && Parameter &&
           Parameter->getType()->isPointerType() && IR.hasParameter(Parameter) &&
           carries(Parameter, EAnnotation::KeepsArgument) &&
-          llvm::none_of(Stores, [&](const CInstruction *Store) {
-            return Store->Target.Kind == EOperand::Place &&
-                   Store->Target.Id == Made->Target.Id;
-          }))
+          storesInto(Made->Target.Id).empty())
         Kept(Parameter, iOperand, Made->Target.Id);
       break;
     }
@@ -7792,10 +7795,7 @@ void CVerification::judgeKept(const CInstruction &Instruction,
           IR.hasParameter(Pointer) &&
           carries(Pointer, EAnnotation::KeepsArgument) &&
           partOfItsRoot(Solver, Target.id(), 1, Context) &&
-          llvm::none_of(Stores, [&](const CInstruction *Store) {
-            return Store->Target.Kind == EOperand::Place &&
-                   Store->Target.Id == static_cast<unsigned>(Slot);
-          }))
+          storesInto(static_cast<unsigned>(Slot)).empty())
         Kept(Pointer, iOperand < Instruction.Operands.size() ? iOperand : ~0u);
       continue;
     }
@@ -8165,6 +8165,18 @@ bool CVerification::samePlace(const COperand &Left, const COperand &Right,
          samePlace(Of->Target, Other->Target, Depth + 1);
 }
 
+llvm::ArrayRef<const CInstruction *> CVerification::storesInto(unsigned Place) {
+  if (!StoresByPlace) {
+    StoresByPlace.emplace();
+    for (const CInstruction *Store : Stores)
+      if (Store->Target.Kind == EOperand::Place)
+        (*StoresByPlace)[Store->Target.Id].push_back(Store);
+  }
+  const auto Found = StoresByPlace->find(Place);
+  return Found == StoresByPlace->end() ? llvm::ArrayRef<const CInstruction *>()
+                                       : Found->second;
+}
+
 bool CVerification::givenBackItsOwn(const CInstruction &Instruction) {
   const CInstruction *Read = Instruction.Operands.empty()
                                  ? nullptr
@@ -8175,14 +8187,10 @@ bool CVerification::givenBackItsOwn(const CInstruction &Instruction) {
   if (Saved.Root != ERoot::Local || !Saved.Path.empty())
     return false;
   // (Given once, what was read there.)
-  const CInstruction *Given = nullptr;
-  for (const CInstruction *Store : Stores)
-    if (Store->Target.Kind == EOperand::Place &&
-        Store->Target.Id == Read->Target.Id) {
-      if (Given)
-        return false;
-      Given = Store;
-    }
+  const llvm::ArrayRef<const CInstruction *> Into = storesInto(Read->Target.Id);
+  if (Into.size() > 1)
+    return false;
+  const CInstruction *Given = Into.empty() ? nullptr : Into.front();
   const CInstruction *Taken = Given && !Given->Operands.empty()
                                   ? definition(Given->Operands[0])
                                   : nullptr;
@@ -9310,69 +9318,93 @@ void CVerification::makerVariablesKept(const CInstruction &Instruction,
   // Only what this root doesn't follow: a name of another body's variable, the
   // result of a closure, a local of this root that a closure in place assigned
   // (2.1.5), also through the references and pointers of this root.
-  llvm::SmallVector<const DeclRefExpr *, 8> Asked;
-  auto NotFollowed = [&](const Expr *Named, auto &&Self) -> bool {
-    while (true) {
-      Named = withoutKeeping(Named);
-      if (const auto *Unary = dyn_cast<UnaryOperator>(Named))
-        Named = Unary->getSubExpr();
-      else if (const auto *Member = dyn_cast<MemberExpr>(Named))
-        Named = Member->getBase();
-      else if (const auto *Subscript = dyn_cast<ArraySubscriptExpr>(Named))
-        Named = Subscript->getBase();
-      else if (const auto *Comma = dyn_cast<BinaryOperator>(Named);
-               Comma && Comma->getOpcode() == BO_Comma)
-        Named = Comma->getRHS();
-      else if (const Expr *Stepped = steppedPointer(Named))
-        Named = Stepped;
-      else
-        break;
+  // (A walk with a list of what is still to be asked: names that lead to each
+  // other can be as many as there are assignments.)
+  auto NotFollowed = [&](const Expr *Value) -> bool {
+    struct CAsked {
+      const DeclRefExpr *Name;
+      /// The one that led to it, or -1.
+      int iFrom;
+    };
+    llvm::SmallVector<CAsked, 8> Asked;
+    llvm::SmallVector<std::pair<const Expr *, int>, 8> Next{{Value, -1}};
+    llvm::DenseSet<const void *> Lists;
+    // (All that led there isn't either. Of the others nothing is told yet: one
+    // that was asked while another led to it can be so by that.)
+    auto Told = [&](int iFrom) {
+      for (const CAsked &Each : Asked)
+        NamesNotFollowed.erase(Each.Name);
+      for (; iFrom >= 0; iFrom = Asked[iFrom].iFrom)
+        NamesNotFollowed[Asked[iFrom].Name] = true;
+      return true;
+    };
+    while (!Next.empty()) {
+      auto [Named, iFrom] = Next.pop_back_val();
+      while (true) {
+        Named = withoutKeeping(Named);
+        if (const auto *Unary = dyn_cast<UnaryOperator>(Named))
+          Named = Unary->getSubExpr();
+        else if (const auto *Member = dyn_cast<MemberExpr>(Named))
+          Named = Member->getBase();
+        else if (const auto *Subscript = dyn_cast<ArraySubscriptExpr>(Named))
+          Named = Subscript->getBase();
+        else if (const auto *Comma = dyn_cast<BinaryOperator>(Named);
+                 Comma && Comma->getOpcode() == BO_Comma)
+          Named = Comma->getRHS();
+        else if (const Expr *Stepped = steppedPointer(Named))
+          Named = Stepped;
+        else
+          break;
+      }
+      if (const auto *Either = dyn_cast<AbstractConditionalOperator>(Named)) {
+        Next.push_back({Either->getFalseExpr(), iFrom});
+        Next.push_back({Either->getTrueExpr(), iFrom});
+        continue;
+      }
+      CClosureCall Result;
+      if (const auto *Call = dyn_cast<CallExpr>(Named)) {
+        // (Of one lowered here the solve has the result.)
+        const CXXMethodDecl *Operator = resultOfClosure(Call, Context, Result);
+        if (Operator &&
+            !isCalledInPlace(lambdaOfClosure(Operator->getParent(), Context),
+                             Context))
+          return Told(iFrom);
+        continue;
+      }
+      const auto *Name = dyn_cast<DeclRefExpr>(Named);
+      const auto *Held = Name ? dyn_cast<VarDecl>(Name->getDecl()) : nullptr;
+      if (!Held)
+        continue;
+      // (What a variable holds depends on where it is read: once for each name
+      // of one.)
+      if (const auto [It, bNew] = NamesNotFollowed.try_emplace(Name, false);
+          !bNew) {
+        if (It->second)
+          return Told(iFrom);
+        continue;
+      }
+      Asked.push_back({Name, iFrom});
+      const int iName = Asked.size() - 1;
+      if (assignedInAnotherBody(Held, IR.Owner, Context))
+        return Told(iName);
+      if (!Held->hasLocalStorage() || isa<ParmVarDecl>(Held) ||
+          dyn_cast<Decl>(Held->getDeclContext()) != IR.Owner ||
+          !(Held->getType()->isReferenceType() ||
+            Held->getType()->isPointerType()))
+        continue;
+      // (Reads that the same reaches have the same list.)
+      const llvm::ArrayRef<const Expr *> Values =
+          valuesHeld(Held, Named, Context);
+      if (Values.size() < 2 || Lists.insert(Values.data()).second)
+        for (const Expr *Each : llvm::reverse(Values))
+          Next.push_back({Each, iName});
     }
-    if (const auto *Either = dyn_cast<AbstractConditionalOperator>(Named))
-      return Self(Either->getTrueExpr(), Self) ||
-             Self(Either->getFalseExpr(), Self);
-    CClosureCall Result;
-    if (const auto *Call = dyn_cast<CallExpr>(Named)) {
-      // (Of one lowered here the solve has the result.)
-      const CXXMethodDecl *Operator = resultOfClosure(Call, Context, Result);
-      return Operator &&
-             !isCalledInPlace(lambdaOfClosure(Operator->getParent(), Context),
-                              Context);
-    }
-    const auto *Name = dyn_cast<DeclRefExpr>(Named);
-    const auto *Held = Name ? dyn_cast<VarDecl>(Name->getDecl()) : nullptr;
-    if (!Held)
-      return false;
-    // (What a variable holds depends on where it is read: once for each name of
-    // one. False while it is asked.)
-    if (const auto [It, bNew] = NamesNotFollowed.try_emplace(Name, false); !bNew)
-      return It->second;
-    Asked.push_back(Name);
-    if (assignedInAnotherBody(Held, IR.Owner, Context))
-      return NamesNotFollowed[Name] = true;
-    if (!Held->hasLocalStorage() || isa<ParmVarDecl>(Held) ||
-        dyn_cast<Decl>(Held->getDeclContext()) != IR.Owner ||
-        !(Held->getType()->isReferenceType() ||
-          Held->getType()->isPointerType()))
-      return false;
-    llvm::SmallVector<const Expr *, 4> Values;
-    heldValues(Held, Named, Context, Values);
-    if (llvm::none_of(Values,
-                      [&](const Expr *Each) { return Self(Each, Self); }))
-      return false;
-    return NamesNotFollowed[Name] = true;
+    return false;
   };
   llvm::SmallVector<const VarDecl *, 2> Variables;
   llvm::SmallPtrSet<const VarDecl *, 2> NotSolved;
   for (const CView &Each : Views) {
-    Asked.clear();
-    const bool bNotFollowed = NotFollowed(Each.Value, NotFollowed);
-    // (A name that was told false while one that leads to it was still asked
-    // can be true with that one: only when nothing was true it is told.)
-    if (bNotFollowed)
-      for (const DeclRefExpr *Name : Asked)
-        if (const auto It = NamesNotFollowed.find(Name); !It->second)
-          NamesNotFollowed.erase(It);
+    const bool bNotFollowed = NotFollowed(Each.Value);
     if (!bClosure && !bNotFollowed)
       continue;
     llvm::SmallVector<const VarDecl *, 2> Of;
@@ -20568,6 +20600,25 @@ struct CLocalNameQuery {
   /// names found are of any object.
   bool bUntold = false;
   llvm::DenseSet<std::pair<const Expr *, const CallExpr *>> Asked;
+  /// The values still to be asked, the next last: values that lead to each
+  /// other can be as many as there are assignments, one after the other.
+  llvm::SmallVector<std::pair<const Expr *, const CClosureCall *>, 8> Next;
+  /// The calls they are asked through.
+  std::deque<CClosureCall> Calls;
+
+  /// Asks \p Values next, in their order, before all others. (Not one that was
+  /// asked as it is written, nor a list that was: each read of a variable gives
+  /// all that reaches it, reads that the same reaches the same list.)
+  void askNext(llvm::ArrayRef<const Expr *> Values,
+               const CClosureCall *Through = nullptr) {
+    if (!Through && Values.size() > 1 && !Lists.insert(Values.data()).second)
+      return;
+    for (const Expr *Each : llvm::reverse(Values))
+      if (Through || !Written.contains(Each))
+        Next.push_back({Each, Through});
+  }
+  llvm::DenseSet<const Expr *> Written;
+  llvm::DenseSet<const void *> Lists;
 
   bool ask(const Expr *E, const CClosureCall *Through) {
     return E && Asked.insert({E, Through ? Through->Site : nullptr}).second;
@@ -21455,21 +21506,20 @@ static const Expr *localNamedBy(const Expr *E) {
 }
 
 /// What the local variable or the parameter \p Variable, read at \p E, can
-/// hold; of a parameter of the closure \p Through calls what that gives.
+/// hold; of a parameter of the closure \p Through calls what that gives. Asks
+/// \p Query for it.
 static void localHeldValues(const VarDecl *Variable, const Expr *E,
                             const CClosureCall *Through, ASTContext &Context,
-                            llvm::SmallVectorImpl<const Expr *> &Values) {
+                            CLocalNameQuery &Query) {
   if (const auto *Parameter = dyn_cast<ParmVarDecl>(Variable)) {
     // (Of a function's own, what its caller names by its declaration.)
     if (!localClosureParameter(Parameter, Context))
       return;
     if (Through && Through->Site)
-      if (const Expr *Given = argumentOf(*Through, Parameter)) {
-        Values.push_back(Given);
-        return;
-      }
+      if (const Expr *Given = argumentOf(*Through, Parameter))
+        return Query.askNext({Given});
   }
-  heldValues(Variable, E, Context, Values);
+  Query.askNext(valuesHeld(Variable, E, Context));
 }
 
 /// The names \p E can designate a collection by, through `&` and `*`: an
@@ -21480,21 +21530,19 @@ static void localHeldValues(const VarDecl *Variable, const Expr *E,
 /// (D2). \p Through: of the parameters of the closure it calls, what that call
 /// gives. What isn't one of a collection by the declarations names nothing;
 /// what can't be told is told so (bUntold).
-static void localNamesOf(const Expr *E, ASTContext &Context,
-                         CLocalNameQuery &Query,
-                         const CClosureCall *Through = nullptr) {
+static void localNamesOfOne(const Expr *E, ASTContext &Context,
+                            CLocalNameQuery &Query,
+                            const CClosureCall *Through) {
   if (!E)
     return;
   E = localNamedBy(E);
   if (!Query.ask(E, Through))
     return;
-  if (const auto *Either = dyn_cast<AbstractConditionalOperator>(E)) {
-    localNamesOf(Either->getTrueExpr(), Context, Query, Through);
-    localNamesOf(Either->getFalseExpr(), Context, Query, Through);
-    return;
-  }
+  if (const auto *Either = dyn_cast<AbstractConditionalOperator>(E))
+    return Query.askNext({Either->getTrueExpr(), Either->getFalseExpr()},
+                         Through);
   if (const auto *Opaque = dyn_cast<OpaqueValueExpr>(E))
-    return localNamesOf(Opaque->getSourceExpr(), Context, Query, Through);
+    return Query.askNext({Opaque->getSourceExpr()}, Through);
   // (A member that isn't declared to hold a collection's holds none: what is
   // put in it is judged there.)
   if (const auto *Member = dyn_cast<MemberExpr>(E)) {
@@ -21511,9 +21559,8 @@ static void localNamesOf(const Expr *E, ASTContext &Context,
         return;
       llvm::SmallVector<const Expr *, 2> Returned;
       returnedValues(Operator, Returned);
-      for (const Expr *Each : Returned)
-        localNamesOf(Each, Context, Query, &Inner);
-      return;
+      Query.Calls.push_back(std::move(Inner));
+      return Query.askNext(Returned, &Query.Calls.back());
     }
     // (A function gives a collection only declared so; what it is given is
     // judged at the call.)
@@ -21533,11 +21580,7 @@ static void localNamesOf(const Expr *E, ASTContext &Context,
         !(Variable->getType()->isReferenceType() ||
           Variable->getType()->isPointerType()))
       return;
-    llvm::SmallVector<const Expr *, 4> Values;
-    localHeldValues(Variable, E, Through, Context, Values);
-    for (const Expr *Each : Values)
-      localNamesOf(Each, Context, Query);
-    return;
+    return localHeldValues(Variable, E, Through, Context, Query);
   }
   // (An object made here, a null pointer: no collection of an actor.)
   if (isa<CXXConstructExpr, CXXNullPtrLiteralExpr, GNUNullExpr, IntegerLiteral,
@@ -21545,6 +21588,17 @@ static void localNamesOf(const Expr *E, ASTContext &Context,
           CXXScalarValueInitExpr, CXXThisExpr, LambdaExpr, StringLiteral>(E))
     return;
   Query.bUntold = true;
+}
+static void localNamesOf(const Expr *E, ASTContext &Context,
+                         CLocalNameQuery &Query,
+                         const CClosureCall *Through = nullptr) {
+  const size_t nBefore = Query.Next.size();
+  Query.askNext({E}, Through);
+  while (Query.Next.size() > nBefore) {
+    const auto [Each, EachThrough] = Query.Next.pop_back_val();
+    if (EachThrough || Query.Written.insert(Each).second)
+      localNamesOfOne(Each, Context, Query, EachThrough);
+  }
 }
 
 /// Whether the call operator \p Operator of a closure that runs in place,
@@ -21593,25 +21647,20 @@ static bool localClosureGivesBack(const CXXMethodDecl *Operator,
 /// declaration or the lists (\p Config; without it, any member function of
 /// the name: the question whether a root needs judging), or what a local, a
 /// parameter or a result that is one can hold, through copies and temporaries.
-static void localIteratorNamesOf(const Expr *E, ASTContext &Context,
-                                 const CLocalEntriesConfig *Config,
-                                 CLocalNameQuery &Query,
-                                 const CClosureCall *Through = nullptr) {
+static void localIteratorNamesOfOne(const Expr *E, ASTContext &Context,
+                                    const CLocalEntriesConfig *Config,
+                                    CLocalNameQuery &Query,
+                                    const CClosureCall *Through) {
   if (!E)
     return;
   E = localNamedBy(E);
   if (!Query.ask(E, Through))
     return;
-  if (const auto *Either = dyn_cast<AbstractConditionalOperator>(E)) {
-    localIteratorNamesOf(Either->getTrueExpr(), Context, Config, Query,
+  if (const auto *Either = dyn_cast<AbstractConditionalOperator>(E))
+    return Query.askNext({Either->getTrueExpr(), Either->getFalseExpr()},
                          Through);
-    localIteratorNamesOf(Either->getFalseExpr(), Context, Config, Query,
-                         Through);
-    return;
-  }
   if (const auto *Opaque = dyn_cast<OpaqueValueExpr>(E))
-    return localIteratorNamesOf(Opaque->getSourceExpr(), Context, Config, Query,
-                                Through);
+    return Query.askNext({Opaque->getSourceExpr()}, Through);
   if (const auto *Call = dyn_cast<CXXMemberCallExpr>(E);
       Call && !(Call->getMethodDecl() &&
                 Call->getMethodDecl()->getParent()->isLambda())) {
@@ -21648,9 +21697,8 @@ static void localIteratorNamesOf(const Expr *E, ASTContext &Context,
       return;
     llvm::SmallVector<const Expr *, 2> Returned;
     returnedValues(Operator, Returned);
-    for (const Expr *Each : Returned)
-      localIteratorNamesOf(Each, Context, Config, Query, &Inner);
-    return;
+    Query.Calls.push_back(std::move(Inner));
+    return Query.askNext(Returned, &Query.Calls.back());
   }
   const auto *Ref = dyn_cast<DeclRefExpr>(E);
   const auto *Variable = Ref ? dyn_cast<VarDecl>(Ref->getDecl()) : nullptr;
@@ -21661,10 +21709,19 @@ static void localIteratorNamesOf(const Expr *E, ASTContext &Context,
   if (!Variable || !Variable->hasLocalStorage() || !Held->isRecordType() ||
       localEntriesPhases(Variable))
     return;
-  llvm::SmallVector<const Expr *, 4> Values;
-  localHeldValues(Variable, E, Through, Context, Values);
-  for (const Expr *Each : Values)
-    localIteratorNamesOf(Each, Context, Config, Query);
+  localHeldValues(Variable, E, Through, Context, Query);
+}
+static void localIteratorNamesOf(const Expr *E, ASTContext &Context,
+                                 const CLocalEntriesConfig *Config,
+                                 CLocalNameQuery &Query,
+                                 const CClosureCall *Through = nullptr) {
+  const size_t nBefore = Query.Next.size();
+  Query.askNext({E}, Through);
+  while (Query.Next.size() > nBefore) {
+    const auto [Each, EachThrough] = Query.Next.pop_back_val();
+    if (EachThrough || Query.Written.insert(Each).second)
+      localIteratorNamesOfOne(Each, Context, Config, Query, EachThrough);
+  }
 }
 
 /// The names \p Values designate a collection by, with \p bView, or, when they
