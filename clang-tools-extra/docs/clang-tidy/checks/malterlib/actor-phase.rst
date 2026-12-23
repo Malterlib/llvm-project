@@ -2393,7 +2393,9 @@ rules of the checks analyse such a function as they do without this rule.
    beyond it. The body of a closure in place is the function's: what it
    keeps of a parameter or a local of the function that it captures, is given
    or gives back is reported there, as the same code written in the function
-   would be. A closure that
+   would be. A name bound to a part of a local is another name of that local:
+   ``auto &[a, b] = Local``, the element of ``for (auto &Each : Local)``, a
+   reference to an array, ``Local.*pMember``. A closure that
    captures it keeps it only when it leaves: one called where it is written,
    kept in a local and only called there (also from a closure that is itself
    in place, also through its call operator named, ``f.operator ()(...)``;

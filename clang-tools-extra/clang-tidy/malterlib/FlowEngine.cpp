@@ -666,6 +666,18 @@ static bool givenBackLocalCanBeKept(const CFunctionIR &IR, bool bGivesView,
       case EOp::Store:
         bKeeps = true;
         break;
+      // A view of a part of a local formed by a step (what a structured
+      // binding names, the array a range-for goes over or a reference is
+      // bound to, a pointer to member applied to it): another name of it.
+      case EOp::Field:
+      case EOp::Base:
+      case EOp::Element:
+        bGivenBack = bGivenBack ||
+                     ((Made.Target.Kind == EOperand::Place ||
+                       Made.Target.Kind == EOperand::Address) &&
+                      LocalPlace(Made.Target) &&
+                      shortLivedLocal(IR.Places[Made.Target.Id].anchorDecl()));
+        break;
       // Given to a parameter declared DMibKeepsArgument: kept there.
       case EOp::Construct:
       case EOp::Call: {
