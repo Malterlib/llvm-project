@@ -27,6 +27,16 @@ namespace clang::tidy::malterlib {
 
 using CParameters = llvm::ArrayRef<const ParmVarDecl *>;
 
+namespace {
+/// Of each alias template, the parameters its pattern writes: told once, since
+/// what it is an alias of leads to the aliases in it again.
+struct CWrittenOf {
+  llvm::DenseMap<const TypeAliasTemplateDecl *, CParameters> Aliases;
+};
+} // namespace
+
+static CParameters writtenByPattern(const TypeAliasTemplateDecl *Template);
+
 /// The parameters written where \p Type, as written at \p Loc if anywhere,
 /// spells the function type it is, points or refers to, or is an array of:
 /// through each other name of a type to what that names. \p pNamed is given the
@@ -104,18 +114,11 @@ static CParameters writtenParameters(TypeLoc Loc, QualType Type,
       const auto *Special = cast<TemplateSpecializationType>(Each);
       if (!Special->isTypeAlias())
         return {};
-      if (const auto *Template = dyn_cast_or_null<TypeAliasTemplateDecl>(
-              Special->getTemplateName().getAsTemplateDecl()))
-        if (const TypeSourceInfo *Written =
-                Template->getTemplatedDecl()->getTypeSourceInfo()) {
-          const CParameters Of =
-              writtenParameters(Written->getTypeLoc(), QualType());
-          if (!Of.empty() &&
-              llvm::none_of(Of, [](const ParmVarDecl *Parameter) {
-                return Parameter->isParameterPack();
-              }))
-            return Of;
-        }
+      if (const CParameters Of =
+              writtenByPattern(dyn_cast_or_null<TypeAliasTemplateDecl>(
+                  Special->getTemplateName().getAsTemplateDecl()));
+          !Of.empty())
+        return Of;
       Names(Special->getAliasedType());
       continue;
     }
@@ -195,6 +198,31 @@ static CParameters writtenParameters(TypeLoc Loc, QualType Type,
   return {};
 }
 
+/// The parameters that the pattern of the alias template \p Template writes;
+/// none of one with a pack among them, which don't stand where the ones of an
+/// instantiation do.
+static CParameters writtenByPattern(const TypeAliasTemplateDecl *Template) {
+  if (!Template)
+    return {};
+  if (stackNearlyExhausted())
+    return withStack([&] { return writtenByPattern(Template); });
+  const ASTContext &Context = Template->getASTContext();
+  if (const auto [It, bNew] =
+          astCache<CWrittenOf>(Context).Aliases.try_emplace(Template);
+      !bNew)
+    return It->second;
+  const TypeSourceInfo *Written =
+      Template->getTemplatedDecl()->getTypeSourceInfo();
+  CParameters Of =
+      Written ? writtenParameters(Written->getTypeLoc(), QualType())
+              : CParameters();
+  if (llvm::any_of(Of, [](const ParmVarDecl *Parameter) {
+        return Parameter->isParameterPack();
+      }))
+    Of = {};
+  return astCache<CWrittenOf>(Context).Aliases[Template] = Of;
+}
+
 CParameters declaredPointerParameters(const ValueDecl *Declared) {
   const auto *Typed = dyn_cast_or_null<DeclaratorDecl>(Declared);
   const TypeSourceInfo *Written = Typed ? Typed->getTypeSourceInfo() : nullptr;
@@ -221,6 +249,11 @@ struct CCalled {
   }
   /// Whether one of them declares something of a parameter, or a function is
   /// named.
+  void add(const CCalled &Other) {
+    for (const CParameters &Each : Other.Pointers)
+      add(Each);
+    bFunction |= Other.bFunction;
+  }
   bool declares() const {
     return bFunction || llvm::any_of(Pointers, [](const CParameters &Each) {
              return llvm::any_of(Each, [](const ParmVarDecl *Parameter) {
@@ -230,10 +263,12 @@ struct CCalled {
   }
 };
 
-/// Of each variable declared `auto`, what it is made of; of each callee, what
-/// it can call: told once.
+/// Of each declaration named, of the default of each parameter and member, and
+/// of each callee, what it can call: told once, since each can be met many times
+/// in what another is made of.
 struct CCalledOf {
-  llvm::DenseMap<const VarDecl *, CCalled> Variables;
+  llvm::DenseMap<const Decl *, CCalled> Declarations;
+  llvm::DenseMap<const Decl *, CCalled> Defaults;
   llvm::DenseMap<const Expr *, CCalled> Callees;
 };
 } // namespace
@@ -241,56 +276,51 @@ struct CCalledOf {
 static void calledBy(const Expr *E, TypeLoc Cast, ASTContext &Context,
                      CCalled &Into);
 
-/// What \p Declared, named by \p Name, can call.
-static void calledBy(const ValueDecl *Declared, const Expr *Name,
-                     ASTContext &Context, CCalled &Into) {
-  if (isa<FunctionDecl>(Declared)) {
-    Into.bFunction = true;
-    return;
-  }
-  if (const auto *Binding = dyn_cast<BindingDecl>(Declared)) {
-    // (Another name of a member or an element.)
-    if (const Expr *Bound = Binding->getBinding())
-      calledBy(Bound, TypeLoc(), Context, Into);
-    return;
-  }
-  // A variable whose type is what it is made of: declared as that is. (Not what
-  // it is assigned later: a declared pointer given to one that isn't declared.)
-  const auto *Variable = dyn_cast<VarDecl>(Declared);
-  if (Variable && !isa<ParmVarDecl>(Variable) && Variable->getInit() &&
-      Variable->getType()->getContainedDeducedType()) {
-    auto &Variables = astCache<CCalledOf>(Context).Variables;
-    if (const auto Found = Variables.find(Variable); Found != Variables.end()) {
-      for (const CParameters &Each : Found->second.Pointers)
-        Into.add(Each);
-      Into.bFunction |= Found->second.bFunction;
+/// What \p fTell tells of \p Declared, once, kept in \p Kept.
+static const CCalled &
+calledOnce(llvm::DenseMap<const Decl *, CCalled> CCalledOf::*Kept,
+           const Decl *Declared, ASTContext &Context,
+           llvm::function_ref<void(CCalled &)> fTell) {
+  // (Nothing while it is told, of one made of itself.)
+  if (const auto [It, bNew] =
+          (astCache<CCalledOf>(Context).*Kept).try_emplace(Declared);
+      !bNew)
+    return It->second;
+  CCalled Told;
+  fTell(Told);
+  return (astCache<CCalledOf>(Context).*Kept)[Declared] = std::move(Told);
+}
+
+/// What the value of \p Declared can call.
+static const CCalled &calledBy(const ValueDecl *Declared, ASTContext &Context) {
+  return calledOnce(&CCalledOf::Declarations, Declared, Context,
+                    [&](CCalled &Into) {
+    if (isa<FunctionDecl>(Declared)) {
+      Into.bFunction = true;
       return;
     }
-    // (Nothing while it is told, of one made of itself.)
-    Variables.try_emplace(Variable);
-    CCalled Made;
-    calledBy(Variable->getInit(), TypeLoc(), Context, Made);
-    for (const CParameters &Each : Made.Pointers)
-      Into.add(Each);
-    Into.bFunction |= Made.bFunction;
-    astCache<CCalledOf>(Context).Variables[Variable] = std::move(Made);
-    return;
-  }
-  const auto *Typed = dyn_cast<DeclaratorDecl>(Declared);
-  const TypeSourceInfo *Written = Typed ? Typed->getTypeSourceInfo() : nullptr;
-  const Expr *Named = nullptr;
-  const CParameters Parameters =
-      writtenParameters(Written ? Written->getTypeLoc() : TypeLoc(),
-                        Name->getType(), &Named);
-  if (!Parameters.empty())
-    Into.add(Parameters);
-  else if (Named) {
+    // (Another name of a member or an element.)
+    if (const auto *Binding = dyn_cast<BindingDecl>(Declared))
+      return calledBy(Binding->getBinding(), TypeLoc(), Context, Into);
+    // A variable whose type is what it is made of: declared as that is. (Not
+    // what it is assigned later: a declared pointer given to one that isn't
+    // declared.)
+    if (const auto *Variable = dyn_cast<VarDecl>(Declared);
+        Variable && !isa<ParmVarDecl>(Variable) && Variable->getInit() &&
+        Variable->getType()->getContainedDeducedType())
+      return calledBy(Variable->getInit(), TypeLoc(), Context, Into);
+    const auto *Typed = dyn_cast<DeclaratorDecl>(Declared);
+    const TypeSourceInfo *Written =
+        Typed ? Typed->getTypeSourceInfo() : nullptr;
+    const Expr *Named = nullptr;
+    Into.add(writtenParameters(Written ? Written->getTypeLoc() : TypeLoc(),
+                               Declared->getType(), &Named));
     // (`decltype(p) q`: as `p` is; of a function named so nothing is said.)
-    CCalled Same;
-    calledBy(Named, TypeLoc(), Context, Same);
-    for (const CParameters &Each : Same.Pointers)
-      Into.add(Each);
-  }
+    if (Into.Pointers.empty() && Named) {
+      calledBy(Named, TypeLoc(), Context, Into);
+      Into.bFunction = false;
+    }
+  });
 }
 
 /// What \p E, the value of a pointer that is called, can call. The pushed
@@ -311,23 +341,30 @@ static void calledBy(const Expr *E, TypeLoc Cast, ASTContext &Context,
     Own.add(writtenParameters(TypeLoc(), E->getType()));
     if (!Own.declares() && Cast)
       Own.add(writtenParameters(Cast, QualType()));
-    for (const CParameters &Each : Own.Pointers)
-      Into.add(Each);
+    Into.add(Own);
+  };
+  // (A default, which is written once and used in many places.)
+  auto FollowOnce = [&](const Decl *Of, const Expr *Default) {
+    const CCalled Told = calledOnce(
+        &CCalledOf::Defaults, Of, Context, [&](CCalled &Into) {
+          calledBy(Default, TypeLoc(), Context, Into);
+        });
+    if (!Told.declares())
+      ByType();
+    Into.add(Told);
   };
   switch (E->getStmtClass()) {
   // A declaration named.
   case Stmt::DeclRefExprClass:
   case Stmt::MemberExprClass: {
-    CCalled Of;
-    calledBy(isa<DeclRefExpr>(E) ? cast<DeclRefExpr>(E)->getDecl()
-                                 : cast<MemberExpr>(E)->getMemberDecl(),
-             E, Context, Of);
+    // (A copy: what it is kept in can move.)
+    const CCalled Of =
+        calledBy(isa<DeclRefExpr>(E) ? cast<DeclRefExpr>(E)->getDecl()
+                                     : cast<MemberExpr>(E)->getMemberDecl(),
+                 Context);
     if (!Of.declares())
       ByType();
-    for (const CParameters &Each : Of.Pointers)
-      Into.add(Each);
-    Into.bFunction |= Of.bFunction;
-    return;
+    return Into.add(Of);
   }
   // What only holds or converts the value.
   case Stmt::ParenExprClass:
@@ -342,9 +379,11 @@ static void calledBy(const Expr *E, TypeLoc Cast, ASTContext &Context,
   case Stmt::SubstNonTypeTemplateParmExprClass:
     return Follow(cast<SubstNonTypeTemplateParmExpr>(E)->getReplacement());
   case Stmt::CXXDefaultArgExprClass:
-    return Follow(cast<CXXDefaultArgExpr>(E)->getExpr());
+    return FollowOnce(cast<CXXDefaultArgExpr>(E)->getParam(),
+                      cast<CXXDefaultArgExpr>(E)->getExpr());
   case Stmt::CXXDefaultInitExprClass:
-    return Follow(cast<CXXDefaultInitExpr>(E)->getExpr());
+    return FollowOnce(cast<CXXDefaultInitExpr>(E)->getField(),
+                      cast<CXXDefaultInitExpr>(E)->getExpr());
   case Stmt::OpaqueValueExprClass:
     if (const Expr *Source = cast<OpaqueValueExpr>(E)->getSourceExpr())
       return Follow(Source);
@@ -508,8 +547,7 @@ static void calledBy(const Expr *E, TypeLoc Cast, ASTContext &Context,
             (Call->getNumArgs() == 1 &&
              isMoveOrForwardFunction(identifierTextOf(Callee))))
           calledBy(Call->getArg(i), Cast, Context, Given);
-      for (const CParameters &Each : Given.Pointers)
-        Into.add(Each);
+      Into.add(Given);
       if (Given.declares())
         return;
     }
