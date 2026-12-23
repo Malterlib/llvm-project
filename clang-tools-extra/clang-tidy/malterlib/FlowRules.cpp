@@ -22,6 +22,7 @@
 #include "StackSegments.h"
 #include "StorageModel.h"
 #include "TypeSummary.h"
+#include "WrittenCode.h"
 #include "clang/AST/ASTLambda.h"
 #include "clang/AST/DeclCXX.h"
 #include "clang/AST/DeclObjC.h"
@@ -5458,46 +5459,6 @@ static const Stmt *localScope(const VarDecl *Variable, ASTContext &Context) {
     Parents = parentsOf(Context, *At);
   }
   return nullptr;
-}
-
-/// Whether the constructor \p Constructor runs no written code (R148): a
-/// trivial one, or one the compiler makes, whose bases and members are made so
-/// too, with no default member initializer that calls anything.
-static bool runsNoWrittenCode(const CXXConstructorDecl *Constructor,
-                              unsigned Depth = 0) {
-  if (!Constructor || Depth > 16)
-    return false;
-  if (Constructor->isTrivial())
-    return true;
-  if (Constructor->isUserProvided() || Constructor->isInheritingConstructor() ||
-      !Constructor->doesThisDeclarationHaveABody())
-    return false;
-  for (const CXXCtorInitializer *Each : Constructor->inits()) {
-    llvm::SmallVector<const Stmt *, 16> Work{Each->getInit()};
-    while (!Work.empty()) {
-      const Stmt *At = Work.pop_back_val();
-      if (!At)
-        continue;
-      if (const auto *Default = dyn_cast<CXXDefaultInitExpr>(At)) {
-        Work.push_back(Default->getExpr());
-        continue;
-      }
-      if (isa<CallExpr, CXXNewExpr, CXXDeleteExpr, CXXInheritedCtorInitExpr>(
-              At))
-        return false;
-      if (const auto *Made = dyn_cast<CXXConstructExpr>(At);
-          Made && !runsNoWrittenCode(Made->getConstructor(), Depth + 1))
-        return false;
-      // (A closure made runs nothing of its body.)
-      if (const auto *Lambda = dyn_cast<LambdaExpr>(At)) {
-        Work.append(Lambda->capture_init_begin(), Lambda->capture_init_end());
-        continue;
-      }
-      for (const Stmt *Child : childrenOnce(At))
-        Work.push_back(Child);
-    }
-  }
-  return true;
 }
 
 /// Whether the object \p Made makes, a temporary, is kept as a variable's: that
@@ -23175,6 +23136,29 @@ static bool capturedByStatic(const Stmt *Taken, ASTContext &Context) {
   return false;
 }
 
+/// Whether an object of type \p Type holds one of the class \p Class: it is of
+/// it, or a base, a member or an element of it does.
+static bool localHoldsClass(QualType Type, const RecordDecl *Class,
+                            ASTContext &Context,
+                            llvm::SmallPtrSetImpl<const RecordDecl *> &Seen) {
+  const auto *Record =
+      Context.getBaseElementType(Type)->getAsCXXRecordDecl();
+  if (!Record || !Seen.insert(Record->getCanonicalDecl()).second)
+    return false;
+  if (Record->getCanonicalDecl() == Class->getCanonicalDecl())
+    return true;
+  Record = Record->getDefinition();
+  return !Record ||
+         llvm::any_of(Record->bases(),
+                      [&](const CXXBaseSpecifier &Each) {
+                        return localHoldsClass(Each.getType(), Class, Context,
+                                               Seen);
+                      }) ||
+         llvm::any_of(Record->fields(), [&](const FieldDecl *Each) {
+           return localHoldsClass(Each->getType(), Class, Context, Seen);
+         });
+}
+
 bool CVerification::localClearedOf(
     unsigned Block, unsigned Index,
     llvm::SmallVector<std::pair<unsigned, const void *>, 4> Designated,
@@ -23480,6 +23464,12 @@ bool CVerification::localClearedOf(
            Whole.size() <= Object.size() &&
            std::equal(Whole.begin(), Whole.end(), Object.begin());
   };
+  // Whether an object of the class \p Class can hold the pointer.
+  auto HoldsPointer = [&](const CXXRecordDecl *Class) {
+    llvm::SmallPtrSet<const RecordDecl *, 8> Seen;
+    return localHoldsClass(Context.getCanonicalTagType(Class),
+                           Pointer->getParent(), Context, Seen);
+  };
   // (\p bTest: in a block ending in a test of the pointer, whose read of it
   // is the test's.)
   auto EffectOf = [&](const CInstruction &Each, bool bAfter,
@@ -23534,10 +23524,14 @@ bool CVerification::localClearedOf(
       return EEffect::Disturbs;
     }
     case EOp::Construct: {
-      // (One that runs no written code doesn't: R148.)
+      // (One that runs no written code doesn't: R148. After the removal a copy
+      // of what holds the pointer reads it.)
       const auto *Constructor =
           dyn_cast_or_null<CXXConstructorDecl>(Each.Declaration);
-      return OfMemberClass(Constructor) || runsNoWrittenCode(Constructor)
+      return OfMemberClass(Constructor) ||
+                     (runsNoWrittenCode(Constructor, Context) &&
+                      !(bAfter && Constructor->isCopyOrMoveConstructor() &&
+                        HoldsPointer(Constructor->getParent())))
                  ? EEffect::Neither
                  : EEffect::Disturbs;
     }

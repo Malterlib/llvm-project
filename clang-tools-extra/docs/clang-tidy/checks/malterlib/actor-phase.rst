@@ -1779,7 +1779,11 @@ removed entry settles its way, and so does the end of the object that holds
 the pointer. Else the removal is reported, naming the pointer. Between, any
 call but the collection's own functions and moves disturbs, and so do a
 suspension, a default member initializer that has side effects, and a store
-into what isn't a local (a number member outside a union doesn't). The
+into what isn't a local (a number member outside a union doesn't). A
+construction disturbs unless it runs no written code: a trivial one, or one the
+compiler makes of only such ones, where no initializer, also of an element that
+a list leaves out, calls, stores or makes a temporary with a destructor that
+isn't trivial. After the removal a copy of what holds the pointer reads it. The
 constructor and destructor on their own object are exempt.
 
 A removal is also:
