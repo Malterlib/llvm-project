@@ -50,8 +50,10 @@ bool holderStaysLocal(const VarDecl *Holder, ASTContext &Context,
                           nullptr);
 
 /// holderStaysLocal (EHolds::Kept) of a container whose elements can refer to
-/// each other: the address of a part of it that is put into a part of it stays,
-/// as long as nothing is taken out. With \p Copy, of the copy of \p Holder that
+/// each other or to another container's: the address of a part of it that is put
+/// into a part of it, or into a local that stays by the same question, stays as
+/// long as nothing is taken out of any of them. What a function that declares
+/// nothing is given to const it doesn't keep. With \p Copy, of the copy of \p Holder that
 /// this closure captured: by what the closure's body does with it only.
 bool containerStaysLocal(const VarDecl *Holder, const LambdaExpr *Copy,
                          ASTContext &Context);

@@ -7369,6 +7369,9 @@ void CVerification::constParameterKept(const CInstruction &Instruction,
   Judged = EJudged::All;
 }
 
+static bool keptInLeavingElement(const CInstruction &Store,
+                                 ASTContext &Context);
+
 void CVerification::judgeKept(const CInstruction &Instruction,
                               unsigned iOperand, CState &S,
                               const CValue &Own) {
@@ -7458,6 +7461,11 @@ void CVerification::judgeKept(const CInstruction &Instruction,
     const CValue Destination = Solver.valueOf(S, Instruction.Target);
     holdersOf(Destination, S, Holders);
     bOwnHolders = Holders.bOwn && !Holders.bLeaves;
+    if (bOwnHolders && keptInLeavingElement(Instruction, Context)) {
+      bOwnHolders = false;
+      Holders = CHolders();
+      Holders.Within.push_back({-1, false});
+    }
     // Stored into what can't carry a view (canReferBack of the destination's
     // type: an arithmetic, enumeration or other view-free value): a copy of
     // a value read out of or computed from it keeps nothing, unless the
@@ -8648,6 +8656,133 @@ static bool partStaysAround(const Expr *Object, const VarDecl *Variable,
     return true;
   const LambdaExpr *Copy = closureWithCopy(Object, Variable, Context);
   return Copy && containerStaysLocal(Variable, Copy, Context);
+}
+
+namespace {
+/// Of each function asked by onlyCalledPlainly, the local closures that a name
+/// is used of otherwise.
+struct CCalledPlainly {
+  llvm::DenseMap<const FunctionDecl *,
+                 std::unique_ptr<llvm::DenseSet<const VarDecl *>>>
+      Not;
+};
+} // namespace
+
+/// Whether the closure \p Lambda is called where it is written, `[&] {...}()`,
+/// or a local's initializer and every name of that local is the object of a
+/// call, `l()`, or a capture.
+static bool onlyCalledPlainly(const LambdaExpr *Lambda, ASTContext &Context) {
+  if (!Lambda)
+    return false;
+  TraversalKindScope AsIs(Context, TK_AsIs);
+  // The object of the call that \p Each is, or the local it initializes.
+  auto UsedBy = [&](const Expr *Each) -> DynTypedNode {
+    while (true) {
+      const auto Parents = parentsOf(Context, *Each);
+      if (Parents.size() != 1)
+        return DynTypedNode::create(*Each);
+      const auto *Above = Parents[0].get<Expr>();
+      if (!isa_and_nonnull<ImplicitCastExpr, ParenExpr, ExprWithCleanups,
+                           MaterializeTemporaryExpr, CXXBindTemporaryExpr>(
+              Above)) {
+        const auto *Call = dyn_cast_or_null<CXXOperatorCallExpr>(Above);
+        return Call && (Call->getOperator() != OO_Call || Call->getArg(0) != Each)
+                   ? DynTypedNode::create(*Each)
+                   : Parents[0];
+      }
+      Each = Above;
+    }
+  };
+  const DynTypedNode Use = UsedBy(Lambda);
+  if (Use.get<CXXOperatorCallExpr>())
+    return true;
+  const auto *Local = Use.get<VarDecl>();
+  const auto *Function =
+      Local ? dyn_cast<FunctionDecl>(Local->getDeclContext()) : nullptr;
+  if (!Function || !Function->getBody() || !Local->hasLocalStorage() ||
+      Local->getType()->isReferenceType())
+    return false;
+  // (One walk for all the closures of the function.)
+  auto &Not = bodyCache<CCalledPlainly>(Context).Not[Function];
+  if (!Not) {
+    struct CNames : TCVisitOnce<CNames> {
+      llvm::SmallVector<std::pair<const VarDecl *, const DeclRefExpr *>, 16>
+          Names;
+      bool shouldVisitImplicitCode() const { return true; }
+      bool VisitDeclRefExpr(DeclRefExpr *E) {
+        const auto *Variable = dyn_cast<VarDecl>(E->getDecl());
+        const CXXRecordDecl *Class =
+            Variable ? Variable->getType()->getAsCXXRecordDecl() : nullptr;
+        if (Class && Class->isLambda())
+          Names.push_back({Variable, E});
+        return true;
+      }
+    } Walk;
+    Walk.TraverseStmt(const_cast<Stmt *>(Function->getBody()));
+    Not = std::make_unique<llvm::DenseSet<const VarDecl *>>();
+    for (const auto &[Variable, Name] : Walk.Names) {
+      const DynTypedNode At = UsedBy(Name);
+      if (!At.get<CXXOperatorCallExpr>() && !At.get<LambdaExpr>())
+        Not->insert(Variable);
+    }
+  }
+  return !Not->contains(Local);
+}
+
+/// Whether \p Store puts something into a part that a function gives of a local
+/// container, which a closure's result names, and the container doesn't stay
+/// here: the solve knows that local, but not what goes on with the part. Not by
+/// the result of a closure that is only called by its name or where it is
+/// written (onlyCalledPlainly), as when the container is named itself.
+static bool keptInLeavingElement(const CInstruction &Store,
+                                 ASTContext &Context) {
+  const auto *Assign = dyn_cast_or_null<BinaryOperator>(Store.Source);
+  if (!Assign || Assign->getOpcode() != BO_Assign)
+    return false;
+  const Expr *Object = Assign->getLHS();
+  bool bByResult = false;
+  llvm::SmallVector<const Expr *, 4> Work{Object};
+  llvm::SmallPtrSet<const Decl *, 8> Asked;
+  while (!bByResult && !Work.empty()) {
+    llvm::SmallVector<const Stmt *, 8> Open{Work.pop_back_val()};
+    while (!Open.empty()) {
+      const Stmt *Each = Open.pop_back_val();
+      if (!Each || isa<LambdaExpr, BlockExpr>(Each))
+        continue;
+      for (const Stmt *Child : Each->children())
+        Open.push_back(Child);
+      if (const auto *Call = dyn_cast<CallExpr>(Each)) {
+        CClosureCall Through;
+        const CXXMethodDecl *Operator =
+            resultOfClosure(Call, Context, Through);
+        if (!Operator || !Asked.insert(Operator).second)
+          continue;
+        bByResult |= !onlyCalledPlainly(
+            lambdaOfClosure(Operator->getParent(), Context), Context);
+        returnedValues(Operator, Work);
+      } else if (const auto *Name = dyn_cast<DeclRefExpr>(Each))
+        if (const auto *Named = dyn_cast<VarDecl>(Name->getDecl());
+            Named && (Named->getType()->isReferenceType() ||
+                      Named->getType()->isPointerType()) &&
+            Asked.insert(Named).second)
+          heldValues(Named, Name, Context, Work);
+    }
+  }
+  if (!bByResult)
+    return false;
+  llvm::SmallVector<const VarDecl *, 2> Of;
+  bool bUntold = false;
+  bool bPart = false;
+  designatedVariables(Object, /*bPlace=*/true, Context, Of, &bUntold,
+                      /*pPointedTo=*/nullptr, &bPart);
+  // (What a pointer or reference parameter refers to is the caller's.)
+  return bPart && llvm::any_of(Of, [&](const VarDecl *Each) {
+           return shortLivedLocal(Each) &&
+                  !(isa<ParmVarDecl>(Each) &&
+                    (Each->getType()->isPointerType() ||
+                     Each->getType()->isReferenceType())) &&
+                  !partStaysAround(Object, Each, Context);
+         });
 }
 
 void CVerification::makerVariablesKept(const CInstruction &Instruction,
