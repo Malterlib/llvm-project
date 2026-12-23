@@ -83,6 +83,9 @@ struct CLocalHolders {
   /// Of each class, what keeps what it is given (keptBy).
   std::map<const CXXRecordDecl *, CKeptBy> Keepers;
   llvm::DenseMap<std::pair<const VarDecl *, const Expr *>, bool> Stays[3];
+  /// Of a container and a closure that has a copy of it, or null
+  /// (containerStaysLocal).
+  llvm::DenseMap<std::pair<const VarDecl *, const Expr *>, bool> ContainerStays;
   /// Of each local owner, whether it owns one object all its life
   /// (ownsOneObject).
   llvm::DenseMap<const VarDecl *, bool> OwnsOne;
@@ -564,6 +567,12 @@ struct CHolderWalk {
   unsigned nBudget = 20000;
   /// What the holder is given to keep (holderStaysLocal), or null.
   const Expr *Since = nullptr;
+  /// Whether the address of a part of the holder that is put into a part of it
+  /// stays (containerStaysLocal).
+  bool bIntoItself = false;
+  /// The closure whose copy of the holder is asked (containerStaysLocal), or null:
+  /// the holder's names in its body are that copy's, the others another object's.
+  const LambdaExpr *CopyOf = nullptr;
   /// The class of the object that the holder, an owner, owns (ownedStaysLocal).
   const CXXRecordDecl *Owned = nullptr;
   /// Whether a part of the holder that is given out leaves too, not only what
@@ -646,6 +655,8 @@ struct CHolderWalk {
       return true;
     return llvm::all_of(It->second, [&](const DeclRefExpr *Name) {
       const bool bOwnName = Variable == Holder;
+      if (bOwnName && CopyOf && !writtenIn(Name, CopyOf->getBody(), Context))
+        return true;
       // (A block leaves, always: DEFINITION-2 3.4.5. The holder itself is copied
       // into it, which its copy shows, but not in a closure that names it; another
       // name of it, or the address of a `__block` variable, goes with it.)
@@ -673,7 +684,8 @@ struct CHolderWalk {
       const size_t nCopied = CopiedInto ? CopiedInto->size() : 0;
       if (stays(Name, What)) {
         bOver = false;
-        if (bOwnName && !bConditional)
+        // (What is asked of a container isn't told of any holder.)
+        if (bOwnName && !bConditional && !bIntoItself)
           bodyCache<CLocalHolders>(Context).Harmless[iHolds].insert(Name);
         bConditional |= bOuterConditional;
         return true;
@@ -2526,6 +2538,9 @@ struct CHolderWalk {
         if (Operator->getLHS() == E)
           // (What it held is replaced; the result is the object.)
           return Same();
+        if (bIntoItself && What == EWhat::Address &&
+            partOfHolder(Operator->getLHS()))
+          return As(What);
         // (Its address into anything but a plain local pointer.)
         if (What == EWhat::Address && !plainLocalPointer(Operator->getLHS()))
           return false;
@@ -4717,6 +4732,28 @@ bool holderStaysLocal(const VarDecl *Holder, ASTContext &Context,
     return bStays;
   bodyCache<CLocalHolders>(Context).Stays[static_cast<unsigned>(Holds)][Key] =
       bStays;
+  return bStays;
+}
+
+bool containerStaysLocal(const VarDecl *Holder, const LambdaExpr *Copy,
+                         ASTContext &Context) {
+  if (!Holder || !Holder->hasLocalStorage())
+    return false;
+  const std::pair<const VarDecl *, const Expr *> Key{Holder, Copy};
+  auto &Known = bodyCache<CLocalHolders>(Context).ContainerStays;
+  if (const auto It = Known.find(Key); It != Known.end())
+    return It->second;
+  const auto pNames = namesAround(Holder, Context);
+  if (!pNames)
+    return false;
+  TraversalKindScope AsIs(Context, TK_AsIs);
+  CHolderWalk Walk{Context, Holder, EHolds::Kept, pNames,
+                   functionAround(Holder->getDeclContext()), nullptr};
+  Walk.CopyOf = Copy;
+  Walk.bIntoItself = true;
+  const bool bStays = (Copy || Walk.madeAlone()) &&
+                      Walk.variableStays(Holder, CHolderWalk::EWhat::Object);
+  bodyCache<CLocalHolders>(Context).ContainerStays[Key] = bStays;
   return bStays;
 }
 

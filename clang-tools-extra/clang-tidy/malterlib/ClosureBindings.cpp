@@ -269,6 +269,14 @@ static void pushEvaluated(
     Work.push_back({Block->getBody(), Within});
 }
 
+bool writtenIn(const Stmt *Each, const Stmt *Body, const ASTContext &Context) {
+  const SourceManager &SM = Context.getSourceManager();
+  return Each && Body &&
+         !SM.isBeforeInTranslationUnit(Each->getBeginLoc(),
+                                       Body->getBeginLoc()) &&
+         !SM.isBeforeInTranslationUnit(Body->getEndLoc(), Each->getBeginLoc());
+}
+
 const Expr *withoutKeeping(const Expr *Value) {
   while (Value) {
     const Expr *Below = Value->IgnoreParenImpCasts();

@@ -8571,6 +8571,85 @@ void CVerification::outerVariablesAt(
   }
 }
 
+/// The closure whose own copy of \p Variable the place \p Object is a part of,
+/// or null: every name on the way from \p Object to the variable, through the
+/// local references and pointers between, is written in the body of a closure
+/// that captured it by copy.
+static const LambdaExpr *closureWithCopy(const Expr *Object,
+                                         const VarDecl *Variable,
+                                         ASTContext &Context) {
+  const LambdaExpr *Copy = nullptr;
+  llvm::SmallVector<const Expr *, 4> Work{Object};
+  llvm::SmallPtrSet<const VarDecl *, 8> Asked;
+  auto CopiesIt = [&](const LambdaExpr *Lambda) {
+    return llvm::any_of(Lambda->captures(), [&](const LambdaCapture &Each) {
+      return Each.capturesVariable() && Each.getCapturedVar() == Variable &&
+             Each.getCaptureKind() == LCK_ByCopy;
+    });
+  };
+  // The innermost closure around \p Name that has a copy.
+  auto AroundName = [&](const DeclRefExpr *Name) -> const LambdaExpr * {
+    TraversalKindScope AsIs(Context, TK_AsIs);
+    DynTypedNode Node = DynTypedNode::create(*Name);
+    for (int Depth = 0; Depth < 256; ++Depth) {
+      const auto Parents = parentsOf(Context, Node);
+      if (Parents.empty())
+        return nullptr;
+      Node = Parents[0];
+      const LambdaExpr *Lambda = Node.get<LambdaExpr>();
+      if (const auto *Operator = Node.get<CXXMethodDecl>();
+          Operator && Operator->getParent()->isLambda())
+        Lambda = lambdaOfClosure(Operator->getParent(), Context);
+      if (Lambda) {
+        if (writtenIn(Name, Lambda->getBody(), Context) && CopiesIt(Lambda))
+          return Lambda;
+        Node = DynTypedNode::create(*static_cast<const Stmt *>(Lambda));
+      }
+    }
+    return nullptr;
+  };
+  while (!Work.empty()) {
+    llvm::SmallVector<const Stmt *, 8> Open{Work.pop_back_val()};
+    while (!Open.empty()) {
+      const Stmt *Each = Open.pop_back_val();
+      if (!Each)
+        continue;
+      if (isa<LambdaExpr, BlockExpr>(Each))
+        return nullptr;
+      for (const Stmt *Child : Each->children())
+        Open.push_back(Child);
+      const auto *Name = dyn_cast<DeclRefExpr>(Each);
+      const auto *Named = Name ? dyn_cast<VarDecl>(Name->getDecl()) : nullptr;
+      if (!Named)
+        continue;
+      if (Named == Variable) {
+        const LambdaExpr *Around = AroundName(Name);
+        if (!Around || (Copy && Copy != Around))
+          return nullptr;
+        Copy = Around;
+      } else if ((Named->getType()->isReferenceType() ||
+                  Named->getType()->isPointerType()) &&
+                 Asked.insert(Named).second) {
+        llvm::SmallVector<const Expr *, 4> Values;
+        heldValues(Named, Name, Context, Values);
+        Work.append(Values.begin(), Values.end());
+      }
+    }
+  }
+  return Copy;
+}
+
+/// Whether what is put into \p Object, a part that a function gives of the local
+/// \p Variable, stays in it: in the variable, or in the closure's own copy of it.
+static bool partStaysAround(const Expr *Object, const VarDecl *Variable,
+                            ASTContext &Context) {
+  if (holderStaysLocal(Variable, Context) ||
+      containerStaysLocal(Variable, /*Copy=*/nullptr, Context))
+    return true;
+  const LambdaExpr *Copy = closureWithCopy(Object, Variable, Context);
+  return Copy && containerStaysLocal(Variable, Copy, Context);
+}
+
 void CVerification::makerVariablesKept(const CInstruction &Instruction,
                                        unsigned iOperand, const CValue &Own,
                                        const CValue &Copied, bool bCopyKept,
@@ -8731,6 +8810,7 @@ void CVerification::makerVariablesKept(const CInstruction &Instruction,
   // Where it is put: a variable of the bodies around, which holds it as a
   // local of the body does.
   bool bHeldAround = false;
+  bool bLeavesAround = false;
   llvm::SmallVector<const VarDecl *, 2> Around;
   if (bStored || bGiven) {
     const Expr *Object = nullptr;
@@ -8746,10 +8826,12 @@ void CVerification::makerVariablesKept(const CInstruction &Instruction,
              Operator && Operator->getNumArgs() > 0 &&
              isa_and_nonnull<CXXMethodDecl>(Operator->getDirectCallee()))
       Object = Operator->getArg(0);
+    bool bPart = false;
     if (Object)
       designatedVariables(Object,
                           !Object->getType()->isPointerType() || bStored,
-                          Context, Around);
+                          Context, Around, /*pUntold=*/nullptr,
+                          /*pPointedTo=*/nullptr, &bPart);
     // (What a pointer parameter points to isn't the function's: only the
     // parameter named itself is.)
     const auto *Directly =
@@ -8761,6 +8843,13 @@ void CVerification::makerVariablesKept(const CInstruction &Instruction,
                   !Each->getType()->isPointerType() ||
                   (Directly && Directly->getDecl() == Each));
         });
+    // (Put into a part that a function gives of it, an element: the solve
+    // doesn't follow that to what is done with the whole afterwards, so it has
+    // to stay there.)
+    bLeavesAround = bPart && bHeldAround &&
+                    !llvm::all_of(Around, [&](const VarDecl *Each) {
+                      return partStaysAround(Object, Each, Context);
+                    });
     // (A function that keeps what it is given keeps it nowhere this root
     // follows.)
     const auto *Callee =
@@ -8775,7 +8864,8 @@ void CVerification::makerVariablesKept(const CInstruction &Instruction,
                : Instruction.Target);
     CHolders Holders;
     holdersOf(Destination, S, Holders);
-    if (bIntoObject && !bHeldAround && Holders.bOwn && !Holders.bLeaves)
+    if (bIntoObject && (!bHeldAround || bLeavesAround) && Holders.bOwn &&
+        !Holders.bLeaves)
       return;
   }
   for (const VarDecl *Variable : Variables) {
@@ -8813,7 +8903,7 @@ void CVerification::makerVariablesKept(const CInstruction &Instruction,
       continue;
     const auto *Of = dyn_cast_or_null<FunctionDecl>(Variable->getDeclContext());
     if (Parameter && carries(Parameter, EAnnotation::KeepsArgument)) {
-      if (bHeldAround || unverifiedFunction(Of) ||
+      if ((bHeldAround && !bLeavesAround) || unverifiedFunction(Of) ||
           (bReturned && returnedAsDeclared(Of, Parameter)) ||
           staticStorageOfDeclaration(Parameter))
         continue;
@@ -8830,7 +8920,7 @@ void CVerification::makerVariablesKept(const CInstruction &Instruction,
       for (const VarDecl *Each : Around)
         if (!Holder && outlivesLocal(Each, Variable, Context))
           Holder = Each;
-      if (!Holder)
+      if (!Holder && !bLeavesAround)
         continue;
     }
     report(bReturned ? CRowFinding::EKind::Unproven

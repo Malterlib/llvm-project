@@ -49,6 +49,13 @@ bool holderStaysLocal(const VarDecl *Holder, ASTContext &Context,
                       llvm::SmallVectorImpl<const VarDecl *> *CopiedInto =
                           nullptr);
 
+/// holderStaysLocal (EHolds::Kept) of a container whose elements can refer to
+/// each other: the address of a part of it that is put into a part of it stays,
+/// as long as nothing is taken out. With \p Copy, of the copy of \p Holder that
+/// this closure captured: by what the closure's body does with it only.
+bool containerStaysLocal(const VarDecl *Holder, const LambdaExpr *Copy,
+                         ASTContext &Context);
+
 /// Whether what the object that the local owner \p Owner owns is given to keep
 /// stays with it: every use of the owner and of the object. That the object is
 /// made here, and that no share of it leaves, is asked apart.

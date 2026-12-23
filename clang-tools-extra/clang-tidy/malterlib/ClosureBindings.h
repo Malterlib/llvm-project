@@ -322,6 +322,9 @@ bool givesCallableBack(const FunctionDecl *Callee, unsigned iParameter);
 /// \p Value without what only makes, keeps, converts, moves or forwards it.
 const Expr *withoutKeeping(const Expr *Value);
 
+/// Whether \p Each is written within \p Body, by their places in the source.
+bool writtenIn(const Stmt *Each, const Stmt *Body, const ASTContext &Context);
+
 /// The pointer that \p Value, a sum or a difference of a pointer and a number,
 /// steps from, or null.
 const Expr *steppedPointer(const Expr *Value);
