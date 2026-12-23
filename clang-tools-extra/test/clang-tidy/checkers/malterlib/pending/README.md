@@ -38,7 +38,6 @@ Each file holds the lines that fail; the lines of the same rule that hold are in
 | `mal250-pin-kept-needs-cast-away-const.cpp` | 7.1.3 | R30 |
 | `mal250-pin-launder-keeps-designation.cpp` | 2.4.1 | R56 (B6) |
 | `mal250-pin-local-shares.cpp` | 7.6.3 | a defect of 7.6.3 |
-| `mal250-pin-member-order.cpp` | 7.5.4 | R56 (B4) |
 | `mal250-pin-module-declarations.cpp` | 1.1.1 | R56 (B1) |
 | `mal250-pin-owned-part-stores.cpp` | 6.4.8 | R54, R56 (B5) |
 | `mal250-pin-owner-ended-by-function.cpp` | 7.6.5 | a defect of 7.6.5 |

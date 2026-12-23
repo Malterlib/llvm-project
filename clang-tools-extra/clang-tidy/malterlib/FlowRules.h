@@ -434,6 +434,10 @@ bool returnedAsDeclared(const FunctionDecl *Function,
 /// KeptConstParameters, kept beyond the call it is lent to when what a call
 /// gives back of it is kept.
 bool shortLivedLocal(const Decl *Declared);
+/// Whether the data member \p Field ends before a member declared before it
+/// (of its class, or of a base) that can hold a view of it and whose end
+/// reads what it holds (KeptConstParameters, the order of a class's members).
+bool endsBeforeHolder(const FieldDecl *Field);
 /// Whether \p Callee is a copy or move constructor or assignment the
 /// compiler makes (not user-provided): of KeptConstParameters, the object it
 /// makes or assigns designates what the object it copies designates.

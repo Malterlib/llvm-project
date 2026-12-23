@@ -228,6 +228,25 @@ static bool canGiveClosureResult(const FunctionDecl *Function) {
   return false;
 }
 
+/// Whether \p Written names a data member that ends before a holder declared
+/// before it (endsBeforeHolder).
+static bool namesLaterMember(const Stmt *Written) {
+  llvm::SmallVector<const Stmt *, 16> Work{Written};
+  llvm::SmallPtrSet<const Stmt *, 16> Seen;
+  while (!Work.empty()) {
+    const Stmt *At = Work.pop_back_val();
+    if (!At || !Seen.insert(At).second)
+      continue;
+    if (const auto *Member = dyn_cast<MemberExpr>(At);
+        Member &&
+        endsBeforeHolder(dyn_cast<FieldDecl>(Member->getMemberDecl())))
+      return true;
+    for (const Stmt *Child : childrenOnce(At))
+      Work.push_back(Child);
+  }
+  return false;
+}
+
 /// Whether the axiom of RULES §0 (EAnnotation::KeepsArgument) has \p Root:
 /// a function (or a lambda's call operator) with a parameter it is checked
 /// on, or one that ends with its scope (a parameter by value, a local of its
@@ -237,6 +256,10 @@ static bool canGiveClosureResult(const FunctionDecl *Function) {
 /// holds nothing the rule judges: it isn't taken for the rule, nor refused
 /// for it.
 static bool keptArgumentScoped(const CRoot &Root) {
+  // (A default member initializer an aggregate's braces use: only what puts a
+  // member in one that ends after it.)
+  if (Root.Kind == ERootKind::DefaultInitializer)
+    return Root.Default && namesLaterMember(Root.Default);
   if ((Root.Kind != ERootKind::Function && Root.Kind != ERootKind::Lambda) ||
       !Root.Function || Root.Default)
     return false;
@@ -265,6 +288,10 @@ static bool keptArgumentScoped(const CRoot &Root) {
     const Stmt *At = Work.pop_back_val();
     if (!At || !Seen.insert(At).second)
       continue;
+    // (A member that can be put in one that ends after it.)
+    if (const auto *Member = dyn_cast<MemberExpr>(At))
+      if (endsBeforeHolder(dyn_cast<FieldDecl>(Member->getMemberDecl())))
+        return true;
     if (const auto *Default = dyn_cast<CXXDefaultInitExpr>(At))
       Work.push_back(Default->getExpr());
     // (A closure lowered here: its parameters, also those nothing binds.)
@@ -818,6 +845,49 @@ static bool constParameterCanBeKept(const CFunctionIR &IR) {
   return LocalCanBeKept();
 }
 
+/// Whether the function of \p IR can put a view of a data member in a member
+/// of the same object that ends after it (endsBeforeHolder): it names such a
+/// member, and stores into something, copies an object or gives something to a
+/// parameter that is declared to keep it or a copy of it.
+static bool laterMemberCanBeHeld(const CFunctionIR &IR) {
+  auto Later = [&](const COperand &Named) {
+    return (Named.Kind == EOperand::Place || Named.Kind == EOperand::Address) &&
+           Named.Id < IR.Places.size() &&
+           llvm::any_of(IR.Places[Named.Id].Path, [](const CStep &Step) {
+             return Step.Kind == EStep::Field &&
+                    endsBeforeHolder(
+                        dyn_cast_or_null<FieldDecl>(Step.Declaration));
+           });
+  };
+  bool bNamed = false;
+  bool bKeeps = false;
+  for (const CBlock &Block : IR.Blocks)
+    for (const CInstruction &Made : Block.Instructions) {
+      bNamed = bNamed || llvm::any_of(Made.Operands, Later) ||
+               ((Made.Op == EOp::Field || Made.Op == EOp::Base ||
+                 Made.Op == EOp::Element) &&
+                (Later(Made.Target) ||
+                 endsBeforeHolder(
+                     dyn_cast_or_null<FieldDecl>(Made.Declaration))));
+      if (Made.Op == EOp::Store)
+        bKeeps = true;
+      else if (Made.Op == EOp::Call || Made.Op == EOp::Construct)
+        if (const auto *Method =
+                dyn_cast_or_null<CXXMethodDecl>(Made.Declaration)) {
+          const auto *Constructor = dyn_cast<CXXConstructorDecl>(Method);
+          bKeeps = bKeeps ||
+                   (Constructor ? Constructor->isCopyOrMoveConstructor()
+                                : Method->isCopyAssignmentOperator() ||
+                                      Method->isMoveAssignmentOperator());
+          for (unsigned i = 0; i < Method->getNumParams() && !bKeeps; ++i)
+            bKeeps = keepsValueOf(Method, i);
+        }
+      if (bNamed && bKeeps)
+        return true;
+    }
+  return false;
+}
+
 bool CFlowEngine::solveNeeded(const CRoot &Root, const CFunctionIR &IR,
                               llvm::ArrayRef<CRow> Had,
                               const llvm::BitVector *Kept) {
@@ -863,7 +933,7 @@ bool CFlowEngine::solveNeeded(const CRoot &Root, const CFunctionIR &IR,
     // A parameter the axiom is checked on (by reference or pointer to const)
     // and a way out of the frame its referent could take.
     case ESite::ConstParameterKept:
-      if (constParameterCanBeKept(IR))
+      if (constParameterCanBeKept(IR) || laterMemberCanBeHeld(IR))
         return true;
       continue;
     // A store into what the IR names carrying the annotation; a whole copy

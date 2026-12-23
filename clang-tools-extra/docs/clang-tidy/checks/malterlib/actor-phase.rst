@@ -2447,7 +2447,24 @@ rules of the checks analyse such a function as they do without this rule.
    or gives back is reported there, as the same code written in the function
    would be. A name bound to a part of a local is another name of that local:
    ``auto &[a, b] = Local``, the element of ``for (auto &Each : Local)``, a
-   reference to an array, ``Local.*pMember``. A closure that
+   reference to an array, ``Local.*pMember``.
+   Of two members of one object the order they are declared in
+   decides, as it does of locals: the later one ends first, and a member of a
+   derived class before those of its bases. A view of a member put in a member
+   declared before it is reported when the end of that one can read or run it:
+   a class around the view writes a destructor (what that reads isn't known: a
+   guard, a function object) or keeps a callable by a parameter declared
+   ``DMibKeepsArgument``; of an owner or a container, what it owns or its
+   element does. A pointer in a struct that writes no destructor, or in a
+   container of pointers, is read by nothing at its end. It is
+   reported where it is put there (``m_fOnChange = [&r = m_Data] { ... };``
+   with ``m_fOnChange`` declared before ``m_Data``), in a member function, a
+   constructor's initializer or body, a default member initializer, and
+   through another path to the object (``_p->m_f = ... _p->m_Data``). A
+   pointer, a reference or a trivially destroyed holder reads nothing at its
+   end. A closure that captures ``this`` views the whole object, not a later
+   member. Not reported: the order of two bases, and of the elements of one
+   array. A closure that
    captures it keeps it only when it leaves: one called where it is written,
    kept in a local and only called there (also from a closure that is itself
    in place, also through its call operator named, ``f.operator ()(...)``;

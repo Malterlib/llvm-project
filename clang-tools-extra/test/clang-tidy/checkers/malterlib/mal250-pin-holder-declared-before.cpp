@@ -5,7 +5,7 @@
 // and clean when it is trivially destroyed (7.5.2, R35 and R46).
 #include "malterlib-actor-phase.h"
 struct CD { int m_V = 0; };
-struct CFn { CFn(); template <typename tf_F> CFn(DMibKeepsArgument tf_F &&_f) : m_p((void *)&_f) {} CFn &operator = (CFn &&); ~CFn(); void operator () () const; void *m_p; };
+struct CFn { CFn(); template <typename tf_F> CFn(DMibKeepsArgument tf_F &&_f) : m_p(new auto(_f)) {} CFn &operator = (CFn &&); ~CFn(); void operator () () const; void *m_p; };
 struct CList { CList(); ~CList(); void f_Add(DMibKeepsArgument CD const *_p); CD const **m_pp; };
 struct CTrivial { void f_Add(DMibKeepsArgument CD const *_p); CD const *m_p = nullptr; };
 struct CHoldsList { CList m_List; };

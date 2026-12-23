@@ -2921,10 +2921,12 @@ void ActorPhaseCheck::runNewEngine(ASTContext &Context) {
         case flow::EAnnotation::ConstMember:
           return flow::carries(Finding.Declared, Finding.Annotation);
         // A parameter the axiom is checked on, a local lent to a call that
-        // gives it back, or a temporary.
+        // gives it back, a temporary, or a member held by one that ends after
+        // it.
         case flow::EAnnotation::KeepsArgument:
           return Finding.bTemporary ||
                  flow::carries(Finding.Declared, Finding.Annotation) ||
+                 (Finding.Holder && isa<FieldDecl>(Finding.Declared)) ||
                  flow::shortLivedLocal(Finding.Declared);
         // The local rule: its findings carry their own text.
         case flow::EAnnotation::LocalEntries:
@@ -3569,7 +3571,14 @@ void ActorPhaseCheck::reportStatic(const CStaticFinding &Each,
     // parameter declared DMibKeepsArgument carries (by the parameter's
     // instantiated type).
     if (Each.Annotation == flow::EAnnotation::KeepsArgument) {
-      if (Each.Holder)
+      if (Each.Holder && isa_and_nonnull<FieldDecl>(Each.Declared))
+        diag(Each.At, "%0 ends before %1 when their object is destroyed, "
+                      "since it is made after it, but what refers to it "
+                      "is kept here in %1, whose destructor can read it; "
+                      "declare %1 after %0, or keep in it only what ends no "
+                      "earlier than it")
+            << Each.Declared << Each.Holder;
+      else if (Each.Holder)
         diag(Each.At, "%0 ends with its scope, but what refers to it is "
                       "kept here in %1, which is declared in a scope "
                       "enclosing %0's and can be read after %0 ends; keep "
