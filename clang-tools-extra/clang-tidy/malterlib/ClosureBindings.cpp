@@ -1842,6 +1842,30 @@ static const LambdaExpr *copyHolder(const LambdaExpr *Within,
   return Within;
 }
 
+/// Through which blocks of a graph every way to each goes, and where ways meet:
+/// what a variable holds changes only where it is assigned and where ways from
+/// different assignments meet. From one block put before all, of the number of
+/// blocks, which goes on to the first and to one of each part that isn't
+/// reached from there: so every block has an answer.
+class CWaysOfBlocks {
+public:
+  explicit CWaysOfBlocks(
+      llvm::ArrayRef<llvm::SmallVector<std::pair<unsigned, bool>, 2>> Before,
+      llvm::ArrayRef<llvm::SmallVector<unsigned, 2>> After);
+
+  /// The number of each in an order in which a block comes after all that every
+  /// way to it goes through, and what is below one (what every way to goes
+  /// through it) directly after it; and in which it comes after each block
+  /// before it, but by a way back.
+  std::vector<unsigned> NumberOf;
+  std::vector<unsigned> Blocks;
+  /// By that number, that of the last that is below it, or its own.
+  std::vector<unsigned> Last;
+  /// By that number, the numbers of those where ways that go through it meet
+  /// ways that don't.
+  std::vector<llvm::SmallVector<unsigned, 2>> Meets;
+};
+
 /// Where the statements of one body are evaluated in its IR (FlowLowering.h):
 /// the control flow is the engine's, of every construct it lowers.
 struct CBodyOrder {
@@ -1854,7 +1878,16 @@ struct CBodyOrder {
   std::vector<llvm::SmallVector<std::pair<unsigned, bool>, 2>> Before;
   /// Of each block those it goes on to.
   std::vector<llvm::SmallVector<unsigned, 2>> After;
+  /// Of those that an exception leaves, where to.
+  llvm::DenseMap<unsigned, llvm::SmallVector<unsigned, 1>> Thrown;
   std::vector<unsigned> Sizes;
+  /// Its ways, once asked for.
+  mutable std::unique_ptr<const CWaysOfBlocks> Ways;
+  const CWaysOfBlocks &ways() const {
+    if (!Ways)
+      Ways = std::make_unique<CWaysOfBlocks>(Before, After);
+    return *Ways;
+  }
   /// Of the positions that are in one, the groups of unsequenced operands
   /// (CInstruction::Unsequenced).
   llvm::DenseMap<std::pair<unsigned, unsigned>,
@@ -1867,6 +1900,113 @@ struct COrdersOfBodies {
   llvm::DenseMap<const FunctionDecl *, std::unique_ptr<CBodyOrder>> Of;
 };
 } // namespace
+
+CWaysOfBlocks::CWaysOfBlocks(
+    llvm::ArrayRef<llvm::SmallVector<std::pair<unsigned, bool>, 2>> Before,
+    llvm::ArrayRef<llvm::SmallVector<unsigned, 2>> After) {
+  const unsigned nBlocks = After.size();
+  const unsigned None = ~0u;
+  // Each after all that it goes on to, turned round.
+  std::vector<unsigned> InOrder;
+  std::vector<unsigned> Starts;
+  llvm::BitVector Seen(nBlocks);
+  llvm::SmallVector<std::pair<unsigned, unsigned>, 32> Path;
+  for (unsigned Start = 0; Start < nBlocks; ++Start) {
+    if (Seen.test(Start))
+      continue;
+    Seen.set(Start);
+    Starts.push_back(Start);
+    Path.push_back({Start, 0});
+    while (!Path.empty()) {
+      auto &[Block, iNext] = Path.back();
+      if (iNext == After[Block].size()) {
+        InOrder.push_back(Block);
+        Path.pop_back();
+        continue;
+      }
+      const unsigned Next = After[Block][iNext++];
+      if (!Seen.test(Next)) {
+        Seen.set(Next);
+        Path.push_back({Next, 0});
+      }
+    }
+  }
+  InOrder.push_back(nBlocks);
+  std::reverse(InOrder.begin(), InOrder.end());
+  std::vector<unsigned> Place(nBlocks + 1);
+  for (unsigned i = 0; i < InOrder.size(); ++i)
+    Place[InOrder[i]] = i;
+  llvm::BitVector IsStart(nBlocks + 1);
+  for (const unsigned Start : Starts)
+    IsStart.set(Start);
+
+  // The last block that all ways to each go through (Cooper, Harvey, Kennedy).
+  std::vector<unsigned> Above(nBlocks + 1, None);
+  Above[nBlocks] = nBlocks;
+  auto Common = [&](unsigned A, unsigned B) {
+    while (A != B) {
+      while (Place[A] > Place[B])
+        A = Above[A];
+      while (Place[B] > Place[A])
+        B = Above[B];
+    }
+    return A;
+  };
+  for (bool bMore = true; bMore;) {
+    bMore = false;
+    for (const unsigned Block : llvm::drop_begin(InOrder)) {
+      unsigned Now = IsStart.test(Block) ? nBlocks : None;
+      for (const auto &[Predecessor, bException] : Before[Block])
+        if (Above[Predecessor] != None)
+          Now = Now == None ? Predecessor : Common(Now, Predecessor);
+      if (Above[Block] != Now) {
+        Above[Block] = Now;
+        bMore = true;
+      }
+    }
+  }
+
+  // (Those below each in the order found, so that all below one that leads to
+  // another comes before that.)
+  std::vector<llvm::SmallVector<unsigned, 2>> Below(nBlocks + 1);
+  for (const unsigned Block : llvm::drop_begin(InOrder))
+    Below[Above[Block]].push_back(Block);
+  NumberOf.resize(nBlocks + 1);
+  Blocks.resize(nBlocks + 1);
+  Last.resize(nBlocks + 1);
+  unsigned nNumbers = 0;
+  Path.push_back({nBlocks, 0});
+  NumberOf[nBlocks] = nNumbers++;
+  while (!Path.empty()) {
+    auto &[Block, iNext] = Path.back();
+    if (iNext == Below[Block].size()) {
+      Last[NumberOf[Block]] = nNumbers - 1;
+      Path.pop_back();
+      continue;
+    }
+    const unsigned Next = Below[Block][iNext++];
+    NumberOf[Next] = nNumbers++;
+    Path.push_back({Next, 0});
+  }
+  for (unsigned Block = 0; Block <= nBlocks; ++Block)
+    Blocks[NumberOf[Block]] = Block;
+
+  // (Up from each block before one where ways meet; one that has it already has
+  // given it to all above it.)
+  Meets.resize(nBlocks + 1);
+  for (const unsigned Block : llvm::drop_begin(InOrder)) {
+    if (Before[Block].size() + IsStart.test(Block) < 2)
+      continue;
+    const unsigned Number = NumberOf[Block];
+    for (const auto &[Predecessor, bException] : Before[Block])
+      for (unsigned At = Predecessor; At != Above[Block]; At = Above[At]) {
+        auto &Of = Meets[NumberOf[At]];
+        if (!Of.empty() && Of.back() == Number)
+          break;
+        Of.push_back(Number);
+      }
+  }
+}
 
 /// The body that is being solved, and how it was asked (CBodySolved).
 static thread_local const CFunctionIR *s_pSolved = nullptr;
@@ -1918,6 +2058,8 @@ static const CBodyOrder *orderOf(const FunctionDecl *Function,
           Order->Before[Edge.Block].push_back(
               {Block, Edge.Kind == EEdge::Exception});
           Order->After[Block].push_back(Edge.Block);
+          if (Edge.Kind == EEdge::Exception)
+            Order->Thrown[Block].push_back(Edge.Block);
         }
       // (Where something ends is no evaluation of the expression it ends at.)
       for (unsigned Index = 0; Index < Made.Instructions.size(); ++Index)
@@ -2224,6 +2366,33 @@ bool CChangedBefore::before(const Stmt *Use) const {
 }
 
 namespace {
+/// Each list of values once: most reads of a variable give one of a few.
+struct CHeldLists {
+  llvm::DenseMap<size_t, llvm::SmallVector<std::unique_ptr<const Expr *[]>, 1>>
+      Of;
+  llvm::DenseMap<const void *, size_t> SizeOf;
+};
+} // namespace
+
+static llvm::ArrayRef<const Expr *>
+listOnce(llvm::ArrayRef<const Expr *> Values, const ASTContext &Context) {
+  if (Values.empty())
+    return {};
+  CHeldLists &Lists = astCache<CHeldLists>(Context);
+  auto &Same = Lists.Of[llvm::hash_combine_range(Values)];
+  for (const auto &Each : Same)
+    if (const llvm::ArrayRef<const Expr *> List(
+            Each.get(), Lists.SizeOf.lookup(Each.get()));
+        List == Values)
+      return List;
+  auto Made = std::make_unique<const Expr *[]>(Values.size());
+  llvm::copy(Values, Made.get());
+  Lists.SizeOf[Made.get()] = Values.size();
+  Same.push_back(std::move(Made));
+  return {Same.back().get(), Values.size()};
+}
+
+namespace {
 /// What each assignment of a variable does in the order of its function's body:
 /// one of the body itself replaces what was held; a closure's is made where the
 /// closure runs, or isn't.
@@ -2233,25 +2402,76 @@ struct CHeldEvents {
     unsigned iAssigned = 0;
     bool bReplaces = false;
   };
-  /// By position.
+  /// By the number of the block (CWaysOfBlocks::NumberOf), and the place in it.
   llvm::SmallVector<CEvent, 8> Events;
-  /// Of each block with some, the first and the one after the last.
-  llvm::DenseMap<unsigned, std::pair<unsigned, unsigned>> OfBlock;
   /// Those whose place can't be told, which reach every read.
-  llvm::BitVector Untold;
+  llvm::SmallVector<uint64_t, 2> Untold;
   /// By the calls that run them.
   llvm::DenseMap<const Stmt *, llvm::SmallVector<unsigned, 1>> MadeBy;
   /// Those to a closure's own copy (copyHolder), which are no events of the
   /// variable, by that closure.
   llvm::DenseMap<const LambdaExpr *, llvm::SmallVector<unsigned, 2>> ToCopyOf;
+  /// Whether a closure that one of them is in is lowered where it runs.
+  bool bInLowered = false;
 
-  llvm::ArrayRef<CEvent> in(unsigned Block) const {
-    const auto Found = OfBlock.find(Block);
-    if (Found == OfBlock.end())
-      return {};
-    return llvm::ArrayRef<CEvent>(Events).slice(
-        Found->second.first, Found->second.second - Found->second.first);
+  /// A block that something of the variable is decided in: where it is
+  /// assigned, where ways from different assignments meet, the first of the
+  /// function, and the one before all.
+  struct CDecided {
+    unsigned Number = 0;
+    /// The one of these that every way to it goes through last, by its index.
+    unsigned Above = 0;
+    /// Its events.
+    unsigned iFirst = 0;
+    unsigned iEnd = 0;
+    bool bMeets = false;
+    bool bReplaced = false;
+  };
+  /// By the number.
+  std::vector<CDecided> Decided;
+  /// What reaches the entry of each and what leaves it, nWords words for each:
+  /// a bit for each assignment, and one for what the variable was made with.
+  std::vector<uint64_t> Entering;
+  std::vector<uint64_t> Leaving;
+  unsigned nWords = 0;
+
+  /// Bits, as in Entering.
+  using CReaching = llvm::SmallVector<uint64_t, 2>;
+  static void set(CReaching &Of, unsigned i) {
+    Of[i / 64] |= uint64_t(1) << (i % 64);
   }
+  /// The list of the values of what reaches a read (listOnce), of each that was
+  /// asked for: most reads have one of a few, however long it is.
+  mutable llvm::DenseMap<
+      size_t,
+      llvm::SmallVector<std::pair<CReaching, llvm::ArrayRef<const Expr *>>, 1>>
+      Lists;
+
+  /// Gives \p Reach what reaches from the end of the events \p In, of one
+  /// block, back to what replaces it there; false when nothing does.
+  static bool backThrough(llvm::ArrayRef<CEvent> In,
+                          llvm::function_ref<void(unsigned)> Reach);
+  /// The last of Decided that every way to the block of \p Number goes through,
+  /// or that.
+  unsigned decidedBefore(unsigned Number, const CWaysOfBlocks &Ways) const;
+  llvm::ArrayRef<CEvent> events(const CDecided &Of) const {
+    return llvm::ArrayRef<CEvent>(Events).slice(Of.iFirst, Of.iEnd - Of.iFirst);
+  }
+  void solve(unsigned nAssigned, const CBodyOrder &Order);
+  /// Adds to \p Reaches what reaches \p At.
+  void reaching(const CBodyOrder::CPosition &At, const CBodyOrder &Order,
+                CReaching &Reaches) const;
+};
+
+/// The assignments of a variable (assignedTo), the first nNamed of them by its
+/// own name.
+struct CAssignments {
+  llvm::SmallVector<CAssigned, 4> Of;
+  unsigned nNamed = 0;
+};
+
+struct CAssignmentsOfVariables {
+  llvm::DenseMap<const VarDecl *, std::unique_ptr<const CAssignments>> Of;
 };
 
 struct CEventsOfVariables {
@@ -2286,10 +2506,19 @@ static const CHeldEvents &eventsOf(const VarDecl *Variable,
                                    const CBodyOrder &Order,
                                    ASTContext &Context) {
   const auto &Known = bodyCache<CEventsOfVariables>(Context).Of;
-  if (const auto Found = Known.find(Variable); Found != Known.end())
+  if (const auto Found = Known.find(Variable); Found != Known.end()) {
+    s_bRestsOnLowering |= Found->second->bInLowered;
     return *Found->second;
+  }
   auto Made = std::make_unique<CHeldEvents>();
-  Made->Untold.resize(Assigned.size());
+  // (Assigned in a closure that is lowered, where that is: the order of what is
+  // around it is the same with and without its body.)
+  for (const CAssigned &Each : Assigned)
+    if (Each.Within)
+      Made->bInLowered |=
+          splicedWhereCalled(Each.Within->getLambdaClass(), Context);
+  Made->nWords = Assigned.size() / 64 + 1;
+  Made->Untold.assign(Made->nWords, 0);
   llvm::SmallDenseMap<const LambdaExpr *, const LambdaExpr *, 4> HolderOf;
   for (unsigned i = 0; i < Assigned.size(); ++i) {
     if (const LambdaExpr *Within = i < nNamed ? Assigned[i].Within : nullptr) {
@@ -2310,37 +2539,209 @@ static const CHeldEvents &eventsOf(const VarDecl *Variable,
     llvm::SmallPtrSet<const CXXRecordDecl *, 4> Seen;
     if (!Assigned[i].Within ||
         !sitesOf(Assigned[i].Within, Function, Context, Sites, Seen)) {
-      Made->Untold.set(i);
+      CHeldEvents::set(Made->Untold, i);
       continue;
     }
     for (const Stmt *Site : Sites) {
       const llvm::ArrayRef<CBodyOrder::CPosition> Positions =
           convertedAt(Site, Order, Context);
       if (Positions.empty())
-        Made->Untold.set(i);
+        CHeldEvents::set(Made->Untold, i);
       Made->MadeBy[Site].push_back(i);
       for (const CBodyOrder::CPosition &Each : Positions)
         Made->Events.push_back({Each, i, false});
     }
   }
+  const std::vector<unsigned> &Numbers = Order.ways().NumberOf;
   llvm::sort(Made->Events,
-             [](const CHeldEvents::CEvent &A, const CHeldEvents::CEvent &B) {
-               return std::tie(A.At.Block, A.At.Index, A.iAssigned) <
-                      std::tie(B.At.Block, B.At.Index, B.iAssigned);
+             [&](const CHeldEvents::CEvent &A, const CHeldEvents::CEvent &B) {
+               return std::tie(Numbers[A.At.Block], A.At.Index, A.iAssigned) <
+                      std::tie(Numbers[B.At.Block], B.At.Index, B.iAssigned);
              });
-  for (unsigned i = 0; i < Made->Events.size(); ++i)
-    Made->OfBlock.try_emplace(Made->Events[i].At.Block, i, i)
-        .first->second.second = i + 1;
+  Made->solve(Assigned.size(), Order);
   return *(bodyCache<CEventsOfVariables>(Context).Of[Variable] =
                std::move(Made));
 }
 
-static void searchHeldValues(const VarDecl *Variable, const Stmt *At,
-                             ASTContext &Context,
-                             llvm::SmallVectorImpl<const Expr *> &Out,
-                             const Decl *NotOf) {
-  if (!Variable || !Variable->hasLocalStorage())
-    return;
+static const CAssignments &assignmentsOf(const VarDecl *Variable,
+                                         const CBodyBindings &Bindings,
+                                         ASTContext &Context) {
+  auto &Known = astCache<CAssignmentsOfVariables>(Context).Of;
+  if (const auto Found = Known.find(Variable); Found != Known.end())
+    return *Found->second;
+  auto Made = std::make_unique<CAssignments>();
+  assignedTo(Variable, Bindings, Context, Made->Of);
+  if (const auto Found = Bindings.Assigned.find(Variable);
+      Found != Bindings.Assigned.end())
+    Made->nNamed = Found->second.size();
+  return *(astCache<CAssignmentsOfVariables>(Context).Of[Variable] =
+               std::move(Made));
+}
+
+bool CHeldEvents::backThrough(llvm::ArrayRef<CEvent> In,
+                              llvm::function_ref<void(unsigned)> Reach) {
+  std::optional<unsigned> Replaced;
+  for (const CEvent &Each : llvm::reverse(In)) {
+    // (What one assignment gives by several calls is all at its place.)
+    if (Replaced && *Replaced != Each.At.Index)
+      break;
+    Reach(Each.iAssigned);
+    if (Each.bReplaces)
+      Replaced = Each.At.Index;
+  }
+  return Replaced.has_value();
+}
+
+unsigned CHeldEvents::decidedBefore(unsigned Number,
+                                    const CWaysOfBlocks &Ways) const {
+  const auto After = llvm::partition_point(
+      Decided, [&](const CDecided &Each) { return Each.Number <= Number; });
+  unsigned i = After - Decided.begin() - 1;
+  while (Ways.Last[Decided[i].Number] < Number)
+    i = Decided[i].Above;
+  return i;
+}
+
+/// What a variable holds at the entry of a block is what it holds at the end of
+/// the last block that all ways there go through and that decides something of
+/// it: so only those are solved, forwards, till nothing is added.
+void CHeldEvents::solve(unsigned nAssigned, const CBodyOrder &Order) {
+  const CWaysOfBlocks &Ways = Order.ways();
+  const unsigned nNumbers = Ways.NumberOf.size();
+  // Where it is assigned, and where ways meet of which one goes through such a
+  // block or through where such ways meet. (Of a block that is left by an
+  // exception, thrown anywhere in it, what is held after that isn't what is
+  // held at its end.)
+  llvm::BitVector Decides(nNumbers);
+  llvm::BitVector Meets(nNumbers);
+  llvm::SmallVector<unsigned, 16> Work;
+  auto Add = [&](unsigned Number, bool bMeets) {
+    if (bMeets)
+      Meets.set(Number);
+    if (Decides.test(Number))
+      return;
+    Decides.set(Number);
+    Work.push_back(Number);
+  };
+  Decides.set(0);
+  Add(Ways.NumberOf[0], true);
+  for (unsigned i = 0; i < Events.size(); ++i) {
+    const unsigned Block = Events[i].At.Block;
+    if (i && Events[i - 1].At.Block == Block)
+      continue;
+    Add(Ways.NumberOf[Block], false);
+    for (const unsigned Next : Order.Thrown.lookup(Block))
+      Add(Ways.NumberOf[Next], true);
+  }
+  while (!Work.empty())
+    for (const unsigned Meet : Ways.Meets[Work.pop_back_val()])
+      Add(Meet, true);
+
+  Decided.reserve(Decides.count());
+  unsigned iEvent = 0;
+  for (const unsigned Number : Decides.set_bits()) {
+    CDecided Each;
+    Each.Number = Number;
+    Each.bMeets = Meets.test(Number);
+    if (!Decided.empty()) {
+      Each.Above = Decided.size() - 1;
+      while (Ways.Last[Decided[Each.Above].Number] < Number)
+        Each.Above = Decided[Each.Above].Above;
+    }
+    Each.iFirst = iEvent;
+    while (iEvent < Events.size() &&
+           Ways.NumberOf[Events[iEvent].At.Block] == Number)
+      ++iEvent;
+    Each.iEnd = iEvent;
+    Decided.push_back(Each);
+  }
+
+  Entering.assign(Decided.size() * nWords, 0);
+  Leaving.assign(Decided.size() * nWords, 0);
+  const auto Set = [&](std::vector<uint64_t> &Of, unsigned iOf, unsigned i) {
+    Of[iOf * nWords + i / 64] |= uint64_t(1) << (i % 64);
+  };
+  // Of each where ways meet, from From[iFrom] on, what decides before each
+  // block before it, and whether an exception leaves that very block.
+  llvm::SmallVector<std::pair<unsigned, bool>, 16> From;
+  llvm::SmallVector<unsigned, 16> FromOf(Decided.size() + 1);
+  for (unsigned i = 0; i < Decided.size(); ++i) {
+    FromOf[i] = From.size();
+    const unsigned Block = Ways.Blocks[Decided[i].Number];
+    if (Block == 0)
+      Set(Entering, i, nAssigned);
+    if (Decided[i].bMeets)
+      for (const auto &[Predecessor, bException] : Order.Before[Block]) {
+        const unsigned Number = Ways.NumberOf[Predecessor];
+        const unsigned iBefore = decidedBefore(Number, Ways);
+        const std::pair<unsigned, bool> Each{
+            iBefore, bException && Decided[iBefore].Number == Number};
+        if (From.size() == FromOf[i] || From.back() != Each)
+          From.push_back(Each);
+      }
+    Decided[i].bReplaced =
+        backThrough(events(Decided[i]),
+                    [&](unsigned iAssigned) { Set(Leaving, i, iAssigned); });
+  }
+  FromOf[Decided.size()] = From.size();
+  bool bMore = false;
+  const auto Join = [&](std::vector<uint64_t> &Into, unsigned iInto,
+                        const std::vector<uint64_t> &Of, unsigned iOf) {
+    for (unsigned iWord = 0; iWord < nWords; ++iWord) {
+      uint64_t &At = Into[iInto * nWords + iWord];
+      const uint64_t With = At | Of[iOf * nWords + iWord];
+      bMore |= With != At;
+      At = With;
+    }
+  };
+  do {
+    bMore = false;
+    for (unsigned i = 1; i < Decided.size(); ++i) {
+      if (!Decided[i].bMeets)
+        Join(Entering, i, Leaving, Decided[i].Above);
+      for (unsigned iFrom = FromOf[i]; iFrom < FromOf[i + 1]; ++iFrom) {
+        const auto &[iBefore, bThrown] = From[iFrom];
+        Join(Entering, i, Leaving, iBefore);
+        if (!bThrown)
+          continue;
+        // (Thrown before the first of them, or after any.)
+        Join(Entering, i, Entering, iBefore);
+        for (const CEvent &Each : events(Decided[iBefore]))
+          Set(Entering, i, Each.iAssigned);
+      }
+      if (!Decided[i].bReplaced)
+        Join(Leaving, i, Entering, i);
+    }
+  } while (bMore);
+}
+
+void CHeldEvents::reaching(const CBodyOrder::CPosition &At,
+                           const CBodyOrder &Order, CReaching &Reaches) const {
+  const CWaysOfBlocks &Ways = Order.ways();
+  const unsigned Number = Ways.NumberOf[At.Block];
+  const unsigned i = decidedBefore(Number, Ways);
+  const bool bHere = Decided[i].Number == Number;
+  if (bHere) {
+    const llvm::ArrayRef<CEvent> In = events(Decided[i]);
+    if (backThrough(In.take_front(
+                        llvm::partition_point(In,
+                                              [&](const CEvent &Each) {
+                                                return Each.At.Index < At.Index;
+                                              }) -
+                        In.begin()),
+                    [&](unsigned iAssigned) { set(Reaches, iAssigned); }))
+      return;
+  }
+  const std::vector<uint64_t> &Held = bHere ? Entering : Leaving;
+  for (unsigned iWord = 0; iWord < nWords; ++iWord)
+    Reaches[iWord] |= Held[size_t(i) * nWords + iWord];
+}
+
+static llvm::ArrayRef<const Expr *> searchHeldValues(const VarDecl *Variable,
+                                                     const Stmt *At,
+                                                     ASTContext &Context,
+                                                     const Decl *NotOf) {
+  llvm::SmallVector<const Expr *, 4> Out;
   const auto *Function =
       dyn_cast_or_null<FunctionDecl>(Variable->getDeclContext());
   if (isa<ParmVarDecl>(Variable) && Function && !NotOf &&
@@ -2354,21 +2755,20 @@ static void searchHeldValues(const VarDecl *Variable, const Stmt *At,
   const CBodyBindings *Bindings = Variable->getType()->isReferenceType()
                                       ? nullptr
                                       : bindingsOfVariable(Variable, Context);
-  llvm::SmallVector<CAssigned, 4> Assigned;
+  const CAssignments *Assignments =
+      Bindings ? &assignmentsOf(Variable, *Bindings, Context) : nullptr;
+  const llvm::ArrayRef<CAssigned> Assigned =
+      Assignments ? llvm::ArrayRef<CAssigned>(Assignments->Of)
+                  : llvm::ArrayRef<CAssigned>();
   // (The first of them by the variable's own name.)
-  unsigned nNamed = 0;
-  if (Bindings) {
-    assignedTo(Variable, *Bindings, Context, Assigned);
-    if (const auto Found = Bindings->Assigned.find(Variable);
-        Found != Bindings->Assigned.end())
-      nNamed = Found->second.size();
-  }
+  const unsigned nNamed = Assignments ? Assignments->nNamed : 0;
   auto Every = [&] {
     if (Init)
       Out.push_back(Init);
     for (const CAssigned &Each : Assigned)
       if (!NotOf || ofAnotherBody(Each, NotOf))
         Out.push_back(Each.Value);
+    return listOnce(Out, Context);
   };
   // (An init capture keeps what an earlier call of the closure left in it.)
   if (Assigned.empty() || !At || !Function || Variable->isInitCapture())
@@ -2389,13 +2789,11 @@ static void searchHeldValues(const VarDecl *Variable, const Stmt *At,
              (Each.getCaptureKind() == LCK_ByCopy) == bCopy;
     });
   };
-  // (Read or assigned in a closure that is lowered, where that is: the order
-  // of what is around it is the same with and without its body.)
+  // (Read in a closure that is lowered, where that is, as in eventsOf.)
   for (const LambdaExpr *Each : Around)
     splicedWhereCalled(Each->getLambdaClass(), Context);
-  for (const CAssigned &Each : Assigned)
-    if (Each.Within)
-      splicedWhereCalled(Each.Within->getLambdaClass(), Context);
+  const CHeldEvents &Events =
+      eventsOf(Variable, Assigned, nNamed, Function, *Order, Context);
   if (const auto *Lambda = dyn_cast<LambdaExpr>(At);
       Lambda && !Captures(Lambda, /*bCopy=*/true))
     Around.insert(Around.begin(), Lambda);
@@ -2432,95 +2830,51 @@ static void searchHeldValues(const VarDecl *Variable, const Stmt *At,
     From.append(Positions.begin(), Positions.end());
   }
 
-  const CHeldEvents &Events =
-      eventsOf(Variable, Assigned, nNamed, Function, *Order, Context);
-  llvm::BitVector Reaches = Events.Untold;
+  CHeldEvents::CReaching Reaches = Events.Untold;
   // (Through a parameter it is lent to it isn't told which copy: by all.)
   for (const LambdaExpr *Each : Copies) {
     if (const auto Found = Events.ToCopyOf.find(Each);
         Found != Events.ToCopyOf.end())
       for (const unsigned iAssigned : Found->second)
-        Reaches.set(iAssigned);
-    Reaches.set(nNamed, Assigned.size());
+        CHeldEvents::set(Reaches, iAssigned);
+    for (unsigned i = nNamed; i < Assigned.size(); ++i)
+      CHeldEvents::set(Reaches, i);
   }
   // (Made and read in what one call runs: in either order.)
   for (const Stmt *Each : Reads)
     if (const auto Found = Events.MadeBy.find(Each);
         Found != Events.MadeBy.end())
       for (const unsigned iAssigned : Found->second)
-        Reaches.set(iAssigned);
-  // Back from there to what replaces it, or to the entry.
-  bool bEntry = false;
-  auto Within = [&](unsigned Block, unsigned Limit) {
-    const llvm::ArrayRef<CHeldEvents::CEvent> In = Events.in(Block);
-    const auto *End = llvm::partition_point(
-        In, [&](const CHeldEvents::CEvent &Each) {
-          return Each.At.Index < Limit;
-        });
-    std::optional<unsigned> Replaced;
-    for (const CHeldEvents::CEvent &Each :
-         llvm::reverse(llvm::make_range(In.begin(), End))) {
-      // (What one assignment gives by several calls is all at its place.)
-      if (Replaced && *Replaced != Each.At.Index)
-        break;
-      Reaches.set(Each.iAssigned);
-      if (Each.bReplaces)
-        Replaced = Each.At.Index;
-    }
-    return Replaced.has_value();
-  };
-  llvm::SmallVector<unsigned, 16> Work;
-  llvm::BitVector Searched(Order->Before.size());
-  llvm::BitVector Passed(Order->Before.size());
-  llvm::SmallVector<unsigned, 4> Thrown;
-  auto Before = [&](unsigned Block) {
-    if (Block == 0)
-      bEntry = true;
-    for (const auto &[Predecessor, bException] : Order->Before[Block]) {
-      // (Thrown anywhere in the block.)
-      if (bException)
-        for (const CHeldEvents::CEvent &Each : Events.in(Predecessor))
-          Reaches.set(Each.iAssigned);
-      if (bException && !Passed.test(Predecessor)) {
-        // (Also before its first assignment.)
-        Passed.set(Predecessor);
-        Thrown.push_back(Predecessor);
-      }
-      if (!Searched.test(Predecessor))
-        Work.push_back(Predecessor);
-    }
-  };
+        CHeldEvents::set(Reaches, iAssigned);
   for (const CBodyOrder::CPosition &Each : From)
-    if (!Within(Each.Block, Each.Index) && !Passed.test(Each.Block)) {
-      Passed.set(Each.Block);
-      Before(Each.Block);
-    }
-  while (!Work.empty() || !Thrown.empty()) {
-    if (!Thrown.empty()) {
-      Before(Thrown.pop_back_val());
-      continue;
-    }
-    const unsigned Block = Work.pop_back_val();
-    if (Searched.test(Block))
-      continue;
-    Searched.set(Block);
-    if (!Within(Block, Order->Sizes[Block]) && !Passed.test(Block)) {
-      Passed.set(Block);
-      Before(Block);
-    }
-  }
-  if (Init && bEntry)
+    Events.reaching(Each, *Order, Reaches);
+  auto *Lists =
+      NotOf ? nullptr : &Events.Lists[llvm::hash_combine_range(Reaches)];
+  if (Lists)
+    for (const auto &[Of, List] : *Lists)
+      if (Of == Reaches)
+        return List;
+  if (Init &&
+      (Reaches[Assigned.size() / 64] >> (Assigned.size() % 64) & 1) != 0)
     Out.push_back(Init);
-  for (const unsigned i : Reaches.set_bits())
-    if (!NotOf || ofAnotherBody(Assigned[i], NotOf))
-      Out.push_back(Assigned[i].Value);
+  for (unsigned iWord = 0; iWord < Reaches.size(); ++iWord)
+    for (uint64_t Bits = Reaches[iWord]; Bits; Bits &= Bits - 1) {
+      const unsigned i = iWord * 64 + llvm::countr_zero(Bits);
+      if (i < Assigned.size() && (!NotOf || ofAnotherBody(Assigned[i], NotOf)))
+        Out.push_back(Assigned[i].Value);
+    }
+  const llvm::ArrayRef<const Expr *> List = listOnce(Out, Context);
+  if (Lists)
+    Lists->push_back({Reaches, List});
+  return List;
 }
 
 namespace {
 /// What heldValues gave, by the variable, the place and the body left out.
 struct CHeldValues {
   struct CAnswer {
-    llvm::SmallVector<const Expr *, 2> Values;
+    /// Of CHeldLists.
+    llvm::ArrayRef<const Expr *> Values;
     bool bRestsOnLowering = false;
   };
   llvm::DenseMap<
@@ -2530,20 +2884,26 @@ struct CHeldValues {
 };
 } // namespace
 
-void heldValues(const VarDecl *Variable, const Stmt *At, ASTContext &Context,
-                llvm::SmallVectorImpl<const Expr *> &Out, const Decl *NotOf) {
+llvm::ArrayRef<const Expr *> valuesHeld(const VarDecl *Variable, const Stmt *At,
+                                        ASTContext &Context,
+                                        const Decl *NotOf) {
   if (!Variable || !Variable->hasLocalStorage())
-    return;
+    return {};
   const CBodyBindings *Bindings = bindingsOfVariable(Variable, Context);
   if (!Bindings)
-    return searchHeldValues(Variable, At, Context, Out, NotOf);
+    return searchHeldValues(Variable, At, Context, NotOf);
   const std::pair<const VarDecl *, std::pair<const Stmt *, const Decl *>> Key{
       Variable, {At, NotOf}};
   const auto &Held = rememberedForBoth<CHeldValues>(
       Key, Context, [&](CHeldValues::CAnswer &Answer) {
-        searchHeldValues(Variable, At, Context, Answer.Values, NotOf);
+        Answer.Values = searchHeldValues(Variable, At, Context, NotOf);
       });
-  Out.append(Held.Values.begin(), Held.Values.end());
+  return Held.Values;
+}
+
+void heldValues(const VarDecl *Variable, const Stmt *At, ASTContext &Context,
+                llvm::SmallVectorImpl<const Expr *> &Out, const Decl *NotOf) {
+  llvm::append_range(Out, valuesHeld(Variable, At, Context, NotOf));
 }
 
 void valuesAssignedIn(const VarDecl *Variable, const FunctionDecl *Function,
@@ -2552,11 +2912,20 @@ void valuesAssignedIn(const VarDecl *Variable, const FunctionDecl *Function,
   const CBodyBindings *Bindings = bindingsOfVariable(Variable, Context);
   if (!Bindings || !Function->getBody())
     return;
-  llvm::SmallVector<CAssigned, 4> Assigned;
-  assignedTo(Variable, *Bindings, Context, Assigned);
-  for (const CAssigned &Each : Assigned)
+  for (const CAssigned &Each : assignmentsOf(Variable, *Bindings, Context).Of)
     Out.push_back(Each.Value);
 }
+
+namespace {
+/// Whether each variable asked for is assigned in another body than its own.
+struct CAssignedElsewhere {
+  struct CAnswer {
+    bool bAny = false;
+    bool bRestsOnLowering = false;
+  };
+  llvm::DenseMap<const VarDecl *, std::unique_ptr<CAnswer>> Of;
+};
+} // namespace
 
 bool assignedInAnotherBody(const VarDecl *Variable, const Decl *Owner,
                            ASTContext &Context) {
@@ -2567,17 +2936,21 @@ bool assignedInAnotherBody(const VarDecl *Variable, const Decl *Owner,
   const CBodyBindings *Bindings = bindingsOfVariable(Variable, Context);
   if (!Bindings)
     return false;
-  llvm::SmallVector<CAssigned, 4> Assigned;
-  assignedTo(Variable, *Bindings, Context, Assigned);
-  // (Not to the copy a closure has of it.)
-  const auto Found = Bindings->Assigned.find(Variable);
-  const unsigned nNamed =
-      Found == Bindings->Assigned.end() ? 0 : Found->second.size();
-  for (unsigned i = 0; i < Assigned.size(); ++i)
-    if (ofAnotherBody(Assigned[i], Owner) &&
-        (i >= nNamed || !copyHolder(Assigned[i].Within, Variable, Context)))
-      return true;
-  return false;
+  // (Once for the variable: the owner is the one it is of.)
+  return rememberedForBoth<CAssignedElsewhere>(
+             Variable, Context,
+             [&](CAssignedElsewhere::CAnswer &Answer) {
+               const CAssignments &Assigned =
+                   assignmentsOf(Variable, *Bindings, Context);
+               // (Not to the copy a closure has of it.)
+               for (unsigned i = 0; i < Assigned.Of.size(); ++i)
+                 Answer.bAny =
+                     Answer.bAny ||
+                     (ofAnotherBody(Assigned.Of[i], Owner) &&
+                      (i >= Assigned.nNamed ||
+                       !copyHolder(Assigned.Of[i].Within, Variable, Context)));
+             })
+      .bAny;
 }
 
 void returnedValues(const FunctionDecl *Function,

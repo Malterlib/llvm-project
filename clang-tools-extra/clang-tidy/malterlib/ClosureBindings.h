@@ -239,6 +239,11 @@ const Expr *argumentOf(const CClosureCall &Call, const ParmVarDecl *Parameter);
 void heldValues(const VarDecl *Variable, const Stmt *At, ASTContext &Context,
                 llvm::SmallVectorImpl<const Expr *> &Out,
                 const Decl *NotOf = nullptr);
+/// The same, as a list that is kept for the unit: one for all reads that the
+/// same reaches.
+llvm::ArrayRef<const Expr *> valuesHeld(const VarDecl *Variable, const Stmt *At,
+                                        ASTContext &Context,
+                                        const Decl *NotOf = nullptr);
 
 struct CBodyOrder;
 
