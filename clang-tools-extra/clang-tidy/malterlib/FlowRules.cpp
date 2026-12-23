@@ -24036,13 +24036,13 @@ bool CVerification::localClearedOf(
   // An iterator or a view of a collection of Member's class: a class nested in
   // it (or in a class it derives from), or one declared DMibEntryIterator that
   // is made of it.
+  auto OfMember = [&](const CXXRecordDecl *Of) {
+    return Of && MemberClass &&
+           (Of->getCanonicalDecl() == MemberClass->getCanonicalDecl() ||
+            (MemberClass->hasDefinition() && Of->hasDefinition() &&
+             MemberClass->getDefinition()->isDerivedFrom(Of)));
+  };
   auto OfMemberIterator = [&](const CXXRecordDecl *Class) {
-    auto OfMember = [&](const CXXRecordDecl *Of) {
-      return Of && MemberClass &&
-             (Of->getCanonicalDecl() == MemberClass->getCanonicalDecl() ||
-              (MemberClass->hasDefinition() && Of->hasDefinition() &&
-               MemberClass->getDefinition()->isDerivedFrom(Of)));
-    };
     if (!Class)
       return false;
     if (OfMember(dyn_cast<CXXRecordDecl>(Class->getDeclContext())))
@@ -24090,6 +24090,40 @@ bool CVerification::localClearedOf(
                IsNullAt(Made->Operands[0], Depth + 1);
       };
   auto IsNull = [&](const COperand &Value) { return IsNullAt(Value, 0); };
+  // Whether \p Each, a call of a function or a constructor of such an iterator,
+  // \p Callee, its arguments from the operand \p iFirst on, does only what the container's own code does by itself: each thing it is given is
+  // a number or null, the collection, an iterator of it, or a key, given by value
+  // or by reference to const, that can hold no reference to anything and that
+  // nothing can call. Anything else can lead to the pointer.
+  auto GivenOnlyItsOwn = [&](const CInstruction &Each,
+                             const FunctionDecl *Callee, unsigned iFirst) {
+    return !Callee->isVariadic() &&
+           llvm::all_of(Callee->parameters(), [&](const ParmVarDecl *Parameter) {
+             const unsigned iOperand =
+                 iFirst + Parameter->getFunctionScopeIndex();
+             if (iOperand < Each.Operands.size() &&
+                 IsNull(Each.Operands[iOperand]))
+               return true;
+             const QualType Type = Parameter->getType();
+             const QualType Given = Type.getNonReferenceType();
+             if (Given->isNullPtrType())
+               return true;
+             if (Given->isArithmeticType() || Given->isEnumeralType())
+               // (By reference a character can be a byte of anything.)
+               return !Type->isReferenceType() ||
+                      (!Given->isAnyCharacterType() && !Given->isStdByteType());
+             const CXXRecordDecl *Class =
+                 (Given->isPointerType() ? Given->getPointeeType() : Given)
+                     ->getAsCXXRecordDecl();
+             if (OfMember(Class) || OfMemberIterator(Class))
+               return true;
+             return Class && !Given->isPointerType() &&
+                    (!Type->isReferenceType() ||
+                     (Type->isLValueReferenceType() &&
+                      Given.isConstQualified())) &&
+                    !callableObject(Given) && !canReferBack(Given, Context);
+           });
+  };
   // The value of the pointer: a load of it, through conversions.
   std::function<bool(const COperand &, unsigned)> PointerValue =
       [&](const COperand &Value, unsigned Depth) {
@@ -24314,7 +24348,7 @@ bool CVerification::localClearedOf(
       if (const auto *Method = dyn_cast_or_null<CXXMethodDecl>(Callee);
           Method && Method->isImplicitObjectMemberFunction() &&
           !Each.Operands.empty() && OwnLocal(Each.Operands[0]) &&
-          OfMemberIterator(Method->getParent()))
+          OfMemberIterator(Method->getParent()) && GivenOnlyItsOwn(Each, Method, 1))
         return EEffect::Neither;
       return EEffect::Disturbs;
     }
@@ -24326,7 +24360,8 @@ bool CVerification::localClearedOf(
           dyn_cast_or_null<CXXConstructorDecl>(Each.Declaration);
       return OfMemberClass(Constructor) ||
                      (Constructor && OwnLocal(Each.Target) &&
-                      OfMemberIterator(Constructor->getParent())) ||
+                      OfMemberIterator(Constructor->getParent()) &&
+                      GivenOnlyItsOwn(Each, Constructor, 0)) ||
                      runsNoWrittenCode(Constructor, Context,
                                        bAfter ? &Unread : nullptr)
                  ? EEffect::Neither
