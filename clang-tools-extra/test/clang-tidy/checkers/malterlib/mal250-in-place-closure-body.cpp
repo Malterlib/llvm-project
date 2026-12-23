@@ -117,8 +117,7 @@ int fg_GivenByNameKeeps(DMibRunsGivenFunctionInPlace CRun const &_f)
 int fg_GivenByNameMovedKeeps(DMibRunsGivenFunctionInPlace CRun const &_f)
 {
 	auto l = [&] { (void)new CRun(_f); }; // W: moved to the parameter, the body keeps the callable
-// CHECK-MESSAGES: :[[@LINE-1]]:12: warning: 'fg_GivenByNameMovedKeeps' is declared to call the callable it is given only before i{{.*}}
-// CHECK-MESSAGES: :[[@LINE-2]]:32: warning: 'fg_GivenByNameMovedKeeps' is declared to call the callable it is given only before i{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:32: warning: 'fg_GivenByNameMovedKeeps' is declared to call the callable it is given only before i{{.*}}
 	return fg_Gives(fg_Move(l));
 }
 int fg_BoundStatic(DMibRunsGivenFunctionInPlace CRun const &_f)

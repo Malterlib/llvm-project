@@ -754,7 +754,6 @@ struct CThis {
 // of the closure, which refers to what initialized it.
 int fg_D9(int &_Value) {
 // CHECK-LABEL: root fg_D9 function
-// CHECK-NEXT: context 1 inlined-lambda in 0
 // CHECK:  B0 entry
 // CHECK-NEXT: param ParamReferent(_Value) _Value  ;{{.*}}
 // CHECK-NEXT: goto -> B1
@@ -1504,7 +1503,6 @@ struct CWithVirtualBase : virtual CVirtualBase {
 int fg_TakesPlain(CPlain);
 int *fg_D22(int _Selector, int *CPlain::*_pMember, CPlain _Plain) {
 // CHECK-LABEL: root fg_D22 function
-// CHECK-NEXT: context 1 inlined-lambda in 0
 // CHECK:  B0 entry
 // CHECK-NEXT: param Local(_Selector) _Selector  ;{{.*}}
 // CHECK-NEXT: decl Local(_Selector)  ;{{.*}}
@@ -1547,13 +1545,16 @@ int *fg_D22(int _Selector, int *CPlain::*_pMember, CPlain _Plain) {
 // CHECK-NEXT: goto -> B8 !B20
 // CHECK:  B8
 // CHECK-NEXT: decl Temporary#3(CXXFunctionalCastExpr)  ;{{.*}}
+// CHECK-NEXT: decl Local(_Object)  ;{{.*}} ctx 1
+// CHECK-NEXT: store init Local(_Object) [obj Temporary#3(CXXFunctionalCastExpr)]  ;{{.*}} ctx 1
 // CHECK-NEXT: goto -> B9
 // CHECK:  B9
-// CHECK-NEXT: %4 = ptr bits [&Temporary#3(CXXFunctionalCastExpr)]  ;{{.*}} ctx 1
+// CHECK-NEXT: %4 = ptr bits [&Local(_Object)]  ;{{.*}} ctx 1
 // CHECK-NEXT: %5 = ptr const [%4]  ;{{.*}} ctx 1
 // CHECK-NEXT: call direct fg_Use [%5] throws  ;{{.*}} ctx 1
 // CHECK-NEXT: goto -> B10 !B19
 // CHECK:  B10
+// CHECK-NEXT: ends [Local(_Object) CObject::~CObject]  ;{{.*}} ctx 1
 // CHECK-NEXT: ends [Temporary#2(MaterializeTemporaryExpr), Temporary#3(CXXFunctionalCastExpr) CObject::~CObject]  ;{{.*}}
 // CHECK-NEXT: store init Temporary#4(InitListExpr).Field(m_pValue) [&Global(g_Value)]  ;{{.*}}
 // CHECK-NEXT: decl Temporary#4(InitListExpr)  ;{{.*}}
@@ -1593,7 +1594,7 @@ int *fg_D22(int _Selector, int *CPlain::*_pMember, CPlain _Plain) {
 // CHECK-NEXT: unwound [Temporary#4(InitListExpr)]  ;{{.*}}
 // CHECK-NEXT: goto -> B24
 // CHECK:  B19
-// CHECK-NEXT: unwound [Temporary#2(MaterializeTemporaryExpr), Temporary#3(CXXFunctionalCastExpr)]  ;{{.*}} ctx 1
+// CHECK-NEXT: unwound [Local(_Object), Temporary#2(MaterializeTemporaryExpr), Temporary#3(CXXFunctionalCastExpr)]  ;{{.*}} ctx 1
 // CHECK-NEXT: goto -> B24
 // CHECK:  B20
 // CHECK-NEXT: unwound [Temporary#2(MaterializeTemporaryExpr)]  ;{{.*}}

@@ -599,6 +599,9 @@ enum class EEdge : uint8_t { Normal, Exception, Destroy };
 struct CEdge {
   unsigned Block = 0;
   EEdge Kind = EEdge::Normal;
+  /// Whether it goes back to run a closure's body again, which what runs the
+  /// closure can do.
+  bool bRunsAgain = false;
 };
 
 struct CBlock {
@@ -712,6 +715,18 @@ struct CFunctionIR {
   std::vector<bool> RegisterPlaces{false};
   /// The lambdas that leave, made in it, which are roots of their own.
   std::vector<const LambdaExpr *> Leaving;
+  /// The call operators of the closures lowered here as what a function they
+  /// are given to runs: their parameters are given nothing here, and are judged
+  /// as those of the root's own function (hasParameter).
+  llvm::DenseSet<const Decl *> Unbound;
+  /// Whether \p Parameter is one of the root's function or of one of Unbound.
+  bool hasParameter(const ParmVarDecl *Parameter) const {
+    const auto *Of = dyn_cast<Decl>(Parameter->getDeclContext());
+    return Of == Owner || Unbound.contains(Of) || Lent.contains(Parameter);
+  }
+  /// The parameters of closures lowered here that a run gives nothing told: a
+  /// default argument's, of a closure handed on to what calls it.
+  llvm::DenseSet<const ParmVarDecl *> Lent;
   /// The places of the closures of resume registrations (CONTRACTS.md
   /// §1.C.5): given to the resume function without being taken.
   std::vector<unsigned> RegistrationClosures;

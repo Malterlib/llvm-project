@@ -13,6 +13,7 @@
 #include "AnnotationVerifier.h"
 #include "CoroutineUtils.h"
 #include "ExprEffects.h"
+#include "FlowLowering.h"
 #include "NamingUtils.h"
 #include "RunsToCompletion.h"
 #include "StorageModel.h"
@@ -56,6 +57,39 @@ CoroutineLambdaCallCheck::keepsOptions(llvm::SmallVectorImpl<StringRef> &Safe) {
   return CKeepsOptions{Safe, FutureTypeList, Shared};
 }
 
+namespace {
+/// The parameter declarations beside DMibRunsGivenFunctionInPlace of what is
+/// run in place, with their macros.
+constexpr std::pair<llvm::StringLiteral, llvm::StringLiteral> InPlaceDemands[] =
+    {{AnnotationGivenFunctionRunsArgumentInPlace,
+      "DMibGivenFunctionRunsArgumentInPlace"},
+     {AnnotationRunsHeldFunctionsInPlace, "DMibRunsHeldFunctionsInPlace"}};
+
+/// Whether \p Function has a parameter declared
+/// DMibGivenFunctionRunsArgumentInPlace; the annotated parameters are told
+/// first, of every call of a translation unit.
+bool demandsRunnerInPlace(const FunctionDecl *Function) {
+  if (!Function ||
+      llvm::none_of(Function->parameters(), [](const ParmVarDecl *Parameter) {
+        return Parameter->hasAttr<AnnotateAttr>();
+      }))
+    return false;
+  for (unsigned i = 0; i < Function->getNumParams(); ++i)
+    if (givenFunctionRunsArgumentParameter(Function, i))
+      return true;
+  return false;
+}
+
+/// Matches a call or a construction of a function with a parameter declared
+/// DMibGivenFunctionRunsArgumentInPlace, whose argument is verified.
+AST_MATCHER(CallExpr, callsDemandingRunner) {
+  return demandsRunnerInPlace(Node.getDirectCallee());
+}
+AST_MATCHER(CXXConstructExpr, constructsDemandingRunner) {
+  return demandsRunnerInPlace(Node.getConstructor());
+}
+} // namespace
+
 void CoroutineLambdaCallCheck::registerMatchers(MatchFinder *Finder) {
   registerFunctionBoundary(Finder);
   // Whether it is evaluated is told in `check`, for a lambda coroutine,
@@ -84,6 +118,12 @@ void CoroutineLambdaCallCheck::registerMatchers(MatchFinder *Finder) {
                          .bind("keepsParameterDeclaration"),
                      this);
   Finder->addMatcher(cxxMethodDecl(isOverride()).bind("keepsOverride"), this);
+  // Each argument given for a callable declared to run what it is given in
+  // place.
+  Finder->addMatcher(callExpr(callsDemandingRunner()).bind("givesRunner"),
+                     this);
+  Finder->addMatcher(
+      cxxConstructExpr(constructsDemandingRunner()).bind("givesRunner"), this);
   // The translation unit, for the flow engine at its end.
   Finder->addMatcher(translationUnitDecl().bind("unit"), this);
 }
@@ -201,6 +241,64 @@ void CoroutineLambdaCallCheck::reportCaptureUse(
   diag(Use->getBeginLoc(), CaptureUsedHere, DiagnosticIDs::Note);
 }
 
+void CoroutineLambdaCallCheck::checkGivenRunner(const Expr *Site,
+                                                ASTContext &Context) {
+  const auto *Call = dyn_cast<CallExpr>(Site);
+  const auto *Construct = dyn_cast<CXXConstructExpr>(Site);
+  const FunctionDecl *Callee =
+      Call ? Call->getDirectCallee() : Construct->getConstructor();
+  const auto *Method = dyn_cast<CXXMethodDecl>(Callee);
+  // (Of an operator written as one, the object is the first argument.)
+  const unsigned Offset = Call && isa<CXXOperatorCallExpr>(Call) && Method &&
+                                  Method->isImplicitObjectMemberFunction()
+                              ? 1
+                              : 0;
+  const unsigned nArguments =
+      Call ? Call->getNumArgs() : Construct->getNumArgs();
+  for (unsigned i = 0; i < Callee->getNumParams() && i + Offset < nArguments;
+       ++i) {
+    if (!givenFunctionRunsArgumentParameter(Callee, i))
+      continue;
+    const Expr *Given = Call ? Call->getArg(i + Offset) : Construct->getArg(i);
+    const flow::CGivenRunner Runner =
+        flow::givenFunctionRunsItsArgument(Given, Context);
+    if (Runner.bRunsInPlace)
+      continue;
+    const SourceLocation At = isa<CXXDefaultArgExpr>(Given)
+                                  ? Site->getBeginLoc()
+                                  : Given->getBeginLoc();
+    diag(
+        At,
+        "%0 of %1 is declared to be a callable that runs what it is given only "
+        "before it returns (DMibGivenFunctionRunsArgumentInPlace), but what is "
+        "given for it here isn't known to: it can keep a callable it is given "
+        "or call it later; give a closure that only calls it, or gives it on "
+        "to a parameter declared DMibRunsGivenFunctionInPlace, or a function "
+        "that declares its own parameter so")
+        << Callee->getParamDecl(i) << diagnosticDecl(Callee);
+    if (Runner.Keeps && Runner.Keeps->getLocation().isValid())
+      diag(Runner.Keeps->getLocation(), "what decides it is declared here",
+           DiagnosticIDs::Note);
+  }
+}
+
+void CoroutineLambdaCallCheck::checkHeldFunctions(const FunctionDecl *Function,
+                                                  ASTContext &Context) {
+  if (Function->isDependentContext() || unverifiedFunction(Function))
+    return;
+  for (const ParmVarDecl *Parameter : Function->parameters())
+    if (runsHeldFunctionsParameter(Function,
+                                   Parameter->getFunctionScopeIndex()))
+      for (const Expr *Kept :
+           flow::heldFunctionsKeptBy(Parameter, Function, Context))
+        diag(Kept->getBeginLoc(),
+             "%0 is declared to run the callables %1 holds only before it "
+             "returns and to keep none (DMibRunsHeldFunctionsInPlace), but one "
+             "can be kept here or called after it returns; only call or test "
+             "an element, or give the container on to a parameter declared so")
+            << diagnosticDecl(Function) << Parameter;
+}
+
 void CoroutineLambdaCallCheck::check(const MatchFinder::MatchResult &Result) {
   if (Result.Nodes.getNodeAs<TranslationUnitDecl>("unit")) {
     Unit = Result.Context;
@@ -221,6 +319,14 @@ void CoroutineLambdaCallCheck::check(const MatchFinder::MatchResult &Result) {
          "which on a lambda is a misuse: its body isn't verified as a "
          "function's, so nothing is credited; declare a named function so "
          "instead");
+  for (const auto &[Kind, Macro] : InPlaceDemands)
+    if (const auto *Lambda = Result.Nodes.getNodeAs<LambdaExpr>("lambda");
+        Lambda && annotatedLambda(Lambda, Kind))
+      diag(Lambda->getBeginLoc(),
+           "a parameter of a lambda is declared %0, which on a lambda is a "
+           "misuse: it is neither verified nor credited; declare a named "
+           "function so instead")
+          << Macro;
   if (const auto *Lambda = Result.Nodes.getNodeAs<LambdaExpr>("lambda");
       Lambda && annotatedLambda(Lambda, AnnotationKeepsGivenFunction))
     diag(Lambda->getBeginLoc(),
@@ -280,6 +386,34 @@ void CoroutineLambdaCallCheck::check(const MatchFinder::MatchResult &Result) {
                "don't know it; declare it so there")
               << Parameter << diagnosticDecl(Function);
       }
+    // The two declarations beside it: of a coroutine that would run what a
+    // container holds; stated on a later declaration only.
+    if (!isLambdaFunction(Function) && !Function->isTemplateInstantiation())
+      for (const ParmVarDecl *Parameter : Function->parameters())
+        for (const auto &[Kind, Macro] : InPlaceDemands) {
+          if (llvm::none_of(Parameter->specific_attrs<AnnotateAttr>(),
+                            [Kind = Kind](const AnnotateAttr *Attribute) {
+                              return Attribute->getAnnotation() == Kind;
+                            }))
+            continue;
+          const unsigned Index = Parameter->getFunctionScopeIndex();
+          const bool bHeld = Kind == AnnotationRunsHeldFunctionsInPlace;
+          if (bHeld && coroutineByBody(Function))
+            diag(Parameter->getLocation(),
+                 "%0 is declared %1, but %2 is a coroutine, on which that is a "
+                 "misuse: it returns at its first suspension, before what it "
+                 "calls after it; nothing is credited")
+                << Parameter << Macro << diagnosticDecl(Function);
+          else if (Function != Function->getFirstDecl() &&
+                   !(bHeld
+                         ? runsHeldFunctionsParameter(Function, Index)
+                         : givenFunctionRunsArgumentParameter(Function, Index)))
+            diag(Parameter->getLocation(),
+                 "%0 is declared %1 here, but not where %2 is first declared, "
+                 "so the calls that see only that declaration don't know it; "
+                 "declare it so there")
+                << Parameter << Macro << diagnosticDecl(Function);
+        }
     // On an operator's object operand, a misuse that keeps nothing (round
     // 339).
     if (!isLambdaFunction(Function))
@@ -312,6 +446,7 @@ void CoroutineLambdaCallCheck::check(const MatchFinder::MatchResult &Result) {
     return;
   }
   if (const auto *Function = Result.Nodes.getNodeAs<FunctionDecl>("keeps")) {
+    checkHeldFunctions(Function, *Result.Context);
     // With no body of its own to verify, a misuse credited nowhere
     // (bodilessMisuse, round 334).
     if (bodilessMisuse(Function, AnnotationKeepsGivenFunction)) {
@@ -362,6 +497,25 @@ void CoroutineLambdaCallCheck::check(const MatchFinder::MatchResult &Result) {
                "(DMibRunsGivenFunctionInPlace) as the same parameter of %2, "
                "which it overrides, is; declare them the same")
               << Override->getParamDecl(i) << Override << Overridden;
+    // (A demand or a promise of the one a call resolves to is the other's.)
+    for (const CXXMethodDecl *Overridden :
+         snapshotOf(Override->overridden_methods()))
+      for (unsigned i = 0;
+           i < Override->getNumParams() && i < Overridden->getNumParams(); ++i)
+        for (const auto &[Kind, Macro] : InPlaceDemands) {
+          const bool bHeld = Kind == AnnotationRunsHeldFunctionsInPlace;
+          auto Declared = [&](const CXXMethodDecl *Method) {
+            return bHeld ? runsHeldFunctionsParameter(Method, i)
+                         : givenFunctionRunsArgumentParameter(Method, i);
+          };
+          if (Declared(Override) != Declared(Overridden))
+            diag(
+                Override->getLocation(),
+                "%0 of %1 isn't declared %2 as the same parameter of %3, which "
+                "it overrides, is, or the other way around; declare them the "
+                "same")
+                << Override->getParamDecl(i) << Override << Macro << Overridden;
+        }
     for (const CXXMethodDecl *Overridden :
          snapshotOf(Override->overridden_methods()))
       if (keepsGivenFunction(Overridden) != keepsGivenFunction(Override) ||
@@ -381,6 +535,12 @@ void CoroutineLambdaCallCheck::check(const MatchFinder::MatchResult &Result) {
   for (const auto &[Id, Node] : Result.Nodes.getMap())
     if (isInTemplatePattern(Node, *Result.Context))
       return;
+  if (const auto *Site = Result.Nodes.getNodeAs<Expr>("givesRunner")) {
+    if (!isInUnevaluatedOperand(DynTypedNode::create(*Site), *Result.Context) &&
+        !isInDiscardedBranch(DynTypedNode::create(*Site), *Result.Context))
+      checkGivenRunner(Site, *Result.Context);
+    return;
+  }
   if (const auto *Call = Result.Nodes.getNodeAs<CXXOperatorCallExpr>("call")) {
     const auto *Operator =
         dyn_cast_or_null<CXXMethodDecl>(Call->getDirectCallee());

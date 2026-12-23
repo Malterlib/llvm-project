@@ -53,6 +53,7 @@ void w8() { CD L; CDef C; auto &R = C; R.f_Insert([&] { (void)L; }); g_Def = C; 
 // CHECK-MESSAGES: :[[@LINE-2]]:78: warning: 'L' ends with its scope, but what is kept here refers to it (given to a parameter declared DMibKeepsArgument, or an objec{{.*}}
 void w9() { CD L; CDef C; auto f = [&] { INS; }; f(); g_Def = C; } // W given in a closure
 // CHECK-MESSAGES: :[[@LINE-1]]:42: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that captures it){{.*}}
+// CHECK-MESSAGES: :[[@LINE-2]]:63: warning: 'L' ends with its scope, but what is kept here refers to it (given to a parameter declared DMibKeepsArgument, or an object that keeps it); k{{.*}}
 void w10() { CD L; CDef D; D.f_Insert([&] { (void)L; }); CDef C = D; g_Def = C; } // W made with what holds it
 // CHECK-MESSAGES: :[[@LINE-1]]:40: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that captures it){{.*}}
 // CHECK-MESSAGES: :[[@LINE-2]]:78: warning: 'L' ends with its scope, but what is kept here refers to it (given to a parameter declared DMibKeepsArgument, or an objec{{.*}}

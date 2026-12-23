@@ -11,19 +11,19 @@ void c2() { CD L; auto f = [&, c = L] { CV H; H.f_Insert([&] { (void)c.f_Get(); 
 void c4() { CD L; auto f = [L] { CV H; H.f_Insert([&] { (void)L.f_Get(); }); }; f(); } // C (R251 (b): it ends before what the closure refers to): a plain copy
 void c5() { CD L; auto f = [c = L] { auto g = [&] { CV H; H.f_Insert([&] { (void)c.f_Get(); }); }; g(); }; f(); } // C (R251 (b): it ends before what the closure refers to): nested
 void w1() { CD L; CV H; { auto f = [&, c = L] { H.f_Insert([&] { (void)c.f_Get(); }); }; f(); } } // W the holder outlives the closure
-// CHECK-MESSAGES: :[[@LINE-1]]:60: warning: 'c' ends with its scope, but what is kept here refers to it (given to a parameter declared DMibKeepsArgument, or an objec{{.*}}
-// CHECK-MESSAGES: :[[@LINE-2]]:61: warning: 'c' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that captures it){{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:60: warning: 'c' ends with its scope, but what refers to it is kept here in 'H', which is declared in a scope enclosing 'c''s and can be read after 'c' e{{.*}}
+// CHECK-MESSAGES: :[[@LINE-2]]:61: warning: the closure's own copy of 'c' ends with the closure, but what refers to it is kept here (stored where it can be read after that, or captured{{.*}}
 void w2() { CD L; auto f = [&, c = L] { g_V.f_Insert([&] { (void)c.f_Get(); }); }; f(); } // W a global
 // CHECK-MESSAGES: :[[@LINE-1]]:54: warning: 'c' ends with its scope, but what is kept here refers to it (given to a parameter declared DMibKeepsArgument, or an objec{{.*}}
-// CHECK-MESSAGES: :[[@LINE-2]]:55: warning: 'c' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that captures it){{.*}}
+// CHECK-MESSAGES: :[[@LINE-2]]:55: warning: the closure's own copy of 'c' ends with the closure, but what refers to it is kept here (stored where it can be read after that, or captured{{.*}}
 void w3() { CD L; auto f = [&, c = L] { CV H; H.f_Insert([&] { (void)c.f_Get(); }); g_V = H; }; f(); } // W which leaves
-// CHECK-MESSAGES: :[[@LINE-1]]:59: warning: 'c' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that captures it){{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:59: warning: the closure's own copy of 'c' ends with the closure, but what refers to it is kept here (stored where it can be read after that, or captured{{.*}}
 void w4() { CD L; auto f = [&, c = L] { static CV H([&] { (void)c.f_Get(); }); }; f(); } // W a static
 // CHECK-MESSAGES: :[[@LINE-1]]:53: warning: 'c' ends with its scope, but what is kept here refers to it (given to a parameter declared DMibKeepsArgument, or an objec{{.*}}
-// CHECK-MESSAGES: :[[@LINE-2]]:54: warning: 'c' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that captures it){{.*}}
+// CHECK-MESSAGES: :[[@LINE-2]]:54: warning: the closure's own copy of 'c' ends with the closure, but what refers to it is kept here (stored where it can be read after that, or captured{{.*}}
 void w5() { CD L; auto f = [&](CV &_H) { auto g = [&, c = L] { _H.f_Insert([&] { (void)c.f_Get(); }); }; g(); }; CV H; f(H); } // W the holder is the makers
-// CHECK-MESSAGES: :[[@LINE-1]]:76: warning: 'c' ends with its scope, but what is kept here refers to it (given to a parameter declared DMibKeepsArgument, or an objec{{.*}}
-// CHECK-MESSAGES: :[[@LINE-2]]:77: warning: 'c' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that captures it){{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:76: warning: 'c' ends with its scope, but what refers to it is kept here in 'H', which is declared in a scope enclosing 'c''s and can be read after 'c' e{{.*}}
+// CHECK-MESSAGES: :[[@LINE-2]]:77: warning: the closure's own copy of 'c' ends with the closure, but what refers to it is kept here (stored where it can be read after that, or captured{{.*}}
 namespace std { template <typename I, typename F> F for_each(I _i, I _e, F _f) { for (; _i != _e; ++_i) _f(*_i); return _f; } }
 template <typename T> struct TCHold { T m_f; TCHold(DMibKeepsArgument T const &_f) : m_f(_f) {} ~TCHold() {} };
 struct CA { CD mp_Root;

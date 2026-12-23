@@ -50,6 +50,10 @@
 
 namespace clang::tidy::malterlib::flow {
 
+/// Whether what \p Call gives is the operand of a `co_await`, itself or in what
+/// other calls that are given it or called on it give.
+static bool coAwaited(const CallExpr *Call, ASTContext &Context);
+
 namespace {
 
 /// Whether a destructor of \p Class with no exception specification
@@ -238,9 +242,15 @@ struct CContext {
   const CXXMethodDecl *Operator = nullptr;
   COperand Closure;
   unsigned ResultRegister = 0;
+  /// Of a closure's body, how many of its parameters were answered for
+  /// (countBoundaries).
+  unsigned nAnswered = 0;
   /// The result object of what the context evaluates: of a splice whose top
   /// is a class prvalue, where it is made; of an inlined lambda, the call's.
   COperand ResultObject;
+  /// Of an inlined lambda that is named, or written in the body of one that is:
+  /// this run of its body (runOf).
+  unsigned Run = 0;
   /// Of an inlined lambda, the places of its parameters.
   llvm::DenseMap<const ValueDecl *, COperand> Parameters;
   /// Whether a name of a by-value parameter is of its copy in the frame.
@@ -680,30 +690,96 @@ private:
                          const Expr *Ref);
   /// The place that holds \p Variable itself, by its storage: of a
   /// reference, its slot, not what it is bound to.
-  COperand slotOf(const VarDecl *Variable) {
+  COperand slotOf(unsigned Ctx, const VarDecl *Variable) {
     if (hasThreadStorage(Variable))
       return rootPlace(ERoot::ThreadLocal, Variable);
     if (Variable->hasGlobalStorage())
       return rootPlace(ERoot::Global, Variable);
-    return rootPlace(ERoot::Local, Variable);
+    return localPlace(Ctx, Variable);
+  }
+  /// Of a body lowered at each of its runs (splicedWhereCalled), the run that
+  /// \p Declared, named in \p Ctx, is a local or parameter of: two runs have
+  /// places of their own. 0 of any other variable.
+  unsigned runOf(unsigned Ctx, const VarDecl *Declared) const {
+    const auto *Of = dyn_cast_or_null<Decl>(Declared->getDeclContext());
+    for (unsigned At = Ctx; At; At = scopeOf(At))
+      if (Contexts[At].Kind == EContext::InlinedLambda &&
+          Contexts[At].Operator == Of)
+        return Contexts[At].Run;
+    return 0;
+  }
+  /// Whether a body lowered in \p Ctx, of \p Lambda, can be one of several
+  /// runs: that lambda is named, or \p Ctx is in a run.
+  bool runWithin(unsigned Ctx, const LambdaExpr *Lambda) const {
+    if (Lambda && !inlinedOperator(Lambda, Context))
+      return true;
+    for (unsigned At = Ctx; At; At = Contexts[At].Parent)
+      if (Contexts[At].Run)
+        return true;
+    return false;
+  }
+  COperand localPlace(unsigned Ctx, const VarDecl *Variable,
+                      ERoot Root = ERoot::Local) {
+    return rootPlace(Root, Variable, runOf(Ctx, Variable));
   }
   COperand capturePlace(unsigned Ctx, const LambdaExpr *Lambda,
                         const ValueDecl *Captured, bool bRoot);
+  /// Of a closure lowered where it runs, each of whose objects has the value it
+  /// was made with (keepsCapturedValues): what its captures are in its body, by
+  /// the closure, the run it is made in and the variable captured. A pointer or
+  /// a number captured by copy is a variable of its own, a reference of its own
+  /// what it is bound to: no members of the closure object.
+  llvm::DenseMap<
+      std::pair<std::pair<const CXXRecordDecl *, unsigned>, const ValueDecl *>,
+      COperand>
+      CapturedValues;
+  /// Makes the capture \p Capture of \p Lambda, given \p Given, one of
+  /// CapturedValues; false of one that is a member of the closure.
+  /// Of each of CapturedValues that differs between copies of the closure
+  /// (changedInCopies), a place holding what it was made with; and the start of
+  /// a run, whose object has either.
+  llvm::DenseMap<unsigned, COperand> MadeWith;
+  void startOfRun(unsigned Inlined, const LambdaExpr *Lambda, const Expr *E);
+  bool captureValue(unsigned Ctx, const LambdaExpr *Lambda,
+                    const LambdaCapture &Capture, const Expr *Given);
+  /// The variable of its own that a capture by copy is there; none of a
+  /// reference, and of a closure that isn't one of these.
+  COperand ownCapture(unsigned Ctx, const LambdaExpr *Lambda,
+                      const LambdaCapture &Capture);
+  /// The one of CapturedValues that \p Captured is in the body of the inlined
+  /// lambda \p Ctx is of, or none.
+  COperand capturedValue(unsigned Ctx, const LambdaExpr *Lambda,
+                         const ValueDecl *Captured) const {
+    return CapturedValues.lookup(
+        {{Lambda->getLambdaClass(), Contexts[scopeOf(Ctx)].Run}, Captured});
+  }
   const FieldDecl *captureField(const LambdaExpr *Lambda,
                                 const ValueDecl *Captured) const;
   llvm::SmallVector<COperand, 4>
   argumentsOf(unsigned Ctx, const Stmt *Call, const CEffects &Of,
               llvm::SmallVectorImpl<const Stmt *> *Sources = nullptr);
   COperand call(unsigned Ctx, const CallExpr *E);
+  /// The call by itself, without the closures it is given (runGiven).
+  COperand callOf(unsigned Ctx, const CallExpr *E);
+  /// Lowers the bodies of the closures that \p E gives to what runs them
+  /// (splicedWhereCalled), each any number of times after the call, its
+  /// parameters bound by nothing. Gives what the call does: \p Result, or, of a
+  /// reference or pointer, what a body gave that function.
+  COperand runGiven(unsigned Ctx, const CallExpr *E, COperand Result);
+  /// Counts, of the run \p Inlined of a closure's body, what crosses into it
+  /// that was answered by none or by two (CLoweringStats::Unknown).
+  void countBoundaries(unsigned Inlined);
   /// `__builtin_malterlib_destroy(p, ppMemory)` (the fork's builtin under
   /// -fmalterlib-sized-destructors), given its two arguments \p Arguments.
   COperand malterlibDestroy(unsigned Ctx, const CallExpr *E,
                             llvm::ArrayRef<COperand> Arguments);
   /// \p Lambda's body lowered where \p E calls it: the body of \p Operator,
   /// the call operator \p E names (inPlaceOperator).
+  /// \p iGiven: of a listed function that calls it with the arguments after it,
+  /// the argument the closure is.
   COperand inlineLambda(unsigned Ctx, const CallExpr *E,
-                        const LambdaExpr *Lambda,
-                        const CXXMethodDecl *Operator);
+                        const LambdaExpr *Lambda, const CXXMethodDecl *Operator,
+                        int iGiven = -1);
   COperand castOf(unsigned Ctx, const CastExpr *E);
   void suspensionRoles(const Stmt *Subtree);
   /// Counts \p Suspension when it is in the initialization of an aggregate,
@@ -744,6 +820,21 @@ private:
   /// The CFG element being lowered (anchorOf).
   const Stmt *CurrentElement = nullptr;
   std::vector<CContext> Contexts;
+  /// Of each closure made here, the context its lambda expression was evaluated
+  /// in last.
+  llvm::DenseMap<const CXXRecordDecl *, unsigned> MadeIn;
+  /// The context the names in the body of the inlined lambda \p Ctx is of are
+  /// looked up in next: where the lambda is written, which isn't where it is
+  /// called for one that is named (splicedWhereCalled); of any other context
+  /// its parent.
+  unsigned scopeOf(unsigned Ctx) const {
+    const CContext &In = Contexts[Ctx];
+    if (In.Kind == EContext::InlinedLambda && In.Lambda)
+      if (const auto Found = MadeIn.find(In.Lambda->getLambdaClass());
+          Found != MadeIn.end())
+        return Found->second;
+    return In.Parent;
+  }
   std::vector<std::unique_ptr<CEffectIndex>> Indexes;
   llvm::DenseMap<const Stmt *, const CEffectIndex *> IndexOf;
   unsigned Current = 0;
@@ -967,10 +1058,8 @@ void CLowering::index(unsigned Ctx, const Stmt *Subtree) {
   Contexts[Ctx].Indexes.push_back(Index);
 }
 
-std::unique_ptr<CFG> CLowering::graphOf(const Decl *Owner, const Stmt *Body,
-                                        bool bTemporaries) {
-  // buildFlowGraph's options, without its exception edges, which the
-  // lowering makes for each instruction (LOWERING.md §5.6).
+/// The options the graphs of the bodies lowered are built with.
+static CFG::BuildOptions graphOptions(bool bTemporaries) {
   CFG::BuildOptions Options;
   Options.setAllAlwaysAdd();
   // The temporaries' ends are the lowering's, not the CFG's (LOWERING.md
@@ -984,6 +1073,14 @@ std::unique_ptr<CFG> CLowering::graphOf(const Decl *Owner, const Stmt *Body,
   Options.AddCXXDefaultInitExprInCtors = true;
   // A virtual base is made only by the most derived class's constructor.
   Options.AddVirtualBaseBranches = true;
+  return Options;
+}
+
+std::unique_ptr<CFG> CLowering::graphOf(const Decl *Owner, const Stmt *Body,
+                                        bool bTemporaries) {
+  // buildFlowGraph's options, without its exception edges, which the
+  // lowering makes for each instruction (LOWERING.md §5.6).
+  const CFG::BuildOptions Options = graphOptions(bTemporaries);
   // Clang's graph has no
   // `@finally` (CFG.cpp builds none for a body with one): each `@try` with
   // one is built as the `@try` without it, its body starting with a marker
@@ -2108,7 +2205,9 @@ CLowering::CRoute CLowering::routeOf(unsigned Ctx, const Stmt *Source,
       }
     if (At == 0)
       break;
+    // (A coroutine's goes to its promise: what awaits it gets it.)
     if (Contexts[At].Kind == EContext::InlinedLambda && Contexts[At].Operator &&
+        !isa_and_nonnull<CoroutineBodyStmt>(Contexts[At].Operator->getBody()) &&
         !mayThrow(Contexts[At].Operator, QualType())) {
       Route.bTerminates = true;
       return Route;
@@ -2546,12 +2645,12 @@ void CLowering::lowerGraph(const CFG &Graph, unsigned Ctx, unsigned ExitTo,
             if (const VarDecl *Holding = Binding->getHoldingVar())
               // One that holds what `get` gave by value is that object,
               // destroyed with the decomposition (N13).
-              addEnd(Ctx, Trigger, slotOf(Holding),
+              addEnd(Ctx, Trigger, slotOf(Ctx, Holding),
                      Holding->getType()->isReferenceType()
                          ? nullptr
                          : destructorOf(Holding->getType()),
                      false);
-        addEnd(Ctx, Trigger, slotOf(Variable), nullptr, false);
+        addEnd(Ctx, Trigger, slotOf(Ctx, Variable), nullptr, false);
         // What it extends ends with it, destroyed (LOWERING.md §5.11).
         if (const auto It = ExtendedBy.find({Contexts[Ctx].Instance, Variable});
             It != ExtendedBy.end()) {
@@ -2567,8 +2666,7 @@ void CLowering::lowerGraph(const CFG &Graph, unsigned Ctx, unsigned ExitTo,
         // (LifetimeEnds), by its own type.
         if (Variable->getType()->isReferenceType())
           break;
-        addEnd(Ctx, Destructor.getTriggerStmt(),
-               rootPlace(ERoot::Local, Variable),
+        addEnd(Ctx, Destructor.getTriggerStmt(), localPlace(Ctx, Variable),
                destructorOf(Variable->getType().getNonReferenceType()), false);
         break;
       }
@@ -2646,8 +2744,7 @@ void CLowering::lowerGraph(const CFG &Graph, unsigned Ctx, unsigned ExitTo,
       }
       case CFGElement::CleanupFunction: {
         const auto Cleanup = Element.castAs<CFGCleanupFunction>();
-        const COperand Variable =
-            rootPlace(ERoot::Local, Cleanup.getVarDecl());
+        const COperand Variable = localPlace(Ctx, Cleanup.getVarDecl());
         emitResult(EOp::Call, Ctx, nullptr, false, {},
                    {addressOf(Ctx, nullptr, Variable)},
                    Cleanup.getFunctionDecl(),
@@ -2713,7 +2810,7 @@ void CLowering::lowerGraph(const CFG &Graph, unsigned Ctx, unsigned ExitTo,
           const unsigned Saved = Current;
           const unsigned Ends = IR.block();
           Current = Ends;
-          addEnd(Ctx, ForIns[i].Loop, slotOf(ForIns[i].Element), nullptr,
+          addEnd(Ctx, ForIns[i].Loop, slotOf(Ctx, ForIns[i].Element), nullptr,
                  false);
           flushEnds();
           endWith({{Target, EEdge::Normal}});
@@ -3637,10 +3734,10 @@ COperand CLowering::unknown(unsigned Ctx, const Stmt *S, EExclusion Reason) {
         if (Variable && Variable->hasLocalStorage() &&
             OwnDecls.contains(dyn_cast<Decl>(Variable->getDeclContext())) &&
             Named.insert(Variable).second)
-          Operands.push_back(addressOf(
-              Ctx, S,
-              Variable == Ref->getDecl() ? variablePlace(Ctx, Variable, Ref)
-                                         : rootPlace(ERoot::Local, Variable)));
+          Operands.push_back(addressOf(Ctx, S,
+                                       Variable == Ref->getDecl()
+                                           ? variablePlace(Ctx, Variable, Ref)
+                                           : localPlace(Ctx, Variable)));
       }
       for (const Stmt *Child : At->children())
         Work.push_back(Child);
@@ -4102,11 +4199,12 @@ void CLowering::spliceCallback(unsigned Ctx, const CRegistration &Registration,
   const unsigned Inlined = context(EContext::InlinedLambda, Anchor, Ctx);
   Contexts[Inlined].Lambda = Lambda;
   Contexts[Inlined].Operator = Operator;
+  Contexts[Inlined].Run = runWithin(Ctx, nullptr) ? Inlined : 0;
   Contexts[Inlined].Closure =
       Registration.Closure ? Registration.Closure : COperand{EOperand::Unknown};
-  std::unique_ptr<CFG> Graph = graphOf(Operator, Operator->getBody(), true);
+  std::unique_ptr<CFG> Graph = graphOf(Operator, writtenBody(Operator), true);
   if (Graph) {
-    index(Inlined, Operator->getBody());
+    index(Inlined, writtenBody(Operator));
     const unsigned After = IR.block();
     lowerGraph(*Graph, Inlined, After);
     Current = After;
@@ -4249,7 +4347,9 @@ void CLowering::afterElement(unsigned Ctx, const Stmt *S) {
     if (Capture.capturesVariable() && Capture.getCaptureKind() == LCK_ByRef &&
         !(isa<VarDecl>(Capture.getCapturedVar()) &&
           cast<VarDecl>(Capture.getCapturedVar())->isInitCapture()) &&
-        (isCalledInPlace(Lambda, Context) || registrationOf(Lambda)))
+        ((isCalledInPlace(Lambda, Context) &&
+          !holdsItsReferences(Lambda->getLambdaClass(), Context)) ||
+         registrationOf(Lambda)))
       return;
     const FieldDecl *Field = nullptr;
     if (Capture.capturesVariable())
@@ -4261,6 +4361,8 @@ void CLowering::afterElement(unsigned Ctx, const Stmt *S) {
       Field = ThisField;
     }
     if (!Field)
+      return;
+    if (Capture.capturesVariable() && captureValue(Ctx, Lambda, Capture, Given))
       return;
     storeInto(Ctx, Given,
               fieldOf(Ctx, Given, resultObjectOf(Ctx, Lambda), Field), Given,
@@ -4316,7 +4418,7 @@ COperand CLowering::resultObjectOf(unsigned Ctx, const Expr *E) {
     }
     if (Root.Kind == ERootKind::VariableInitializer && Root.Variable &&
         E == Root.Variable->getInit())
-      return Remember(slotOf(Root.Variable));
+      return Remember(slotOf(Ctx, Root.Variable));
     return Remember(rootPlace(ERoot::Temporary, E, Ctx));
   }
   const auto *Parent = dyn_cast<Expr>(Use->Parent);
@@ -4337,7 +4439,7 @@ COperand CLowering::resultObjectOf(unsigned Ctx, const Expr *E) {
     switch (Into.Kind) {
     case EDestination::Variable:
       if (const auto *Variable = dyn_cast_or_null<VarDecl>(Into.Declaration))
-        return Remember(slotOf(Variable));
+        return Remember(slotOf(Ctx, Variable));
       break;
     case EDestination::Field:
       if (const auto *List = dyn_cast_or_null<Expr>(Into.Object);
@@ -4431,6 +4533,9 @@ COperand CLowering::resultObjectOf(unsigned Ctx, const Expr *E) {
         const FieldDecl *Field = Capture.capturesVariable()
                                      ? Fields.lookup(Capture.getCapturedVar())
                                      : ThisField;
+        if (Field && Capture.capturesVariable())
+          if (const COperand Own = ownCapture(Ctx, Lambda, Capture))
+            return Remember(Own);
         if (Field)
           return Remember(
               fieldOf(Ctx, E, resultObjectOf(Ctx, Lambda), Field));
@@ -4486,17 +4591,22 @@ COperand CLowering::capturePlace(unsigned Ctx, const LambdaExpr *Lambda,
     const bool bSelf = bRoot && Self && Self->isExplicitObjectParameter() &&
                        Self->getType()->isReferenceType() && Field;
     if (Capture.getCaptureKind() == LCK_ByRef &&
-        !(Init && Init->isInitCapture()) && !bSelf) {
+        !(Init && Init->isInitCapture()) && !bSelf &&
+        (bRoot || !Field ||
+         !holdsItsReferences(Lambda->getLambdaClass(), Context))) {
       // By reference: in the body of a lambda that leaves, what it refers
       // to (an enclosing lambda's copy of it, named by its member, when one
       // captured it by copy); inlined, the place the enclosing context names.
       if (bRoot)
         return rootPlace(ERoot::Captured,
                          referredByCapture(Lambda->getLambdaClass(), Captured));
-      return variablePlace(Contexts[Ctx].Parent, Captured, nullptr);
+      return variablePlace(scopeOf(Ctx), Captured, nullptr);
     }
     if (!Field)
       return {EOperand::Unknown};
+    if (!bRoot)
+      if (const COperand Own = capturedValue(Ctx, Lambda, Captured))
+        return Own;
     COperand Place = fieldOf(Ctx, nullptr, Closure, Field);
     // An init capture by reference is a reference member.
     if (Field->getType()->isReferenceType())
@@ -4512,10 +4622,110 @@ COperand CLowering::capturePlace(unsigned Ctx, const LambdaExpr *Lambda,
   return {};
 }
 
+/// Whether the captures of \p Lambda are those of CapturedValues.
+static bool ownsCaptures(const LambdaExpr *Lambda, ASTContext &Context) {
+  const CXXRecordDecl *Closure = Lambda->getLambdaClass();
+  return splicedWhereCalled(Closure, Context) &&
+         keepsCapturedValues(Closure, Context);
+}
+
+COperand CLowering::ownCapture(unsigned Ctx, const LambdaExpr *Lambda,
+                               const LambdaCapture &Capture) {
+  const auto *Variable = dyn_cast<VarDecl>(Capture.getCapturedVar());
+  const FieldDecl *Field = Variable ? captureField(Lambda, Variable) : nullptr;
+  if (!Field || !ownsCaptures(Lambda, Context))
+    return {};
+  const QualType Type = Field->getType();
+  if (Type->isReferenceType() || Type->isArrayType() ||
+      Type->isMemberPointerType())
+    return {};
+  const std::pair<std::pair<const CXXRecordDecl *, unsigned>, const ValueDecl *>
+      Key{{Lambda->getLambdaClass(), Contexts[Ctx].Run}, Variable};
+  if (const COperand Made = CapturedValues.lookup(Key))
+    return Made;
+  const COperand Own = rootPlace(ERoot::Local, Variable,
+                                 context(EContext::Binding, Lambda, Ctx));
+  CapturedValues[Key] = Own;
+  return Own;
+}
+
+bool CLowering::captureValue(unsigned Ctx, const LambdaExpr *Lambda,
+                             const LambdaCapture &Capture, const Expr *Given) {
+  if (const COperand Own = ownCapture(Ctx, Lambda, Capture)) {
+    // (An object was made there, resultObjectOf.)
+    storeInto(Ctx, Given, Own, Given, valueOf(Ctx, Given));
+    // (Whole from here; it ends with the closure object, whose end says so.)
+    emit(EOp::InitDone, Ctx, Given).Target = Own;
+    if (const auto *Variable = cast<VarDecl>(Capture.getCapturedVar());
+        changedInCopies(Lambda->getLambdaClass(), Variable, Context)) {
+      const COperand First = rootPlace(ERoot::Local, Variable,
+                                       context(EContext::Binding, Lambda, Ctx));
+      store(Ctx, Given, First, load(Ctx, Given, Own), EStore::Init);
+      MadeWith[Own.Id] = First;
+    }
+    return true;
+  }
+  // Of a reference of an init capture what it is bound to. (A plain one is the
+  // name, capturePlace.)
+  const auto *Variable = dyn_cast<VarDecl>(Capture.getCapturedVar());
+  const FieldDecl *Field = Variable ? captureField(Lambda, Variable) : nullptr;
+  if (!Field || !Variable->isInitCapture() ||
+      !Field->getType()->isReferenceType() || !ownsCaptures(Lambda, Context))
+    return false;
+  const COperand Bound = valueOf(Ctx, Given);
+  if (Bound.Kind != EOperand::Place && Bound.Kind != EOperand::Register)
+    return false;
+  CapturedValues[{{Lambda->getLambdaClass(), Contexts[Ctx].Run}, Variable}] =
+      Bound;
+  return true;
+}
+
+void CLowering::startOfRun(unsigned Inlined, const LambdaExpr *Lambda,
+                           const Expr *E) {
+  // (Run by what is awaited, a coroutine or one that runs before the awaited
+  // completes: other code can have run between. What blocks until it has run
+  // lets none.)
+  const auto *Given = cast<CallExpr>(E);
+  const bool bLater =
+      isa<CoroutineBodyStmt>(Contexts[Inlined].Operator->getBody()) ||
+      llvm::any_of(
+          closuresGivenTo(Given, Context), [&](const CClosureCall *Each) {
+            return Each->bLater &&
+                   (Each->Object ? Each->Object : Given->getArg(Each->iGiven))
+                           ->getType()
+                           ->getAsCXXRecordDecl() == Lambda->getLambdaClass();
+          });
+  if (bLater && coAwaited(Given, Context)) {
+    emit(EOp::Suspend, Inlined, E).Kind =
+        static_cast<uint8_t>(ESuspend::Initial);
+    jump(IR.block());
+  }
+  if (MadeWith.empty())
+    return;
+  for (const LambdaCapture &Capture : Lambda->captures()) {
+    if (!Capture.capturesVariable() || Capture.getCaptureKind() != LCK_ByCopy)
+      continue;
+    const COperand Own = capturePlace(Inlined, Lambda, Capture.getCapturedVar(),
+                                      /*bRoot=*/false);
+    if (Own.Kind != EOperand::Place)
+      continue;
+    const COperand First = MadeWith.lookup(Own.Id);
+    if (!First)
+      continue;
+    const unsigned AsMade = IR.block();
+    const unsigned After = IR.block();
+    endWith({{After, EEdge::Normal}, {AsMade, EEdge::Normal}});
+    Current = AsMade;
+    store(Inlined, E, Own, load(Inlined, E, First), EStore::Init);
+    jump(After);
+    Current = After;
+  }
+}
+
 COperand CLowering::variablePlace(unsigned Ctx, const ValueDecl *Declared,
                                   const Expr *Ref) {
   // The parameters of an inlined lambda, and its captures.
-  for (unsigned At = Ctx;; At = Contexts[At].Parent) {
+  for (unsigned At = Ctx;; At = scopeOf(At)) {
     const CContext &In = Contexts[At];
     if (In.Kind == EContext::InlinedLambda && In.Lambda) {
       if (const COperand Parameter = In.Parameters.lookup(Declared))
@@ -4586,8 +4796,8 @@ COperand CLowering::variablePlace(unsigned Ctx, const ValueDecl *Declared,
         Parameter->getType()->getPointeeType()->isFunctionType())
       return {EOperand::Unknown};
     if (Parameter->getType()->isReferenceType())
-      return rootPlace(ERoot::ParamReferent, Parameter);
-    return rootPlace(ERoot::Local, Parameter);
+      return localPlace(Ctx, Parameter, ERoot::ParamReferent);
+    return localPlace(Ctx, Parameter);
   }
   // A reference of any storage is a slot holding the address of what it
   // refers to (N2).
@@ -4664,7 +4874,7 @@ COperand CLowering::variablePlace(unsigned Ctx, const ValueDecl *Declared,
       return derefOf(Ctx, Ref, load(Ctx, Ref, Slot));
     return Slot;
   }
-  const COperand Local = rootPlace(ERoot::Local, Variable);
+  const COperand Local = localPlace(Ctx, Variable);
   // A reference names what it is bound to; one to a function is the
   // function, its slot's value (#9).
   if (Variable->getType()->isReferenceType() &&
@@ -5096,28 +5306,77 @@ void CLowering::suspensionRoles(const Stmt *Subtree) {
   }
 }
 
+/// The closures lowered where they run (splicedWhereCalled) that \p E is given
+/// at an argument, with which: with \p bHandedOn the one a listed function
+/// calls with the arguments after it, else those given to a parameter that runs
+/// them.
+static void closuresGiven(
+    const CallExpr *E, ASTContext &Context, bool bHandedOn,
+    llvm::SmallVectorImpl<std::pair<const CClosureCall *, const LambdaExpr *>>
+        &Out) {
+  for (const CClosureCall *Call : closuresGivenTo(E, Context)) {
+    const CXXRecordDecl *Closure =
+        (Call->Object ? Call->Object : E->getArg(Call->iGiven))
+            ->getType()
+            ->getAsCXXRecordDecl();
+    if (Call->bArgumentsTold == bHandedOn &&
+        splicedWhereCalled(Closure, Context))
+      if (const LambdaExpr *Lambda = lambdaOfClosure(Closure, Context))
+        Out.push_back({Call, Lambda});
+  }
+}
+
 COperand CLowering::inlineLambda(unsigned Ctx, const CallExpr *E,
                                  const LambdaExpr *Lambda,
-                                 const CXXMethodDecl *Operator) {
+                                 const CXXMethodDecl *Operator, int iGiven) {
   OwnDecls.insert(Operator);
-  if (Stats.Exclusions)
-    Stats.Exclusions->Inlined.insert(Lambda->getLambdaClass());
   const CEffects &Of = effectsOf(E, Context);
-  const llvm::SmallVector<COperand, 4> Arguments = argumentsOf(Ctx, E, Of);
+  llvm::SmallVector<COperand, 4> Arguments = argumentsOf(Ctx, E, Of);
+  // (Of a function that hands them on: from the closure, a reference to it.)
+  const bool bHandedOn = iGiven >= 0;
+  // (Of a function object that holds it: the closure in it, given what the call
+  // operator of that gets, of the same types.)
+  const bool bErased = bHandedOn && isa<CXXOperatorCallExpr>(E) &&
+                       E->getDirectCallee() &&
+                       E->getDirectCallee()->getOverloadedOperator() == OO_Call;
+  if (bErased) {
+    if (!Arguments.empty())
+      Arguments.front() = {EOperand::Unknown};
+  } else if (bHandedOn) {
+    Arguments.erase(Arguments.begin(),
+                    Arguments.begin() +
+                        std::min<size_t>(iGiven, Arguments.size()));
+    if (!Arguments.empty())
+      Arguments.front() = Arguments.front().Kind == EOperand::Object
+                              ? Arguments.front()
+                              : derefOf(Ctx, E, Arguments.front());
+  }
   const unsigned Inlined = context(EContext::InlinedLambda, E, Ctx);
   // A static call operator has no object (and its lambda no capture): its
-  // parameters are given the arguments from the first. One with an explicit
-  // object parameter is given its object as the first of them.
-  const bool bExplicitObject = Operator->isExplicitObjectMemberFunction();
-  const unsigned First = Operator->isStatic() || bExplicitObject ? 0 : 1;
+  // parameters are given the arguments from the first.
+  // The explicit object parameter is given the closure.
+  const bool bExplicit = Operator->isExplicitObjectMemberFunction();
+  const unsigned First =
+      bExplicit || (Operator->isStatic() && !bHandedOn) ? 0 : 1;
   {
     CContext &In = Contexts[Inlined];
     In.Lambda = Lambda;
     In.Operator = Operator;
-    In.Closure = First == 0 || Arguments.empty() ? COperand{EOperand::Unknown}
-                                                 : Arguments.front();
-    if (!initializesObject(E) && !E->getType()->isVoidType())
+    In.Run = Inlined;
+    In.Closure = (First == 0 && !bExplicit) || Arguments.empty()
+                     ? COperand{EOperand::Unknown}
+                     : Arguments.front();
+    if (!initializesObject(E) && !E->getType()->isVoidType()) {
       In.ResultRegister = IR.registerOf(E, E->isGLValue());
+    }
+  }
+  // (Of an explicit object by reference, what that refers to.)
+  if (const COperand Object = Contexts[Inlined].Closure;
+      bExplicit && !bHandedOn && Object.Kind != EOperand::Unknown &&
+      Object.Kind != EOperand::Object &&
+      Operator->getParamDecl(0)->getType()->isReferenceType()) {
+    const COperand Closure = derefOf(Ctx, E, Object);
+    Contexts[Inlined].Closure = Closure;
   }
   // Not through `In`: resultObjectOf can lower (a placement argument), which
   // can add a context and move the others.
@@ -5130,45 +5389,86 @@ COperand CLowering::inlineLambda(unsigned Ctx, const CallExpr *E,
   for (unsigned iParameter = 0; iParameter < Operator->getNumParams();
        ++iParameter) {
     const ParmVarDecl *Parameter = Operator->getParamDecl(iParameter);
-    const COperand Given = iParameter + First < Arguments.size()
-                               ? Arguments[iParameter + First]
-                               : COperand{EOperand::Unknown};
-    // (The object is given as the place it is.)
+    ++Contexts[Inlined].nAnswered;
+    if (bExplicit && iParameter == 0) {
+      const COperand Object = Contexts[Inlined].Closure;
+      Contexts[Inlined].Parameters[Parameter] =
+          Object.Kind == EOperand::Object ? COperand{EOperand::Place, Object.Id}
+                                          : Object;
+      continue;
+    }
+    COperand Given = iParameter + First < Arguments.size()
+                         ? Arguments[iParameter + First]
+                         : COperand{EOperand::Unknown};
+    // (Handed on by reference: a parameter by value is given what it holds.)
+    if (bHandedOn && iParameter + First >= Arguments.size()) {
+      IR.Lent.insert(Parameter);
+      parameters({Parameter}, Inlined);
+      if (!Parameter->getType()->isReferenceType())
+        Contexts[Inlined].Parameters[Parameter] =
+            localPlace(Inlined, Parameter);
+      continue;
+    }
+    if (bHandedOn && !bErased && !Parameter->getType()->isReferenceType() &&
+        Given.Kind != EOperand::Object && Given.Kind != EOperand::Unknown) {
+      const COperand Referred = derefOf(Inlined, E, Given);
+      if (const auto *Class = Parameter->getType()->getAsCXXRecordDecl()) {
+        // (A copy of it, which ends with the run.)
+        const COperand Local = localPlace(Inlined, Parameter);
+        const COperand From = addressOf(Inlined, E, Referred);
+        CInstruction &Made = emit(EOp::Construct, Inlined, E);
+        Made.Target = Local;
+        for (const CXXConstructorDecl *Each : Class->ctors())
+          if (Each->isCopyConstructor())
+            Made.Declaration = Each;
+        Made.Operands.push_back(From);
+        Made.OperandSources.push_back(nullptr);
+        Made.OperandOwnTypes.push_back({});
+        declare(Inlined, E, Local, Parameter->getType(), true);
+        Contexts[Inlined].Parameters[Parameter] = Local;
+        continue;
+      }
+      Given = load(Inlined, E, Referred);
+    }
     if (Parameter->getType()->isReferenceType())
       Contexts[Inlined].Parameters[Parameter] =
           Given.Kind == EOperand::Place || Given.Kind == EOperand::Object
               ? COperand{EOperand::Place, Given.Id}
               : derefOf(Inlined, E, Given);
     else if (Parameter->getType()->isRecordType() &&
-             Given.Kind == EOperand::Object)
-      Contexts[Inlined].Parameters[Parameter] = {EOperand::Place, Given.Id};
-    else {
-      const COperand Local = rootPlace(ERoot::Local, Parameter);
+             Given.Kind == EOperand::Object) {
+      // (An object of its own, which ends when it returns.)
+      const COperand Local = localPlace(Inlined, Parameter);
+      declare(Inlined, E, Local, Parameter->getType(), true);
+      store(Inlined, E, Local, Given, EStore::Init);
+      Contexts[Inlined].Parameters[Parameter] = Local;
+    } else {
+      const COperand Local = localPlace(Inlined, Parameter);
       declare(Inlined, E, Local, Parameter->getType(), true);
       store(Inlined, E, Local, Given, EStore::Init);
       Contexts[Inlined].Parameters[Parameter] = Local;
     }
   }
-  // (The closure its body reads its captures from.)
-  if (bExplicitObject && Operator->getNumParams())
-    Contexts[Inlined].Closure =
-        Contexts[Inlined].Parameters.lookup(Operator->getParamDecl(0));
-  std::unique_ptr<CFG> Graph = graphOf(Operator, Operator->getBody(), true);
+  std::unique_ptr<CFG> Graph = graphOf(Operator, writtenBody(Operator), true);
   if (!Graph) {
     ++Stats.Unknown["InlinedLambdaWithoutCFG"];
     return unknown(Ctx, E);
   }
-  index(Inlined, Operator->getBody());
+  if (Stats.Exclusions)
+    Stats.Exclusions->Inlined.insert(Lambda->getLambdaClass());
+  index(Inlined, writtenBody(Operator));
+  startOfRun(Inlined, Lambda, E);
   const unsigned After = IR.block();
   lowerGraph(*Graph, Inlined, After);
   Current = After;
   // Its parameters of its own end when it returns.
   for (const ParmVarDecl *Parameter : Operator->parameters()) {
-    const COperand Local = rootPlace(ERoot::Local, Parameter);
+    const COperand Local = localPlace(Inlined, Parameter);
     if (Contexts[Inlined].Parameters.lookup(Parameter) == Local)
-      addEnd(Inlined, E, Local, nullptr, false);
+      addEnd(Inlined, E, Local, destructorOf(Parameter->getType()), false);
   }
   flushEnds();
+  countBoundaries(Inlined);
   if (Contexts[Inlined].ResultObject)
     return Contexts[Inlined].ResultObject;
   if (Contexts[Inlined].ResultRegister)
@@ -5177,6 +5477,116 @@ COperand CLowering::inlineLambda(unsigned Ctx, const CallExpr *E,
 }
 
 COperand CLowering::call(unsigned Ctx, const CallExpr *E) {
+  // The closure a listed function calls with the arguments after it, giving
+  // back what it gives (`std::invoke`): that call.
+  llvm::SmallVector<std::pair<const CClosureCall *, const LambdaExpr *>, 1>
+      Given;
+  closuresGiven(E, Context, /*bHandedOn=*/true, Given);
+  if (Given.size() == 1) {
+    const auto [Call, Lambda] = Given.front();
+    if (const CXXMethodDecl *Operator = operatorsRun(Lambda, *Call).front())
+      return inlineLambda(Ctx, E, Lambda, Operator, Call->iGiven);
+  }
+  const COperand Result = callOf(Ctx, E);
+  return runGiven(Ctx, E, Result);
+}
+
+void CLowering::countBoundaries(unsigned Inlined) {
+  const unsigned nParameters = Contexts[Inlined].Operator->getNumParams();
+  if (Contexts[Inlined].nAnswered < nParameters)
+    ++Stats.Unknown["ClosureParameterUnanswered"];
+  else if (Contexts[Inlined].nAnswered > nParameters)
+    ++Stats.Unknown["ClosureParameterAnsweredTwice"];
+}
+
+COperand CLowering::runGiven(unsigned Ctx, const CallExpr *E, COperand Result) {
+  llvm::SmallVector<std::pair<const CClosureCall *, const LambdaExpr *>, 1>
+      Given;
+  closuresGiven(E, Context, /*bHandedOn=*/false, Given);
+  // What a body gives is what the call gives when the function that runs it
+  // declares so; else it refers to nothing (boundariesJudged).
+  unsigned ResultOfRun = 0;
+  if (!initializesObject(E) && !E->getType()->isVoidType() &&
+      llvm::any_of(Given,
+                   [](const auto &Each) { return givesResult(*Each.first); }))
+    ResultOfRun = IR.registerOf(E, E->isGLValue());
+  for (const auto &[Call, Lambda] : Given) {
+    COperand Closure = valueOf(Ctx, Call->Object);
+    if (Closure.Kind == EOperand::Object)
+      Closure = {EOperand::Place, Closure.Id};
+    const unsigned Again = IR.block();
+    const unsigned After = IR.block();
+    jump(Again);
+    Current = Again;
+    llvm::SmallVector<CEdge, 2> Edges{{After, EEdge::Normal}};
+    llvm::SmallVector<std::pair<const CXXMethodDecl *, unsigned>, 1> Bodies;
+    for (const CXXMethodDecl *Operator :
+         operatorsCalledInPlace(Lambda, Context)) {
+      Bodies.push_back({Operator, IR.block()});
+      Edges.push_back({Bodies.back().second, EEdge::Normal});
+    }
+    endWith(Edges);
+    for (const auto &[Operator, First] : Bodies) {
+      Current = First;
+      OwnDecls.insert(Operator);
+      IR.Unbound.insert(Operator);
+      const unsigned Inlined = context(EContext::InlinedLambda, E, Ctx);
+      Contexts[Inlined].Lambda = Lambda;
+      Contexts[Inlined].Operator = Operator;
+      Contexts[Inlined].Run = Inlined;
+      Contexts[Inlined].Closure = Closure;
+      if (ResultOfRun && givesResult(*Call))
+        Contexts[Inlined].ResultRegister = ResultOfRun;
+      if (Operator->getReturnType()->isRecordType()) {
+        const COperand Made =
+            givesResult(*Call) && initializesObject(E)
+                ? resultObjectOf(Ctx, E)
+                : rootPlace(ERoot::Temporary, Call->Object, Inlined);
+        Contexts[Inlined].ResultObject = Made;
+      }
+      // (The explicit object is the closure.)
+      llvm::ArrayRef<ParmVarDecl *> Bound = Operator->parameters();
+      if (Operator->isExplicitObjectMemberFunction()) {
+        ++Contexts[Inlined].nAnswered;
+        Contexts[Inlined].Parameters[Bound.front()] = Closure;
+        Bound = Bound.drop_front();
+      }
+      parameters(
+          llvm::ArrayRef<const ParmVarDecl *>(Bound.data(), Bound.size()),
+          Inlined);
+      // (Judged as the parameters of a function: IR.Unbound.)
+      if (boundaryAnswer(EBoundary::Parameter, wayOf(*Call)) ==
+          EAnswer::Declared)
+        Contexts[Inlined].nAnswered += Bound.size();
+      std::unique_ptr<CFG> Graph =
+          graphOf(Operator, writtenBody(Operator), true);
+      if (!Graph) {
+        ++Stats.Unknown["InlinedLambdaWithoutCFG"];
+        unknown(Ctx, E);
+        jump(Again);
+        continue;
+      }
+      if (Stats.Exclusions)
+        Stats.Exclusions->Inlined.insert(Lambda->getLambdaClass());
+      index(Inlined, writtenBody(Operator));
+      startOfRun(Inlined, Lambda, E);
+      const unsigned Done = IR.block();
+      lowerGraph(*Graph, Inlined, Done);
+      Current = Done;
+      for (const ParmVarDecl *Parameter : Bound)
+        if (!Parameter->getType()->isReferenceType())
+          addEnd(Inlined, E, localPlace(Inlined, Parameter),
+                 destructorOf(Parameter->getType()), false);
+      flushEnds();
+      countBoundaries(Inlined);
+      endWith({{Again, EEdge::Normal, /*bRunsAgain=*/true}});
+    }
+    Current = After;
+  }
+  return ResultOfRun ? COperand{EOperand::Register, ResultOfRun} : Result;
+}
+
+COperand CLowering::callOf(unsigned Ctx, const CallExpr *E) {
   // A pseudo destructor ends a scalar's lifetime.
   if (const auto *Pseudo = dyn_cast<CXXPseudoDestructorExpr>(
           E->getCallee()->IgnoreParens())) {
@@ -5214,6 +5624,15 @@ COperand CLowering::call(unsigned Ctx, const CallExpr *E) {
         } else
           break;
       }
+  // A closure in place that is named: its body here too (splicedWhereCalled).
+  if (Method && Method->getParent()->isLambda() &&
+      Method->getOverloadedOperator() == OO_Call &&
+      splicedWhereCalled(Method->getParent(), Context) &&
+      llvm::any_of(closureCalls(Method->getParent(), Context),
+                   [&](const CClosureCall &Each) { return Each.Site == E; }))
+    if (const LambdaExpr *Lambda =
+            lambdaOfClosure(Method->getParent(), Context))
+      return inlineLambda(Ctx, E, Lambda, Method);
   // A call of an immediate function outside a constant (in a default's
   // root, which is the declaration's expression, not a use's rewritten one):
   // never runs; its value, or what can't be told (review 6's #5). Its
@@ -6206,7 +6625,7 @@ COperand CLowering::of(unsigned, const ObjCAtFinallyStmt *) { return {}; }
 // lifetime in the IR.
 COperand CLowering::of(unsigned Ctx, const ObjCAtCatchStmt *S) {
   if (const VarDecl *Parameter = S->getCatchParamDecl()) {
-    const COperand Place = rootPlace(ERoot::Local, Parameter);
+    const COperand Place = localPlace(Ctx, Parameter);
     emit(EOp::CatchParam, Ctx, S).Target = Place;
   }
   return {};
@@ -6520,7 +6939,7 @@ COperand CLowering::of(unsigned Ctx, const CXXThisExpr *S) {
             return addressOf(Ctx, S,
                              fieldOf(Ctx, S, Contexts[At].Closure, ThisField));
         }
-    At = Contexts[At].Parent;
+    At = scopeOf(At);
   }
   if (At && Contexts[At].This)
     return Contexts[At].This;
@@ -7839,6 +8258,7 @@ COperand CLowering::of(unsigned Ctx, const LambdaExpr *S) {
   // were complete (afterElement). One that isn't inlined is a root.
   if (Stats.Exclusions)
     Stats.Exclusions->Made.insert(S->getLambdaClass());
+  MadeIn[S->getLambdaClass()] = Ctx;
   const COperand Made = resultObjectOf(Ctx, S);
   CInstruction &Closure = emit(EOp::MkClosure, Ctx, S);
   Closure.Target = Made;
@@ -8006,7 +8426,7 @@ COperand CLowering::of(unsigned Ctx, const DeclStmt *S) {
     const auto *Variable = dyn_cast<VarDecl>(Declared);
     if (!Variable)
       continue;
-    const COperand Slot = slotOf(Variable);
+    const COperand Slot = slotOf(Ctx, Variable);
     const Expr *Init = Variable->getInit();
     // A `constexpr` variable: its value, and nothing of its initializer
     // runs (its elements are skipped, suspensionRoles); a static one is
@@ -8055,7 +8475,7 @@ COperand CLowering::of(unsigned Ctx, const DeclStmt *S) {
 COperand CLowering::of(unsigned Ctx, const CXXCatchStmt *S) {
   // The handler's parameter, made from the exception.
   if (const VarDecl *Parameter = S->getExceptionDecl()) {
-    const COperand Place = rootPlace(ERoot::Local, Parameter);
+    const COperand Place = localPlace(Ctx, Parameter);
     // By value of a class, its copy constructor copies the exception: the
     // one Sema chose (the variable's initializer, made when it isn't
     // trivial), else the first.
@@ -8101,7 +8521,10 @@ COperand CLowering::of(unsigned Ctx, const ReturnStmt *S) {
         CInstruction &Made = emit(EOp::Move, Ctx, S);
         Made.Result = Contexts[At].ResultRegister;
         Made.Operands.push_back(Given);
-      }
+      } else if (Value && !Contexts[At].ResultObject && Contexts[At].Lambda &&
+                 !cantRefer(Contexts[At].Operator->getReturnType(), Context))
+        // (Given to nobody: boundariesJudged leaves such a body its own root.)
+        ++Stats.Unknown["ClosureReturnUnanswered"];
       return {};
     }
     if (Contexts[At].Kind == EContext::CoroutinePart) {
@@ -8172,12 +8595,17 @@ void CLowering::parameters(llvm::ArrayRef<const ParmVarDecl *> Parameters,
     Made.Declaration = Parameter;
     Made.Index = Parameter->getFunctionScopeIndex();
     if (Parameter->getType()->isReferenceType())
-      Made.Target = rootPlace(ERoot::ParamReferent, Parameter);
+      Made.Target = localPlace(Ctx, Parameter, ERoot::ParamReferent);
     else {
       // A by-value parameter is an object the root's exits end.
       // (Copied: the next `emit` can move the instruction `Made` is.)
-      const COperand Target = rootPlace(ERoot::Local, Parameter);
+      const COperand Target = localPlace(Ctx, Parameter);
       Made.Target = Target;
+      // (Of a closure's body lowered where something runs it, a local there.)
+      if (Ctx) {
+        declare(Ctx, nullptr, Target, Parameter->getType(), true);
+        continue;
+      }
       emit(EOp::Decl, Ctx, nullptr).Target = Target;
       if (objectOf(Ctx, Target.Id) == ~0u) {
         const unsigned Object =
@@ -8308,7 +8736,7 @@ const CDefaultSummary &defaultSummary(const Expr *Use, ASTContext &Context) {
     llvm::DenseMap<const Expr *, std::unique_ptr<CDefaultSummary>> Of;
   };
   llvm::DenseMap<const Expr *, std::unique_ptr<CDefaultSummary>> &Summaries =
-      astCache<CSummaries>(Context).Of;
+      bodyCache<CSummaries>(Context).Of;
   CRoot Root;
   if (const auto *Argument = dyn_cast<CXXDefaultArgExpr>(Use)) {
     Root.Kind = ERootKind::DefaultArgument;
@@ -8548,7 +8976,7 @@ bool CLowering::lowerInitializer(const VarDecl *Variable) {
     if (Stats.Exclusions)
       Stats.Exclusions->add("lowering", EExclusion::ConstantInitializer,
                             Variable->getLocation());
-    constantValue(0, Init, *Value, Variable->getType(), slotOf(Variable));
+    constantValue(0, Init, *Value, Variable->getType(), slotOf(0, Variable));
     jump(IR.Exit);
     return true;
   }
@@ -8561,7 +8989,7 @@ bool CLowering::lowerInitializer(const VarDecl *Variable) {
   // The value, at the end of the initializer, in the variable; then the full
   // expression's temporaries end (initializerEnds).
   Current = End;
-  storeInto(0, Init, slotOf(Variable), Init, valueOf(0, Init));
+  storeInto(0, Init, slotOf(0, Variable), Init, valueOf(0, Init));
   endFullExpression(0, Init, true);
   jump(IR.Exit);
   return true;
@@ -8749,7 +9177,9 @@ void CLowering::chains() {
       continue;
     }
     if (Site.bDestroy)
-      Target = Teardown;
+      // (Of a coroutine closure lowered into a body that is none, which nothing
+      // of that body survives.)
+      Target = Teardown ? Teardown : IR.UnwindExit;
     else if (Site.Try)
       Target = DispatchOf(Site);
     else if (goesToUnhandled(Site))
@@ -8914,6 +9344,44 @@ void CLowering::markFixedFacts() {
          Local->getType()->isPointerType()) &&
         castAwayConstPeelsLocal(Local, constFacts(), Context))
       IR.PeeledLocals.insert(Id);
+  }
+  // (Of a closure lowered where it runs, a pointer parameter given a value once
+  // that is only read: a local made with that.)
+  llvm::DenseMap<unsigned, std::pair<unsigned, bool>> GivenOnce;
+  for (unsigned Id = 0; Id < IR.Places.size(); ++Id) {
+    const CPlace &Each = IR.Places[Id];
+    if (Each.Root == ERoot::Local && Each.Path.empty() && Each.Context &&
+        Contexts[Each.Context].Run &&
+        !IR.Unbound.contains(
+            dyn_cast_or_null<CXXMethodDecl>(Contexts[Each.Context].Operator)) &&
+        isa_and_nonnull<ParmVarDecl>(Each.anchorDecl()) &&
+        cast<ParmVarDecl>(Each.anchorDecl())->getType()->isPointerType())
+      GivenOnce[Id] = {0, false};
+  }
+  if (!GivenOnce.empty()) {
+    auto Taken = [&](const COperand &Operand) {
+      if (Operand.Kind == EOperand::Place ||
+          Operand.Kind == EOperand::Address || Operand.Kind == EOperand::Object)
+        if (const auto It = GivenOnce.find(Operand.Id); It != GivenOnce.end())
+          It->second.second = true;
+    };
+    for (const CBlock &Block : IR.Blocks)
+      for (const CInstruction &Made : Block.Instructions) {
+        for (const COperand &Operand : Made.Operands)
+          if (Made.Op != EOp::Unwound)
+            Taken(Operand);
+        Taken(Made.Callee);
+        if (Made.Op == EOp::Store && Made.Target.Kind == EOperand::Place &&
+            static_cast<EStore>(Made.Kind) == EStore::Init) {
+          if (const auto It = GivenOnce.find(Made.Target.Id);
+              It != GivenOnce.end())
+            ++It->second.first;
+        } else if (Made.Op != EOp::Load && Made.Op != EOp::Decl)
+          Taken(Made.Target);
+      }
+    for (const auto &[Id, How] : GivenOnce)
+      if (How.first == 1 && !How.second)
+        IR.PeeledLocals.insert(Id);
   }
   for (CBlock &Block : IR.Blocks)
     for (CInstruction &Made : Block.Instructions) {
@@ -9484,8 +9952,12 @@ void CLowering::canonical() {
     return Block;
   };
   for (CBlock &Block : IR.Blocks)
-    for (CEdge &Edge : Block.Successors)
+    for (CEdge &Edge : Block.Successors) {
+      for (unsigned At = Edge.Block, To = Through(Edge.Block); At != To;
+           At = IR.Blocks[At].Successors.front().Block)
+        Edge.bRunsAgain |= IR.Blocks[At].Successors.front().bRunsAgain;
       Edge.Block = Through(Edge.Block);
+    }
   llvm::SmallVector<unsigned, 32> Order;
   llvm::SmallVector<bool, 32> Seen(nBlocks, false);
   // An iterative depth-first walk; its post order, reversed.
@@ -9851,6 +10323,9 @@ bool rootMayChangeFixed(const CRoot &Root, ASTContext &Context,
       if (const CXXMethodDecl *Operator = inPlaceOperator(E, Context);
           Operator && Operator->getBody() != E->getBody())
         TraverseStmt(Operator->getBody());
+      for (const CXXMethodDecl *Operator : operatorsCalledInPlace(E, Context))
+        if (Operator->getBody() != E->getBody())
+          TraverseStmt(Operator->getBody());
       return true;
     }
   } Scan(Context, Facts, Set, Const, Calls, Holds, CastTo, FlagSink, FlagNamed);
@@ -9950,6 +10425,9 @@ bool rootNamesFixedPlainly(const CRoot &Root, ASTContext &Context,
       if (const CXXMethodDecl *Operator = inPlaceOperator(E, Context);
           Operator && Operator->getBody() != E->getBody())
         TraverseStmt(Operator->getBody());
+      for (const CXXMethodDecl *Operator : operatorsCalledInPlace(E, Context))
+        if (Operator->getBody() != E->getBody())
+          TraverseStmt(Operator->getBody());
       return true;
     }
   } Plain(Context, Facts, Set, Const);
@@ -11578,6 +12056,12 @@ static bool capturesOutlive(const LambdaExpr *Lambda, const VarDecl *Keeper,
     // The object copied, through the copy or move.
     while (true) {
       Value = Value->IgnoreImplicit()->IgnoreParens();
+      if (const auto *Move = dyn_cast<CallExpr>(Value);
+          Move && Move->getNumArgs() == 1 && Move->getDirectCallee() &&
+          isListedMoveOrForward(Move->getDirectCallee())) {
+        Value = Move->getArg(0);
+        continue;
+      }
       const auto *Copy = dyn_cast<CXXConstructExpr>(Value);
       if (!Copy || Copy->getNumArgs() == 0 ||
           !Copy->getConstructor()->isCopyOrMoveConstructor())
@@ -11955,8 +12439,66 @@ bool givenIntoResult(const LambdaExpr *Lambda, ASTContext &Context) {
   return resultGivenInto(Lambda, Context) != nullptr;
 }
 
+/// Whether \p Call, given \p Given as an argument or as the object it is
+/// called on, hands its await on: its callee declares that its result refers
+/// to it (DMibReturnsPart(), DMibForwardsArgument), to nothing else, and it is
+/// given no other future, also inside another object or behind a pointer:
+/// awaiting what a function of several gives says of none that it has completed
+/// (R63, R151 (c), R195).
+static bool handsAwaitOn(const CallExpr *Call, const Expr *Given,
+                         const ASTContext &Context) {
+  const FunctionDecl *Callee = Call->getDirectCallee();
+  if (!Callee)
+    return false;
+  const auto *Method = dyn_cast<CXXMethodDecl>(Callee);
+  const bool bObject = Method && Method->isImplicitObjectMemberFunction();
+  const bool bOperator = isa<CXXOperatorCallExpr>(Call);
+  const unsigned Offset = bOperator && bObject ? 1 : 0;
+  // (Of a member function called by name, \p Given is no argument: its
+  // object.)
+  std::optional<unsigned> At;
+  bool bGivenObject = bObject && !bOperator;
+  for (unsigned k = 0; k < Call->getNumArgs(); ++k)
+    if (Call->getArg(k) == Given) {
+      bGivenObject = k < Offset;
+      if (!bGivenObject)
+        At = k - Offset;
+    }
+  if (At ? *At >= Callee->getNumParams() ||
+               !resultRefersToParameter(Callee, *At)
+         : !bGivenObject || !resultDesignatesObject(Callee))
+    return false;
+  if (bObject && !bGivenObject) {
+    // (The object a member function is called on is given by its address; the
+    // own one, `this`, hides no other future: R195 (c).)
+    const auto *Member = dyn_cast<CXXMemberCallExpr>(Call);
+    const Expr *Object = bOperator ? Call->getArg(0)
+                         : Member  ? Member->getImplicitObjectArgument()
+                                   : nullptr;
+    if (!Object || resultDesignatesObject(Callee) ||
+        (!isa<CXXThisExpr>(Object->IgnoreParenImpCasts()) &&
+         leadsToAwaitable(Context.getLValueReferenceType(
+                              Method->getFunctionObjectParameterType()),
+                          Context)))
+      return false;
+  }
+  for (unsigned k = 0; k < Callee->getNumParams(); ++k)
+    if ((!At || k != *At) &&
+        (resultRefersToParameter(Callee, k) ||
+         leadsToAwaitable(Callee->getParamDecl(k)->getType(), Context)))
+      return false;
+  // (Nor one given past the parameters.)
+  for (unsigned k = Offset + Callee->getNumParams(); k < Call->getNumArgs();
+       ++k)
+    if (leadsToAwaitable(Call->getArg(k)->getType(), Context))
+      return false;
+  return true;
+}
+
 /// Whether \p Made, through what only makes or keeps its result (a
-/// temporary, a conversion, parentheses), is the operand of a `co_await`.
+/// temporary, a conversion, parentheses, a call declared to give it back),
+/// is the operand of a `co_await`. Not when that call can give back another of
+/// what it is given instead: which is awaited can't be told then (R63).
 static bool awaitedResult(const Expr *Made, ASTContext &Context) {
   DynTypedNode Node = DynTypedNode::create(*Made);
   for (int Depth = 0; Depth < 12; ++Depth) {
@@ -11999,7 +12541,19 @@ static bool awaitedResult(const Expr *Made, ASTContext &Context) {
     if (const auto *Member = dyn_cast_or_null<CXXMemberCallExpr>(Holder);
         Member && Below && Member->getMethodDecl() &&
         resultDesignatesObject(Member->getMethodDecl()) &&
-        Member->getCallee()->IgnoreImplicit() == Below->IgnoreImplicit())
+        Member->getCallee()->IgnoreImplicit() == Below->IgnoreImplicit() &&
+        handsAwaitOn(Member, Member->getCallee(), Context))
+      continue;
+    // Given to a parameter declared to give back what it is given
+    // (DMibReturnsPart(), DMibForwardsArgument) of any call, an operator too
+    // (the exception transformer, `fg_Dispatch(...) % "Failed"`): what is
+    // awaited holds the result, by the declaration.
+    if (const auto *Call = dyn_cast_or_null<CallExpr>(Holder);
+        Call && Below && handsAwaitOn(Call, Below, Context))
+      continue;
+    // An arm of a conditional that is awaited or waited for (3.2.5).
+    if (const auto *Either = dyn_cast_or_null<ConditionalOperator>(Holder);
+        Either && Below && Either->getCond() != Below)
       continue;
     if (!Holder ||
         !isa<MaterializeTemporaryExpr, CXXBindTemporaryExpr, ImplicitCastExpr,
@@ -12008,6 +12562,15 @@ static bool awaitedResult(const Expr *Made, ASTContext &Context) {
       return false;
   }
   return false;
+}
+
+bool viewsEntry(const Decl *Owner) {
+  const auto *Method = dyn_cast_or_null<CXXMethodDecl>(Owner);
+  return Method &&
+         llvm::any_of(Method->getParent()->specific_attrs<AnnotateAttr>(),
+                      [](const AnnotateAttr *Each) {
+                        return Each->getAnnotation() == "malterlib-entry-view";
+                      });
 }
 
 bool awaitedAtScopeEnd(const LambdaExpr *Lambda, ASTContext &Context) {
@@ -12019,60 +12582,82 @@ bool awaitedAtScopeEnd(const LambdaExpr *Lambda, ASTContext &Context) {
   return awaitedResult(Destroy, Context);
 }
 
-static bool awaitedWhereCalledOnce(const LambdaExpr *Lambda,
-                                   ASTContext &Context);
-
-/// The closures awaitedWhereCalled is deciding, assumed to be (the greatest
-/// fixpoint over the local closures that call each other), and those it found
-/// aren't.
-static thread_local llvm::SmallPtrSet<const LambdaExpr *, 16> s_AwaitedAssumed;
-static thread_local llvm::SmallPtrSet<const LambdaExpr *, 16> s_AwaitedNot;
-
-bool awaitedWhereCalled(const LambdaExpr *Lambda, ASTContext &Context) {
-  if (!Lambda)
-    return false;
-  if (s_AwaitedAssumed.contains(Lambda))
-    return true;
-  // (Only a definite answer is kept: that it isn't doesn't rest on what was
-  // assumed.)
-  if (s_AwaitedNot.contains(Lambda))
-    return false;
-  const bool bTop = s_AwaitedAssumed.empty();
-  s_AwaitedAssumed.insert(Lambda);
-  const bool bAwaited = awaitedWhereCalledOnce(Lambda, Context);
-  s_AwaitedAssumed.erase(Lambda);
-  if (!bAwaited)
-    s_AwaitedNot.insert(Lambda);
-  if (bTop)
-    s_AwaitedNot.clear();
-  return bAwaited;
+/// Whether \p Above gives what its operand \p Given is: a conditional of which
+/// it is an arm, a comma of which it is the right side, a recognised move or
+/// forward.
+static bool givesItsOperand(const Expr *Above, const Expr *Given) {
+  if (const auto *Either = dyn_cast<ConditionalOperator>(Above))
+    return Either->getCond() != Given;
+  if (const auto *Comma = dyn_cast<BinaryOperator>(Above))
+    return Comma->getOpcode() == BO_Comma && Comma->getRHS() == Given;
+  const auto *Call = dyn_cast<CallExpr>(Above);
+  return Call && Call->getNumArgs() == 1 && Call->getArg(0) == Given &&
+         Call->getDirectCallee() &&
+         isListedMoveOrForward(Call->getDirectCallee());
 }
 
-static bool awaitedWhereCalledOnce(const LambdaExpr *Lambda,
-                                   ASTContext &Context) {
+/// The one node above \p Of in code that runs: a node that doesn't depend on
+/// the parameters of a generic closure is shared by its pattern, whose calls
+/// name no call operator, and its instantiations. None when it can't be told.
+static std::optional<DynTypedNode> parentThatRuns(const Expr *Of,
+                                                  ASTContext &Context) {
+  std::optional<DynTypedNode> Found;
+  const auto Parents = parentsOf(Context, *Of);
+  for (const DynTypedNode &Each : Parents) {
+    if (const auto *Above = Each.get<Expr>();
+        Parents.size() > 1 && Above && Above->isTypeDependent())
+      continue;
+    if (Found)
+      return std::nullopt;
+    Found = Each;
+  }
+  return Found;
+}
+
+/// (Declared above.)
+static bool coAwaited(const CallExpr *Call, ASTContext &Context) {
+  const Expr *At = Call;
+  for (int Depth = 0; Depth < 32; ++Depth) {
+    const std::optional<DynTypedNode> Parent = parentThatRuns(At, Context);
+    // (Not told: other code can have run.)
+    if (!Parent || Parent->get<CoawaitExpr>())
+      return true;
+    At = Parent->get<Expr>();
+    if (!At || isa<LambdaExpr>(At))
+      return false;
+  }
+  return true;
+}
+
+/// Whether \p Object, a closure or a name of one, is the object of a call of
+/// its call operator whose result is awaited there.
+static bool calledAndAwaited(const Expr *Object, ASTContext &Context) {
+  const Expr *Given = Object;
+  for (int Depth = 0; Depth < 8; ++Depth) {
+    const std::optional<DynTypedNode> Node = parentThatRuns(Given, Context);
+    if (!Node)
+      return false;
+    if (const auto *Call = Node->get<CXXOperatorCallExpr>())
+      return Call->getOperator() == OO_Call && Call->getNumArgs() > 0 &&
+             Call->getArg(0) == Given && awaitedResult(Call, Context);
+    const auto *Holder = Node->get<Expr>();
+    if (!Holder || !isa<MaterializeTemporaryExpr, CXXBindTemporaryExpr,
+                        ImplicitCastExpr, ParenExpr>(Holder))
+      return false;
+    Given = Holder;
+  }
+  return false;
+}
+
+/// Whether \p Lambda is run to completion where it is made (called there and
+/// the result awaited, or given to a parameter that finishes it before the
+/// call returns or its awaited result is there), or else the local variable it
+/// initializes, whose every name decides (awaitedWhereCalled).
+static std::pair<bool, const VarDecl *>
+awaitedWhereMade(const LambdaExpr *Lambda, ASTContext &Context) {
   TraversalKindScope AsIs(Context, TK_AsIs);
-  // The call of its call operator on \p Object, a name of it or the lambda.
-  auto CalledAndAwaited = [&](const Expr *Object) {
-    DynTypedNode Node = DynTypedNode::create(*Object);
-    const Expr *Given = Object;
-    for (int Depth = 0; Depth < 8; ++Depth) {
-      const auto Parents = parentsOf(Context, Node);
-      if (Parents.size() != 1)
-        return false;
-      Node = Parents[0];
-      if (const auto *Call = Node.get<CXXOperatorCallExpr>())
-        return Call->getOperator() == OO_Call && Call->getNumArgs() > 0 &&
-               Call->getArg(0) == Given && awaitedResult(Call, Context);
-      const auto *Holder = Node.get<Expr>();
-      if (!Holder || !isa<MaterializeTemporaryExpr, CXXBindTemporaryExpr,
-                          ImplicitCastExpr, ParenExpr>(Holder))
-        return false;
-      Given = Holder;
-    }
-    return false;
-  };
-  if (CalledAndAwaited(Lambda))
-    return true;
+  if (calledAndAwaited(Lambda, Context))
+    return {true, nullptr};
   // Given to a parameter declared DMibRunsGivenFunctionBeforeCompletion of a
   // call whose result is awaited; or the initializer of a local.
   DynTypedNode Node = DynTypedNode::create(*Lambda);
@@ -12081,7 +12666,7 @@ static bool awaitedWhereCalledOnce(const LambdaExpr *Lambda,
   for (int Depth = 0; Depth < 8 && !Local; ++Depth) {
     const auto Parents = parentsOf(Context, Node);
     if (Parents.size() != 1)
-      return false;
+      return {false, nullptr};
     Node = Parents[0];
     if ((Local = Node.get<VarDecl>()))
       break;
@@ -12094,75 +12679,25 @@ static bool awaitedWhereCalledOnce(const LambdaExpr *Lambda,
                                   : 0;
       for (unsigned k = Offset; Callee && k < Call->getNumArgs(); ++k)
         if (Call->getArg(k) == Given)
-          return runsToCompletionParameter(Callee, k - Offset) ||
-                 (runsBeforeCompletionParameter(Callee, k - Offset) &&
-                  awaitedResult(Call, Context));
-      return false;
+          return {runsToCompletionParameter(Callee, k - Offset) ||
+                      (runsBeforeCompletionParameter(Callee, k - Offset) &&
+                       awaitedResult(Call, Context)),
+                  nullptr};
+      return {false, nullptr};
     }
     if (!Made || !isa<MaterializeTemporaryExpr, CXXBindTemporaryExpr,
                       ImplicitCastExpr, ParenExpr, ExprWithCleanups,
                       CXXConstructExpr, CXXFunctionalCastExpr>(Made))
-      return false;
+      return {false, nullptr};
     Given = Made;
   }
   if (!Local || !Local->isLocalVarDecl() || Local->isStaticLocal() ||
       Local->getType()->isReferenceType())
-    return false;
+    return {false, nullptr};
   const auto *Function = dyn_cast<FunctionDecl>(Local->getDeclContext());
   if (!Function || !Function->getBody())
-    return false;
-  // Every name of it: called, and the result awaited, in this body or in the
-  // body of a closure written in it that doesn't leave either (called and
-  // awaited where it is called, or called in place): a call from inside a
-  // closure that leaves makes it leave. Decided over the local closures that
-  // call each other as one fixpoint (s_AwaitedAssumed).
-  struct CNames : TCVisitOnce<CNames> {
-    const VarDecl *Local;
-    ASTContext *Context;
-    llvm::function_ref<bool(const Expr *)> Called;
-    llvm::SmallVector<const LambdaExpr *, 4> Enclosing;
-    bool bOnlyAwaited = true;
-    bool shouldVisitImplicitCode() const { return true; }
-    /// \p E is the initializer of a capture by reference of a closure
-    /// written in the body (`[&]` naming it): the closure refers to it, and
-    /// is judged where it stays (Enclosing), as the calls it makes are.
-    bool capturedByReference(const DeclRefExpr *E) const {
-      const auto Parents = parentsOf(*Context, *E);
-      const auto *Closure =
-          Parents.size() == 1 ? Parents[0].template get<LambdaExpr>() : nullptr;
-      if (!Closure)
-        return false;
-      auto Init = Closure->capture_init_begin();
-      for (const LambdaCapture &Capture : Closure->captures()) {
-        if (*Init == E)
-          return Capture.getCaptureKind() == LCK_ByRef &&
-                 !Capture.capturesThis();
-        ++Init;
-      }
-      return false;
-    }
-    bool TraverseLambdaExpr(LambdaExpr *E) {
-      Enclosing.push_back(E);
-      const bool bGoOn = RecursiveASTVisitor<CNames>::TraverseLambdaExpr(E);
-      Enclosing.pop_back();
-      return bGoOn;
-    }
-    bool VisitDeclRefExpr(DeclRefExpr *E) {
-      if (E->getDecl() == Local &&
-          (!(Called(E) || capturedByReference(E)) ||
-           !llvm::all_of(Enclosing, [&](const LambdaExpr *Each) {
-             return awaitedWhereCalled(Each, *Context) ||
-                    calledOnlyInPlace(Each, *Context);
-           })))
-        bOnlyAwaited = false;
-      return bOnlyAwaited;
-    }
-  } Names;
-  Names.Local = Local;
-  Names.Context = &Context;
-  Names.Called = CalledAndAwaited;
-  Names.TraverseStmt(const_cast<Stmt *>(Function->getBody()));
-  return Names.bOnlyAwaited;
+    return {false, nullptr};
+  return {false, Local};
 }
 
 namespace {
@@ -12176,20 +12711,16 @@ enum class EInPlaceHolder {
   /// Given to a parameter declared DMibRunsGivenFunctionInPlace or
   /// DMibRunsGivenFunctionToCompletion.
   GivenInPlace,
-  /// Given to a parameter the result refers to (DMibReturnsPart,
-  /// DMibForwardsArgument): the result may hold a view of it, which is the
-  /// local-lifetime rule's ordinary question of the result; the closure
-  /// itself isn't in place (what it captures leaves with it), but a closure
-  /// kept in a local that it only calls or captures is not made to leave by
-  /// that use.
-  GivenToResult,
-  /// Given to a parameter of a local closure's call operator that the closure's
-  /// body only calls (or gives to a parameter that runs it in place): in place
-  /// when that closure is (inPlaceOf's dependency).
+  /// Given to a parameter of a local closure's call operator: in place when
+  /// that closure is and its body only runs that parameter in place
+  /// (inPlaceOf's dependency, CInPlaceOfFunction::ParameterInPlace).
   GivenToClosure,
   /// The initializer of a local variable of the body it is written in, or
   /// what is assigned to one (assignedHolder).
   Local,
+  /// Stored as an element of a local container (containerHolder), whose every
+  /// use decides (heldFunctionUse).
+  Container,
 };
 
 /// The function whose body \p Context is in, through the blocks written
@@ -12269,10 +12800,10 @@ struct CInPlaceUse {
   /// The object of a call of its call operator, or captured (not by an init
   /// capture) by a closure: the closures in Within decide.
   bool bAccepted = false;
-  /// The variable naming a local closure whose call operator's parameter the
-  /// name is given to, which only calls it: the use is accepted when that
-  /// closure is in place.
-  const ValueDecl *GivenTo = nullptr;
+  /// The parameter of a closure's call operator the name is given to: the use
+  /// is accepted when that closure is in place and runs the parameter in place
+  /// (CInPlaceOfFunction::ParameterInPlace).
+  const ParmVarDecl *GivenTo = nullptr;
   /// The local object whose keeping parameter the name is given to: the use
   /// is accepted when that object is destroyed before the closure named is
   /// and stays local.
@@ -12290,17 +12821,22 @@ struct CInPlaceUse {
 /// written in it (in a closure written in it too) is called in place.
 struct CInPlaceOfFunction {
   llvm::DenseMap<const LambdaExpr *, bool> InPlace;
-  /// Of each closure given to a parameter the result refers to (not in
-  /// place): what it captures leaves with it, but it doesn't make a closure
-  /// of a local that it only calls or captures leave.
-  llvm::DenseMap<const LambdaExpr *, bool> Referred;
-  /// Of each closure given to a local closure's parameter that is only
-  /// called: the variable naming that closure, which it is in place with.
-  llvm::DenseMap<const LambdaExpr *, const ValueDecl *> GivenTo;
-  /// Of each closure given to a keeping parameter of a LOCAL object
-  /// (keptByLocalObject): that object, which ends no later than a local
-  /// declared before it.
-  llvm::DenseMap<const LambdaExpr *, const VarDecl *> KeptBy;
+  /// Of each closure given to a parameter of a closure's call operator: that
+  /// parameter, which it is in place with.
+  llvm::DenseMap<const LambdaExpr *, const ParmVarDecl *> GivenTo;
+  /// Of each parameter (not the explicit object) of the call operator of a
+  /// closure written here, a generic one's specializations each: whether the
+  /// body only runs what it is given in place. Each use calls or tests it,
+  /// gives it to a parameter that runs it in place (declared so, or of a
+  /// closure in place by this same map: a closure given itself included), or is
+  /// in a closure written there that is in place.
+  llvm::DenseMap<const ParmVarDecl *, bool> ParameterInPlace;
+  /// The lambda expression of each closure class written here.
+  llvm::DenseMap<const CXXRecordDecl *, const LambdaExpr *> OfClass;
+  /// Of each closure that isn't called in place, whether it has run to
+  /// completion before the body goes on (awaitedWhereCalled's fact, decided in
+  /// this fixpoint): what it calls or captures doesn't leave by that.
+  llvm::DenseMap<const LambdaExpr *, bool> Awaited;
   /// Of each closure held by a local (EInPlaceHolder::Local), the local
   /// variables that are names of it: the one it initializes or is assigned
   /// to, and each one a name of it is assigned to (closureHolders).
@@ -12357,7 +12893,52 @@ static bool coroutineLambda(const LambdaExpr *Lambda) {
   return false;
 }
 
-/// Whether \p Name, a name of a closure object, has its address given (taken
+static bool awaitedResult(const Expr *Made, ASTContext &Context);
+
+/// Whether what \p Call gives, which holds a view of what it was given
+/// (DMibReturnsPart(), DMibForwardsArgument), stays in the function: a
+/// temporary the full expression consumes or awaits, or a local that doesn't
+/// leave. What it was given follows it.
+static bool resultStaysLocal(const CallExpr *Call, ASTContext &Context) {
+  if (temporaryResultConsumedInPlace(Call, Context))
+    return true;
+  TraversalKindScope AsIs(Context, TK_AsIs);
+  // (Awaited: only where what the `co_await` gives is known by declarations.)
+  if (awaitedResult(Call, Context))
+    return awaitGivesBack(Call, Context);
+  const Expr *Made = Call;
+  for (int Depth = 0; Depth < 8; ++Depth) {
+    const auto Parents = parentsOf(Context, *Made);
+    if (Parents.size() != 1)
+      return false;
+    if (const auto *Local = Parents[0].get<VarDecl>()) {
+      if (!Local->isLocalVarDecl() || Local->isStaticLocal())
+        return false;
+      if (holderStaysLocal(Local, Context))
+        return true;
+      // (Also in copies that end no later than it.)
+      llvm::SmallVector<const VarDecl *, 2> Copies;
+      return holderStaysLocal(Local, Context, EHolds::Kept, nullptr, &Copies) &&
+             llvm::all_of(Copies, [&](const VarDecl *Each) {
+               return holderEndsBefore(Each, Local, Context) &&
+                      holderStaysLocal(Each, Context);
+             });
+    }
+    const auto *Above = Parents[0].get<Expr>();
+    if (!isa_and_nonnull<MaterializeTemporaryExpr, CXXBindTemporaryExpr,
+                         ImplicitCastExpr, ParenExpr, ExprWithCleanups>(
+            Above) &&
+        !(isa_and_nonnull<CXXConstructExpr>(Above) &&
+          cast<CXXConstructExpr>(Above)
+              ->getConstructor()
+              ->isCopyOrMoveConstructor()))
+      return false;
+    Made = Above;
+  }
+  return false;
+}
+
+/// Whether \p Name, a name of a closure object, has its ADDRESS given (taken
 /// with `&` or `__builtin_addressof`, cast to another pointer) to a parameter
 /// that is a pointer or a reference to const and declares that it isn't given
 /// back (DMibNotGivenBack) or is run in place. To one that declares nothing the
@@ -12430,67 +13011,158 @@ static bool awaitedResult(const Expr *Made, ASTContext &Context);
 static bool givenToInPlaceParameter(const Expr *Name, ASTContext &Context,
                                     bool bResultToo);
 
+bool resultKeepsForCallee(const FunctionDecl *Callee) {
+  const auto *Method = dyn_cast_or_null<CXXMethodDecl>(Callee);
+  if (!Callee || isa<CXXConstructorDecl>(Callee))
+    return false;
+  // A static member function has no object; an object of a class without any
+  // member holds nothing.
+  return !Method || Method->isStatic() ||
+         (Method->getParent()->hasDefinition() &&
+          Method->getParent()->isEmpty());
+}
 
-bool temporaryResultConsumedInPlace(const CallExpr *Call, ASTContext &Context) {
-  TraversalKindScope AsIs(Context, TK_AsIs);
-  // Given to a parameter that runs it in place (before the call returns:
-  // not at the scope's end, which holds it as long as that scope).
-  {
-    const Expr *Held = Call;
-    for (int Up = 0; Up < 6; ++Up) {
-      const auto Above = parentsOf(Context, *Held);
-      if (Above.size() != 1)
-        break;
-      const auto *Consumer = Above[0].get<Expr>();
-      if (!Consumer)
-        break;
-      if (isa<ImplicitCastExpr, ParenExpr, MaterializeTemporaryExpr,
-              CXXBindTemporaryExpr, ExprWithCleanups>(Consumer)) {
-        Held = Consumer;
-        continue;
-      }
-      // (Converted to a function object by its converting constructor: the
-      // temporary that makes is the one given on.)
-      if (const auto *Convert = dyn_cast<CXXConstructExpr>(Consumer);
-          Convert && Convert->getNumArgs() == 1 &&
-          Convert->getArg(0)->IgnoreParenImpCasts() ==
-              Held->IgnoreParenImpCasts()) {
-        Held = Consumer;
-        continue;
-      }
-      if (const auto *Outer = dyn_cast<CallExpr>(Consumer)) {
-        const FunctionDecl *Target = Outer->getDirectCallee();
-        const unsigned Shift =
-            Target && isa<CXXOperatorCallExpr>(Outer) &&
-                    isa<CXXMethodDecl>(Target) &&
-                    cast<CXXMethodDecl>(Target)->isImplicitObjectMemberFunction()
-                ? 1
-                : 0;
-        for (unsigned k = Shift; Target && k < Outer->getNumArgs() &&
-                                 k - Shift < Target->getNumParams();
-             ++k)
-          if (Outer->getArg(k) == Held &&
-              runsInPlaceParameter(Target, k - Shift))
-            return true;
-      }
+/// Whether the statement \p Around, which the expression \p Held is a child of,
+/// drops its value: a statement of its own, not what the statement tests,
+/// returns or gives (as clang's ParentMap::isConsumedExpr tells them apart). No
+/// for a statement that isn't listed.
+static bool dropsValue(const Stmt *Around, const Stmt *Held,
+                       ASTContext &Context) {
+  for (int Up = 0; Around && Up < 16; ++Up) {
+    switch (Around->getStmtClass()) {
+    case Stmt::IfStmtClass:
+      return cast<IfStmt>(Around)->getCond() != Held;
+    case Stmt::ForStmtClass:
+      return cast<ForStmt>(Around)->getCond() != Held;
+    case Stmt::WhileStmtClass:
+      return cast<WhileStmt>(Around)->getCond() != Held;
+    case Stmt::DoStmtClass:
+      return cast<DoStmt>(Around)->getCond() != Held;
+    case Stmt::SwitchStmtClass:
+      return cast<SwitchStmt>(Around)->getCond() != Held;
+    case Stmt::CXXForRangeStmtClass:
+      return cast<CXXForRangeStmt>(Around)->getBody() == Held;
+    case Stmt::CaseStmtClass:
+      if (cast<CaseStmt>(Around)->getSubStmt() != Held)
+        return false;
       break;
+    case Stmt::DefaultStmtClass:
+    case Stmt::LabelStmtClass:
+    case Stmt::AttributedStmtClass:
+      break;
+    case Stmt::CompoundStmtClass: {
+      // (The last one of a statement expression is its value.)
+      const auto Parents = parentsOf(Context, *Around);
+      return Parents.size() != 1 || !Parents[0].get<StmtExpr>() ||
+             cast<CompoundStmt>(Around)->body_back() != Held;
     }
-  }
-  // Discarded: a statement of its own.
-  auto Statement = parentsOf(Context, *Call);
-  for (int Up = 0; Up < 3 && Statement.size() == 1; ++Up) {
-    if (Statement[0].get<CompoundStmt>())
-      return true;
-    const auto *Wrapper = Statement[0].get<Expr>();
-    if (!Wrapper || !isa<ExprWithCleanups, CXXBindTemporaryExpr, ImplicitCastExpr>(Wrapper))
+    default:
       return false;
-    Statement = parentsOf(Context, *Wrapper);
+    }
+    // (What a label or an attribute is on: where that is.)
+    const auto Parents = parentsOf(Context, *Around);
+    Held = Around;
+    Around = Parents.size() == 1 ? Parents[0].get<Stmt>() : nullptr;
+  }
+  return false;
+}
+
+/// Whether the value of \p Above, an expression that \p Held is an operand of,
+/// is the one of \p Held, dropped where that is: the last operand of a comma,
+/// an arm of a conditional.
+static bool dropsAsOperand(const Expr *Above, const Expr *Held) {
+  if (const auto *Comma = dyn_cast<BinaryOperator>(Above))
+    return Comma->getOpcode() == BO_Comma && Comma->getRHS() == Held;
+  const auto *Either = dyn_cast<ConditionalOperator>(Above);
+  return Either && Either->getCond() != Held;
+}
+static bool firstOfComma(const Expr *Above, const Expr *Held) {
+  const auto *Comma = dyn_cast<BinaryOperator>(Above);
+  return Comma && Comma->getOpcode() == BO_Comma && Comma->getLHS() == Held;
+}
+
+bool temporaryResultConsumedInPlace(const CallExpr *Call, ASTContext &Context,
+                                    bool bByMembers) {
+  TraversalKindScope AsIs(Context, TK_AsIs);
+  const Expr *Held = Call;
+  for (int Up = 0; Up < 16; ++Up) {
+    const auto Above = parentsOf(Context, *Held);
+    if (Above.size() != 1)
+      return false;
+    // Discarded: a statement of its own.
+    const auto *Consumer = Above[0].get<Expr>();
+    if (!Consumer)
+      return dropsValue(Above[0].get<Stmt>(), Held, Context);
+    if (const auto *Cast = dyn_cast<ExplicitCastExpr>(Consumer);
+        (Cast && Cast->getType()->isVoidType()) || firstOfComma(Consumer, Held))
+      return true;
+    if (isa<ImplicitCastExpr, ParenExpr, MaterializeTemporaryExpr,
+            CXXBindTemporaryExpr, ExprWithCleanups>(Consumer) ||
+        dropsAsOperand(Consumer, Held)) {
+      Held = Consumer;
+      continue;
+    }
+    // (Converted to a function object by its converting constructor: the
+    // temporary that makes is the one given on.)
+    if (const auto *Convert = dyn_cast<CXXConstructExpr>(Consumer);
+        Convert && Convert->getNumArgs() == 1 &&
+        Convert->getArg(0)->IgnoreParenImpCasts() ==
+            Held->IgnoreParenImpCasts()) {
+      Held = Consumer;
+      continue;
+    }
+    if (!bByMembers && !isa<CallExpr>(Consumer))
+      return false;
+    // The object of a member function: the temporary ends with the full
+    // expression, and what the function gives back holds a view of it only by
+    // its declaration (or, a pointer or reference, where it declares nothing).
+    const CXXMethodDecl *OnIt = nullptr;
+    const CallExpr *Outer = dyn_cast<CallExpr>(Consumer);
+    if (const auto *Access = dyn_cast<MemberExpr>(Consumer)) {
+      OnIt = dyn_cast<CXXMethodDecl>(Access->getMemberDecl());
+      const auto Calls = parentsOf(Context, *Access);
+      Outer = Calls.size() == 1 ? Calls[0].get<CXXMemberCallExpr>() : nullptr;
+      if (!OnIt || !Outer)
+        return false;
+    } else if (const auto *Operator = dyn_cast<CXXOperatorCallExpr>(Consumer);
+               bByMembers && Operator && Operator->getNumArgs() > 0 &&
+               Operator->getArg(0) == Held)
+      if (const auto *Method =
+              dyn_cast_or_null<CXXMethodDecl>(Operator->getDirectCallee());
+          Method && Method->isImplicitObjectMemberFunction())
+        OnIt = Method;
+    if (OnIt) {
+      if (OnIt->isStatic())
+        return false;
+      const QualType Result = OnIt->getReturnType();
+      if (!resultDesignatesObject(OnIt) && !returnsReachableOfObject(OnIt) &&
+          !Result->isPointerType() && !Result->isReferenceType())
+        return true;
+      Held = Outer;
+      continue;
+    }
+    // Given to a parameter that runs it in place (before the call returns:
+    // not at the scope's end, which holds it as long as that scope).
+    const FunctionDecl *Target = Outer ? Outer->getDirectCallee() : nullptr;
+    const unsigned Shift =
+        Target && isa<CXXOperatorCallExpr>(Outer) &&
+                isa<CXXMethodDecl>(Target) &&
+                cast<CXXMethodDecl>(Target)->isImplicitObjectMemberFunction()
+            ? 1
+            : 0;
+    for (unsigned k = Shift; Target && k < Outer->getNumArgs() &&
+                             k - Shift < Target->getNumParams();
+         ++k)
+      if (Outer->getArg(k) == Held && runsInPlaceParameter(Target, k - Shift))
+        return true;
+    return false;
   }
   return false;
 }
 
 /// Whether \p Name, a name of a closure object (its address or itself), is
-/// given to a parameter declared DMibKeepsArgument of a FREE function that
+/// given to a parameter declared DMibKeepsArgument of a function without an
+/// object that can keep it (resultKeepsForCallee) that
 /// returns an object by value that can hold a view (a filter made of what it
 /// is given): the result keeps it, and the result is a temporary that the same
 /// full expression consumes, given to a parameter that runs it in place or
@@ -12518,11 +13190,17 @@ static bool givenToKeepingFunctionOfTemporary(const Expr *Name,
     }
     const auto *Call = dyn_cast<CallExpr>(Parent);
     const FunctionDecl *Callee = Call ? Call->getDirectCallee() : nullptr;
-    if (!Callee || isa<CXXMethodDecl>(Callee))
+    if (!resultKeepsForCallee(Callee))
       return false;
     bool bKept = false;
-    for (unsigned k = 0; k < Call->getNumArgs() && k < Callee->getNumParams(); ++k)
-      if (Call->getArg(k) == Given && keepsArgument(Callee, k))
+    const auto *Method = dyn_cast<CXXMethodDecl>(Callee);
+    const unsigned Offset = isa<CXXOperatorCallExpr>(Call) && Method &&
+                                    Method->isImplicitObjectMemberFunction()
+                                ? 1
+                                : 0;
+    for (unsigned k = Offset;
+         k < Call->getNumArgs() && k - Offset < Callee->getNumParams(); ++k)
+      if (Call->getArg(k) == Given && keepsArgument(Callee, k - Offset))
         bKept = true;
     if (!bKept || Call->isLValue() || Call->isXValue())
       return false;
@@ -12628,103 +13306,586 @@ static bool givenToInPlaceParameter(const Expr *Name, ASTContext &Context,
 static bool calledName(const Expr *Name, ASTContext &Context,
                        unsigned Depth = 0);
 
-namespace {
-/// Whether the parameter \p iParameter of the call operator \p Operator of a
-/// closure is only called in its body, or given to a parameter that runs it in
-/// place: the body is a part of the function that makes the closure, so what
-/// is given to that parameter is run in place, as a function declared so
-/// would run it.
-bool closureParameterOnlyCalled(const CXXMethodDecl *Operator,
-                                unsigned iParameter, ASTContext &Context) {
-  if (!Operator || !Operator->getBody() ||
-      iParameter >= Operator->getNumParams())
-    return false;
-  struct CUses : TCVisitOnce<CUses> {
-    const ParmVarDecl *Parameter;
-    ASTContext *Context;
-    unsigned nUses = 0;
-    bool bOnlyCalled = true;
-    bool shouldVisitImplicitCode() const { return true; }
-    // Tested: a const member function or conversion giving a number (`if
-    // (_fUpdate)`, `!_f.f_IsEmpty()`) keeps nothing of it.
-    bool tested(const Expr *Name) const {
-      const Expr *Below = Name;
-      for (int Depth = 0; Depth < 6; ++Depth) {
-        const auto Parents = parentsOf(*Context, *Below);
-        if (Parents.size() != 1)
-          return false;
-        const auto *Parent = Parents[0].get<Expr>();
-        if (!Parent)
-          return false;
-        if (isa<ImplicitCastExpr, ParenExpr>(Parent)) {
-          Below = Parent;
-          continue;
-        }
-        const auto *Access = dyn_cast<MemberExpr>(Parent);
-        const auto *Method =
-            Access ? dyn_cast<CXXMethodDecl>(Access->getMemberDecl()) : nullptr;
-        return Method && Access->getBase()->IgnoreImplicit() == Below->IgnoreImplicit() &&
-               Method->isConst() && !isa<CXXConstructorDecl>(Method) &&
-               Method->getReturnType().getCanonicalType()->isArithmeticType();
-      }
+/// Whether \p Name, a name of a callable, is only tested: a const member
+/// function or conversion giving a number (`if (_fUpdate)`,
+/// `!_f.f_IsEmpty()`) keeps nothing of it.
+static bool testedName(const Expr *Name, ASTContext &Context) {
+  const Expr *Below = Name;
+  for (int Depth = 0; Depth < 6; ++Depth) {
+    const std::optional<DynTypedNode> Up = parentThatRuns(Below, Context);
+    if (!Up)
       return false;
+    const auto *Parent = Up->get<Expr>();
+    if (!Parent)
+      return false;
+    if (isa<ImplicitCastExpr, ParenExpr>(Parent)) {
+      Below = Parent;
+      continue;
     }
-    bool VisitDeclRefExpr(DeclRefExpr *E) {
-      if (E->getDecl() != Parameter)
-        return true;
-      ++nUses;
-      if (!calledName(E, *Context) &&
-          !givenToInPlaceParameter(E, *Context, false) && !tested(E))
-        bOnlyCalled = false;
-      return bOnlyCalled;
-    }
-  } Uses;
-  Uses.Parameter = Operator->getParamDecl(iParameter);
-  Uses.Context = &Context;
-  Uses.TraverseStmt(const_cast<Stmt *>(Operator->getBody()));
-  return Uses.bOnlyCalled && Uses.nUses > 0;
+    const auto *Access = dyn_cast<MemberExpr>(Parent);
+    const auto *Method =
+        Access ? dyn_cast<CXXMethodDecl>(Access->getMemberDecl()) : nullptr;
+    return Method &&
+           Access->getBase()->IgnoreImplicit() == Below->IgnoreImplicit() &&
+           Method->isConst() && !isa<CXXConstructorDecl>(Method) &&
+           Method->getReturnType().getCanonicalType()->isArithmeticType();
+  }
+  return false;
 }
 
-/// The variable naming the closure whose call operator \p Lambda, a closure
-/// written as an argument of the call, is given to when that parameter is only
-/// called in its body: the closure it is given to must be in place for it to
-/// be (closureParameterOnlyCalled); null otherwise.
-const ValueDecl *calleeClosureVariable(const Expr *Lambda,
-                                       ASTContext &Context) {
+/// The parameter of a closure's call operator that \p Given, a closure
+/// written as an argument of the call or a name of one, is given to, through
+/// what only makes or keeps it: a local closure, one written there, a parameter
+/// that is given one (`_fSelf(_fSelf)`). Null otherwise. What the
+/// closure's body does with the parameter is inPlaceOf's question.
+static const ParmVarDecl *calleeClosureParameter(const Expr *Given,
+                                                 ASTContext &Context) {
   TraversalKindScope AsIs(Context, TK_AsIs);
-  DynTypedNode Node = DynTypedNode::create(*Lambda);
-  const Expr *Given = Lambda;
   for (int Depth = 0; Depth < 8; ++Depth) {
-    const auto Parents = parentsOf(Context, Node);
-    if (Parents.size() != 1)
+    const std::optional<DynTypedNode> Up = parentThatRuns(Given, Context);
+    if (!Up)
       return nullptr;
-    Node = Parents[0];
-    const auto *Made = Node.get<Expr>();
+    const auto *Made = Up->get<Expr>();
     if (const auto *Call = dyn_cast_or_null<CXXOperatorCallExpr>(Made)) {
       if (Call->getOperator() != OO_Call || Call->getNumArgs() < 2)
         return nullptr;
       const auto *Method =
           dyn_cast_or_null<CXXMethodDecl>(Call->getDirectCallee());
-      const auto *Object =
-          dyn_cast<DeclRefExpr>(Call->getArg(0)->IgnoreParenImpCasts());
-      if (!Method || !Method->getParent()->isLambda() || !Object)
+      if (!Method || !Method->getParent()->isLambda())
         return nullptr;
+      // (An explicit object parameter is the first of the operator's own.)
+      const unsigned First = Method->isExplicitObjectMemberFunction() ? 0 : 1;
       for (unsigned k = 1; k < Call->getNumArgs(); ++k)
         if (Call->getArg(k) == Given)
-          return closureParameterOnlyCalled(Method, k - 1, Context)
-                     ? Object->getDecl()
+          return k - First < Method->getNumParams()
+                     ? Method->getParamDecl(k - First)
                      : nullptr;
       return nullptr;
     }
-    if (!Made || !isa<MaterializeTemporaryExpr, CXXBindTemporaryExpr,
-                      ImplicitCastExpr, ParenExpr, ExprWithCleanups,
-                      CXXConstructExpr, CXXFunctionalCastExpr>(Made))
+    if (!Made || !(givesItsOperand(Made, Given) ||
+                   isa<MaterializeTemporaryExpr, CXXBindTemporaryExpr,
+                       ImplicitCastExpr, ParenExpr, ExprWithCleanups,
+                       CXXConstructExpr, CXXFunctionalCastExpr>(Made)))
       return nullptr;
     Given = Made;
   }
   return nullptr;
 }
-} // namespace
+
+/// \p Given without what only makes, keeps, moves or forwards it.
+static const Expr *withoutForwarding(const Expr *Given) {
+  for (int Depth = 0; Given && Depth < 12; ++Depth) {
+    const Expr *Below = Given->IgnoreParenImpCasts();
+    if (const auto *Temporary = dyn_cast<MaterializeTemporaryExpr>(Below))
+      Below = Temporary->getSubExpr();
+    else if (const auto *Bind = dyn_cast<CXXBindTemporaryExpr>(Below))
+      Below = Bind->getSubExpr();
+    else if (const auto *Cleanups = dyn_cast<ExprWithCleanups>(Below))
+      Below = Cleanups->getSubExpr();
+    else if (const auto *Cast = dyn_cast<CXXFunctionalCastExpr>(Below))
+      Below = Cast->getSubExpr();
+    else if (const auto *Call = dyn_cast<CallExpr>(Below);
+             Call && Call->getNumArgs() == 1 && Call->getDirectCallee() &&
+             isListedMoveOrForward(Call->getDirectCallee()))
+      Below = Call->getArg(0);
+    if (Below == Given)
+      return Given;
+    Given = Below;
+  }
+  return Given;
+}
+
+/// The parameter named by \p Named, through forwarding and a dereference, that
+/// is declared DMibGivenFunctionRunsArgumentInPlace; null otherwise.
+static const ParmVarDecl *runsItsArgumentParameter(const Expr *Named) {
+  Named = Named ? withoutForwarding(Named) : nullptr;
+  if (const auto *Deref = dyn_cast_or_null<UnaryOperator>(Named);
+      Deref && Deref->getOpcode() == UO_Deref)
+    Named = withoutForwarding(Deref->getSubExpr());
+  const auto *Name = dyn_cast_or_null<DeclRefExpr>(Named);
+  const auto *Parameter =
+      Name ? dyn_cast<ParmVarDecl>(Name->getDecl()) : nullptr;
+  const auto *Function =
+      Parameter ? dyn_cast<FunctionDecl>(Parameter->getDeclContext()) : nullptr;
+  return Function && givenFunctionRunsArgumentParameter(
+                         Function, Parameter->getFunctionScopeIndex())
+             ? Parameter
+             : nullptr;
+}
+
+bool callsWhatRunsItsArgument(const CallExpr *Call) {
+  if (!Call)
+    return false;
+  if (const auto *Operator = dyn_cast<CXXOperatorCallExpr>(Call))
+    return Operator->getOperator() == OO_Call && Operator->getNumArgs() > 0 &&
+           runsItsArgumentParameter(Operator->getArg(0));
+  return !isa<CXXMemberCallExpr>(Call) &&
+         runsItsArgumentParameter(Call->getCallee());
+}
+
+/// Whether \p Given is an argument (not the object) of a call of a callable
+/// parameter declared DMibGivenFunctionRunsArgumentInPlace
+/// (callsWhatRunsItsArgument), at a parameter that can hold a callable: what
+/// every caller gave for it was verified to run it in place.
+static bool givenToWhatRunsIt(const CallExpr *Call, const Expr *Given,
+                              ASTContext &Context) {
+  if (!callsWhatRunsItsArgument(Call))
+    return false;
+  const FunctionDecl *Callee = Call->getDirectCallee();
+  const auto *Method = dyn_cast_or_null<CXXMethodDecl>(Callee);
+  const unsigned Offset = isa<CXXOperatorCallExpr>(Call) ? 1 : 0;
+  const unsigned Own =
+      Method && Method->isExplicitObjectMemberFunction() ? 0 : Offset;
+  for (unsigned k = Offset; k < Call->getNumArgs(); ++k)
+    if (Call->getArg(k) == Given)
+      return !Callee || (k - Own < Callee->getNumParams() &&
+                         holdsCallableAnywhere(Callee->getParamDecl(k - Own)
+                                                   ->getType()
+                                                   .getNonReferenceType(),
+                                               Context));
+  return false;
+}
+
+/// The scope \p At is written in: the nearest statement above it that
+/// declares variables of its own or is a block; null when it can't be told.
+static const Stmt *scopeAbove(const DynTypedNode &At, ASTContext &Context) {
+  DynTypedNode Node = At;
+  for (int Depth = 0; Depth < 256; ++Depth) {
+    const auto Parents = parentsOf(Context, Node);
+    if (Parents.size() != 1)
+      return nullptr;
+    Node = Parents[0];
+    if (const auto *Scope = Node.get<Stmt>();
+        isa_and_nonnull<CompoundStmt, IfStmt, SwitchStmt, WhileStmt, DoStmt,
+                        ForStmt, CXXForRangeStmt, CXXCatchStmt, StmtExpr,
+                        LambdaExpr, BlockExpr>(Scope))
+      return Scope;
+  }
+  return nullptr;
+}
+
+/// Whether \p Stored, given to an element of the local container
+/// \p Container, is written in the scope the container is declared in (its own
+/// block, no nested one): everything it names outlives every use of the
+/// container, which the closures it holds are run by.
+static bool storedInScopeOf(const Expr *Stored, const VarDecl *Container,
+                            ASTContext &Context) {
+  const Stmt *Scope = scopeAbove(DynTypedNode::create(*Container), Context);
+  return Scope && isa<CompoundStmt>(Scope) &&
+         scopeAbove(DynTypedNode::create(*Stored), Context) == Scope;
+}
+
+/// The init capture \p Name, a name of what holds a closure, initializes (a
+/// copy of it, or a reference to it, that lives as long as the capturing
+/// closure), or null.
+static const VarDecl *initCaptureOf(const Expr *Name, ASTContext &Context) {
+  for (int Depth = 0; Depth < 6; ++Depth) {
+    const auto Parents = parentsOf(Context, *Name);
+    if (Parents.size() != 1)
+      return nullptr;
+    if (const auto *Variable = Parents[0].get<VarDecl>())
+      return Variable->isInitCapture() ? Variable : nullptr;
+    const auto *Above = Parents[0].get<Expr>();
+    if (!isa_and_nonnull<MaterializeTemporaryExpr, CXXBindTemporaryExpr,
+                         ImplicitCastExpr, ParenExpr, ExprWithCleanups>(
+            Above) &&
+        !(isa_and_nonnull<CXXConstructExpr>(Above) &&
+          cast<CXXConstructExpr>(Above)
+              ->getConstructor()
+              ->isCopyOrMoveConstructor()))
+      return nullptr;
+    Name = Above;
+  }
+  return nullptr;
+}
+
+/// Whether the expression \p Made is a statement of its own, its result
+/// discarded.
+static bool discardedResult(const Expr *Made, ASTContext &Context) {
+  for (int Depth = 0; Depth < 6; ++Depth) {
+    const auto Parents = parentsOf(Context, *Made);
+    if (Parents.size() != 1)
+      return false;
+    if (Parents[0].get<CompoundStmt>())
+      return true;
+    const auto *Above = Parents[0].get<Expr>();
+    if (!isa_and_nonnull<ExprWithCleanups, CXXBindTemporaryExpr,
+                         MaterializeTemporaryExpr, ParenExpr>(Above))
+      return false;
+    Made = Above;
+  }
+  return false;
+}
+
+/// The local variable whose element \p Element designates (`V[Key]`,
+/// `V[Key].m_f`, an accessor declared to give what its object holds), or null.
+static const VarDecl *elementOfLocal(const Expr *Element) {
+  bool bElement = false;
+  for (int Depth = 0; Element && Depth < 8; ++Depth) {
+    Element = Element->IgnoreParenImpCasts();
+    if (const auto *Subscript = dyn_cast<CXXOperatorCallExpr>(Element);
+        Subscript && Subscript->getOperator() == OO_Subscript &&
+        Subscript->getNumArgs() > 0) {
+      Element = Subscript->getArg(0);
+      bElement = true;
+      continue;
+    }
+    if (const auto *Subscript = dyn_cast<ArraySubscriptExpr>(Element)) {
+      Element = Subscript->getBase();
+      bElement = true;
+      continue;
+    }
+    if (const auto *Call = dyn_cast<CXXMemberCallExpr>(Element)) {
+      const CXXMethodDecl *Method = Call->getMethodDecl();
+      if (!Method ||
+          !(resultDesignatesObject(Method) || returnsReachableOfObject(Method)))
+        return nullptr;
+      Element = Call->getImplicitObjectArgument();
+      bElement = true;
+      continue;
+    }
+    if (const auto *Member = dyn_cast<MemberExpr>(Element);
+        Member && !Member->isArrow() &&
+        isa<FieldDecl>(Member->getMemberDecl())) {
+      Element = Member->getBase();
+      continue;
+    }
+    const auto *Name = dyn_cast<DeclRefExpr>(Element);
+    const auto *Local = Name ? dyn_cast<VarDecl>(Name->getDecl()) : nullptr;
+    return bElement && Local && Local->isLocalVarDecl() &&
+                   !Local->isStaticLocal() && Local->hasLocalStorage() &&
+                   !Local->getType()->isReferenceType() &&
+                   !Local->getType()->isPointerType()
+               ? Local
+               : nullptr;
+  }
+  return nullptr;
+}
+
+/// Whether an object of \p Type can give out a callable stored in it when it
+/// ends: it, or what it holds by value or as a collection's element, has a
+/// destructor of its own and can hold one. Not the collection itself, nor a
+/// function type of the configuration, which only end what they hold.
+static bool endsWithCallable(QualType Type, const ASTContext &Context) {
+  llvm::SmallVector<StringRef, 8> Functions;
+  for (const StringRef Each : vocabulary().SynchronousFunctionTypes.names())
+    if (Each.contains("::"))
+      Functions.push_back(Each);
+  llvm::SmallVector<QualType, 8> Work{Type};
+  llvm::SmallPtrSet<const void *, 8> Seen;
+  while (!Work.empty()) {
+    const QualType Each =
+        Context.getBaseElementType(Work.pop_back_val()).getCanonicalType();
+    const CXXRecordDecl *Class = Each->getAsCXXRecordDecl();
+    if (!Class || !Seen.insert(Class->getCanonicalDecl()).second ||
+        matchesTypeName(Each, Functions, Context) ||
+        !holdsCallableAnywhere(Each, Context))
+      continue;
+    if (!Class->hasDefinition())
+      return true;
+    Class = Class->getDefinition();
+    if (isListedContainer(Each, Context) || isCollectionType(Each)) {
+      for (const QualType Element : templateTypeArguments(Class))
+        Work.push_back(Element);
+      continue;
+    }
+    if (const CXXDestructorDecl *End = Class->getDestructor();
+        End && End->isUserProvided())
+      return true;
+    for (const CXXBaseSpecifier &Base : Class->bases())
+      Work.push_back(Base.getType());
+    for (const FieldDecl *Field : Class->fields())
+      Work.push_back(Field->getType());
+  }
+  return false;
+}
+
+static const VarDecl *storedIntoContainer(const Expr *Given,
+                                          ASTContext &Context);
+
+/// storedIntoContainer, where nothing gives the closure out when the container
+/// ends (endsWithCallable).
+static const VarDecl *containerHolder(const Expr *Given, ASTContext &Context) {
+  const VarDecl *Local = storedIntoContainer(Given, Context);
+  return Local && !endsWithCallable(Local->getType(), Context) ? Local
+                                                               : nullptr;
+}
+
+/// The local container \p Given (a closure, or a name of what holds one) is
+/// stored into as an element, by a statement of the container's own scope
+/// (storedInScopeOf): assigned to an element (`Handlers[Key] = [&] {...};`),
+/// given to a parameter of a member function of it declared DMibKeepsArgument
+/// (`Handlers.f_Insert([&] {...});`), or written in the list that initializes
+/// it. Null otherwise.
+static const VarDecl *storedIntoContainer(const Expr *Given,
+                                          ASTContext &Context) {
+  const Expr *Stored = Given;
+  const VarDecl *Assigned = nullptr;
+  bool bInList = false;
+  for (int Depth = 0; Depth < 12; ++Depth) {
+    const auto Parents = parentsOf(Context, *Given);
+    if (Parents.size() != 1)
+      return nullptr;
+    if (const auto *Local = Parents[0].get<VarDecl>())
+      return bInList && !Assigned && Local->isLocalVarDecl() &&
+                     !Local->isStaticLocal() &&
+                     !Local->getType()->isReferenceType() &&
+                     !Local->getType()->isPointerType() &&
+                     storedInScopeOf(Stored, Local, Context)
+                 ? Local
+                 : nullptr;
+    const auto *Made = Parents[0].get<Expr>();
+    if (const auto *Assign = dyn_cast_or_null<CXXOperatorCallExpr>(Made)) {
+      if (Assign->getOperator() != OO_Equal || Assign->getNumArgs() != 2 ||
+          Assign->getArg(1) != Given)
+        return nullptr;
+      const VarDecl *Local = elementOfLocal(Assign->getArg(0));
+      if (!Local || (Assigned && Assigned != Local))
+        return nullptr;
+      if (discardedResult(Assign, Context))
+        return storedInScopeOf(Stored, Local, Context) ? Local : nullptr;
+      // (`Handlers[A] = Handlers[B] = [&] {...};`: another element of it.)
+      Assigned = Local;
+      Given = Assign;
+      continue;
+    }
+    if (const auto *Call = dyn_cast_or_null<CXXMemberCallExpr>(Made)) {
+      if (Assigned)
+        return nullptr;
+      const auto *Named = dyn_cast<DeclRefExpr>(
+          Call->getImplicitObjectArgument()->IgnoreParenImpCasts());
+      const auto *Local = Named ? dyn_cast<VarDecl>(Named->getDecl()) : nullptr;
+      const CXXMethodDecl *Method = Call->getMethodDecl();
+      if (!Local || !Method || !Local->isLocalVarDecl() ||
+          Local->isStaticLocal() || Local->getType()->isReferenceType() ||
+          !discardedResult(Call, Context))
+        return nullptr;
+      for (unsigned k = 0; k < Call->getNumArgs() && k < Method->getNumParams();
+           ++k)
+        if (Call->getArg(k) == Given)
+          return keepsArgument(Method, k) &&
+                         storedInScopeOf(Stored, Local, Context)
+                     ? Local
+                     : nullptr;
+      return nullptr;
+    }
+    // (What the inner assignment gives, on to the outer one.)
+    if (Assigned &&
+        isa_and_nonnull<MaterializeTemporaryExpr, CXXBindTemporaryExpr,
+                        ImplicitCastExpr, ParenExpr>(Made)) {
+      Given = Made;
+      continue;
+    }
+    if (!Made || Assigned ||
+        !isa<MaterializeTemporaryExpr, CXXBindTemporaryExpr, ImplicitCastExpr,
+             ParenExpr, ExprWithCleanups, CXXConstructExpr,
+             CXXFunctionalCastExpr, InitListExpr, CXXStdInitializerListExpr>(
+            Made))
+      return nullptr;
+    bInList = bInList || isa<InitListExpr, CXXStdInitializerListExpr>(Made);
+    Given = Made;
+  }
+  return nullptr;
+}
+
+/// What a use of a container of callables, or of what is reached through it,
+/// does with the callables it holds (heldFunctionUse).
+struct CHeldFunctionUse {
+  /// Runs them, or keeps nothing of them.
+  bool bAccepted = false;
+  /// A local variable made from it (an iterator, a reference or a copy of an
+  /// element, a range-for's), or a structured binding's: accepted when every
+  /// use of that is.
+  const VarDecl *Local = nullptr;
+};
+
+/// Follows \p Name, a name of a container of callables or of what was reached
+/// through one, up to what is done with it: an element called, tested or given
+/// to a parameter that runs it in place, the container given to a parameter
+/// declared DMibRunsHeldFunctionsInPlace, a number read of it, a result
+/// discarded: nothing is kept. Everything else isn't accepted.
+static CHeldFunctionUse heldFunctionUse(const Expr *Name, ASTContext &Context) {
+  TraversalKindScope AsIs(Context, TK_AsIs);
+  const CHeldFunctionUse Accepted{true, nullptr};
+  const CHeldFunctionUse Kept{false, nullptr};
+  // A type nothing of a callable can be kept in: a number, nothing at all.
+  auto HoldsNothing = [](QualType Type) {
+    Type = Type.getCanonicalType();
+    return Type->isArithmeticType() || Type->isEnumeralType() ||
+           Type->isVoidType() || Type->isNullPtrType();
+  };
+  // Whether an argument beside what is followed can receive a callable the
+  // container holds: written through (a non-const reference or pointer), or
+  // itself called with one (a callable not declared to be kept by the object,
+  // which is what is stored).
+  auto CanReceive = [&](const FunctionDecl *Callee, unsigned iParameter) {
+    if (iParameter >= Callee->getNumParams())
+      return true;
+    const QualType Type = Callee->getParamDecl(iParameter)->getType();
+    if ((Type->isLValueReferenceType() || Type->isPointerType()) &&
+        !Type->getPointeeType().isConstQualified())
+      return true;
+    // (An object can hold where to copy it to.)
+    return (holdsCallableAnywhere(Type.getNonReferenceType(), Context) ||
+            canReferBack(Type.getNonReferenceType(), Context)) &&
+           !Type->isPointerType() && !keepsArgument(Callee, iParameter);
+  };
+  const Expr *Held = Name;
+  for (int Depth = 0; Depth < 24; ++Depth) {
+    const auto Parents = parentsOf(Context, *Held);
+    if (Parents.size() != 1)
+      return Kept;
+    if (const auto *Local = Parents[0].get<VarDecl>())
+      return Local->hasLocalStorage() && !isa<ParmVarDecl>(Local) &&
+                     !Local->isInitCapture()
+                 ? CHeldFunctionUse{true, Local}
+                 : Kept;
+    const auto *Above = Parents[0].get<Expr>();
+    if (!Above) {
+      // (A statement of its own: the result is discarded. Never a `return`, a
+      // `throw`'s operand is an expression, and so is a capture's closure.)
+      return isa_and_nonnull<CompoundStmt, ForStmt, IfStmt, WhileStmt, DoStmt,
+                             CXXForRangeStmt, LabelStmt, CaseStmt, DefaultStmt,
+                             AttributedStmt>(Parents[0].get<Stmt>())
+                 ? Accepted
+                 : Kept;
+    }
+    if (isa<ImplicitCastExpr, ParenExpr, MaterializeTemporaryExpr,
+            CXXBindTemporaryExpr, ExprWithCleanups, ArraySubscriptExpr>(
+            Above)) {
+      Held = Above;
+    } else if (const auto *Unary = dyn_cast<UnaryOperator>(Above)) {
+      Held = Unary;
+    } else if (const auto *Binary = dyn_cast<BinaryOperator>(Above)) {
+      // (A comparison is a number; a pointer stepped stays one into it.)
+      if (!HoldsNothing(Binary->getType()) && !Binary->isAdditiveOp())
+        return Kept;
+      if (Binary->isAssignmentOp())
+        return Kept;
+      Held = Binary;
+    } else if (const auto *Member = dyn_cast<MemberExpr>(Above)) {
+      const auto *Method = dyn_cast<CXXMethodDecl>(Member->getMemberDecl());
+      if (!Method) {
+        if (!isa<FieldDecl>(Member->getMemberDecl()))
+          return Kept;
+        Held = Member;
+      } else {
+        const auto Calls = parentsOf(Context, *Member);
+        const auto *Call =
+            Calls.size() == 1 ? Calls[0].get<CXXMemberCallExpr>() : nullptr;
+        if (!Call)
+          return Kept;
+        if (Method->getOverloadedOperator() == OO_Call)
+          return Accepted;
+        for (unsigned k = 0; k < Call->getNumArgs(); ++k)
+          if (CanReceive(Method, k))
+            return Kept;
+        Held = Call;
+      }
+    } else if (const auto *Construct = dyn_cast<CXXConstructExpr>(Above)) {
+      // A copy (of an element, an iterator, the container given by value).
+      if (!Construct->getConstructor()->isCopyOrMoveConstructor())
+        return Kept;
+      Held = Construct;
+    } else if (const auto *Call = dyn_cast<CallExpr>(Above)) {
+      const FunctionDecl *Callee = Call->getDirectCallee();
+      const auto *Operator = dyn_cast<CXXOperatorCallExpr>(Call);
+      const auto *Method = dyn_cast_or_null<CXXMethodDecl>(Callee);
+      // Called through a pointer to a function, or the object of a call.
+      if (Call->getCallee()->IgnoreParenImpCasts() ==
+          Held->IgnoreParenImpCasts())
+        return Accepted;
+      if (!Callee)
+        return Kept;
+      if (Operator && Call->getNumArgs() > 0 && Call->getArg(0) == Held) {
+        switch (Operator->getOperator()) {
+        case OO_Call:
+          return Accepted;
+        case OO_Subscript:
+        case OO_Star:
+        case OO_Arrow:
+        case OO_PlusPlus:
+        case OO_MinusMinus:
+        case OO_EqualEqual:
+        case OO_ExclaimEqual:
+        case OO_Exclaim:
+        // (What it held is replaced; the result names it.)
+        case OO_Equal:
+          Held = Call;
+          break;
+        default:
+          return Kept;
+        }
+        if (HoldsNothing(Held->getType()))
+          return Accepted;
+        continue;
+      }
+      // An element copied into another of the same local container.
+      if (const auto *Named = dyn_cast<DeclRefExpr>(Name);
+          Named && Operator && Operator->getOperator() == OO_Equal &&
+          Call->getNumArgs() == 2 && Call->getArg(1) == Held &&
+          elementOfLocal(Call->getArg(0)) == Named->getDecl()) {
+        Held = Call;
+        continue;
+      }
+      if (Operator && HoldsNothing(Call->getType()) &&
+          Operator->isComparisonOp())
+        return Accepted;
+      const unsigned Offset =
+          Operator && Method && Method->isImplicitObjectMemberFunction() ? 1
+                                                                         : 0;
+      // Moved or forwarded: what is done with that.
+      if (Call->getNumArgs() == 1 && Call->getArg(0) == Held &&
+          isListedMoveOrForward(Callee)) {
+        Held = Call;
+        continue;
+      }
+      for (unsigned k = Offset; k < Call->getNumArgs(); ++k)
+        if (Call->getArg(k) == Held)
+          return k - Offset < Callee->getNumParams() &&
+                         (runsHeldFunctionsParameter(Callee, k - Offset) ||
+                          // (What runs it can also give it back.)
+                          ((runsInPlaceParameter(Callee, k - Offset) ||
+                            runsToCompletionParameter(Callee, k - Offset)) &&
+                           (!canReferBack(
+                                Callee->getReturnType().getNonReferenceType(),
+                                Context) ||
+                            temporaryResultConsumedInPlace(Call, Context))))
+                     ? Accepted
+                     : Kept;
+      return Kept;
+    } else {
+      // (Captured: the closure is judged where it is; its own uses are names
+      // of the same variable.)
+      return Kept;
+    }
+    if (HoldsNothing(Held->getType()))
+      return Accepted;
+  }
+  return Kept;
+}
+
+/// Whether the closure \p Lambda, written as the argument of \p Call for its
+/// parameter \p iParameter, a reference declared DMibReturnsPart() or
+/// DMibForwardsArgument, leaves, whatever is done with the result (R252): that
+/// the callee keeps it isn't verified for every such parameter yet, and is
+/// judged here, where the closure captures something of the body it is written
+/// in. ONE condition, to be taken out when the callee's body answers (7.2.1f).
+static bool judgedWhereGiven(const LambdaExpr *Lambda, const CallExpr *Call,
+                             unsigned iParameter) {
+  const FunctionDecl *Callee = Call->getDirectCallee();
+  if (!vocabulary().KeptConstParameters || !Callee ||
+      iParameter >= Callee->getNumParams() ||
+      !Callee->getParamDecl(iParameter)->getType()->isReferenceType() ||
+      !resultRefersToParameter(Callee, iParameter))
+    return false;
+  const DeclContext *Body = Lambda->getLambdaClass()->getDeclContext();
+  return llvm::any_of(Lambda->captures(), [&](const LambdaCapture &Each) {
+    return Each.capturesVariable() &&
+           (Lambda->isInitCapture(&Each) ||
+            Each.getCapturedVar()->getDeclContext() == Body);
+  });
+}
 
 /// How \p Lambda's closure object is held where it is made, and the local
 /// variable that holds it (EInPlaceHolder::Local).
@@ -12762,6 +13923,13 @@ inPlaceHolder(const LambdaExpr *Lambda, ASTContext &Context) {
       // (Assigned to a local, which keeps it as an initializer would.)
       if (const VarDecl *Assigned = assignedHolder(Given, Context))
         return {EInPlaceHolder::Local, Assigned};
+      // (Stored into a local container.)
+      if (const VarDecl *Container = containerHolder(Lambda, Context);
+          Container && !Container->getType()->isPointerType() &&
+          holderStaysLocal(Container, Context, EHolds::Kept, Lambda))
+        return {EInPlaceHolder::Container, Container};
+      if (givenToWhatRunsIt(Call, Given, Context))
+        return {EInPlaceHolder::GivenInPlace, nullptr};
       const FunctionDecl *Callee = Call->getDirectCallee();
       const bool bOperator = isa<CXXOperatorCallExpr>(Call) &&
                              isa_and_nonnull<CXXMethodDecl>(Callee);
@@ -12772,14 +13940,15 @@ inPlaceHolder(const LambdaExpr *Lambda, ASTContext &Context) {
       const unsigned Offset = bOperator ? 1 : 0;
       for (unsigned k = Offset; Callee && k < Call->getNumArgs(); ++k)
         if (Call->getArg(k) == Given)
-          return {k - Offset >= Callee->getNumParams()
-                      ? EInPlaceHolder::None
+          return {k - Offset >= Callee->getNumParams() ? EInPlaceHolder::None
                   : runsInPlaceParameter(Callee, k - Offset) ||
                           runsToCompletionParameter(Callee, k - Offset)
                       ? EInPlaceHolder::GivenInPlace
-                  : resultRefersToParameter(Callee, k - Offset)
-                      ? EInPlaceHolder::GivenToResult
-                  : calleeClosureVariable(Lambda, Context)
+                  : resultRefersToParameter(Callee, k - Offset) &&
+                          resultStaysLocal(Call, Context) &&
+                          !judgedWhereGiven(Lambda, Call, k - Offset)
+                      ? EInPlaceHolder::GivenInPlace
+                  : calleeClosureParameter(Lambda, Context)
                       ? EInPlaceHolder::GivenToClosure
                       : EInPlaceHolder::None,
                   nullptr};
@@ -12788,8 +13957,13 @@ inPlaceHolder(const LambdaExpr *Lambda, ASTContext &Context) {
     if (Parents.size() != 1 || !Made ||
         !isa<MaterializeTemporaryExpr, CXXBindTemporaryExpr, ImplicitCastExpr,
              ParenExpr, ExprWithCleanups, CXXConstructExpr,
-             CXXFunctionalCastExpr>(Made))
+             CXXFunctionalCastExpr>(Made)) {
+      // (An element of the list that initializes a local container.)
+      if (isa_and_nonnull<InitListExpr, CXXStdInitializerListExpr>(Made))
+        if (const VarDecl *Container = containerHolder(Lambda, Context))
+          return {EInPlaceHolder::Container, Container};
       return {EInPlaceHolder::None, nullptr};
+    }
     Given = Made;
   }
   if (!Local || !Local->isLocalVarDecl() || Local->isStaticLocal() ||
@@ -12801,11 +13975,11 @@ inPlaceHolder(const LambdaExpr *Lambda, ASTContext &Context) {
   return {EInPlaceHolder::Local, Local};
 }
 
-/// The function \p Lambda is written in that is no lambda's call operator
-/// (through the closures it is written in), or null: a lambda outside a
-/// function body.
-static const FunctionDecl *outermostFunction(const LambdaExpr *Lambda) {
-  const DeclContext *Around = Lambda->getLambdaClass()->getDeclContext();
+/// The function the lambda of the class \p Closure is written in that is no
+/// lambda's call operator (through the closures it is written in), or null: a
+/// lambda outside a function body.
+static const FunctionDecl *outermostFunction(const CXXRecordDecl *Closure) {
+  const DeclContext *Around = Closure->getDeclContext();
   const FunctionDecl *Outermost = nullptr;
   while (true) {
     while (const auto *Block = dyn_cast_or_null<BlockDecl>(Around)) {
@@ -12832,6 +14006,16 @@ static const FunctionDecl *outermostFunction(const LambdaExpr *Lambda) {
   }
 }
 
+/// Whether what \p Callee gives can be what the closure that it runs for its
+/// parameter \p iParameter gives, and it doesn't declare that
+/// (DMibReturnsGivenFunctionResult): then nothing follows that result.
+static bool givesUntoldResult(const FunctionDecl *Callee, unsigned iParameter,
+                              ASTContext &Context) {
+  const QualType Result = Callee->getReturnType();
+  return !Result->isVoidType() && !cantRefer(Result, Context) &&
+         !listedInPlaceCallee(Callee, iParameter);
+}
+
 /// Whether \p Name, a name of a closure object, is the object of a call of
 /// its call operator: through every parent (a generic lambda's
 /// specialization shares what doesn't depend on its parameters with the
@@ -12843,15 +14027,21 @@ static const FunctionDecl *outermostFunction(const LambdaExpr *Lambda) {
 static bool givenToInPlaceParameter(const Expr *Name, ASTContext &Context,
                                     bool bResultToo) {
   const Expr *Given = Name;
+  // (Its address, `&fContext`: a parameter that is a pointer to a function
+  // object and is declared to run it in place.)
+  bool bAddress = false;
+  bool bMoved = false;
   for (int Depth = 0; Depth < 8; ++Depth) {
-    const auto Parents = parentsOf(Context, *Given);
-    if (Parents.size() != 1)
+    const std::optional<DynTypedNode> Up = parentThatRuns(Given, Context);
+    if (!Up)
       return false;
-    const auto *Parent = Parents[0].get<Expr>();
+    const auto *Parent = Up->get<Expr>();
     if (!Parent)
       return false;
     if (isa<ImplicitCastExpr, ParenExpr, MaterializeTemporaryExpr,
-            CXXBindTemporaryExpr>(Parent)) {
+            CXXBindTemporaryExpr>(Parent) ||
+        givesItsOperand(Parent, Given)) {
+      bMoved |= isa<CallExpr>(Parent);
       Given = Parent;
       continue;
     }
@@ -12881,7 +14071,24 @@ static bool givenToInPlaceParameter(const Expr *Name, ASTContext &Context,
       Given = Parent;
       continue;
     }
+    if (const auto *Operator = dyn_cast<UnaryOperator>(Parent);
+        Operator && Operator->getOpcode() == UO_AddrOf && !bAddress) {
+      bAddress = true;
+      Given = Parent;
+      continue;
+    }
     const auto *Call = dyn_cast<CallExpr>(Parent);
+    if (Call && !bAddress &&
+        (Call->getBuiltinCallee() == Builtin::BI__builtin_addressof ||
+         Call->getBuiltinCallee() == Builtin::BI__addressof ||
+         Call->getBuiltinCallee() == Builtin::BIaddressof)) {
+      bAddress = true;
+      Given = Parent;
+      continue;
+    }
+    // (Given to a callable declared to run what it is given in place.)
+    if (Call && !bAddress && givenToWhatRunsIt(Call, Given, Context))
+      return true;
     const FunctionDecl *Callee = Call ? Call->getDirectCallee() : nullptr;
     if (!Callee)
       return false;
@@ -12894,6 +14101,12 @@ static bool givenToInPlaceParameter(const Expr *Name, ASTContext &Context,
     for (unsigned k = Offset; k < Call->getNumArgs(); ++k)
       if (Call->getArg(k) == Given)
         return k - Offset < Callee->getNumParams() &&
+               !((bAddress || bMoved) &&
+                 givesUntoldResult(Callee, k - Offset, Context)) &&
+               (!bAddress ||
+                (runsInPlaceParameter(Callee, k - Offset) &&
+                 pointsToFunctionObject(
+                     Callee->getParamDecl(k - Offset)->getType()))) &&
                (runsInPlaceParameter(Callee, k - Offset) ||
                 runsToCompletionParameter(Callee, k - Offset) ||
                 // (Run before the future the call gives has completed, which
@@ -12901,7 +14114,8 @@ static bool givenToInPlaceParameter(const Expr *Name, ASTContext &Context,
                 // expression: awaitedResult.)
                 (runsBeforeCompletionParameter(Callee, k - Offset) &&
                  awaitedResult(Call, Context)) ||
-                (bResultToo && resultRefersToParameter(Callee, k - Offset)));
+                (bResultToo && resultRefersToParameter(Callee, k - Offset) &&
+                 resultStaysLocal(Call, Context)));
     return false;
   }
   return false;
@@ -12918,8 +14132,23 @@ static bool calledName(const Expr *Name, ASTContext &Context,
     const auto *Parent = Each.get<Expr>();
     if (!Parent)
       return false;
-    if (isa<ImplicitCastExpr, ParenExpr>(Parent)) {
+    if (isa<ImplicitCastExpr, ParenExpr>(Parent) ||
+        givesItsOperand(Parent, Name)) {
       if (!calledName(Parent, Context, Depth + 1))
+        return false;
+      continue;
+    }
+    // (Its address compared: no use of it.)
+    if (const auto *Address = dyn_cast<UnaryOperator>(Parent);
+        Address && Address->getOpcode() == UO_AddrOf) {
+      const std::optional<DynTypedNode> Up = parentThatRuns(Address, Context);
+      const Stmt *Above = Up ? Up->get<Stmt>() : nullptr;
+      while (isa_and_nonnull<ImplicitCastExpr, ParenExpr>(Above)) {
+        const auto Next = parentThatRuns(cast<Expr>(Above), Context);
+        Above = Next ? Next->get<Stmt>() : nullptr;
+      }
+      const auto *Compared = dyn_cast_or_null<BinaryOperator>(Above);
+      if (!Compared || !Compared->isComparisonOp())
         return false;
       continue;
     }
@@ -12929,6 +14158,11 @@ static bool calledName(const Expr *Name, ASTContext &Context,
         return false;
       continue;
     }
+    // (The call in a generic closure's pattern, whose arguments depend on its
+    // parameters.)
+    if (const auto *Call = dyn_cast<CallExpr>(Parent);
+        Call && Call->isTypeDependent() && Call->getCallee() == Name)
+      continue;
     // (`f.operator ()(...)` of a call operator with an explicit object
     // parameter: a plain call given the object first.)
     if (const auto *Call = dyn_cast<CallExpr>(Parent);
@@ -12977,6 +14211,21 @@ static CInPlaceOfFunction inPlaceOf(const FunctionDecl *Function,
     /// (assignedHolder), by the name's declaration.
     llvm::SmallVector<std::pair<const ValueDecl *, const VarDecl *>, 2>
         Assigned;
+    /// The second walk: the parameters of the closures' call operators.
+    const llvm::DenseSet<const ParmVarDecl *> *Parameters = nullptr;
+    /// The names of coroutine closures: called and awaited, or captured by
+    /// reference (awaitedWhereCalled).
+    const llvm::DenseSet<const ValueDecl *> *Coroutines = nullptr;
+    /// The containers closures are stored into (containerHolder).
+    const llvm::DenseSet<const ValueDecl *> *Containers = nullptr;
+    /// The first walk: the containers a name is stored into (containerHolder).
+    llvm::SmallVector<const VarDecl *, 2> StoredInto;
+    /// (Of the walk before this one, StoredAt.)
+    const llvm::DenseMap<const ValueDecl *, llvm::SmallVector<const Expr *, 1>>
+        *StoredFrom = nullptr;
+    /// Of each of those, what is stored.
+    llvm::DenseMap<const ValueDecl *, llvm::SmallVector<const Expr *, 1>>
+        StoredAt;
     llvm::SmallVector<const LambdaExpr *, 8> Lambdas;
     llvm::DenseMap<const ValueDecl *, llvm::SmallVector<CInPlaceUse, 4>> Uses;
     /// The closures whose body is being walked, each with the function that
@@ -12985,6 +14234,8 @@ static CInPlaceOfFunction inPlaceOf(const FunctionDecl *Function,
         Stack;
     /// The closure whose capture's initializer is being walked.
     const LambdaExpr *CaptureOf = nullptr;
+    /// Whether that capture is by reference.
+    bool bCaptureByReference = false;
     const FunctionDecl *Outer;
     EGivenWay Way;
     CWalk(ASTContext &Context, bool bPatterns, const FunctionDecl *Outer,
@@ -12998,6 +14249,11 @@ static CInPlaceOfFunction inPlaceOf(const FunctionDecl *Function,
       const bool bGoOn = TraverseStmt(const_cast<Stmt *>(Operator->getBody()));
       Stack.pop_back();
       return bGoOn;
+    }
+    // (The copies of the parameters into a coroutine's frame, and its other
+    // implicit code, name them without using them.)
+    bool TraverseCoroutineBodyStmt(CoroutineBodyStmt *S) {
+      return TraverseStmt(S->getBody());
     }
     // (A block's body is walked as a closure's is, written in the function:
     // the block leaves, so a name declared outside it that it uses isn't
@@ -13029,9 +14285,12 @@ static CInPlaceOfFunction inPlaceOf(const FunctionDecl *Function,
         }
         if (Expr *Init = E->capture_init_begin()[i]) {
           const LambdaExpr *Outside = CaptureOf;
+          const bool bOutside = bCaptureByReference;
           CaptureOf = E;
+          bCaptureByReference = Capture->getCaptureKind() == LCK_ByRef;
           const bool bGoOn = TraverseStmt(Init);
           CaptureOf = Outside;
+          bCaptureByReference = bOutside;
           if (!bGoOn)
             return false;
         }
@@ -13049,41 +14308,90 @@ static CInPlaceOfFunction inPlaceOf(const FunctionDecl *Function,
         return walkBody(E, E->getCallOperator());
       return true;
     }
+    /// Whether \p E, a name of a parameter of a closure's call operator, is
+    /// used as one that is run in place is: called, tested, given to a
+    /// parameter that runs it in place, or captured by a closure that is in
+    /// place.
+    void parameterUse(const DeclRefExpr *E, CInPlaceUse &Use) {
+      Use.bAccepted = CaptureOf || calledName(E, Context) ||
+                      givenToInPlaceParameter(E, Context, false) ||
+                      testedName(E, Context);
+      if (Use.bAccepted)
+        return;
+      Use.GivenTo = calleeClosureParameter(E, Context);
+      Use.bAccepted = Use.GivenTo != nullptr;
+    }
+    /// Whether \p E, a name of what holds a closure, is used as one in place
+    /// may be.
+    void closureUse(const DeclRefExpr *E, CInPlaceUse &Use) {
+      // (Copied by an init capture: the closure that captures it decides.)
+      if (const VarDecl *Copy = initCaptureOf(E, Context)) {
+        Use.bAccepted = Names->contains(Copy);
+        return;
+      }
+      // (Assigned to a local or stored into a local container: a name of the
+      // closure too, whose uses decide.)
+      Use.bAccepted = CaptureOf || calledName(E, Context) ||
+                      testedName(E, Context) ||
+                      givenToInPlaceParameter(E, Context, true) ||
+                      assignedHolder(E, Context) ||
+                      assignedObject(E, Context) || containerHolder(E, Context);
+      if (Use.bAccepted)
+        return;
+      if (addressGivenToConstParameter(E, Context) ||
+          givenToKeepingFunctionOfTemporary(E, Context)) {
+        Use.bAccepted = true;
+        return;
+      }
+      if (const VarDecl *Keeper = localKeepingObject(E, Context)) {
+        Use.bAccepted = true;
+        Use.KeptBy = Keeper;
+        Use.KeptAt = E;
+        return;
+      }
+      Use.GivenTo = calleeClosureParameter(E, Context);
+      Use.bAccepted = Use.GivenTo != nullptr;
+    }
     bool VisitDeclRefExpr(DeclRefExpr *E) {
       if (!Names) {
         if (const VarDecl *Holder = assignedHolder(E, Context))
           Assigned.push_back({E->getDecl(), Holder});
+        else if (const VarDecl *Copy = initCaptureOf(E, Context))
+          Assigned.push_back({E->getDecl(), Copy});
+        else if (const VarDecl *Container = containerHolder(E, Context)) {
+          Assigned.push_back({E->getDecl(), Container});
+          StoredInto.push_back(Container);
+          StoredAt[Container].push_back(E);
+        }
         return true;
       }
-      if (!Names->contains(E->getDecl()))
+      const auto *Parameter = dyn_cast<ParmVarDecl>(E->getDecl());
+      const bool bParameter = Parameter && Parameters->contains(Parameter);
+      if (!bParameter && !Names->contains(E->getDecl()))
         return true;
       const ValueDecl *Name = E->getDecl();
       CInPlaceUse Use;
-      // (Assigned to a local: a name of the closure too, whose uses decide.)
-      Use.bAccepted = CaptureOf || calledName(E, Context) ||
-                      givenToInPlaceParameter(E, Context, true) ||
-                      assignedHolder(E, Context) || assignedObject(E, Context);
-      if (!Use.bAccepted)
-        if (const ValueDecl *Closure = calleeClosureVariable(E, Context)) {
-          Use.bAccepted = true;
-          Use.GivenTo = Closure;
-        }
-      if (!Use.bAccepted && addressGivenToConstParameter(E, Context))
-        Use.bAccepted = true;
-      if (!Use.bAccepted && givenToKeepingFunctionOfTemporary(E, Context))
-        Use.bAccepted = true;
-      bool bItself = false;
-      llvm::SmallVector<const Expr *, 1> Beside;
-      if (!Use.bAccepted)
-        if (const VarDecl *Keeper =
-                localKeepingObject(E, Context, &bItself, &Beside);
-            Keeper &&
-            (bItself || (Way == EGivenWay::Any &&
-                         targetLocals(Beside, Context, Use.Beside)))) {
-          Use.bAccepted = true;
-          Use.KeptBy = Keeper;
-          Use.KeptAt = E;
-        }
+      if (bParameter)
+        parameterUse(E, Use);
+      else if (Coroutines->contains(Name))
+        Use.bAccepted =
+            CaptureOf ? bCaptureByReference : calledAndAwaited(E, Context);
+      else if (Containers->contains(Name)) {
+        // (Followed only as far as one expression goes: a variable made from
+        // it isn't a name whose uses are walked here.)
+        const CHeldFunctionUse Held = heldFunctionUse(E, Context);
+        // (By every way it goes from where it is stored: holderStaysLocal.)
+        const auto *Local = dyn_cast<VarDecl>(Name);
+        const auto Stored =
+            StoredFrom ? StoredFrom->find(Name) : decltype(StoredFrom->end()){};
+        Use.bAccepted =
+            CaptureOf || (Held.bAccepted && !Held.Local) ||
+            (Local && StoredFrom && Stored != StoredFrom->end() &&
+             llvm::all_of(Stored->second, [&](const Expr *At) {
+               return holderStaysLocal(Local, Context, EHolds::Kept, At);
+             }));
+      } else
+        closureUse(E, Use);
       // The closures between the function the name is declared in and the
       // name.
       const DeclContext *Declared = Name->getDeclContext();
@@ -13136,34 +14444,73 @@ static CInPlaceOfFunction inPlaceOf(const FunctionDecl *Function,
     Lambdas.push_back(Lambda);
     return true;
   };
-  for (const LambdaExpr *Lambda : Walk.Lambdas) {
-    const auto [Holder, Local] = inPlaceHolder(Lambda, Context);
-    Result.InPlace[Lambda] = Holder != EInPlaceHolder::None &&
-                             Holder != EInPlaceHolder::GivenToResult;
-    if (Holder == EInPlaceHolder::GivenToClosure)
-      Result.GivenTo[Lambda] = calleeClosureVariable(Lambda, Context);
-    if (Holder == EInPlaceHolder::None) {
-      bool bItself = false;
-      if (const VarDecl *Keeper = localKeepingObject(Lambda, Context, &bItself);
-          Keeper && (bItself || Way == EGivenWay::Any))
-        Result.KeptBy[Lambda] = Keeper;
+  auto EachObjectParameter =
+      [](const LambdaExpr *Lambda,
+         llvm::function_ref<void(const ParmVarDecl *)> Each) {
+        const CXXMethodDecl *Operator = Lambda->getCallOperator();
+        if (!Operator || !Operator->isExplicitObjectMemberFunction())
+          return;
+        Each(Operator->getParamDecl(0));
+        if (const FunctionTemplateDecl *Generic =
+                Lambda->getDependentCallOperator())
+          for (const FunctionDecl *Of : snapshotOf(Generic->specializations()))
+            if (Of->getNumParams() > 0)
+              Each(Of->getParamDecl(0));
+      };
+  llvm::DenseSet<const ParmVarDecl *> Parameters;
+  auto AddParameters = [&](const CXXMethodDecl *Operator) {
+    for (unsigned i = Operator->isExplicitObjectMemberFunction() ? 1 : 0;
+         i < Operator->getNumParams(); ++i) {
+      // (A number holds no callable: nothing asks for it.)
+      const QualType Type = Operator->getParamDecl(i)->getType();
+      if (Type.getNonReferenceType()->isArithmeticType() ||
+          Type.getNonReferenceType()->isEnumeralType())
+        continue;
+      Parameters.insert(Operator->getParamDecl(i));
+      Result.ParameterInPlace[Operator->getParamDecl(i)] = true;
     }
-    Result.Referred[Lambda] = Holder == EInPlaceHolder::GivenToResult;
-    if (Holder == EInPlaceHolder::None ||
-        Holder == EInPlaceHolder::GivenToResult ||
-        Holder == EInPlaceHolder::GivenToClosure)
-      continue;
-    if (Local)
-      Name(Local, Lambda);
-    const CXXMethodDecl *Operator = Lambda->getCallOperator();
-    if (!Operator || !Operator->isExplicitObjectMemberFunction())
-      continue;
-    Name(Operator->getParamDecl(0), Lambda);
+  };
+  llvm::DenseSet<const ValueDecl *> Coroutines;
+  llvm::DenseSet<const ValueDecl *> Containers(Walk.StoredInto.begin(),
+                                               Walk.StoredInto.end());
+  for (const LambdaExpr *Lambda : Walk.Lambdas) {
+    Result.OfClass[Lambda->getLambdaClass()] = Lambda;
+    if (const CXXMethodDecl *Operator = Lambda->getCallOperator())
+      AddParameters(Operator);
     if (const FunctionTemplateDecl *Generic =
             Lambda->getDependentCallOperator())
       for (const FunctionDecl *Each : snapshotOf(Generic->specializations()))
-        if (Each->getNumParams() > 0)
-          Name(Each->getParamDecl(0), Lambda);
+        AddParameters(cast<CXXMethodDecl>(Each));
+    const auto [Holder, Local] = inPlaceHolder(Lambda, Context);
+    Result.InPlace[Lambda] = Holder != EInPlaceHolder::None;
+    if (Holder == EInPlaceHolder::Container)
+      Containers.insert(Local);
+    // Run to completion before the body goes on: where it is made, or, a
+    // coroutine closure kept in a local, by every name of that.
+    if (Holder == EInPlaceHolder::None) {
+      const auto [bAwaited, Kept] = awaitedWhereMade(Lambda, Context);
+      const bool bKept = Kept && coroutineLambda(Lambda);
+      Result.Awaited[Lambda] = bAwaited || bKept;
+      if (bKept) {
+        Coroutines.insert(Kept);
+        Name(Kept, Lambda);
+      }
+      // (Its explicit object parameter is one more name of it: by it the body
+      // can give it away.)
+      if ((bAwaited || bKept) && coroutineLambda(Lambda))
+        EachObjectParameter(Lambda, [&](const ParmVarDecl *Object) {
+          Coroutines.insert(Object);
+          Name(Object, Lambda);
+        });
+    }
+    if (Holder == EInPlaceHolder::GivenToClosure)
+      Result.GivenTo[Lambda] = calleeClosureParameter(Lambda, Context);
+    if (Holder == EInPlaceHolder::None)
+      continue;
+    if (Local)
+      Name(Local, Lambda);
+    EachObjectParameter(
+        Lambda, [&](const ParmVarDecl *Object) { Name(Object, Lambda); });
   }
   // A local a name is assigned to holds what that name holds (a recursion
   // through a local `TCFunction` assigned after the closure is made).
@@ -13180,112 +14527,385 @@ static CInPlaceOfFunction inPlaceOf(const FunctionDecl *Function,
   }
   for (const auto &[Held, Lambdas] : Names)
     if (const auto *Local = dyn_cast<VarDecl>(Held);
-        Local && !isa<ParmVarDecl>(Local))
+        Local && !isa<ParmVarDecl>(Local) && !Coroutines.contains(Local))
       for (const LambdaExpr *Lambda : Lambdas)
         Result.Holders[Lambda].push_back(Local);
-  // A closure given to a local closure's parameter it only calls is in place
-  // when that closure is: held by no local, it isn't.
-  auto GivenToInPlaceClosure = [&](const ValueDecl *Closure) {
-    const auto Found = Closure ? Names.find(Closure) : Names.end();
-    return Found != Names.end() &&
-           llvm::all_of(Found->second, [&](const LambdaExpr *Each) {
-             return Result.InPlace.lookup(Each);
+  // Given to a parameter of a closure's call operator: run in place there when
+  // that closure is in place and its body runs that parameter in place.
+  auto RunByClosure = [&](const ParmVarDecl *Parameter) {
+    const LambdaExpr *Of = Result.OfClass.lookup(
+        cast<CXXMethodDecl>(Parameter->getDeclContext())->getParent());
+    return Of && Result.InPlace.lookup(Of) &&
+           Result.ParameterInPlace.lookup(Parameter);
+  };
+  CWalk Uses(Context, bPatterns, Function);
+  if (!Names.empty() || !Parameters.empty()) {
+    Uses.Names = &Names;
+    Uses.Parameters = &Parameters;
+    Uses.Coroutines = &Coroutines;
+    Uses.Containers = &Containers;
+    Uses.StoredFrom = &Walk.StoredAt;
+    Uses.walk();
+  }
+  // A closure doesn't make what it calls or captures leave when it is in
+  // place or has run to completion before the body goes on.
+  auto Stays = [&](const LambdaExpr *Within) {
+    return Result.InPlace.lookup(Within) || Result.Awaited.lookup(Within);
+  };
+  auto NameAccepted = [&](const ValueDecl *Held, const CInPlaceUse &Use) {
+    if (!Use.bAccepted || (Use.GivenTo && !RunByClosure(Use.GivenTo)))
+      return false;
+    if (Coroutines.contains(Held))
+      return llvm::all_of(Use.Within, Stays);
+    return (!Use.KeptBy || (holderEndsBefore(Use.KeptBy, Held, Context) &&
+                            holderStaysLocal(Use.KeptBy, Context, EHolds::Kept,
+                                             Use.KeptAt))) &&
+           llvm::all_of(Use.Within, [&](const LambdaExpr *Within) {
+             // (In a container: one that ends no later than what is named.)
+             if (Stays(Within)) {
+               const auto [Holder, Container] = inPlaceHolder(Within, Context);
+               return Holder != EInPlaceHolder::Container ||
+                      holderEndsBefore(Container, Held, Context);
+             }
+             // (Kept by a local object that is destroyed no later than what is
+             // named: nothing it keeps outlives it.)
+             const VarDecl *Keeper = localKeepingObject(Within, Context);
+             llvm::SmallVector<const VarDecl *, 2> Copies;
+             // (Given into a call's result, which holds it: where that goes is
+             // followed, and with it the reference to this one.)
+             if (!Keeper &&
+                 llvm::any_of(Within->captures(),
+                              [&](const LambdaCapture &Each) {
+                                return Each.capturesVariable() &&
+                                       Each.getCapturedVar() == Held &&
+                                       Each.getCaptureKind() == LCK_ByRef;
+                              }) &&
+                 givenIntoResult(Within, Context))
+               return true;
+             return Keeper && holderEndsBefore(Keeper, Held, Context) &&
+                    holderStaysLocal(Keeper, Context, EHolds::Kept, Within,
+                                     &Copies) &&
+                    llvm::all_of(Copies, [&](const VarDecl *Each) {
+                      return holderEndsBefore(Each, Held, Context);
+                    });
            });
   };
-  for (const auto &[Given, Closure] : Result.GivenTo)
-    if (!GivenToInPlaceClosure(Closure))
-      Result.InPlace[Given] = false;
-  if (Names.empty())
-    return Result;
-  CWalk Uses(Context, bPatterns, Function, Way);
-  Uses.Names = &Names;
-  Uses.walk();
+  // (What a closure is given lives for that call: a closure written in its
+  // body that uses it must be in place itself, nothing less.)
+  auto ParameterAccepted = [&](const CInPlaceUse &Use) {
+    return Use.bAccepted && (!Use.GivenTo || RunByClosure(Use.GivenTo)) &&
+           llvm::all_of(Use.Within, [&](const LambdaExpr *Within) {
+             return Result.InPlace.lookup(Within);
+           });
+  };
   // Each name: called or captured, in this body or in closures that are
   // themselves in place. Assumed in place until a use shows otherwise, so a
-  // cycle (a closure calling itself through what holds it) is in place when
-  // the whole cycle is.
+  // cycle (a closure calling itself through what holds it, or given itself) is
+  // in place when the whole cycle is.
   for (bool bChanged = true; bChanged;) {
     bChanged = false;
+    auto Clear = [&](bool &bFact) {
+      bChanged = bChanged || bFact;
+      bFact = false;
+    };
     for (const auto &[Held, Lambdas] : Names) {
       const auto It = Uses.Uses.find(Held);
-      if (It == Uses.Uses.end())
-        continue;
-      const bool bAccepted =
+      if (It == Uses.Uses.end() ||
           llvm::all_of(It->second, [&](const CInPlaceUse &Use) {
-            return Use.bAccepted &&
-                   (!Use.GivenTo || GivenToInPlaceClosure(Use.GivenTo)) &&
-                   (!Use.KeptBy ||
-                    // (One that keeps a copy ends before what the closure refers
-                    // to, whatever the end of what is named is, 7.5.2.)
-                    ((holderEndsBefore(Use.KeptBy, Held, Context) ||
-                      (keptAsCopy(Use.KeptAt, Context) &&
-                       llvm::all_of(Lambdas,
-                                    [&](const LambdaExpr *Each) {
-                                      return plainCapturesOutlive(
-                                          Each, Use.KeptBy, Context);
-                                    }))) &&
-                     holderStaysLocal(Use.KeptBy, Context, EHolds::Kept,
-                                      Use.KeptAt) &&
-                     llvm::all_of(Use.Beside, [&](const VarDecl *Each) {
-                       return holderEndsBefore(Each, Held, Context) &&
-                              holderStaysLocal(Each, Context);
-                     }))) &&
-                   llvm::none_of(Use.Within, [&](const LambdaExpr *Within) {
-                     if (Result.InPlace.lookup(Within) ||
-                         Result.Referred.lookup(Within))
-                       return false;
-                     // (Kept by a local object that is destroyed no later
-                     // than what is named: nothing it keeps outlives it.)
-                     const auto Keeper = Result.KeptBy.find(Within);
-                     return !(Keeper != Result.KeptBy.end() &&
-                              holderEndsBefore(Keeper->second, Held, Context) &&
-                              holderStaysLocal(Keeper->second, Context,
-                                               EHolds::Kept, Within));
-                   });
-          });
-      if (bAccepted)
+            return NameAccepted(Held, Use);
+          }))
         continue;
-      for (const LambdaExpr *Lambda : Lambdas)
-        if (bool &bInPlace = Result.InPlace[Lambda]) {
-          bInPlace = false;
-          bChanged = true;
-        }
-    }
-    for (const auto &[Given, Closure] : Result.GivenTo)
-      if (Result.InPlace[Given] && !GivenToInPlaceClosure(Closure)) {
-        Result.InPlace[Given] = false;
-        bChanged = true;
+      for (const LambdaExpr *Lambda : Lambdas) {
+        Clear(Result.InPlace[Lambda]);
+        if (Coroutines.contains(Held))
+          Clear(Result.Awaited[Lambda]);
       }
+    }
+    for (const ParmVarDecl *Parameter : Parameters)
+      if (const auto It = Uses.Uses.find(Parameter);
+          It != Uses.Uses.end() && !llvm::all_of(It->second, ParameterAccepted))
+        Clear(Result.ParameterInPlace[Parameter]);
+    for (const auto &[Given, Parameter] : Result.GivenTo)
+      if (!RunByClosure(Parameter))
+        Clear(Result.InPlace[Given]);
   }
   return Result;
 }
 
-/// The in-place analysis of the function \p Lambda is written in that has
-/// it (the specializations' walk first, then the patterns'), or null.
+/// The in-place analysis of the function \p Outer that has what \p Has
+/// tells (the specializations' walk first, then the patterns'), or null.
 static const CInPlaceOfFunction *
-inPlaceAnalysisOf(const LambdaExpr *Lambda, const FunctionDecl *Outer,
-                  ASTContext &Context, EGivenWay Way = EGivenWay::Itself) {
-  const unsigned iWay = static_cast<unsigned>(Way);
+inPlaceAnalysisWith(const FunctionDecl *Outer, ASTContext &Context,
+                    llvm::function_ref<bool(const CInPlaceOfFunction &)> Has) {
   // (A lambda of a generic lambda's pattern: the analysis that walks the
   // patterns.)
   for (const bool bPatterns : {false, true}) {
-    auto &Analyses = astCache<CInPlaceAnalyses>(Context).Of[iWay][bPatterns];
+    auto &Analyses = bodyCache<CInPlaceAnalyses>(Context).Of[bPatterns];
     auto It = Analyses.find(Outer);
     if (It == Analyses.end()) {
-      CInPlaceOfFunction Analysis = inPlaceOf(Outer, bPatterns, Way, Context);
-      It = astCache<CInPlaceAnalyses>(Context)
-               .Of[iWay][bPatterns]
+      CInPlaceOfFunction Analysis = inPlaceOf(Outer, bPatterns, Context);
+      It = bodyCache<CInPlaceAnalyses>(Context)
+               .Of[bPatterns]
                .try_emplace(Outer, std::move(Analysis))
                .first;
     }
-    if (It->second.InPlace.contains(Lambda))
+    if (Has(It->second))
       return &It->second;
   }
   return nullptr;
 }
 
-bool calledOnlyInPlace(const LambdaExpr *Lambda, ASTContext &Context,
-                       EGivenWay Way) {
+bool endsAfterItsContainer(const LambdaExpr *Lambda, ASTContext &Context) {
+  const auto [Holder, Container] = inPlaceHolder(Lambda, Context);
+  return Holder == EInPlaceHolder::Container &&
+         !capturesOutlive(Lambda, Container, Context);
+}
+
+/// The one of the function \p Lambda is written in that has it.
+static const CInPlaceOfFunction *inPlaceAnalysisOf(const LambdaExpr *Lambda,
+                                                   const FunctionDecl *Outer,
+                                                   ASTContext &Context) {
+  return inPlaceAnalysisWith(Outer, Context,
+                             [&](const CInPlaceOfFunction &Each) {
+                               return Each.InPlace.contains(Lambda);
+                             });
+}
+
+bool pointsToFunctionObject(QualType Type) {
+  return Type->isPointerType() && Type->getPointeeType()->isRecordType();
+}
+
+/// Of the closure class \p Closure, made in the body that gives it: the first
+/// parameter that can hold a callable and that the closure's body doesn't only
+/// run in place (CInPlaceOfFunction::ParameterInPlace); its call operator where
+/// that can't be told or is a coroutine, whose body goes on after the call has
+/// returned. Null when it runs every one so.
+static const NamedDecl *closureKeepsItsArgument(const CXXRecordDecl *Closure,
+                                                ASTContext &Context) {
+  const CXXMethodDecl *Written = Closure->getLambdaCallOperator();
+  if (!Written)
+    return Closure;
+  llvm::SmallVector<const CXXMethodDecl *, 4> Operators;
+  if (const FunctionTemplateDecl *Generic =
+          Written->getDescribedFunctionTemplate()) {
+    // (One no call instantiated has no code that runs.)
+    for (const FunctionDecl *Each : snapshotOf(Generic->specializations()))
+      if (Each->getBody())
+        Operators.push_back(cast<CXXMethodDecl>(Each));
+  } else
+    Operators.push_back(Written);
+  const FunctionDecl *Outer = outermostFunction(Closure);
+  const CInPlaceOfFunction *Analysis =
+      Outer ? inPlaceAnalysisWith(Outer, Context,
+                                  [&](const CInPlaceOfFunction &Each) {
+                                    return Each.OfClass.contains(Closure);
+                                  })
+            : nullptr;
+  for (const CXXMethodDecl *Operator : Operators)
+    for (unsigned i = Operator->isExplicitObjectMemberFunction() ? 1 : 0;
+         i < Operator->getNumParams(); ++i) {
+      const ParmVarDecl *Parameter = Operator->getParamDecl(i);
+      if (!holdsCallableAnywhere(Parameter->getType().getNonReferenceType(),
+                                 Context))
+        continue;
+      if (!Analysis || isa_and_nonnull<CoroutineBodyStmt>(Operator->getBody()))
+        return Operator;
+      if (!Analysis->ParameterInPlace.lookup(Parameter))
+        return Parameter;
+    }
+  return nullptr;
+}
+
+/// Of the function \p Function, given to be run with a callable: the first
+/// parameter that can hold one and isn't declared to run it
+/// in place; null when each is.
+static const NamedDecl *functionKeepsItsArgument(const FunctionDecl *Function,
+                                                 ASTContext &Context) {
+  for (unsigned i = 0; i < Function->getNumParams(); ++i) {
+    const ParmVarDecl *Parameter = Function->getParamDecl(i);
+    const QualType Type = Parameter->getType().getNonReferenceType();
+    if (!runsInPlaceParameter(Function, i) &&
+        (Type->isDependentType() || holdsCallableAnywhere(Type, Context)))
+      return Parameter;
+  }
+  return Function->isVariadic() ? Function : nullptr;
+}
+
+CGivenRunner givenFunctionRunsItsArgument(const Expr *Given,
+                                          ASTContext &Context) {
+  // Through what only makes or keeps the callable: a function object made of
+  // it, its address.
+  for (int Depth = 0; Depth < 8; ++Depth) {
+    Given = withoutForwarding(Given);
+    if (const auto *Construct = dyn_cast<CXXConstructExpr>(Given);
+        Construct && Construct->getNumArgs() >= 1 &&
+        llvm::all_of(
+            llvm::drop_begin(Construct->arguments()),
+            [](const Expr *Each) { return isa<CXXDefaultArgExpr>(Each); })) {
+      Given = Construct->getArg(0);
+      continue;
+    }
+    if (const auto *Address = dyn_cast<UnaryOperator>(Given);
+        Address && (Address->getOpcode() == UO_AddrOf ||
+                    Address->getOpcode() == UO_Deref)) {
+      Given = Address->getSubExpr();
+      continue;
+    }
+    if (const auto *Default = dyn_cast<CXXDefaultArgExpr>(Given)) {
+      Given = Default->getExpr();
+      continue;
+    }
+    // (A lambda converted to a pointer to a function.)
+    if (const auto *Conversion = dyn_cast<CXXMemberCallExpr>(Given);
+        Conversion &&
+        isa_and_nonnull<CXXConversionDecl>(Conversion->getMethodDecl()) &&
+        Conversion->getMethodDecl()->getParent()->isLambda()) {
+      Given = Conversion->getImplicitObjectArgument();
+      continue;
+    }
+    break;
+  }
+  if (Given->isNullPointerConstant(Context, Expr::NPC_ValueDependentIsNotNull))
+    return {true, nullptr};
+  if (runsItsArgumentParameter(Given))
+    return {true, nullptr};
+  if (const auto *Lambda = dyn_cast<LambdaExpr>(Given)) {
+    const NamedDecl *Keeps =
+        closureKeepsItsArgument(Lambda->getLambdaClass(), Context);
+    return {!Keeps, Keeps};
+  }
+  const auto *Name = dyn_cast<DeclRefExpr>(Given);
+  if (const auto *Function =
+          Name ? dyn_cast<FunctionDecl>(Name->getDecl()) : nullptr) {
+    const NamedDecl *Keeps = functionKeepsItsArgument(Function, Context);
+    return {!Keeps, Keeps};
+  }
+  // A callable whose type or declaration says it: a closure held by a local
+  // variable of the body, a pointer to a function declared with its parameters
+  // (D28), an object of a class whose call operators are declared so. A
+  // parameter says it only by its own declaration (above).
+  const QualType Type = Given->getType();
+  const CXXRecordDecl *Class = Type->getAsCXXRecordDecl();
+  const auto *Variable = Name ? dyn_cast<VarDecl>(Name->getDecl()) : nullptr;
+  if (Class && Class->isLambda()) {
+    if (!Variable || !Variable->isLocalVarDecl())
+      return {false, Variable};
+    const NamedDecl *Keeps = closureKeepsItsArgument(Class, Context);
+    return {!Keeps, Keeps};
+  }
+  if (Type->isFunctionPointerType()) {
+    const auto *Member = dyn_cast<MemberExpr>(Given);
+    const ValueDecl *Declared = Name     ? Name->getDecl()
+                                : Member ? Member->getMemberDecl()
+                                         : nullptr;
+    const llvm::SmallVector<const ParmVarDecl *, 4> Written =
+        declaredPointerParameters(Declared);
+    const auto *Prototype = Type->getPointeeType()->getAs<FunctionProtoType>();
+    if (!Prototype)
+      return {false, Declared};
+    for (unsigned i = 0; i < Prototype->getNumParams(); ++i)
+      if (holdsCallableAnywhere(
+              Prototype->getParamType(i).getNonReferenceType(), Context) &&
+          !(i < Written.size() &&
+            llvm::any_of(
+                Written[i]->specific_attrs<AnnotateAttr>(),
+                [](const AnnotateAttr *Attribute) {
+                  return Attribute->getAnnotation() ==
+                         AnnotationRunsGivenFunctionInPlace;
+                })))
+        return {false, Declared};
+    return {true, nullptr};
+  }
+  if (Class && Class->hasDefinition()) {
+    llvm::SmallVector<const NamedDecl *, 4> Found;
+    lookupMember(Class, Context.DeclarationNames.getCXXOperatorName(OO_Call),
+                 /*NonStatic=*/false, Found);
+    for (const NamedDecl *Each : Found) {
+      const FunctionDecl *Operator = Each->getAsFunction();
+      if (!Operator)
+        return {false, Each};
+      if (const NamedDecl *Keeps = functionKeepsItsArgument(Operator, Context))
+        return {false, Keeps};
+    }
+    return {!Found.empty(), Class};
+  }
+  return {false, Variable};
+}
+
+/// Collects into \p Kept each use of the container of callables \p Container
+/// (or of a local made from one of its elements) in \p Body that keeps what it
+/// holds, or can (heldFunctionUse).
+static void heldFunctionsKept(const VarDecl *Container, const Stmt *Body,
+                              ASTContext &Context,
+                              llvm::DenseSet<const VarDecl *> &Seen,
+                              llvm::SmallVectorImpl<const Expr *> &Kept) {
+  if (!Seen.insert(Container).second)
+    return;
+  struct CUses : TCVisitOnce<CUses> {
+    const VarDecl *Container;
+    ASTContext *Context;
+    llvm::DenseSet<const VarDecl *> *Seen;
+    llvm::SmallVectorImpl<const Expr *> *Kept;
+    const Stmt *Body;
+    llvm::SmallVector<const LambdaExpr *, 4> Enclosing;
+    bool shouldVisitImplicitCode() const { return true; }
+    bool TraverseLambdaExpr(LambdaExpr *E) {
+      // (The capture itself is no use: the uses in the closure's body are, and
+      // the closure must be in place.)
+      Enclosing.push_back(E);
+      const bool bGoOn = TCVisitOnce<CUses>::TraverseLambdaExpr(E);
+      Enclosing.pop_back();
+      return bGoOn;
+    }
+    bool VisitDeclRefExpr(DeclRefExpr *E) {
+      const ValueDecl *Named = E->getDecl();
+      // (A structured binding is a name of an element of its variable.)
+      if (const auto *Binding = dyn_cast<BindingDecl>(Named))
+        Named = Binding->getDecomposedDecl();
+      if (Named != Container)
+        return true;
+      const auto Parents = parentsOf(*Context, *E);
+      const auto *Closure =
+          Parents.size() == 1 ? Parents[0].get<LambdaExpr>() : nullptr;
+      const bool bInPlace =
+          llvm::all_of(Enclosing, [&](const LambdaExpr *Each) {
+            return Each->getLambdaClass()->Encloses(
+                       Container->getDeclContext()) ||
+                   calledOnlyInPlace(Each, *Context) ||
+                   awaitedWhereCalled(Each, *Context);
+          });
+      if (Closure && bInPlace)
+        return true;
+      const CHeldFunctionUse Use =
+          Closure ? CHeldFunctionUse() : heldFunctionUse(E, *Context);
+      if (!bInPlace || !Use.bAccepted)
+        Kept->push_back(E);
+      else if (Use.Local)
+        heldFunctionsKept(Use.Local, Body, *Context, *Seen, *Kept);
+      return true;
+    }
+  } Uses;
+  Uses.Container = Container;
+  Uses.Context = &Context;
+  Uses.Seen = &Seen;
+  Uses.Kept = &Kept;
+  Uses.Body = Body;
+  Uses.TraverseStmt(const_cast<Stmt *>(Body));
+}
+
+llvm::SmallVector<const Expr *, 2>
+heldFunctionsKeptBy(const ParmVarDecl *Parameter, const FunctionDecl *Function,
+                    ASTContext &Context) {
+  llvm::SmallVector<const Expr *, 2> Kept;
+  llvm::DenseSet<const VarDecl *> Seen;
+  if (Function->getBody()) {
+    TraversalKindScope AsIs(Context, TK_AsIs);
+    heldFunctionsKept(Parameter, Function->getBody(), Context, Seen, Kept);
+  }
+  return Kept;
+}
+
+bool calledOnlyInPlace(const LambdaExpr *Lambda, ASTContext &Context) {
   if (!Lambda)
     return false;
   // Called where it is written, given to a parameter that runs it in place,
@@ -13293,7 +14913,7 @@ bool calledOnlyInPlace(const LambdaExpr *Lambda, ASTContext &Context,
   // explicit object parameter) the object of a call of its call operator or
   // captured (not by an init capture), in the body that names it or in the
   // body of a closure written there that is itself in place.
-  const FunctionDecl *Outer = outermostFunction(Lambda);
+  const FunctionDecl *Outer = outermostFunction(Lambda->getLambdaClass());
   if (!Outer) {
     const auto [Holder, Local] = inPlaceHolder(Lambda, Context);
     return Holder == EInPlaceHolder::Called ||
@@ -13302,6 +14922,19 @@ bool calledOnlyInPlace(const LambdaExpr *Lambda, ASTContext &Context,
   const CInPlaceOfFunction *Analysis =
       inPlaceAnalysisOf(Lambda, Outer, Context, Way);
   return Analysis && Analysis->InPlace.lookup(Lambda);
+}
+
+bool awaitedWhereCalled(const LambdaExpr *Lambda, ASTContext &Context) {
+  if (!Lambda)
+    return false;
+  // Decided with the closures in place, in the one fixpoint: called or given
+  // where the result is awaited, or a coroutine closure whose every name is.
+  const FunctionDecl *Outer = outermostFunction(Lambda->getLambdaClass());
+  if (!Outer)
+    return awaitedWhereMade(Lambda, Context).first;
+  const CInPlaceOfFunction *Analysis =
+      inPlaceAnalysisOf(Lambda, Outer, Context);
+  return Analysis && Analysis->Awaited.lookup(Lambda);
 }
 
 /// The local variable \p Made initializes, through what only makes or keeps
@@ -13338,7 +14971,7 @@ llvm::SmallVector<const VarDecl *, 2> closureHolders(const LambdaExpr *Lambda,
       Holders.push_back(Local);
   };
   Add(initializedLocal(Lambda, Context));
-  if (const FunctionDecl *Outer = outermostFunction(Lambda))
+  if (const FunctionDecl *Outer = outermostFunction(Lambda->getLambdaClass()))
     if (const CInPlaceOfFunction *Analysis =
             inPlaceAnalysisOf(Lambda, Outer, Context))
       if (const auto Found = Analysis->Holders.find(Lambda);
@@ -13492,6 +15125,63 @@ const CXXMethodDecl *inlinedOperator(const LambdaExpr *Lambda,
       }))
     return nullptr;
   return Operator;
+}
+
+const Stmt *writtenBody(const FunctionDecl *Operator) {
+  const Stmt *Body = Operator->getBody();
+  if (const auto *Coroutine = dyn_cast_or_null<CoroutineBodyStmt>(Body))
+    return Coroutine->getBody();
+  return Body;
+}
+
+bool evaluatedCalls(const FunctionDecl *Function, const Stmt *Initializer,
+                    ASTContext &Context,
+                    llvm::DenseSet<const CallExpr *> &Out) {
+  // (A body with an `@finally` has no graph of clang's own: graphOf.)
+  Stmt *Body =
+      const_cast<Stmt *>(Function ? writtenBody(Function) : Initializer);
+  const std::unique_ptr<CFG> Graph =
+      Body ? CFG::buildCFG(Function, Body, &Context, graphOptions(true))
+           : nullptr;
+  if (!Graph)
+    return false;
+  if (const auto *Constructor = dyn_cast_or_null<CXXConstructorDecl>(Function))
+    for (const CXXCtorInitializer *Each : Constructor->inits())
+      if (Each->isWritten())
+        evaluatedCalls(nullptr, Each->getInit(), Context, Out);
+  llvm::SmallVector<const CFGBlock *, 16> Work{&Graph->getEntry()};
+  llvm::BitVector Reached(Graph->getNumBlockIDs());
+  Reached.set(Graph->getEntry().getBlockID());
+  while (!Work.empty()) {
+    const CFGBlock *Block = Work.pop_back_val();
+    for (const CFGElement &Element : *Block)
+      if (const std::optional<CFGStmt> Evaluated = Element.getAs<CFGStmt>())
+        if (const auto *Call = dyn_cast<CallExpr>(Evaluated->getStmt()))
+          Out.insert(Call);
+    for (const CFGBlock::AdjacentBlock &Next : Block->succs())
+      if (const CFGBlock *To = Next.getReachableBlock();
+          To && !Reached.test(To->getBlockID())) {
+        Reached.set(To->getBlockID());
+        Work.push_back(To);
+      }
+  }
+  return true;
+}
+
+bool isCalledInPlace(const LambdaExpr *Lambda, ASTContext &Context) {
+  return Lambda && (inlinedOperator(Lambda, Context) ||
+                    splicedWhereCalled(Lambda->getLambdaClass(), Context));
+}
+
+llvm::SmallVector<const CXXMethodDecl *, 1>
+operatorsCalledInPlace(const LambdaExpr *Lambda, ASTContext &Context) {
+  llvm::SmallVector<const CXXMethodDecl *, 1> Operators;
+  if (const CXXMethodDecl *Operator = inlinedOperator(Lambda, Context))
+    Operators.push_back(Operator);
+  else if (splicedWhereCalled(Lambda->getLambdaClass(), Context))
+    return operatorsRun(Lambda,
+                        closureCalls(Lambda->getLambdaClass(), Context));
+  return Operators;
 }
 
 // The builtins builtinClassOf calls with a known meaning that give their

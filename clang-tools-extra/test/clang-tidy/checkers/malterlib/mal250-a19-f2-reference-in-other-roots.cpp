@@ -20,6 +20,7 @@ void r01() { int L = 0; int const *&r = g_p; auto l = [&] { r = &L; }; l(); } //
 // CHECK-MESSAGES: :[[@LINE-2]]:65: warning: 'g_p' is declared to point to what has static storage duration (DMibStaticStorage), but what is given to it here ma{{.*}}
 void r02() { int L = 0; int const *&r = g_p; auto l = [&r, &L] { r = &L; }; l(); } // B explicit capture
 // CHECK-MESSAGES: :[[@LINE-1]]:41: warning: 'g_p' is declared to point to what has static storage duration (DMibStaticStorage), but is changed or given here wh{{.*}}
+// CHECK-MESSAGES: :[[@LINE-2]]:70: warning: 'g_p' is declared to point to what has static storage duration (DMibStaticStorage), but what is given to it here may not; give it only what {{.*}}
 void r03() { int L = 0; int const *&r = g_p; fg_Call([&] { r = &L; }); } // B given to a call
 // CHECK-MESSAGES: :[[@LINE-1]]:41: warning: 'g_p' is declared to point to what has static storage duration (DMibStaticStorage), but is changed or given here wh{{.*}}
 // CHECK-MESSAGES: :[[@LINE-2]]:64: warning: 'g_p' is declared to point to what has static storage duration (DMibStaticStorage), but what is given to it here ma{{.*}}
@@ -31,8 +32,10 @@ void r05() { int L = 0; int const *&r = g_S.m_p; auto l = [&] { r = &L; }; l(); 
 // CHECK-MESSAGES: :[[@LINE-2]]:69: warning: 'm_p' is declared to point to what has static storage duration (DMibStaticStorage), but what is given to it here ma{{.*}}
 void r06(CS &_s) { int L = 0; int const *&r = _s.m_p; auto l = [&] { r = &L; }; l(); } // B member of a parameter's referent
 // CHECK-MESSAGES: :[[@LINE-1]]:47: warning: 'm_p' is declared to point to what has static storage duration (DMibStaticStorage), but is changed or given here wh{{.*}}
+// CHECK-MESSAGES: :[[@LINE-2]]:74: warning: 'm_p' is declared to point to what has static storage duration (DMibStaticStorage), but what is given to it here may not; give it only what {{.*}}
 void r07() { int L = 0; CS s; int const *&r = s.m_p; auto l = [&] { r = &L; }; l(); fg_Need(s.m_p); } // B member of a local
 // CHECK-MESSAGES: :[[@LINE-1]]:47: warning: 'm_p' is declared to point to what has static storage duration (DMibStaticStorage), but is changed or given here wh{{.*}}
+// CHECK-MESSAGES: :[[@LINE-2]]:73: warning: 'm_p' is declared to point to what has static storage duration (DMibStaticStorage), but what is given to it here may not; give it only what {{.*}}
 void r08() { int L = 0; int const *&r = g_p; auto l = [&] { int const **pp = &r; *pp = &L; }; l(); } // B
 // CHECK-MESSAGES: :[[@LINE-1]]:41: warning: 'g_p' is declared to point to what has static storage duration (DMibStaticStorage), but is changed or given here wh{{.*}}
 void r09() { int const *&r = g_p; auto l = [&] { return &r; }; *l() = nullptr; } // view returned (null, fine) - formation
@@ -43,6 +46,7 @@ void r11() { int L = 0; int const *&r = g_p; auto l = [&] { fg_Need(r); }; l(); 
 // CHECK-MESSAGES: :[[@LINE-1]]:41: warning: 'g_p' is declared to point to what has static storage duration (DMibStaticStorage), but is changed or given here wh{{.*}}
 void r12() { int L = 0; int const *&r = g_p; auto l = [&r] { return &r; }; *l() = &L; } // B
 // CHECK-MESSAGES: :[[@LINE-1]]:41: warning: 'g_p' is declared to point to what has static storage duration (DMibStaticStorage), but is changed or given here wh{{.*}}
+// CHECK-MESSAGES: :[[@LINE-2]]:83: warning: 'g_p' is declared to point to what has static storage duration (DMibStaticStorage), but what is given to it here may not; give it only what {{.*}}
 void r13() { int L = 0; int const *&r = g_p; auto l = [&]() mutable { r = &L; }; l(); } // B
 // CHECK-MESSAGES: :[[@LINE-1]]:41: warning: 'g_p' is declared to point to what has static storage duration (DMibStaticStorage), but is changed or given here wh{{.*}}
 // CHECK-MESSAGES: :[[@LINE-2]]:75: warning: 'g_p' is declared to point to what has static storage duration (DMibStaticStorage), but what is given to it here ma{{.*}}

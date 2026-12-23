@@ -198,8 +198,7 @@ void c14(CS const &_p) { auto fA = [&]() -> int { return _p.m_p ? 1 : 0; }; auto
 // CHECK-MESSAGES-KEPT: :[[@LINE-1]]:37: warning: '_p' is given by reference to const{{.*}}is kept here{{.*}}
 // CHECK-MESSAGES-KEPT: :[[@LINE-2]]:88: warning: 'fA' ends with its scope, but a view of it{{.*}}
 int c15(CS const &_p) { auto fA = [&]() -> int { return _p.m_p ? 1 : 0; }; auto fB = [fA]() -> int { return fA(); }; return fB(); } // C copied into a closure that is only called
-int c16(CS const &_p) { auto fA = [&]() -> int { return _p.m_p ? 1 : 0; }; auto fB = [fC = fA]() -> int { return fC(); }; return fB(); } // W an init capture is a new variable, not followed
-// CHECK-MESSAGES-KEPT: :[[@LINE-1]]:36: warning: '_p' is given by reference to const{{.*}}is kept here{{.*}}
+int c16(CS const &_p) { auto fA = [&]() -> int { return _p.m_p ? 1 : 0; }; auto fB = [fC = fA]() -> int { return fC(); }; return fB(); } // C an init capture is a new variable, not followed
 int c17(CS const &_p) { auto fA = [&]() -> int { return _p.m_p ? 1 : 0; }; auto fB = [&](auto _x) -> int { return fA() + _x; }; return fB(1); } // C called from a generic closure's specialization
 int c18(CS const &_p) { auto fRec = [&](this auto &&_fSelf, CS const *_pC, int _n) -> int { auto fGet = [&]() -> int { return _pC->m_p ? 1 : 0; }; return _n ? _fSelf(_pC, _n - 1) : fGet(); }; return fRec(&_p, 3); } // C deducing this, held in a local and only called
 void c19(CS const &_p) { auto fRec = [&](this auto &&_fSelf, int _n) -> int { if (_n) fg_KeepFunction(_fSelf); return _p.m_p ? 1 : 0; }; fRec(3); } // W it gives itself away

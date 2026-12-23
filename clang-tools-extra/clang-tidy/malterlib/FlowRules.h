@@ -656,6 +656,13 @@ struct CRowFinding {
   /// Of it too: what ends is a temporary (Declared null: with its full
   /// expression; else with the variable Declared that extends it).
   bool bTemporary = false;
+  /// Of KeptConstParameters' local lifetime: the local is the closure's own
+  /// copy of Declared, which ends with the closure.
+  bool bClosureCopy = false;
+  /// What the root is of.
+  const Decl *Root = nullptr;
+  /// The call of a closure lowered where it runs in whose run it was found.
+  const Expr *Run = nullptr;
   /// One defect, one report (the ninth review's message 7): of a removal,
   /// the local the removed object is reached through (its pointer loaded),
   /// and the expression giving the removed operand; of a hand-out, the local

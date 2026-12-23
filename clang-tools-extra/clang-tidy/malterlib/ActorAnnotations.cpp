@@ -1069,6 +1069,34 @@ bool resultRefersToParameter(const FunctionDecl *Function,
           returnsPartOfParameter(Function, iParameter));
 }
 
+bool onlyGivenBack(const FunctionDecl *Function, unsigned iParameter) {
+  if (!resultRefersToParameter(Function, iParameter) ||
+      keepsArgument(Function, iParameter) || keepsGivenFunction(Function) ||
+      runsGivenFunction(Function))
+    return false;
+  unsigned iOf = iParameter;
+  const FunctionDecl *Of = Function->getCanonicalDecl();
+  for (int Depth = 0; Of; ++Depth) {
+    if (Depth == 8)
+      return false;
+    for (const FunctionDecl *Redeclaration : Of->redecls())
+      if (const ParmVarDecl *Parameter = parameterAt(Redeclaration, iOf))
+        for (const auto *Each : Parameter->specific_attrs<AnnotateAttr>())
+          if (Each->getAnnotation() != AnnotationReturnsPart &&
+              Each->getAnnotation() != AnnotationForwardsArgument &&
+              Each->getAnnotation() != AnnotationRunsGivenFunctionInPlace)
+            return false;
+    const FunctionDecl *Pattern = Of->getTemplateInstantiationPattern();
+    const std::optional<unsigned> iPatterned =
+        Pattern && Pattern != Of
+            ? parameterIndexIn(Pattern, patternParameterOf(Of, iOf))
+            : std::nullopt;
+    Of = iPatterned ? Pattern->getCanonicalDecl() : nullptr;
+    iOf = iPatterned.value_or(0);
+  }
+  return true;
+}
+
 bool keepsCopyOfArgument(const FunctionDecl *Function, unsigned iParameter) {
   return Function && !isLambdaFunction(Function) &&
          firstDeclarationParameterFact(Function, iParameter,
@@ -1102,6 +1130,13 @@ bool runsBeforeCompletionParameter(const FunctionDecl *Function,
                        AnnotationRunsGivenFunctionBeforeCompletion);
 }
 
+bool returnsGivenResultParameter(const FunctionDecl *Function,
+                                 unsigned iParameter) {
+  return Function && !isLambdaFunction(Function) &&
+         parameterFact(Function, iParameter,
+                       AnnotationReturnsGivenFunctionResult);
+}
+
 bool runsToCompletionParameter(const FunctionDecl *Function,
                                unsigned iParameter) {
   return Function && !isLambdaFunction(Function) &&
@@ -1129,6 +1164,21 @@ bool runsInPlaceParameter(const FunctionDecl *Function, unsigned iParameter) {
     if (firstDeclarationParameterFact(Function, i, AnnotationKeepsGivenFunction))
       return false;
   return !mayBeCoroutine(Function);
+}
+
+bool givenFunctionRunsArgumentParameter(const FunctionDecl *Function,
+                                        unsigned iParameter) {
+  return Function && !isLambdaFunction(Function) &&
+         firstDeclarationParameterFact(
+             Function, iParameter, AnnotationGivenFunctionRunsArgumentInPlace);
+}
+
+bool runsHeldFunctionsParameter(const FunctionDecl *Function,
+                                unsigned iParameter) {
+  return Function && !isLambdaFunction(Function) &&
+         firstDeclarationParameterFact(Function, iParameter,
+                                       AnnotationRunsHeldFunctionsInPlace) &&
+         !mayBeCoroutine(Function);
 }
 
 /// The `DMibReturnsPart` annotation of \p Function itself, as the

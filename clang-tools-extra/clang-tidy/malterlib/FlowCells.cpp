@@ -799,9 +799,7 @@ void CCellPass::objects() {
         continue;
       Type = Declared->getType();
       if (const auto *Parameter = dyn_cast<ParmVarDecl>(Declared))
-        bParameter =
-            IR.Owner && Parameter->getDeclContext() ==
-                            dyn_cast<DeclContext>(const_cast<Decl *>(IR.Owner));
+        bParameter = IR.hasParameter(Parameter);
     } else
       Type = Place.Type;
     bool bTooDeep = false;

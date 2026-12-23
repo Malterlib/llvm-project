@@ -903,13 +903,25 @@ public:
                 std::function<void(const CRowFinding &)> Report,
                 CCaptureCredits *Credits)
       : Rows(Rows), Solver(Solver), IR(Solver.ir()), Context(Context),
-        Types(Types), Report(std::move(Report)), Credits(Credits) {
+        Types(Types),
+        Report([Given = std::move(Report),
+                Root = Solver.ir().Owner](const CRowFinding &Finding) {
+          CRowFinding Rooted = Finding;
+          Rooted.Root = Root;
+          Given(Rooted);
+        }),
+        Credits(Credits) {
+    llvm::SmallVector<std::pair<unsigned, unsigned>, 4> Returned;
     for (unsigned Block = 0; Block < IR.Blocks.size(); ++Block)
       for (unsigned Index = 0; Index < IR.Blocks[Block].Instructions.size();
            ++Index) {
         const CInstruction &Each = IR.Blocks[Block].Instructions[Index];
         if (Each.Result)
           Definitions[Each.Result].push_back({Block, Index});
+        if (Each.Result && Each.Op == EOp::Move && Each.Operands.size() == 1 &&
+            Each.Operands[0].Kind == EOperand::Register &&
+            isa_and_nonnull<ReturnStmt>(Each.Source))
+          Returned.push_back({Each.Result, Each.Operands[0].Id});
         if (Each.Op == EOp::Load && Each.Target.Kind == EOperand::Place)
           TemporaryLoaded.insert(Each.Target.Id);
         if (Each.Op == EOp::Store && !Each.Operands.empty())
@@ -984,7 +996,9 @@ public:
                awaitedAtScopeEnd(lambdaOfClosure(Class, Context), Context));
           if (!bAwaited &&
               !(Operator && !bCoroutine &&
-                (closureInPlace(Class, Context) ||
+                ((closureInPlace(Class, Context) &&
+                  !endsAfterItsContainer(lambdaOfClosure(Class, Context),
+                                         Context)) ||
                  runsAtScopeEnd(lambdaOfClosure(Class, Context), Context) ||
                  keptByLocalObject(lambdaOfClosure(Class, Context), Context) ||
                  keptByEndingLocals(lambdaOfClosure(Class, Context), Context) ||
@@ -1023,6 +1037,17 @@ public:
              Each.Operands[0].Kind == EOperand::Place))
           Writes[Each.Operands[0].Id].push_back(&Each);
       }
+    // (What a body lowered here returns, where there is one return, is what it
+    // was made of: the register is another name of it.)
+    for (const auto &[Result, Given] : Returned)
+      RunResults.insert(Result);
+    for (const auto &[Result, Given] : Returned)
+      if (const auto Of = Definitions.find(Given);
+          Of != Definitions.end() && Of->second.size() == 1 &&
+          Definitions[Result].size() == 1)
+        Definitions[Result] =
+            llvm::SmallVector<std::pair<unsigned, unsigned>, 1>(
+                Definitions.find(Given)->second);
     // A place moved into a register (a glvalue conditional's arm): its
     // address leaves where the register goes other than to a load, followed
     // through further moves (a store through it, an argument, a field of it
@@ -1311,6 +1336,12 @@ private:
     return Solver.hasItsValue(S, Place);
   }
   llvm::SmallVector<unsigned, 4> *ItsValueAsked = nullptr;
+  /// The registers that hold what a body lowered here returns, and whether the
+  /// part proof asks of what came through one (partProven).
+  llvm::DenseSet<unsigned> RunResults;
+  bool bThroughRun = false;
+  /// Whether a source of PartFunction is given as const.
+  bool partSourceConst() const;
   /// The instructions defining each register.
   llvm::DenseMap<unsigned, llvm::SmallVector<std::pair<unsigned, unsigned>, 1>>
       Definitions;
@@ -1572,9 +1603,15 @@ private:
   };
   void reachingIndex();
   bool bReachingIndex = false;
-  llvm::DenseMap<unsigned, llvm::SmallVector<CReachingStore, 2>> ReachingStoresOf;
-  std::vector<llvm::SmallVector<std::pair<unsigned, bool>, 2>> ReachingPredecessors;
+  llvm::DenseMap<unsigned, llvm::SmallVector<CReachingStore, 2>>
+      ReachingStoresOf;
+  std::vector<llvm::SmallVector<std::pair<unsigned, bool>, 2>>
+      ReachingPredecessors;
   std::vector<bool> ReachingReached;
+  /// Of each block, the last question of reachingIn that searched it and the
+  /// last one with a store in it.
+  std::vector<unsigned> ReachingSearched, ReachingStored;
+  unsigned nReachingAsked = 0;
   llvm::DenseSet<unsigned> UntrackedPlaces;
   llvm::DenseSet<unsigned> BoundPlaces;
   /// The reaching search over \p Stores (one place's, in block and
@@ -1730,14 +1767,18 @@ private:
   /// The local \p Place is proven by all its stores, by partProven.
   bool partLocal(unsigned Place);
   /// Of each mode (bReachableMode).
-  std::optional<llvm::DenseSet<unsigned>> PartLocals[16];
+  std::optional<llvm::DenseSet<unsigned>> PartLocals[32];
   const llvm::DenseSet<unsigned> *AssumedPartLocals = nullptr;
+  bool bAssumedThroughRun = false;
   /// \p Operand may point to a whole object, not into an array (through
   /// every spelling the lowering normalizes): `this`, the address of a
   /// variable or of a member that isn't an array, `&*` of one, any arm of a
   /// conditional (a comma, a statement expression, a lambda called in place)
   /// that is one, a conversion to a base or adding const of one, a local or a
   /// temporary a reference extends holding one or whose values can't be told.
+  /// Whether the root's caller, or what runs a closure lowered here with values
+  /// that aren't told, gives \p Variable its value.
+  bool givenByCaller(const VarDecl *Variable) const;
   bool partWhole(const COperand &Operand, llvm::DenseSet<unsigned> &Seen);
   /// \p Operand, a pointer a step by a number is applied to, may be null
   /// there: null; any arm of a conditional (a comma, a statement expression,
@@ -1934,6 +1975,9 @@ private:
     /// Every use is let go (a by-reference capture followed in the root of a
     /// closure that is a coroutine).
     bool bLetGo = false;
+    /// The parameter is a pointer to a function object: what it points to is
+    /// the callable.
+    bool bPointsToCallable = false;
     /// The temporaries a listed callee gives the callable back in.
     llvm::DenseSet<unsigned> GivenBack;
     llvm::DenseMap<unsigned, EKept> Registers;
@@ -2346,7 +2390,7 @@ private:
               unsigned iOperand, const NamedDecl *Declared,
               std::optional<EAnnotation> Rule = std::nullopt,
               const NamedDecl *Holder = nullptr, bool bLocalView = false,
-              bool bTemporary = false);
+              bool bTemporary = false, bool bClosureCopy = false);
   /// An object as the IR reaches it, for the rows of DMibActorEntryCleared: a
   /// static place's root, then its steps and the operations on registers
   /// that reach it from there (`field`, `base`, constant `elem`, `deref`,
@@ -2592,6 +2636,8 @@ private:
   /// Each finding once: the instruction's site, the operand, the
   /// declaration.
   llvm::DenseSet<std::tuple<unsigned, unsigned, unsigned, const void *>> Done;
+  /// How many times report was asked, also again for what it reported.
+  unsigned nReports = 0;
   unsigned CurrentBlock = 0;
   unsigned CurrentIndex = 0;
   /// The registers a `default` defines, and the addresses taken of them.
@@ -3100,7 +3146,50 @@ public:
   /// The variable a closure in place of this body, or the one this root is of,
   /// holds its own copy of at \p Place (a by-copy or init capture), or null:
   /// that copy ends with the closure.
-  const VarDecl *closureCopyAt(unsigned Place) const;
+  /// Where in the IR each object ends, also by an exception, and the places of
+  /// each local, one of each run it is of (endsIndex).
+  using CPosition = std::pair<unsigned, unsigned>;
+  bool bEndsIndexed = false;
+  llvm::DenseMap<unsigned, llvm::SmallVector<CPosition, 2>> LeftAt;
+  llvm::DenseMap<const Decl *, llvm::SmallVector<unsigned, 1>> LocalPlacesOf;
+  llvm::DenseMap<const Stmt *, llvm::SmallVector<unsigned, 1>> ClosureObjects;
+  /// Where a run of a closure that a function it is given to runs ends.
+  llvm::SmallVector<CPosition, 2> RunEnds;
+  void endsIndex();
+  /// Whether \p Instruction gives a place back the pointer that was read out of
+  /// it, saved in a local meanwhile: it holds nothing it didn't hold.
+  bool givenBackItsOwn(const CInstruction &Instruction);
+  /// Whether the way of an exception to the block \p To leaves the run \p Run
+  /// for a handler around it.
+  bool leavesRun(unsigned To, unsigned Run) const;
+  /// Whether \p Left and \p Right are the same object's place.
+  bool samePlace(const COperand &Left, const COperand &Right,
+                 unsigned Depth) const;
+  /// Whether what \p Instruction is given comes from a call that doesn't
+  /// declare what its result refers to.
+  bool givenUndeclared(const CInstruction &Instruction) const;
+  /// The run of a closure lowered here that the context \p Within is in, or 0.
+  unsigned runAt(unsigned Within) const;
+  /// The call that run is of, where \p Instruction is in one; else null.
+  const Expr *runCall(const CInstruction &Instruction) const {
+    const unsigned Run = runAt(Instruction.Context);
+    return Run ? dyn_cast_or_null<Expr>(IR.Contexts[Run].Anchor) : nullptr;
+  }
+  /// Judges what a closure lowered here returns: nothing of its own variables,
+  /// which end with the run.
+  void closureReturns(const CInstruction &Instruction, CState &S);
+  /// The variable of the run \p Run that the place \p Id is of or a part of,
+  /// where a return of it is judged (closureReturns); else null.
+  const VarDecl *judgedAtReturn(unsigned Id, unsigned Run) const;
+  /// THE question of every lifetime of what is made here (3.3.6b, 7.5.2):
+  /// whether the local \p Holder, given a pointer to the place \p Viewed by the
+  /// instruction the check is at, can be read with it after that ended: it is
+  /// of a scope around the place's, and on some way to where the lowered form
+  /// ends the place it isn't given another value. Of every kind of place the
+  /// lowering makes; one whose end isn't told, by the scopes alone.
+  bool readAfterEnd(const VarDecl *Holder, unsigned Viewed);
+  const VarDecl *closureCopyAt(unsigned Place,
+                               const LambdaExpr **pClosure = nullptr) const;
   /// Of KeptConstParameters' local lifetime: where what is stored into (or
   /// kept by an object at) a place is held.
   struct CHolders {
@@ -3372,7 +3461,8 @@ void CVerification::report(CRowFinding::EKind Kind,
                            const NamedDecl *Declared,
                            std::optional<EAnnotation> Rule,
                            const NamedDecl *Holder, bool bLocalView,
-                           bool bTemporary) {
+                           bool bTemporary, bool bClosureCopy) {
+  ++nReports;
   // Of a coroutine's copy of a parameter, the parameter.
   Declared = dyn_cast_or_null<NamedDecl>(declaredAs(Declared));
   if (!Done.insert({CurrentBlock, CurrentIndex, iOperand, Declared}).second)
@@ -3396,6 +3486,8 @@ void CVerification::report(CRowFinding::EKind Kind,
   Finding.Holder = Holder;
   Finding.bLocalView = bLocalView;
   Finding.bTemporary = bTemporary;
+  Finding.bClosureCopy = bClosureCopy;
+  Finding.Run = runCall(Instruction);
   Report(Finding);
 }
 
@@ -5336,6 +5428,103 @@ static const Stmt *localScope(const VarDecl *Variable, ASTContext &Context) {
   return nullptr;
 }
 
+/// Whether the constructor \p Constructor runs no written code (R148): a
+/// trivial one, or one the compiler makes, whose bases and members are made so
+/// too, with no default member initializer that calls anything.
+static bool runsNoWrittenCode(const CXXConstructorDecl *Constructor,
+                              unsigned Depth = 0) {
+  if (!Constructor || Depth > 16)
+    return false;
+  if (Constructor->isTrivial())
+    return true;
+  if (Constructor->isUserProvided() || Constructor->isInheritingConstructor() ||
+      !Constructor->doesThisDeclarationHaveABody())
+    return false;
+  for (const CXXCtorInitializer *Each : Constructor->inits()) {
+    llvm::SmallVector<const Stmt *, 16> Work{Each->getInit()};
+    while (!Work.empty()) {
+      const Stmt *At = Work.pop_back_val();
+      if (!At)
+        continue;
+      if (const auto *Default = dyn_cast<CXXDefaultInitExpr>(At)) {
+        Work.push_back(Default->getExpr());
+        continue;
+      }
+      if (isa<CallExpr, CXXNewExpr, CXXDeleteExpr, CXXInheritedCtorInitExpr>(
+              At))
+        return false;
+      if (const auto *Made = dyn_cast<CXXConstructExpr>(At);
+          Made && !runsNoWrittenCode(Made->getConstructor(), Depth + 1))
+        return false;
+      // (A closure made runs nothing of its body.)
+      if (const auto *Lambda = dyn_cast<LambdaExpr>(At)) {
+        Work.append(Lambda->capture_init_begin(), Lambda->capture_init_end());
+        continue;
+      }
+      for (const Stmt *Child : childrenOnce(At))
+        Work.push_back(Child);
+    }
+  }
+  return true;
+}
+
+/// Whether the object \p Made makes, a temporary, is kept as a variable's: that
+/// variable, through what only makes or converts the object.
+static const VarDecl *variableMadeOf(const Expr *Made, ASTContext &Context) {
+  TraversalKindScope AsIs(Context, TK_AsIs);
+  DynTypedNode Node = DynTypedNode::create(*Made);
+  for (int Depth = 0; Depth < 16; ++Depth) {
+    if (const auto *Temporary = Node.get<MaterializeTemporaryExpr>())
+      if (const auto *Extending =
+              dyn_cast_or_null<VarDecl>(Temporary->getExtendingDecl()))
+        return Extending;
+    const auto Parents = parentsOf(Context, Node);
+    if (Parents.empty())
+      return nullptr;
+    if (const auto *Variable = Parents[0].get<VarDecl>())
+      return Variable->getType()->isReferenceType() ? nullptr : Variable;
+    const auto *Above = Parents[0].get<Expr>();
+    if (!Above || !isa<ExprWithCleanups, CXXConstructExpr,
+                       MaterializeTemporaryExpr, ImplicitCastExpr, ParenExpr,
+                       CXXBindTemporaryExpr, CXXFunctionalCastExpr>(Above))
+      return nullptr;
+    Node = Parents[0];
+  }
+  return nullptr;
+}
+
+static bool outlivesLocal(const VarDecl *Holder, const VarDecl *Viewed,
+                          ASTContext &Context);
+
+/// Whether \p Holder is declared in the body of the closure \p Closure.
+static bool declaredWithin(const VarDecl *Holder,
+                           const CXXRecordDecl *Closure) {
+  // (An init capture is the closure object's, across its runs.)
+  if (Holder->isInitCapture())
+    if (const auto *Of = dyn_cast<CXXMethodDecl>(Holder->getDeclContext());
+        Of && Of->getParent() == Closure)
+      return false;
+  const CXXMethodDecl *Operator = Closure->getLambdaCallOperator();
+  for (const DeclContext *Each = Holder->getDeclContext(); Each;
+       Each = Each->getParent())
+    if (const auto *Method = dyn_cast<CXXMethodDecl>(Each);
+        Method && Operator && Method->getParent() == Closure)
+      return true;
+  return false;
+}
+
+/// Whether the local \p Holder can be read after a copy the closure \p Lambda
+/// captures ended, which is where the closure object does: the variable it is,
+/// or the full expression.
+static bool outlivesCopy(const VarDecl *Holder, const LambdaExpr *Lambda,
+                         ASTContext &Context) {
+  if (!Holder || declaredWithin(Holder, Lambda->getLambdaClass()))
+    return false;
+  const VarDecl *Object = variableMadeOf(Lambda, Context);
+  return !Object ||
+         (Holder != Object && outlivesLocal(Holder, Object, Context));
+}
+
 /// Whether the local \p Holder of the same function can be read after the
 /// local \p Viewed ended: it is declared in a scope that encloses
 /// \p Viewed's (a parameter by value encloses every local of its body). Declared in the
@@ -5345,16 +5534,34 @@ static bool outlivesLocal(const VarDecl *Holder, const VarDecl *Viewed,
                           ASTContext &Context) {
   if (!Holder || !Viewed || Holder == Viewed)
     return false;
-  // (A closure's parameter ends with its call: before what is declared around
-  // the closure. One by reference is the caller's object.)
-  auto EndsBefore = [](const VarDecl *Parameter, const VarDecl *Other) {
-    return !Parameter->getType()->isReferenceType() &&
-           !Parameter->getDeclContext()->Encloses(Other->getDeclContext());
-  };
-  if (isa<ParmVarDecl>(Viewed))
-    return EndsBefore(Viewed, Holder);
-  if (isa<ParmVarDecl>(Holder))
-    return !EndsBefore(Holder, Viewed);
+  // (A parameter ends with its function: of a closure with each run, before
+  // what is declared around its body.)
+  if (isa<ParmVarDecl>(Viewed)) {
+    const auto *Of = dyn_cast<CXXMethodDecl>(Viewed->getDeclContext());
+    return Of && Of->getParent()->isLambda() &&
+           !declaredWithin(Holder, Of->getParent());
+  }
+  // (An init capture is part of the closure object: it ends with that.)
+  if (Holder->isInitCapture()) {
+    const auto *Lambda =
+        dyn_cast_or_null<LambdaExpr>(localScope(Holder, Context));
+    const VarDecl *Object = Lambda ? variableMadeOf(Lambda, Context) : nullptr;
+    // (One without a name is made once where it is written, and each of its
+    // runs ends before it.)
+    return Object ? outlivesLocal(Object, Viewed, Context)
+                  : Lambda && declaredWithin(Viewed, Lambda->getLambdaClass());
+  }
+  if (Viewed->isInitCapture())
+    if (const auto *Lambda =
+            dyn_cast_or_null<LambdaExpr>(localScope(Viewed, Context)))
+      return outlivesCopy(Holder, Lambda, Context);
+  // (A parameter encloses the locals of its own function; one of a closure ends
+  // when that call returns, before a local of the body that calls it.)
+  if (isa<ParmVarDecl>(Holder)) {
+    const auto *Of = dyn_cast<FunctionDecl>(Holder->getDeclContext());
+    return !Of || !isLambdaFunction(Of) ||
+           Of->Encloses(Viewed->getDeclContext());
+  }
   const Stmt *Outer = localScope(Holder, Context);
   const Stmt *Inner = localScope(Viewed, Context);
   if (!Outer || !Inner || Outer == Inner)
@@ -5382,6 +5589,30 @@ static bool outlivesLocal(const VarDecl *Holder, const VarDecl *Viewed,
     if (At == Outer)
       return true;
     Parents = parentsOf(Context, *At);
+  }
+  return false;
+}
+
+/// Whether the local \p Holder can be read after the temporary \p Made makes
+/// ended: it isn't kept as a variable's, and \p Holder is no local of a closure
+/// written in the same full expression.
+static bool outlivesTemporary(const VarDecl *Holder, const Expr *Made,
+                              ASTContext &Context) {
+  if (!Holder->hasLocalStorage() || Holder->getType()->isReferenceType() ||
+      variableMadeOf(Made, Context))
+    return false;
+  TraversalKindScope AsIs(Context, TK_AsIs);
+  DynTypedNode Node = DynTypedNode::create(*Made);
+  for (int Depth = 0; Depth < 256; ++Depth) {
+    const auto Parents = parentsOf(Context, Node);
+    if (Parents.empty())
+      return false;
+    if (const auto *Lambda = Parents[0].get<LambdaExpr>())
+      return !declaredWithin(Holder, Lambda->getLambdaClass()) ||
+             llvm::is_contained(Lambda->capture_inits(), Node.get<Expr>());
+    if (!Parents[0].get<Expr>())
+      return true;
+    Node = Parents[0];
   }
   return false;
 }
@@ -5805,7 +6036,7 @@ static bool ownershipLeaves(const VarDecl *Owner, ASTContext &Context,
   case EOwnerKind::Weak:
     return false;
   }
-  COwnershipLeaves &Known = astCache<COwnershipLeaves>(Context);
+  COwnershipLeaves &Known = bodyCache<COwnershipLeaves>(Context);
   auto &Cache = bThroughCopies ? Known.Of : Known.WithoutCopies;
   auto [It, bNew] = Cache.try_emplace(Owner, false);
   if (!bNew)
@@ -5955,8 +6186,8 @@ static bool ownershipLeaves(const VarDecl *Owner, ASTContext &Context,
     if (bLeaves)
       break;
   }
-  (bThroughCopies ? astCache<COwnershipLeaves>(Context).Of
-                  : astCache<COwnershipLeaves>(Context).WithoutCopies)[Owner] =
+  (bThroughCopies ? bodyCache<COwnershipLeaves>(Context).Of
+                  : bodyCache<COwnershipLeaves>(Context).WithoutCopies)[Owner] =
       bLeaves;
   return bLeaves;
 }
@@ -6206,14 +6437,29 @@ static bool loweredWithin(const VarDecl *Local, const Decl *Owner) {
     Each = Method->getParent()->getDeclContext();
     if (dyn_cast_or_null<Decl>(Each) == Owner)
       return true;
+    // (A default member initializer, which each constructor runs.)
+    if (const auto *Constructor = dyn_cast_or_null<CXXConstructorDecl>(Owner);
+        Constructor && Each && Each->isRecord() &&
+        Constructor->getParent()->Equals(Each))
+      return true;
   }
   return false;
 }
 
-const VarDecl *CVerification::closureCopyAt(unsigned Place) const {
+const VarDecl *CVerification::closureCopyAt(unsigned Place,
+                                            const LambdaExpr **pClosure) const {
   if (!partOfItsRoot(Solver, Place, 0, Context))
     return nullptr;
   const CPlace &At = Solver.place(Place);
+  // (Of one lowered here, a variable of its own: ownCapture.)
+  if (At.Root == ERoot::Local && At.Context &&
+      At.Context < IR.Contexts.size() &&
+      IR.Contexts[At.Context].Kind == EContext::Binding &&
+      isa_and_nonnull<LambdaExpr>(IR.Contexts[At.Context].Anchor)) {
+    if (pClosure)
+      *pClosure = cast<LambdaExpr>(IR.Contexts[At.Context].Anchor);
+    return dyn_cast_or_null<VarDecl>(At.anchorDecl());
+  }
   const auto *Field =
       !At.Path.empty() && At.Path.front().Kind == EStep::Field &&
               (At.Root == ERoot::Temporary || At.Root == ERoot::Local ||
@@ -6226,6 +6472,8 @@ const VarDecl *CVerification::closureCopyAt(unsigned Place) const {
   // (One that leaves is judged where it is made.)
   if (!Closure || !Closure->isLambda() || !closureInPlace(Closure, Context))
     return nullptr;
+  if (pClosure)
+    *pClosure = lambdaOfClosure(Closure, Context);
   return dyn_cast_or_null<VarDecl>(localCapturedVariable(Field));
 }
 
@@ -7085,6 +7333,7 @@ void CVerification::constParameterKept(const CInstruction &Instruction,
 void CVerification::judgeKept(const CInstruction &Instruction,
                               unsigned iOperand, CState &S,
                               const CValue &Own) {
+  const unsigned nReportsBefore = nReports;
   // Kept by a store or returned (else given to a keeping parameter, or what
   // can't be told).
   bool bStored = false;
@@ -7195,6 +7444,8 @@ void CVerification::judgeKept(const CInstruction &Instruction,
                                 ? nullptr
                                 : Instruction.OperandSources[0]))
       return;
+    if (givenBackItsOwn(Instruction))
+      return;
     break;
   }
   // Returned by reference or pointer: the caller can keep it.
@@ -7265,14 +7516,16 @@ void CVerification::judgeKept(const CInstruction &Instruction,
             ? !(bByValueResult && resultDesignatesObject(Callee))
             : iOperand < Offset || iOperand - Offset >= Callee->getNumParams())
       return;
-    // A free function (no object) whose parameter is declared to keep what it
-    // is given and that returns an object by value that can hold a view (a
-    // filter closure made of what it is given): the result keeps it, where the
+    // A function without an object that can keep it (a free one, one called on
+    // an object of an empty class: resultKeepsForCallee) whose parameter is
+    // declared to keep what it is given and that returns an object by value
+    // that can hold a view (a filter closure made of what it is given): the
+    // result keeps it, where the
     // result is a temporary the same full expression consumes (given to a
     // parameter that runs it in place, or discarded: nothing outlives the
     // expression); anywhere else a keeping free function keeps it beyond.
     const bool bResultKeeps =
-        bByValueResult && !bObjectOperand && !Method &&
+        bByValueResult && !bObjectOperand && resultKeepsForCallee(Callee) &&
         keepsArgument(Callee, iOperand - Offset) &&
         canReferBack(Callee->getReturnType().getNonReferenceType(), Context) &&
         isa_and_nonnull<CallExpr>(Instruction.Source) &&
@@ -7447,12 +7700,42 @@ void CVerification::judgeKept(const CInstruction &Instruction,
   // (Unfollowed).
   const auto *Owner = dyn_cast_or_null<FunctionDecl>(IR.Owner);
   // What a parameter declared DMibStaticStorage designates has static storage
-  // and never ends: wherever it is kept, or returned, it is no lifetime
-  // question (callers give it what is static). Of an array of pointers
-  // declared so, that is what its elements point to, not the array.
-  auto Kept = [&](const ParmVarDecl *Parameter, unsigned At) {
-    // (Held by the function's own storage only: still the call's.)
-    if (bOwnHolders || Judged == EJudged::Elsewhere)
+  // and never ends: kept by a member or variable declared so, or returned
+  // from a function whose result is declared so, it is no lifetime question
+  // (callers give it what is static; what is kept is that again).
+  auto KeptAsStatic = [&](const ParmVarDecl *Parameter) {
+    if (!staticStorageOfDeclaration(Parameter))
+      return false;
+    if (bReturned)
+      return Owner && staticStorageOfDeclaration(Owner);
+    if (!bStored)
+      return false;
+    // The member it is stored into, named by a place, or by a member step on
+    // an object a pointer designates (`pPreBlock->m_pFile = _pFile`): any
+    // object's, the member's own declaration deciding.
+    if (Instruction.Target.Kind == EOperand::Register) {
+      const CInstruction *Member = definition(Instruction.Target);
+      return Member && Member->Op == EOp::Field &&
+             staticStorageOfDeclaration(Member->Declaration);
+    }
+    if (Instruction.Target.Kind != EOperand::Place ||
+        Instruction.Target.Id >= IR.Places.size())
+      return false;
+    const CPlace &Into = Solver.place(Instruction.Target.Id);
+    const Decl *Held = Into.Path.empty() ? Into.anchorDecl() : nullptr;
+    if (!Into.Path.empty() && Into.Path.back().Kind == EStep::Field)
+      Held = Into.Path.back().Declaration;
+    return Held && staticStorageOfDeclaration(Held);
+  };
+  // (\p Slot: the parameter's own, when it is a pointer.)
+  auto Kept = [&](const ParmVarDecl *Parameter, unsigned At,
+                  std::optional<unsigned> Slot = std::nullopt) {
+    // (Held by the function's own storage only: still the call's; of a closure
+    // lowered here, the run's.)
+    if (bOwnHolders && (!Slot || !Solver.place(*Slot).Context ||
+                        llvm::none_of(Holders.Locals, [&](const VarDecl *Each) {
+                          return readAfterEnd(Each, *Slot);
+                        })))
       return;
     if (staticStorageOfDeclaration(Parameter))
       return;
@@ -7487,14 +7770,13 @@ void CVerification::judgeKept(const CInstruction &Instruction,
       const auto *Parameter = dyn_cast_or_null<ParmVarDecl>(
           declaredAs(Slot.anchorDecl()));
       if (Slot.Root == ERoot::Local && Slot.Path.empty() && Parameter &&
-          Parameter->getType()->isPointerType() &&
-          dyn_cast<Decl>(Parameter->getDeclContext()) == IR.Owner &&
+          Parameter->getType()->isPointerType() && IR.hasParameter(Parameter) &&
           carries(Parameter, EAnnotation::KeepsArgument) &&
           llvm::none_of(Stores, [&](const CInstruction *Store) {
             return Store->Target.Kind == EOperand::Place &&
                    Store->Target.Id == Made->Target.Id;
           }))
-        Kept(Parameter, iOperand);
+        Kept(Parameter, iOperand, Made->Target.Id);
       break;
     }
   }
@@ -7539,7 +7821,7 @@ void CVerification::judgeKept(const CInstruction &Instruction,
       if (const auto *Pointer =
               dyn_cast_or_null<ParmVarDecl>(declaredAs(Place.anchorDecl()));
           Pointer && Pointer->getType()->isPointerType() &&
-          dyn_cast<Decl>(Pointer->getDeclContext()) == IR.Owner &&
+          IR.hasParameter(Pointer) &&
           carries(Pointer, EAnnotation::KeepsArgument)) {
         Kept(Pointer, iOperand < Instruction.Operands.size() ? iOperand : ~0u);
         continue;
@@ -7554,7 +7836,7 @@ void CVerification::judgeKept(const CInstruction &Instruction,
       while (Solver.parentOf(static_cast<unsigned>(Slot)) >= 0)
         Slot = Solver.parentOf(static_cast<unsigned>(Slot));
       if (Pointer && Pointer->getType()->isPointerType() &&
-          dyn_cast<Decl>(Pointer->getDeclContext()) == IR.Owner &&
+          IR.hasParameter(Pointer) &&
           carries(Pointer, EAnnotation::KeepsArgument) &&
           partOfItsRoot(Solver, Target.id(), 1, Context) &&
           llvm::none_of(Stores, [&](const CInstruction *Store) {
@@ -7578,8 +7860,21 @@ void CVerification::judgeKept(const CInstruction &Instruction,
                 : 0,
             Context))
       continue;
-    if (Parameter &&
-        dyn_cast<Decl>(Parameter->getDeclContext()) == IR.Owner &&
+    // (What a run of a closure lowered here is lent, for that run alone, is
+    // kept by a local that can be read after it.)
+    if (Parameter && Place.Context && bOwnHolders &&
+        IR.hasParameter(Parameter) &&
+        carries(Parameter, EAnnotation::KeepsArgument)) {
+      if (!unverifiedFunction(Owner) &&
+          llvm::any_of(Holders.Locals, [&](const VarDecl *Each) {
+            return readAfterEnd(Each, Target.id());
+          }))
+        report(CRowFinding::EKind::Unfollowed, Instruction,
+               iOperand < Instruction.Operands.size() ? iOperand : ~0u,
+               Parameter, EAnnotation::KeepsArgument);
+      continue;
+    }
+    if (Parameter && IR.hasParameter(Parameter) &&
         carries(Parameter, EAnnotation::KeepsArgument))
       Kept(Parameter, iOperand < Instruction.Operands.size() ? iOperand : ~0u);
   }
@@ -7621,10 +7916,60 @@ void CVerification::judgeKept(const CInstruction &Instruction,
       if (Target.kind() == ETarget::Place &&
           Solver.place(Target.id()).Root == ERoot::Temporary)
         LocalsKept.add(Target);
-  for (const CTarget Target : LocalsKept.Targets) {
+  auto closureVariable = [](const VarDecl *Local) {
+    const auto *Class = Local->getType()->getAsCXXRecordDecl();
+    return Class && Class->isLambda();
+  };
+  // (Of a closure and what it holds, what it holds: one defect. The closures
+  // last, and only where nothing they hold is reported.)
+  llvm::SmallVector<CTarget, 4> Targets(LocalsKept.Targets.begin(),
+                                        LocalsKept.Targets.end());
+  auto ofClosure = [&](const CTarget Target) {
+    if (Target.kind() != ETarget::Place)
+      return false;
+    const CPlace &Place = Solver.place(Target.id());
+    const auto *Variable = Place.Root == ERoot::Local
+                               ? dyn_cast_or_null<VarDecl>(Place.anchorDecl())
+                               : nullptr;
+    return Variable && closureVariable(Variable) && !closureCopyAt(Target.id());
+  };
+  std::stable_partition(Targets.begin(), Targets.end(),
+                        [&](const CTarget Each) { return !ofClosure(Each); });
+  for (const CTarget Target : Targets) {
     if (Target.kind() != ETarget::Place)
       continue;
+    if (nReports != nReportsBefore && ofClosure(Target))
+      break;
     const CPlace &Place = Solver.place(Target.id());
+    // (A temporary, or a part of it by value, held by a local: it ends with its
+    // full expression.)
+    // (What an object given here holds isn't asked: it was judged where it was
+    // put in it.)
+    if (Place.Root == ERoot::Temporary && bOwnHolders && bStored &&
+        Instruction.Operands[0].Kind != EOperand::Object &&
+        llvm::any_of(Own.Targets,
+                     [&](const CTarget Each) {
+                       return Each.kind() == ETarget::Place &&
+                              Each.id() == Target.id();
+                     }) &&
+        llvm::none_of(Place.Path, [](const CStep &Step) {
+          return Step.Kind == EStep::Deref || Step.Kind == EStep::Any;
+        }))
+      if (const auto *Made = dyn_cast_or_null<Expr>(Place.anchorStmt());
+          Made && !closureCopyAt(Target.id())) {
+        // (An undeclared result can refer to anything given.)
+        const auto *Closure = Made->getType()->getAsCXXRecordDecl();
+        if ((Closure && Closure->isLambda()) || givenUndeclared(Instruction))
+          continue;
+        for (const VarDecl *Each : Holders.Locals)
+          if (readAfterEnd(Each, Target.id())) {
+            report(CRowFinding::EKind::Unfollowed, Instruction,
+                   iOperand < Instruction.Operands.size() ? iOperand : ~0u,
+                   Each, EAnnotation::KeepsArgument, Each);
+            break;
+          }
+        continue;
+      }
     const auto *Local = Place.Root == ERoot::Local &&
                                 partOfItsRoot(Solver, Target.id(), 0, Context)
                             ? dyn_cast_or_null<VarDecl>(Place.anchorDecl())
@@ -7715,7 +8060,8 @@ void CVerification::judgeKept(const CInstruction &Instruction,
     }
     // (The closure's own copy of what it captures ends with the closure, a
     // temporary or a local of this body, or the one this root is of.)
-    if (const VarDecl *Copied = closureCopyAt(Target.id()))
+    const VarDecl *Copied = closureCopyAt(Target.id());
+    if (Copied)
       Local = Copied;
     else if (!bOwnLocal &&
              (!shortLivedLocal(Local) || !loweredWithin(Local, IR.Owner)))
@@ -7745,7 +8091,7 @@ void CVerification::judgeKept(const CInstruction &Instruction,
     const VarDecl *Holder = nullptr;
     if (bOwnHolders) {
       for (const VarDecl *Each : Holders.Locals)
-        if (!Holder && outlivesLocal(Each, Local, Context))
+        if (!Holder && readAfterEnd(Each, Target.id()))
           Holder = Each;
       if (!Holder)
         continue;
@@ -7762,12 +8108,377 @@ void CVerification::judgeKept(const CInstruction &Instruction,
            Instruction, iOperand < Instruction.Operands.size() ? iOperand : ~0u,
            Local, EAnnotation::KeepsArgument, Holder,
            !bGiven && !bHeldByResult && !bDesignated &&
-               !Solver.givenBackLocal(Local));
+               !Solver.givenBackLocal(Local),
+           Copied != nullptr);
   }
+}
+
+/// Whether \p Given, which \p Function returns, is what a call of a callable
+/// gave that it is given for a parameter declared so
+/// (DMibReturnsGivenFunctionResult).
+static bool givesDeclaredResult(const FunctionDecl *Function,
+                                const Expr *Given) {
+  const auto *Call =
+      Given ? dyn_cast<CallExpr>(Given->IgnoreParenImpCasts()) : nullptr;
+  if (!Function || !Call)
+    return false;
+  const Expr *Called =
+      isa<CXXOperatorCallExpr>(Call) ? Call->getArg(0) : Call->getCallee();
+  Called = withoutKeeping(Called->IgnoreParenImpCasts());
+  if (const auto *Pointee = dyn_cast<UnaryOperator>(Called);
+      Pointee && Pointee->getOpcode() == UO_Deref)
+    Called = Pointee->getSubExpr()->IgnoreParenImpCasts();
+  const auto *Name = dyn_cast<DeclRefExpr>(Called);
+  const auto *Parameter =
+      Name ? dyn_cast<ParmVarDecl>(Name->getDecl()) : nullptr;
+  return Parameter && Parameter->getDeclContext() == Function &&
+         returnsGivenResultParameter(Function,
+                                     Parameter->getFunctionScopeIndex());
+}
+
+void CVerification::endsIndex() {
+  if (bEndsIndexed)
+    return;
+  bEndsIndexed = true;
+  for (unsigned Id = 0; Id < IR.Places.size(); ++Id)
+    if (const CPlace &Place = Solver.place(Id);
+        Place.Root == ERoot::Local && Place.Path.empty())
+      LocalPlacesOf[Place.anchorDecl()].push_back(Id);
+  for (unsigned Block = 0; Block < IR.Blocks.size(); ++Block) {
+    const CBlock &Made = IR.Blocks[Block];
+    for (unsigned Index = 0; Index < Made.Instructions.size(); ++Index) {
+      const CInstruction &Each = Made.Instructions[Index];
+      if (Each.Op == EOp::MkClosure && Each.Target.Kind == EOperand::Place)
+        ClosureObjects[Each.Source].push_back(Each.Target.Id);
+      if (Each.Op != EOp::Ends && Each.Op != EOp::Unwound)
+        continue;
+      for (const COperand &Object : Each.Operands)
+        if (Each.Op == EOp::Unwound && Object.Kind == EOperand::Place)
+          LeftAt[Object.Id].push_back({Block, Index});
+      for (const CEnd &End : Each.Ends)
+        if (End.Object.Kind == EOperand::Place)
+          LeftAt[End.Object.Id].push_back({Block, Index});
+    }
+    if (llvm::any_of(Made.Successors,
+                     [](const CEdge &Edge) { return Edge.bRunsAgain; }))
+      RunEnds.push_back(
+          {Block, static_cast<unsigned>(Made.Instructions.size())});
+  }
+}
+
+bool CVerification::leavesRun(unsigned To, unsigned Run) const {
+  // What runs next is of no part of the run, and the function goes on after it.
+  llvm::BitVector Seen(IR.Blocks.size());
+  llvm::SmallVector<unsigned, 8> Work{To};
+  while (!Work.empty()) {
+    const unsigned At = Work.pop_back_val();
+    if (At >= IR.Blocks.size() || Seen.test(At) || At == IR.UnwindExit)
+      continue;
+    Seen.set(At);
+    if (At == IR.Exit)
+      return true;
+    bool bTold = false;
+    for (const CInstruction &Each : IR.Blocks[At].Instructions) {
+      // (What unwinds is placed at the instruction that threw.)
+      if (Each.Op == EOp::Unwound)
+        continue;
+      unsigned In = Each.Context;
+      while (In && In != Run)
+        In = In < IR.Contexts.size() ? IR.Contexts[In].Parent : 0;
+      if (In != Run)
+        return true;
+      bTold = true;
+      break;
+    }
+    if (bTold)
+      continue;
+    for (const CEdge &Edge : IR.Blocks[At].Successors)
+      Work.push_back(Edge.Block);
+  }
+  return false;
+}
+
+bool CVerification::samePlace(const COperand &Left, const COperand &Right,
+                              unsigned Depth) const {
+  // By the lowered places, never by how they are written: only what a name that
+  // can't be given another object leads to, by members, bases and references.
+  if (Depth > 8 || Left.Kind != Right.Kind)
+    return false;
+  // (An element that isn't told is any of them.)
+  if (Left.Kind == EOperand::Place)
+    return Left.Id == Right.Id &&
+           llvm::none_of(Solver.place(Left.Id).Path, [](const CStep &Each) {
+             return Each.Kind == EStep::Any ||
+                    (Each.Kind == EStep::Element && Each.Index < 0);
+           });
+  const CInstruction *Of = definition(Left), *Other = definition(Right);
+  if (!Of || !Other || Of->Op != Other->Op)
+    return false;
+  if (Of->Op == EOp::Field || Of->Op == EOp::Base)
+    return Of->Declaration == Other->Declaration &&
+           samePlace(Of->Target, Other->Target, Depth + 1);
+  if (Of->Op == EOp::Deref)
+    return samePlace(Of->Target, Other->Target, Depth + 1);
+  if (Of->Op != EOp::Load)
+    return false;
+  // (What a reference refers to; a pointer can be given another object.)
+  const Decl *Declared = nullptr;
+  if (Of->Target.Kind == EOperand::Place) {
+    const CPlace &Place = Solver.place(Of->Target.Id);
+    Declared = Place.Path.empty() ? Place.anchorDecl()
+               : Place.Path.back().Kind == EStep::Field
+                   ? Place.Path.back().Declaration
+                   : nullptr;
+  } else if (const CInstruction *Member = definition(Of->Target);
+             Member && Member->Op == EOp::Field)
+    Declared = Member->Declaration;
+  const auto *Value = dyn_cast_or_null<ValueDecl>(Declared);
+  return Value && Value->getType()->isReferenceType() &&
+         samePlace(Of->Target, Other->Target, Depth + 1);
+}
+
+bool CVerification::givenBackItsOwn(const CInstruction &Instruction) {
+  const CInstruction *Read = Instruction.Operands.empty()
+                                 ? nullptr
+                                 : definition(Instruction.Operands[0]);
+  if (!Read || Read->Op != EOp::Load || Read->Target.Kind != EOperand::Place)
+    return false;
+  const CPlace &Saved = Solver.place(Read->Target.Id);
+  if (Saved.Root != ERoot::Local || !Saved.Path.empty())
+    return false;
+  // (Given once, what was read there.)
+  const CInstruction *Given = nullptr;
+  for (const CInstruction *Store : Stores)
+    if (Store->Target.Kind == EOperand::Place &&
+        Store->Target.Id == Read->Target.Id) {
+      if (Given)
+        return false;
+      Given = Store;
+    }
+  const CInstruction *Taken = Given && !Given->Operands.empty()
+                                  ? definition(Given->Operands[0])
+                                  : nullptr;
+  return Taken && Taken->Op == EOp::Load &&
+         samePlace(Taken->Target, Instruction.Target, 0);
 }
 
 static const ParmVarDecl *ownParameterOf(const CInstruction &Made,
                                          unsigned iOperand);
+
+/// Whether a class is given by value to a parameter of \p Made that its result
+/// refers to by declaration.
+static bool givenByValue(const CInstruction &Made) {
+  const auto *Callee = dyn_cast_or_null<FunctionDecl>(Made.Declaration);
+  for (unsigned k = 0; Callee && k < Made.Operands.size(); ++k)
+    if (const ParmVarDecl *Parameter = ownParameterOf(Made, k);
+        Parameter && Parameter->getType()->isRecordType() &&
+        resultRefersToParameter(Callee, Parameter->getFunctionScopeIndex()))
+      return true;
+  return false;
+}
+
+bool CVerification::givenUndeclared(const CInstruction &Instruction) const {
+  if (Instruction.Operands.empty())
+    return false;
+  COperand Given = Instruction.Operands[0];
+  for (int Depth = 0; Depth < 16; ++Depth) {
+    const CInstruction *Made = definition(Given);
+    if (!Made)
+      return false;
+    if (Made->Op == EOp::Call) {
+      const auto *Callee = dyn_cast_or_null<FunctionDecl>(Made->Declaration);
+      // (What it gives of an object given by value is what that refers to, not
+      // the copy.)
+      return !Callee || !declaresResultSources(Callee) || givenByValue(*Made);
+    }
+    if (Made->Op == EOp::Addr || Made->Op == EOp::Field ||
+        Made->Op == EOp::Base || Made->Op == EOp::Element ||
+        Made->Op == EOp::Deref)
+      Given = Made->Target;
+    else if ((Made->Op == EOp::Pointer || Made->Op == EOp::PtrAdd) &&
+             !Made->Operands.empty())
+      Given = Made->Operands[0];
+    else
+      return false;
+  }
+  return false;
+}
+
+unsigned CVerification::runAt(unsigned Within) const {
+  for (; Within && Within < IR.Contexts.size();
+       Within = IR.Contexts[Within].Parent)
+    if (IR.Contexts[Within].Kind == EContext::InlinedLambda)
+      return Within;
+  return 0;
+}
+
+const VarDecl *CVerification::judgedAtReturn(unsigned Id, unsigned Run) const {
+  const CPlace &Place = Solver.place(Id);
+  const auto *Local = Place.Root == ERoot::Local && Place.Context == Run
+                          ? dyn_cast_or_null<VarDecl>(Place.anchorDecl())
+                          : nullptr;
+  return hasRow(Rows, EAnnotation::KeepsArgument, ECell::Leaving,
+                ESite::ConstParameterKept) &&
+                 shortLivedLocal(Local) &&
+                 partOfItsRoot(Solver, Id, 0, Context) &&
+                 !ownershipLeaves(Local, Context)
+             ? Local
+             : nullptr;
+}
+
+void CVerification::closureReturns(const CInstruction &Instruction, CState &S) {
+  const unsigned Run = runAt(Instruction.Context);
+  if (!Run || !isa_and_nonnull<ReturnStmt>(Instruction.Source))
+    return;
+  for (unsigned k = 0; k < Instruction.Operands.size(); ++k)
+    for (const CTarget Target :
+         Solver.valueOf(S, Instruction.Operands[k]).Targets) {
+      if (Target.kind() != ETarget::Place)
+        continue;
+      if (const VarDecl *Local = judgedAtReturn(Target.id(), Run))
+        report(CRowFinding::EKind::Unproven, Instruction, k, Local,
+               EAnnotation::KeepsArgument, nullptr, /*bLocalView=*/true);
+    }
+}
+
+bool CVerification::readAfterEnd(const VarDecl *Holder, unsigned Viewed) {
+  endsIndex();
+  const unsigned Part = Viewed;
+  while (Solver.parentOf(Viewed) >= 0)
+    Viewed = static_cast<unsigned>(Solver.parentOf(Viewed));
+  const CPlace &Place = Solver.place(Viewed);
+  bool bEnded = false;
+  // (What a body lowered here returns of its own is judged at its return,
+  // where that judges it.)
+  if (Place.Root == ERoot::Local && Place.Context &&
+      runAt(Place.Context) == Place.Context) {
+    const auto *Call =
+        dyn_cast_or_null<Expr>(IR.Contexts[Place.Context].Anchor);
+    const bool bJudged =
+        Call && (Call->isGLValue() || Call->getType()->isPointerType()) &&
+        judgedAtReturn(Part, Place.Context);
+    unsigned At = IR.Blocks[CurrentBlock].Instructions[CurrentIndex].Context;
+    while (At && At != Place.Context)
+      At = At < IR.Contexts.size() ? IR.Contexts[At].Parent : 0;
+    if (!At && bJudged)
+      return false;
+    bEnded = !At;
+  }
+  llvm::SmallVector<unsigned, 1> Objects{Viewed};
+  bool bUntold = true;
+  const LambdaExpr *CopiedInto = nullptr;
+  switch (Place.Root) {
+  case ERoot::Local: {
+    const auto *Local = dyn_cast_or_null<VarDecl>(Place.anchorDecl());
+    if (!Local || Local == Holder)
+      return false;
+    if (Place.Context && Place.Context < IR.Contexts.size() &&
+        IR.Contexts[Place.Context].Kind == EContext::Binding)
+      CopiedInto =
+          dyn_cast_or_null<LambdaExpr>(IR.Contexts[Place.Context].Anchor);
+    if (CopiedInto) {
+      // The closure's own copy ends with the object the closure is.
+      const VarDecl *Object = variableMadeOf(CopiedInto, Context);
+      if (Object == Holder)
+        return false;
+      Objects = Object ? LocalPlacesOf.lookup(Object)
+                       : ClosureObjects.lookup(CopiedInto);
+      bUntold = outlivesCopy(Holder, CopiedInto, Context);
+      break;
+    }
+    bUntold = outlivesLocal(Holder, Local, Context);
+    // (Of two variables declared so: also where no way that is lowered reads
+    // the holder again.)
+    if (bUntold && !isa<ParmVarDecl>(Local) && !Local->isInitCapture())
+      return true;
+    break;
+  }
+  case ERoot::Temporary: {
+    const auto *Made = dyn_cast_or_null<Expr>(Place.anchorStmt());
+    if (!Made || !Holder->hasLocalStorage())
+      return false;
+    bUntold = outlivesTemporary(Holder, Made, Context);
+    break;
+  }
+  case ERoot::ParamReferent: {
+    // What runs a closure lends it for that run.
+    const auto *Lent = dyn_cast_or_null<ParmVarDecl>(Place.anchorDecl());
+    const auto *Of =
+        Lent ? dyn_cast<CXXMethodDecl>(Lent->getDeclContext()) : nullptr;
+    if (!Place.Context || !Of || !Of->getParent()->isLambda())
+      return false;
+    bUntold = !declaredWithin(Holder, Of->getParent());
+    break;
+  }
+  case ERoot::This:
+  case ERoot::Global:
+  case ERoot::ThreadLocal:
+  case ERoot::StaticLiteral:
+  case ERoot::Heap:
+  case ERoot::Captured:
+  case ERoot::ReturnSlot:
+  case ERoot::Exception:
+  case ERoot::Synthetic:
+  case ERoot::MakerObject:
+    return false;
+  }
+  const llvm::SmallVector<unsigned, 1> Held = LocalPlacesOf.lookup(Holder);
+  // (A variable of a run that what is viewed is given to, or that something in
+  // that run runs, ends first: by the runs of the lowered form, not by where
+  // the closure is written.)
+  if (!bEnded && !Held.empty() && llvm::all_of(Held, [&](unsigned Each) {
+        unsigned Run = Solver.place(Each).Context;
+        // (A capture is of the run the closure is made in.)
+        if (Run < IR.Contexts.size() &&
+            IR.Contexts[Run].Kind == EContext::Binding)
+          Run = runAt(IR.Contexts[Run].Parent);
+        unsigned At = Place.Context;
+        while (At && At != Run)
+          At = At < IR.Contexts.size() ? IR.Contexts[At].Parent : 0;
+        return Run != At;
+      }))
+    return false;
+  if (!bUntold || bEnded)
+    return bUntold;
+  llvm::DenseSet<CPosition> Ends;
+  if (Place.Root == ERoot::ParamReferent)
+    Ends.insert(RunEnds.begin(), RunEnds.end());
+  for (const unsigned Object : Objects)
+    if (const auto Found = LeftAt.find(Object); Found != LeftAt.end())
+      Ends.insert(Found->second.begin(), Found->second.end());
+  if (Ends.empty() || Held.size() != 1)
+    return true;
+  llvm::BitVector Seen(IR.Blocks.size());
+  llvm::SmallVector<CPosition, 16> Work{{CurrentBlock, CurrentIndex + 1}};
+  while (!Work.empty()) {
+    auto [Block, Index] = Work.pop_back_val();
+    const CBlock &Made = IR.Blocks[Block];
+    bool bOver = false;
+    for (; !bOver; ++Index) {
+      if (Ends.contains({Block, Index}))
+        return true;
+      if (Index >= Made.Instructions.size())
+        break;
+      const CInstruction &Each = Made.Instructions[Index];
+      bOver = Each.Op == EOp::Store && Each.Target.Kind == EOperand::Place &&
+              Each.Target.Id == Held.front();
+    }
+    if (bOver)
+      continue;
+    for (const CEdge &Edge : Made.Successors)
+      if (Edge.Block < IR.Blocks.size() && !Seen.test(Edge.Block)) {
+        // (What a runner lends ends on the way of an exception out of the run
+        // too.)
+        if (Place.Root == ERoot::ParamReferent &&
+            Edge.Kind == EEdge::Exception &&
+            leavesRun(Edge.Block, Place.Context))
+          return true;
+        Seen.set(Edge.Block);
+        Work.push_back({Edge.Block, 0});
+      }
+  }
+  return false;
+}
 
 void CVerification::outerVariablesAt(
     unsigned Id, llvm::SmallVectorImpl<const VarDecl *> &Out) {
@@ -7923,8 +8634,13 @@ void CVerification::makerVariablesKept(const CInstruction &Instruction,
       return Self(Either->getTrueExpr(), Self) ||
              Self(Either->getFalseExpr(), Self);
     CClosureCall Result;
-    if (const auto *Call = dyn_cast<CallExpr>(Named))
-      return resultOfClosure(Call, Context, Result);
+    if (const auto *Call = dyn_cast<CallExpr>(Named)) {
+      // (Of one lowered here the solve has the result.)
+      const CXXMethodDecl *Operator = resultOfClosure(Call, Context, Result);
+      return Operator &&
+             !isCalledInPlace(lambdaOfClosure(Operator->getParent(), Context),
+                              Context);
+    }
     const auto *Name = dyn_cast<DeclRefExpr>(Named);
     const auto *Held = Name ? dyn_cast<VarDecl>(Name->getDecl()) : nullptr;
     if (!Held)
@@ -8056,6 +8772,29 @@ void CVerification::makerVariablesKept(const CInstruction &Instruction,
     if (bOwn && !NotSolved.contains(Variable))
       continue;
     const auto *Parameter = dyn_cast<ParmVarDecl>(Variable);
+    // (Of a parameter of a body lowered here that its call gives a value, what
+    // it was given is followed: named there, once.)
+    if (Parameter && !IR.hasParameter(Parameter) &&
+        loweredWithin(Parameter, IR.Owner))
+      continue;
+    // (What a parameter that is named here already is given: one boundary.)
+    if (Owner && bClosure &&
+        llvm::any_of(Owner->parameters(), [&](const ParmVarDecl *Named) {
+          return (Done.count({CurrentBlock, CurrentIndex, iOperand, Named}) ||
+                  Done.count({CurrentBlock, CurrentIndex, ~0u, Named})) &&
+                 llvm::any_of(closureCalls(Owner->getParent(), Context),
+                              [&](const CClosureCall &Call) {
+                                const Expr *Argument =
+                                    flow::argumentOf(Call, Named);
+                                const auto *Name =
+                                    Argument
+                                        ? dyn_cast<DeclRefExpr>(
+                                              Argument->IgnoreParenImpCasts())
+                                        : nullptr;
+                                return Name && Name->getDecl() == Variable;
+                              });
+        }))
+      continue;
     const auto *Of = dyn_cast_or_null<FunctionDecl>(Variable->getDeclContext());
     if (Parameter && carries(Parameter, EAnnotation::KeepsArgument)) {
       if (bHeldAround || unverifiedFunction(Of) ||
@@ -9398,13 +10137,9 @@ bool CVerification::threadLocalDefined(
       bProven = threadLocalProven(Made.Target, S, Seen);
       break;
     case EOp::Move:
-      // A lambda called in place returns no declared result: what its body
-      // gives proves nothing (a call of no function declared so). Otherwise
-      // every arm, reached or not; an arm the lowering emitted nothing for
-      // gives no value.
-      if (Made.Context < IR.Contexts.size() &&
-          IR.Contexts[Made.Context].Kind == EContext::InlinedLambda)
-        break;
+      // Every arm, reached or not; an arm the lowering emitted nothing for
+      // gives no value. (What the body of a closure lowered here gives is what
+      // its call gives, 3.3.4: one arm of each return.)
       bProven = !Made.Operands.empty() &&
                 llvm::all_of(Made.Operands, [&](const COperand &Arm) {
                   return (Arm.Kind == EOperand::Register &&
@@ -9852,18 +10587,12 @@ void CVerification::reachingIndex() {
             {Block, Edge.Kind == EEdge::Exception});
     for (unsigned Index = 0; Index < Made.Instructions.size(); ++Index) {
       const CInstruction &Each = Made.Instructions[Index];
-      // A closure made with it, by copy or by reference, a capture alone; a
-      // lambda called in place that uses it (its body is spliced here, its
-      // by-reference captures the local's own place).
+      // A closure made with it, by copy or by reference, a capture alone. (One
+      // lowered where it is called is this body's code: what it stores is a
+      // store of the local, R40.)
       if (Each.Op == EOp::MkClosure)
         for (const COperand &Operand : Each.Operands)
           Names(Operand, UntrackedPlaces);
-      if (Each.Context < IR.Contexts.size() &&
-          IR.Contexts[Each.Context].Kind == EContext::InlinedLambda) {
-        Names(Each.Target, UntrackedPlaces);
-        for (const COperand &Operand : Each.Operands)
-          Names(Operand, UntrackedPlaces);
-      }
       if (Each.Op != EOp::Store || Each.Operands.empty())
         continue;
       // Into one place: it replaces what was there; into one of several, it
@@ -9918,9 +10647,16 @@ void CVerification::reachingIn(llvm::ArrayRef<CReachingStore> Stores,
     if (Added.insert(Each).second)
       Out.push_back(Each);
   };
+  ReachingSearched.resize(IR.Blocks.size());
+  ReachingStored.resize(IR.Blocks.size());
+  ++nReachingAsked;
+  for (const CReachingStore &Each : Stores)
+    ReachingStored[Each.Block] = nReachingAsked;
   // The stores of the block before the instruction \p Limit, last first,
   // down to one that replaces the local: true when one does (the way ends).
   auto Within = [&](unsigned Block, unsigned Limit) {
+    if (ReachingStored[Block] != nReachingAsked)
+      return false;
     const auto *End = llvm::partition_point(Stores, [&](const CReachingStore &Each) {
       return Each.Block < Block || (Each.Block == Block && Each.Index < Limit);
     });
@@ -9937,7 +10673,6 @@ void CVerification::reachingIn(llvm::ArrayRef<CReachingStore> Stores,
   // The ways go on before the block's first instruction: the entry, the
   // predecessors reachable from it (an exceptional edge adds ReachingAll).
   llvm::SmallVector<unsigned, 16> Work;
-  llvm::DenseSet<unsigned> Searched;
   auto Before = [&](unsigned Block) {
     if (Block == 0)
       Add(ReachingEntry);
@@ -9946,8 +10681,10 @@ void CVerification::reachingIn(llvm::ArrayRef<CReachingStore> Stores,
         continue;
       if (bExceptional)
         Add(ReachingAll);
-      if (Searched.insert(Predecessor).second)
+      if (ReachingSearched[Predecessor] != nReachingAsked) {
+        ReachingSearched[Predecessor] = nReachingAsked;
         Work.push_back(Predecessor);
+      }
     }
   };
   if (!Within(At.first, At.second))
@@ -10528,6 +11265,14 @@ bool CVerification::partProven(const COperand &Operand, CProofs &Seen) {
   case EOperand::Register:
     break;
   }
+  // (What came through a closure in place isn't proven where the same written
+  // directly is passed over: a step off what a declared call gives, and const
+  // taken from the source that no other check reports.)
+  if (!bThroughRun && RunResults.contains(Operand.Id)) {
+    llvm::SaveAndRestore<bool> Through(bThroughRun, true);
+    CProofs Own;
+    return partProven(Operand, Own);
+  }
   if (const auto Asked = Seen.find(Operand.Id); Asked != Seen.end())
     return Asked->second;
   Seen[Operand.Id] = false;
@@ -10575,10 +11320,11 @@ bool CVerification::partProven(const COperand &Operand, CProofs &Seen) {
       break;
     }
     case EOp::Move:
-      // A lambda called in place returns no declared result (a call of no
-      // function declared so).
+      // (Also of the returns of a closure lowered here, 3.3.4; but in a view of
+      // an entry, whose own members aren't what it views: 6.5.6a.)
       if (Made.Context < IR.Contexts.size() &&
-          IR.Contexts[Made.Context].Kind == EContext::InlinedLambda)
+          IR.Contexts[Made.Context].Kind == EContext::InlinedLambda &&
+          viewsEntry(IR.Owner))
         break;
       bProven = !Made.Operands.empty() &&
                 llvm::all_of(Made.Operands, [&](const COperand &Arm) {
@@ -10594,6 +11340,10 @@ bool CVerification::partProven(const COperand &Operand, CProofs &Seen) {
       // pointer to a character type, `std::byte` or `void`). Not to other
       // bytes, through an integer, or dynamic.
       // (Reachable is of lifetime: any type the address is read as.)
+      if (bThroughRun && !bReachableMode &&
+          static_cast<EPointer>(Made.Kind) == EPointer::Unconst &&
+          !(Credits && Credits->bConstCheckEnabled) && partSourceConst())
+        break;
       if (castKeepsObject(Made, Context, bReachableMode))
         bProven = partProven(
             Made.Operands.empty() ? Made.Target : Made.Operands[0], Seen);
@@ -11177,12 +11927,19 @@ bool CVerification::partSlotLoaded(const CInstruction &Load,
 }
 
 bool CVerification::partLocal(unsigned Place) {
-  if (AssumedPartLocals)
+  if (AssumedPartLocals && bAssumedThroughRun == bThroughRun)
     return Place != InitializedNow && AssumedPartLocals->contains(Place);
   std::optional<llvm::DenseSet<unsigned>> &PartLocals =
       this->PartLocals[(bReachableMode ? 1 : 0) + (bNoStatic ? 2 : 0) +
-                       (bObjectSource ? 4 : 0) + (bFreshProbe ? 8 : 0)];
+                       (bObjectSource ? 4 : 0) + (bFreshProbe ? 8 : 0) +
+                       (bThroughRun ? 16 : 0)];
   if (!PartLocals) {
+    // (Asked of what came through a run while the other set is being made: this
+    // one is of its own.)
+    llvm::SaveAndRestore<const llvm::DenseSet<unsigned> *> Outer(
+        AssumedPartLocals, nullptr);
+    llvm::SaveAndRestore<unsigned> OuterInitialized(InitializedNow, ~0u);
+    llvm::SaveAndRestore<bool> Mode(bAssumedThroughRun, bThroughRun);
     // The greatest set: every candidate assumed, those with a store not
     // proven under the assumption dropped, until nothing changes.
     llvm::DenseSet<unsigned> Assumed;
@@ -11215,6 +11972,25 @@ bool CVerification::partLocal(unsigned Place) {
     PartLocals = std::move(Assumed);
   }
   return PartLocals->contains(Place);
+}
+
+/// (The parameter of a closure lowered here that a run gives a value is a
+/// local.)
+bool CVerification::givenByCaller(const VarDecl *Variable) const {
+  const auto *Parameter = dyn_cast<ParmVarDecl>(Variable);
+  return Parameter && IR.hasParameter(Parameter);
+}
+
+bool CVerification::partSourceConst() const {
+  if (const auto *Method = dyn_cast<CXXMethodDecl>(PartFunction);
+      Method && returnsPartOfObject(PartFunction) && Method->isConst())
+    return true;
+  return llvm::any_of(PartFunction->parameters(), [&](const ParmVarDecl *Each) {
+    const QualType Type = Each->getType();
+    return partRootParameter(Each) &&
+           (Type->isPointerType() || Type->isReferenceType()) &&
+           Type->getPointeeType().isConstQualified();
+  });
 }
 
 bool CVerification::partWhole(const COperand &Operand,
@@ -11251,9 +12027,18 @@ bool CVerification::partWhole(const COperand &Operand,
   if (It == Definitions.end())
     return false;
   storesByPlace();
+  llvm::SaveAndRestore<bool> Through(
+      bThroughRun, bThroughRun || RunResults.contains(Operand.Id));
   for (const auto &[Block, Index] : It->second) {
     const CInstruction &Made = IR.Blocks[Block].Instructions[Index];
     switch (Made.Op) {
+    case EOp::Call:
+      // What a call declared to give a part gives is one object.
+      if (const auto *Callee = dyn_cast_or_null<FunctionDecl>(Made.Declaration);
+          bThroughRun && Callee &&
+          !callNotNamed(static_cast<ECall>(Made.Kind)) && returnsPart(Callee))
+        return true;
+      break;
     case EOp::Addr:
       // `&x.m` of a member that isn't an array; `&*p` is `p` (folded).
       if (Made.Target.Kind != EOperand::Register) {
@@ -11323,10 +12108,9 @@ bool CVerification::partWhole(const COperand &Operand,
         const CPlace &Loaded = Solver.place(Place);
         const auto *Variable =
             dyn_cast_or_null<VarDecl>(declarationNamed(Loaded));
-        if (!Loaded.Path.empty() ||
-            (Loaded.Root != ERoot::Temporary &&
-             (Loaded.Root != ERoot::Local || !Variable ||
-              isa<ParmVarDecl>(Variable))))
+        if (!Loaded.Path.empty() || (Loaded.Root != ERoot::Temporary &&
+                                     (Loaded.Root != ERoot::Local ||
+                                      !Variable || givenByCaller(Variable))))
           continue;
         if (!localCandidate(Place))
           return true;
@@ -11414,7 +12198,7 @@ bool CVerification::partNullStepped(const COperand &Operand,
         if (!Loaded.Path.empty() ||
             (Loaded.Root != ERoot::Temporary &&
              (Loaded.Root != ERoot::Local || !Variable ||
-              isa<ParmVarDecl>(Variable))) ||
+              givenByCaller(Variable))) ||
             !localCandidate(Place))
           continue;
         auto Stored = [&](const COperand &Value) {
@@ -11509,7 +12293,7 @@ bool CVerification::partObject(const COperand &Operand,
         const bool bReference =
             Variable && Variable->getType()->isReferenceType();
         if (Loaded.Root != ERoot::Local || !Loaded.Path.empty() || !Variable ||
-            isa<ParmVarDecl>(Variable) ||
+            givenByCaller(Variable) ||
             (!bReference && !localCandidate(Place)) ||
             (bReference && StoresInto.lookup(Place).size() != 1)) {
           bObject = false;
@@ -12868,8 +13652,13 @@ CVerification::keptOperand(const CKeptState &State, const COperand &Operand,
                       Named.Path.begin()))
         continue;
       // Past the holder only bases (a derived-to-base conversion) keep the
-      // whole callable; any other step names a part of it.
-      for (size_t i = Holder.Path.size(); i < Named.Path.size(); ++i)
+      // whole callable; any other step names a part of it. (Of a parameter that
+      // is a pointer to a function object, what it points to is the callable.)
+      size_t First = Holder.Path.size();
+      if (State.bPointsToCallable && First < Named.Path.size() &&
+          Named.Path[First].Kind == EStep::Deref)
+        ++First;
+      for (size_t i = First; i < Named.Path.size(); ++i)
         bPart = bPart || Named.Path[i].Kind != EStep::Base;
       return Operand.Kind == EOperand::Address  ? EKept::Address
              : Operand.Kind == EOperand::Object ? EKept::Value
@@ -13056,7 +13845,9 @@ CVerification::EKeptUse CVerification::keptUse(CKeptState &State,
   // Of DMibRunsGivenFunctionInPlace, what the address a reference init
   // capture holds designates (`[&r = _f] { r(1); }()`): the callable.
   case EOp::Deref:
-    return Position == TargetOperand && Made.Result && How == EKept::Address &&
+    return Position == TargetOperand && Made.Result &&
+                   (How == EKept::Address ||
+                    (How == EKept::Value && State.bPointsToCallable)) &&
                    State.Rule == EAnnotation::RunsGivenFunctionInPlace
                ? Gives(Made.Result, EKept::Places)
                : EKeptUse::LetGo;
@@ -13246,6 +14037,12 @@ CVerification::EKeptUse CVerification::keptUse(CKeptState &State,
     return keptVouched(State, Made, Position, How) ? EKeptUse::Consumed
                                                     : EKeptUse::LetGo;
   }
+  // A pointer tested or compared: nothing of it is kept.
+  case EOp::Compute:
+    return State.Rule == EAnnotation::RunsGivenFunctionInPlace &&
+                   How == EKept::Value
+               ? EKeptUse::Ignore
+               : EKeptUse::LetGo;
   default:
     return EKeptUse::LetGo;
   }
@@ -13293,6 +14090,13 @@ CVerification::EKeptUse CVerification::keptCopy(CKeptState &State,
                    (declaredAs(Variable) == State.Parameter ||
                     State.Rule == EAnnotation::RunsGivenFunctionInPlace));
       }
+  // (Of a closure lowered here, a variable of its own: ownCapture. It ends with
+  // the closure, which is in place.)
+  bInto |= Into.Root == ERoot::Local && Into.Path.empty() && Into.Context &&
+           Into.Context < IR.Contexts.size() &&
+           State.Rule == EAnnotation::RunsGivenFunctionInPlace &&
+           IR.Contexts[Into.Context].Kind == EContext::Binding &&
+           isa_and_nonnull<LambdaExpr>(IR.Contexts[Into.Context].Anchor);
   if (!bInto)
     return EKeptUse::LetGo;
   // Of a closure kept in a local, its own root follows the copy (what the
@@ -13322,6 +14126,15 @@ bool CVerification::keptInPlaceGiven(const CInstruction &Made, unsigned k,
   // user's explicit word (Assignment 91 item 2).
   if (Made.Op == EOp::Call && dropsAnnotation(Callee))
     return true;
+  // Given to a callable parameter declared
+  // DMibGivenFunctionRunsArgumentInPlace. (Its address, given for a parameter
+  // that is no reference: taken.)
+  if (Made.Op == EOp::Call &&
+      callsWhatRunsItsArgument(dyn_cast_or_null<CallExpr>(Made.Source))) {
+    const ParmVarDecl *Bound = Callee ? ownParameterOf(Made, k) : nullptr;
+    return How != EKept::Address ||
+           (Bound && Bound->getType()->isReferenceType());
+  }
   if (!Callee || boundCallOf(Made) ||
       (Made.Op == EOp::Call &&
        callNotNamed(static_cast<ECall>(Made.Kind))))
@@ -13345,9 +14158,11 @@ bool CVerification::keptInPlaceGiven(const CInstruction &Made, unsigned k,
         IR.Places[Made.Target.Id].Path.empty() &&
         inPlaceClosure(Made.Target.Id))
       return true;
-  // An address given where no reference is bound: the address taken.
+  // An address given where no reference is bound: the address taken, but for a
+  // parameter that is a pointer to the function object it runs.
   if (!Parameter ||
-      (How == EKept::Address && !Parameter->getType()->isReferenceType()))
+      (How == EKept::Address && !Parameter->getType()->isReferenceType() &&
+       !pointsToFunctionObject(Parameter->getType())))
     return false;
   const auto *Of = cast<FunctionDecl>(Parameter->getDeclContext());
   return runsInPlaceParameter(Of, Parameter->getFunctionScopeIndex()) ||
@@ -13525,6 +14340,8 @@ void CVerification::keptUses() {
     State.Parameter = Parameter;
     State.Rule = Rule;
     State.bKeeper = keeperOriginOf(Parameter);
+    State.bPointsToCallable = Rule == EAnnotation::RunsGivenFunctionInPlace &&
+                              pointsToFunctionObject(Parameter->getType());
     // A closure that is a coroutine returns at its first suspension: what it
     // does with the capture after one is after the callee returned.
     State.bLetGo = bClosure && bCoroutine;
@@ -13606,7 +14423,10 @@ void CVerification::keptUses() {
         });
       }
     for (const auto &[Copy, Made] : CopyUsed)
-      if (!Made.second && IR.Places[Copy].Path.empty())
+      // (What a closure captured by copy ends with it, used or not.)
+      if (!Made.second && IR.Places[Copy].Path.empty() &&
+          !(IR.Places[Copy].Root == ERoot::Local && IR.Places[Copy].Context &&
+            IR.Contexts[IR.Places[Copy].Context].Kind == EContext::Binding))
         (*KeptLetGo)[Made.first].push_back({0u, Parameter, Rule});
     // A local reference bound to it, folded into what it is bound to: let go
     // where it is bound.
@@ -16549,7 +17369,7 @@ bool holdsPhaseFlag(QualType Type) {
       Type->getBaseElementTypeUnsafe()->getAsCXXRecordDecl();
   if (!Record || !Record->hasDefinition())
     return false;
-  CFlagHolds &Memo = astCache<CFlagHolders>(Record->getASTContext())
+  CFlagHolds &Memo = bodyCache<CFlagHolders>(Record->getASTContext())
                          .ByVocabulary[&vocabulary()];
   bool bCycle = false;
   const bool bHolds = recordHoldsPhaseFlag(Record, Memo, bCycle);
@@ -18503,7 +19323,7 @@ static void localHeldBy(QualType Type, const ASTContext &Context,
     Type = QualType(Type->getBaseElementTypeUnsafe(), 0);
   if (Type.isNull() || Type->isDependentType() || !Type->getAsCXXRecordDecl())
     return;
-  auto &Cache = astCache<CLocalHeld>(Context).Held;
+  auto &Cache = bodyCache<CLocalHeld>(Context).Held;
   const clang::Type *Key = Type.getCanonicalType().getTypePtr();
   if (const auto It = Cache.find(Key); It != Cache.end()) {
     Members.append(It->second.first.begin(), It->second.first.end());
@@ -18537,7 +19357,7 @@ static void localHeldBy(QualType Type, const ASTContext &Context,
 static llvm::ArrayRef<const CXXRecordDecl *>
 localPolymorphicClasses(ASTContext &Context) {
   std::optional<std::vector<const CXXRecordDecl *>> &Classes =
-      astCache<CLocalHeld>(Context).Polymorphic;
+      bodyCache<CLocalHeld>(Context).Polymorphic;
   if (!Classes) {
     Classes.emplace();
     for (const clang::Type *Each : snapshotOf(Context.getTypes()))
@@ -18684,7 +19504,7 @@ static bool localHolderType(QualType Type, ASTContext &Context, bool bDerived,
     return false;
   // (Cached of the outermost question only: one asked deeper stops at the
   // depth.)
-  auto &Cache = astCache<CLocalHeld>(Context).Holder;
+  auto &Cache = bodyCache<CLocalHeld>(Context).Holder;
   const clang::Type *Key = Type.getCanonicalType().getTypePtr();
   if (const auto It = Cache.find(Key); Depth == 0 && It != Cache.end())
     return bDerived ? (It->second & 2) : (It->second & 1);
@@ -18716,7 +19536,7 @@ static bool localHolderType(QualType Type, ASTContext &Context, bool bDerived,
   if (!bHolder && Depth == 0 && Class->hasDefinition() &&
       Class->getDestructor() && Class->getDestructor()->isVirtual()) {
     // (The polymorphic classes of the unit that hold one, once.)
-    auto &Holders = astCache<CLocalHeld>(Context).PolymorphicHolders;
+    auto &Holders = bodyCache<CLocalHeld>(Context).PolymorphicHolders;
     if (!Holders) {
       Holders.emplace();
       for (const CXXRecordDecl *Each : localPolymorphicClasses(Context)) {
@@ -20502,6 +21322,10 @@ bool CVerification::localDesignation(
     return true;
   case EOp::Addr:
     return localDesignation(Made.Target, Out, Slots, Depth + 1);
+  // What a closure lowered here gives back.
+  case EOp::Move:
+    return Made.Operands.size() == 1 &&
+           localDesignation(Made.Operands[0], Out, Slots, Depth + 1);
   // The address a variable holding a reference or a pointer gives: what it
   // designates, while it doesn't change.
   case EOp::Load:
@@ -20670,7 +21494,6 @@ bool CVerification::localDesignation(
   case EOp::Construct:
   case EOp::PtrAdd:
   case EOp::Compute:
-  case EOp::Move:
   case EOp::MkClosure:
   case EOp::Suspend:
   case EOp::Ret:
@@ -21184,7 +22007,7 @@ bool CVerification::localUnchangedBetween(
   // the last time it ran, the way from it to the removal, and a loop that
   // makes the key and adds by it again each time round is that way again,
   // not a longer one. (FB3.)
-  auto Reach = [&](unsigned From, bool bForward) {
+  auto Reach = [&](unsigned From, bool bForward, bool bOneRun = false) {
     llvm::DenseSet<unsigned> Seen;
     llvm::SmallVector<unsigned, 16> Work{From};
     while (!Work.empty()) {
@@ -21196,8 +22019,8 @@ bool CVerification::localUnchangedBetween(
       } else
         for (unsigned Other = 0; Other < IR.Blocks.size(); ++Other)
           for (const CEdge &Edge : IR.Blocks[Other].Successors)
-            if (Edge.Block == Each && Seen.insert(Other).second &&
-                Other != FromBlock)
+            if (Edge.Block == Each && !(bOneRun && Edge.bRunsAgain) &&
+                Seen.insert(Other).second && Other != FromBlock)
               Work.push_back(Other);
     }
     return Seen;
@@ -21205,8 +22028,10 @@ bool CVerification::localUnchangedBetween(
   const llvm::DenseSet<unsigned> After = Reach(FromBlock, true);
   const llvm::DenseSet<unsigned> Before = Reach(ToBlock, false);
   // (A way round from the removal to itself that doesn't run the addition
-  // again: the next turn removes by the key a second time, L13.)
-  if (FromBlock != ToBlock && Before.contains(ToBlock))
+  // again: the next turn removes by the key a second time, L13. A loop of the
+  // body's own: that what runs a closure can run it again tells nothing.)
+  if (FromBlock != ToBlock && Before.contains(ToBlock) &&
+      Reach(ToBlock, false, /*bOneRun=*/true).contains(ToBlock))
     return false;
   // Whether a place is \p Place or holds it (a prefix of its path).
   auto Covers = [&](unsigned Written, unsigned Place) {
@@ -21534,11 +22359,39 @@ bool CVerification::localClearedAround(unsigned Block, unsigned Index,
                         Member, Pointer);
 }
 
+/// Whether \p Taken is what a closure that a static variable of a function
+/// holds captures, or a part of an init capture's initializer.
+static bool capturedByStatic(const Stmt *Taken, ASTContext &Context) {
+  TraversalKindScope AsIs(Context, TK_AsIs);
+  DynTypedNode At = Taken ? DynTypedNode::create(*Taken) : DynTypedNode();
+  for (int Depth = 0; Taken && Depth < 16; ++Depth) {
+    const LambdaExpr *Lambda = At.get<LambdaExpr>();
+    if (const auto *Captured = At.get<VarDecl>()) {
+      if (!Captured->isInitCapture())
+        return false;
+      Lambda = dyn_cast_or_null<LambdaExpr>(localScope(Captured, Context));
+    }
+    if (Lambda) {
+      const VarDecl *Held = variableMadeOf(Lambda, Context);
+      return Held && Held->isStaticLocal();
+    }
+    const auto Parents = parentsOf(Context, At);
+    if (Parents.empty())
+      return false;
+    At = Parents[0];
+  }
+  return false;
+}
+
 bool CVerification::localClearedOf(
     unsigned Block, unsigned Index,
     llvm::SmallVector<std::pair<unsigned, const void *>, 4> Designated,
     llvm::SmallVector<unsigned, 4> Slots, const FieldDecl *Member,
     const FieldDecl *Pointer, bool bBefore) const {
+  // (What a closure in a static variable captured can be used at any time
+  // after: no null given to the pointer here covers that.)
+  if (capturedByStatic(IR.Blocks[Block].Instructions[Index].Source, Context))
+    return false;
   // The object a designation of \p Field ends in: its designation without
   // that member.
   using CDesignation = llvm::SmallVector<std::pair<unsigned, const void *>, 4>;
@@ -21708,6 +22561,33 @@ bool CVerification::localClearedOf(
       if (const int Local = LocalOf(Removal.Operands[k]); Local >= 0)
         EntryPlaces.push_back(static_cast<unsigned>(Local));
   }
+  // Whether the local \p Local is given another value on some way from the end
+  // of the block \p Code to the removal that doesn't test it there again: what
+  // the test told is of another entry.
+  auto GivenSince = [&](const CBlock &Code, unsigned Local) {
+    llvm::DenseSet<std::pair<unsigned, unsigned>> Seen;
+    llvm::SmallVector<std::pair<unsigned, unsigned>, 16> Work;
+    for (const CEdge &Edge : Code.Successors)
+      Work.push_back({Edge.Block, 0});
+    while (!Work.empty()) {
+      auto [At, bGiven] = Work.pop_back_val();
+      if (At >= IR.Blocks.size() || &IR.Blocks[At] == &Code ||
+          !Seen.insert({At, bGiven}).second)
+        continue;
+      const auto &Instructions = IR.Blocks[At].Instructions;
+      for (unsigned I = 0; I < Instructions.size(); ++I) {
+        if (At == Block && I == Index && bGiven)
+          return true;
+        if (Instructions[I].Op == EOp::Store &&
+            Instructions[I].Target.Kind == EOperand::Place &&
+            Instructions[I].Target.Id == Local)
+          bGiven = 1;
+      }
+      for (const CEdge &Edge : IR.Blocks[At].Successors)
+        Work.push_back({Edge.Block, bGiven});
+    }
+    return false;
+  };
   // Of a block ending in a test of the pointer, the successor on which it
   // is null or isn't the removed entry (`if (p)`, `if (!p)`, `p == nullptr`,
   // `p != nullptr`, `p == pEntry`, `p != pEntry`), or -1.
@@ -21755,7 +22635,8 @@ bool CVerification::localClearedOf(
             return Edge(bEqual);
           if (const int Local = LocalOf(Other);
               Local >= 0 &&
-              llvm::is_contained(EntryPlaces, static_cast<unsigned>(Local)))
+              llvm::is_contained(EntryPlaces, static_cast<unsigned>(Local)) &&
+              !GivenSince(Code, static_cast<unsigned>(Local)))
             return Edge(!bEqual);
         }
         return -1;
@@ -21860,11 +22741,14 @@ bool CVerification::localClearedOf(
         return EEffect::Neither;
       return EEffect::Disturbs;
     }
-    case EOp::Construct:
-      return OfMemberClass(
-                 dyn_cast_or_null<CXXMethodDecl>(Each.Declaration))
+    case EOp::Construct: {
+      // (One that runs no written code doesn't: R148.)
+      const auto *Constructor =
+          dyn_cast_or_null<CXXConstructorDecl>(Each.Declaration);
+      return OfMemberClass(Constructor) || runsNoWrittenCode(Constructor)
                  ? EEffect::Neither
                  : EEffect::Disturbs;
+    }
     // A default applied runs its expression: without side effects (no
     // call, no store) it runs no code; what it initializes is a number
     // member, the function's own local or temporary, or a parameter.
@@ -21887,8 +22771,9 @@ bool CVerification::localClearedOf(
     case EOp::Ret:
     case EOp::Coret:
     case EOp::RampRet:
-    case EOp::MkClosure:
       return EEffect::Disturbs;
+    // (Making one runs the constructions of its captures only.)
+    case EOp::MkClosure:
     case EOp::Field:
     case EOp::Base:
     case EOp::Element:
@@ -22171,8 +23056,25 @@ CVerification::localRootOf(const COperand &Operand, const ValueDecl *&Through,
           if (!Seen.insert(Made.Target.Id | 0x80000000u).second ||
               localTaken(Made.Target.Id))
             break;
+          // (Of what is stored whole, what reaches this load.)
+          llvm::SmallVector<const CInstruction *, 4> Stores(
+              Writes.lookup(Made.Target.Id));
+          if (llvm::all_of(Stores, [](const CInstruction *Write) {
+                return Write->Op == EOp::Store;
+              })) {
+            llvm::SmallVector<const CInstruction *, 4> Reaching;
+            // (The pass's index is built on the first read asked.)
+            const_cast<CVerification *>(this)->reachingStores(
+                Made.Target.Id, {Block, Index}, Reaching);
+            if (!Reaching.empty() &&
+                !llvm::is_contained(Reaching, ReachingAll) &&
+                !UntrackedPlaces.contains(Made.Target.Id)) {
+              llvm::erase(Reaching, ReachingEntry);
+              Stores = Reaching;
+            }
+          }
           std::optional<ELocalRoot> Stored;
-          for (const CInstruction *Write : Writes.lookup(Made.Target.Id)) {
+          for (const CInstruction *Write : Stores) {
             if (Write->Op == EOp::Store && !Write->Operands.empty() &&
                 Write->Operands[0].Kind == EOperand::Null)
               continue;
@@ -22698,7 +23600,7 @@ static bool localNamed(const Decl *Declared, ASTContext &Context) {
   if (!Declared)
     return false;
   const auto [It, bNew] =
-      astCache<CLocalHeld>(Context).Named.try_emplace(Declared, false);
+      bodyCache<CLocalHeld>(Context).Named.try_emplace(Declared, false);
   if (bNew) {
     const auto *Field = dyn_cast<FieldDecl>(Declared);
     It->second = localEntriesPhases(Declared).has_value() ||
@@ -22741,7 +23643,7 @@ bool localRootWritten(ERootKind Kind, const Decl *Owner, const Expr *Default,
                       ASTContext &Context) {
   // (Asked of each root by every pass: answered once.)
   const auto [It, bNew] =
-      astCache<CLocalHeld>(Context).Roots.try_emplace({Owner, Default}, false);
+      bodyCache<CLocalHeld>(Context).Roots.try_emplace({Owner, Default}, false);
   if (bNew)
     It->second = localRootWrittenOnce(Kind, Owner, Default, Context);
   return It->second;
@@ -22753,7 +23655,7 @@ static bool localRootWrittenOnce(ERootKind Kind, const Decl *Owner,
   auto Named = [&](const Decl *Declared) {
     return localNamed(Declared, Context);
   };
-  auto &Written = astCache<CLocalHeld>(Context).Written;
+  auto &Written = bodyCache<CLocalHeld>(Context).Written;
   auto Holder = [&](QualType Type, bool bDerived = false) {
     if (Type.isNull())
       return false;
@@ -22899,9 +23801,12 @@ static bool localRootWrittenOnce(ERootKind Kind, const Decl *Owner,
   // implicit ones included (what a default argument or a default member
   // initializer gives where it is used, the source of an opaque value).
   llvm::SmallPtrSet<const Stmt *, 16> Sources;
+  // (Each once: a variable's initializer is its declaration statement's child
+  // too, doubling at each closure in one.)
+  llvm::DenseSet<const Stmt *> Visited;
   while (!Work.empty()) {
     const Stmt *Each = Work.pop_back_val();
-    if (!Each)
+    if (!Each || !Visited.insert(Each).second)
       continue;
     if (const auto *Declared = dyn_cast<DeclStmt>(Each))
       for (const Decl *One : Declared->decls())
@@ -22912,6 +23817,12 @@ static bool localRootWrittenOnce(ERootKind Kind, const Decl *Owner,
           if (Named(Variable) || Holder(Variable->getType()))
             return true;
         }
+    // (The bodies of a closure lowered where it is called.)
+    if (const auto *Lambda = dyn_cast<LambdaExpr>(Each))
+      for (const CXXMethodDecl *Operator :
+           operatorsCalledInPlace(Lambda, Context))
+        if (Operator->getBody() != Lambda->getBody())
+          Work.push_back(Operator->getBody());
     if (const auto *E = dyn_cast<Expr>(Each)) {
       if (Holder(E->getType()))
         return true;
@@ -22986,7 +23897,7 @@ static bool localRootWrittenOnce(ERootKind Kind, const Decl *Owner,
       if (Callee) {
         // (By the callee's declaration, once per callee.)
         const auto [Known, bNew] =
-            astCache<CLocalHeld>(Context).Callee.try_emplace(Callee, false);
+            bodyCache<CLocalHeld>(Context).Callee.try_emplace(Callee, false);
         if (bNew)
           Known->second = calleeJudged(Callee);
         if (Known->second)
@@ -25510,6 +26421,10 @@ void CVerification::localUsesDecided() {
                 ? Result->getPointeeType().isConstQualified()
                 : View.Kind == ELocalKind::Object)))
         break;
+      // (What the callable it is given gave, as it declares: judged where the
+      // caller uses it, 3.3.4a.)
+      if (givesDeclaredResult(Function, dyn_cast_or_null<Expr>(At)))
+        break;
       Leaves(At, "is returned here by", Function);
       break;
     }
@@ -25581,9 +26496,26 @@ void CVerification::localUsesDecided() {
         break;
       }
       break;
-    case EOp::Move:
-      AddRegister(Made.Result, View);
+    case EOp::Move: {
+      // (Given back by a closure lowered here: as const where it returns so.)
+      CLocalView Given = View;
+      if (isa_and_nonnull<ReturnStmt>(Made.Source) &&
+          Made.Context < IR.Contexts.size())
+        for (unsigned In = Made.Context; In; In = IR.Contexts[In].Parent)
+          if (IR.Contexts[In].Kind == EContext::InlinedLambda) {
+            const auto *Call =
+                dyn_cast_or_null<CallExpr>(IR.Contexts[In].Anchor);
+            const QualType Type =
+                Call ? Call->getCallReturnType(Context) : QualType();
+            if (!Type.isNull() &&
+                (Type->isReferenceType() || Type->isPointerType()) &&
+                Type->getPointeeType().isConstQualified())
+              Given.bConst = true;
+            break;
+          }
+      AddRegister(Made.Result, Given);
       break;
+    }
     // Thrown: a boundary no declaration receives.
     case EOp::Throw:
       Leaves(At, "is thrown here", nullptr);
@@ -26802,6 +27734,7 @@ void CVerification::visit(unsigned Block, unsigned Index, CState &S) {
         Finding.WhereKind = 2;
       } else
         fixedWhere(Instruction, Finding.Where, Finding.WhereKind);
+      Finding.Run = runCall(Instruction);
       Report(Finding);
     }
   // The local rule of DMibActorEntries: its reports at this instruction,
@@ -26817,6 +27750,7 @@ void CVerification::visit(unsigned Block, unsigned Index, CState &S) {
       Finding.Anchor = Each.Anchor;
       Finding.Declared = Each.Declared;
       Finding.Text = Each.Text;
+      Finding.Run = runCall(Instruction);
       fixedWhere(Instruction, Finding.Where, Finding.WhereKind);
       Report(Finding);
     }
@@ -26852,6 +27786,9 @@ void CVerification::visit(unsigned Block, unsigned Index, CState &S) {
     break;
   case EOp::Ret:
     ret(Instruction, S);
+    break;
+  case EOp::Move:
+    closureReturns(Instruction, S);
     break;
   default:
     break;

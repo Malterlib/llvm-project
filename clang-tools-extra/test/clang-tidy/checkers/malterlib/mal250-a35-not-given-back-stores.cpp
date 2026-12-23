@@ -68,7 +68,8 @@ namespace NNgbStores
 		CE *f_S09(DMibNotGivenBack CKey const &_Key) { fg_CallByRef([&] { g_pKept = _Key.m_p; }); return &g_E; } // W a closure holding it given by reference
 // CHECK-MESSAGES-NEW: :[[@LINE-1]]:64: warning: 'f_S09' is declared not to give back what '_Key' is given (DMibNotGivenBack), but here it {{.*}}
 		CE *f_S10(DMibNotGivenBack CKey const &_Key) { auto f = [&] { g_pKept = _Key.m_p; }; f(); return &g_E; } // W a local closure holding it
-// CHECK-MESSAGES-NEW: :[[@LINE-1]]:60: warning: 'f_S10' is declared not to give back what '_Key' is given (DMibNotGivenBack), but here it {{.*}}
+// CHECK-MESSAGES-NEW: :[[@LINE-1]]:60: warning: 'f_S10' is declared not to give back what '_Key' is given (DMibNotGivenBack), but here it may store that argument, a part of it, or what is {{.*}}
+// CHECK-MESSAGES-NEW: :[[@LINE-2]]:75: warning: 'f_S10' is declared not to give back what '_Key' is given (DMibNotGivenBack), but here it may store that argument, a part of it, or what is {{.*}}
 		CE *f_S11(DMibNotGivenBack CKey const &_Key) { [&] { g_pKept = _Key.m_p; }(); return &g_E; } // W a lambda called in place storing it
 // CHECK-MESSAGES-NEW: :[[@LINE-1]]:66: warning: 'f_S11' is declared not to give back what '_Key' is given (DMibNotGivenBack), but here it {{.*}}
 		void f_S12(DMibNotGivenBack CKey const &_Key) { g_pKept = _Key.m_p; } // W a function returning nothing

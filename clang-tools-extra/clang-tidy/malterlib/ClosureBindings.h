@@ -9,6 +9,7 @@
 #ifndef LLVM_CLANG_TOOLS_EXTRA_CLANG_TIDY_MALTERLIB_CLOSUREBINDINGS_H
 #define LLVM_CLANG_TOOLS_EXTRA_CLANG_TIDY_MALTERLIB_CLOSUREBINDINGS_H
 
+#include "NamingUtils.h"
 #include "clang/AST/ASTContext.h"
 #include "clang/AST/DeclCXX.h"
 #include "clang/AST/ExprCXX.h"
@@ -51,13 +52,177 @@ struct CClosureCall {
   /// Whether the closure can run after the call too, before what it gives
   /// completes.
   bool bLater = false;
+  /// Of a closure given to what runs it: which argument it is, and the object
+  /// (the argument, what its address is taken of, or what the function object
+  /// that is given is made of).
+  int iGiven = -1;
+  const Expr *Object = nullptr;
+  /// Of a call of a function object that holds the closure and nothing else, a
+  /// local or a parameter of a closure, only ever called: that object is the
+  /// argument iGiven.
+  bool bErased = false;
 };
+
+/// What crosses between a closure whose body is lowered where it runs and what
+/// is around it, the way it is run, and who judges it (the definition's 3.3.7).
+enum class EBoundary : uint8_t {
+  /// What a parameter is given.
+  Parameter,
+  /// What a `return` gives.
+  Result,
+  /// What a `co_return` gives.
+  Completion,
+  /// A capture by reference: the name where the closure is written.
+  CaptureByName,
+  /// A capture by copy with a place of its own (a number, a pointer, a class).
+  CaptureCopy,
+  /// A capture that is a member of the closure object: an array, a pointer to
+  /// member, a reference the object holds beyond the run it was made in.
+  CaptureInObject,
+};
+enum class EWay : uint8_t {
+  /// Called, awaited, through its name or a function object.
+  Direct,
+  /// Given to a function that calls it with the arguments after it
+  /// (`std::invoke`).
+  HandedOn,
+  /// Given to a function that runs it, as the declaration says.
+  Runner,
+  /// The same, which declares that it gives what the closure gives.
+  RunnerGivesResult,
+  /// Called through a function object that holds it, which isn't followed.
+  FunctionObject,
+};
+enum class EAnswer : uint8_t {
+  /// The rules follow it through the lowered form.
+  Followed,
+  /// By a declaration or the type, on each side for itself.
+  Declared,
+};
+/// THE function every boundary of a closure lowered where it runs goes through.
+EAnswer boundaryAnswer(EBoundary Boundary, EWay Way);
+EWay wayOf(const CClosureCall &Call);
+
+/// Whether the call \p Call gives what the closure it runs gives, by the
+/// declaration of its callee (DMibReturnsGivenFunctionResult).
+bool givesResult(const CClosureCall &Call);
 
 /// The calls of the call operator of the closure class \p Closure in the
 /// function it is made in, wherever in it: in any spelling, in the closures
 /// written there, of a generic one in the bodies its calls instantiate.
 llvm::ArrayRef<CClosureCall> closureCalls(const CXXRecordDecl *Closure,
                                           ASTContext &Context);
+
+/// How the bodies are asked.
+enum class EClosuresAsked : uint8_t {
+  /// Each closure that can be, lowered where it runs.
+  Lowered,
+  /// As they are written: every closure by its own root and none lowered.
+  AsWritten,
+  /// With what is lowered so far, while that is being decided.
+  Deciding,
+};
+EClosuresAsked closuresAsked();
+/// Which round of the decision asks (EClosuresAsked::Deciding).
+unsigned closuresDecision();
+inline bool closuresAsWritten() {
+  return closuresAsked() == EClosuresAsked::AsWritten;
+}
+
+/// While it lives, the bodies are asked so. As written, splicedWhereCalled
+/// answers false: what the engine then finds
+/// is what it finds of a closure by its own root and of the body around it by
+/// what they are declared. What is remembered of a body is remembered of each
+/// way it is asked (bodyCache).
+struct CClosuresAsWritten {
+  explicit CClosuresAsWritten(EClosuresAsked Asked = EClosuresAsked::AsWritten);
+  ~CClosuresAsWritten();
+  CClosuresAsWritten(const CClosuresAsWritten &) = delete;
+  CClosuresAsWritten &operator=(const CClosuresAsWritten &) = delete;
+
+private:
+  EClosuresAsked Before;
+};
+
+struct CFunctionIR;
+
+/// While it lives, the body \p IR is of is solved: what is asked of the order
+/// of its statements is read from it, not lowered again.
+struct CBodySolved {
+  explicit CBodySolved(const CFunctionIR &IR);
+  ~CBodySolved();
+  CBodySolved(const CBodySolved &) = delete;
+  CBodySolved &operator=(const CBodySolved &) = delete;
+
+private:
+  const CFunctionIR *Before;
+  EClosuresAsked BeforeAsked;
+};
+
+/// The \p t_CFacts of the AST of \p Context that are of bodies as they are
+/// asked now: what is answered of a body with the closures lowered in it isn't
+/// what is answered of it as it is written.
+template <typename t_CFacts>
+t_CFacts &bodyCache(const ASTContext &Context,
+                    EClosuresAsked Asked = closuresAsked()) {
+  struct CWays {
+    t_CFacts Of[3];
+    unsigned Decision = 0;
+  };
+  CWays &Ways = astCache<CWays>(Context);
+  t_CFacts &Facts = Ways.Of[static_cast<unsigned>(Asked)];
+  // (What was answered with another set of lowered closures holds no more.)
+  if (Asked == EClosuresAsked::Deciding &&
+      Ways.Decision != closuresDecision()) {
+    Ways.Decision = closuresDecision();
+    Facts = t_CFacts();
+  }
+  return Facts;
+}
+
+/// Whether what \p Root (a function, a variable, a member) is of has a closure
+/// that splicedWhereCalled lowered where it runs; of null, whether any has.
+bool withLoweredClosure(const Decl *Root, const ASTContext &Context);
+
+/// Whether the body of the closure \p Closure is lowered into the body that
+/// makes it at each of its calls, as one called where it is written is: every
+/// rule then judges it as that body's own code, and it has no root of its own.
+/// One in place each of whose runs is a call that names its call operator, or
+/// of a function it is given to that runs it (after that call, any number of
+/// times, with parameters nothing binds, or once with the arguments the
+/// function hands on), a coroutine only one awaited where it is called, not
+/// annotated, that doesn't run itself, within a budget of what the function's
+/// closures add to it. The others are bound by the functions below.
+bool splicedWhereCalled(const CXXRecordDecl *Closure, ASTContext &Context);
+
+/// Whether the closure \p Closure, lowered where it runs, is made in a run of
+/// another and run outside that body: what it captured by reference is that
+/// run's, which the closure object holds (another run has places of its own).
+/// Any other's names are looked up where it is written.
+bool holdsItsReferences(const CXXRecordDecl *Closure, ASTContext &Context);
+
+/// Whether every object of the closure \p Closure, lowered where it runs, that
+/// a run is of has the captures it was made with, or what its own runs made of
+/// them: it runs within the body that makes it, and it isn't `mutable`, no
+/// object of it is a copy of another, or its body only assigns captured numbers
+/// and pointers (changedInCopies).
+bool keepsCapturedValues(const CXXRecordDecl *Closure, ASTContext &Context);
+
+/// Whether an object of the `mutable` closure \p Closure that is a copy of
+/// another can have the captured \p Variable as it was made with where the
+/// other has what a run assigned, or the other way round.
+bool changedInCopies(const CXXRecordDecl *Closure, const VarDecl *Variable,
+                     ASTContext &Context);
+
+/// The call operators that \p Calls, calls of the closure of \p Lambda, run:
+/// null among them for one that can't be told.
+llvm::SmallVector<const CXXMethodDecl *, 1>
+operatorsRun(const LambdaExpr *Lambda, llvm::ArrayRef<CClosureCall> Calls);
+
+/// The calls among closureCalls that \p Call is, of the closures it is given at
+/// an argument.
+llvm::SmallVector<const CClosureCall *, 1> closuresGivenTo(const CallExpr *Call,
+                                                           ASTContext &Context);
 
 /// What \p Call gives the parameter \p Parameter of the closure's call
 /// operator; null when it can't be told, or for the explicit object.
@@ -131,6 +296,10 @@ void returnedValues(const FunctionDecl *Function,
 /// what the callable does (`std::invoke`); with the call as one of it.
 const CXXMethodDecl *resultOfClosure(const CallExpr *Call, ASTContext &Context,
                                      CClosureCall &Through);
+
+/// Whether the bindings tell everything that \p Value, a pointer, an object or
+/// an lvalue that is bound to a reference, can refer to.
+bool toldByBindings(const Expr *Value, ASTContext &Context);
 
 /// What a call of a closure in place gives, by its returns.
 enum class EClosureGives : uint8_t {

@@ -46,7 +46,7 @@ struct CGiven : CPhaseActor
 	void f_InGeneric() { auto mk = [&](auto x) { auto in = [](CMap &r) { r.f_Clear(); }; auto l = [&](auto &&f) { f(mp_M); }; l(in); }; mk(1); } // W
 // CHECK-MESSAGES: :[[@LINE-1]]:71: warning: 'mp_M' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without th{{.*}}
 	void f_WhereWritten() { [&](auto &&f) { f(mp_M); }([](CMap &r) { r.f_Clear(); }); } // W
-// CHECK-MESSAGES: :[[@LINE-1]]:44: warning: 'mp_M' is declared to lose entries only in Destroy, but it is given here by non-const reference or pointer to {{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:67: warning: 'mp_M' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the authority of those phases on{{.*}}
 	bool f_Reads() { auto l = [&](auto &&f) { return f(mp_M); }; return l([](CMap &r) { return r.f_FindEqual(1) != nullptr; }); } // C
 	void f_Const() { auto l = [&](auto &&f) { f(mp_M); }; l([](CMap const &r) { (void)r.f_FindEqual(1); }); } // C
 	void f_OtherMap() { auto l = [&](auto &&f) { f(mp_Other); }; l([](CMap &r) { r.f_Clear(); }); } // C

@@ -256,10 +256,23 @@ static bool keptArgumentScoped(const CRoot &Root) {
   llvm::SmallPtrSet<const Stmt *, 32> Seen;
   if (Body)
     Work.push_back(Body);
+  // (A constructor also runs its initializers, the default ones too.)
+  if (const auto *Constructor = dyn_cast<CXXConstructorDecl>(Root.Function))
+    for (const CXXCtorInitializer *Initializer : Constructor->inits())
+      Work.push_back(Initializer->getInit());
   while (!Work.empty()) {
     const Stmt *At = Work.pop_back_val();
     if (!At || !Seen.insert(At).second)
       continue;
+    if (const auto *Default = dyn_cast<CXXDefaultInitExpr>(At))
+      Work.push_back(Default->getExpr());
+    // (A closure lowered here: its parameters, also those nothing binds.)
+    if (const auto *Lambda = dyn_cast<LambdaExpr>(At);
+        Lambda &&
+        splicedWhereCalled(Lambda->getLambdaClass(),
+                           Root.Function->getASTContext()) &&
+        !Lambda->getCallOperator()->parameters().empty())
+      return true;
     const FunctionDecl *Callee = nullptr;
     if (const auto *Call = dyn_cast<CallExpr>(At))
       Callee = Call->getDirectCallee();
@@ -710,13 +723,19 @@ static bool constParameterCanBeKept(const CFunctionIR &IR) {
                        (Made.Op == EOp::Call &&
                         canGiveClosureResult(
                             dyn_cast_or_null<FunctionDecl>(Made.Declaration)));
+  const bool bUnbound = llvm::any_of(IR.Unbound, [](const Decl *Each) {
+    return llvm::any_of(cast<FunctionDecl>(Each)->parameters(),
+                        [](const ParmVarDecl *Parameter) {
+                          return carries(Parameter, EAnnotation::KeepsArgument);
+                        });
+  });
   if (llvm::none_of(Function->parameters(), [](const ParmVarDecl *Parameter) {
         return carries(Parameter, EAnnotation::KeepsArgument);
       })) {
     if (LocalCanBeKept())
       return true;
     // (What a closure gives, and what crosses into one in place, beside that.)
-    if (!bClosureResult && !partOfAnotherBody(Function))
+    if (!bClosureResult && !bUnbound && !partOfAnotherBody(Function))
       return false;
   }
   for (const CBlock &Block : IR.Blocks)
@@ -1264,6 +1283,8 @@ void CFlowEngine::run(std::function<void(const CRowFinding &)> Report,
       continue;
     }
     const Decl *Owner = ownerOf(Root);
+    if (Only && !Only(Owner))
+      continue;
     llvm::SmallVector<EAnnotation, 4> RootWarns, Bodies;
     const llvm::ArrayRef<CRow> RootRows = rowsOf(Root, &RootWarns, &Bodies);
     if (RootRows.empty()) {
@@ -1354,6 +1375,7 @@ void CFlowEngine::run(std::function<void(const CRowFinding &)> Report,
           bBindsCapture || (Exclusions || !Need.Answer
                                 ? solveNeeded(Root, *IR, Asked)
                                 : *Need.Answer);
+      const CBodySolved Solved(*IR);
       if (Exclusions && Need.Answer && *Need.Answer != bNeeded) {
         const auto *Named = dyn_cast_or_null<NamedDecl>(Owner);
         BodyRootsDiffer.push_back(

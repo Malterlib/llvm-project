@@ -55,6 +55,13 @@ private:
       llvm::function_ref<void(const MalterlibDiagnostic &)> Arguments,
       ASTContext &Context);
 
+  /// Verifies each argument \p Site, a call or a construction, gives for a
+  /// parameter declared DMibGivenFunctionRunsArgumentInPlace.
+  void checkGivenRunner(const Expr *Site, ASTContext &Context);
+  /// Verifies the body of \p Function against each parameter of it declared
+  /// DMibRunsHeldFunctionsInPlace.
+  void checkHeldFunctions(const FunctionDecl *Function, ASTContext &Context);
+
   const std::vector<StringRef> SafeCallees;
   /// The futures an await of a kept callable's result may wait for,
   /// FutureTypes (DMibKeepsGivenFunction, C2).

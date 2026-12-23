@@ -169,12 +169,12 @@ bool canHoldKept(QualType Type, const ASTContext &Context) {
     return true;
   const void *Key =
       Type.getNonReferenceType().getCanonicalType().getAsOpaquePtr();
-  auto &Known = astCache<CLocalHolders>(Context).CanHoldKept;
+  auto &Known = bodyCache<CLocalHolders>(Context).CanHoldKept;
   if (const auto It = Known.find(Key); It != Known.end())
     return It->second;
   llvm::SmallPtrSet<const CXXRecordDecl *, 8> Seen;
   const bool bCan = canHoldKept(Type, Context, Seen);
-  astCache<CLocalHolders>(Context).CanHoldKept[Key] = bCan;
+  bodyCache<CLocalHolders>(Context).CanHoldKept[Key] = bCan;
   return bCan;
 }
 
@@ -255,7 +255,7 @@ std::shared_ptr<CNames> namesIn(const FunctionDecl *Function,
                                 ASTContext &Context) {
   if (!Function || !Function->getBody())
     return nullptr;
-  auto &Known = astCache<CLocalHolders>(Context).Names;
+  auto &Known = bodyCache<CLocalHolders>(Context).Names;
   if (const auto It = Known.find(Function); It != Known.end())
     return It->second;
   auto pNames = std::make_shared<CNames>();
@@ -269,7 +269,7 @@ std::shared_ptr<CNames> namesIn(const FunctionDecl *Function,
     for (const CXXCtorInitializer *Initializer : Constructor->inits())
       if (Expr *Init = Initializer->getInit())
         Visitor.TraverseStmt(Init);
-  astCache<CLocalHolders>(Context).Names[Function] = pNames;
+  bodyCache<CLocalHolders>(Context).Names[Function] = pNames;
   return pNames;
 }
 
@@ -431,7 +431,7 @@ bool givenReaches(const Expr *Given, const Expr *Use, const VarDecl *Holder,
   if (!Body || bodyOf(Use, Function, Context) != Body ||
       dyn_cast<FunctionDecl>(Holder->getDeclContext()) != Body)
     return true;
-  auto &Flow = astCache<CLocalHolders>(Context).Flow;
+  auto &Flow = bodyCache<CLocalHolders>(Context).Flow;
   if (Flow.Of != Body) {
     CFG::BuildOptions Options;
     Options.setAllAlwaysAdd();
@@ -654,11 +654,11 @@ struct CHolderWalk {
           astCache<CLocalHolders>(Context).InBlocks.contains(Name))
         return false;
       const unsigned iHolds = static_cast<unsigned>(Holds);
-      if (bOwnName && astCache<CLocalHolders>(Context).Harmless[iHolds].contains(
-                          Name))
+      if (bOwnName &&
+          bodyCache<CLocalHolders>(Context).Harmless[iHolds].contains(Name))
         return true;
       if (bOwnName && !CopiedInto &&
-          astCache<CLocalHolders>(Context).OverOnly[iHolds].contains(Name)) {
+          bodyCache<CLocalHolders>(Context).OverOnly[iHolds].contains(Name)) {
         bConditional = true;
         return beforeGiven(Name);
       }
@@ -674,12 +674,12 @@ struct CHolderWalk {
       if (stays(Name, What)) {
         bOver = false;
         if (bOwnName && !bConditional)
-          astCache<CLocalHolders>(Context).Harmless[iHolds].insert(Name);
+          bodyCache<CLocalHolders>(Context).Harmless[iHolds].insert(Name);
         bConditional |= bOuterConditional;
         return true;
       }
       if (bOwnName && bOver && !bConditional && !CopiedInto)
-        astCache<CLocalHolders>(Context).OverOnly[iHolds].insert(Name);
+        bodyCache<CLocalHolders>(Context).OverOnly[iHolds].insert(Name);
       bConditional = true;
       const bool bBefore = bOver && beforeGiven(Name);
       bOver = false;
@@ -1498,7 +1498,8 @@ struct CHolderWalk {
       return EGiven::CalledOn;
     if (Parameter.isNull())
       return EGiven::Unknown;
-    if (Callee && runsInPlaceParameter(Callee, iParameter))
+    if (Callee && (runsInPlaceParameter(Callee, iParameter) ||
+                   runsHeldFunctionsParameter(Callee, iParameter)))
       return EGiven::RunInPlace;
     const bool bIndirect =
         Parameter->isReferenceType() || Parameter->isPointerType();
@@ -1983,7 +1984,7 @@ struct CHolderWalk {
       if (Constructor->isCopyOrMoveConstructor() && What == EWhat::Object &&
           Context.hasSameUnqualifiedType(Construct->getType(),
                                          Holder->getType()))
-        return copiedAtCall(Constructor);
+        return copyOnlyRun(Construct) || copiedAtCall(Constructor);
       if (Constructor->isCopyOrMoveConstructor())
         return !carries(Construct->getType()) ||
                stays(Construct, EWhat::Content) || copiedAtCall(Constructor);
@@ -2053,7 +2054,7 @@ struct CHolderWalk {
     const bool bGives =
         !Callee || givesArgumentBack(Callee, iOperand) ||
         (Given != EGiven::RunInPlace && !givesNothingBack(Callee, iOperand));
-    if (bGives && carriesAt(Made)) {
+    if (bGives && carriesAt(Made) && !intoOwnElement(Made)) {
       if (!stays(Made, valueOf(What, Result, Made->isGLValue()))) {
         // (Over by what is done with the result says nothing of the call.)
         if (!bOver)
@@ -2066,6 +2067,90 @@ struct CHolderWalk {
     }
     return givenItselfStays(Made, Callee, Parameter, Given, ParameterOf,
                             Operands, iOperand, Offset, What);
+  }
+
+  /// Whether \p Given is an element of the holder itself, also one just
+  /// assigned: what gets into it is in the holder.
+  bool ownElement(const Expr *Given) const {
+    for (int Depth = 0; Depth < 16; ++Depth) {
+      Given = withoutKeeping(Given);
+      const auto *Call = dyn_cast_or_null<CXXOperatorCallExpr>(Given);
+      if (!Call || Call->getNumArgs() == 0)
+        return false;
+      if (Call->getOperator() == OO_Subscript)
+        return objectNamedBy(Call->getArg(0), Context) == Holder;
+      if (Call->getOperator() != OO_Equal)
+        return false;
+      Given = Call->getArg(0);
+    }
+    return false;
+  }
+
+  /// Whether what the assignment \p Made gives is only assigned to another
+  /// element of the holder itself (`H[A] = H[B] = Value`), the last of them a
+  /// statement of its own.
+  bool intoOwnElement(const Expr *Made) const {
+    TraversalKindScope AsIs(Context, TK_AsIs);
+    bool bAny = false;
+    for (int Depth = 0; Depth < 16; ++Depth) {
+      const auto Parents = parentsOf(Context, *Made);
+      const Expr *Above =
+          Parents.size() == 1 ? Parents[0].get<Expr>() : nullptr;
+      if (!Above)
+        return bAny && Parents.size() == 1 && Parents[0].get<CompoundStmt>();
+      const auto *Construct = dyn_cast<CXXConstructExpr>(Above);
+      if (isa<MaterializeTemporaryExpr, CXXBindTemporaryExpr, ImplicitCastExpr,
+              ParenExpr, ExprWithCleanups>(Above) ||
+          (Construct &&
+           Construct->getConstructor()->isCopyOrMoveConstructor())) {
+        Made = Above;
+        continue;
+      }
+      const auto *Assign = dyn_cast<CXXOperatorCallExpr>(Above);
+      const auto *Element = Assign && Assign->getOperator() == OO_Equal &&
+                                    Assign->getNumArgs() == 2 &&
+                                    Assign->getArg(1) == Made
+                                ? dyn_cast<CXXOperatorCallExpr>(
+                                      Assign->getArg(0)->IgnoreParenImpCasts())
+                                : nullptr;
+      if (!Element || Element->getOperator() != OO_Subscript ||
+          objectNamedBy(Element->getArg(0), Context) != Holder)
+        return false;
+      bAny = true;
+      Made = Assign;
+    }
+    return false;
+  }
+
+  /// Whether the copy \p Copy is a parameter's by value that is declared to run
+  /// what it holds before the call returns, and to keep none.
+  bool copyOnlyRun(const Expr *Copy) const {
+    TraversalKindScope AsIs(Context, TK_AsIs);
+    for (int Depth = 0; Depth < 4; ++Depth) {
+      const auto Parents = parentsOf(Context, *Copy);
+      const Expr *Above =
+          Parents.size() == 1 ? Parents[0].get<Expr>() : nullptr;
+      if (isa_and_nonnull<MaterializeTemporaryExpr, CXXBindTemporaryExpr,
+                          ImplicitCastExpr, ParenExpr>(Above)) {
+        Copy = Above;
+        continue;
+      }
+      const auto *Call = dyn_cast_or_null<CallExpr>(Above);
+      const FunctionDecl *Callee = Call ? Call->getDirectCallee() : nullptr;
+      if (!Callee)
+        return false;
+      const auto *Method = dyn_cast<CXXMethodDecl>(Callee);
+      const unsigned Offset = isa<CXXOperatorCallExpr>(Call) && Method &&
+                                      Method->isImplicitObjectMemberFunction()
+                                  ? 1
+                                  : 0;
+      for (unsigned k = Offset; k < Call->getNumArgs(); ++k)
+        if (Call->getArg(k) == Copy)
+          return k - Offset < Callee->getNumParams() &&
+                 runsHeldFunctionsParameter(Callee, k - Offset);
+      return false;
+    }
+    return false;
   }
 
   /// Of givenStays: whether it stays by what the call itself can do with it,
@@ -2148,7 +2233,7 @@ struct CHolderWalk {
     for (unsigned i = Offset; i < Operands.size(); ++i) {
       const QualType Other = ParameterOf(i);
       // (What the call keeps goes into the holder, not out of it.)
-      if (i == iOperand)
+      if (i == iOperand || ownElement(Operands[i]))
         continue;
       if (Callee && keepsValueOf(Callee, i - Offset)) {
         // (A callback that is kept is given it later.)
@@ -2174,7 +2259,8 @@ struct CHolderWalk {
         What != EWhat::Content)
       for (unsigned i = Offset; i < Operands.size(); ++i) {
         const QualType Other = ParameterOf(i);
-        if (i != iOperand && !goesIntoHolder(Callee, i - Offset) &&
+        if (i != iOperand && !ownElement(Operands[i]) &&
+            !goesIntoHolder(Callee, i - Offset) &&
             !keepsNoAddress(Operands[i],
                             Other.isNull() ? Operands[i]->getType() : Other))
           return false;
@@ -2629,6 +2715,7 @@ struct CHolderWalk {
       }
       if (Operands[1] != E)
         return false;
+
       if (What != EWhat::Content && !bCopy &&
           (What != EWhat::Object || !keepsValueOf(Method, 0)))
         return false;
@@ -2930,7 +3017,7 @@ static bool notShared(const DeclRefExpr *Name, ASTContext &Context) {
 
 bool onlyReachedThrough(const VarDecl *Owner, const CXXRecordDecl *Class,
                         ASTContext &Context) {
-  auto &Known = astCache<CLocalHolders>(Context).Through;
+  auto &Known = bodyCache<CLocalHolders>(Context).Through;
   const std::pair Key(Owner, Class->getCanonicalDecl());
   if (const auto It = Known.find(Key); It != Known.end())
     return It->second;
@@ -3020,7 +3107,7 @@ static const std::vector<const Expr *> &endedByHand(const FunctionDecl *Function
 }
 
 bool ownsOneObject(const VarDecl *Owner, ASTContext &Context) {
-  auto &Known = astCache<CLocalHolders>(Context).OwnsOne;
+  auto &Known = bodyCache<CLocalHolders>(Context).OwnsOne;
   if (const auto It = Known.find(Owner); It != Known.end())
     return It->second;
   const auto pNames = namesAround(Owner, Context);
@@ -3038,7 +3125,7 @@ bool ownsOneObject(const VarDecl *Owner, ASTContext &Context) {
       return reachedFrom(Each, Owner, Context);
     });
   }
-  astCache<CLocalHolders>(Context).OwnsOne[Owner] = bOne;
+  bodyCache<CLocalHolders>(Context).OwnsOne[Owner] = bOne;
   return bOne;
 }
 
@@ -3817,7 +3904,7 @@ struct CKeptFlow {
 /// seen; where one isn't, the type, for every member that can have it.
 static const CKeptBy &keptBy(const CXXRecordDecl *Class, ASTContext &Context) {
   Class = Class->getDefinition();
-  auto &Known = astCache<CLocalHolders>(Context).Keepers;
+  auto &Known = bodyCache<CLocalHolders>(Context).Keepers;
   if (const auto It = Known.find(Class); It != Known.end())
     return It->second;
   CKeptBy Kept;
@@ -3870,7 +3957,7 @@ static const CKeptBy &keptBy(const CXXRecordDecl *Class, ASTContext &Context) {
           Function->hasBody(Defined) && !Defined->isDependentContext())
         Flow.follow(Defined, nullptr);
   }
-  return astCache<CLocalHolders>(Context).Keepers[Class] = std::move(Kept);
+  return bodyCache<CLocalHolders>(Context).Keepers[Class] = std::move(Kept);
 }
 
 namespace {
@@ -4301,6 +4388,12 @@ bool holderEndsBefore(const VarDecl *Holder, const ValueDecl *Name,
   // The scope a variable is declared in: the compound statement of its
   // declaration statement (null: not found).
   auto ScopeOf = [&](const Decl *Variable) -> const Stmt * {
+    // (An init capture and a parameter: before the whole body.)
+    if (const auto *Own = dyn_cast<VarDecl>(Variable);
+        Own && (Own->isInitCapture() || isa<ParmVarDecl>(Own))) {
+      const auto *Of = dyn_cast<FunctionDecl>(Own->getDeclContext());
+      return Of ? Of->getBody() : nullptr;
+    }
     auto Parents = parentsOf(Context, *Variable);
     if (Parents.size() != 1)
       return nullptr;
@@ -4606,7 +4699,7 @@ bool holderStaysLocal(const VarDecl *Holder, ASTContext &Context,
     return true;
   const std::pair<const VarDecl *, const Expr *> Key{Holder, Since};
   auto &Known =
-      astCache<CLocalHolders>(Context).Stays[static_cast<unsigned>(Holds)];
+      bodyCache<CLocalHolders>(Context).Stays[static_cast<unsigned>(Holds)];
   if (const auto It = Known.find(Key);
       It != Known.end() && (It->second || !CopiedInto))
     return It->second;
@@ -4622,8 +4715,8 @@ bool holderStaysLocal(const VarDecl *Holder, ASTContext &Context,
       Walk.variableStays(Holder, CHolderWalk::EWhat::Object);
   if (CopiedInto)
     return bStays;
-  astCache<CLocalHolders>(Context)
-      .Stays[static_cast<unsigned>(Holds)][Key] = bStays;
+  bodyCache<CLocalHolders>(Context).Stays[static_cast<unsigned>(Holds)][Key] =
+      bStays;
   return bStays;
 }
 

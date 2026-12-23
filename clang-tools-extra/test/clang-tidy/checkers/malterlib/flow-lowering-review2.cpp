@@ -41,27 +41,24 @@ void fg_N1(int *_pValue) {
 // CHECK-NEXT: decl Local(_pValue)  ;{{.*}}
 // CHECK-NEXT: goto -> B1
 // CHECK:  B1
-// CHECK-NEXT: mkclosure leaves Local(Lambda) <anonymous>  ;{{.*}}
+// CHECK-NEXT: mkclosure Local(Lambda) <anonymous>  ;{{.*}}
 // CHECK-NEXT: decl Local(Lambda)  ;{{.*}}
 // CHECK-NEXT: %1 = load Local(_pValue)  ;{{.*}}
-// CHECK-NEXT: call direct fg_N1(int *)::(lambda)::operator() [Local(Lambda), %1] throws  ;{{.*}}
-// CHECK-NEXT: goto -> B2 !B3
+// CHECK-NEXT: decl Local(_Value)  ;{{.*}} ctx 1
+// CHECK-NEXT: store init Local(_Value) [%1]  ;{{.*}} ctx 1
+// CHECK-NEXT: goto -> B2
 // CHECK:  B2
-// CHECK-NEXT: ends [Local(Lambda)]  ;{{.*}}
-// CHECK-NEXT: goto -> B4
+// CHECK-NEXT: %2 = load Local(_Value)  ;{{.*}} ctx 1
+// CHECK-NEXT: call direct fg_Generic [%2] throws  ;{{.*}} ctx 1
+// CHECK-NEXT: goto -> B3 !B4
 // CHECK:  B3
-// CHECK-NEXT: unwound [Local(Lambda)]  ;{{.*}}
+// CHECK-NEXT: ends [Local(_Value)]  ;{{.*}} ctx 1
+// CHECK-NEXT: ends [Local(Lambda)]  ;{{.*}}
 // CHECK-NEXT: goto -> B5
+// CHECK:  B4
+// CHECK-NEXT: unwound [Local(Lambda), Local(_Value)]  ;{{.*}} ctx 1
+// CHECK-NEXT: goto -> B6
   auto Lambda = [](auto _Value) { fg_Generic(_Value); };
-// CHECK-LABEL: root fg_N1(int *)::(lambda)::operator()<instantiation> lambda
-// CHECK:  B0 entry
-// CHECK-NEXT: param Local(_Value) _Value  ;{{.*}}
-// CHECK-NEXT: decl Local(_Value)  ;{{.*}}
-// CHECK-NEXT: goto -> B1
-// CHECK:  B1
-// CHECK-NEXT: %1 = load Local(_Value)  ;{{.*}}
-// CHECK-NEXT: call direct fg_Generic [%1] throws  ;{{.*}}
-// CHECK-NEXT: goto -> B2 !B3
   Lambda(_pValue);
 }
 
@@ -847,33 +844,31 @@ void fg_Captures() {
 // CHECK-NEXT: goto -> B1
 // CHECK:  B1
 // CHECK-NEXT: %1 = call direct fg_Right throws  ;{{.*}}
-// CHECK-NEXT: goto -> B2 !B7
+// CHECK-NEXT: goto -> B2 !B8
 // CHECK:  B2
-// CHECK-NEXT: store init Local(Lambda).Field(First) [%1]  ;{{.*}}
+// CHECK-NEXT: store init Local(First) [%1]  ;{{.*}}
+// CHECK-NEXT: initdone Local(First)  ;{{.*}}
 // CHECK-NEXT: %2 = call direct fg_Right throws  ;{{.*}}
-// CHECK-NEXT: goto -> B3 !B7
+// CHECK-NEXT: goto -> B3 !B8
 // CHECK:  B3
-// CHECK-NEXT: store init Local(Lambda).Field(Second) [%2]  ;{{.*}}
-// CHECK-NEXT: mkclosure leaves Local(Lambda) <anonymous>  ;{{.*}}
+// CHECK-NEXT: store init Local(Second) [%2]  ;{{.*}}
+// CHECK-NEXT: initdone Local(Second)  ;{{.*}}
+// CHECK-NEXT: mkclosure Local(Lambda) <anonymous>  ;{{.*}}
 // CHECK-NEXT: decl Local(Lambda)  ;{{.*}}
-// CHECK-NEXT: call direct fg_Captures()::(lambda)::operator() [Local(Lambda)] throws  ;{{.*}}
-// CHECK-NEXT: goto -> B4 !B5
+// CHECK-NEXT: goto -> B4
 // CHECK:  B4
-// CHECK-NEXT: ends [Local(Lambda)]  ;{{.*}}
-// CHECK-NEXT: goto -> B6
+// CHECK-NEXT: %3 = load Local(First)  ;{{.*}} ctx 3
+// CHECK-NEXT: %4 = load Local(Second)  ;{{.*}} ctx 3
+// CHECK-NEXT: %5 = compute [%3, %4]  ;{{.*}} ctx 3
+// CHECK-NEXT: call direct fg_Use [%5] throws  ;{{.*}} ctx 3
+// CHECK-NEXT: goto -> B5 !B6
 // CHECK:  B5
-// CHECK-NEXT: unwound [Local(Lambda)]  ;{{.*}}
+// CHECK-NEXT: ends [Local(Lambda)]  ;{{.*}}
 // CHECK-NEXT: goto -> B7
+// CHECK:  B6
+// CHECK-NEXT: unwound [Local(Lambda)]  ;{{.*}} ctx 3
+// CHECK-NEXT: goto -> B8
   auto Lambda = [First = fg_Right(), Second = fg_Right()] {
-// CHECK-LABEL: root fg_Captures()::(lambda)::operator() lambda
-// CHECK:  B0 entry
-// CHECK-NEXT: goto -> B1
-// CHECK:  B1
-// CHECK-NEXT: %1 = load This.Field(First)  ;{{.*}}
-// CHECK-NEXT: %2 = load This.Field(Second)  ;{{.*}}
-// CHECK-NEXT: %3 = compute [%1, %2]  ;{{.*}}
-// CHECK-NEXT: call direct fg_Use [%3] throws  ;{{.*}}
-// CHECK-NEXT: goto -> B2 !B3
     fg_Use(First + Second);
   };
   Lambda();

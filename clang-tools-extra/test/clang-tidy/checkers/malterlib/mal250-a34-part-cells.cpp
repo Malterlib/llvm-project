@@ -167,8 +167,7 @@ int *fg_P_Not2(DMibReturnsPart() CPart *_p) { return new int(0); } // T:W heap
 // CHECK-MESSAGES-NEW: :[[@LINE-1]]:54: warning: 'fg_P_Not2' is declared to return a part of what it is given (DMibReturnsPart), but what it returns {{.*}}
 int *fg_P_Not3(DMibReturnsPart() CPart *_p) { static int s; return &s; } // T:W a static local
 // CHECK-MESSAGES-NEW: :[[@LINE-1]]:68: warning: 'fg_P_Not3' is declared to return a part of what it is given (DMibReturnsPart), but what it returns {{.*}}
-int *fg_P_Not4(DMibReturnsPart() CPart *_p) { return [&] { return &_p->m_Value; }(); } // T:W a lambda called in place (edge)
-// CHECK-MESSAGES-NEW: :[[@LINE-1]]:54: warning: 'fg_P_Not4' is declared to return a part of what it is given (DMibReturnsPart), but what it returns {{.*}}
+int *fg_P_Not4(DMibReturnsPart() CPart *_p) { return [&] { return &_p->m_Value; }(); } // T:C a lambda called in place (edge)
 int *fg_P_Not5(DMibReturnsPart() CPart *_p) { return __builtin_addressof(_p->m_Value); } // T:C builtin addressof (edge)
 int &&fg_P_Not6(DMibReturnsPart() CPart *_p) { return fg_Move(_p->m_Value); } // T:C a recognised move of a part? (edge)
 CPart *fg_P_Not7(DMibReturnsPart() CPart *_p) { return fg_Move(_p); } // T:C an explicit move of the root
@@ -250,8 +249,7 @@ struct CObj
 	DMibReturnsPart() int *f_O21() { return m_Array; } // T:C decayed
 	DMibReturnsPart() int *f_O22() { CObj &r = *this; return &r.m_Value; } // T:C a local reference to the object
 	DMibReturnsPart() int *f_O23(bool _b) { return _b ? &m_Value : &m_Array[0]; } // T:C conditional of parts
-	DMibReturnsPart() int *f_O24() { return [this] { return &m_Value; }(); } // T:W a lambda called in place (edge)
-// CHECK-MESSAGES-NEW: :[[@LINE-1]]:42: warning: 'f_O24' is declared to return a part of what it is given (DMibReturnsPart), but what it returns here{{.*}}
+	DMibReturnsPart() int *f_O24() { return [this] { return &m_Value; }(); } // T:C a lambda called in place (edge)
 	int m_Value = 0;
 	int m_Array[4] = {};
 	CInner m_Inner;

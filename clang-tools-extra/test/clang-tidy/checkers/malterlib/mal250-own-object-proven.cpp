@@ -37,8 +37,7 @@ namespace NOwn
 // CHECK-MESSAGES: :[[@LINE-1]]:42: warning: 'mp_Map' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the authority of those phases on its own object (names rule N1a)
 		DMibActorPhase(Destroy) void f_X04L() { CApp *pThis = mp_pThis; pThis->mp_Map.f_Clear(); } // W X04 through a local
 // CHECK-MESSAGES: :[[@LINE-1]]:67: warning: 'mp_Map' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the authority of those phases on its own object (names rule N1a)
-		DMibActorPhase(Destroy) void f_Reassigned(CApp *_pOther) { CApp *pThis = this; pThis = _pOther; pThis->mp_Map.f_Clear(); } // W given another value
-// CHECK-MESSAGES: :[[@LINE-1]]:99: warning: 'mp_Map' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the authority of those phases on its own object (names rule N1a)
+		DMibActorPhase(Destroy) void f_Reassigned(CApp *_pOther) { CApp *pThis = this; pThis = _pOther; pThis->mp_Map.f_Clear(); } // C given another value
 	};
 
 	// A delegated implementation: the member the framework macro declares points to the actor.

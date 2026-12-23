@@ -297,6 +297,9 @@ public:
   /// What each object keeps by a parameter declared DMibKeepsArgument of a
   /// constructor or member function called on it (CFlowSolver::keptBy).
   llvm::DenseMap<unsigned, CValue> KeptBy;
+  /// The members stored into in objects that have no cells: what such an object
+  /// holds, KeptBy doesn't tell.
+  llvm::DenseSet<const Decl *> StoredInMemory;
   /// Of a copy or move the compiler makes from \p From into \p Into: what
   /// the copied object designates (KeptBy of it and what holds it).
   void copyKeptBy(const CValue &Into, const CValue &From) {
@@ -310,6 +313,33 @@ public:
           if (const auto Found = KeptBy.find(static_cast<unsigned>(At));
               Found != KeptBy.end())
             Kept.join(Found->second);
+    // (And what a part of it designates, by the same part of the copy.)
+    llvm::SmallVector<std::pair<llvm::SmallVector<CStep, 2>, CValue>, 2> Parts;
+    for (const CTarget Target : From.Targets)
+      if (Target.kind() == ETarget::Place)
+        for (const auto &[Id, Designated] : KeptBy) {
+          llvm::SmallVector<CStep, 2> Steps;
+          int At = static_cast<int>(Id);
+          // (Up to a root: another one can have a higher number.)
+          for (; At > static_cast<int>(Target.id()) && Steps.size() < 8 &&
+                 !Places[static_cast<unsigned>(At)].Place.Path.empty();
+               At = Places[static_cast<unsigned>(At)].Parent)
+            Steps.push_back(
+                Places[static_cast<unsigned>(At)].Place.Path.back());
+          if (At == static_cast<int>(Target.id()) && !Steps.empty() &&
+              llvm::none_of(Steps, [](const CStep &Each) {
+                return Each.Kind == EStep::Deref;
+              }))
+            Parts.push_back({Steps, Designated});
+        }
+    for (const auto &[Steps, Designated] : Parts)
+      for (const CTarget Target : Into.Targets)
+        if (Target.kind() == ETarget::Place) {
+          unsigned Part = Target.id();
+          for (const CStep &Step : llvm::reverse(Steps))
+            Part = stepPlace(Part, Step);
+          KeptBy[Part].join(Designated);
+        }
     if (!Kept.Targets.empty())
       for (const CTarget Target : Into.Targets)
         if (Target.kind() == ETarget::Place)
@@ -449,8 +479,11 @@ public:
   /// What the objects of a class that the closures \p Closures designates
   /// captured, by copy or by reference, hold: what they keep and their pointers
   /// and references, never the closure or the objects.
-  CValue heldByCaptures(CState &S, const CValue &Closures) {
+  /// None when one of them isn't followed: it can be anything the captures
+  /// refer to.
+  std::optional<CValue> heldByCaptures(CState &S, const CValue &Closures) {
     CValue Held;
+    bool bFollowed = true;
     auto Gather = [&](unsigned Object, const CXXRecordDecl *Class,
                       auto &&Self) -> void {
       if (const auto Found = KeptBy.find(Object); Found != KeptBy.end())
@@ -468,7 +501,23 @@ public:
         else {
           CValue Place;
           Place.add(CTarget::make(ETarget::Place, Member, true));
-          Held.join(load(S, Place));
+          const CValue Loaded = load(S, Place);
+          // (What a member in a cell holds, where anything is told of it; of an
+          // object without cells, as of a class with a written destructor or
+          // copy, what it was declared to keep.)
+          bFollowed &= KeptBy.contains(Object)
+                           ? inCell(Member) || !StoredInMemory.contains(Field)
+                           : inCell(Member) &&
+                                 llvm::any_of(Loaded.Targets, [](CTarget Each) {
+                                   return Each.kind() != ETarget::Unknown &&
+                                          Each.kind() != ETarget::Uninit;
+                                 });
+          // (A temporary's end isn't judged where it is read from the object.)
+          bFollowed &= llvm::none_of(Loaded.Targets, [&](CTarget Each) {
+            return Each.kind() == ETarget::Place &&
+                   Places[Each.id()].Place.Root == ERoot::Temporary;
+          });
+          Held.join(Loaded);
         }
       }
     };
@@ -499,6 +548,8 @@ public:
             Gather(Object.id(), Of, Gather);
       }
     }
+    if (!bFollowed)
+      return std::nullopt;
     return Held;
   }
   CValue loadPlace(CState &S, unsigned Id, bool &bStale);
@@ -884,6 +935,8 @@ const CCells &CFlowSolver::CImpl::cellsOf(unsigned Id) {
   if (const auto It = CellCache.find(Id); It != CellCache.end())
     return It->second;
   CCells Made;
+  if (Places[Id].Object < 0)
+    return CellCache[Id] = std::move(Made);
   const CCellObject &Object = Plan.Objects[Places[Id].Object];
   const unsigned Root = Places[Id].Root;
   if (Object.Kind == ECellKind::Scalar || Object.Kind == ECellKind::Handle) {
@@ -1034,8 +1087,11 @@ CValue CFlowSolver::CImpl::memoryValue(unsigned Id) {
 
 CValue CFlowSolver::CImpl::initial(unsigned Cell) {
   // Before the root stores into it: what a by-value parameter was given
-  // (its declaration's, as of memory); `uninit` of anything else.
-  if (Places[Cell].Object >= 0 && Plan.Objects[Places[Cell].Object].bParameter)
+  // (its declaration's, as of memory); `uninit` of anything else, also of a
+  // parameter of a closure's body lowered where it runs, which each run gives.
+  if (Places[Cell].Object >= 0 &&
+      Plan.Objects[Places[Cell].Object].bParameter &&
+      !Places[Places[Cell].Root].Place.Context)
     return memoryValue(Cell);
   CValue Value;
   Value.add(CTarget::make(ETarget::Uninit, 0, false));
@@ -1788,6 +1844,10 @@ void CFlowSolver::CImpl::store(CState &S, const CValue &Destination,
   for (const CTarget Target : Destination.Targets) {
     // (Past the budget: the solve stops.)
     if (Target.kind() == ETarget::Place) {
+      if (IR.bLentByDeclaration && !inCell(Target.id()))
+        if (const auto &Path = Places[Target.id()].Place.Path;
+            !Path.empty() && Path.back().Kind == EStep::Field)
+          StoredInMemory.insert(Path.back().Declaration);
       storePlace(S, Destination, Target.id(), Value, Stored);
     }
     bUnknown |= Target.kind() == ETarget::Unknown;
@@ -1864,8 +1924,21 @@ void CFlowSolver::CImpl::end(CState &S, const CValue &Ended, bool bBegins) {
   Value.add(bBegins ? unknownTarget(CurrentSite)
                     : CTarget::make(ETarget::Uninit, 0, false));
   for (const CTarget Target : Ended.Targets)
-    if (Target.kind() == ETarget::Place && isExactCell(Target.id()))
+    if (Target.kind() == ETarget::Place && isExactCell(Target.id())) {
       storePlace(S, Ended, Target.id(), Value);
+      // (A cell without an entry holds its initial content: what has ended
+      // costs the joins after it nothing. A closure's body lowered at each of
+      // its runs has places of its own in each.)
+      // (Of those runs' places only.)
+      if (!Places[Places[Target.id()].Root].Place.Context)
+        continue;
+      const llvm::SmallVector<unsigned, 4> Cells(
+          cellsOf(Target.id()).Cells.begin(), cellsOf(Target.id()).Cells.end());
+      for (const unsigned Cell : Cells)
+        if (const auto It = S.Cells.find(Cell);
+            It != S.Cells.end() && It->second == initial(Cell))
+          S.Cells.erase(It);
+    }
 }
 
 bool CFlowSolver::CImpl::targetsExact(const CValue &Value) const {
@@ -2324,12 +2397,15 @@ void CFlowSolver::CImpl::call(CState &S, const FunctionDecl *Callee,
              Method->getOverloadedOperator() == OO_Star ||
              Method->getOverloadedOperator() == OO_Arrow) &&
             DeclaredIterator(Method->getParent());
+        std::optional<CValue> Held;
         if (IR.bLentByDeclaration && Form == ECallForm::Call &&
             iArgument == 0 && Offset == 1 && Method->getParent()->isLambda() &&
-            closureGives(Method, Context) == EClosureGives::Held) {
+            closureGives(Method, Context) == EClosureGives::Held)
+          Held = heldByCaptures(S, Arguments[iArgument]);
+        if (Held) {
           // (A closure in place that gives back what an object it captured
           // holds: that, never the closure or the object.)
-          Result.join(heldByCaptures(S, Arguments[iArgument]));
+          Result.join(*Held);
         } else if (IR.bLentByDeclaration && Form == ECallForm::Call &&
                    iArgument == 0 && Offset == 1 &&
                    (returnsPartOfObject(Callee) ||
@@ -3203,9 +3279,16 @@ void CFlowSolver::CImpl::transfer(CState &S, unsigned Block, unsigned Index) {
     if (Instruction.Target.Kind == EOperand::Place)
       markGiven(S, Instruction.Target.Id);
     break;
+  case EOp::Param:
+    // (Of a closure's body lowered where something runs it: given again. What a
+    // reference refers to is no cell.)
+    if (Instruction.Context && Instruction.Target.Kind == EOperand::Place &&
+        inCell(Instruction.Target.Id))
+      for (const unsigned Cell : cellsOf(Instruction.Target.Id).Cells)
+        S.Cells[Cell] = memoryValue(Cell);
+    break;
   case EOp::Coret:
   case EOp::Throw:
-  case EOp::Param:
   case EOp::FormFn:
   case EOp::Point:
   case EOp::Unknown:

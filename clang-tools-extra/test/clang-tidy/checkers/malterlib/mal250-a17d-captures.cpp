@@ -33,10 +33,10 @@ void r7() { DMibStaticStorage int const *p = &gc_X; fg_Keep([&r = p] { r = &g_Y;
 void r8() { DMibStaticStorage int const *p = &gc_X; int const *&r = *&p; fg_Keep([&r] { r = &g_Y; }); } // W through a reference
 // CHECK-MESSAGES: :[[@LINE-1]]:69: warning: 'p' is declared to point to what has static storage duration (DMibStaticStorage), but is changed or given here wher{{.*}}
 void r9(int const *_pF) { DMibStaticStorage int const *p = &gc_X; auto l = [&] { p = _pF; }; l(); } // W reported once, in the closure
-// CHECK-MESSAGES: :[[@LINE-1]]:77: warning: 'p' is declared to point to what has static storage duration (DMibStaticStorage), but is changed or given here wher{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:77: warning: 'p' is declared to point to what has static storage duration (DMibStaticStorage), but is changed or given here where what it is set to can't{{.*}}
 // CHECK-MESSAGES: :[[@LINE-2]]:86: warning: 'p' is declared to point to what has static storage duration (DMibStaticStorage), but what is given to it here may {{.*}}
-void r10() { DMibStaticStorage int const *p = &gc_X; auto l = [&] { fg_Need(p); }; l(); fg_Need(p); } // W (17f: a closure that leaves is reported where it is made, with what it captures by reference)
-// CHECK-MESSAGES: :[[@LINE-1]]:64: warning: 'p' is declared to point to what has static storage duration (DMibStaticStorage), but is changed or given here wher{{.*}}
+void r10() { DMibStaticStorage int const *p = &gc_X; auto l = [&] { fg_Need(p); }; l(); fg_Need(p); } // C (17f: a closure that leaves is reported where it is made, with what it captures by reference)
+// CHECK-MESSAGES: :[[@LINE-1]]:64: warning: 'p' is declared to point to what has static storage duration (DMibStaticStorage), but is changed or given here where what it is set to can't{{.*}}
 void r11(int const *_pF) { DMibStaticStorage int const *p = &gc_X; fg_Keep([&] { [&] { p = _pF; }(); }); } // W nested, in place
 // CHECK-MESSAGES: :[[@LINE-1]]:77: warning: 'p' is declared to point to what has static storage duration (DMibStaticStorage), but is changed or given here wher{{.*}}
 // CHECK-MESSAGES: :[[@LINE-2]]:92: warning: 'p' is declared to point to what has static storage duration (DMibStaticStorage), but what is given to it here may {{.*}}
@@ -65,4 +65,5 @@ NMib::NConcurrency::TCFuture<int> r18(DMibStaticStorage int const *_p, int const
 void r19() { int const **pp = &g_p; auto l = [pp] { (void)pp; }; l(); } // W at the capture; the call is a known duplicate
 // CHECK-MESSAGES: :[[@LINE-1]]:31: warning: 'g_p' is declared to point to what has static storage duration (DMibStaticStorage), but is changed or given here wh{{.*}}
 void r20(int const *_pF) { auto l = [&r = g_p](int const *q) { r = q; }; l(_pF); } // W at the capture; the call is a known duplicate
-// CHECK-MESSAGES: :[[@LINE-1]]:43: warning: 'g_p' is declared to point to what has static storage duration (DMibStaticStorage), but is changed or given here wh{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:43: warning: 'g_p' is declared to point to what has static storage duration (DMibStaticStorage), but is changed or given here where what it is set to can{{.*}}
+// CHECK-MESSAGES: :[[@LINE-2]]:68: warning: 'g_p' is declared to point to what has static storage duration (DMibStaticStorage), but what is given to it here may not; give it only what {{.*}}

@@ -137,7 +137,9 @@ static bool misplacedKind(const Decl *D, StringRef Kind) {
   if (Kind == AnnotationReturnsPart || Kind == AnnotationKeepsGivenFunction ||
       Kind == AnnotationReturnsReachable)
     return Variable || Field;
-  if (Kind == AnnotationNotGivenBack || Kind == AnnotationAdvancesWithin)
+  if (Kind == AnnotationNotGivenBack || Kind == AnnotationAdvancesWithin ||
+      Kind == AnnotationGivenFunctionRunsArgumentInPlace ||
+      Kind == AnnotationRunsHeldFunctionsInPlace)
     return Variable || Field || Function;
   // A function's result.
   if (Kind == AnnotationFreshStorage)
@@ -238,10 +240,12 @@ AST_MATCHER(Expr, parenInitializesOwnActorMember) {
 namespace {
 /// The annotations of \p Function, on it or on a parameter, that its callers
 /// rely on (D26): what a call gives back of what it is given (DMibReturnsPart,
-/// DMibReturnsReachable, DMibForwardsArgument), what it keeps (DMibKeepsArgument,
-/// DMibKeepsGivenFunction) and what it does with a callable it is given (the
-/// DMibRunsGivenFunction family): a result designates its arguments only by
-/// declaration, and a pointer's type carries none.
+/// DMibReturnsReachable, DMibForwardsArgument), what it keeps
+/// (DMibKeepsArgument, DMibKeepsGivenFunction) and what it does with a callable
+/// it is given (the DMibRunsGivenFunction family;
+/// DMibGivenFunctionRunsArgumentInPlace, which a call verifies its argument
+/// by): a result designates its arguments only by declaration, and a pointer's
+/// type carries none.
 struct CReliedOn {
   llvm::StringLiteral Annotation;
   llvm::StringLiteral Name;
@@ -254,10 +258,14 @@ constexpr CReliedOn ReliedOn[] = {
     {AnnotationKeepsGivenFunction, "DMibKeepsGivenFunction"},
     {AnnotationRunsGivenFunction, "DMibRunsGivenFunction"},
     {AnnotationRunsGivenFunctionInPlace, "DMibRunsGivenFunctionInPlace"},
+    {AnnotationGivenFunctionRunsArgumentInPlace,
+     "DMibGivenFunctionRunsArgumentInPlace"},
+    {AnnotationRunsHeldFunctionsInPlace, "DMibRunsHeldFunctionsInPlace"},
     {AnnotationRunsGivenFunctionBeforeCompletion,
      "DMibRunsGivenFunctionBeforeCompletion"},
     {AnnotationRunsGivenFunctionToCompletion,
-     "DMibRunsGivenFunctionToCompletion"}};
+     "DMibRunsGivenFunctionToCompletion"},
+    {AnnotationReturnsGivenFunctionResult, "DMibReturnsGivenFunctionResult"}};
 
 /// Where \p Function carries one of them: on itself (\p iParameter -1) or on
 /// a parameter.
@@ -486,6 +494,39 @@ static EKeptAdvice keptAdviceOf(const ParmVarDecl *Parameter) {
              : EKeptAdvice::Declare;
 }
 
+/// Whether \p Ref, a name of a function, is given, itself, its address or a
+/// function object made of it, for a parameter declared
+/// DMibGivenFunctionRunsArgumentInPlace.
+static bool givenForDeclaredRunner(const Expr *Ref, ASTContext &Context) {
+  const Expr *Given = Ref;
+  for (int Depth = 0; Depth < 10; ++Depth) {
+    const auto Parents =
+        instantiatedParents(DynTypedNode::create(*Given), Context);
+    const auto *Above = Parents.size() == 1 ? Parents[0].get<Expr>() : nullptr;
+    if (!Above)
+      return false;
+    if (const auto *Call = dyn_cast<CallExpr>(Above)) {
+      const FunctionDecl *Callee = Call->getDirectCallee();
+      const unsigned Offset =
+          isa<CXXOperatorCallExpr>(Call) &&
+                  isa_and_nonnull<CXXMethodDecl>(Callee) &&
+                  cast<CXXMethodDecl>(Callee)->isImplicitObjectMemberFunction()
+              ? 1
+              : 0;
+      for (unsigned k = Offset; Callee && k < Call->getNumArgs(); ++k)
+        if (Call->getArg(k) == Given)
+          return givenFunctionRunsArgumentParameter(Callee, k - Offset);
+      return false;
+    }
+    if (!isa<ImplicitCastExpr, ParenExpr, MaterializeTemporaryExpr,
+             CXXBindTemporaryExpr, ExprWithCleanups, CXXConstructExpr,
+             CXXFunctionalCastExpr, UnaryOperator>(Above))
+      return false;
+    Given = Above;
+  }
+  return false;
+}
+
 void ActorPhaseCheck::checkLostAtConversion(const DeclRefExpr *Ref,
                                             const FunctionDecl *Function,
                                             ASTContext &Context) {
@@ -507,6 +548,11 @@ void ActorPhaseCheck::checkLostAtConversion(const DeclRefExpr *Ref,
   for (const CReliedAt &Each : Relied) {
     const bool bCarried =
         declaresAnnotation(Receiver, Each.On->Annotation) ||
+        // (Given for a callable declared to run what it is given in place: that
+        // it does is verified there, by this declaration.)
+        (Each.iParameter >= 0 &&
+         Each.On->Annotation == AnnotationRunsGivenFunctionInPlace &&
+         givenForDeclaredRunner(Ref, Context)) ||
         (Each.iParameter >= 0 &&
          static_cast<size_t>(Each.iParameter) < Written.size() &&
          declaresAnnotation(Written[Each.iParameter], Each.On->Annotation));
@@ -2802,6 +2848,28 @@ static bool rootRemovesFrom(const Decl *Owner, const FieldDecl *Member,
                             ASTContext &Context);
 static std::string diagnosticName(const NamedDecl *Named, ASTContext &Context);
 
+/// The closure that \p Root, a function template's instantiation, is made for:
+/// a template argument of it, or what one refers or points to. Null of any
+/// other.
+static const CXXRecordDecl *closureInstantiatedWith(const Decl *Root) {
+  const auto *Function = dyn_cast_or_null<FunctionDecl>(Root);
+  const TemplateArgumentList *Arguments =
+      Function ? Function->getTemplateSpecializationArgs() : nullptr;
+  if (!Arguments)
+    return nullptr;
+  for (const TemplateArgument &Each : Arguments->asArray()) {
+    if (Each.getKind() != TemplateArgument::Type)
+      continue;
+    QualType Type = Each.getAsType().getNonReferenceType();
+    if (Type->isPointerType())
+      Type = Type->getPointeeType();
+    if (const auto *Class = Type->getAsCXXRecordDecl();
+        Class && Class->isLambda())
+      return Class;
+  }
+  return nullptr;
+}
+
 void ActorPhaseCheck::runNewEngine(ASTContext &Context) {
   // The collection rule is judged locally on the value rules' pass
   // (CVerification::localUses), with DMibActorEntryCleared's removals.
@@ -2897,6 +2965,12 @@ void ActorPhaseCheck::runNewEngine(ASTContext &Context) {
     if (Noted.contains(i))
       continue;
     reportStatic(Run.Findings[i], Context);
+    // (In a helper that a closure is given to, whose instantiation it is.)
+    if (const CXXRecordDecl *Given =
+            closureInstantiatedWith(Run.Findings[i].Root))
+      diag(Given->getLocation(), "in the instantiation of %0 for this closure",
+           DiagnosticIDs::Note)
+          << diagnosticName(cast<NamedDecl>(Run.Findings[i].Root), Context);
     if (const auto It = NotesOf.find(i); It != NotesOf.end())
       for (const size_t Note : It->second) {
         const CStaticFinding &HandOut = Run.Findings[Note];
@@ -3259,8 +3333,27 @@ void ActorPhaseCheck::reportStatic(const CStaticFinding &Each,
       }
       // A local of the function: held by a local that outlives it, or a
       // view of it the function forms kept.
-      if (!flow::carries(Each.Declared, flow::EAnnotation::KeepsArgument) &&
-          Each.Holder)
+      if (Each.Holder && Each.Holder == Each.Declared)
+        diag(Each.At, "what is kept here in %0 refers to a temporary, which "
+                      "ends with this full expression, and %0 can be read "
+                      "after that; keep the object in a variable that ends no "
+                      "earlier than %0")
+            << Each.Holder;
+      else if (Each.bClosureCopy)
+        diag(Each.At,
+             "the closure's own copy of %0 ends with the closure, but "
+             "what refers to it is %select{returned here|kept "
+             "here%select{ (stored where it can be read after that, or "
+             "captured by a closure that leaves)| in %3}2}1; keep it "
+             "only in what ends no later than the closure")
+            << Each.Declared
+            << (Each.Kind == EStaticKind::Unproven && !Each.Holder ? 0 : 1)
+            << (Each.Holder != nullptr)
+            << (Each.Holder ? diagnosticName(Each.Holder, Context)
+                            : std::string());
+      else if (!flow::carries(Each.Declared,
+                              flow::EAnnotation::KeepsArgument) &&
+               Each.Holder)
         diag(Each.At, "%0 ends with its scope, but what refers to it is "
                       "kept here in %1, which is declared in a scope "
                       "enclosing %0's and can be read after %0 ends; keep "

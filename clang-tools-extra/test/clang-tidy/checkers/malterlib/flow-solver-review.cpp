@@ -112,9 +112,7 @@ void fg_S3Lambda() {
   fSet();
   "flow-point: s3-lambda";
 // CHECK-LABEL: {{^}}point s3-lambda @
-// CHECK-NEXT: Local(fSet).Field(p) open = {Local(p), unknown(any)}
-// CHECK-NEXT: Local(fSet).Field(y) open = {Local(y), unknown(any)}
-// CHECK-NEXT: Local(p) open = {null, unknown(any)}
+// CHECK-NEXT: Local(p) = {Local(y)}
 // CHECK-NEXT: Local(y) open = {unknown(any)}
 // CHECK-NOT: {{^  [^ ]}}
 }

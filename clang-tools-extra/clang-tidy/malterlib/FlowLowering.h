@@ -60,8 +60,17 @@ DynTypedNodeList parentsOf(ASTContext &Context, const NodeT &Node) {
 
 /// Whether the object \p Call gives by value is a temporary consumed by the
 /// same full expression: given to a parameter that runs it in place (before the
-/// call returns, not at a scope's end), or discarded as a statement.
-bool temporaryResultConsumedInPlace(const CallExpr *Call, ASTContext &Context);
+/// call returns, not at a scope's end), discarded as a statement, or the object
+/// of a member function whose result isn't declared to hold a view of it
+/// (`g_ActorSubscription(_Actor) / [...]`): nothing of it outlives the
+/// expression. With \p bByMembers false, the last isn't enough: a member
+/// function can store its object away.
+bool temporaryResultConsumedInPlace(const CallExpr *Call, ASTContext &Context,
+                                    bool bByMembers = true);
+/// Whether what a parameter of \p Callee declared DMibKeepsArgument keeps can
+/// only be kept by the call's result: the function has no object, or one of a
+/// class that holds nothing (a global helper made to be called).
+bool resultKeepsForCallee(const FunctionDecl *Callee);
 
 /// Why the flow engine leaves something out: a definition that isn't a root,
 /// a root a rule doesn't verify, a part of a root that isn't walked or named,
@@ -408,10 +417,14 @@ bool closureOnlyReads(const CXXRecordDecl *Closure, const VarDecl *Captured,
 const CXXMethodDecl *inlinedOperator(const LambdaExpr *Lambda,
                                      ASTContext &Context);
 
-/// Whether \p Lambda's body is lowered where it is called (inlinedOperator).
-inline bool isCalledInPlace(const LambdaExpr *Lambda, ASTContext &Context) {
-  return inlinedOperator(Lambda, Context) != nullptr;
-}
+/// Whether \p Lambda's body is lowered where it is called: written there
+/// (inlinedOperator), or named (splicedWhereCalled).
+bool isCalledInPlace(const LambdaExpr *Lambda, ASTContext &Context);
+
+/// The call operators whose bodies are lowered where \p Lambda is called
+/// (isCalledInPlace): of a generic lambda each specialization that is called.
+llvm::SmallVector<const CXXMethodDecl *, 1>
+operatorsCalledInPlace(const LambdaExpr *Lambda, ASTContext &Context);
 
 /// Which ways of giving a closure to a local that keeps it are told to keep it
 /// there.
@@ -428,7 +441,10 @@ enum class EGivenWay {
 /// (the value rules' capture credits and the collection rule's D2 / D3 ask
 /// it): called where it is written in any spelling (inPlaceOperator; one
 /// with an explicit object parameter: the object of a call of its call
-/// operator), given to a parameter declared DMibRunsGivenFunctionInPlace, or
+/// operator), given to a parameter declared DMibRunsGivenFunctionInPlace, to a
+/// callable declared DMibGivenFunctionRunsArgumentInPlace or to a parameter of
+/// a closure in place whose body only runs it in place, stored into a local
+/// container only given to parameters declared DMibRunsHeldFunctionsInPlace, or
 /// the initializer of a local variable of that body; and every name of what
 /// holds it (the local, its explicit object parameter) the object of a call
 /// of its call operator, or captured (not by an init capture) by a closure,
@@ -457,6 +473,41 @@ struct CTemporaryEnd {
 /// too: with its full expression, but for the forms that extend it, a closed
 /// list.
 CTemporaryEnd temporaryEnd(const Expr *Made, ASTContext &Context);
+
+/// Whether \p Type is a pointer to an object of a class: of a parameter
+/// declared DMibRunsGivenFunctionInPlace, the function object it points to is
+/// what the function runs.
+bool pointsToFunctionObject(QualType Type);
+
+/// Whether \p Call calls a parameter declared
+/// DMibGivenFunctionRunsArgumentInPlace (itself, forwarded, or through the
+/// pointer it is): what every caller gave for it was verified
+/// (givenFunctionRunsItsArgument) to run a callable it is given in place, so a
+/// closure given to it is in place.
+bool callsWhatRunsItsArgument(const CallExpr *Call);
+
+/// Whether the callable \p Given, an argument bound to a parameter declared
+/// DMibGivenFunctionRunsArgumentInPlace, runs every callable it is given in
+/// place, by what its own body or declaration says: a closure of the body (its
+/// parameters are only called, tested or given on in place), a function whose
+/// parameters are declared DMibRunsGivenFunctionInPlace, a parameter declared
+/// DMibGivenFunctionRunsArgumentInPlace. Where it can't be told it doesn't;
+/// Keeps then is the parameter or the callable that doesn't say so, if any.
+struct CGivenRunner {
+  bool bRunsInPlace = false;
+  const NamedDecl *Keeps = nullptr;
+};
+CGivenRunner givenFunctionRunsItsArgument(const Expr *Given,
+                                          ASTContext &Context);
+
+/// Each use in the body of \p Function of its parameter \p Parameter, declared
+/// DMibRunsHeldFunctionsInPlace (a container of callables), that can keep a
+/// callable the container holds: every use but calling or testing an element,
+/// giving it to a parameter that runs it in place, and giving the container to
+/// a parameter declared the same, also through a local made from an element.
+llvm::SmallVector<const Expr *, 2>
+heldFunctionsKeptBy(const ParmVarDecl *Parameter, const FunctionDecl *Function,
+                    ASTContext &Context);
 
 /// Whether \p Lambda is given to what runs it when the scope that makes it
 /// ends, before its maker returns: a scope exit (`g_OnScopeExit / [...]`,
@@ -511,6 +562,11 @@ bool localOwnerStaysLocal(const VarDecl *Owner, ASTContext &Context);
 /// result is done with it (KeptConstParameters); it doesn't leave by that
 /// alone.
 bool givenIntoResult(const LambdaExpr *Lambda, ASTContext &Context);
+
+/// Whether the closure \p Lambda is stored into a local container that only
+/// runs what it holds, and something it captures can end before that: in place,
+/// but kept until the container ends (7.5.2).
+bool endsAfterItsContainer(const LambdaExpr *Lambda, ASTContext &Context);
 
 /// The local variables that keep \p Lambda's closure object, of a closure
 /// that doesn't leave (KeptConstParameters' local lifetime): the local it
@@ -642,6 +698,21 @@ struct CNeedQuestion {
   /// The answer, when the lowering got that far.
   std::optional<bool> Answer;
 };
+
+/// The body of the call operator \p Operator as it is written, which is what is
+/// lowered where the closure runs: of a coroutine without its promise and
+/// frame.
+const Stmt *writtenBody(const FunctionDecl *Operator);
+
+/// Adds to \p Out the calls that the body of \p Function evaluates on some way
+/// through its flow graph (not those in code the graph leaves out). False when
+/// it has none.
+bool evaluatedCalls(const FunctionDecl *Function, const Stmt *Initializer,
+                    ASTContext &Context, llvm::DenseSet<const CallExpr *> &Out);
+
+/// Whether \p Owner is a member function of a class declared to be a view of an
+/// entry (DMibEntryView): its own members aren't what it views (6.5.6a).
+bool viewsEntry(const Decl *Owner);
 
 /// The IR of \p Root; null when it is refused (refusalOf, counted in
 /// \p Stats as refused) or no CFG can be built of it (counted as failed).

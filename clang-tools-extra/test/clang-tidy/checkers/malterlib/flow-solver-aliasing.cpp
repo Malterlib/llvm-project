@@ -67,7 +67,7 @@ void fg_AddressGiven(int *x) {
 // CHECK-NOT: {{^  [^ ]}}
 }
 
-// A closure that leaves, called.
+// A closure in place, called: its body is the maker's.
 void fg_Closure(int *x) {
   int *pLocal = nullptr;
   auto fSet = [&pLocal, x] { pLocal = x; };
@@ -75,10 +75,9 @@ void fg_Closure(int *x) {
   int *r = pLocal;
   "flow-point: closure";
 // CHECK-LABEL: {{^}}point closure @
-// CHECK-NEXT: Local(fSet).Field(pLocal) open = {Local(pLocal), unknown(any)}
-// CHECK-NEXT: Local(fSet).Field(x) open = {Local(x).Deref, null, unknown(any)}
-// CHECK-NEXT: Local(pLocal) open = {null, unknown(any)}
-// CHECK-NEXT: Local(r) = {null, unknown(any)}
+// CHECK-NEXT: Local(pLocal) = {Local(x).Deref, null}
+// CHECK-NEXT: Local(r) = {Local(x).Deref, null}
+// CHECK-NEXT: Local(x) = {Local(x).Deref, null}
 // CHECK-NOT: {{^  [^ ]}}
 }
 

@@ -790,13 +790,15 @@ void CSubsetWalk::walk(const Stmt *Top) {
         Work.push_back({Init, false});
       // The body of the operator the call names (of a generic lambda the
       // specialization, not the pattern the lambda expression holds).
-      const CXXMethodDecl *Operator = inlinedOperator(Lambda, Context);
-      if (!Operator && Callbacks.contains(Lambda))
-        Operator = Lambda->getCallOperator();
-      if (Operator) {
+      llvm::SmallVector<const CXXMethodDecl *, 1> Operators =
+          operatorsCalledInPlace(Lambda, Context);
+      if (Operators.empty() && Callbacks.contains(Lambda))
+        Operators.push_back(Lambda->getCallOperator());
+      if (!Operators.empty()) {
         Scopes.push_back({EScope::Function, S});
         Work.push_back({S, true});
-        Work.push_back({Operator->getBody(), false});
+        for (const CXXMethodDecl *Operator : Operators)
+          Work.push_back({writtenBody(Operator), false});
       }
       continue;
     }

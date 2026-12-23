@@ -119,8 +119,7 @@ DMibReturnsThreadLocal CPlain *fg_P5_ThroughLocalPointer()
 	return pFunction(); // T:C E a call through a local function pointer
 }
 DMibReturnsThreadLocal CPlain *fg_P5_Lambda() { return [] { return &t_X; }(); } // T:W E a lambda's result is not a declared one
-// CHECK-MESSAGES-NEW: :[[@LINE-1]]:56: warning: 'fg_P5_Lambda' is declared to return thread-local data of the thread that calls it (DMibReturnsThrea{{.*}}
-// CHECK-MESSAGES-NEW: :[[@LINE-2]]:68: warning: a pointer to thread-local data is returned as a type that isn't a pointer to a thread-local type, so{{.*}}
+// CHECK-MESSAGES-NEW: :[[@LINE-1]]:68: warning: a pointer to thread-local data is returned as a type that isn't a pointer to a thread-local type, so{{.*}}
 
 // P6 a DMibReturnsPart call
 DMibReturnsThreadLocal CPlain *fg_P6_PlaceProven() { return fg_PartOf(&t_X); } // T:C
@@ -288,8 +287,8 @@ DMibReturnsThreadLocal CPlain *fg_N10_CapturedLater()
 {
 	auto fGet = [&rX = t_X]() -> CPlain * { return &rX; };
 // CHECK-MESSAGES-NEW: :[[@LINE-1]]:49: warning: a pointer to thread-local data is returned as a type that isn't a pointer to a thread-local type, so{{.*}}
-	return fGet(); // T:W
-// CHECK-MESSAGES-NEW: :[[@LINE-1]]:9: warning: 'fg_N10_CapturedLater' is declared to return thread-local data of the thread that calls it (DMibRetu{{.*}}
+	return fGet(); // T:C
+// CHECK-MESSAGES-NEW: :[[@LINE-1]]:9: warning: 'fg_N10_CapturedLater' is declared to return thread-local data of the thread that calls it (DMibReturnsThreadLocal), but what it returns her{{.*}}
 }
 DMibReturnsThreadLocal CPlain *fg_N10_CapturedInPlace() { return [&rX = t_X]() -> CPlain * { return &rX; }(); } // T:W E called in place
 // CHECK-MESSAGES-NEW: :[[@LINE-1]]:66: warning: 'fg_N10_CapturedInPlace' is declared to return thread-local data of the thread that calls it (DMibRe{{.*}}

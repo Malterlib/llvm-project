@@ -38,7 +38,6 @@ void fg_InitCaptureReference(int const &_c) { auto l = [&r = _c] { g_p = &r; }; 
 // CHECK-MESSAGES: :[[@LINE-1]]:74: warning: '_c' is given by reference to const, which callers trust not to be kept beyond the call, but what it designate{{.*}}
 void fg_Parameter(int const &_c) { auto l = [](auto &r) { g_p = &r; }; l(_c); } // W
 // CHECK-MESSAGES: :[[@LINE-1]]:65: warning: '_c' is given by reference to const, which callers trust not to be kept beyond the call, but what it designate{{.*}}
-// CHECK-MESSAGES: :[[@LINE-2]]:65: warning: 'r' is given by reference to const, which callers trust not to be kept beyond the call, but what it designates{{.*}}
 void fg_ParameterLocal() { int L = 0; auto l = [](int &r) { g_p = &r; }; l(L); } // W
 // CHECK-MESSAGES: :[[@LINE-1]]:67: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that c{{.*}}
 void fg_Result(int const &_c) { auto l = [&] { return &_c; }; g_p = l(); } // W

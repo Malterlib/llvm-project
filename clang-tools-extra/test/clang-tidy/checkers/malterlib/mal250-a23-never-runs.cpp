@@ -19,7 +19,7 @@ auto g_l02 = [](auto) { char L = 0; fg_Need(&L); };
 // CHECK-DAG: exclusion-at root finder {{.*}}mal250-a23-never-runs.cpp:[[@LINE-1]]:14 a templated pattern never instantiated
 void k03() { auto l = [](auto) { char L = 0; fg_Need(&L); }; l(1); }
 // CHECK-DAG: mal250-a23-never-runs.cpp:[[@LINE-1]]:54: warning: '_p' is declared to point to what has static storage
-// CHECK-DAG: exclusion-at root finder {{.*}}mal250-a23-never-runs.cpp:[[@LINE-2]]:23 a templated pattern{{$}}
+// CHECK-DAG: exclusion-at root finder {{.*}}mal250-a23-never-runs.cpp:[[@LINE-2]]:23 a lambda called in place{{$}}
 
 void n01() { char L = 0; (void)__builtin_constant_p(([&] { g_p = &L; }(), 1)); }
 // CHECK-DAG: exclusion-at refusal walk {{.*}}mal250-a23-never-runs.cpp:[[@LINE-1]]:32 an unevaluated operand

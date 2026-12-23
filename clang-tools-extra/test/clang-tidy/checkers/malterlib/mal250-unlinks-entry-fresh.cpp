@@ -70,7 +70,7 @@ void fc2b(CNode &_Other)
 	auto fInsert = [&](CNode &_Node)
 		{
 			List.f_Insert(&_Node); // W: one call gives what the caller gives
-// CHECK-MESSAGES: :[[@LINE-1]]:18: warning: '_Node' is given to what unlinks it; declare it DMibUnlinksEntry so that callers give only entries they may remove (names rule N1a)
+// CHECK-MESSAGES: :[[@LINE-1]]:18: warning: '_Other' is given to what unlinks it; declare it DMibUnlinksEntry so that callers give only entries they may remove (names rule N1a) [malter{{.*}}
 		};
 	fInsert(Node1);
 	fInsert(_Other);

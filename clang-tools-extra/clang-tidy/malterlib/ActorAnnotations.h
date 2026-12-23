@@ -74,6 +74,19 @@ inline constexpr llvm::StringLiteral AnnotationKeepsGivenFunction =
     "malterlib-keeps-given-function";
 inline constexpr llvm::StringLiteral AnnotationRunsGivenFunctionInPlace =
     "malterlib-runs-given-function-in-place";
+/// On a callable parameter: what the function gives to that callable, a closure
+/// over its own locals, is run by it in place
+/// (`DMibGivenFunctionRunsArgumentInPlace`). Verified where a callable is given
+/// for the parameter; in the function's body a closure given to it is in place.
+inline constexpr llvm::StringLiteral
+    AnnotationGivenFunctionRunsArgumentInPlace =
+        "malterlib-given-function-runs-argument-in-place";
+/// On a parameter that is a container of callables: the function runs what the
+/// container holds only before it returns, and keeps none of it
+/// (`DMibRunsHeldFunctionsInPlace`). Verified in the function's body; a closure
+/// stored into a local container only given to such parameters is in place.
+inline constexpr llvm::StringLiteral AnnotationRunsHeldFunctionsInPlace =
+    "malterlib-runs-held-functions-in-place";
 inline constexpr llvm::StringLiteral
     AnnotationRunsGivenFunctionBeforeCompletion =
         "malterlib-runs-given-function-before-completion";
@@ -82,6 +95,10 @@ inline constexpr llvm::StringLiteral
 /// (`DMibRunsGivenFunctionToCompletion`).
 inline constexpr llvm::StringLiteral AnnotationRunsGivenFunctionToCompletion =
     "malterlib-runs-given-function-to-completion";
+/// On a callable parameter: what the function gives is what a call of the
+/// callable given here gave (`DMibReturnsGivenFunctionResult`).
+inline constexpr llvm::StringLiteral AnnotationReturnsGivenFunctionResult =
+    "malterlib-returns-given-function-result";
 inline constexpr llvm::StringLiteral AnnotationSetByOwnClass =
     "malterlib-set-by-own-class";
 inline constexpr llvm::StringLiteral AnnotationSetInConstructor =
@@ -499,6 +516,12 @@ bool returnsPartOfParameter(const FunctionDecl *Function, unsigned iParameter);
 /// that asks it: the result designates what the argument designates.
 bool resultRefersToParameter(const FunctionDecl *Function, unsigned iParameter);
 
+/// Whether all that the parameter \p iParameter of \p Function declares is that
+/// the result refers to its argument (resultRefersToParameter), and that it is
+/// run in place: every word on it is in that closed list, one that isn't known
+/// here is a no. Nor does the function declare to keep or run what it is given.
+bool onlyGivenBack(const FunctionDecl *Function, unsigned iParameter);
+
 /// Whether the member function \p Method ends or replaces a value its object
 /// holds by value, by its declaration: `DMibReplacesHeldValue` on any
 /// declaration of it or of what it was instantiated from, or, for a class
@@ -542,6 +565,17 @@ bool notGivenBackParameter(const FunctionDecl *Function, unsigned iParameter);
 /// `DMibRunsGivenFunction`).
 bool runsInPlaceParameter(const FunctionDecl *Function, unsigned iParameter);
 /// Whether the parameter \p iParameter of \p Function is declared
+/// `DMibGivenFunctionRunsArgumentInPlace` (on its first declaration or what it
+/// was instantiated from; never of a lambda).
+bool givenFunctionRunsArgumentParameter(const FunctionDecl *Function,
+                                        unsigned iParameter);
+/// Whether the parameter \p iParameter of \p Function is declared
+/// `DMibRunsHeldFunctionsInPlace` (on its first declaration or what it was
+/// instantiated from; never of a lambda or a coroutine, which returns before
+/// what it does after its first suspension).
+bool runsHeldFunctionsParameter(const FunctionDecl *Function,
+                                unsigned iParameter);
+/// Whether the parameter \p iParameter of \p Function is declared
 /// `DMibRunsGivenFunctionBeforeCompletion`: the function uses what it is
 /// given only until the future it returns has completed (it may run it
 /// later and elsewhere: not in place). Read only by KeptConstParameters,
@@ -558,6 +592,10 @@ bool runsBeforeCompletionParameter(const FunctionDecl *Function,
 /// returned), which `DMibRunsGivenFunctionInPlace` doesn't say. Read only by
 /// KeptConstParameters (through where a closure leaves); the callee side is
 /// trusted (not verified).
+/// Whether the result of \p Function is what a call of the callable given for
+/// its parameter \p iParameter gave (DMibReturnsGivenFunctionResult).
+bool returnsGivenResultParameter(const FunctionDecl *Function,
+                                 unsigned iParameter);
 bool runsToCompletionParameter(const FunctionDecl *Function,
                                unsigned iParameter);
 

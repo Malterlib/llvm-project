@@ -368,18 +368,11 @@ dereferenced.
   never by a body: an argument and its parameter, what a call gives back, a
   store into a member, a global or a static, a ``return``, ``co_return``,
   ``co_yield`` or ``throw``, and a lambda that isn't called where it is made.
-  A lambda called where it is written is a part of the body: its captures by
-  reference are the locals themselves, its parameters what the call gives, its
-  result what it returns; one with an explicit object parameter too, unless its
-  body names that parameter (it can call itself again through it). Of a lambda
-  that is a part of the body but whose code is judged as a body of its own (one
-  kept in a local that is only called, given to a parameter declared
-  ``DMibRunsGivenFunctionInPlace``, or with an annotated result; a coroutine
-  lambda awaited to completion where it is made) the captures are followed: by
-  copy, what they were made with, by reference, the captured local. A coroutine
-  lambda that isn't awaited there can outlive the call that starts it: it is a
-  closure that leaves. The instantiated call operator of a generic
-  lambda is verified as a body of its own, also for what it does to a holder of a collection declared ``DMibActorEntries`` (section 5 of "Collections declared DMibActorEntries" below). An Objective-C block is a closure
+  A closure in place, also a named, a generic or an awaited coroutine one,
+  is no boundary: its body is analysed as part of the body it is written in,
+  its captures, its parameters and its result with the values they have
+  there. The instantiated call operator of a generic
+  lambda that leaves is verified as a body of its own, also for what it does to a holder of a collection declared ``DMibActorEntries`` (section 5 of "Collections declared DMibActorEntries" below). An Objective-C block is a closure
   that leaves, never called in place: its body is verified as part of the
   function, a return in it is the block's, and what it captures is judged
   like a capture by a lambda that leaves, by copy, or by reference for a
@@ -1381,7 +1374,17 @@ values given can't be told, the collection named is one of any object, which
 the authority of a phase function doesn't cover. What a variable of the
 function holds when a closure reads it is what reaches the closure's call
 along the function's control flow; a value replaced on every way to it isn't
-judged. A closure held by an
+judged. Where every run of a closure in place is a call
+that names it or a function it is given to, its body is analysed at each of
+those runs as if it were written there: a statement in it has the verdict the
+same statement has in the function itself. What it captured by copy is a
+variable of the closure. A function that runs it can do so any number of times,
+with parameters nothing is known of. One that is awaited can run after other
+code has. A function object that holds a closure and is only ever called, a
+local or a parameter of a closure in place, runs that closure. A closure that
+calls itself, one that carries an annotation of these checks, and one whose
+runs would add more to the function than a limit are bound as described above
+instead. A closure held by an
 init capture lives in the closure that captures it, and is in place only when
 that one is. A coroutine lambda is in place
 only where it is awaited to completion where it is called: its frame

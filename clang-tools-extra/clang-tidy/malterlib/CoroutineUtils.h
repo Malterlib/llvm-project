@@ -2484,6 +2484,20 @@ StringRef calleeName(const CallExpr *Call);
 void eachAnnotatedOutsideScope(const ASTContext &Context, bool bConstMembers,
                                llvm::function_ref<bool(const Decl *)> Each);
 
+/// Whether what an object of \p Type is or leads to can be awaited (R63,
+/// R151 (c), R177, R195): the one answer for every rule that asks whether a
+/// call is given another future. Through pointers, references, arrays, what a
+/// template is given, bases and members; a kind of type that isn't known here
+/// can. What \p Type itself designates and doesn't tell can too: a `void`, a
+/// class that is only declared, a polymorphic class that isn't final, by its
+/// address. The same of a member of a class that is seen can't (a stated limit:
+/// every string and actor has one), nor what a function or a pointer to a
+/// member would give. A template that is given by its address is asked as it is
+/// written, so that the answer is the same in every unit. Remembered for each
+/// type. (Of an argument, ask with the type of its parameter: an expression's
+/// doesn't tell that it is given by its address.)
+bool leadsToAwaitable(QualType Type, const ASTContext &Context);
+
 } // namespace clang::tidy::malterlib
 
 #endif // LLVM_CLANG_TOOLS_EXTRA_CLANG_TIDY_MALTERLIB_COROUTINEUTILS_H

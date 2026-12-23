@@ -98,6 +98,8 @@ public:
   /// rule has that one way of finding them (the whole translation unit,
   /// rowsOf) finds and the other (in BodyDefinitions) doesn't, described.
   std::vector<std::string> BodyRootsDiffer;
+  /// The roots that are verified, by what each is of; unset: every one.
+  std::function<bool(const Decl *Owner)> Only;
   /// The phase rule's test, set by the check: whether the root of \p Owner
   /// may remove from \p Member (CCaptureCredits::RemovesFrom); unset: never.
   std::function<bool(const Decl *Owner, const FieldDecl *Member)> RemovesFrom;

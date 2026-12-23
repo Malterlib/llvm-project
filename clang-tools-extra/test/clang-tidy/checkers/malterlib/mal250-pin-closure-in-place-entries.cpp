@@ -43,11 +43,11 @@ struct CMade : CActor
 // CHECK-MESSAGES-OFF: :[[@LINE-1]]:{{[0-9]+}}: warning: 'm_M' is declared to change only while its object is made (DMibSetInConstructor), but is changed here in 'f_21', or given where it can be; c{{.*}}
 // CHECK-MESSAGES-KEPT: :[[@LINE-2]]:{{[0-9]+}}: warning: 'm_M' is declared to change only while its object is made (DMibSetInConstructor), but is changed here in 'f_21', or given where it can be; c{{.*}}
 	void f_22() { auto f = [](int *_p) { *_p = 1; }; f(&m_Other); f(&m_M); } // W [3.3.3]
-// CHECK-MESSAGES-OFF: :[[@LINE-1]]:{{[0-9]+}}: warning: 'm_M' is declared to change only while its object is made (DMibSetInConstructor), but is changed here in 'f_22', or given where it can be; c{{.*}}
-// CHECK-MESSAGES-KEPT: :[[@LINE-2]]:{{[0-9]+}}: warning: 'm_M' is declared to change only while its object is made (DMibSetInConstructor), but is changed here in 'f_22', or given where it can be; c{{.*}}
+// CHECK-MESSAGES-OFF: :[[@LINE-1]]:{{[0-9]+}}: warning: 'm_M' is declared to change only while its object is made (DMibSetInConstructor), but is changed here in a lambda in 'f_22', or given where {{.*}}
+// CHECK-MESSAGES-KEPT: :[[@LINE-2]]:{{[0-9]+}}: warning: 'm_M' is declared to change only while its object is made (DMibSetInConstructor), but is changed here in a lambda in 'f_22', or given where {{.*}}
 	void f_23() { auto f = [&]() -> int & { return m_M; }; f() = 1; } // W [3.3.4]
-// CHECK-MESSAGES-OFF: :[[@LINE-1]]:{{[0-9]+}}: warning: 'm_M' is declared to change only while its object is made (DMibSetInConstructor), but is changed here in a lambda in 'f_23', or given where {{.*}}
-// CHECK-MESSAGES-KEPT: :[[@LINE-2]]:{{[0-9]+}}: warning: 'm_M' is declared to change only while its object is made (DMibSetInConstructor), but is changed here in a lambda in 'f_23', or given where {{.*}}
+// CHECK-MESSAGES-OFF: :[[@LINE-1]]:{{[0-9]+}}: warning: 'm_M' is declared to change only while its object is made (DMibSetInConstructor), but is changed here in 'f_23', or given where it can be; c{{.*}}
+// CHECK-MESSAGES-KEPT: :[[@LINE-2]]:{{[0-9]+}}: warning: 'm_M' is declared to change only while its object is made (DMibSetInConstructor), but is changed here in 'f_23', or given where it can be; c{{.*}}
 	void f_24() { [p = &m_M] { *p = 1; }(); } // W [3.3.2]
 // CHECK-MESSAGES-OFF: :[[@LINE-1]]:{{[0-9]+}}: warning: 'm_M' is declared to change only while its object is made (DMibSetInConstructor), but is changed here in 'f_24', or given where it can be; c{{.*}}
 // CHECK-MESSAGES-KEPT: :[[@LINE-2]]:{{[0-9]+}}: warning: 'm_M' is declared to change only while its object is made (DMibSetInConstructor), but is changed here in 'f_24', or given where it can be; c{{.*}}

@@ -87,6 +87,11 @@ struct CEngineFinding {
   bool bHolderOwner = false;
   bool bLocalView = false;
   bool bTemporary = false;
+  bool bClosureCopy = false;
+  /// What the root is of that it is found in.
+  const Decl *Root = nullptr;
+  /// The calls of a closure lowered where it runs in whose runs it is found.
+  llvm::SmallVector<const Expr *, 1> Runs = {};
   const VarDecl *ThroughLocal = nullptr;
   const Stmt *ThroughValue = nullptr;
   /// Of PhaseFlag: moved out (else made again or ended).

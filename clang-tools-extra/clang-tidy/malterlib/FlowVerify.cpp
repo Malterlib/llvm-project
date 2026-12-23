@@ -423,10 +423,12 @@ public:
           // Of a generic lambda called in place, the specialization the
           // call names: its body is the one lowered (the lambda expression
           // holds the pattern's).
-          if (const CXXMethodDecl *Operator = inlinedOperator(Lambda, Context);
-              Operator && Operator != Lambda->getCallOperator()) {
+          for (const CXXMethodDecl *Operator :
+               operatorsCalledInPlace(Lambda, Context)) {
+            if (Operator == Lambda->getCallOperator())
+              continue;
             Functions.insert(Operator);
-            if (const Stmt *Body = Operator->getBody();
+            if (const Stmt *Body = writtenBody(Operator);
                 Body && Parent.try_emplace(Body, S).second)
               Work.push_back(Body);
           }
@@ -734,7 +736,14 @@ static void checkOwnPlaces(const CFunctionIR &IR, const CScopes &Scopes,
       return;
     const CPlace &Place = IR.Places[Operand.Id];
     const VarDecl *Variable = localVariable(Place);
-    if (!Variable || Scopes.ownVariable(Variable) || !Reported.insert(Operand.Id).second)
+    if (!Variable || Scopes.ownVariable(Variable) ||
+        !Reported.insert(Operand.Id).second)
+      return;
+    // (What a closure lowered here captured by copy: a variable of the closure
+    // object, by the name of the one it is a copy of.)
+    if (Place.Context && Place.Context < IR.Contexts.size() &&
+        IR.Contexts[Place.Context].Kind == EContext::Binding &&
+        isa_and_nonnull<LambdaExpr>(IR.Contexts[Place.Context].Anchor))
       return;
     Stats.add("a place of another root's frame", At, placeText(IR, Operand.Id));
   };

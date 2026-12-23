@@ -89,6 +89,7 @@ void fg_Captured(char const *_pL)
 	TV const &r = g_p;
 	auto Later = [&r, _pL] { const_cast<TV &>(r) = _pL; }; // W const check: the captured reference isn't traced into the closure
 // CHECK-MESSAGES-BOTH: :[[@LINE-1]]:27: warning: const is taken away here from what 'r' refers to, which it may have been given a{{.*}}
+// CHECK-MESSAGES-BOTH: :[[@LINE-2]]:49: warning: 'g_p' is declared to point to what has static storage duration (DMibStaticStorage), but what is given to it here may not; give it only what {{.*}}
 	Later();
 }
 

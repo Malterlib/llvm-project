@@ -19,7 +19,7 @@ struct CA : CPhaseActor
 	DMibActorPhase(Destroy) void fp_o1() { auto l = [&](CMap &r) { r.f_Clear(); }; l(mp_M); l((fg_Do(), mp_pOther->mp_M)); } // W
 // CHECK-MESSAGES: :[[@LINE-1]]:65: warning: 'mp_M' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without th{{.*}}
 	DMibActorPhase(Destroy) void fp_o2() { auto l = [&](CMap &r) { r.f_Clear(); }; l(mp_M); l(mp_pOther->mp_M = CMap()); } // W
-// CHECK-MESSAGES: :[[@LINE-1]]:65: warning: 'mp_M' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without th{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:65: warning: 'mp_M' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the authority of those phases on{{.*}}
 // CHECK-MESSAGES: :[[@LINE-2]]:92: warning: 'mp_M' is declared to lose entries only in Destroy, but it is assigned here without the authority of those pha{{.*}}
 	DMibActorPhase(Destroy) void fp_o3() { auto l = [&](CMap &r) { r.f_Clear(); }; l(mp_M); auto &x = (fg_Do(), g_pOther->mp_M); l(x); } // W
 // CHECK-MESSAGES: :[[@LINE-1]]:65: warning: 'mp_M' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without th{{.*}}

@@ -32,8 +32,9 @@ void x03() { CD L; CV C; auto *q = new CPl{&C}; g_Pl = *q; INS; } // W new
 // CHECK-MESSAGES: :[[@LINE-2]]:44: warning: 'L' ends with its scope, but what is kept here refers to it (given to a parameter declared DMibKeepsArgument, or an objec{{.*}}
 // CHECK-MESSAGES: :[[@LINE-3]]:60: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that captures it){{.*}}
 void x04() { CD L; CV C; auto l = [p = &C] { g_pV = p; }; l(); INS; } // W an init capture
-// CHECK-MESSAGES: :[[@LINE-1]]:53: warning: 'C' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that captures it){{.*}}
-// CHECK-MESSAGES: :[[@LINE-2]]:64: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that captures it){{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:53: warning: 'C' ends with its scope, but what is kept here refers to it (given to a parameter declared DMibKeepsArgument, or an object that keeps it); k{{.*}}
+// CHECK-MESSAGES: :[[@LINE-2]]:53: warning: 'L' ends with its scope, but what is kept here refers to it (given to a parameter declared DMibKeepsArgument, or an object that keeps it); k{{.*}}
+// CHECK-MESSAGES: :[[@LINE-3]]:64: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that captures it){{.*}}
 void x05() { CD L; CV C; CScope s(&C); INS; } // W a guard
 // CHECK-MESSAGES: :[[@LINE-1]]:40: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that captures it){{.*}}
 void x06() { CD L; CV C; CPl2 i{{{&C}, {nullptr}}, C}; g_pV = i.m_a[0].m_p; INS; } // W nested, an array

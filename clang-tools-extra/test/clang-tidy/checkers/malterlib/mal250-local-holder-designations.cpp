@@ -147,9 +147,9 @@ struct CA : NMib::NConcurrency::CActor { CHold mp_H; TCUniquePointer<CHold> mp_p
 	void f_copythis_direct(CHold &_r) { CHold L = mp_H; L.m_M.f_Clear(); } // C copythis direct
 	void f_copythis_result(CHold &_r) { CHold L = mp_H; auto f = [&]() -> CMap & { return L.m_M; }; f().f_Clear(); } // C copythis result
 	void f_copythis_param(CHold &_r) { CHold L = mp_H; auto f = [&](CMap &r) { r.f_Clear(); }; f(L.m_M); } // C copythis param
-	void f_copythis_inside(CHold &_r) { CHold L = mp_H; auto f = [&] { L.m_M.f_Clear(); }; f(); } // W|W known (right: C|C) copythis inside
-// CHECK-MESSAGES-OFF: :[[@LINE-1]]:69: warning: 'm_M' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the{{.*}}
-// CHECK-MESSAGES-ON: :[[@LINE-2]]:69: warning: 'm_M' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the{{.*}}
+	void f_copythis_inside(CHold &_r) { CHold L = mp_H; auto f = [&] { L.m_M.f_Clear(); }; f(); } // C|W known (right: C|C) copythis inside
+// CHECK-MESSAGES-OFF: :[[@LINE-1]]:69: warning: 'm_M' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the authority of those phases on {{.*}}
+// CHECK-MESSAGES-ON: :[[@LINE-2]]:69: warning: 'm_M' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the authority of those phases on {{.*}}
 	void f_copythis_leaves(CHold &_r) { CHold L = mp_H; g_Disp9 / [&] { L.m_M.f_Clear(); }; } // ? copythis leaves
 // CHECK-MESSAGES-OFF: :[[@LINE-1]]:70: warning: 'm_M' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the{{.*}}
 // CHECK-MESSAGES-ON: :[[@LINE-2]]:64: warning: 'L' ends with its scope, but what is kept here refers to it (given to a parameter declared DMibKeepsArgument, {{.*}}
@@ -159,27 +159,31 @@ struct CA : NMib::NConcurrency::CActor { CHold mp_H; TCUniquePointer<CHold> mp_p
 // CHECK-MESSAGES-OFF: :[[@LINE-1]]:59: warning: 'm_M' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the{{.*}}
 // CHECK-MESSAGES-ON: :[[@LINE-2]]:59: warning: 'm_M' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the{{.*}}
 	void f_binding_ref_result(CHold &_r) { auto &[a] = mp_H; auto f = [&]() -> CMap & { return a; }; f().f_Clear(); } // W binding_ref result
-// CHECK-MESSAGES-OFF: :[[@LINE-1]]:69: warning: 'm_M' is declared to lose entries only in Destroy, but a local that refers to it is captured here by a closure{{.*}}
-// CHECK-MESSAGES-ON: :[[@LINE-2]]:69: warning: 'm_M' is declared to lose entries only in Destroy, but a local that refers to it is captured here by a closure{{.*}}
+// CHECK-MESSAGES-OFF: :[[@LINE-1]]:69: warning: 'm_M' is declared to lose entries only in Destroy, but a local that refers to it is captured here by a closure that can run later; declare t{{.*}}
+// CHECK-MESSAGES-OFF: :[[@LINE-2]]:99: warning: 'm_M' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the authority of those phases on {{.*}}
+// CHECK-MESSAGES-ON: :[[@LINE-3]]:69: warning: 'm_M' is declared to lose entries only in Destroy, but a local that refers to it is captured here by a closure that can run later; declare t{{.*}}
+// CHECK-MESSAGES-ON: :[[@LINE-4]]:99: warning: 'm_M' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the authority of those phases on {{.*}}
 	void f_binding_ref_param(CHold &_r) { auto &[a] = mp_H; auto f = [&](CMap &r) { r.f_Clear(); }; f(a); } // W binding_ref param
-// CHECK-MESSAGES-OFF: :[[@LINE-1]]:100: warning: 'm_M' is declared to lose entries only in Destroy, but it is given here by non-const reference or pointer to '{{.*}}
-// CHECK-MESSAGES-ON: :[[@LINE-2]]:100: warning: 'm_M' is declared to lose entries only in Destroy, but it is given here by non-const reference or pointer to '{{.*}}
+// CHECK-MESSAGES-OFF: :[[@LINE-1]]:82: warning: 'm_M' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the authority of those phases on {{.*}}
+// CHECK-MESSAGES-ON: :[[@LINE-2]]:82: warning: 'm_M' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the authority of those phases on {{.*}}
 	void f_binding_ref_inside(CHold &_r) { auto &[a] = mp_H; auto f = [&] { a.f_Clear(); }; f(); } // W binding_ref inside
-// CHECK-MESSAGES-OFF: :[[@LINE-1]]:69: warning: 'm_M' is declared to lose entries only in Destroy, but a local that refers to it is captured here by a closure{{.*}}
-// CHECK-MESSAGES-ON: :[[@LINE-2]]:69: warning: 'm_M' is declared to lose entries only in Destroy, but a local that refers to it is captured here by a closure{{.*}}
+// CHECK-MESSAGES-OFF: :[[@LINE-1]]:69: warning: 'm_M' is declared to lose entries only in Destroy, but a local that refers to it is captured here by a closure that can run later; declare t{{.*}}
+// CHECK-MESSAGES-OFF: :[[@LINE-2]]:74: warning: 'm_M' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the authority of those phases on {{.*}}
+// CHECK-MESSAGES-ON: :[[@LINE-3]]:69: warning: 'm_M' is declared to lose entries only in Destroy, but a local that refers to it is captured here by a closure that can run later; declare t{{.*}}
+// CHECK-MESSAGES-ON: :[[@LINE-4]]:74: warning: 'm_M' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the authority of those phases on {{.*}}
 	void f_binding_ref_leaves(CHold &_r) { auto &[a] = mp_H; g_Disp9 / [&] { a.f_Clear(); }; } // W binding_ref leaves
 // CHECK-MESSAGES-OFF: :[[@LINE-1]]:70: warning: 'm_M' is declared to lose entries only in Destroy, but a local that refers to it is captured here by a closure{{.*}}
 // CHECK-MESSAGES-ON: :[[@LINE-2]]:70: warning: 'm_M' is declared to lose entries only in Destroy, but a local that refers to it is captured here by a closure{{.*}}
 	void f_binding_copy_direct(CHold &_r) { auto [a] = mp_H; a.f_Clear(); } // C binding_copy direct
-	void f_binding_copy_result(CHold &_r) { auto [a] = mp_H; auto f = [&]() -> CMap & { return a; }; f().f_Clear(); } // W|W known (right: C|C) binding_copy result
-// CHECK-MESSAGES-OFF: :[[@LINE-1]]:69: warning: 'm_M' is declared to lose entries only in Destroy, but a local that refers to it is captured here by a closure{{.*}}
-// CHECK-MESSAGES-ON: :[[@LINE-2]]:69: warning: 'm_M' is declared to lose entries only in Destroy, but a local that refers to it is captured here by a closure{{.*}}
-	void f_binding_copy_param(CHold &_r) { auto [a] = mp_H; auto f = [&](CMap &r) { r.f_Clear(); }; f(a); } // W|W known (right: C|C) binding_copy param
-// CHECK-MESSAGES-OFF: :[[@LINE-1]]:100: warning: 'm_M' is declared to lose entries only in Destroy, but it is given here by non-const reference or pointer to '{{.*}}
-// CHECK-MESSAGES-ON: :[[@LINE-2]]:100: warning: 'm_M' is declared to lose entries only in Destroy, but it is given here by non-const reference or pointer to '{{.*}}
-	void f_binding_copy_inside(CHold &_r) { auto [a] = mp_H; auto f = [&] { a.f_Clear(); }; f(); } // W|W known (right: C|C) binding_copy inside
-// CHECK-MESSAGES-OFF: :[[@LINE-1]]:69: warning: 'm_M' is declared to lose entries only in Destroy, but a local that refers to it is captured here by a closure{{.*}}
-// CHECK-MESSAGES-ON: :[[@LINE-2]]:69: warning: 'm_M' is declared to lose entries only in Destroy, but a local that refers to it is captured here by a closure{{.*}}
+	void f_binding_copy_result(CHold &_r) { auto [a] = mp_H; auto f = [&]() -> CMap & { return a; }; f().f_Clear(); } // C|W known (right: C|C) binding_copy result
+// CHECK-MESSAGES-OFF: :[[@LINE-1]]:69: warning: 'm_M' is declared to lose entries only in Destroy, but a local that refers to it is captured here by a closure that can run later; declare t{{.*}}
+// CHECK-MESSAGES-ON: :[[@LINE-2]]:69: warning: 'm_M' is declared to lose entries only in Destroy, but a local that refers to it is captured here by a closure that can run later; declare t{{.*}}
+	void f_binding_copy_param(CHold &_r) { auto [a] = mp_H; auto f = [&](CMap &r) { r.f_Clear(); }; f(a); } // C|W known (right: C|C) binding_copy param
+// CHECK-MESSAGES-OFF: :[[@LINE-1]]:100: warning: 'm_M' is declared to lose entries only in Destroy, but it is given here by non-const reference or pointer to 'operator()', whose parameter '{{.*}}
+// CHECK-MESSAGES-ON: :[[@LINE-2]]:100: warning: 'm_M' is declared to lose entries only in Destroy, but it is given here by non-const reference or pointer to 'operator()', whose parameter '{{.*}}
+	void f_binding_copy_inside(CHold &_r) { auto [a] = mp_H; auto f = [&] { a.f_Clear(); }; f(); } // C|W known (right: C|C) binding_copy inside
+// CHECK-MESSAGES-OFF: :[[@LINE-1]]:69: warning: 'm_M' is declared to lose entries only in Destroy, but a local that refers to it is captured here by a closure that can run later; declare t{{.*}}
+// CHECK-MESSAGES-ON: :[[@LINE-2]]:69: warning: 'm_M' is declared to lose entries only in Destroy, but a local that refers to it is captured here by a closure that can run later; declare t{{.*}}
 	void f_binding_copy_leaves(CHold &_r) { auto [a] = mp_H; g_Disp9 / [&] { a.f_Clear(); }; } // ? binding_copy leaves
 // CHECK-MESSAGES-OFF: :[[@LINE-1]]:70: warning: 'm_M' is declared to lose entries only in Destroy, but a local that refers to it is captured here by a closure{{.*}}
 // CHECK-MESSAGES-ON: :[[@LINE-2]]:69: warning: '[a]' ends with its scope, but what is kept here refers to it (given to a parameter declared DMibKeepsArgument{{.*}}
@@ -218,9 +222,9 @@ struct CA : NMib::NConcurrency::CActor { CHold mp_H; TCUniquePointer<CHold> mp_p
 	void f_ptrlocal_direct(CHold &_r) { CHold L; CHold *p = &L; p->m_M.f_Clear(); } // C ptrlocal direct
 	void f_ptrlocal_result(CHold &_r) { CHold L; CHold *p = &L; auto f = [&]() -> CMap & { return p->m_M; }; f().f_Clear(); } // C ptrlocal result
 	void f_ptrlocal_param(CHold &_r) { CHold L; CHold *p = &L; auto f = [&](CMap &r) { r.f_Clear(); }; f(p->m_M); } // C ptrlocal param
-	void f_ptrlocal_inside(CHold &_r) { CHold L; CHold *p = &L; auto f = [&] { p->m_M.f_Clear(); }; f(); } // W|W known (right: C|C) ptrlocal inside
-// CHECK-MESSAGES-OFF: :[[@LINE-1]]:77: warning: 'm_M' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the{{.*}}
-// CHECK-MESSAGES-ON: :[[@LINE-2]]:77: warning: 'm_M' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the{{.*}}
+	void f_ptrlocal_inside(CHold &_r) { CHold L; CHold *p = &L; auto f = [&] { p->m_M.f_Clear(); }; f(); } // C|W known (right: C|C) ptrlocal inside
+// CHECK-MESSAGES-OFF: :[[@LINE-1]]:77: warning: 'm_M' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the authority of those phases on {{.*}}
+// CHECK-MESSAGES-ON: :[[@LINE-2]]:77: warning: 'm_M' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the authority of those phases on {{.*}}
 	void f_ptrlocal_leaves(CHold &_r) { CHold L; CHold *p = &L; g_Disp9 / [&] { p->m_M.f_Clear(); }; } // ? ptrlocal leaves
 // CHECK-MESSAGES-OFF: :[[@LINE-1]]:78: warning: 'm_M' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the{{.*}}
 // CHECK-MESSAGES-ON: :[[@LINE-2]]:72: warning: 'p' ends with its scope, but what is kept here refers to it (given to a parameter declared DMibKeepsArgument, {{.*}}
@@ -338,9 +342,9 @@ struct CA : NMib::NConcurrency::CActor { CHold mp_H; TCUniquePointer<CHold> mp_p
 	void f_der_direct(CHold &_r) { CDer L; L.m_M.f_Clear(); } // C der direct
 	void f_der_result(CHold &_r) { CDer L; auto f = [&]() -> CMap & { return L.m_M; }; f().f_Clear(); } // C der result
 	void f_der_param(CHold &_r) { CDer L; auto f = [&](CMap &r) { r.f_Clear(); }; f(L.m_M); } // C der param
-	void f_der_inside(CHold &_r) { CDer L; auto f = [&] { L.m_M.f_Clear(); }; f(); } // W|W known (right: C|C) der inside
-// CHECK-MESSAGES-OFF: :[[@LINE-1]]:56: warning: 'm_M' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the{{.*}}
-// CHECK-MESSAGES-ON: :[[@LINE-2]]:56: warning: 'm_M' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the{{.*}}
+	void f_der_inside(CHold &_r) { CDer L; auto f = [&] { L.m_M.f_Clear(); }; f(); } // C|W known (right: C|C) der inside
+// CHECK-MESSAGES-OFF: :[[@LINE-1]]:56: warning: 'm_M' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the authority of those phases on {{.*}}
+// CHECK-MESSAGES-ON: :[[@LINE-2]]:56: warning: 'm_M' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the authority of those phases on {{.*}}
 	void f_der_leaves(CHold &_r) { CDer L; g_Disp9 / [&] { L.m_M.f_Clear(); }; } // ? der leaves
 // CHECK-MESSAGES-OFF: :[[@LINE-1]]:57: warning: 'm_M' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the{{.*}}
 // CHECK-MESSAGES-ON: :[[@LINE-2]]:51: warning: 'L' ends with its scope, but what is kept here refers to it (given to a parameter declared DMibKeepsArgument, {{.*}}
@@ -349,9 +353,9 @@ struct CA : NMib::NConcurrency::CActor { CHold mp_H; TCUniquePointer<CHold> mp_p
 	void f_union_direct(CHold &_r) { CU L; L.m_H.m_M.f_Clear(); } // C union direct
 	void f_union_result(CHold &_r) { CU L; auto f = [&]() -> CMap & { return L.m_H.m_M; }; f().f_Clear(); } // C union result
 	void f_union_param(CHold &_r) { CU L; auto f = [&](CMap &r) { r.f_Clear(); }; f(L.m_H.m_M); } // C union param
-	void f_union_inside(CHold &_r) { CU L; auto f = [&] { L.m_H.m_M.f_Clear(); }; f(); } // W|W known (right: C|C) union inside
-// CHECK-MESSAGES-OFF: :[[@LINE-1]]:56: warning: 'm_M' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the{{.*}}
-// CHECK-MESSAGES-ON: :[[@LINE-2]]:56: warning: 'm_M' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the{{.*}}
+	void f_union_inside(CHold &_r) { CU L; auto f = [&] { L.m_H.m_M.f_Clear(); }; f(); } // C|W known (right: C|C) union inside
+// CHECK-MESSAGES-OFF: :[[@LINE-1]]:56: warning: 'm_M' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the authority of those phases on {{.*}}
+// CHECK-MESSAGES-ON: :[[@LINE-2]]:56: warning: 'm_M' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the authority of those phases on {{.*}}
 	void f_union_leaves(CHold &_r) { CU L; g_Disp9 / [&] { L.m_H.m_M.f_Clear(); }; } // ? union leaves
 // CHECK-MESSAGES-OFF: :[[@LINE-1]]:57: warning: 'm_M' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the{{.*}}
 // CHECK-MESSAGES-ON: :[[@LINE-2]]:51: warning: 'L' ends with its scope, but what is kept here refers to it (given to a parameter declared DMibKeepsArgument, {{.*}}
@@ -390,9 +394,9 @@ struct CA : NMib::NConcurrency::CActor { CHold mp_H; TCUniquePointer<CHold> mp_p
 	void f_swapref_direct(CHold &_r) { CHold V; CHold &L = V; L.m_M.f_Clear(); } // C swapref direct
 	void f_swapref_result(CHold &_r) { CHold V; CHold &L = V; auto f = [&]() -> CMap & { return L.m_M; }; f().f_Clear(); } // C swapref result
 	void f_swapref_param(CHold &_r) { CHold V; CHold &L = V; auto f = [&](CMap &r) { r.f_Clear(); }; f(L.m_M); } // C swapref param
-	void f_swapref_inside(CHold &_r) { CHold V; CHold &L = V; auto f = [&] { L.m_M.f_Clear(); }; f(); } // W|W known (right: C|C) swapref inside
-// CHECK-MESSAGES-OFF: :[[@LINE-1]]:75: warning: 'm_M' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the{{.*}}
-// CHECK-MESSAGES-ON: :[[@LINE-2]]:75: warning: 'm_M' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the{{.*}}
+	void f_swapref_inside(CHold &_r) { CHold V; CHold &L = V; auto f = [&] { L.m_M.f_Clear(); }; f(); } // C|W known (right: C|C) swapref inside
+// CHECK-MESSAGES-OFF: :[[@LINE-1]]:75: warning: 'm_M' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the authority of those phases on {{.*}}
+// CHECK-MESSAGES-ON: :[[@LINE-2]]:75: warning: 'm_M' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the authority of those phases on {{.*}}
 	void f_swapref_leaves(CHold &_r) { CHold V; CHold &L = V; g_Disp9 / [&] { L.m_M.f_Clear(); }; } // ? swapref leaves
 // CHECK-MESSAGES-OFF: :[[@LINE-1]]:76: warning: 'm_M' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the{{.*}}
 // CHECK-MESSAGES-ON: :[[@LINE-2]]:70: warning: 'V' ends with its scope, but what is kept here refers to it (given to a parameter declared DMibKeepsArgument, {{.*}}
@@ -555,37 +559,37 @@ struct CB : NMib::NConcurrency::CActor { CHold mp_H; TCUniquePointer<CHold> mp_p
 	CB(int (&)[47], CHold &_r) { CHold L = mp_H; L.m_M.f_Clear(); } // C copythis direct
 	CB(int (&)[48], CHold &_r) { CHold L = mp_H; auto f = [&]() -> CMap & { return L.m_M; }; f().f_Clear(); } // C copythis result
 	CB(int (&)[49], CHold &_r) { CHold L = mp_H; auto f = [&](CMap &r) { r.f_Clear(); }; f(L.m_M); } // C copythis param
-	CB(int (&)[50], CHold &_r) { CHold L = mp_H; auto f = [&] { L.m_M.f_Clear(); }; f(); } // W|W known (right: C|C) copythis inside
-// CHECK-MESSAGES-OFF: :[[@LINE-1]]:62: warning: 'm_M' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the{{.*}}
-// CHECK-MESSAGES-ON: :[[@LINE-2]]:62: warning: 'm_M' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the{{.*}}
+	CB(int (&)[50], CHold &_r) { CHold L = mp_H; auto f = [&] { L.m_M.f_Clear(); }; f(); } // C|W known (right: C|C) copythis inside
+// CHECK-MESSAGES-OFF: :[[@LINE-1]]:62: warning: 'm_M' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the authority of those phases on {{.*}}
+// CHECK-MESSAGES-ON: :[[@LINE-2]]:62: warning: 'm_M' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the authority of those phases on {{.*}}
 	CB(int (&)[51], CHold &_r) { CHold L = mp_H; g_Disp9 / [&] { L.m_M.f_Clear(); }; } // ? copythis leaves
 // CHECK-MESSAGES-OFF: :[[@LINE-1]]:63: warning: 'm_M' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the{{.*}}
 // CHECK-MESSAGES-ON: :[[@LINE-2]]:57: warning: 'L' ends with its scope, but what is kept here refers to it (given to a parameter declared DMibKeepsArgument, {{.*}}
 // CHECK-MESSAGES-ON: :[[@LINE-3]]:58: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that c{{.*}}
 // CHECK-MESSAGES-ON: :[[@LINE-4]]:63: warning: 'm_M' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the{{.*}}
 	CB(int (&)[52], CHold &_r) { auto &[a] = mp_H; a.f_Clear(); } // C binding_ref direct
-	CB(int (&)[53], CHold &_r) { auto &[a] = mp_H; auto f = [&]() -> CMap & { return a; }; f().f_Clear(); } // W|W known (right: C|C) binding_ref result
-// CHECK-MESSAGES-OFF: :[[@LINE-1]]:59: warning: 'm_M' is declared to lose entries only in Destroy, but a local that refers to it is captured here by a closure{{.*}}
-// CHECK-MESSAGES-ON: :[[@LINE-2]]:59: warning: 'm_M' is declared to lose entries only in Destroy, but a local that refers to it is captured here by a closure{{.*}}
-	CB(int (&)[54], CHold &_r) { auto &[a] = mp_H; auto f = [&](CMap &r) { r.f_Clear(); }; f(a); } // W|W known (right: C|C) binding_ref param
-// CHECK-MESSAGES-OFF: :[[@LINE-1]]:91: warning: 'm_M' is declared to lose entries only in Destroy, but it is given here by non-const reference or pointer to '{{.*}}
-// CHECK-MESSAGES-ON: :[[@LINE-2]]:91: warning: 'm_M' is declared to lose entries only in Destroy, but it is given here by non-const reference or pointer to '{{.*}}
-	CB(int (&)[55], CHold &_r) { auto &[a] = mp_H; auto f = [&] { a.f_Clear(); }; f(); } // W|W known (right: C|C) binding_ref inside
-// CHECK-MESSAGES-OFF: :[[@LINE-1]]:59: warning: 'm_M' is declared to lose entries only in Destroy, but a local that refers to it is captured here by a closure{{.*}}
-// CHECK-MESSAGES-ON: :[[@LINE-2]]:59: warning: 'm_M' is declared to lose entries only in Destroy, but a local that refers to it is captured here by a closure{{.*}}
+	CB(int (&)[53], CHold &_r) { auto &[a] = mp_H; auto f = [&]() -> CMap & { return a; }; f().f_Clear(); } // C|W known (right: C|C) binding_ref result
+// CHECK-MESSAGES-OFF: :[[@LINE-1]]:59: warning: 'm_M' is declared to lose entries only in Destroy, but a local that refers to it is captured here by a closure that can run later; declare t{{.*}}
+// CHECK-MESSAGES-ON: :[[@LINE-2]]:59: warning: 'm_M' is declared to lose entries only in Destroy, but a local that refers to it is captured here by a closure that can run later; declare t{{.*}}
+	CB(int (&)[54], CHold &_r) { auto &[a] = mp_H; auto f = [&](CMap &r) { r.f_Clear(); }; f(a); } // C|W known (right: C|C) binding_ref param
+// CHECK-MESSAGES-OFF: :[[@LINE-1]]:91: warning: 'm_M' is declared to lose entries only in Destroy, but it is given here by non-const reference or pointer to 'operator()', whose parameter '{{.*}}
+// CHECK-MESSAGES-ON: :[[@LINE-2]]:91: warning: 'm_M' is declared to lose entries only in Destroy, but it is given here by non-const reference or pointer to 'operator()', whose parameter '{{.*}}
+	CB(int (&)[55], CHold &_r) { auto &[a] = mp_H; auto f = [&] { a.f_Clear(); }; f(); } // C|W known (right: C|C) binding_ref inside
+// CHECK-MESSAGES-OFF: :[[@LINE-1]]:59: warning: 'm_M' is declared to lose entries only in Destroy, but a local that refers to it is captured here by a closure that can run later; declare t{{.*}}
+// CHECK-MESSAGES-ON: :[[@LINE-2]]:59: warning: 'm_M' is declared to lose entries only in Destroy, but a local that refers to it is captured here by a closure that can run later; declare t{{.*}}
 	CB(int (&)[56], CHold &_r) { auto &[a] = mp_H; g_Disp9 / [&] { a.f_Clear(); }; } // ? binding_ref leaves
 // CHECK-MESSAGES-OFF: :[[@LINE-1]]:60: warning: 'm_M' is declared to lose entries only in Destroy, but a local that refers to it is captured here by a closure{{.*}}
 // CHECK-MESSAGES-ON: :[[@LINE-2]]:60: warning: 'm_M' is declared to lose entries only in Destroy, but a local that refers to it is captured here by a closure{{.*}}
 	CB(int (&)[57], CHold &_r) { auto [a] = mp_H; a.f_Clear(); } // C binding_copy direct
-	CB(int (&)[58], CHold &_r) { auto [a] = mp_H; auto f = [&]() -> CMap & { return a; }; f().f_Clear(); } // W|W known (right: C|C) binding_copy result
-// CHECK-MESSAGES-OFF: :[[@LINE-1]]:58: warning: 'm_M' is declared to lose entries only in Destroy, but a local that refers to it is captured here by a closure{{.*}}
-// CHECK-MESSAGES-ON: :[[@LINE-2]]:58: warning: 'm_M' is declared to lose entries only in Destroy, but a local that refers to it is captured here by a closure{{.*}}
-	CB(int (&)[59], CHold &_r) { auto [a] = mp_H; auto f = [&](CMap &r) { r.f_Clear(); }; f(a); } // W|W known (right: C|C) binding_copy param
-// CHECK-MESSAGES-OFF: :[[@LINE-1]]:90: warning: 'm_M' is declared to lose entries only in Destroy, but it is given here by non-const reference or pointer to '{{.*}}
-// CHECK-MESSAGES-ON: :[[@LINE-2]]:90: warning: 'm_M' is declared to lose entries only in Destroy, but it is given here by non-const reference or pointer to '{{.*}}
-	CB(int (&)[60], CHold &_r) { auto [a] = mp_H; auto f = [&] { a.f_Clear(); }; f(); } // W|W known (right: C|C) binding_copy inside
-// CHECK-MESSAGES-OFF: :[[@LINE-1]]:58: warning: 'm_M' is declared to lose entries only in Destroy, but a local that refers to it is captured here by a closure{{.*}}
-// CHECK-MESSAGES-ON: :[[@LINE-2]]:58: warning: 'm_M' is declared to lose entries only in Destroy, but a local that refers to it is captured here by a closure{{.*}}
+	CB(int (&)[58], CHold &_r) { auto [a] = mp_H; auto f = [&]() -> CMap & { return a; }; f().f_Clear(); } // C|W known (right: C|C) binding_copy result
+// CHECK-MESSAGES-OFF: :[[@LINE-1]]:58: warning: 'm_M' is declared to lose entries only in Destroy, but a local that refers to it is captured here by a closure that can run later; declare t{{.*}}
+// CHECK-MESSAGES-ON: :[[@LINE-2]]:58: warning: 'm_M' is declared to lose entries only in Destroy, but a local that refers to it is captured here by a closure that can run later; declare t{{.*}}
+	CB(int (&)[59], CHold &_r) { auto [a] = mp_H; auto f = [&](CMap &r) { r.f_Clear(); }; f(a); } // C|W known (right: C|C) binding_copy param
+// CHECK-MESSAGES-OFF: :[[@LINE-1]]:90: warning: 'm_M' is declared to lose entries only in Destroy, but it is given here by non-const reference or pointer to 'operator()', whose parameter '{{.*}}
+// CHECK-MESSAGES-ON: :[[@LINE-2]]:90: warning: 'm_M' is declared to lose entries only in Destroy, but it is given here by non-const reference or pointer to 'operator()', whose parameter '{{.*}}
+	CB(int (&)[60], CHold &_r) { auto [a] = mp_H; auto f = [&] { a.f_Clear(); }; f(); } // C|W known (right: C|C) binding_copy inside
+// CHECK-MESSAGES-OFF: :[[@LINE-1]]:58: warning: 'm_M' is declared to lose entries only in Destroy, but a local that refers to it is captured here by a closure that can run later; declare t{{.*}}
+// CHECK-MESSAGES-ON: :[[@LINE-2]]:58: warning: 'm_M' is declared to lose entries only in Destroy, but a local that refers to it is captured here by a closure that can run later; declare t{{.*}}
 	CB(int (&)[61], CHold &_r) { auto [a] = mp_H; g_Disp9 / [&] { a.f_Clear(); }; } // ? binding_copy leaves
 // CHECK-MESSAGES-OFF: :[[@LINE-1]]:59: warning: 'm_M' is declared to lose entries only in Destroy, but a local that refers to it is captured here by a closure{{.*}}
 // CHECK-MESSAGES-ON: :[[@LINE-2]]:58: warning: '[a]' ends with its scope, but what is kept here refers to it (given to a parameter declared DMibKeepsArgument{{.*}}
@@ -616,9 +620,9 @@ struct CB : NMib::NConcurrency::CActor { CHold mp_H; TCUniquePointer<CHold> mp_p
 	CB(int (&)[72], CHold &_r) { CHold L; CHold *p = &L; p->m_M.f_Clear(); } // C ptrlocal direct
 	CB(int (&)[73], CHold &_r) { CHold L; CHold *p = &L; auto f = [&]() -> CMap & { return p->m_M; }; f().f_Clear(); } // C ptrlocal result
 	CB(int (&)[74], CHold &_r) { CHold L; CHold *p = &L; auto f = [&](CMap &r) { r.f_Clear(); }; f(p->m_M); } // C ptrlocal param
-	CB(int (&)[75], CHold &_r) { CHold L; CHold *p = &L; auto f = [&] { p->m_M.f_Clear(); }; f(); } // W|W known (right: C|C) ptrlocal inside
-// CHECK-MESSAGES-OFF: :[[@LINE-1]]:70: warning: 'm_M' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the{{.*}}
-// CHECK-MESSAGES-ON: :[[@LINE-2]]:70: warning: 'm_M' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the{{.*}}
+	CB(int (&)[75], CHold &_r) { CHold L; CHold *p = &L; auto f = [&] { p->m_M.f_Clear(); }; f(); } // C|W known (right: C|C) ptrlocal inside
+// CHECK-MESSAGES-OFF: :[[@LINE-1]]:70: warning: 'm_M' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the authority of those phases on {{.*}}
+// CHECK-MESSAGES-ON: :[[@LINE-2]]:70: warning: 'm_M' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the authority of those phases on {{.*}}
 	CB(int (&)[76], CHold &_r) { CHold L; CHold *p = &L; g_Disp9 / [&] { p->m_M.f_Clear(); }; } // ? ptrlocal leaves
 // CHECK-MESSAGES-OFF: :[[@LINE-1]]:71: warning: 'm_M' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the{{.*}}
 // CHECK-MESSAGES-ON: :[[@LINE-2]]:65: warning: 'p' ends with its scope, but what is kept here refers to it (given to a parameter declared DMibKeepsArgument, {{.*}}
@@ -626,14 +630,14 @@ struct CB : NMib::NConcurrency::CActor { CHold mp_H; TCUniquePointer<CHold> mp_p
 // CHECK-MESSAGES-ON: :[[@LINE-4]]:71: warning: 'm_M' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the{{.*}}
 	CB(int (&)[77], CHold &_r) { CHold L; CHold *p = &L; p = &mp_H; p->m_M.f_Clear(); } // ? ptrre direct
 	CB(int (&)[78], CHold &_r) { CHold L; CHold *p = &L; p = &mp_H; auto f = [&]() -> CMap & { return p->m_M; }; f().f_Clear(); } // ? ptrre result
-// CHECK-MESSAGES-OFF: :[[@LINE-1]]:111: warning: 'm_M' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the{{.*}}
-// CHECK-MESSAGES-ON: :[[@LINE-2]]:111: warning: 'm_M' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the{{.*}}
+// CHECK-MESSAGES-OFF: :[[@LINE-1]]:111: warning: 'm_M' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the authority of those phases on {{.*}}
+// CHECK-MESSAGES-ON: :[[@LINE-2]]:111: warning: 'm_M' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the authority of those phases on {{.*}}
 	CB(int (&)[79], CHold &_r) { CHold L; CHold *p = &L; p = &mp_H; auto f = [&](CMap &r) { r.f_Clear(); }; f(p->m_M); } // ? ptrre param
-// CHECK-MESSAGES-OFF: :[[@LINE-1]]:90: warning: 'm_M' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the{{.*}}
-// CHECK-MESSAGES-ON: :[[@LINE-2]]:90: warning: 'm_M' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the{{.*}}
+// CHECK-MESSAGES-OFF: :[[@LINE-1]]:90: warning: 'm_M' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the authority of those phases on {{.*}}
+// CHECK-MESSAGES-ON: :[[@LINE-2]]:90: warning: 'm_M' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the authority of those phases on {{.*}}
 	CB(int (&)[80], CHold &_r) { CHold L; CHold *p = &L; p = &mp_H; auto f = [&] { p->m_M.f_Clear(); }; f(); } // ? ptrre inside
-// CHECK-MESSAGES-OFF: :[[@LINE-1]]:81: warning: 'm_M' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the{{.*}}
-// CHECK-MESSAGES-ON: :[[@LINE-2]]:81: warning: 'm_M' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the{{.*}}
+// CHECK-MESSAGES-OFF: :[[@LINE-1]]:81: warning: 'm_M' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the authority of those phases on {{.*}}
+// CHECK-MESSAGES-ON: :[[@LINE-2]]:81: warning: 'm_M' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the authority of those phases on {{.*}}
 	CB(int (&)[81], CHold &_r) { CHold L; CHold *p = &L; p = &mp_H; g_Disp9 / [&] { p->m_M.f_Clear(); }; } // ? ptrre leaves
 // CHECK-MESSAGES-OFF: :[[@LINE-1]]:82: warning: 'm_M' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the{{.*}}
 // CHECK-MESSAGES-ON: :[[@LINE-2]]:76: warning: 'p' ends with its scope, but what is kept here refers to it (given to a parameter declared DMibKeepsArgument, {{.*}}
@@ -641,14 +645,14 @@ struct CB : NMib::NConcurrency::CActor { CHold mp_H; TCUniquePointer<CHold> mp_p
 // CHECK-MESSAGES-ON: :[[@LINE-4]]:82: warning: 'm_M' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the{{.*}}
 	CB(int (&)[82], CHold &_r) { CHold L; CHold *p = g_b ? &L : &mp_H; p->m_M.f_Clear(); } // ? ptrcond direct
 	CB(int (&)[83], CHold &_r) { CHold L; CHold *p = g_b ? &L : &mp_H; auto f = [&]() -> CMap & { return p->m_M; }; f().f_Clear(); } // ? ptrcond result
-// CHECK-MESSAGES-OFF: :[[@LINE-1]]:114: warning: 'm_M' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the{{.*}}
-// CHECK-MESSAGES-ON: :[[@LINE-2]]:114: warning: 'm_M' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the{{.*}}
+// CHECK-MESSAGES-OFF: :[[@LINE-1]]:114: warning: 'm_M' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the authority of those phases on {{.*}}
+// CHECK-MESSAGES-ON: :[[@LINE-2]]:114: warning: 'm_M' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the authority of those phases on {{.*}}
 	CB(int (&)[84], CHold &_r) { CHold L; CHold *p = g_b ? &L : &mp_H; auto f = [&](CMap &r) { r.f_Clear(); }; f(p->m_M); } // ? ptrcond param
-// CHECK-MESSAGES-OFF: :[[@LINE-1]]:93: warning: 'm_M' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the{{.*}}
-// CHECK-MESSAGES-ON: :[[@LINE-2]]:93: warning: 'm_M' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the{{.*}}
+// CHECK-MESSAGES-OFF: :[[@LINE-1]]:93: warning: 'm_M' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the authority of those phases on {{.*}}
+// CHECK-MESSAGES-ON: :[[@LINE-2]]:93: warning: 'm_M' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the authority of those phases on {{.*}}
 	CB(int (&)[85], CHold &_r) { CHold L; CHold *p = g_b ? &L : &mp_H; auto f = [&] { p->m_M.f_Clear(); }; f(); } // ? ptrcond inside
-// CHECK-MESSAGES-OFF: :[[@LINE-1]]:84: warning: 'm_M' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the{{.*}}
-// CHECK-MESSAGES-ON: :[[@LINE-2]]:84: warning: 'm_M' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the{{.*}}
+// CHECK-MESSAGES-OFF: :[[@LINE-1]]:84: warning: 'm_M' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the authority of those phases on {{.*}}
+// CHECK-MESSAGES-ON: :[[@LINE-2]]:84: warning: 'm_M' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the authority of those phases on {{.*}}
 	CB(int (&)[86], CHold &_r) { CHold L; CHold *p = g_b ? &L : &mp_H; g_Disp9 / [&] { p->m_M.f_Clear(); }; } // ? ptrcond leaves
 // CHECK-MESSAGES-OFF: :[[@LINE-1]]:85: warning: 'm_M' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the{{.*}}
 // CHECK-MESSAGES-ON: :[[@LINE-2]]:79: warning: 'p' ends with its scope, but what is kept here refers to it (given to a parameter declared DMibKeepsArgument, {{.*}}
@@ -720,9 +724,9 @@ struct CB : NMib::NConcurrency::CActor { CHold mp_H; TCUniquePointer<CHold> mp_p
 	CB(int (&)[112], CHold &_r) { CDer L; L.m_M.f_Clear(); } // C der direct
 	CB(int (&)[113], CHold &_r) { CDer L; auto f = [&]() -> CMap & { return L.m_M; }; f().f_Clear(); } // C der result
 	CB(int (&)[114], CHold &_r) { CDer L; auto f = [&](CMap &r) { r.f_Clear(); }; f(L.m_M); } // C der param
-	CB(int (&)[115], CHold &_r) { CDer L; auto f = [&] { L.m_M.f_Clear(); }; f(); } // W|W known (right: C|C) der inside
-// CHECK-MESSAGES-OFF: :[[@LINE-1]]:55: warning: 'm_M' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the{{.*}}
-// CHECK-MESSAGES-ON: :[[@LINE-2]]:55: warning: 'm_M' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the{{.*}}
+	CB(int (&)[115], CHold &_r) { CDer L; auto f = [&] { L.m_M.f_Clear(); }; f(); } // C|W known (right: C|C) der inside
+// CHECK-MESSAGES-OFF: :[[@LINE-1]]:55: warning: 'm_M' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the authority of those phases on {{.*}}
+// CHECK-MESSAGES-ON: :[[@LINE-2]]:55: warning: 'm_M' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the authority of those phases on {{.*}}
 	CB(int (&)[116], CHold &_r) { CDer L; g_Disp9 / [&] { L.m_M.f_Clear(); }; } // ? der leaves
 // CHECK-MESSAGES-OFF: :[[@LINE-1]]:56: warning: 'm_M' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the{{.*}}
 // CHECK-MESSAGES-ON: :[[@LINE-2]]:50: warning: 'L' ends with its scope, but what is kept here refers to it (given to a parameter declared DMibKeepsArgument, {{.*}}
@@ -731,46 +735,46 @@ struct CB : NMib::NConcurrency::CActor { CHold mp_H; TCUniquePointer<CHold> mp_p
 	CB(int (&)[117], CHold &_r) { CU L; L.m_H.m_M.f_Clear(); } // C union direct
 	CB(int (&)[118], CHold &_r) { CU L; auto f = [&]() -> CMap & { return L.m_H.m_M; }; f().f_Clear(); } // C union result
 	CB(int (&)[119], CHold &_r) { CU L; auto f = [&](CMap &r) { r.f_Clear(); }; f(L.m_H.m_M); } // C union param
-	CB(int (&)[120], CHold &_r) { CU L; auto f = [&] { L.m_H.m_M.f_Clear(); }; f(); } // W|W known (right: C|C) union inside
-// CHECK-MESSAGES-OFF: :[[@LINE-1]]:53: warning: 'm_M' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the{{.*}}
-// CHECK-MESSAGES-ON: :[[@LINE-2]]:53: warning: 'm_M' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the{{.*}}
+	CB(int (&)[120], CHold &_r) { CU L; auto f = [&] { L.m_H.m_M.f_Clear(); }; f(); } // C|W known (right: C|C) union inside
+// CHECK-MESSAGES-OFF: :[[@LINE-1]]:53: warning: 'm_M' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the authority of those phases on {{.*}}
+// CHECK-MESSAGES-ON: :[[@LINE-2]]:53: warning: 'm_M' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the authority of those phases on {{.*}}
 	CB(int (&)[121], CHold &_r) { CU L; g_Disp9 / [&] { L.m_H.m_M.f_Clear(); }; } // ? union leaves
 // CHECK-MESSAGES-OFF: :[[@LINE-1]]:54: warning: 'm_M' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the{{.*}}
 // CHECK-MESSAGES-ON: :[[@LINE-2]]:48: warning: 'L' ends with its scope, but what is kept here refers to it (given to a parameter declared DMibKeepsArgument, {{.*}}
 // CHECK-MESSAGES-ON: :[[@LINE-3]]:49: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that c{{.*}}
 // CHECK-MESSAGES-ON: :[[@LINE-4]]:54: warning: 'm_M' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the{{.*}}
 	CB(int (&)[122], CHold &_r) { CHold &&L = static_cast<CHold &&>(mp_H); L.m_M.f_Clear(); } // C rvref direct
-	CB(int (&)[123], CHold &_r) { CHold &&L = static_cast<CHold &&>(mp_H); auto f = [&]() -> CMap & { return L.m_M; }; f().f_Clear(); } // W|W known (right: C|C) rvref result
-// CHECK-MESSAGES-OFF: :[[@LINE-1]]:117: warning: 'm_M' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the{{.*}}
-// CHECK-MESSAGES-ON: :[[@LINE-2]]:117: warning: 'm_M' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the{{.*}}
-	CB(int (&)[124], CHold &_r) { CHold &&L = static_cast<CHold &&>(mp_H); auto f = [&](CMap &r) { r.f_Clear(); }; f(L.m_M); } // W|W known (right: C|C) rvref param
-// CHECK-MESSAGES-OFF: :[[@LINE-1]]:97: warning: 'm_M' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the{{.*}}
-// CHECK-MESSAGES-ON: :[[@LINE-2]]:97: warning: 'm_M' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the{{.*}}
-	CB(int (&)[125], CHold &_r) { CHold &&L = static_cast<CHold &&>(mp_H); auto f = [&] { L.m_M.f_Clear(); }; f(); } // W|W known (right: C|C) rvref inside
-// CHECK-MESSAGES-OFF: :[[@LINE-1]]:88: warning: 'm_M' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the{{.*}}
-// CHECK-MESSAGES-ON: :[[@LINE-2]]:88: warning: 'm_M' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the{{.*}}
+	CB(int (&)[123], CHold &_r) { CHold &&L = static_cast<CHold &&>(mp_H); auto f = [&]() -> CMap & { return L.m_M; }; f().f_Clear(); } // C|W known (right: C|C) rvref result
+// CHECK-MESSAGES-OFF: :[[@LINE-1]]:117: warning: 'm_M' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the authority of those phases on {{.*}}
+// CHECK-MESSAGES-ON: :[[@LINE-2]]:117: warning: 'm_M' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the authority of those phases on {{.*}}
+	CB(int (&)[124], CHold &_r) { CHold &&L = static_cast<CHold &&>(mp_H); auto f = [&](CMap &r) { r.f_Clear(); }; f(L.m_M); } // C|W known (right: C|C) rvref param
+// CHECK-MESSAGES-OFF: :[[@LINE-1]]:97: warning: 'm_M' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the authority of those phases on {{.*}}
+// CHECK-MESSAGES-ON: :[[@LINE-2]]:97: warning: 'm_M' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the authority of those phases on {{.*}}
+	CB(int (&)[125], CHold &_r) { CHold &&L = static_cast<CHold &&>(mp_H); auto f = [&] { L.m_M.f_Clear(); }; f(); } // C|W known (right: C|C) rvref inside
+// CHECK-MESSAGES-OFF: :[[@LINE-1]]:88: warning: 'm_M' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the authority of those phases on {{.*}}
+// CHECK-MESSAGES-ON: :[[@LINE-2]]:88: warning: 'm_M' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the authority of those phases on {{.*}}
 	CB(int (&)[126], CHold &_r) { CHold &&L = static_cast<CHold &&>(mp_H); g_Disp9 / [&] { L.m_M.f_Clear(); }; } // W rvref leaves
 // CHECK-MESSAGES-OFF: :[[@LINE-1]]:89: warning: 'm_M' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the{{.*}}
 // CHECK-MESSAGES-ON: :[[@LINE-2]]:89: warning: 'm_M' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the{{.*}}
 	CB(int (&)[127], CHold &_r) { CHold &L = *reinterpret_cast<CHold *>(&mp_H); L.m_M.f_Clear(); } // ? casted direct
 	CB(int (&)[128], CHold &_r) { CHold &L = *reinterpret_cast<CHold *>(&mp_H); auto f = [&]() -> CMap & { return L.m_M; }; f().f_Clear(); } // ? casted result
-// CHECK-MESSAGES-OFF: :[[@LINE-1]]:122: warning: 'm_M' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the{{.*}}
-// CHECK-MESSAGES-ON: :[[@LINE-2]]:122: warning: 'm_M' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the{{.*}}
+// CHECK-MESSAGES-OFF: :[[@LINE-1]]:122: warning: 'm_M' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the authority of those phases on {{.*}}
+// CHECK-MESSAGES-ON: :[[@LINE-2]]:122: warning: 'm_M' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the authority of those phases on {{.*}}
 	CB(int (&)[129], CHold &_r) { CHold &L = *reinterpret_cast<CHold *>(&mp_H); auto f = [&](CMap &r) { r.f_Clear(); }; f(L.m_M); } // ? casted param
-// CHECK-MESSAGES-OFF: :[[@LINE-1]]:102: warning: 'm_M' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the{{.*}}
-// CHECK-MESSAGES-ON: :[[@LINE-2]]:102: warning: 'm_M' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the{{.*}}
+// CHECK-MESSAGES-OFF: :[[@LINE-1]]:102: warning: 'm_M' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the authority of those phases on {{.*}}
+// CHECK-MESSAGES-ON: :[[@LINE-2]]:102: warning: 'm_M' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the authority of those phases on {{.*}}
 	CB(int (&)[130], CHold &_r) { CHold &L = *reinterpret_cast<CHold *>(&mp_H); auto f = [&] { L.m_M.f_Clear(); }; f(); } // ? casted inside
-// CHECK-MESSAGES-OFF: :[[@LINE-1]]:93: warning: 'm_M' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the{{.*}}
-// CHECK-MESSAGES-ON: :[[@LINE-2]]:93: warning: 'm_M' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the{{.*}}
+// CHECK-MESSAGES-OFF: :[[@LINE-1]]:93: warning: 'm_M' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the authority of those phases on {{.*}}
+// CHECK-MESSAGES-ON: :[[@LINE-2]]:93: warning: 'm_M' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the authority of those phases on {{.*}}
 	CB(int (&)[131], CHold &_r) { CHold &L = *reinterpret_cast<CHold *>(&mp_H); g_Disp9 / [&] { L.m_M.f_Clear(); }; } // ? casted leaves
 // CHECK-MESSAGES-OFF: :[[@LINE-1]]:94: warning: 'm_M' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the{{.*}}
 // CHECK-MESSAGES-ON: :[[@LINE-2]]:94: warning: 'm_M' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the{{.*}}
 	CB(int (&)[132], CHold &_r) { CHold V; CHold &L = V; L.m_M.f_Clear(); } // C swapref direct
 	CB(int (&)[133], CHold &_r) { CHold V; CHold &L = V; auto f = [&]() -> CMap & { return L.m_M; }; f().f_Clear(); } // C swapref result
 	CB(int (&)[134], CHold &_r) { CHold V; CHold &L = V; auto f = [&](CMap &r) { r.f_Clear(); }; f(L.m_M); } // C swapref param
-	CB(int (&)[135], CHold &_r) { CHold V; CHold &L = V; auto f = [&] { L.m_M.f_Clear(); }; f(); } // W|W known (right: C|C) swapref inside
-// CHECK-MESSAGES-OFF: :[[@LINE-1]]:70: warning: 'm_M' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the{{.*}}
-// CHECK-MESSAGES-ON: :[[@LINE-2]]:70: warning: 'm_M' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the{{.*}}
+	CB(int (&)[135], CHold &_r) { CHold V; CHold &L = V; auto f = [&] { L.m_M.f_Clear(); }; f(); } // C|W known (right: C|C) swapref inside
+// CHECK-MESSAGES-OFF: :[[@LINE-1]]:70: warning: 'm_M' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the authority of those phases on {{.*}}
+// CHECK-MESSAGES-ON: :[[@LINE-2]]:70: warning: 'm_M' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the authority of those phases on {{.*}}
 	CB(int (&)[136], CHold &_r) { CHold V; CHold &L = V; g_Disp9 / [&] { L.m_M.f_Clear(); }; } // ? swapref leaves
 // CHECK-MESSAGES-OFF: :[[@LINE-1]]:71: warning: 'm_M' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the{{.*}}
 // CHECK-MESSAGES-ON: :[[@LINE-2]]:65: warning: 'V' ends with its scope, but what is kept here refers to it (given to a parameter declared DMibKeepsArgument, {{.*}}
@@ -778,14 +782,14 @@ struct CB : NMib::NConcurrency::CActor { CHold mp_H; TCUniquePointer<CHold> mp_p
 // CHECK-MESSAGES-ON: :[[@LINE-4]]:71: warning: 'm_M' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the{{.*}}
 	CB(int (&)[137], CHold &_r) { CHold const &V = mp_H; CHold &L = const_cast<CHold &>(V); L.m_M.f_Clear(); } // ? extended direct
 	CB(int (&)[138], CHold &_r) { CHold const &V = mp_H; CHold &L = const_cast<CHold &>(V); auto f = [&]() -> CMap & { return L.m_M; }; f().f_Clear(); } // ? extended result
-// CHECK-MESSAGES-OFF: :[[@LINE-1]]:134: warning: 'm_M' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the{{.*}}
-// CHECK-MESSAGES-ON: :[[@LINE-2]]:134: warning: 'm_M' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the{{.*}}
+// CHECK-MESSAGES-OFF: :[[@LINE-1]]:134: warning: 'm_M' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the authority of those phases on {{.*}}
+// CHECK-MESSAGES-ON: :[[@LINE-2]]:134: warning: 'm_M' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the authority of those phases on {{.*}}
 	CB(int (&)[139], CHold &_r) { CHold const &V = mp_H; CHold &L = const_cast<CHold &>(V); auto f = [&](CMap &r) { r.f_Clear(); }; f(L.m_M); } // ? extended param
-// CHECK-MESSAGES-OFF: :[[@LINE-1]]:114: warning: 'm_M' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the{{.*}}
-// CHECK-MESSAGES-ON: :[[@LINE-2]]:114: warning: 'm_M' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the{{.*}}
+// CHECK-MESSAGES-OFF: :[[@LINE-1]]:114: warning: 'm_M' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the authority of those phases on {{.*}}
+// CHECK-MESSAGES-ON: :[[@LINE-2]]:114: warning: 'm_M' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the authority of those phases on {{.*}}
 	CB(int (&)[140], CHold &_r) { CHold const &V = mp_H; CHold &L = const_cast<CHold &>(V); auto f = [&] { L.m_M.f_Clear(); }; f(); } // ? extended inside
-// CHECK-MESSAGES-OFF: :[[@LINE-1]]:105: warning: 'm_M' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the{{.*}}
-// CHECK-MESSAGES-ON: :[[@LINE-2]]:105: warning: 'm_M' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the{{.*}}
+// CHECK-MESSAGES-OFF: :[[@LINE-1]]:105: warning: 'm_M' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the authority of those phases on {{.*}}
+// CHECK-MESSAGES-ON: :[[@LINE-2]]:105: warning: 'm_M' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the authority of those phases on {{.*}}
 	CB(int (&)[141], CHold &_r) { CHold const &V = mp_H; CHold &L = const_cast<CHold &>(V); g_Disp9 / [&] { L.m_M.f_Clear(); }; } // ? extended leaves
 // CHECK-MESSAGES-OFF: :[[@LINE-1]]:106: warning: 'm_M' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the{{.*}}
 // CHECK-MESSAGES-ON: :[[@LINE-2]]:106: warning: 'm_M' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the{{.*}}

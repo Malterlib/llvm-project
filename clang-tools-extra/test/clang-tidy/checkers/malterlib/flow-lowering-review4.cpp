@@ -938,14 +938,6 @@ Task c2() { Q q{D(), co_await mkAw()}; co_return q.b; }
 // CHECK-NEXT: goto -> B36
 Task c3() { auto l = [x = D(), y = co_await mkAw()] { return y; }; co_return l(); }
 // CHECK-LABEL: root D3::c3 function
-// CHECK-NEXT: context 1 coroutine-part in 0
-// CHECK-NEXT: context 2 coroutine-part in 0
-// CHECK-NEXT: context 3 coroutine-part in 0
-// CHECK-NEXT: context 4 coroutine-part in 0
-// CHECK-NEXT: context 5 root in 0
-// CHECK-NEXT: context 6 coroutine-part in 0
-// CHECK-NEXT: context 7 coroutine-part in 0
-// CHECK-NEXT: context 8 coroutine-part in 0
 // CHECK:  B0 entry
 // CHECK-NEXT: goto -> B1
 // CHECK:  B1
@@ -983,9 +975,10 @@ Task c3() { auto l = [x = D(), y = co_await mkAw()] { return y; }; co_return l()
 // CHECK-NEXT: ends [Temporary#1(MaterializeTemporaryExpr), maybe Temporary#2(CallExpr), maybe Temporary#3(ImplicitCastExpr)]  ;{{.*}} ctx 4
 // CHECK-NEXT: goto -> B9
 // CHECK:  B9
-// CHECK-NEXT: construct Local(l).Field(x) D::D throws  ;{{.*}} ctx 5
+// CHECK-NEXT: construct Local(x) D::D throws  ;{{.*}} ctx 5
 // CHECK-NEXT: goto -> B10 !B25
 // CHECK:  B10
+// CHECK-NEXT: initdone Local(x)  ;{{.*}} ctx 5
 // CHECK-NEXT: call direct mkAw -> Temporary#4(MaterializeTemporaryExpr) throws  ;{{.*}} ctx 5
 // CHECK-NEXT: goto -> B11 !B25
 // CHECK:  B11
@@ -1011,22 +1004,23 @@ Task c3() { auto l = [x = D(), y = co_await mkAw()] { return y; }; co_return l()
 // CHECK-NEXT: %8 = call direct Aw::await_resume [Temporary#4(MaterializeTemporaryExpr)] throws  ;{{.*}} ctx 5
 // CHECK-NEXT: goto -> B16 !B21
 // CHECK:  B16
-// CHECK-NEXT: store init Local(l).Field(y) [%8]  ;{{.*}} ctx 5
-// CHECK-NEXT: mkclosure leaves Local(l) <anonymous>  ;{{.*}} ctx 5
+// CHECK-NEXT: store init Local(y) [%8]  ;{{.*}} ctx 5
+// CHECK-NEXT: initdone Local(y)  ;{{.*}} ctx 5
+// CHECK-NEXT: mkclosure Local(l) <anonymous>  ;{{.*}} ctx 5
 // CHECK-NEXT: decl Local(l)  ;{{.*}} ctx 5
 // CHECK-NEXT: ends [Temporary#4(MaterializeTemporaryExpr) Aw::~Aw, maybe Temporary#5(CallExpr), maybe Temporary#6(ImplicitCastExpr), maybe Temporary#7(MaterializeTemporaryExpr)]  ;{{.*}} ctx 5
-// CHECK-NEXT: %9 = call direct D3::c3()::(lambda)::operator() [Local(l)] throws  ;{{.*}} ctx 5
-// CHECK-NEXT: goto -> B17 !B20
+// CHECK-NEXT: goto -> B17
 // CHECK:  B17
-// CHECK-NEXT: call direct Task::promise_type::return_value [Local(__promise), %9] coreturn throws  ;{{.*}} ctx 5
-// CHECK-NEXT: goto -> B18 !B19
+// CHECK-NEXT: %10 = load Local(y)  ;{{.*}} ctx 8
+// CHECK-NEXT: %9 = move [%10]  ;{{.*}} ctx 8
+// CHECK-NEXT: goto -> B18
 // CHECK:  B18
-// CHECK-NEXT: coret  ;{{.*}} ctx 5
-// CHECK-NEXT: ends [Local(l) D3::c3()::(lambda)::~(lambda at {{.*}})]  ;{{.*}} ctx 5
-// CHECK-NEXT: goto -> B26
+// CHECK-NEXT: call direct Task::promise_type::return_value [Local(__promise), %9] coreturn throws  ;{{.*}} ctx 5
+// CHECK-NEXT: goto -> B19 !B20
 // CHECK:  B19
-// CHECK-NEXT: unwound [Local(l)]  ;{{.*}} ctx 5
-// CHECK-NEXT: goto -> B25
+// CHECK-NEXT: coret  ;{{.*}} ctx 5
+// CHECK-NEXT: ends [Local(l) D3::c3()::(lambda)::~(lambda at {{.*}}:939:22)]  ;{{.*}} ctx 5
+// CHECK-NEXT: goto -> B26
 // CHECK:  B20
 // CHECK-NEXT: unwound [Local(l)]  ;{{.*}} ctx 5
 // CHECK-NEXT: goto -> B25
@@ -1043,28 +1037,28 @@ Task c3() { auto l = [x = D(), y = co_await mkAw()] { return y; }; co_return l()
 // CHECK-NEXT: unwound [Temporary#4(MaterializeTemporaryExpr)]  ;{{.*}} ctx 5
 // CHECK-NEXT: goto -> B25
 // CHECK:  B25
-// CHECK-NEXT: call direct Task::promise_type::unhandled_exception [Local(__promise)] throws  ;{{.*}} ctx 6
+// CHECK-NEXT: call direct Task::promise_type::unhandled_exception [Local(__promise)] throws  ;{{.*}} ctx 9
 // CHECK-NEXT: goto -> B26 !B35
 // CHECK:  B26
-// CHECK-NEXT: call direct Task::promise_type::final_suspend [Local(__promise)] -> Temporary#8(MaterializeTemporaryExpr)  ;{{.*}} ctx 7
-// CHECK-NEXT: decl Temporary#8(MaterializeTemporaryExpr)  ;{{.*}} ctx 7
-// CHECK-NEXT: %10 = call direct std::suspend_always::await_ready [Temporary#8(MaterializeTemporaryExpr)]  ;{{.*}} ctx 7
-// CHECK-NEXT: branch %10 -> B28 B27
+// CHECK-NEXT: call direct Task::promise_type::final_suspend [Local(__promise)] -> Temporary#8(MaterializeTemporaryExpr)  ;{{.*}} ctx 10
+// CHECK-NEXT: decl Temporary#8(MaterializeTemporaryExpr)  ;{{.*}} ctx 10
+// CHECK-NEXT: %11 = call direct std::suspend_always::await_ready [Temporary#8(MaterializeTemporaryExpr)]  ;{{.*}} ctx 10
+// CHECK-NEXT: branch %11 -> B28 B27
 // CHECK:  B27
-// CHECK-NEXT: %11 = call direct __builtin_coro_frame  ;{{.*}} ctx 7
-// CHECK-NEXT: call direct std::coroutine_handle<Task::promise_type>::from_address [%11] -> Temporary#9(CallExpr)  ;{{.*}} ctx 7
-// CHECK-NEXT: decl Temporary#9(CallExpr)  ;{{.*}} ctx 7
-// CHECK-NEXT: construct Temporary#10(ImplicitCastExpr) std::coroutine_handle<>::coroutine_handle [obj Temporary#9(CallExpr)]  ;{{.*}} ctx 7
-// CHECK-NEXT: decl Temporary#10(ImplicitCastExpr)  ;{{.*}} ctx 7
-// CHECK-NEXT: call direct std::suspend_always::await_suspend [Temporary#8(MaterializeTemporaryExpr), obj Temporary#10(ImplicitCastExpr)]  ;{{.*}} ctx 7
-// CHECK-NEXT: suspend final  ;{{.*}} ctx 7
+// CHECK-NEXT: %12 = call direct __builtin_coro_frame  ;{{.*}} ctx 10
+// CHECK-NEXT: call direct std::coroutine_handle<Task::promise_type>::from_address [%12] -> Temporary#9(CallExpr)  ;{{.*}} ctx 10
+// CHECK-NEXT: decl Temporary#9(CallExpr)  ;{{.*}} ctx 10
+// CHECK-NEXT: construct Temporary#10(ImplicitCastExpr) std::coroutine_handle<>::coroutine_handle [obj Temporary#9(CallExpr)]  ;{{.*}} ctx 10
+// CHECK-NEXT: decl Temporary#10(ImplicitCastExpr)  ;{{.*}} ctx 10
+// CHECK-NEXT: call direct std::suspend_always::await_suspend [Temporary#8(MaterializeTemporaryExpr), obj Temporary#10(ImplicitCastExpr)]  ;{{.*}} ctx 10
+// CHECK-NEXT: suspend final  ;{{.*}} ctx 10
 // CHECK-NEXT: goto -> B28 ~B29
 // CHECK:  B28
-// CHECK-NEXT: call direct std::suspend_always::await_resume [Temporary#8(MaterializeTemporaryExpr)]  ;{{.*}} ctx 7
-// CHECK-NEXT: ends [Temporary#8(MaterializeTemporaryExpr), maybe Temporary#10(ImplicitCastExpr), maybe Temporary#9(CallExpr)]  ;{{.*}} ctx 7
+// CHECK-NEXT: call direct std::suspend_always::await_resume [Temporary#8(MaterializeTemporaryExpr)]  ;{{.*}} ctx 10
+// CHECK-NEXT: ends [Temporary#8(MaterializeTemporaryExpr), maybe Temporary#10(ImplicitCastExpr), maybe Temporary#9(CallExpr)]  ;{{.*}} ctx 10
 // CHECK-NEXT: goto -> B31
 // CHECK:  B29
-// CHECK-NEXT: ends destroying [Temporary#10(ImplicitCastExpr), Temporary#8(MaterializeTemporaryExpr), Temporary#9(CallExpr)]  ;{{.*}} ctx 7
+// CHECK-NEXT: ends destroying [Temporary#10(ImplicitCastExpr), Temporary#8(MaterializeTemporaryExpr), Temporary#9(CallExpr)]  ;{{.*}} ctx 10
 // CHECK-NEXT: goto -> B31
 // CHECK:  B30
 // CHECK-NEXT: ends destroying [Temporary#1(MaterializeTemporaryExpr), Temporary#2(CallExpr), Temporary#3(ImplicitCastExpr)]  ;{{.*}} ctx 4
@@ -1073,21 +1067,14 @@ Task c3() { auto l = [x = D(), y = co_await mkAw()] { return y; }; co_return l()
 // CHECK-NEXT: ends [Local(__promise) Task::promise_type::~promise_type]  ;{{.*}}
 // CHECK-NEXT: goto -> B32
 // CHECK:  B32
-// CHECK-NEXT: %12 = call direct __builtin_coro_frame  ;{{.*}} ctx 8
-// CHECK-NEXT: %13 = call direct __builtin_coro_free [%12]  ;{{.*}} ctx 8
-// CHECK-NEXT: %14 = call direct __builtin_coro_size  ;{{.*}} ctx 8
-// CHECK-NEXT: call direct operator delete [%13, %14]  ;{{.*}} ctx 8
+// CHECK-NEXT: %13 = call direct __builtin_coro_frame  ;{{.*}} ctx 11
+// CHECK-NEXT: %14 = call direct __builtin_coro_free [%13]  ;{{.*}} ctx 11
+// CHECK-NEXT: %15 = call direct __builtin_coro_size  ;{{.*}} ctx 11
+// CHECK-NEXT: call direct operator delete [%14, %15]  ;{{.*}} ctx 11
 // CHECK-NEXT: goto -> B34
 // CHECK:  B33
 // CHECK-NEXT: unwound [Local(__promise)]  ;{{.*}} ctx 3
 // CHECK-NEXT: goto -> B35
-// CHECK-LABEL: root D3::c3()::(lambda)::operator() lambda
-// CHECK:  B0 entry
-// CHECK-NEXT: goto -> B1
-// CHECK:  B1
-// CHECK-NEXT: %1 = load This.Field(y)  ;{{.*}}
-// CHECK-NEXT: ret [%1]  ;{{.*}}
-// CHECK-NEXT: goto -> B2
 // CHECK-LABEL: root D3::c3()::(lambda)::~(lambda at {{.*}}) function
 // CHECK:  B0 entry
 // CHECK-NEXT: goto -> B1

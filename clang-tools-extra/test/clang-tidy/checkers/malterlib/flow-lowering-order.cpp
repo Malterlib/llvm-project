@@ -115,4 +115,3 @@ int fg_Captures() {
 // CHECK-NEXT: Local(Left) ? Local(Right)
 // CHECK-LABEL: root fg_Captures
 // CHECK-NEXT: Temporary#1(MaterializeTemporaryExpr) ? Temporary#2(MaterializeTemporaryExpr)
-// CHECK-LABEL: root fg_Captures()::(lambda)::operator()

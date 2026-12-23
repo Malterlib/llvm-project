@@ -8,12 +8,17 @@
 
 #include "FlowEntry.h"
 #include "ASTSnapshot.h"
+#include "ActorAnnotations.h"
+#include "AnnotationVerifier.h"
+#include "ClosureBindings.h"
 #include "CoroutineUtils.h"
+#include "FlowLowering.h"
 #include "NamingUtils.h"
 #include "clang/AST/ASTContext.h"
 #include "clang/AST/DeclTemplate.h"
 #include "clang/AST/Expr.h"
 #include "llvm/Support/raw_ostream.h"
+#include <map>
 #include <set>
 #include <tuple>
 
@@ -65,13 +70,18 @@ static void uniqueFindings(
                         [](const CEngineFinding &Each) {
                           return Each.Kind != CEngineFinding::EKind::NoValue;
                         });
-  std::set<CFindingKey> Seen;
+  std::map<CFindingKey, size_t> Seen;
   std::vector<CEngineFinding> Kept;
   for (const CEngineFinding &Each : Findings)
-    if (Seen.insert(findingKey(Each, SM)).second)
+    if (const auto [It, bNew] =
+            Seen.try_emplace(findingKey(Each, SM), Kept.size());
+        bNew)
       Kept.push_back(Each);
-    else
+    else {
+      // (The same place in another run of a closure's body.)
+      Kept[It->second].Runs.append(Each.Runs.begin(), Each.Runs.end());
       Dropped(Each);
+    }
   Findings = std::move(Kept);
 }
 
@@ -232,7 +242,7 @@ static void printExclusions(const flow::CExclusions &Exclusions,
       << " unaccounted " << nUnaccounted << "\n";
 }
 
-CEngineRun runFlowEngine(
+static CEngineRun runEngineOnce(
     ASTContext &Context, llvm::ArrayRef<llvm::ArrayRef<flow::CRow>> Rules,
     llvm::StringRef DebugExclusions,
     llvm::function_ref<bool(const flow::CRowFinding &)> Credited,
@@ -362,6 +372,10 @@ CEngineRun runFlowEngine(
     llvm::outs() << "exclusion-engine ran\n";
   flow::CFlowEngine NewEngine(Context, Rows, {});
   NewEngine.Declared = Declared;
+  if (flow::closuresAsWritten())
+    NewEngine.Only = [&](const Decl *Owner) {
+      return flow::withLoweredClosure(Owner, Context);
+    };
   NewEngine.BodyDefinitions = std::move(BodyDefinitions);
   for (const Decl *Each : FormingDefinitions)
     NewEngine.FormingDefinitions.insert(Each->getCanonicalDecl());
@@ -488,6 +502,8 @@ CEngineRun runFlowEngine(
         Found.back().Where = Finding.Where;
         Found.back().WhereKind = Finding.WhereKind;
         Found.back().Site = static_cast<const Stmt *>(Finding.At);
+        if (Finding.Run)
+          Found.back().Runs.push_back(Finding.Run);
         Found.back().HandOut = Finding.HandOut;
         Found.back().HandOutTo = Finding.HandOutTo;
         Found.back().HandOutClosure = Finding.HandOutClosure;
@@ -502,6 +518,8 @@ CEngineRun runFlowEngine(
         Found.back().bHolderOwner = Finding.bHolderOwner;
         Found.back().bLocalView = Finding.bLocalView;
         Found.back().bTemporary = Finding.bTemporary;
+        Found.back().bClosureCopy = Finding.bClosureCopy;
+        Found.back().Root = Finding.Root;
         Found.back().ThroughLocal = Finding.ThroughLocal;
         Found.back().ThroughValue = Finding.ThroughValue;
         Found.back().bFlagMovedOut = Finding.bFlagMovedOut;
@@ -578,6 +596,374 @@ CEngineRun runFlowEngine(
   llvm::sort(ShortcutMissed.begin() + nBefore, ShortcutMissed.end());
   if (bForced)
     printExclusions(Exclusions, nRefused, Context, ShortcutMissed);
+  return Run;
+}
+
+/// Whether what \p Site is about is what a closure gives that the bindings
+/// don't tell: what an object holds, a part of a temporary. Written directly,
+/// that isn't followed for every class.
+static bool givesUntold(const Stmt *Site, ASTContext &Context) {
+  llvm::SmallVector<const Stmt *, 8> Work{Site};
+  llvm::SmallPtrSet<const Stmt *, 8> Seen;
+  while (!Work.empty()) {
+    const Stmt *Each = Work.pop_back_val();
+    if (!Each || isa<LambdaExpr, BlockExpr>(Each) || !Seen.insert(Each).second)
+      continue;
+    if (const auto *Call = dyn_cast<CallExpr>(Each)) {
+      flow::CClosureCall Through;
+      const CXXMethodDecl *Gives =
+          flow::resultOfClosure(Call, Context, Through);
+      if (Gives &&
+          flow::closureGives(Gives, Context) != flow::EClosureGives::Bound)
+        return true;
+    }
+    for (const Stmt *Child : childrenOnce(Each))
+      Work.push_back(Child);
+  }
+  return false;
+}
+
+/// Whether what \p Parameter of a closure designates is told at each of its
+/// calls: variables, never a temporary or what an object holds.
+static bool givenIsTold(const ParmVarDecl *Parameter,
+                        const CXXRecordDecl *Closure, ASTContext &Context) {
+  const llvm::ArrayRef<flow::CClosureCall> Calls =
+      flow::closureCalls(Closure, Context);
+  return !Calls.empty() &&
+         llvm::all_of(Calls, [&](const flow::CClosureCall &Call) {
+           const Expr *Given = flow::argumentOf(Call, Parameter);
+           if (!Given)
+             return false;
+           if (Given->isNullPointerConstant(Context,
+                                            Expr::NPC_ValueDependentIsNotNull))
+             return true;
+           llvm::SmallVector<const VarDecl *, 2> Named;
+           bool bUntold = false;
+           flow::designatedVariables(Given,
+                                     Parameter->getType()->isReferenceType(),
+                                     Context, Named, &bUntold);
+           // (The object's own member or a caller's object, which no local's
+           // end tells of, is kept by the parameter's report alone.)
+           return !bUntold && !Named.empty() &&
+                  llvm::all_of(Named, [](const VarDecl *Each) {
+                    const QualType Type = Each->getType();
+                    if (!isa<ParmVarDecl>(Each) ||
+                        !(Type->isReferenceType() || Type->isPointerType()))
+                      return true;
+                    return Type->getPointeeType().isConstQualified();
+                  });
+         });
+}
+
+/// Whether another argument of \p Callee than the one of \p iParameter can take
+/// a closure given there: written through, called with it, or an object that
+/// can hold where to put it.
+static bool canTakeBeside(const FunctionDecl *Callee, unsigned iParameter,
+                          const ASTContext &Context) {
+  for (const ParmVarDecl *Each : Callee->parameters()) {
+    if (Each->getFunctionScopeIndex() == iParameter)
+      continue;
+    const QualType Type = Each->getType();
+    const QualType Given = Type->isReferenceType() || Type->isPointerType()
+                               ? Type->getPointeeType()
+                               : Type;
+    if (((Type->isReferenceType() || Type->isPointerType()) &&
+         !Given.isConstQualified()) ||
+        holdsCallableAnywhere(Given, Context) || canReferBack(Given, Context))
+      return true;
+  }
+  return Callee->isVariadic();
+}
+
+/// Whether \p Site is given to a call whose result alone can refer to it, a
+/// temporary that ends with the full expression in the same run: nothing is
+/// kept, a closure neither.
+static bool heldByConsumedResult(const Stmt *Site, ASTContext &Context) {
+  if (!Site)
+    return false;
+  TraversalKindScope AsIs(Context, TK_AsIs);
+  const Stmt *At = Site;
+  for (int Depth = 0; Depth < 32; ++Depth) {
+    const auto Parents =
+        instantiatedParents(DynTypedNode::create(*At), Context);
+    const auto *Parent = Parents.empty() ? nullptr : Parents[0].get<Expr>();
+    if (!Parent)
+      return false;
+    if (const auto *Call = dyn_cast<CallExpr>(Parent)) {
+      const FunctionDecl *Callee = Call->getDirectCallee();
+      if (!Callee || isa<CXXMethodDecl>(Callee))
+        return false;
+      for (unsigned k = 0; k < Call->getNumArgs() && k < Callee->getNumParams();
+           ++k)
+        if (Call->getArg(k) == At)
+          return onlyGivenBack(Callee, k) &&
+                 !canTakeBeside(Callee, k, Context) &&
+                 flow::temporaryResultConsumedInPlace(Call, Context,
+                                                      /*bByMembers=*/false);
+      return false;
+    }
+    if (const auto *Copy = dyn_cast<CXXConstructExpr>(Parent);
+        Copy ? !Copy->getConstructor()->isCopyOrMoveConstructor()
+             : !isa<CastExpr, ParenExpr, MaterializeTemporaryExpr,
+                    CXXBindTemporaryExpr>(Parent))
+      return false;
+    At = Parent;
+  }
+  return false;
+}
+
+/// Whether \p Site is stored into a member of a local object, or given to a
+/// call that can keep it in one: what such an object holds, the body around the
+/// closure isn't told for every class.
+static bool keptInLocalObject(const Stmt *Site, ASTContext &Context) {
+  if (!Site)
+    return true;
+  const auto Into = [](const Expr *Place) {
+    const Expr *At = Place->IgnoreParenImpCasts();
+    bool bMember = false;
+    while (const auto *Member = dyn_cast<MemberExpr>(At)) {
+      bMember = true;
+      At = Member->getBase()->IgnoreParenImpCasts();
+    }
+    return bMember ? !isa<CXXThisExpr>(At) : !isa<DeclRefExpr>(At);
+  };
+  if (const auto *Own = dyn_cast<BinaryOperator>(Site);
+      Own && Own->isAssignmentOp())
+    return Into(Own->getLHS());
+  TraversalKindScope AsIs(Context, TK_AsIs);
+  DynTypedNode Node = DynTypedNode::create(*Site);
+  for (int Depth = 0; Depth < 64; ++Depth) {
+    const auto Parents = instantiatedParents(Node, Context);
+    if (Parents.empty())
+      return true;
+    if (const auto *Assigned = Parents[0].get<BinaryOperator>();
+        Assigned && Assigned->isAssignmentOp())
+      return Into(Assigned->getLHS());
+    if (Parents[0].get<ReturnStmt>())
+      return false;
+    if (!Parents[0].get<Expr>() || Parents[0].get<CallExpr>() ||
+        Parents[0].get<CXXConstructExpr>())
+      return true;
+    Node = Parents[0];
+  }
+  return true;
+}
+
+/// THE list of what the bodies that a closure is lowered into are judged
+/// completely of: what only the closure's own root reports of it is no defect
+/// (R180 (d)). Of anything else the report of the own root is kept.
+static bool judgedWrittenDirectly(const CEngineFinding &Finding,
+                                  ASTContext &Context) {
+  switch (Finding.Annotation) {
+  // A lifetime: where a local ends is told by the body it is of, and what a
+  // parameter to const of the closure designates by what it is given there. Not
+  // of an owner, whose object can have another one, nor of a pointer, nor of
+  // the closure object, which isn't there when its body is written directly.
+  case flow::EAnnotation::KeepsArgument: {
+    const auto *Local = dyn_cast_or_null<VarDecl>(Finding.Declared);
+    const Expr *Kept = dyn_cast_or_null<Expr>(Finding.Site);
+    if (const auto *Assigned = dyn_cast_or_null<BinaryOperator>(Kept);
+        Assigned && Assigned->isAssignmentOp())
+      Kept = Assigned->getRHS();
+    if (const auto *Return = dyn_cast_or_null<ReturnStmt>(Finding.Site))
+      Kept = Return->getRetValue();
+    if (Local && heldByConsumedResult(Finding.Site, Context))
+      return true;
+    if (!Local || !flow::toldByBindings(Kept, Context) ||
+        givesUntold(Finding.Site, Context) ||
+        keptInLocalObject(Finding.Site, Context))
+      return false;
+    QualType Type = Local->getType();
+    if (const auto *Of = isa<ParmVarDecl>(Local)
+                             ? dyn_cast<CXXMethodDecl>(Local->getDeclContext())
+                             : nullptr;
+        Of && Of->getParent()->isLambda() &&
+        (Type->isReferenceType() || Type->isPointerType()) &&
+        Type->getPointeeType().isConstQualified() &&
+        givenIsTold(cast<ParmVarDecl>(Local), Of->getParent(), Context))
+      Type = Type->getPointeeType();
+    else if (!flow::shortLivedLocal(Local))
+      return false;
+    const CXXRecordDecl *Class = Type->getAsCXXRecordDecl();
+    return !Type->isAnyPointerType() && !isOwnerOfAnyKind(Type, Context) &&
+           !(Class && Class->isLambda());
+  }
+  case flow::EAnnotation::StaticStorage:
+  case flow::EAnnotation::ActorEntriesOf:
+  case flow::EAnnotation::ReturnsThreadLocal:
+  case flow::EAnnotation::ReturnsGivenThreadLocal:
+  case flow::EAnnotation::ReturnsPart:
+  case flow::EAnnotation::NotGivenBack:
+  case flow::EAnnotation::KeepsGivenFunction:
+  case flow::EAnnotation::RunsGivenFunctionInPlace:
+  case flow::EAnnotation::SetInConstructor:
+  case flow::EAnnotation::ConstMember:
+  case flow::EAnnotation::ActorEntryCleared:
+  case flow::EAnnotation::ActorEntries:
+  case flow::EAnnotation::LocalEntries:
+  case flow::EAnnotation::AdvancesWithin:
+  case flow::EAnnotation::FreshStorage:
+    return false;
+  }
+  llvm_unreachable("an annotation");
+}
+
+/// \p Value without what only converts it, takes its address or names a part of
+/// it.
+static const Expr *valueItself(const Expr *Value) {
+  while (Value) {
+    Value = flow::withoutKeeping(Value);
+    if (const auto *Unary = dyn_cast<UnaryOperator>(Value);
+        Unary &&
+        (Unary->getOpcode() == UO_AddrOf || Unary->getOpcode() == UO_Deref))
+      Value = Unary->getSubExpr();
+    else if (const auto *Member = dyn_cast<MemberExpr>(Value))
+      Value = Member->getBase();
+    else
+      break;
+  }
+  return Value;
+}
+
+/// What \p Site changes, calls a member function on or, else, is.
+static const Expr *actedOn(const Stmt *Site) {
+  const auto *Value = dyn_cast_or_null<Expr>(Site);
+  if (const auto *Cleanups = dyn_cast_or_null<ExprWithCleanups>(Value))
+    Value = Cleanups->getSubExpr();
+  if (const auto *Assigned = dyn_cast_or_null<BinaryOperator>(Value);
+      Assigned && Assigned->isAssignmentOp())
+    Value = Assigned->getLHS();
+  else if (const auto *Call = dyn_cast_or_null<CXXMemberCallExpr>(Value))
+    Value = Call->getImplicitObjectArgument();
+  return valueItself(Value);
+}
+
+/// Whether \p Own, found in a body as it is written, and \p Lowered, found in a
+/// run of a closure or where its call is, are the two ends of ONE crossing, of
+/// one defect: what a call gives a parameter, reported at the argument and,
+/// in the run that this very call makes, at what the parameter is used for; or
+/// what a closure returns, reported at the return and at what this closure's
+/// result is used for. In doubt they aren't: both are reported.
+static bool endsOfOneCrossing(const CEngineFinding &Own,
+                              const CEngineFinding &Lowered,
+                              ASTContext &Context) {
+  if (!Own.Declared || Own.Declared != Lowered.Declared ||
+      Own.Annotation != Lowered.Annotation || !Own.Site || !Lowered.Site)
+    return false;
+  // Whether \p Call made the run that what \p Lowered is about is in, and gives
+  // its parameter there what \p Gives says yes to.
+  auto gives = [&](const CallExpr *Call,
+                   llvm::function_ref<bool(const Expr *)> Gives) {
+    const auto *Operator =
+        dyn_cast_or_null<CXXMethodDecl>(Call->getDirectCallee());
+    flow::CClosureCall Through;
+    if (!Operator || !Operator->getParent()->isLambda() ||
+        !llvm::is_contained(Lowered.Runs, Call) ||
+        !flow::resultOfClosure(Call, Context, Through))
+      return false;
+    const auto *Used = dyn_cast_or_null<DeclRefExpr>(actedOn(Lowered.Site));
+    const auto *Parameter =
+        Used ? dyn_cast<ParmVarDecl>(Used->getDecl()) : nullptr;
+    const Expr *Given = Parameter && Parameter->getDeclContext() == Operator
+                            ? flow::argumentOf(Through, Parameter)
+                            : nullptr;
+    return Given && Gives(Given);
+  };
+  // (Reported at the call: of the declaration that the argument names.)
+  if (const auto *Call = dyn_cast<CallExpr>(Own.Site);
+      Call && llvm::is_contained(Lowered.Runs, Call))
+    return gives(Call, [&](const Expr *Given) {
+      const Expr *Named = flow::withoutKeeping(Given);
+      if (const auto *Address = dyn_cast<UnaryOperator>(Named);
+          Address && Address->getOpcode() == UO_AddrOf)
+        Named = flow::withoutKeeping(Address->getSubExpr());
+      const auto *Member = dyn_cast<MemberExpr>(Named);
+      const auto *Name = dyn_cast<DeclRefExpr>(Named);
+      return (Member && Member->getMemberDecl() == Own.Declared) ||
+             (Name && Name->getDecl() == Own.Declared);
+    });
+  // The argument: up through what only hands it on.
+  TraversalKindScope AsIs(Context, TK_AsIs);
+  const Stmt *At = Own.Site;
+  for (int Depth = 0; Depth < 32 && !isa<ReturnStmt>(At); ++Depth) {
+    const auto Parents =
+        instantiatedParents(DynTypedNode::create(*At), Context);
+    const Stmt *Parent = Parents.empty() ? nullptr : Parents[0].get<Stmt>();
+    if (!Parent)
+      break;
+    if (isa<ReturnStmt>(Parent)) {
+      At = Parent;
+      break;
+    }
+    if (const auto *Call = dyn_cast<CallExpr>(Parent)) {
+      if (isListedMoveOrForward(Call->getDirectCallee())) {
+        At = Parent;
+        continue;
+      }
+      return gives(Call, [&](const Expr *Given) { return Given == At; });
+    }
+    const auto *Unary = dyn_cast<UnaryOperator>(Parent);
+    if (!isa<CastExpr, ParenExpr, MaterializeTemporaryExpr,
+             CXXBindTemporaryExpr, ExprWithCleanups>(Parent) &&
+        !(Unary && Unary->getOpcode() == UO_AddrOf))
+      return false;
+    At = Parent;
+  }
+  // The return.
+  const auto *Return = dyn_cast<ReturnStmt>(At);
+  const auto *Used = dyn_cast_or_null<CallExpr>(actedOn(Lowered.Site));
+  if (!Return || !Used)
+    return false;
+  flow::CClosureCall Through;
+  const CXXMethodDecl *Gives = flow::resultOfClosure(Used, Context, Through);
+  if (!Gives)
+    return false;
+  llvm::SmallVector<const Expr *, 2> Returned;
+  flow::returnedValues(Gives, Returned);
+  return llvm::any_of(Returned, [&](const Expr *Each) {
+    return valueItself(Each) == valueItself(Return->getRetValue());
+  });
+}
+
+CEngineRun runFlowEngine(
+    ASTContext &Context, llvm::ArrayRef<llvm::ArrayRef<flow::CRow>> Rules,
+    llvm::StringRef DebugExclusions,
+    llvm::function_ref<bool(const flow::CRowFinding &)> Credited,
+    std::function<bool(const Decl *Owner, const FieldDecl *Member)> RemovesFrom,
+    const CCastAwayConstOptions *CastAwayConst, const CKeepsOptions *Keeps,
+    const flow::CLocalEntriesConfig *LocalEntries,
+    llvm::ArrayRef<const Decl *> FormingDefinitions) {
+  CEngineRun Run =
+      runEngineOnce(Context, Rules, DebugExclusions, Credited, RemovesFrom,
+                    CastAwayConst, Keeps, LocalEntries, FormingDefinitions);
+  if (!Run.bRan || !flow::withLoweredClosure(nullptr, Context))
+    return Run;
+  // A closure lowered where it runs keeps its own root: the bodies that have
+  // one are asked again as they are written.
+  const flow::CClosuresAsWritten AsWritten;
+  CEngineRun Own =
+      runEngineOnce(Context, Rules, "", Credited, RemovesFrom, CastAwayConst,
+                    Keeps, LocalEntries, FormingDefinitions);
+  const SourceManager &SM = Context.getSourceManager();
+  // (One defect, one report: at one place, of one rule.)
+  auto Place = [&](const CEngineFinding &Each) {
+    return std::make_pair(SM.getExpansionLoc(Each.At).getRawEncoding(),
+                          static_cast<unsigned>(Each.Annotation));
+  };
+  std::set<std::pair<SourceLocation::UIntTy, unsigned>> Said;
+  for (const CEngineFinding &Each : Run.Findings)
+    Said.insert(Place(Each));
+  const size_t nLowered = Run.Findings.size();
+  auto SaidOfClosure = [&](const CEngineFinding &Each) {
+    return llvm::any_of(llvm::ArrayRef(Run.Findings).take_front(nLowered),
+                        [&](const CEngineFinding &Lowered) {
+                          return endsOfOneCrossing(Each, Lowered, Context);
+                        });
+  };
+  for (CEngineFinding &Each : Own.Findings)
+    if (!Said.count(Place(Each)) && !judgedWrittenDirectly(Each, Context) &&
+        !SaidOfClosure(Each))
+      Run.Findings.push_back(std::move(Each));
   return Run;
 }
 

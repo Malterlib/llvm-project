@@ -28,7 +28,7 @@ ExchangeFunctions:
 # The function objects that call what they are made of where they are called,
 # before the call returns.
 SynchronousFunctionTypes:
-  - TCFunction
+  - NMib::NFunction::TCFunction
 # The functions that swap two values.
 SwapFunctions:
   - ::NMib::fg_Swap

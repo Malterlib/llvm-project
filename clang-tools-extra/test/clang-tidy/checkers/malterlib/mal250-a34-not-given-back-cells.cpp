@@ -201,9 +201,10 @@ namespace NNgb
 // CHECK-MESSAGES-NEW: :[[@LINE-1]]:59: warning: 'f_W36' is declared not to give back what '_Hint' is given (DMibNotGivenBack), but what it returns h{{.*}}
 		CE *f_W37(DMibNotGivenBack CHint const &_Hint)
 		{
-			auto fGet = [&] { return _Hint.m_pEntry; }; // W a closure capturing it, called later (a store: reported where it is made)
-// CHECK-MESSAGES-NEW: :[[@LINE-1]]:17: warning: 'f_W37' is declared not to give back what '_Hint' is given (DMibNotGivenBack), but here it may store{{.*}}
+			auto fGet = [&] { return _Hint.m_pEntry; }; // C a closure capturing it, called later (a store: reported where it is made)
+// CHECK-MESSAGES-NEW: :[[@LINE-1]]:17: warning: 'f_W37' is declared not to give back what '_Hint' is given (DMibNotGivenBack), but here it may store that argument, a part of it, or what is{{.*}}
 			return fGet(); // C: reported at the store above
+// CHECK-MESSAGES-NEW: :[[@LINE-1]]:11: warning: 'f_W37' is declared not to give back what '_Hint' is given (DMibNotGivenBack), but what it returns here may be that argument, a part of it, {{.*}}
 		}
 		CE *f_W38(DMibNotGivenBack CHint const &_Hint) { return fg_Two(g_Hint, _Hint); } // W given to a parameter not declared so
 // CHECK-MESSAGES-NEW: :[[@LINE-1]]:59: warning: 'f_W38' is declared not to give back what '_Hint' is given (DMibNotGivenBack), but what it returns h{{.*}}

@@ -194,31 +194,27 @@ int fK4() {
 // CHECK-NEXT: decl Local(n)  ;{{.*}}
 // CHECK-NEXT: store init Local(m) [num]  ;{{.*}}
 // CHECK-NEXT: decl Local(m)  ;{{.*}}
-// CHECK-NEXT: mkclosure leaves Local(f) <anonymous>  ;{{.*}}
+// CHECK-NEXT: mkclosure Local(f) <anonymous>  ;{{.*}}
 // CHECK-NEXT: decl Local(f)  ;{{.*}}
-// CHECK-NEXT: %1 = call direct fK4()::(lambda)::operator() [Local(f)] throws  ;{{.*}}
-// CHECK-NEXT: goto -> B2 !B3
+// CHECK-NEXT: goto -> B2
 // CHECK:  B2
+// CHECK-NEXT: call direct usep [&Global(gi)] throws  ;{{.*}} ctx 1
+// CHECK-NEXT: goto -> B3 !B5
+// CHECK:  B3
+// CHECK-NEXT: %2 = compute [num, num]  ;{{.*}} ctx 1
+// CHECK-NEXT: %1 = move [%2]  ;{{.*}} ctx 1
+// CHECK-NEXT: goto -> B4
+// CHECK:  B4
 // CHECK-NEXT: ret [%1]  ;{{.*}}
 // CHECK-NEXT: ends [Local(f), Local(m), Local(n), Local(p)]  ;{{.*}}
-// CHECK-NEXT: goto -> B4
-// CHECK:  B3
-// CHECK-NEXT: unwound [Local(f), Local(m), Local(n), Local(p)]  ;{{.*}}
-// CHECK-NEXT: goto -> B5
+// CHECK-NEXT: goto -> B6
+// CHECK:  B5
+// CHECK-NEXT: unwound [Local(f), Local(m), Local(n), Local(p)]  ;{{.*}} ctx 1
+// CHECK-NEXT: goto -> B7
   constexpr int *p = &gi;
   constexpr int n = 7;
   const int m = 8;
   auto f = [] { usep(p); return n + m; };
-// CHECK-LABEL: root fK4()::(lambda)::operator() lambda
-// CHECK:  B0 entry
-// CHECK-NEXT: goto -> B1
-// CHECK:  B1
-// CHECK-NEXT: call direct usep [&Global(gi)] throws  ;{{.*}}
-// CHECK-NEXT: goto -> B2 !B4
-// CHECK:  B2
-// CHECK-NEXT: %1 = compute [num, num]  ;{{.*}}
-// CHECK-NEXT: ret [%1]  ;{{.*}}
-// CHECK-NEXT: goto -> B3
   return f();
 }
 int fK5() {
@@ -370,9 +366,9 @@ void fF1() { constexpr auto f = &fn; callf(*f); }
 // CHECK-NEXT: formfn fn  ;{{.*}}
 // CHECK-NEXT: store init Local(f) [fn fn]  ;{{.*}}
 // CHECK-NEXT: decl Local(f)  ;{{.*}}
-// CHECK-NEXT: [[D:%[0-9]+]] = deref unknown  ;{{.*}}
-// CHECK-NEXT: [[A:%[0-9]+]] = addr [[D]]  ;{{.*}}
-// CHECK-NEXT: call direct callf [[[A]]] throws  ;{{.*}}
+// CHECK-NEXT: %1 = deref unknown  ;{{.*}}
+// CHECK-NEXT: %2 = addr %1  ;{{.*}}
+// CHECK-NEXT: call direct callf [%2] throws  ;{{.*}}
 // CHECK-NEXT: goto -> B2 !B3
 // CHECK:  B2
 // CHECK-NEXT: ends [Local(f)]  ;{{.*}}

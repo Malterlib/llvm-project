@@ -29,13 +29,13 @@ namespace NL
 		{
 			auto fPick = [this](auto const &_Self, int _n) -> CMap const & { return mp_A; };
 			const_cast<CMap &>(fPick(fPick, 5)).f_Clear(); // W (generic: the specialization's body)
-// CHECK-MESSAGES: :[[@LINE-1]]:4: warning: the const of a collection is cast away here, through a view the names rule can't follow to its name (names rule N1f)
+// CHECK-MESSAGES: :[[@LINE-1]]:4: warning: 'mp_A' is declared to lose entries only in Destroy, but the const of a view of it is cast away here (names rule N1f) [malterlib-actor-phase]
 		}
 		void f_L3()
 		{
 			auto fPick = [this](auto const &_Self, int _n) -> CMap const & { return _n > 2 ? _Self(_Self, _n - 1) : mp_B; };
 			const_cast<CMap &>(fPick(fPick, 5)).f_Clear(); // W (recursive: the least fixed point)
-// CHECK-MESSAGES: :[[@LINE-1]]:4: warning: the const of a collection is cast away here, through a view the names rule can't follow to its name (names rule N1f)
+// CHECK-MESSAGES: :[[@LINE-1]]:4: warning: 'mp_B' is declared to lose entries only in Destroy, but the const of a view of it is cast away here (names rule N1f) [malterlib-actor-phase]
 		}
 		void f_L4()
 		{

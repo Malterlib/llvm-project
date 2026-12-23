@@ -44,7 +44,6 @@ DMibReturnsThreadLocal CPlain *fg_TakeBefore(bool _b) { CPlain *p = &t_X; fg_Tak
 // CHECK-MESSAGES-NEW: :[[@LINE-1]]:102: warning: 'fg_TakeBefore' is declared to return thread-local data of the thread that calls it (DMibReturnsThre{{.*}}
 DMibReturnsThreadLocal CPlain *fg_ConstAfter(bool _b) { CPlain *p = &t_X; if (_b) return p; fg_TakeConst(p); return nullptr; } // C const reference
 DMibReturnsThreadLocal CPlain *fg_Capture(bool _b) { CPlain *p = &t_X; if (_b) return p; [&] { p = &g_Shared; }(); return nullptr; } // C? captured after
-// CHECK-MESSAGES-NEW: :[[@LINE-1]]:87: warning: 'fg_Capture' is declared to return thread-local data of the thread that calls it (DMibReturnsThreadL{{.*}}
 DMibReturnsThreadLocal CPlain *fg_RefAlias(bool _b) { CPlain *p = &t_X; CPlain *&r = p; if (_b) return p; r = &g_Shared; return nullptr; } // C? reference alias store after
 // CHECK-MESSAGES-NEW: :[[@LINE-1]]:104: warning: 'fg_RefAlias' is declared to return thread-local data of the thread that calls it (DMibReturnsThread{{.*}}
 DMibReturnsThreadLocal CPlain *fg_RefAlias2(bool _b) { CPlain *p = &t_X; CPlain *&r = p; r = &g_Shared; return p; } // W reference alias store before

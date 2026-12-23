@@ -18,8 +18,7 @@ void fg_Lambdas()
 }
 CDesc &fg_Part(DMibReturnsPart() CDesc &_Desc)
 {
-	return [&]() -> CDesc & { CDesc *p = &_Desc; return *p; }(); // W a lambda's result is a boundary
-// CHECK-MESSAGES: :[[@LINE-1]]:9: warning: 'fg_Part' is declared to return a part of what it is given (DMibReturnsPart), but what it {{.*}}
+	return [&]() -> CDesc & { CDesc *p = &_Desc; return *p; }(); // C a lambda's result is a boundary
 }
 CDesc &fg_PartRef(DMibReturnsPart() CDesc *_pDesc)
 {

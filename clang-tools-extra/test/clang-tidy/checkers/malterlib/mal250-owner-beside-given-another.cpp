@@ -53,7 +53,7 @@ void h22(CInfo &o) { MK CConn *p = &pS->m_pSh->m_One; KEEP } // W what another o
 void h23(CInfo &o) { MK CConn *p = &pS->m_One; fg_Set(p); KEEP } // W given away
 // CHECK-MESSAGES: :[[@LINE-1]]:59: warning: 'pS' ends with its scope, but a view of it (its address, a reference to it or to a pa{{.*}}
 void h24(CInfo &o) { MK CConn *p = &pS->m_One; auto l = [&] { p = &pS->m_V.f_Add(); }; l(); KEEP } // W in a closure
-// CHECK-MESSAGES: :[[@LINE-1]]:93: warning: 'pS' ends with its scope, but a view of it (its address, a reference to it or to a pa{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:93: warning: 'pS' ends with its scope, but what a call gives back of it by its declaration (a parameter declared DMibReturnsPart() or DMibForwardsArgumen{{.*}}
 void h25(CInfo &o) { MK auto *q = reinterpret_cast<CConn **>(&pS->m_pRaw); CConn *p = *q; KEEP } // limit: silent as at the pushed head (a cast and a load)
 void h26(CInfo &o) { MK CConn *p = reinterpret_cast<CConn *>(&pS->m_Array); KEEP } // C bytes of a part
 void h27(CInfo &o) { MK CConn *p; for (int i = 0; i < 2; ++i) { if (i) KEEP p = &pS->m_V.f_Add(); } } // W a round

@@ -156,7 +156,7 @@ namespace NF
 		void f_F34() { fg_Take(fg_Move(mp_Vec[0])); } // W: an element of a container of holders
 // CHECK-MESSAGES: :[[@LINE-1]]:26: warning: 'm_bDestroyed', the flag of a phase, which is only ever set to true, is held by what is moved out here (names rule N2, the flags)
 		void f_F35() { auto f = [](auto &&_x) { CFlagged L(fg_Forward<decltype(_x)>(_x)); (void)L; }; f(fg_Move(mp_Flags)); } // W: a generic lambda's forwarding parameter
-// CHECK-MESSAGES: :[[@LINE-1]]:99: warning: 'm_bDestroyed', the flag of a phase, which is only ever set to true, is held by what is moved out here (names rule N2, the flags)
+// CHECK-MESSAGES: :[[@LINE-1]]:54: warning: 'm_bDestroyed', the flag of a phase, which is only ever set to true, is held by what is moved out here (names rule N2, the flags) [malterlib{{.*}}
 		void f_F36() { auto f = [](auto &&_x) { CFlagged L(fg_Forward<decltype(_x)>(_x)); (void)L; }; f(mp_Flags); } // C: an lvalue: copied
 		void f_F37() { char *p = reinterpret_cast<char *>(&mp_Flags); memset(p, 0, 1); } // W: through a char pointer
 // CHECK-MESSAGES: :[[@LINE-1]]:28: warning: 'm_bDestroyed', the flag of a phase, which is only ever set to true, is held by what is converted to an address of no class here (names rule N2, the flags)

@@ -126,44 +126,32 @@ int fg_Generic() {
 // CHECK:  B0 entry
 // CHECK-NEXT: goto -> B1
 // CHECK:  B1
-// CHECK-NEXT: mkclosure leaves Local(Function) <anonymous>  ;{{.*}}
+// CHECK-NEXT: mkclosure Local(Function) <anonymous>  ;{{.*}}
 // CHECK-NEXT: decl Local(Function)  ;{{.*}}
-// CHECK-NEXT: %1 = call direct fg_Generic()::(lambda)::operator() [Local(Function), num] throws  ;{{.*}}
-// CHECK-NEXT: goto -> B2 !B5
+// CHECK-NEXT: decl Local(_Value@154:27)  ;{{.*}} ctx 1
+// CHECK-NEXT: store init Local(_Value@154:27) [num]  ;{{.*}} ctx 1
+// CHECK-NEXT: goto -> B2
 // CHECK:  B2
-// CHECK-NEXT: %2 = call direct fg_Generic()::(lambda)::operator() [Local(Function), num] throws  ;{{.*}}
-// CHECK-NEXT: goto -> B3 !B4
+// CHECK-NEXT: %2 = load Local(_Value@154:27)  ;{{.*}} ctx 1
+// CHECK-NEXT: %1 = move [%2]  ;{{.*}} ctx 1
+// CHECK-NEXT: goto -> B3
 // CHECK:  B3
-// CHECK-NEXT: %3 = compute [%2]  ;{{.*}}
-// CHECK-NEXT: %4 = compute [%1, %3]  ;{{.*}}
-// CHECK-NEXT: ret [%4]  ;{{.*}}
+// CHECK-NEXT: ends [Local(_Value@154:27)]  ;{{.*}} ctx 1
+// CHECK-NEXT: decl Local(_Value@154:27)  ;{{.*}} ctx 2
+// CHECK-NEXT: store init Local(_Value@154:27) [num]  ;{{.*}} ctx 2
+// CHECK-NEXT: goto -> B4
+// CHECK:  B4
+// CHECK-NEXT: %4 = load Local(_Value@154:27)  ;{{.*}} ctx 2
+// CHECK-NEXT: %3 = move [%4]  ;{{.*}} ctx 2
+// CHECK-NEXT: goto -> B5
+// CHECK:  B5
+// CHECK-NEXT: ends [Local(_Value@154:27)]  ;{{.*}} ctx 2
+// CHECK-NEXT: %5 = compute [%3]  ;{{.*}}
+// CHECK-NEXT: %6 = compute [%1, %5]  ;{{.*}}
+// CHECK-NEXT: ret [%6]  ;{{.*}}
 // CHECK-NEXT: ends [Local(Function)]  ;{{.*}}
 // CHECK-NEXT: goto -> B6
-// CHECK:  B4
-// CHECK-NEXT: unwound [Local(Function)]  ;{{.*}}
-// CHECK-NEXT: goto -> B7
-// CHECK:  B5
-// CHECK-NEXT: unwound [Local(Function)]  ;{{.*}}
-// CHECK-NEXT: goto -> B7
   auto Function = [](auto _Value) { return _Value; };
-// CHECK-LABEL: root fg_Generic()::(lambda)::operator()<instantiation> lambda
-// CHECK:  B0 entry
-// CHECK-NEXT: param Local(_Value) _Value  ;{{.*}}
-// CHECK-NEXT: decl Local(_Value)  ;{{.*}}
-// CHECK-NEXT: goto -> B1
-// CHECK:  B1
-// CHECK-NEXT: %1 = load Local(_Value)  ;{{.*}}
-// CHECK-NEXT: ret [%1]  ;{{.*}}
-// CHECK-NEXT: goto -> B2
-// CHECK-LABEL: root fg_Generic()::(lambda)::operator()<instantiation> lambda
-// CHECK:  B0 entry
-// CHECK-NEXT: param Local(_Value) _Value  ;{{.*}}
-// CHECK-NEXT: decl Local(_Value)  ;{{.*}}
-// CHECK-NEXT: goto -> B1
-// CHECK:  B1
-// CHECK-NEXT: %1 = load Local(_Value)  ;{{.*}}
-// CHECK-NEXT: ret [%1]  ;{{.*}}
-// CHECK-NEXT: goto -> B2
   return Function(1) + (int)Function(2.0);
 }
 

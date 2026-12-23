@@ -111,7 +111,8 @@ struct X1 { int m_i; DMibStaticStorage TV m_p = &gc_C; DMibStaticStorage TV f_S(
 struct X2 { int m_i; DMibStaticStorage TV m_p = &gc_C; DMibStaticStorage TV f_S() const { return m_p; } X2() : m_i(fg_Run([this] { g_p = f_S(); })) {} };
 // CHECK-MESSAGES: :[[@LINE-1]]:124: warning: 'm_p' is declared to point to what has static storage duration (DMibStaticStorage), but is read here before it is g{{.*}}
 struct X3 { int m_i; DMibStaticStorage TV m_p = &gc_C; DMibStaticStorage TV f_S() const { return m_p; } X3() : m_i(({ auto l = [this] { DMibStaticStorage TV r = f_S(); (void)r; }; l(); 0; })) {} };
-// CHECK-MESSAGES: :[[@LINE-1]]:129: warning: 'm_p' is declared to point to what has static storage duration (DMibStaticStorage), but is read here before it is g{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:129: warning: 'm_p' is declared to point to what has static storage duration (DMibStaticStorage), but is read here before it is given its value, so it hol{{.*}}
+// CHECK-MESSAGES: :[[@LINE-2]]:162: warning: 'r' is declared to point to what has static storage duration (DMibStaticStorage), but what is given to it here may not; give it only what a {{.*}}
 struct X4 { int m_i; DMibStaticStorage TV m_p = &gc_C; DMibStaticStorage TV f_S() const { return m_p; } X4() : m_i(fg_RunT([this] { [this] { fg_Need(f_S()); }(); })) {} };
 // CHECK-MESSAGES: :[[@LINE-1]]:125: warning: 'm_p' is declared to point to what has static storage duration (DMibStaticStorage), but is read here before it is g{{.*}}
 struct X5 { int m_i; DMibStaticStorage TV m_p = &gc_C; DMibStaticStorage TV f_S() const { return m_p; } X5() : m_i(fg_RunT([this] { auto k = [this] { fg_Need(f_S()); }; k(); })) {} };
@@ -133,7 +134,8 @@ struct X10 { int m_i; DMibStaticStorage TV m_p = &gc_C; DMibStaticStorage operat
 struct X11 { int m_i; DMibStaticStorage TV m_p = &gc_C; DMibStaticStorage TV f_S() const { return m_p; } X11() : m_i(fg_RunT(^{ fg_Need(f_S()); })) {} };
 // CHECK-MESSAGES: :[[@LINE-1]]:126: warning: 'X11' is not analysed by the malterlib checks because it uses a block capturing this while the object is made; noth{{.*}}
 struct X12 { int m_i; DMibStaticStorage TV m_p = &gc_C; DMibStaticStorage TV f_S() const { return m_p; } X12() : m_i(({ auto g = [this](auto) { fg_Need(f_S()); }; g(0); 0; })) {} };
-// CHECK-MESSAGES: :[[@LINE-1]]:131: warning: 'm_p' is declared to point to what has static storage duration (DMibStaticStorage), but is read here before it is g{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:131: warning: 'm_p' is declared to point to what has static storage duration (DMibStaticStorage), but is read here before it is given its value, so it hol{{.*}}
+// CHECK-MESSAGES: :[[@LINE-2]]:153: warning: '_p' is declared to point to what has static storage duration (DMibStaticStorage), but what is given to it here may not; give it only what a{{.*}}
 struct X13 { int m_i; DMibStaticStorage TV m_p = &gc_C; DMibStaticStorage TV f_S() const { return m_p; } X13() : m_i(fg_RunT([&self = *this] { fg_Need(self.f_S()); })) {} };
 // CHECK-MESSAGES: :[[@LINE-1]]:135: warning: 'm_p' is declared to point to what has static storage duration (DMibStaticStorage), but is read here before it is g{{.*}}
 // controls: the same call directly in the initializer (expected reported by both)

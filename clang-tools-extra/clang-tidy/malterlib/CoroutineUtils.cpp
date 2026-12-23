@@ -10,6 +10,7 @@
 #include "ASTSnapshot.h"
 #include "ActorAnnotations.h"
 #include "AnnotationVerifier.h"
+#include "CastAwayConstClassifier.h"
 #include "CheckedAccess.h"
 #include "HeldData.h"
 #include "MalterlibCheck.h"
@@ -19202,6 +19203,257 @@ llvm::SmallVector<const DeclRefExpr *, 2> assignedVariables(const Expr *Left) {
 
 bool isJoinedBlocking(const LambdaExpr *Lambda, ASTContext &Context) {
   return isRunByBlockingCallees(Lambda, Context);
+}
+
+/// Whether the free operator \p Operator, a `co_await`, can take an object of
+/// \p Class: its parameter is of it, of the template it is made from, or of any
+/// type.
+static bool takesClass(const NamedDecl *Operator, const CXXRecordDecl *Class) {
+  const FunctionDecl *Function = Operator->getUnderlyingDecl()->getAsFunction();
+  if (!Function || Function->getNumParams() != 1)
+    return true;
+  const QualType Taken = Function->getParamDecl(0)
+                             ->getType()
+                             .getNonReferenceType()
+                             .getCanonicalType();
+  auto TemplateOf = [](const CXXRecordDecl *Of) -> const Decl * {
+    if (const auto *Made = dyn_cast<ClassTemplateSpecializationDecl>(Of))
+      return Made->getSpecializedTemplate()->getCanonicalDecl();
+    const ClassTemplateDecl *Written = Of->getDescribedClassTemplate();
+    return Written ? Written->getCanonicalDecl() : nullptr;
+  };
+  if (const CXXRecordDecl *Named = Taken->getAsCXXRecordDecl())
+    return Named->getCanonicalDecl() == Class->getCanonicalDecl() ||
+           (TemplateOf(Named) && TemplateOf(Named) == TemplateOf(Class));
+  if (const auto *Written = Taken->getAs<TemplateSpecializationType>()) {
+    const TemplateDecl *Template =
+        Written->getTemplateName().getAsTemplateDecl();
+    return !Template || Template->getCanonicalDecl() == TemplateOf(Class);
+  }
+  return Taken->isDependentType();
+}
+
+/// Whether an object of \p Class, as defined, can be awaited by what the class
+/// itself has: an `await_ready` or an `operator co_await`, a template too, or a
+/// free one.
+static bool awaitableItself(const CXXRecordDecl *Class,
+                            const ASTContext &Context) {
+  auto Awaits = [](const NamedDecl *Each) {
+    const DeclarationName Name = Each->getDeclName();
+    return Name.getCXXOverloadedOperator() == OO_Coawait ||
+           (Name.isIdentifier() && Name.getAsIdentifierInfo() &&
+            Name.getAsIdentifierInfo()->isStr("await_ready"));
+  };
+  for (const Decl *Each : Class->decls()) {
+    const auto *Friend = dyn_cast<FriendDecl>(Each);
+    const auto *Named =
+        Friend ? Friend->getFriendDecl() : dyn_cast<NamedDecl>(Each);
+    if (Named && Awaits(Named))
+      return true;
+  }
+  const DeclarationName Operator =
+      const_cast<ASTContext &>(Context) // NOLINT
+          .DeclarationNames.getCXXOperatorName(OO_Coawait);
+  for (const DeclContext *Around = Class->getDeclContext(); Around;
+       Around = Around->getParent())
+    if (Around->isFileContext() &&
+        llvm::any_of(
+            Around->getRedeclContext()->lookup(Operator),
+            [&](const NamedDecl *Each) { return takesClass(Each, Class); }))
+      return true;
+  return false;
+}
+
+/// The walk of leadsToAwaitable.
+struct CAwaitableWalk {
+  /// A type to ask: whether it is given by its address, and whether it is what
+  /// the type asked about itself designates.
+  struct CAsked {
+    QualType Type;
+    bool bAddress;
+    bool bOwn;
+  };
+  using CKey = llvm::PointerIntPair<const void *, 2, unsigned>;
+
+  const ASTContext &Context;
+  /// What is known to lead to none.
+  const llvm::DenseSet<CKey> &None;
+  llvm::SmallVector<CAsked, 16> Work;
+  llvm::DenseSet<CKey> Seen;
+
+  static CKey keyOf(const CAsked &Asked) {
+    return CKey(Asked.Type.getCanonicalType().getAsOpaquePtr(),
+                (Asked.bAddress ? 1U : 0U) | (Asked.bOwn ? 2U : 0U));
+  }
+
+  bool run() {
+    while (!Work.empty()) {
+      const CAsked Asked = Work.pop_back_val();
+      if (None.contains(keyOf(Asked)) || !Seen.insert(keyOf(Asked)).second)
+        continue;
+      if (leads(Asked))
+        return true;
+    }
+    return false;
+  }
+
+private:
+  void arguments(llvm::ArrayRef<TemplateArgument> Given) {
+    for (const TemplateArgument &Each : Given)
+      if (Each.getKind() == TemplateArgument::Type)
+        Work.push_back({Each.getAsType(), true, false});
+      else if (Each.getKind() == TemplateArgument::Pack)
+        arguments(Each.getPackAsArray());
+  }
+
+  /// What \p Class, a definition, has.
+  bool members(const CXXRecordDecl *Class) {
+    if (awaitableItself(Class, Context))
+      return true;
+    for (const CXXBaseSpecifier &Base : Class->bases())
+      Work.push_back({Base.getType(), false, false});
+    for (const FieldDecl *Field : Class->fields())
+      Work.push_back({Field->getType(), false, false});
+    return false;
+  }
+
+  /// What \p Template says as it is written, each partial specialization of it
+  /// too: which one an instance is made from isn't told before it is.
+  bool written(const ClassTemplateDecl *Template, bool bOwnByAddress) {
+    llvm::SmallVector<const CXXRecordDecl *, 4> Each{
+        Template->getTemplatedDecl()};
+    llvm::SmallVector<ClassTemplatePartialSpecializationDecl *, 4> Partial;
+    const_cast<ClassTemplateDecl *>(Template) // NOLINT
+        ->getPartialSpecializations(Partial);
+    Each.append(Partial.begin(), Partial.end());
+    return llvm::any_of(Each, [&](const CXXRecordDecl *Of) {
+      return writtenClass(Of, bOwnByAddress);
+    });
+  }
+  bool writtenClass(const CXXRecordDecl *Of, bool bOwnByAddress) {
+    if (!Of || !Of->hasDefinition())
+      return true;
+    Of = Of->getDefinition();
+    return (bOwnByAddress && !Of->isEffectivelyFinal() &&
+            (Of->isPolymorphic() || Of->hasAnyDependentBases())) ||
+           members(Of);
+  }
+
+  bool leadsClass(const CXXRecordDecl *Class, const CAsked &Asked) {
+    // (A collection of them, by its name: a model of one can have no member.)
+    const StringRef Name = recordName(Asked.Type);
+    if (Name.starts_with("TCFutureVector") || Name.starts_with("TCFutureMap"))
+      return true;
+    // (What a class around it is given too: its members name it.)
+    bool bInstance = false;
+    for (const DeclContext *Around = Class; Around && Around->isRecord();
+         Around = Around->getParent())
+      if (const auto *Made = dyn_cast<ClassTemplateSpecializationDecl>(Around);
+          Made && !isa<ClassTemplatePartialSpecializationDecl>(Made)) {
+        arguments(Made->getTemplateArgs().asArray());
+        bInstance |= !Made->isExplicitSpecialization();
+      }
+    const bool bOwnByAddress = Asked.bOwn && Asked.bAddress;
+    if (Asked.bAddress && bInstance) {
+      const auto *Made = dyn_cast<ClassTemplateSpecializationDecl>(Class);
+      if (Made && !Made->isExplicitSpecialization())
+        return written(Made->getSpecializedTemplate(), bOwnByAddress);
+      if (const CXXRecordDecl *Member = Class->getInstantiatedFromMemberClass())
+        return writtenClass(Member, bOwnByAddress);
+    }
+    if (!Class->hasDefinition())
+      return Asked.bOwn;
+    Class = Class->getDefinition();
+    return (bOwnByAddress && Class->isPolymorphic() &&
+            !Class->isEffectivelyFinal()) ||
+           members(Class);
+  }
+
+  /// A type of a template as it is written: of a parameter, what the template
+  /// is given tells.
+  bool leadsWritten(const CAsked &Asked) {
+    if (isa<TemplateTypeParmType>(Asked.Type))
+      return false;
+    if (const auto *Pack = dyn_cast<PackExpansionType>(Asked.Type)) {
+      Work.push_back({Pack->getPattern(), Asked.bAddress, Asked.bOwn});
+      return false;
+    }
+    if (const auto *Injected = dyn_cast<InjectedClassNameType>(Asked.Type))
+      return writtenClass(Injected->getAsCXXRecordDecl(), false);
+    if (const auto *Named = dyn_cast<TemplateSpecializationType>(Asked.Type)) {
+      arguments(Named->template_arguments());
+      const auto *Template = dyn_cast_or_null<ClassTemplateDecl>(
+          Named->getTemplateName().getAsTemplateDecl());
+      return !Template || written(Template, false);
+    }
+    return true;
+  }
+
+  bool leads(CAsked Asked) {
+    using namespace castaway;
+    Asked.Type = Asked.Type.getCanonicalType().getUnqualifiedType();
+    const CTypeNode Node = classifyType(Asked.Type.getTypePtr());
+    switch (Node.Kind) {
+    case EType::Level:
+      switch (Node.Level) {
+      case ELevel::Pointer:
+      case ELevel::LValueReference:
+      case ELevel::RValueReference:
+        Work.push_back({levelPointee(Asked.Type), true, Asked.bOwn});
+        return false;
+      case ELevel::MemberPointer:
+        return false;
+      case ELevel::BlockPointer:
+      case ELevel::ObjCObjectPointer:
+      case ELevel::None:
+        return true;
+      }
+      return true;
+    case EType::Wrapper: {
+      const QualType Inner = unwrapType(Asked.Type, Context);
+      if (Inner == Asked.Type)
+        return true;
+      Work.push_back({Inner, Asked.bAddress, Asked.bOwn});
+      return false;
+    }
+    case EType::Array:
+      Work.push_back({arrayElement(Asked.Type), Asked.bAddress, Asked.bOwn});
+      return false;
+    case EType::Record: {
+      const CXXRecordDecl *Class = Asked.Type->getAsCXXRecordDecl();
+      return !Class || leadsClass(Class, Asked);
+    }
+    case EType::Function:
+      return false;
+    case EType::Leaf:
+      return (Asked.bOwn && Asked.Type->isVoidType()) ||
+             Asked.Type->isPlaceholderType();
+    case EType::Dependent:
+      return leadsWritten(Asked);
+    case EType::NotClassified:
+      return true;
+    }
+    return true;
+  }
+};
+
+bool leadsToAwaitable(QualType Type, const ASTContext &Context) {
+  struct CAnswers {
+    llvm::DenseMap<const void *, bool> Of;
+    llvm::DenseSet<CAwaitableWalk::CKey> None;
+  };
+  if (Type.isNull())
+    return true;
+  const void *Key = Type.getCanonicalType().getAsOpaquePtr();
+  CAnswers &Answers = astCache<CAnswers>(Context);
+  if (const auto Known = Answers.Of.find(Key); Known != Answers.Of.end())
+    return Known->second;
+  CAwaitableWalk Walk{Context, Answers.None, {{Type, false, true}}, {}};
+  const bool bLeads = Walk.run();
+  // (A walk that found none entered all that each of these leads to.)
+  if (!bLeads)
+    Answers.None.insert(Walk.Seen.begin(), Walk.Seen.end());
+  return Answers.Of[Key] = bLeads;
 }
 
 } // namespace clang::tidy::malterlib

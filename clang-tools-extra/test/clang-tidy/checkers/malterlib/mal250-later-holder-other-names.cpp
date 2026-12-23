@@ -45,6 +45,7 @@ void fg_Called() { CD L; CVec C; C.f_Insert([&] { (void)L; }); [](CVec &x) { g_f
 // CHECK-MESSAGES: :[[@LINE-1]]:46: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that captures it){{.*}}
 void fg_Named() { CD L; CVec C; C.f_Insert([&] { (void)L; }); auto l = [](CVec &x) { g_Vec = x; }; l(C); } // W
 // CHECK-MESSAGES: :[[@LINE-1]]:45: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that captures it){{.*}}
+// CHECK-MESSAGES: :[[@LINE-2]]:94: warning: 'L' ends with its scope, but what is kept here refers to it (given to a parameter declared DMibKeepsArgument, or an object that keeps it); k{{.*}}
 void fg_Pointer() { CD L; CVec C; C.f_Insert([&] { (void)L; }); auto l = [](CVec *x) { g_f = x->m_f; }; l(&C); } // W
 // CHECK-MESSAGES: :[[@LINE-1]]:47: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that captures it){{.*}}
 void fg_ToConst() { CD L; CVec C; C.f_Insert([&] { (void)L; }); auto l = [](CVec const &x) { g_f = x.m_f; }; l(C); } // W
@@ -53,6 +54,7 @@ void fg_Generic() { CD L; CVec C; C.f_Insert([&] { (void)L; }); auto l = [&](aut
 // CHECK-MESSAGES: :[[@LINE-1]]:47: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that captures it){{.*}}
 void fg_Second() { CD L; CVec C; C.f_Insert([&] { (void)L; }); auto l = [](auto &&f, CVec &x) { f(x); }; l([](CVec &y) { g_Vec = y; }, C); } // W
 // CHECK-MESSAGES: :[[@LINE-1]]:46: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that captures it){{.*}}
+// CHECK-MESSAGES: :[[@LINE-2]]:130: warning: 'L' ends with its scope, but what is kept here refers to it (given to a parameter declared DMibKeepsArgument, or an object that keeps it); k{{.*}}
 void fg_Member() { CD L; CVec C; C.f_Insert([&] { (void)L; }); auto l = [](CFo &x) { g_f = x; }; l(C.m_f); } // W
 // CHECK-MESSAGES: :[[@LINE-1]]:46: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that captures it){{.*}}
 void fg_ParameterStays() { CD L; CVec C; C.f_Insert([&] { (void)L; }); auto l = [&](CVec &x) { x.m_f(); }; l(C); } // W known false until 7.2.1g
