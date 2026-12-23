@@ -5535,10 +5535,11 @@ static bool outlivesLocal(const VarDecl *Holder, const VarDecl *Viewed,
   if (!Holder || !Viewed || Holder == Viewed)
     return false;
   // (A parameter ends with its function: of a closure with each run, before
-  // what is declared around its body.)
+  // what is declared around its body. One by reference is the caller's object.)
   if (isa<ParmVarDecl>(Viewed)) {
     const auto *Of = dyn_cast<CXXMethodDecl>(Viewed->getDeclContext());
     return Of && Of->getParent()->isLambda() &&
+           !Viewed->getType()->isReferenceType() &&
            !declaredWithin(Holder, Of->getParent());
   }
   // (An init capture is part of the closure object: it ends with that.)
@@ -5560,6 +5561,7 @@ static bool outlivesLocal(const VarDecl *Holder, const VarDecl *Viewed,
   if (isa<ParmVarDecl>(Holder)) {
     const auto *Of = dyn_cast<FunctionDecl>(Holder->getDeclContext());
     return !Of || !isLambdaFunction(Of) ||
+           Holder->getType()->isReferenceType() ||
            Of->Encloses(Viewed->getDeclContext());
   }
   const Stmt *Outer = localScope(Holder, Context);
