@@ -7319,6 +7319,9 @@ QualType CVerification::viewKept(const CInstruction &Instruction,
   return Stored->getType()->isPointerType() ? Stored->getType() : QualType();
 }
 
+static bool leavesByResult(const CInstruction &Given, unsigned iOperand,
+                           ASTContext &Context);
+
 void CVerification::constParameterKept(const CInstruction &Instruction,
                                        unsigned iOperand, CState &S,
                                        const CValue &Own) {
@@ -7690,7 +7693,10 @@ void CVerification::judgeKept(const CInstruction &Instruction,
       // solve's.)
       return makerVariablesKept(Instruction, iOperand, Carried, Carried,
                                 /*bCopyKept=*/true, bStored, bReturned, bGiven,
-                                bOwnHolders && !bFreeKeeps, S);
+                                bOwnHolders && !bFreeKeeps &&
+                                    !leavesByResult(Instruction, iOperand,
+                                                    Context),
+                                S);
     break;
   }
   case EOp::RampRet:
@@ -7873,7 +7879,9 @@ void CVerification::judgeKept(const CInstruction &Instruction,
     Copied.join(Designations);
     makerVariablesKept(Instruction, iOperand, All, Copied,
                        /*bCopyKept=*/bGiven && !bHeldByResult && !bFreeKeeps,
-                       bStored, bReturned, bGiven, bOwnHolders && !bFreeKeeps,
+                       bStored, bReturned, bGiven,
+                       bOwnHolders && !bFreeKeeps &&
+                           !leavesByResult(Instruction, iOperand, Context),
                        S);
   }
   // A local of the function (its address, a view of a part of it; given
@@ -8434,6 +8442,22 @@ bool CVerification::readAfterEnd(const VarDecl *Holder, unsigned Viewed) {
       }
   }
   return false;
+}
+
+/// Whether operand \p iOperand of \p Given is a closure written there that what
+/// the call gives holds, and that can go on by that: it isn't put into a local,
+/// which ends with the run, nor only dropped (heldByConsumedResult).
+static bool leavesByResult(const CInstruction &Given, unsigned iOperand,
+                           ASTContext &Context) {
+  const auto *Written =
+      iOperand < Given.OperandSources.size()
+          ? dyn_cast_or_null<Expr>(Given.OperandSources[iOperand])
+          : nullptr;
+  const auto *Lambda =
+      Written ? dyn_cast<LambdaExpr>(withoutKeeping(Written)) : nullptr;
+  return Lambda && givenIntoResult(Lambda, Context) &&
+         !resultHeldByLocal(Lambda, Context) &&
+         !heldByConsumedResult(Lambda, Context);
 }
 
 void CVerification::outerVariablesAt(

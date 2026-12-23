@@ -678,7 +678,7 @@ static bool canTakeBeside(const FunctionDecl *Callee, unsigned iParameter,
 /// Whether \p Site is given to a call whose result alone can refer to it, a
 /// temporary that ends with the full expression in the same run: nothing is
 /// kept, a closure neither.
-static bool heldByConsumedResult(const Stmt *Site, ASTContext &Context) {
+bool flow::heldByConsumedResult(const Stmt *Site, ASTContext &Context) {
   if (!Site)
     return false;
   TraversalKindScope AsIs(Context, TK_AsIs);
@@ -767,7 +767,7 @@ static bool judgedWrittenDirectly(const CEngineFinding &Finding,
       Kept = Assigned->getRHS();
     if (const auto *Return = dyn_cast_or_null<ReturnStmt>(Finding.Site))
       Kept = Return->getRetValue();
-    if (Local && heldByConsumedResult(Finding.Site, Context))
+    if (Local && flow::heldByConsumedResult(Finding.Site, Context))
       return true;
     if (!Local || !flow::toldByBindings(Kept, Context) ||
         givesUntold(Finding.Site, Context) ||

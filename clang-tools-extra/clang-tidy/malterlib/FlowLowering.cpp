@@ -15011,6 +15011,11 @@ static const VarDecl *initializedLocal(const Expr *Made, ASTContext &Context) {
   return nullptr;
 }
 
+bool resultHeldByLocal(const LambdaExpr *Lambda, ASTContext &Context) {
+  const CallExpr *Call = resultGivenInto(Lambda, Context);
+  return Call && initializedLocal(Call, Context);
+}
+
 llvm::SmallVector<const VarDecl *, 2> closureHolders(const LambdaExpr *Lambda,
                                                      ASTContext &Context) {
   llvm::SmallVector<const VarDecl *, 2> Holders;

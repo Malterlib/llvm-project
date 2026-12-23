@@ -563,6 +563,16 @@ bool localOwnerStaysLocal(const VarDecl *Owner, ASTContext &Context);
 /// alone.
 bool givenIntoResult(const LambdaExpr *Lambda, ASTContext &Context);
 
+/// Whether the result that \p Lambda is given into (givenIntoResult) initializes
+/// a local variable or is assigned to one.
+bool resultHeldByLocal(const LambdaExpr *Lambda, ASTContext &Context);
+
+/// Whether \p Site, a closure written as an argument or what is in one, is only
+/// held by what the call gives, and that is dropped: its parameter declares
+/// nothing else, nothing beside it can take it, and nothing is called on the
+/// result (FlowEntry.cpp).
+bool heldByConsumedResult(const Stmt *Site, ASTContext &Context);
+
 /// Whether the closure \p Lambda is stored into a local container that only
 /// runs what it holds, and something it captures can end before that: in place,
 /// but kept until the container ends (7.5.2).
