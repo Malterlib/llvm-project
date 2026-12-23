@@ -3216,6 +3216,10 @@ public:
   /// ends the place it isn't given another value. Of every kind of place the
   /// lowering makes; one whose end isn't told, by the scopes alone.
   bool readAfterEnd(const VarDecl *Holder, unsigned Viewed);
+  /// Whether the variable \p Holder is one of a run that what is of the context
+  /// \p Viewed is given to, or that something in that run runs: it ends first, by
+  /// the runs of the lowered form, not by where the closure is written.
+  bool endsWithRunOf(const VarDecl *Holder, unsigned Viewed);
   const VarDecl *closureCopyAt(unsigned Place,
                                const LambdaExpr **pClosure = nullptr) const;
   /// Of KeptConstParameters' local lifetime: where what is stored into (or
@@ -8006,6 +8010,8 @@ void CVerification::judgeKept(const CInstruction &Instruction,
         for (const VarDecl *Each : Holders.Locals)
           if (!Holder && Each != End.Extending &&
               !Each->isCXXForRangeDecl() &&
+              // (The parameter by value that the temporary is made for.)
+              (End.Extending || !endsWithRunOf(Each, Place.Context)) &&
               (!Each->isImplicit() || Each->isInitCapture() ||
                Each->getInit() == End.Expression) &&
               (End.Extending
@@ -8332,6 +8338,22 @@ void CVerification::closureReturns(const CInstruction &Instruction, CState &S) {
     }
 }
 
+bool CVerification::endsWithRunOf(const VarDecl *Holder, unsigned Viewed) {
+  endsIndex();
+  const llvm::SmallVector<unsigned, 1> Held = LocalPlacesOf.lookup(Holder);
+  return !Held.empty() && llvm::all_of(Held, [&](unsigned Each) {
+    unsigned Run = Solver.place(Each).Context;
+    // (A capture is of the run the closure is made in.)
+    if (Run < IR.Contexts.size() &&
+        IR.Contexts[Run].Kind == EContext::Binding)
+      Run = runAt(IR.Contexts[Run].Parent);
+    unsigned At = Viewed;
+    while (At && At != Run)
+      At = At < IR.Contexts.size() ? IR.Contexts[At].Parent : 0;
+    return Run != At;
+  });
+}
+
 bool CVerification::readAfterEnd(const VarDecl *Holder, unsigned Viewed) {
   endsIndex();
   const unsigned Part = Viewed;
@@ -8414,20 +8436,7 @@ bool CVerification::readAfterEnd(const VarDecl *Holder, unsigned Viewed) {
     return false;
   }
   const llvm::SmallVector<unsigned, 1> Held = LocalPlacesOf.lookup(Holder);
-  // (A variable of a run that what is viewed is given to, or that something in
-  // that run runs, ends first: by the runs of the lowered form, not by where
-  // the closure is written.)
-  if (!bEnded && !Held.empty() && llvm::all_of(Held, [&](unsigned Each) {
-        unsigned Run = Solver.place(Each).Context;
-        // (A capture is of the run the closure is made in.)
-        if (Run < IR.Contexts.size() &&
-            IR.Contexts[Run].Kind == EContext::Binding)
-          Run = runAt(IR.Contexts[Run].Parent);
-        unsigned At = Place.Context;
-        while (At && At != Run)
-          At = At < IR.Contexts.size() ? IR.Contexts[At].Parent : 0;
-        return Run != At;
-      }))
+  if (!bEnded && endsWithRunOf(Holder, Place.Context))
     return false;
   if (!bUntold || bEnded)
     return bUntold;
