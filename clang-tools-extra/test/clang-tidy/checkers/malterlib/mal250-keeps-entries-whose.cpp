@@ -50,21 +50,21 @@ struct CEn { int m_V; CEn *m_pN; CEn &m_rN; ~CEn(); }; using CMn3 = TCMap<int, C
 // Containers of the function's own, whose functions declare what they do: what is put there isn't reported there.
 template <typename T> struct DMibEntryContainer(T) TCVd { TCVd(); TCVd(TCVd const &); ~TCVd(); DMibRemovesEntries DMibReturnsPart() T &f_Insert(DMibKeepsCopyOfArgument T const &_v); DMibGivesEntry DMibReturnsPart() T &operator [] (int); DMibGivesEntry DMibReturnsPart() T *f_GetArray(); DMibGivesEntry DMibReturnsPart() T *begin(); DMibGivesEntry DMibReturnsPart() T *end(); int f_GetLen() const; T *mp_p; }; using CVd = TCVd<CE *>;
 void a01(KEEPS CM &_m) { CVd v; for (auto &e : _m) v.f_Insert(&e); for (auto *p : v) delete p; } // W gathered in a vector of its own, deleted
-// CHECK-MESSAGES: :[[@LINE-1]]:48: warning: '_m' is declared to keep its entries where they are (DMibKeepsEntries), which says too that nothing an entry holds is copied or moved out, b{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:48: warning: '_m' is declared to keep its entries where they are (DMibKeepsEntries), but an entry of it is ended by this use (names rule N1a) [malterlib-{{.*}}
 void a02(KEEPS CM &_m) { CVd v; for (auto &e : _m) v.f_Insert(&e); for (auto &p : v) delete p; } // W
-// CHECK-MESSAGES: :[[@LINE-1]]:48: warning: '_m' is declared to keep its entries where they are (DMibKeepsEntries), which says too that nothing an entry holds is copied or moved out, b{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:48: warning: '_m' is declared to keep its entries where they are (DMibKeepsEntries), but an entry of it is ended by this use (names rule N1a) [malterlib-{{.*}}
 void a03(KEEPS CM &_m) { CVd v; for (auto &e : _m) v.f_Insert(&e); delete v[0]; } // W
-// CHECK-MESSAGES: :[[@LINE-1]]:48: warning: '_m' is declared to keep its entries where they are (DMibKeepsEntries), which says too that nothing an entry holds is copied or moved out, b{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:48: warning: '_m' is declared to keep its entries where they are (DMibKeepsEntries), but an entry of it is ended by this use (names rule N1a) [malterlib-{{.*}}
 void a04(KEEPS CM &_m) { CVd v; for (auto &e : _m) v.f_Insert(&e); for (auto *p : v) p->~CE(); } // W
-// CHECK-MESSAGES: :[[@LINE-1]]:48: warning: '_m' is declared to keep its entries where they are (DMibKeepsEntries), which says too that nothing an entry holds is copied or moved out, b{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:48: warning: '_m' is declared to keep its entries where they are (DMibKeepsEntries), but an entry of it is ended by this use (names rule N1a) [malterlib-{{.*}}
 void a05(KEEPS CM &_m) { CVd v; for (auto &e : _m) v.f_Insert(&e); for (auto *p : v) new ((void *)p) CE(); } // W
-// CHECK-MESSAGES: :[[@LINE-1]]:48: warning: '_m' is declared to keep its entries where they are (DMibKeepsEntries), which says too that nothing an entry holds is copied or moved out, b{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:48: warning: '_m' is declared to keep its entries where they are (DMibKeepsEntries), but an entry of it is ended by this use (names rule N1a) [malterlib-{{.*}}
 void a06(KEEPS CM &_m) { CVd v; for (auto &e : _m) v.f_Insert(&e); delete v.f_GetArray()[0]; } // W
-// CHECK-MESSAGES: :[[@LINE-1]]:48: warning: '_m' is declared to keep its entries where they are (DMibKeepsEntries), which says too that nothing an entry holds is copied or moved out, b{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:48: warning: '_m' is declared to keep its entries where they are (DMibKeepsEntries), but an entry of it is ended by this use (names rule N1a) [malterlib-{{.*}}
 void a07(KEEPS CM &_m) { CVd v; for (auto &e : _m) v.f_Insert(&e); CVd &r = v; delete r[0]; } // W by another name of it
-// CHECK-MESSAGES: :[[@LINE-1]]:48: warning: '_m' is declared to keep its entries where they are (DMibKeepsEntries), which says too that nothing an entry holds is copied or moved out, b{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:48: warning: '_m' is declared to keep its entries where they are (DMibKeepsEntries), but an entry of it is ended by this use (names rule N1a) [malterlib-{{.*}}
 void a08(KEEPS CM &_m) { CVd v; for (auto &e : _m) v.f_Insert(&e); CVd w(v); delete w[0]; } // W by a copy of it
-// CHECK-MESSAGES: :[[@LINE-1]]:48: warning: '_m' is declared to keep its entries where they are (DMibKeepsEntries), which says too that nothing an entry holds is copied or moved out, b{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:48: warning: '_m' is declared to keep its entries where they are (DMibKeepsEntries), but an entry of it is ended by this use (names rule N1a) [malterlib-{{.*}}
 void a09(KEEPS TCVd<CE *> &_v) { for (auto *p : _v) delete p; } // C what the declared one's entries point to
 void a10(KEEPS TCVd<CE *> &_v) { delete _v[0]; delete _v.f_GetArray()[1]; auto &r = _v; delete r[2]; } // C
 void a11(KEEPS TCMap<int, TCVd<CE *>> &_m) { for (auto &v : _m) { for (auto *p : v) delete p; delete v[0]; } } // C one inside an entry

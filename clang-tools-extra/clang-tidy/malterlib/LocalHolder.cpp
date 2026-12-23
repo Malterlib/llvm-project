@@ -2428,7 +2428,13 @@ struct CHolderWalk {
     if (Given == EGiven::ValueKept)
       // (Given by reference it is kept by the local object the call is made on,
       // until that ends: R121. Its address is a way out.)
-      return bObjectFirst && What != EWhat::Address &&
+      // (Of what is declared to keep its entries, the address of one that is given
+      // as a value, of which a copy is kept: `Pointers.f_Insert(&Entry)`.)
+      return bObjectFirst &&
+             (What != EWhat::Address ||
+              (KeepsOf && keepsCopyOfArgument(Callee, iOperand - Offset) &&
+               Parameter->isReferenceType() &&
+               Parameter->getPointeeType()->isPointerType())) &&
              storedStays(Operands[0], EWhat::Content);
     // What the call gives of it: by its declaration; of a callee that isn't
     // told, anything (R62).
@@ -2445,7 +2451,9 @@ struct CHolderWalk {
         !bObject && nothingGiven(Parameter, What) &&
         !(bObjectFirst &&
           Context.hasSameUnqualifiedType(Result, Operands[0]->getType()) &&
-          !sameOrBase(Result, Operands[iOperand]->getType()) &&
+          // (As it is before its cast to a base.)
+          !sameOrBase(Result,
+                      Operands[iOperand]->IgnoreParenImpCasts()->getType()) &&
           !sameOrBase(Result, Parameter->getPointeeType())))
       return stays(Made, valueOf(What, Result, Made->isGLValue())) &&
              givenItselfStays(Made, Callee, Parameter, Given, ParameterOf,
