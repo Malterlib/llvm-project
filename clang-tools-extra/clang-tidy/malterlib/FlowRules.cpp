@@ -23470,6 +23470,8 @@ bool CVerification::localClearedOf(
     return localHoldsClass(Context.getCanonicalTagType(Class),
                            Pointer->getParent(), Context, Seen);
   };
+  // What mustn't read the pointer after the removal.
+  const CReadPointer Unread{Pointer, HoldsPointer};
   // (\p bTest: in a block ending in a test of the pointer, whose read of it
   // is the test's.)
   auto EffectOf = [&](const CInstruction &Each, bool bAfter,
@@ -23524,14 +23526,14 @@ bool CVerification::localClearedOf(
       return EEffect::Disturbs;
     }
     case EOp::Construct: {
-      // (One that runs no written code doesn't: R148. After the removal a copy
-      // of what holds the pointer reads it.)
+      // (One that runs no written code doesn't: R148. After the removal also
+      // only when nothing it is made of can read the pointer: its initializers
+      // have no instructions here.)
       const auto *Constructor =
           dyn_cast_or_null<CXXConstructorDecl>(Each.Declaration);
       return OfMemberClass(Constructor) ||
-                     (runsNoWrittenCode(Constructor, Context) &&
-                      !(bAfter && Constructor->isCopyOrMoveConstructor() &&
-                        HoldsPointer(Constructor->getParent())))
+                     runsNoWrittenCode(Constructor, Context,
+                                       bAfter ? &Unread : nullptr)
                  ? EEffect::Neither
                  : EEffect::Disturbs;
     }
@@ -23558,8 +23560,14 @@ bool CVerification::localClearedOf(
     case EOp::Coret:
     case EOp::RampRet:
       return EEffect::Disturbs;
-    // (Making one runs the constructions of its captures only.)
+    // (Making one runs the constructions of its captures only, which have
+    // instructions of their own; a block's copies have none.)
     case EOp::MkClosure:
+      return !isa_and_nonnull<BlockExpr>(Each.Source) ||
+                     runsNoWrittenCode(cast<BlockExpr>(Each.Source), Context,
+                                       bAfter ? &Unread : nullptr)
+                 ? EEffect::Neither
+                 : EEffect::Disturbs;
     case EOp::Field:
     case EOp::Base:
     case EOp::Element:

@@ -2,7 +2,7 @@
 
 // A construction between a removal and the clearing of a pointer declared DMibActorEntryCleared disturbs nothing when it runs no
 // written code (R148, WrittenCode.cpp): neither a constructor that is written, nor one of an element that a list leaves out, a call in
-// an initializer, or the end of a temporary made there. After the removal a copy of what holds the pointer reads it. W: reported, C: clean.
+// an initializer, or the end of a temporary made there. After the removal nothing that is made can read the pointer either: an initializer that loads it, by any way, or copies what holds it. W: reported, C: clean.
 #include "malterlib-actor-phase.h"
 using namespace NMib::NConcurrency;
 struct CEnt { int m_i; };
@@ -145,3 +145,129 @@ struct CApp : CPhaseActor
 	void t18() { mp_Has.m_L.f_Clear(); auto l = [s = mp_Has] { (void)s; }; (void)l; mp_Has.m_p = nullptr; } // W read by a capture
 // CHECK-MESSAGES: :[[@LINE-1]]:15: warning: 'm_L' loses an entry here, but 'm_p', declared to be cleared with the entry it points to (DMibActorEntryCleared), isn't set to null on every way to it with nothing that can set it again between, or on every way from it before anything can read it (names rule N4)
 };
+// What an initializer reads after the removal.
+namespace NRead
+{
+using CList = NMib::NContainer::TCMap<int, CEnt>; struct CPl { int m_a; }; inline CEnt *g_pE; inline int g_n;
+struct CH { CList m_L; DMibActorEntryCleared(m_L) CEnt *m_p = nullptr; }; struct CSm { CEnt *m_q; int m_n; }; inline CH *g_pH; inline CH g_H; inline CH &g_rH = g_H;
+// CHECK-MESSAGES: :[[@LINE-1]]:8: warning: 'CH' declares 'm_p', a member declared to hold entries of 'm_L' (DMibActorEntryCleared), but its copy constructor has no body of its own, so a copy holds the source's entries; delete it or write it
+struct R1 : CPl { CEnt *m_e = g_pH->m_p; }; struct R3 : CPl { CSm m_s = CSm{g_pH->m_p, 1}; }; struct R4 : CPl { int m_n = g_pH->m_p->m_i; }; struct R5 : CPl { CEnt *m_e[2] = {g_pH->m_p, nullptr}; }; struct R6 : CPl { bool m_b = g_pH->m_p != nullptr; }; struct R7 : CPl { CEnt *&m_r = g_pH->m_p; };
+// CHECK-MESSAGES: :[[@LINE-1]]:285: warning: 'm_p' is declared to point to an entry of 'm_L' and to be cleared with it (DMibActorEntryCleared), but is changed or given here where what is put in it can't be told; put in it only entries of 'm_L', or null
+struct CHv { CH m_h; }; struct CHd : CH { }; 
+inline CPl g_Pl; struct S1 : CPl { CH m_h = *g_pH; }; struct S2 : CPl { CHv m_h = {*g_pH}; }; struct S3 : CPl { CH m_a[1] = {*g_pH}; }; struct S4 { R1 m_r; }; struct S5 { R1 m_a[2]; }; struct S6 : CPl { void const *m_v = static_cast<void const *>(g_pH->m_p); }; struct S7 : CPl { CEnt &m_r = *g_pH->m_p; }; struct S8 : CPl { int m_n = g_pH->m_p ? 1 : 2; }; inline CEnt **g_ppE = &g_H.m_p; struct S9 : CPl { CEnt *m_e = *g_ppE; }; struct S10 : CPl { CEnt *m_e = g_rH.m_p; }; struct S11 : CPl { int m_n = g_n; CEnt *m_o = g_pE; }; struct S12 : CPl { CPl m_c = g_Pl; int m_k = g_Pl.m_a; }; struct S13 : CPl { CEnt *const *m_pp = &g_pH->m_p; }; struct S14 : CPl { decltype([q = 1] { return q; }) *m_l = nullptr; int m_z = sizeof(g_pH->m_p); };
+// CHECK-MESSAGES: :[[@LINE-1]]:380: warning: 'm_p' is declared to point to an entry of 'm_L' and to be cleared with it (DMibActorEntryCleared), but is changed or given here where what is put in it can't be told; put in it only entries of 'm_L', or null
+struct CSt { CEnt *m_o; int m_k; CEnt *m_a[2]; }; inline CSt *g_pS; inline CEnt *g_aE[2]; inline CEnt *const &g_rE = g_H.m_p; inline int const &g_rN = g_n; inline int *g_pN; union CUn { CEnt *m_a; CEnt *m_b; }; inline CUn *g_pU;
+struct T1 : CPl { CEnt *m_e = g_pS->m_o; int m_k = g_pS->m_k; CEnt *m_f = g_pS->m_a[1]; }; struct T2 : CPl { CEnt *m_e = g_aE[1]; }; struct T3 : CPl { CEnt *m_e = g_ppE[1]; }; struct T4 : CPl { CEnt *m_e = g_rE; }; struct T5 : CPl { int m_e = g_rN + *g_pN; };
+struct T6 : CPl { long m_e = *reinterpret_cast<long *>(&g_pH->m_p); }; struct T7 : CPl { CEnt *m_e = reinterpret_cast<CSm *>(g_pH)->m_q; }; struct T8 : CPl { CEnt *m_e = g_pU->m_b; }; struct T9 : CPl { CEnt *m_a = nullptr; CEnt *m_b = m_a; }; struct T10 : CPl { CEnt *m_e = (g_n ? g_pH : &g_H)->m_p; };
+// CHECK-MESSAGES: :[[@LINE-1]]:31: warning: 'm_p' is declared to point to an entry of 'm_L' and to be cleared with it (DMibActorEntryCleared), but is changed or given here where what is put in it can't be told; put in it only entries of 'm_L', or null
+struct T11 : CPl { char m_c = *reinterpret_cast<char *>(&g_pH->m_p); }; struct T12 : CPl { char m_c = "ab"[1]; }; struct T13 : CPl { CH m_h; int m_n = 1; }; struct T14 : T1 { T9 m_m; }; struct T15 : CPl { CEnt *m_e = g_n ? g_pH->m_p : nullptr; };
+// CHECK-MESSAGES: :[[@LINE-1]]:32: warning: 'm_p' is declared to point to an entry of 'm_L' and to be cleared with it (DMibActorEntryCleared), but is changed or given here where what is put in it can't be told; put in it only entries of 'm_L', or null
+struct CApp : CPhaseActor
+{
+	void r01() { g_pH->m_L.f_Clear(); R1 t; (void)t; g_pH->m_p = nullptr; } // W read after
+// CHECK-MESSAGES: :[[@LINE-1]]:15: warning: 'm_L' loses an entry here, but 'm_p', declared to be cleared with the entry it points to (DMibActorEntryCleared), isn't set to null on every way to it with nothing that can set it again between, or on every way from it before anything can read it (names rule N4)
+	void q01() { g_pH->m_p = nullptr; R1 t; (void)t; g_pH->m_L.f_Clear(); } // C read before
+	void r03() { g_pH->m_L.f_Clear(); R3 t; (void)t; g_pH->m_p = nullptr; } // W read after
+// CHECK-MESSAGES: :[[@LINE-1]]:15: warning: 'm_L' loses an entry here, but 'm_p', declared to be cleared with the entry it points to (DMibActorEntryCleared), isn't set to null on every way to it with nothing that can set it again between, or on every way from it before anything can read it (names rule N4)
+	void q03() { g_pH->m_p = nullptr; R3 t; (void)t; g_pH->m_L.f_Clear(); } // C read before
+	void r04() { g_pH->m_L.f_Clear(); R4 t; (void)t; g_pH->m_p = nullptr; } // W read after
+// CHECK-MESSAGES: :[[@LINE-1]]:15: warning: 'm_L' loses an entry here, but 'm_p', declared to be cleared with the entry it points to (DMibActorEntryCleared), isn't set to null on every way to it with nothing that can set it again between, or on every way from it before anything can read it (names rule N4)
+	void q04() { g_pH->m_p = nullptr; R4 t; (void)t; g_pH->m_L.f_Clear(); } // C read before
+	void r05() { g_pH->m_L.f_Clear(); R5 t; (void)t; g_pH->m_p = nullptr; } // W read after
+// CHECK-MESSAGES: :[[@LINE-1]]:15: warning: 'm_L' loses an entry here, but 'm_p', declared to be cleared with the entry it points to (DMibActorEntryCleared), isn't set to null on every way to it with nothing that can set it again between, or on every way from it before anything can read it (names rule N4)
+	void q05() { g_pH->m_p = nullptr; R5 t; (void)t; g_pH->m_L.f_Clear(); } // C read before
+	void r06() { g_pH->m_L.f_Clear(); R6 t; (void)t; g_pH->m_p = nullptr; } // W read after
+// CHECK-MESSAGES: :[[@LINE-1]]:15: warning: 'm_L' loses an entry here, but 'm_p', declared to be cleared with the entry it points to (DMibActorEntryCleared), isn't set to null on every way to it with nothing that can set it again between, or on every way from it before anything can read it (names rule N4)
+	void q06() { g_pH->m_p = nullptr; R6 t; (void)t; g_pH->m_L.f_Clear(); } // C read before
+	void s01() { g_pH->m_L.f_Clear(); S1 t; (void)t; g_pH->m_p = nullptr; } // W copies what holds it
+// CHECK-MESSAGES: :[[@LINE-1]]:15: warning: 'm_L' loses an entry here, but 'm_p', declared to be cleared with the entry it points to (DMibActorEntryCleared), isn't set to null on every way to it with nothing that can set it again between, or on every way from it before anything can read it (names rule N4)
+	void u01() { g_pH->m_L.f_Clear(); auto l = [t = S1()] { (void)t; }; (void)l; g_pH->m_p = nullptr; } // W copies what holds it, in a capture
+// CHECK-MESSAGES: :[[@LINE-1]]:15: warning: 'm_L' loses an entry here, but 'm_p', declared to be cleared with the entry it points to (DMibActorEntryCleared), isn't set to null on every way to it with nothing that can set it again between, or on every way from it before anything can read it (names rule N4)
+	void v01() { g_pH->m_p = nullptr; S1 t; (void)t; g_pH->m_L.f_Clear(); } // C before the removal
+	void s02() { g_pH->m_L.f_Clear(); S2 t; (void)t; g_pH->m_p = nullptr; } // W in a list
+// CHECK-MESSAGES: :[[@LINE-1]]:15: warning: 'm_L' loses an entry here, but 'm_p', declared to be cleared with the entry it points to (DMibActorEntryCleared), isn't set to null on every way to it with nothing that can set it again between, or on every way from it before anything can read it (names rule N4)
+	void u02() { g_pH->m_L.f_Clear(); auto l = [t = S2()] { (void)t; }; (void)l; g_pH->m_p = nullptr; } // W in a list, in a capture
+// CHECK-MESSAGES: :[[@LINE-1]]:15: warning: 'm_L' loses an entry here, but 'm_p', declared to be cleared with the entry it points to (DMibActorEntryCleared), isn't set to null on every way to it with nothing that can set it again between, or on every way from it before anything can read it (names rule N4)
+	void v02() { g_pH->m_p = nullptr; S2 t; (void)t; g_pH->m_L.f_Clear(); } // C before the removal
+	void s03() { g_pH->m_L.f_Clear(); S3 t; (void)t; g_pH->m_p = nullptr; } // W in an array
+// CHECK-MESSAGES: :[[@LINE-1]]:15: warning: 'm_L' loses an entry here, but 'm_p', declared to be cleared with the entry it points to (DMibActorEntryCleared), isn't set to null on every way to it with nothing that can set it again between, or on every way from it before anything can read it (names rule N4)
+	void u03() { g_pH->m_L.f_Clear(); auto l = [t = S3()] { (void)t; }; (void)l; g_pH->m_p = nullptr; } // W in an array, in a capture
+// CHECK-MESSAGES: :[[@LINE-1]]:15: warning: 'm_L' loses an entry here, but 'm_p', declared to be cleared with the entry it points to (DMibActorEntryCleared), isn't set to null on every way to it with nothing that can set it again between, or on every way from it before anything can read it (names rule N4)
+	void v03() { g_pH->m_p = nullptr; S3 t; (void)t; g_pH->m_L.f_Clear(); } // C before the removal
+	void s04() { g_pH->m_L.f_Clear(); S4 t; (void)t; g_pH->m_p = nullptr; } // W a member that reads it
+// CHECK-MESSAGES: :[[@LINE-1]]:15: warning: 'm_L' loses an entry here, but 'm_p', declared to be cleared with the entry it points to (DMibActorEntryCleared), isn't set to null on every way to it with nothing that can set it again between, or on every way from it before anything can read it (names rule N4)
+	void u04() { g_pH->m_L.f_Clear(); auto l = [t = S4()] { (void)t; }; (void)l; g_pH->m_p = nullptr; } // W a member that reads it, in a capture
+// CHECK-MESSAGES: :[[@LINE-1]]:15: warning: 'm_L' loses an entry here, but 'm_p', declared to be cleared with the entry it points to (DMibActorEntryCleared), isn't set to null on every way to it with nothing that can set it again between, or on every way from it before anything can read it (names rule N4)
+	void v04() { g_pH->m_p = nullptr; S4 t; (void)t; g_pH->m_L.f_Clear(); } // C before the removal
+	void s05() { g_pH->m_L.f_Clear(); S5 t; (void)t; g_pH->m_p = nullptr; } // W elements that do
+// CHECK-MESSAGES: :[[@LINE-1]]:15: warning: 'm_L' loses an entry here, but 'm_p', declared to be cleared with the entry it points to (DMibActorEntryCleared), isn't set to null on every way to it with nothing that can set it again between, or on every way from it before anything can read it (names rule N4)
+	void u05() { g_pH->m_L.f_Clear(); auto l = [t = S5()] { (void)t; }; (void)l; g_pH->m_p = nullptr; } // W elements that do, in a capture
+// CHECK-MESSAGES: :[[@LINE-1]]:15: warning: 'm_L' loses an entry here, but 'm_p', declared to be cleared with the entry it points to (DMibActorEntryCleared), isn't set to null on every way to it with nothing that can set it again between, or on every way from it before anything can read it (names rule N4)
+	void v05() { g_pH->m_p = nullptr; S5 t; (void)t; g_pH->m_L.f_Clear(); } // C before the removal
+	void s06() { g_pH->m_L.f_Clear(); S6 t; (void)t; g_pH->m_p = nullptr; } // W by a cast
+// CHECK-MESSAGES: :[[@LINE-1]]:15: warning: 'm_L' loses an entry here, but 'm_p', declared to be cleared with the entry it points to (DMibActorEntryCleared), isn't set to null on every way to it with nothing that can set it again between, or on every way from it before anything can read it (names rule N4)
+	void u06() { g_pH->m_L.f_Clear(); auto l = [t = S6()] { (void)t; }; (void)l; g_pH->m_p = nullptr; } // W by a cast, in a capture
+// CHECK-MESSAGES: :[[@LINE-1]]:15: warning: 'm_L' loses an entry here, but 'm_p', declared to be cleared with the entry it points to (DMibActorEntryCleared), isn't set to null on every way to it with nothing that can set it again between, or on every way from it before anything can read it (names rule N4)
+	void v06() { g_pH->m_p = nullptr; S6 t; (void)t; g_pH->m_L.f_Clear(); } // C before the removal
+	void s07() { g_pH->m_L.f_Clear(); S7 t; (void)t; g_pH->m_p = nullptr; } // W a reference to the entry
+// CHECK-MESSAGES: :[[@LINE-1]]:15: warning: 'm_L' loses an entry here, but 'm_p', declared to be cleared with the entry it points to (DMibActorEntryCleared), isn't set to null on every way to it with nothing that can set it again between, or on every way from it before anything can read it (names rule N4)
+	void u07() { g_pH->m_L.f_Clear(); auto l = [t = S7()] { (void)t; }; (void)l; g_pH->m_p = nullptr; } // W a reference to the entry, in a capture
+// CHECK-MESSAGES: :[[@LINE-1]]:15: warning: 'm_L' loses an entry here, but 'm_p', declared to be cleared with the entry it points to (DMibActorEntryCleared), isn't set to null on every way to it with nothing that can set it again between, or on every way from it before anything can read it (names rule N4)
+	void v07() { g_pH->m_p = nullptr; S7 t; (void)t; g_pH->m_L.f_Clear(); } // C before the removal
+	void s08() { g_pH->m_L.f_Clear(); S8 t; (void)t; g_pH->m_p = nullptr; } // W tested
+// CHECK-MESSAGES: :[[@LINE-1]]:15: warning: 'm_L' loses an entry here, but 'm_p', declared to be cleared with the entry it points to (DMibActorEntryCleared), isn't set to null on every way to it with nothing that can set it again between, or on every way from it before anything can read it (names rule N4)
+	void u08() { g_pH->m_L.f_Clear(); auto l = [t = S8()] { (void)t; }; (void)l; g_pH->m_p = nullptr; } // W tested, in a capture
+// CHECK-MESSAGES: :[[@LINE-1]]:15: warning: 'm_L' loses an entry here, but 'm_p', declared to be cleared with the entry it points to (DMibActorEntryCleared), isn't set to null on every way to it with nothing that can set it again between, or on every way from it before anything can read it (names rule N4)
+	void v08() { g_pH->m_p = nullptr; S8 t; (void)t; g_pH->m_L.f_Clear(); } // C before the removal
+	void s09() { g_pH->m_L.f_Clear(); S9 t; (void)t; g_pH->m_p = nullptr; } // W by a pointer to it
+// CHECK-MESSAGES: :[[@LINE-1]]:15: warning: 'm_L' loses an entry here, but 'm_p', declared to be cleared with the entry it points to (DMibActorEntryCleared), isn't set to null on every way to it with nothing that can set it again between, or on every way from it before anything can read it (names rule N4)
+	void u09() { g_pH->m_L.f_Clear(); auto l = [t = S9()] { (void)t; }; (void)l; g_pH->m_p = nullptr; } // W by a pointer to it, in a capture
+// CHECK-MESSAGES: :[[@LINE-1]]:15: warning: 'm_L' loses an entry here, but 'm_p', declared to be cleared with the entry it points to (DMibActorEntryCleared), isn't set to null on every way to it with nothing that can set it again between, or on every way from it before anything can read it (names rule N4)
+	void v09() { g_pH->m_p = nullptr; S9 t; (void)t; g_pH->m_L.f_Clear(); } // C before the removal
+	void s10() { g_pH->m_L.f_Clear(); S10 t; (void)t; g_pH->m_p = nullptr; } // W by a reference to the holder
+// CHECK-MESSAGES: :[[@LINE-1]]:15: warning: 'm_L' loses an entry here, but 'm_p', declared to be cleared with the entry it points to (DMibActorEntryCleared), isn't set to null on every way to it with nothing that can set it again between, or on every way from it before anything can read it (names rule N4)
+	void u10() { g_pH->m_L.f_Clear(); auto l = [t = S10()] { (void)t; }; (void)l; g_pH->m_p = nullptr; } // W by a reference to the holder, in a capture
+// CHECK-MESSAGES: :[[@LINE-1]]:15: warning: 'm_L' loses an entry here, but 'm_p', declared to be cleared with the entry it points to (DMibActorEntryCleared), isn't set to null on every way to it with nothing that can set it again between, or on every way from it before anything can read it (names rule N4)
+	void v10() { g_pH->m_p = nullptr; S10 t; (void)t; g_pH->m_L.f_Clear(); } // C before the removal
+	void s11() { g_pH->m_L.f_Clear(); S11 t; (void)t; g_pH->m_p = nullptr; } // C other values
+	void u11() { g_pH->m_L.f_Clear(); auto l = [t = S11()] { (void)t; }; (void)l; g_pH->m_p = nullptr; } // C other values, in a capture
+	void v11() { g_pH->m_p = nullptr; S11 t; (void)t; g_pH->m_L.f_Clear(); } // C before the removal
+	void s12() { g_pH->m_L.f_Clear(); S12 t; (void)t; g_pH->m_p = nullptr; } // C other values
+	void u12() { g_pH->m_L.f_Clear(); auto l = [t = S12()] { (void)t; }; (void)l; g_pH->m_p = nullptr; } // C other values, in a capture
+	void v12() { g_pH->m_p = nullptr; S12 t; (void)t; g_pH->m_L.f_Clear(); } // C before the removal
+	void s13() { g_pH->m_L.f_Clear(); S13 t; (void)t; g_pH->m_p = nullptr; } // C its address
+	void u13() { g_pH->m_L.f_Clear(); auto l = [t = S13()] { (void)t; }; (void)l; g_pH->m_p = nullptr; } // C its address, in a capture
+	void v13() { g_pH->m_p = nullptr; S13 t; (void)t; g_pH->m_L.f_Clear(); } // C before the removal
+	void s14() { g_pH->m_L.f_Clear(); S14 t; (void)t; g_pH->m_p = nullptr; } // C not evaluated
+	void u14() { g_pH->m_L.f_Clear(); auto l = [t = S14()] { (void)t; }; (void)l; g_pH->m_p = nullptr; } // C not evaluated, in a capture
+	void v14() { g_pH->m_p = nullptr; S14 t; (void)t; g_pH->m_L.f_Clear(); } // C before the removal
+	void t1() { g_pH->m_L.f_Clear(); T1 t; (void)t; g_pH->m_p = nullptr; } // C other members
+	void t2() { g_pH->m_L.f_Clear(); T2 t; (void)t; g_pH->m_p = nullptr; } // C an element of a variable
+	void t3() { g_pH->m_L.f_Clear(); T3 t; (void)t; g_pH->m_p = nullptr; } // W an element of what a pointer points to
+// CHECK-MESSAGES: :[[@LINE-1]]:14: warning: 'm_L' loses an entry here, but 'm_p', declared to be cleared with the entry it points to (DMibActorEntryCleared), isn't set to null on every way to it with nothing that can set it again between, or on every way from it before anything can read it (names rule N4)
+	void t4() { g_pH->m_L.f_Clear(); T4 t; (void)t; g_pH->m_p = nullptr; } // W by a reference
+// CHECK-MESSAGES: :[[@LINE-1]]:14: warning: 'm_L' loses an entry here, but 'm_p', declared to be cleared with the entry it points to (DMibActorEntryCleared), isn't set to null on every way to it with nothing that can set it again between, or on every way from it before anything can read it (names rule N4)
+	void t5() { g_pH->m_L.f_Clear(); T5 t; (void)t; g_pH->m_p = nullptr; } // C a number by its type
+	void t6() { g_pH->m_L.f_Clear(); T6 t; (void)t; g_pH->m_p = nullptr; } // W as a number
+// CHECK-MESSAGES: :[[@LINE-1]]:14: warning: 'm_L' loses an entry here, but 'm_p', declared to be cleared with the entry it points to (DMibActorEntryCleared), isn't set to null on every way to it with nothing that can set it again between, or on every way from it before anything can read it (names rule N4)
+	void t7() { g_pH->m_L.f_Clear(); T7 t; (void)t; g_pH->m_p = nullptr; } // W as another class
+// CHECK-MESSAGES: :[[@LINE-1]]:14: warning: 'm_L' loses an entry here, but 'm_p', declared to be cleared with the entry it points to (DMibActorEntryCleared), isn't set to null on every way to it with nothing that can set it again between, or on every way from it before anything can read it (names rule N4)
+	void t8() { g_pH->m_L.f_Clear(); T8 t; (void)t; g_pH->m_p = nullptr; } // W a union can't be told
+// CHECK-MESSAGES: :[[@LINE-1]]:14: warning: 'm_L' loses an entry here, but 'm_p', declared to be cleared with the entry it points to (DMibActorEntryCleared), isn't set to null on every way to it with nothing that can set it again between, or on every way from it before anything can read it (names rule N4)
+	void t9() { g_pH->m_L.f_Clear(); T9 t; (void)t; g_pH->m_p = nullptr; } // C its own members
+	void t10() { g_pH->m_L.f_Clear(); T10 t; (void)t; g_pH->m_p = nullptr; } // W of one of two
+// CHECK-MESSAGES: :[[@LINE-1]]:15: warning: 'm_L' loses an entry here, but 'm_p', declared to be cleared with the entry it points to (DMibActorEntryCleared), isn't set to null on every way to it with nothing that can set it again between, or on every way from it before anything can read it (names rule N4)
+	void t11() { g_pH->m_L.f_Clear(); T11 t; (void)t; g_pH->m_p = nullptr; } // W a byte of it
+// CHECK-MESSAGES: :[[@LINE-1]]:15: warning: 'm_L' loses an entry here, but 'm_p', declared to be cleared with the entry it points to (DMibActorEntryCleared), isn't set to null on every way to it with nothing that can set it again between, or on every way from it before anything can read it (names rule N4)
+	void t12() { g_pH->m_L.f_Clear(); T12 t; (void)t; g_pH->m_p = nullptr; } // C text
+	void t13() { g_pH->m_L.f_Clear(); T13 t; (void)t; g_pH->m_p = nullptr; } // C a new holder
+	void t14() { g_pH->m_L.f_Clear(); T14 t; (void)t; g_pH->m_p = nullptr; } // C a base and a member
+	void t15() { g_pH->m_L.f_Clear(); T15 t; (void)t; g_pH->m_p = nullptr; } // W on one way
+// CHECK-MESSAGES: :[[@LINE-1]]:15: warning: 'm_L' loses an entry here, but 'm_p', declared to be cleared with the entry it points to (DMibActorEntryCleared), isn't set to null on every way to it with nothing that can set it again between, or on every way from it before anything can read it (names rule N4)
+	void b1() { CH h; h.m_L.f_Clear(); auto b = ^{ (void)h; }; (void)b; h.m_p = nullptr; } // W copied into a block
+// CHECK-MESSAGES: :[[@LINE-1]]:20: warning: 'm_L' loses an entry here, but 'm_p', declared to be cleared with the entry it points to (DMibActorEntryCleared), isn't set to null on every way to it with nothing that can set it again between, or on every way from it before anything can read it (names rule N4)
+	void b2() { CH h; int n = 1; h.m_L.f_Clear(); auto b = ^{ (void)n; }; (void)b; h.m_p = nullptr; } // C
+	void b3(CCopied const &_c) { CCopied c = _c; g_pH->m_p = nullptr; auto b = ^{ (void)c; }; (void)b; g_pH->m_L.f_Clear(); } // W its copy is written
+// CHECK-MESSAGES: :[[@LINE-1]]:101: warning: 'm_L' loses an entry here, but 'm_p', declared to be cleared with the entry it points to (DMibActorEntryCleared), isn't set to null on every way to it with nothing that can set it again between, or on every way from it before anything can read it (names rule N4)
+};
+}

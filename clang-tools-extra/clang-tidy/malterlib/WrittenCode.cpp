@@ -21,14 +21,100 @@ namespace clang::tidy::malterlib {
 
 namespace {
 struct CConstructors {
-  llvm::DenseMap<const CXXConstructorDecl *, bool> Of;
+  /// By the pointer that mustn't be read, null of none.
+  llvm::DenseMap<std::pair<const CXXConstructorDecl *, const FieldDecl *>, bool>
+      Of;
 };
 } // namespace
 
+/// Whether the pointer \p E is made by a cast to an unrelated type: what is
+/// reached by it needn't be what its type says.
+static bool reinterprets(const Expr *E) {
+  while (E) {
+    E = E->IgnoreParens();
+    const auto *Cast = dyn_cast<CastExpr>(E);
+    if (!Cast)
+      return false;
+    switch (Cast->getCastKind()) {
+    case CK_NoOp:
+    case CK_LValueToRValue:
+    case CK_ArrayToPointerDecay:
+    case CK_DerivedToBase:
+    case CK_UncheckedDerivedToBase:
+    case CK_BaseToDerived:
+      break;
+    default:
+      return true;
+    }
+    E = Cast->getSubExpr();
+  }
+  return false;
+}
+
+/// Whether the load of the glvalue \p E can't be one of \p Pointer: its storage
+/// is a variable's or another member's, or by its type, reached by no cast, it
+/// is a number. Anything else can be.
+static bool loadsAnother(const Expr *E, const FieldDecl *Pointer) {
+  if (stackNearlyExhausted())
+    return withStack([&] { return loadsAnother(E, Pointer); });
+  E = E->IgnoreParens();
+  const QualType Type = E->getType();
+  // (A character or a byte can be one of anything.)
+  const bool bNumber =
+      (Type->isArithmeticType() || Type->isEnumeralType()) &&
+      !Type->isAnyCharacterType() && !Type->isStdByteType();
+  if (const auto *Cast = dyn_cast<CastExpr>(E))
+    return !reinterprets(E) && loadsAnother(Cast->getSubExpr(), Pointer);
+  if (const auto *Opaque = dyn_cast<OpaqueValueExpr>(E))
+    return Opaque->getSourceExpr() &&
+           loadsAnother(Opaque->getSourceExpr(), Pointer);
+  if (isa<MaterializeTemporaryExpr, StringLiteral, PredefinedExpr,
+          CompoundLiteralExpr>(E))
+    return true;
+  if (const auto *Name = dyn_cast<DeclRefExpr>(E)) {
+    if (const auto *Binding = dyn_cast<BindingDecl>(Name->getDecl()))
+      return Binding->getBinding() &&
+             loadsAnother(Binding->getBinding(), Pointer);
+    return isa<VarDecl>(Name->getDecl()) &&
+           (bNumber || !Name->getDecl()->getType()->isReferenceType());
+  }
+  if (const auto *Member = dyn_cast<MemberExpr>(E)) {
+    const auto *Field = dyn_cast<FieldDecl>(Member->getMemberDecl());
+    if (!Field)
+      return isa<VarDecl>(Member->getMemberDecl()) &&
+             (bNumber ||
+              !Member->getMemberDecl()->getType()->isReferenceType());
+    // (A member of the object that is made, which is new.)
+    if (isa<CXXThisExpr>(Member->getBase()->IgnoreParenImpCasts()))
+      return !Field->getType()->isReferenceType() || bNumber;
+    return Field->getCanonicalDecl() != Pointer->getCanonicalDecl() &&
+           !reinterprets(Member->getBase()) &&
+           (bNumber || (!Field->getParent()->isUnion() &&
+                        !Field->getType()->isReferenceType()));
+  }
+  if (const auto *Element = dyn_cast<ArraySubscriptExpr>(E)) {
+    const Expr *Array = Element->getBase()->IgnoreParens();
+    if (const auto *Decayed = dyn_cast<ImplicitCastExpr>(Array);
+        Decayed && Decayed->getCastKind() == CK_ArrayToPointerDecay)
+      return loadsAnother(Decayed->getSubExpr(), Pointer);
+    return bNumber && !reinterprets(Array);
+  }
+  if (const auto *Arms = dyn_cast<ConditionalOperator>(E))
+    return loadsAnother(Arms->getTrueExpr(), Pointer) &&
+           loadsAnother(Arms->getFalseExpr(), Pointer);
+  if (const auto *Unary = dyn_cast<UnaryOperator>(E))
+    return Unary->getOpcode() == UO_Deref && bNumber &&
+           !reinterprets(Unary->getSubExpr());
+  return false;
+}
+
 bool runsNoWrittenCode(const CXXConstructorDecl *Constructor,
-                       ASTContext &Context) {
+                       ASTContext &Context, const CReadPointer *pUnread) {
   if (!Constructor || Constructor->isUserProvided() ||
       Constructor->isInheritingConstructor())
+    return false;
+  if (pUnread && Constructor->isCopyOrMoveConstructor() &&
+      pUnread->fHolds(Constructor->getParent()))
     return false;
   if (Constructor->isTrivial())
     return true;
@@ -38,24 +124,29 @@ bool runsNoWrittenCode(const CXXConstructorDecl *Constructor,
   // (Told once: classes of classes meet the same ones along many ways. One that
   // is met again while it is told runs code.)
   Constructor = cast<CXXConstructorDecl>(Definition);
+  const std::pair<const CXXConstructorDecl *, const FieldDecl *> Key{
+      Constructor, pUnread ? pUnread->Pointer : nullptr};
   if (const auto [It, bNew] =
-          astCache<CConstructors>(Context).Of.try_emplace(Constructor, false);
+          astCache<CConstructors>(Context).Of.try_emplace(Key, false);
       !bNew)
     return It->second;
   const bool bNone =
       llvm::all_of(Constructor->inits(), [&](const CXXCtorInitializer *Each) {
-        return runsNoWrittenCode(Each->getInit(), Context);
+        return runsNoWrittenCode(Each->getInit(), Context, pUnread);
       });
-  astCache<CConstructors>(Context).Of[Constructor] = bNone;
+  astCache<CConstructors>(Context).Of[Key] = bNone;
   return bNone;
 }
 
-bool runsNoWrittenCode(const Expr *E, ASTContext &Context) {
+bool runsNoWrittenCode(const Expr *E, ASTContext &Context,
+                       const CReadPointer *pUnread) {
   if (stackNearlyExhausted())
-    return withStack([&] { return runsNoWrittenCode(E, Context); });
+    return withStack([&] { return runsNoWrittenCode(E, Context, pUnread); });
   if (!E)
     return true;
-  auto None = [&](const Expr *Each) { return runsNoWrittenCode(Each, Context); };
+  auto None = [&](const Expr *Each) {
+    return runsNoWrittenCode(Each, Context, pUnread);
+  };
   auto Parts = [&] {
     return llvm::all_of(E->children(), [&](const Stmt *Each) {
       const auto *Part = dyn_cast_or_null<Expr>(Each);
@@ -67,7 +158,7 @@ bool runsNoWrittenCode(const Expr *E, ASTContext &Context) {
   case Stmt::CXXConstructExprClass:
   case Stmt::CXXTemporaryObjectExprClass: {
     const auto *Construct = cast<CXXConstructExpr>(E);
-    return runsNoWrittenCode(Construct->getConstructor(), Context) &&
+    return runsNoWrittenCode(Construct->getConstructor(), Context, pUnread) &&
            llvm::all_of(Construct->arguments(), None);
   }
   // A list: its elements, and what each element it leaves out is made of.
@@ -98,16 +189,16 @@ bool runsNoWrittenCode(const Expr *E, ASTContext &Context) {
   case Stmt::BlockExprClass:
     return llvm::all_of(cast<BlockExpr>(E)->getBlockDecl()->captures(),
                         [&](const BlockDecl::Capture &Each) {
-                          return None(Each.getCopyExpr());
+                          // (Copied without an expression: a trivial copy.)
+                          const auto *Class =
+                              Each.getVariable()->getType()->getAsCXXRecordDecl();
+                          return !(pUnread && !Each.isByRef() && Class &&
+                                   pUnread->fHolds(Class)) &&
+                                 None(Each.getCopyExpr());
                         });
-  // What converts, holds, steps or computes: what it is made of.
-  case Stmt::ArraySubscriptExprClass:
-  case Stmt::BinaryConditionalOperatorClass:
+  // A cast: what is cast, and the load that it makes. (The bytes of an object,
+  // read as another, can be the pointer's.)
   case Stmt::BuiltinBitCastExprClass:
-  case Stmt::CompoundLiteralExprClass:
-  case Stmt::ConditionalOperatorClass:
-  case Stmt::ConstantExprClass:
-  case Stmt::ConvertVectorExprClass:
   case Stmt::CStyleCastExprClass:
   case Stmt::CXXAddrspaceCastExprClass:
   case Stmt::CXXConstCastExprClass:
@@ -115,10 +206,24 @@ bool runsNoWrittenCode(const Expr *E, ASTContext &Context) {
   case Stmt::CXXFunctionalCastExprClass:
   case Stmt::CXXReinterpretCastExprClass:
   case Stmt::CXXStaticCastExprClass:
+  case Stmt::ImplicitCastExprClass: {
+    const auto *Cast = cast<CastExpr>(E);
+    if (pUnread && (Cast->getCastKind() == CK_LValueToRValueBitCast ||
+                    (Cast->getCastKind() == CK_LValueToRValue &&
+                     !loadsAnother(Cast->getSubExpr(), pUnread->Pointer))))
+      return false;
+    return Parts();
+  }
+  // What holds, steps or computes: what it is made of.
+  case Stmt::ArraySubscriptExprClass:
+  case Stmt::BinaryConditionalOperatorClass:
+  case Stmt::CompoundLiteralExprClass:
+  case Stmt::ConditionalOperatorClass:
+  case Stmt::ConstantExprClass:
+  case Stmt::ConvertVectorExprClass:
   case Stmt::CXXStdInitializerListExprClass:
   case Stmt::ExprWithCleanupsClass:
   case Stmt::ExtVectorElementExprClass:
-  case Stmt::ImplicitCastExprClass:
   case Stmt::MaterializeTemporaryExprClass:
   case Stmt::MemberExprClass:
   case Stmt::ParenExprClass:

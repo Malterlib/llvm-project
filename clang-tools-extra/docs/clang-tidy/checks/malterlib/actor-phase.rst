@@ -1783,7 +1783,9 @@ into what isn't a local (a number member outside a union doesn't). A
 construction disturbs unless it runs no written code: a trivial one, or one the
 compiler makes of only such ones, where no initializer, also of an element that
 a list leaves out, calls, stores or makes a temporary with a destructor that
-isn't trivial. After the removal a copy of what holds the pointer reads it. The
+isn't trivial. After the removal a construction also disturbs when what it is
+made of can read the pointer: an initializer that loads anything but a variable,
+another member or a number, or a copy of what can hold the pointer. The
 constructor and destructor on their own object are exempt.
 
 A removal is also:
