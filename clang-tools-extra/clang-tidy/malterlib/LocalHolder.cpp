@@ -3342,7 +3342,8 @@ struct CHolderWalk {
   /// its function's body: every use of it there, in the closures too, is one of
   /// these (R296 (b)): it is read, a pointer; called; moved or forwarded, and what
   /// that gives used so; copied or moved from into an object of its own class; given
-  /// by value or to const; called a const member function of; given to a parameter
+  /// by value or to const; called a const member function of; a member of it read as
+  /// a value; given to a parameter
   /// that runs it in place; named by a closure that captures it itself. By any other
   /// (another name of it, its address, a cast, a member of it, a function that gives
   /// it back) it may have been made another function. By the parameter alone, so
@@ -3379,6 +3380,57 @@ struct CHolderWalk {
            });
   }
 
+  /// Whether the value \p Value, a pointer, is only compared or asked for null.
+  bool onlyAsked(const Expr *Value) const {
+    const auto Parents = parentsOf(Context, *Value);
+    return !Parents.empty() && llvm::all_of(Parents, [&](const DynTypedNode &Each) {
+      const auto *Above = Each.get<Expr>();
+      if (const auto *Cast = dyn_cast_or_null<ImplicitCastExpr>(Above))
+        return Cast->getCastKind() == CK_PointerToBoolean ||
+               Cast->getCastKind() == CK_MemberPointerToBoolean ||
+               onlyAsked(Cast);
+      if (isa_and_nonnull<ParenExpr>(Above))
+        return onlyAsked(Above);
+      const auto *Binary = dyn_cast_or_null<BinaryOperator>(Above);
+      return Binary && Binary->isComparisonOp();
+    });
+  }
+
+  /// Whether the member \p Member of an object, or one in it, is only read as a
+  /// value that leads to nothing: `if (_fRun.m_bDone)`. Through a pointer that is
+  /// read the function that is run can be set, so one is only compared or asked for
+  /// null (R305 (a)).
+  bool onlyRead(const MemberExpr *Member) const {
+    const Expr *Below = Member;
+    for (int Depth = 0; Depth < 16; ++Depth) {
+      const auto Parents = parentsOf(Context, *Below);
+      if (Parents.empty())
+        return false;
+      const Expr *Next = nullptr;
+      for (const DynTypedNode &Each : Parents) {
+        const auto *Above = Each.get<Expr>();
+        const auto *Cast = dyn_cast_or_null<ImplicitCastExpr>(Above);
+        if (Cast && Cast->getCastKind() == CK_LValueToRValue) {
+          if (!Cast->getType()->isArithmeticType() &&
+              !Cast->getType()->isEnumeralType() && !onlyAsked(Cast))
+            return false;
+          continue;
+        }
+        const auto *Inner = dyn_cast_or_null<MemberExpr>(Above);
+        const bool bPast =
+            isa_and_nonnull<ParenExpr>(Above) ||
+            (Inner && !Inner->isArrow() && isa<FieldDecl>(Inner->getMemberDecl()));
+        if (!bPast || (Next && Next != Above))
+          return false;
+        Next = Above;
+      }
+      if (!Next)
+        return true;
+      Below = Next;
+    }
+    return false;
+  }
+
   /// Of onlyRun: by its parent \p Above.
   bool onlyRunBy(const DeclRefExpr *Name, const Expr *Below, const Expr *Above,
                  int Depth) const {
@@ -3412,6 +3464,8 @@ struct CHolderWalk {
              onlyRun(Name, Cast, Depth + 1);
     }
     if (const auto *Member = dyn_cast<MemberExpr>(Above)) {
+      if (isa<FieldDecl>(Member->getMemberDecl()))
+        return !Member->isArrow() && onlyRead(Member);
       const auto *Method = dyn_cast<CXXMethodDecl>(Member->getMemberDecl());
       return Method && !Member->isArrow() &&
              (Method->isStatic() || Method->isConst() ||

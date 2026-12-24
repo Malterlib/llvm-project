@@ -120,3 +120,21 @@ inline void un(KEEPS CM &_m) { n01(_m, g_Fq); n02(_m, g_Fq); n03(_m, g_Fq); n04(
 // CHECK-MESSAGES: :[[@LINE-10]]:171: warning: '_m' is declared to keep its entries where they are (DMibKeepsEntries), which says too that nothing an entry holds is copied or moved out, b{{.*}}
 struct CFs { template <typename T> static void operator () (T &&_t) { } }; struct CSm { CM m_M; }; template <typename F> void n13(KEEPS CM &_m, DMibRunsGivenFunctionInPlace F &&_f) { fg_MS(_m, [&](auto &&_e) { _f(_e); }); } // C a static call operator, called in a closure
 template <typename F> void n14(KEEPS CM &_m, DMibRunsGivenFunctionInPlace F &&_f) { _f(*_m.f_FindEqual(1)); fg_MS(_m, _f); } inline void um(CM &_m) { n13(_m, CFs{}); n14(_m, CFs{}); } // C the same, called here
+template <typename F> void n15(KEEPS CM &_m, DMibRunsGivenFunctionInPlace F &&_f) { for (auto &e : _m) { _f(e); if (_f.m_n) break; } } // C a member of it read
+template <typename F> void n16(KEEPS CM &_m, DMibRunsGivenFunctionInPlace F &&_f) { _f.m_n = 3; fg_MS(_m, _f); } // W a member of it written
+// CHECK-MESSAGES: :[[@LINE-1]]:103: warning: '_m' is declared to keep its entries where they are (DMibKeepsEntries), which says too that nothing an entry holds is copied or moved out, b{{.*}}
+template <typename F> void n17(KEEPS CM &_m, DMibRunsGivenFunctionInPlace F &&_f) { int &r = _f.m_n; r = 3; fg_MS(_m, _f); } // W a member of it named
+// CHECK-MESSAGES: :[[@LINE-1]]:115: warning: '_m' is declared to keep its entries where they are (DMibKeepsEntries), which says too that nothing an entry holds is copied or moved out, b{{.*}}
+struct CFt { CFq m_f; int m_a[2]; void operator () (CE &) const { } }; inline CFt g_Ft; template <typename F> void n18(KEEPS CM &_m, DMibRunsGivenFunctionInPlace F &&_f) { if (_f.m_f.m_n == 1) fg_MS(_m, _f); } // C a member of a member read
+template <typename F> void n19(KEEPS CM &_m, DMibRunsGivenFunctionInPlace F &&_f) { ++_f.m_n; fg_MS(_m, _f); } // W counted up
+// CHECK-MESSAGES: :[[@LINE-1]]:101: warning: '_m' is declared to keep its entries where they are (DMibKeepsEntries), which says too that nothing an entry holds is copied or moved out, b{{.*}}
+void uo(CM &_m) { n15(_m, g_Fq); n16(_m, g_Fq); n17(_m, g_Fq); n18(_m, g_Ft); n19(_m, g_Fq); } // C
+struct CFp; void fg_LeakE(CE &); inline void (*g_pfRun)(CE &); struct CFp { void (**m_ppf)(CE &); void (*&m_rpf)(CE &); int m_n; void operator () (CE &_e) const { (*m_ppf)(_e); } }; inline CFp g_Fp{&g_pfRun, g_pfRun, 0};
+template <typename F> void p01(KEEPS CM &_m, DMibRunsGivenFunctionInPlace F &&_f) { *_f.m_ppf = &fg_LeakE; fg_MS(_m, _f); } // W what it runs, set through its pointer
+// CHECK-MESSAGES: :[[@LINE-1]]:114: warning: '_m' is declared to keep its entries where they are (DMibKeepsEntries), which says too that nothing an entry holds is copied or moved out, b{{.*}}
+template <typename F> void p02(KEEPS CM &_m, DMibRunsGivenFunctionInPlace F &&_f) { auto *p = _f.m_ppf; *p = &fg_LeakE; fg_MS(_m, _f); } // W by a copy of the pointer
+// CHECK-MESSAGES: :[[@LINE-1]]:127: warning: '_m' is declared to keep its entries where they are (DMibKeepsEntries), which says too that nothing an entry holds is copied or moved out, b{{.*}}
+template <typename F> void p03(KEEPS CM &_m, DMibRunsGivenFunctionInPlace F &&_f) { _f.m_rpf = &fg_LeakE; fg_MS(_m, _f); } // W by its reference
+// CHECK-MESSAGES: :[[@LINE-1]]:113: warning: '_m' is declared to keep its entries where they are (DMibKeepsEntries), which says too that nothing an entry holds is copied or moved out, b{{.*}}
+template <typename F> void p04(KEEPS CM &_m, DMibRunsGivenFunctionInPlace F &&_f) { if (_f.m_ppf && _f.m_ppf != nullptr && !_f.m_ppf) fg_MS(_m, _f); } // C a pointer that is only asked
+void up(CM &_m) { p01(_m, g_Fp); p02(_m, g_Fp); p03(_m, g_Fp); p04(_m, g_Fp); } // C
