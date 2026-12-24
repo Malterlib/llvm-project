@@ -89,3 +89,19 @@ void i1() { CArray G; CPlainO O; G.f_Add(&O); } // W
 void i2() { TCDeletes<CPlainO> G; CPlainO O; G.f_Add(&O); } // W
 // CHECK-MESSAGES: :[[@LINE-1]]:54: warning: 'O' ends with its scope, but what refers to it is kept here {{.*}}
 }
+
+// A pointer that is moved in a container: the member that the store names, also in an anonymous struct or union (R319), is of the
+// class that has a name around it.
+namespace NStepped {
+struct CO { int m_n = 0; }; struct CNamedS { struct CIn { CO const *m_p; int m_n; } m_I; ~CNamedS(); }; struct CPlainS { struct { CO const *m_p; int m_n; }; };
+struct CAnS { struct { CO const *m_p; int m_n; }; ~CAnS(); }; struct CAnU { union { CO const *m_p; long m_l; }; ~CAnU(); }; struct CAnN { union { struct { CO const *m_p; int m_n; }; long m_l; }; ~CAnN(); };
+void a1() { TCDec<CAnS> V; CO O; CAnS *p = &V.f_Get(); ++p; p->m_p = &O; } // W an anonymous struct
+// CHECK-MESSAGES: :[[@LINE-1]]:70: warning: 'O' ends with its scope, but what refers to it is kept here {{.*}}
+void a2() { TCDec<CAnU> V; CO O; CAnU *p = &V.f_Get(); ++p; p->m_p = &O; } // W an anonymous union
+// CHECK-MESSAGES: :[[@LINE-1]]:70: warning: 'O' ends with its scope, but what refers to it is kept here {{.*}}
+void a3() { TCDec<CAnN> V; CO O; CAnN *p = &V.f_Get(); ++p; p->m_p = &O; } // W a struct in a union
+// CHECK-MESSAGES: :[[@LINE-1]]:70: warning: 'O' ends with its scope, but what refers to it is kept here {{.*}}
+void a4() { TCDec<CNamedS> V; CO O; CNamedS *p = &V.f_Get(); ++p; p->m_I.m_p = &O; } // W a named struct
+// CHECK-MESSAGES: :[[@LINE-1]]:80: warning: 'O' ends with its scope, but what refers to it is kept here {{.*}}
+void a5() { TCDec<CPlainS> V; CO O; CPlainS *p = &V.f_Get(); ++p; p->m_p = &O; } // C nothing reads it at its end
+}

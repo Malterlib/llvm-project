@@ -11043,6 +11043,23 @@ static bool baseEndReads(const CXXRecordDecl *Class,
   return bReads;
 }
 
+/// The member of a named class that \p Field is, or is in: of one in an
+/// anonymous struct or union, that; null where it isn't told.
+static const FieldDecl *namedMember(const FieldDecl *Field) {
+  while (Field && Field->getParent()->isAnonymousStructOrUnion()) {
+    const RecordDecl *In = Field->getParent();
+    const auto *Around = dyn_cast<RecordDecl>(In->getDeclContext());
+    Field = nullptr;
+    if (Around)
+      for (const FieldDecl *Each : Around->fields())
+        if (const RecordDecl *Of = Each->getType()->getAsRecordDecl();
+            Each->isAnonymousStructOrUnion() && Of &&
+            Of->getCanonicalDecl() == In->getCanonicalDecl())
+          Field = Each;
+  }
+  return Field;
+}
+
 /// Whether the end of the part of an object that the first \p From steps of
 /// the path of the place \p Id lead to reads what \p Sought says is put at that
 /// place: of the classes on the way there one whose own end does (CClassEnd),
@@ -11062,6 +11079,7 @@ static bool endReadsPlace(const CFlowSolver &Solver, unsigned Id, size_t From,
   // The member below it, also through a step that isn't told, by a pointer that
   // is moved in a container.
   const FieldDecl *Reached = nullptr;
+  Written = namedMember(Written);
   if (Written && !Solver.place(Id).Path.empty() &&
       Solver.place(Id).Path.back().Kind == EStep::Any)
     if (const auto *In = dyn_cast<CXXRecordDecl>(Written->getParent());
