@@ -1814,7 +1814,10 @@ sets both, and another value put there after the removal that is set to null
 again before anything reads it doesn't matter. A test of the pointer for null
 settles its way, and so does one against the removed entry, unless the variable
 the entry is removed by is pointed elsewhere between the two, and the end of the
-object that holds the pointer. After the removal that holds of a test that only
+object that holds the pointer. Of a removal that is given several entries (by
+pointers, references or iterators) the test must be against each of them, by
+variables; of one that unlinks an entry (``DMibUnlinksEntry``) against that one,
+not the place it goes to. After the removal that holds of a test that only
 guards the clearing (``if (m_p) m_p = nullptr;``); any other test of the pointer
 there reads it (``bool b = m_p != nullptr;``). Else the removal is reported, naming the pointer.
 A removal in a closure that runs where it is called is judged by what lies
