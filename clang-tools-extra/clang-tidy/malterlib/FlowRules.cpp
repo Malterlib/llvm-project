@@ -2280,6 +2280,26 @@ private:
                               std::vector<unsigned>>,
                    llvm::DenseMap<const CInstruction *, uint8_t>>
       ClearingEffects[3];
+  /// Of localClearedOf, by the same and the variables of the removed entry that
+  /// a test of the pointer names: whether every way from the start of a block
+  /// (or, before the removal, from its end) settles the pointer, by the block
+  /// and what a way there depends on (its flags). Stored when a walk is over:
+  /// where it found nothing that reads or sets the pointer, of every block it
+  /// came to; else only of those on the way to what it found.
+  struct CClearingWays {
+    llvm::DenseMap<std::pair<unsigned, unsigned>, bool> Settled;
+  };
+  mutable std::map<std::tuple<const FieldDecl *, const FieldDecl *,
+                              std::vector<std::pair<unsigned, const void *>>,
+                              std::vector<unsigned>, std::vector<unsigned>>,
+                   CClearingWays>
+      ClearingWays;
+  /// Of the same, the locals that a test of the pointer compares it with.
+  mutable std::map<std::tuple<const FieldDecl *, const FieldDecl *,
+                              std::vector<std::pair<unsigned, const void *>>,
+                              std::vector<unsigned>>,
+                   llvm::DenseSet<unsigned>>
+      ClearingTests;
   /// Of each block, the edges into it that aren't exceptional: the block and
   /// the position among its successors.
   mutable std::optional<
@@ -24587,6 +24607,28 @@ bool CVerification::localClearedOf(
     }
     return -1;
   };
+  // The locals that the test \p Code ends in compares the pointer with, as
+  // SafeSuccessor reads it.
+  auto ComparedWith = [&](const CBlock &Code, llvm::DenseSet<unsigned> &Into) {
+    COperand Test = Code.Condition;
+    for (int Depth = 0; Depth < 6; ++Depth) {
+      const CInstruction *Made =
+          Test.Kind == EOperand::Register ? definition(Test) : nullptr;
+      if (!Made || Made->Op != EOp::Compute || Made->Operands.empty())
+        return;
+      const auto Kind = static_cast<ECompute>(Made->Kind);
+      if (Kind == ECompute::Not) {
+        Test = Made->Operands[0];
+        continue;
+      }
+      if ((Kind == ECompute::Equal || Kind == ECompute::NotEqual) &&
+          Made->Operands.size() == 2)
+        for (int Side = 0; Side < 2; ++Side)
+          if (const int Local = LocalOf(Made->Operands[Side]); Local >= 0)
+            Into.insert(static_cast<unsigned>(Local));
+      return;
+    }
+  };
   // What each instruction between is to the pointer: sets it to null; may
   // set it again or read it (a call, a construction, a suspension, code
   // that can't be told, a store into what isn't a local or into a variable
@@ -24835,52 +24877,102 @@ bool CVerification::localClearedOf(
             Edge.Kind != EEdge::Exception)
           (*EdgesInto)[Edge.Block].push_back({Other, k});
   }
+  // (A variable of the removed entry matters only where a test compares the
+  // pointer with it.)
+  if (!EntryPlaces.empty()) {
+    const auto [Tests, bNew] = ClearingTests.try_emplace(EffectKey);
+    if (bNew)
+      for (const CBlock &Code : IR.Blocks)
+        if (Code.Terminator == ETerminator::Branch)
+          ComparedWith(Code, Tests->second);
+    llvm::erase_if(EntryPlaces, [&](unsigned Local) {
+      return !Tests->second.contains(Local);
+    });
+    llvm::sort(EntryPlaces);
+    EntryPlaces.erase(llvm::unique(EntryPlaces), EntryPlaces.end());
+  }
+  auto &Settled =
+      ClearingWays[std::tuple_cat(
+                       EffectKey, std::tuple(std::vector<unsigned>(
+                                      EntryPlaces.begin(), EntryPlaces.end())))]
+          .Settled;
   auto EveryWay = [&](bool bAfter) {
-    // (Each with whether the removed entry's variable was pointed elsewhere on
-    // the way, SafeSuccessor, and whether a test of the pointer led there,
-    // OnlyNames.)
-    llvm::SmallVector<std::tuple<unsigned, int, bool, bool>, 16> Work;
+    // A block the walk comes to, by its start (backward its end), or first the
+    // removal itself: whether the removed entry's variable was pointed
+    // elsewhere on the way (SafeSuccessor), whether a test of the pointer led
+    // there (OnlyNames), and the one it was come from.
+    struct CVisit {
+      unsigned Block;
+      int From;
+      bool bMoved;
+      bool bTested;
+      int Parent;
+    };
+    llvm::SmallVector<CVisit, 16> Visits;
+    llvm::SmallVector<unsigned, 16> Work;
+    auto KeyOf = [&](unsigned At, bool bMoved, bool bTested) {
+      return std::pair<unsigned, unsigned>(
+          At, (bMoved ? 1u : 0u) | (bTested ? 2u : 0u) | (bAfter ? 4u : 0u));
+    };
     llvm::DenseSet<std::pair<unsigned, unsigned>> Seen;
+    // The pointer is read or set on the way through \p Visit.
+    auto Unsettled = [&](int Visit) {
+      for (; Visit > 0; Visit = Visits[Visit].Parent)
+        Settled[KeyOf(Visits[Visit].Block, Visits[Visit].bMoved,
+                      Visits[Visit].bTested)] = false;
+      return false;
+    };
+    // Whether the way from \p Parent into a block can still be settled.
+    auto Enter = [&](unsigned Into, bool bMoved, bool bTested, int Parent) {
+      const auto Key = KeyOf(Into, bMoved, bTested);
+      if (const auto Told = Settled.find(Key); Told != Settled.end())
+        return Told->second;
+      if (Seen.insert(Key).second) {
+        Work.push_back(Visits.size());
+        Visits.push_back({Into, -1, bMoved, bTested, Parent});
+      }
+      return true;
+    };
     auto MovesEntry = [&](const CInstruction &Each) {
       return Each.Op == EOp::Store && Each.Target.Kind == EOperand::Place &&
              llvm::is_contained(EntryPlaces, Each.Target.Id);
     };
-    Work.push_back({Block, static_cast<int>(Index), false, false});
+    Work.push_back(0);
+    Visits.push_back({Block, static_cast<int>(Index), false, false, -1});
     while (!Work.empty()) {
-      auto [At, From, bMoved, bTested] = Work.pop_back_val();
+      const int Visit = static_cast<int>(Work.pop_back_val());
+      auto [At, From, bMoved, bTested, Parent] = Visits[Visit];
       const auto &Code = IR.Blocks[At].Instructions;
       bool bDone = false;
       if (bAfter) {
-        for (size_t i = From + 1; i < Code.size(); ++i)
+        for (size_t i = From + 1; i < Code.size() && !EntryPlaces.empty(); ++i)
           bMoved |= MovesEntry(Code[i]);
-        const bool bTest = SafeSuccessor(IR.Blocks[At], bMoved) >= 0;
+        // (Past a test of the pointer, only the way on which it isn't
+        // null or the removed entry.)
+        const int Null = SafeSuccessor(IR.Blocks[At], bMoved);
+        const bool bTest = Null >= 0;
         for (size_t i = From + 1; i < Code.size() && !bDone; ++i)
           switch (EffectOf(Code[i], true, bTest)) {
           case EEffect::Clears:
             bDone = true;
             break;
           case EEffect::Disturbs:
-            return false;
+            return Unsettled(Visit);
           case EEffect::Neither:
             if (bTested && !OnlyNames(Code[i]))
-              return false;
+              return Unsettled(Visit);
             break;
           }
         if (bDone)
           continue;
         if (At == IR.Exit || At == IR.UnwindExit ||
             IR.Blocks[At].Successors.empty())
-          return false;
-        // (Past a test of the pointer, only the way on which it isn't
-        // null or the removed entry.)
-        const int Null = SafeSuccessor(IR.Blocks[At], bMoved);
+          return Unsettled(Visit);
         for (size_t k = 0; k < IR.Blocks[At].Successors.size(); ++k) {
           const CEdge &Edge = IR.Blocks[At].Successors[k];
           if (static_cast<int>(k) != Null && Edge.Kind != EEdge::Exception &&
-              Seen.insert({Edge.Block, (bMoved ? 1u : 0u) |
-                                           (bTested || Null >= 0 ? 2u : 0u)})
-                  .second)
-            Work.push_back({Edge.Block, -1, bMoved, bTested || Null >= 0});
+              !Enter(Edge.Block, bMoved, bTested || bTest, Visit))
+            return Unsettled(Visit);
         }
       } else {
         for (int i = (From < 0 ? static_cast<int>(Code.size()) : From) - 1;
@@ -24891,7 +24983,7 @@ bool CVerification::localClearedOf(
             bDone = true;
             break;
           case EEffect::Disturbs:
-            return false;
+            return Unsettled(Visit);
           case EEffect::Neither:
             break;
           }
@@ -24899,21 +24991,19 @@ bool CVerification::localClearedOf(
         if (bDone)
           continue;
         if (At == IR.Entry)
-          return false;
+          return Unsettled(Visit);
         // (From a test of the pointer, the way on which it is null or isn't
         // the removed entry needs nothing more.)
-        bool bAny = false;
-        for (const auto &[Other, k] : (*EdgesInto)[At]) {
-          bAny = true;
-          if (SafeSuccessor(IR.Blocks[Other], bMoved) == static_cast<int>(k))
-            continue;
-          if (Seen.insert({Other, bMoved ? 1u : 0u}).second)
-            Work.push_back({Other, -1, bMoved, false});
-        }
-        if (!bAny)
-          return false;
+        if ((*EdgesInto)[At].empty())
+          return Unsettled(Visit);
+        for (const auto &[Other, k] : (*EdgesInto)[At])
+          if (SafeSuccessor(IR.Blocks[Other], bMoved) != static_cast<int>(k) &&
+              !Enter(Other, bMoved, false, Visit))
+            return Unsettled(Visit);
       }
     }
+    for (const CVisit &Each : llvm::drop_begin(Visits))
+      Settled[KeyOf(Each.Block, Each.bMoved, Each.bTested)] = true;
     return true;
   };
   // (\p bBefore false: the event sets the pointer itself, a clearing before
