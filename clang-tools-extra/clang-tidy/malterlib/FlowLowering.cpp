@@ -12534,18 +12534,31 @@ static bool copiedResultStays(const CallExpr *Call, const Expr *Given,
 /// no later.
 static bool resultLocalStays(const VarDecl *Local, const Expr *Since,
                              ASTContext &Context) {
+  if (resultLeftByCopy(Local, Since, Context))
+    return false;
   llvm::SmallVector<const VarDecl *, 2> Held{Local};
+  // (Of each, the one of the first copies that it is a copy of. What leaves by
+  // that one is asked at any time, so it is the same for every result that is
+  // put into Local before it is copied: asked once.)
+  llvm::SmallVector<const VarDecl *, 2> CopyOf{nullptr};
   for (unsigned i = 0; i < Held.size(); ++i) {
     llvm::SmallVector<const VarDecl *, 2> CopiedInto;
     if (!holderStaysLocal(Held[i], Context, EHolds::OfResult,
-                          i == 0 ? Since : nullptr, &CopiedInto))
+                          i == 0 ? Since : nullptr, &CopiedInto)) {
+      if (CopyOf[i])
+        resultLeavesByCopy(Local, CopyOf[i], Context);
       return false;
+    }
     for (const VarDecl *Each : CopiedInto) {
       if (llvm::is_contained(Held, Each))
         continue;
-      if (!endsBeforeOfResult(Each, Local, Context))
+      const VarDecl *First = CopyOf[i] ? CopyOf[i] : Each;
+      if (!endsBeforeOfResult(Each, Local, Context)) {
+        resultLeavesByCopy(Local, First, Context);
         return false;
+      }
       Held.push_back(Each);
+      CopyOf.push_back(First);
     }
   }
   return true;

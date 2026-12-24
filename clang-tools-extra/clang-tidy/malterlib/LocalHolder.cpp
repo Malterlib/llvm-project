@@ -109,17 +109,27 @@ struct CLocalHolders {
   llvm::DenseSet<
       std::pair<std::pair<const DeclRefExpr *, const VarDecl *>, unsigned>>
       HarmlessOfResult[2];
-  /// Of the locals that hold a result: the names that only copy it into other
-  /// locals (CHolderWalk::CopiedInto), by the holder and what the name is, with
-  /// those locals.
+  /// The names that only copy what the holder has into other locals
+  /// (CHolderWalk::CopiedInto), by the holder and what the name is, with those
+  /// locals, by EHolds: of a local that holds a result, and of any other where
+  /// the copy is a result's (DMibResultHoldsCopyOfArgument).
   llvm::DenseMap<
       std::pair<std::pair<const DeclRefExpr *, const VarDecl *>, unsigned>,
       llvm::SmallVector<const VarDecl *, 1>>
-      CopiesOfResult;
+      CopiesOfResult[HoldsCount];
+  /// Of a holder all of whose names are remembered so, or as Harmless, at least
+  /// one of them as a copy: those locals, whatever the order is (by EHolds).
+  llvm::DenseMap<std::pair<const VarDecl *, unsigned>,
+                 llvm::SmallVector<const VarDecl *, 2>>
+      CopiesOfHolder[HoldsCount];
   /// And a name by which it leaves such a local, whatever else is asked: only
   /// the order counts (CHolderWalk::beforeGiven).
   llvm::DenseMap<std::pair<const VarDecl *, unsigned>, const DeclRefExpr *>
       LeavesOfResult;
+  /// Of a result's local, a name that copies it into another that lets it leave
+  /// or that ends later (resultLeavesByCopy). Not of the same local asked as a
+  /// copy of another one: what ends later is told against that one then.
+  llvm::DenseMap<const VarDecl *, const DeclRefExpr *> LeavesByCopy;
   /// Of the locals asked, whether nothing but its initializer gives it what it
   /// holds (CEndsFirst::unchanged).
   llvm::DenseMap<const VarDecl *, bool> Unchanged;
@@ -750,6 +760,9 @@ struct CHolderWalk {
   /// Whether the name that is asked copies what the holder has into other
   /// locals, and which (CLocalHolders::CopiesOfResult).
   bool bCopiesHere = false;
+  /// Whether it was given to a parameter declared
+  /// DMibResultHoldsCopyOfArgument on the way.
+  bool bIntoResult = false;
   llvm::SmallVector<const VarDecl *, 1> CopiesHere;
   /// Holder is no holder but what the content of a result refers to
   /// (resultContentStays): it is followed like any local when it is given the
@@ -955,9 +968,9 @@ struct CHolderWalk {
     // (Of a local that is given a result, those from where it is given first:
     // what leaves there answers it, and what is before counts for nothing.)
     const llvm::ArrayRef<const DeclRefExpr *> Names = It->second;
-    const bool bResultLocal = Holds == EHolds::OfResult && CopiedInto &&
-                              Variable == Holder && !bReferred && !CopyOf &&
-                              !KeepsOf && !Linked;
+    const bool bHolderAlone = CopiedInto && Variable == Holder && !bReferred &&
+                              !CopyOf && !KeepsOf && !Linked;
+    const bool bResultLocal = Holds == EHolds::OfResult && bHolderAlone;
     const std::pair<const VarDecl *, unsigned> OfHolder{
         Holder, static_cast<unsigned>(What)};
     if (bResultLocal) {
@@ -968,6 +981,22 @@ struct CHolderWalk {
         return false;
       }
     }
+    const auto CopyInto = [&](llvm::ArrayRef<const VarDecl *> Copies) {
+      for (const VarDecl *Each : Copies)
+        if (!llvm::is_contained(*CopiedInto, Each))
+          CopiedInto->push_back(Each);
+    };
+    if (bHolderAlone && !bResultLocal) {
+      const auto &Copies = bodyCache<CLocalHolders>(Context)
+                               .CopiesOfHolder[static_cast<unsigned>(Holds)];
+      if (const auto At = Copies.find(OfHolder); At != Copies.end()) {
+        bConditional = true;
+        CopyInto(At->second);
+        return true;
+      }
+    }
+    size_t nRemembered = 0;
+    llvm::SmallVector<const VarDecl *, 2> Remembered;
     size_t iFirst = 0;
     if (Holds == EHolds::OfResult && Since && CopiedInto && Variable == Holder) {
       const SourceManager &SM = Context.getSourceManager();
@@ -989,13 +1018,16 @@ struct CHolderWalk {
                                            .HarmlessOfResult[bReferred ? 1 : 0]
                                            .contains(OfResult))
         return true;
-      if (bResultLocal) {
-        const auto &Copies = bodyCache<CLocalHolders>(Context).CopiesOfResult;
+      if (bHolderAlone) {
+        const auto &Copies = bodyCache<CLocalHolders>(Context)
+                                 .CopiesOfResult[static_cast<unsigned>(Holds)];
         if (const auto At = Copies.find(OfResult); At != Copies.end()) {
           bConditional = true;
+          CopyInto(At->second);
+          ++nRemembered;
           for (const VarDecl *Each : At->second)
-            if (!llvm::is_contained(*CopiedInto, Each))
-              CopiedInto->push_back(Each);
+            if (!llvm::is_contained(Remembered, Each))
+              Remembered.push_back(Each);
           return true;
         }
       }
@@ -1010,8 +1042,10 @@ struct CHolderWalk {
         return false;
       const unsigned iHolds = static_cast<unsigned>(Holds);
       if (bOwnName && !KeepsOf &&
-          bodyCache<CLocalHolders>(Context).Harmless[iHolds].contains(Name))
+          bodyCache<CLocalHolders>(Context).Harmless[iHolds].contains(Name)) {
+        ++nRemembered;
         return true;
+      }
       if (bOwnName && !CopiedInto && !KeepsOf &&
           bodyCache<CLocalHolders>(Context).OverOnly[iHolds].contains(Name)) {
         bConditional = true;
@@ -1022,9 +1056,11 @@ struct CHolderWalk {
       llvm::SmallVector<const VarDecl *, 1> OuterCopies;
       std::swap(OuterCopies, CopiesHere);
       const bool bOuterCopies = std::exchange(bCopiesHere, false);
+      const bool bOuterIntoResult = std::exchange(bIntoResult, false);
       const llvm::scope_exit Restore([&] {
         std::swap(OuterCopies, CopiesHere);
         bCopiesHere = bOuterCopies;
+        bIntoResult = bOuterIntoResult;
       });
       // (A name of a reference or pointer to the holder: the object it
       // refers to; the pointer variable itself, whose value is the address.)
@@ -1042,10 +1078,10 @@ struct CHolderWalk {
           bodyCache<CLocalHolders>(Context)
               .HarmlessOfResult[bReferred ? 1 : 0]
               .insert(OfResult);
-        if (bResultLocal && bCopiesHere && !bConditional &&
+        if (bHolderAlone && bCopiesHere && !bConditional &&
             PointsToKeeper.size() == nPointing)
-          bodyCache<CLocalHolders>(Context).CopiesOfResult[OfResult] =
-              CopiesHere;
+          bodyCache<CLocalHolders>(Context)
+              .CopiesOfResult[iHolds][OfResult] = CopiesHere;
         bConditional |= bCopiesHere;
         // (What is asked of a container isn't told of any holder.)
         if (bOwnName && !bConditional && !Linked && !KeepsOf)
@@ -1074,8 +1110,14 @@ struct CHolderWalk {
         CopiedInto->truncate(nCopied);
       return true;
     };
-    return llvm::all_of(Names.drop_front(iFirst), Stay) &&
-           llvm::all_of(Names.take_front(iFirst), Stay);
+    const bool bStays = llvm::all_of(Names.drop_front(iFirst), Stay) &&
+                        llvm::all_of(Names.take_front(iFirst), Stay);
+    // (Each answered by what doesn't depend on the order, nor on this walk.)
+    if (bStays && bHolderAlone && !bResultLocal && !Remembered.empty() &&
+        nRemembered == Names.size())
+      bodyCache<CLocalHolders>(Context)
+          .CopiesOfHolder[static_cast<unsigned>(Holds)][OfHolder] = Remembered;
+    return bStays;
   }
 
   /// Whether \p E can be evaluated more than once for one holder: it is in a
@@ -1243,8 +1285,8 @@ struct CHolderWalk {
         for (const VarDecl *Each : Locals)
           if (Each != Holder && !llvm::is_contained(*CopiedInto, Each))
             CopiedInto->push_back(Each);
-        // (Of a result's local the copies themselves are remembered.)
-        if (Holds == EHolds::OfResult && Parameters.empty()) {
+        // (Of a result the copies themselves are remembered.)
+        if ((Holds == EHolds::OfResult || bIntoResult) && Parameters.empty()) {
           bConditional = bOuterConditional;
           bCopiesHere = true;
           for (const VarDecl *Each : Locals)
@@ -2912,9 +2954,11 @@ struct CHolderWalk {
     if (!bObject && Holds != EHolds::Ownership &&
         resultHoldsCopyOfParameter(Callee, iOperand - Offset) &&
         !resultDesignatesParameter(Callee, iOperand - Offset) &&
-        !keepsValueOf(Callee, iOperand - Offset))
+        !keepsValueOf(Callee, iOperand - Offset)) {
+      bIntoResult = true;
       return !carries(Made->getType()) || stays(Made, EWhat::Content) ||
              (sharesNothing(Parameter.getNonReferenceType(), Context) && over());
+    }
     // Kept by the object it is called on; by nothing but the call of a free
     // function (what it gives ends with the expression, or it leaves).
     // (Of an owner a share: R197.)
@@ -6738,6 +6782,39 @@ bool resultContentStays(const CallExpr *Call, const VarDecl *Referred,
   Walk.bReferred = true;
   Walk.nBudget = CHolderWalk::allowedSteps(Walk.Function, Context);
   return Walk.stays(Call, CHolderWalk::EWhat::Content) || Walk.gaveUp();
+}
+
+void resultLeavesByCopy(const VarDecl *Holder, const VarDecl *Copied,
+                        ASTContext &Context) {
+  const auto pNames = namesAround(Holder, Context);
+  if (!pNames)
+    return;
+  const auto It = pNames->find(Holder);
+  if (It == pNames->end())
+    return;
+  auto &Known = bodyCache<CLocalHolders>(Context);
+  constexpr auto What = static_cast<unsigned>(CHolderWalk::EWhat::Object);
+  const auto &Copies =
+      Known.CopiesOfResult[static_cast<unsigned>(EHolds::OfResult)];
+  for (const DeclRefExpr *Name : llvm::reverse(It->second))
+    if (const auto At = Copies.find({{Name, Holder}, What});
+        At != Copies.end() && llvm::is_contained(At->second, Copied)) {
+      Known.LeavesByCopy[Holder] = Name;
+      return;
+    }
+}
+
+bool resultLeftByCopy(const VarDecl *Holder, const Expr *Since,
+                      ASTContext &Context) {
+  const auto &Known = bodyCache<CLocalHolders>(Context).LeavesByCopy;
+  const auto It = Known.find(Holder);
+  if (It == Known.end())
+    return false;
+  const DeclRefExpr *Name = It->second;
+  // (One that stays by all that is done with it, its copies too, is asked no
+  // further: holderStaysLocal.)
+  return !holderStaysLocal(Holder, Context, EHolds::OfResult) &&
+         (!Since || givenReaches(Since, Name, Holder, Context));
 }
 
 bool holderStaysLocal(const VarDecl *Holder, ASTContext &Context,

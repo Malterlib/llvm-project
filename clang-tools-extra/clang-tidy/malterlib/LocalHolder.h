@@ -55,6 +55,17 @@ bool holderStaysLocal(const VarDecl *Holder, ASTContext &Context,
                       llvm::SmallVectorImpl<const VarDecl *> *CopiedInto =
                           nullptr);
 
+/// Remembers that what the local \p Holder holds of a result (EHolds::OfResult)
+/// leaves by its copy in \p Copied, one of the locals that the last question gave
+/// back (CopiedInto): \p Copied, or one that it is copied into, lets it leave at
+/// some time or ends after \p Holder.
+void resultLeavesByCopy(const VarDecl *Holder, const VarDecl *Copied,
+                        ASTContext &Context);
+/// Whether what \p Holder is given at \p Since (null: at any time) is known to
+/// leave so: a name that makes such a copy is reached from there.
+bool resultLeftByCopy(const VarDecl *Holder, const Expr *Since,
+                      ASTContext &Context);
+
 /// holderStaysLocal (EHolds::Kept) of a container whose elements can refer to
 /// each other or to another container's: the address of a part of it that is put
 /// into a part of it, or into a local that stays by the same question, stays as

@@ -224,4 +224,10 @@ void j10() { L_; CP w; w = cp(CLO); g_P = w; w = cp(CLO); w.m_f(); } // W out be
 // CHECK-MESSAGES: :[[@LINE-1]]:31: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a{{.*}}
 // CHECK-MESSAGES: :[[@LINE-2]]:43: warning: 'L' ends with its scope, but what is kept here refers to it (given to a parameter declared DMibKeepsArgument, {{.*}}
 // CHECK-MESSAGES: :[[@LINE-3]]:53: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a{{.*}}
+void j11() { L_; CP w, v; w = v = cp([] { }); v = w; v = cp(CLO); w = cp(CLO); } // C copied into each other, the second also asked as a copy of the first; the first closure is right too: not yet
+// CHECK-MESSAGES: :[[@LINE-1]]:61: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a{{.*}}
+void j12() { L_; CP w, v, u; v = w = cp(CLO); u = v; v = w = cp(CLO); v.m_f(); u.m_f(); } // C a copy of a copy
+void j13() { L_; CP w, v, u; v = w = cp(CLO); u = v; v = w = cp(CLO); g_f = u.m_f; } // W a copy of a copy, a member out
+// CHECK-MESSAGES: :[[@LINE-1]]:41: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a{{.*}}
+// CHECK-MESSAGES: :[[@LINE-2]]:65: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a{{.*}}
 }
