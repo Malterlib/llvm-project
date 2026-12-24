@@ -1672,6 +1672,13 @@ in its full expression, or by a guard, in a function that runs to completion; a
 join by another way can't be told, and needs ``DMibUnverified`` with the reason
 beside it. A member function declared so isn't held to it yet.
 
+.. example-before
+   using CKey = int;
+   struct CItem { int m_nCount; int *m_pOwner; };
+   extern CKey Key;
+   extern int g_nTotal;
+   extern CItem g_Last;
+
 .. code-block:: c++
 
   void fg_Count(DMibKeepsEntries TCMap<CKey, CItem> &_Items)
