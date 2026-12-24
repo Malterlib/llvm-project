@@ -120,3 +120,12 @@ void a50(CM &m, MK q) { CD L; (m.*(fg_B() ? q : q))(L); } // W
 void a52(void (^b)(KEEP CD const &)) { CD L; b(L); } // C a block: its body is judged
 void a53(PK p, PN q) { CD L; auto r = q; r = p; r(L); } // C r isn't declared: not told here
 void a54(CM &m, MK q) { CM M; static CD s; (M.*q)(s); } // C the object is given to no parameter
+using P0 = void (*)(CD const &, CD const &); using PA = void (*)(DMibKeepsArgument CD const &, CD const &); using PB = void (*)(CD const &, DMibKeepsArgument CD const &);
+inline PA g_pa; inline P0 g_n0; P0 fg_M(DMibReturnsPart() P0 a = fg_B() ? (P0)g_pa : g_n0); inline CD g_c2;
+void c1() { CD L; static_cast<PB>(fg_M())(g_c2, L); } // W one of the two declares nothing: what it is cast to is asked
+// CHECK-MESSAGES: :[[@LINE-1]]:49: warning: 'L' ends with its scope, but what is kept here refers to it (given to a parameter declared DMibKeepsArgument, or an object that keeps it); keep there only what outlives what keeps it
+void c2() { CD L; static_cast<PB>(fg_M())(L, g_c2); } // W the other declares it
+// CHECK-MESSAGES: :[[@LINE-1]]:43: warning: 'L' ends with its scope, but what is kept here refers to it (given to a parameter declared DMibKeepsArgument, or an object that keeps it); keep there only what outlives what keeps it
+void c3() { auto q = fg_B() ? (P0)g_pa : g_n0; CD L; static_cast<PB>(q)(g_c2, L); } // W
+// CHECK-MESSAGES: :[[@LINE-1]]:79: warning: 'L' ends with its scope, but what is kept here refers to it (given to a parameter declared DMibKeepsArgument, or an object that keeps it); keep there only what outlives what keeps it
+void c4() { CD L; static_cast<PB>(g_pa)(g_c2, L); } // C it is declared so

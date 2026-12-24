@@ -239,6 +239,9 @@ struct CCalled {
   /// which is reported there (checkLostAtConversion; of DMibStaticStorage the
   /// formation of the pointer), so that nothing is judged by it here.
   bool bFunction = false;
+  /// One of the pointers declares nothing: what it is cast to further out can
+  /// say it.
+  bool bUndeclared = false;
 
   void add(CParameters Parameters) {
     if (!Parameters.empty() &&
@@ -320,6 +323,8 @@ static const CCalled &calledBy(const ValueDecl *Declared, ASTContext &Context) {
       calledBy(Named, TypeLoc(), Context, Into);
       Into.bFunction = false;
     }
+    if (!Into.declares())
+      Into.bUndeclared = true;
   });
 }
 
@@ -341,6 +346,7 @@ static void calledBy(const Expr *E, TypeLoc Cast, ASTContext &Context,
     Own.add(writtenParameters(TypeLoc(), E->getType()));
     if (!Own.declares() && Cast)
       Own.add(writtenParameters(Cast, QualType()));
+    Into.bUndeclared |= !Own.declares();
     Into.add(Own);
   };
   // (A default, which is written once and used in many places.)
@@ -349,7 +355,7 @@ static void calledBy(const Expr *E, TypeLoc Cast, ASTContext &Context,
         &CCalledOf::Defaults, Of, Context, [&](CCalled &Into) {
           calledBy(Default, TypeLoc(), Context, Into);
         });
-    if (!Told.declares())
+    if (Told.bUndeclared)
       ByType();
     Into.add(Told);
   };
@@ -362,7 +368,7 @@ static void calledBy(const Expr *E, TypeLoc Cast, ASTContext &Context,
         calledBy(isa<DeclRefExpr>(E) ? cast<DeclRefExpr>(E)->getDecl()
                                      : cast<MemberExpr>(E)->getMemberDecl(),
                  Context);
-    if (!Of.declares())
+    if (Of.bUndeclared)
       ByType();
     return Into.add(Of);
   }
@@ -548,7 +554,7 @@ static void calledBy(const Expr *E, TypeLoc Cast, ASTContext &Context,
              isMoveOrForwardFunction(identifierTextOf(Callee))))
           calledBy(Call->getArg(i), Cast, Context, Given);
       Into.add(Given);
-      if (Given.declares())
+      if (Given.declares() && !Given.bUndeclared)
         return;
     }
     const FunctionTypeLoc Written =
