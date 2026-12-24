@@ -9132,14 +9132,16 @@ static CWayToPlace wayThroughLocal(const VarDecl *Local, ASTContext &Context,
     llvm::SmallVector<const Expr *, 4> Work(Each.Values);
     while (Way.bByResult && !Work.empty() && !Way.bHeldLeaves) {
       const Expr *Value = Work.pop_back_val();
-      if (Value->getType()->isPointerType()) {
+      // (Or what a member that is a reference is bound to.)
+      const bool bPlace = Value->isGLValue();
+      if (Value->getType()->isPointerType() || bPlace) {
         bool bUntold = false;
         bool bNone = false;
-        Way.bHeldLeaves = partOfLeaving(Value, /*bPlace=*/false, Context,
-                                        bUntold, /*bWhole=*/false, &bNone);
+        Way.bHeldLeaves = partOfLeaving(Value, bPlace, Context, bUntold,
+                                        /*bWhole=*/false, &bNone);
         if (!Way.bHeldLeaves && !Way.bWholeLeaves)
-          Way.bWholeLeaves = partOfLeaving(Value, /*bPlace=*/false, Context,
-                                           bUntold, /*bWhole=*/true);
+          Way.bWholeLeaves = partOfLeaving(Value, bPlace, Context, bUntold,
+                                           /*bWhole=*/true);
         // (Read out of another local, that one's way tells it.)
         // (And that it is of nothing isn't so of a closure's result.)
         unsigned None = ~0u;
@@ -9646,6 +9648,18 @@ static CWayToPlace wayToPlace(llvm::ArrayRef<const Expr *> From,
         const auto *Of = dyn_cast_or_null<VarDecl>(Binding->getDecomposedDecl());
         if (!Of || !Of->getInit())
           continue;
+        // (Of a member that is a reference, or what a `get` gives: what that
+        // refers to, not a part of the object.)
+        const VarDecl *Given = Binding->getHoldingVar();
+        const auto *Bound = dyn_cast_or_null<MemberExpr>(
+            Binding->getBinding() ? Binding->getBinding()->IgnoreParenImpCasts()
+                                  : nullptr);
+        if ((Given && Given->getInit()) ||
+            (Bound && Bound->getMemberDecl()->getType()->isReferenceType())) {
+          Work.push_back(
+              {Given ? Given->getInit() : Of->getInit(), nReads, bNumbers});
+          continue;
+        }
         Work.push_back({Of->getInit(), nReads, bNumbers});
         Way.bHeld = true;
         bool bUntold = false;
@@ -9682,6 +9696,243 @@ static CWayToPlace wayToPlace(llvm::ArrayRef<const Expr *> From,
   return Way;
 }
 
+namespace {
+/// Where a store puts what it stores.
+struct CStoredPlace {
+  enum class EPlace : uint8_t {
+    /// Into the place that Expression names, or that it points to.
+    Named,
+    PointedTo,
+    /// Into an object of the function's own: a local, a temporary, what `new`
+    /// allocates, a parameter.
+    Own,
+    /// It can't be told: somewhere that Expression names.
+    Untold,
+  };
+  EPlace Place;
+  const Stmt *Expression = nullptr;
+};
+} // namespace
+
+/// Where the object is that \p Value initializes or is a part of the initializer
+/// of: what a placement `new` around it is given, else one of the function's own.
+static CStoredPlace placeOfMade(const Expr *Value, ASTContext &Context) {
+  const Stmt *Each = Value;
+  for (int Depth = 0; Each && Depth < 256; ++Depth) {
+    if (const auto *New = dyn_cast<CXXNewExpr>(Each)) {
+      // (One that is given no pointer, `new (std::nothrow) T`, makes new storage.
+      // An operator that is written gives storage by what it is given.)
+      if (New->getNumPlacementArgs() == 1 && New->getOperatorNew() &&
+          New->getOperatorNew()->isReservedGlobalPlacementOperator())
+        return {CStoredPlace::EPlace::PointedTo, New->getPlacementArg(0)};
+      const bool bGiven =
+          llvm::any_of(New->placement_arguments(), [](const Expr *Given) {
+            const auto *Class = Given->getType()->getAsCXXRecordDecl();
+            return !Given->getType()->isArithmeticType() &&
+                   !(Class && Class->hasDefinition() && Class->isEmpty());
+          });
+      return {bGiven ? CStoredPlace::EPlace::Untold : CStoredPlace::EPlace::Own,
+              New};
+    }
+    const auto Parents = parentsOf(Context, *Each);
+    const auto *Above = Parents.empty() ? nullptr : Parents[0].get<Expr>();
+    // (An operand of something else: of an object that is made for that.)
+    if (!Above || isa<CallExpr, BinaryOperator, UnaryOperator, LambdaExpr,
+                      MemberExpr, ArraySubscriptExpr>(Above))
+      break;
+    if (const auto *New = dyn_cast<CXXNewExpr>(Above);
+        New && New->getInitializer() != Each &&
+        New->getConstructExpr() != Each)
+      break;
+    Each = Above;
+  }
+  return {CStoredPlace::EPlace::Own};
+}
+
+/// Where the store \p Source, the statement it is of, puts what it stores: for
+/// every kind of statement and expression that clang has.
+static CStoredPlace storedPlace(const Stmt *Source, ASTContext &Context) {
+  using EPlace = CStoredPlace::EPlace;
+  switch (Source->getStmtClass()) {
+  // Into the left side; also `+=`.
+  case Stmt::BinaryOperatorClass:
+  case Stmt::CompoundAssignOperatorClass: {
+    const auto *Binary = cast<BinaryOperator>(Source);
+    if (Binary->isAssignmentOp())
+      return {EPlace::Named, Binary->getLHS()};
+    return placeOfMade(Binary, Context);
+  }
+  // `++`, `--`: into the operand.
+  case Stmt::UnaryOperatorClass: {
+    const auto *Unary = cast<UnaryOperator>(Source);
+    if (Unary->isIncrementDecrementOp())
+      return {EPlace::Named, Unary->getSubExpr()};
+    return placeOfMade(Unary, Context);
+  }
+  // Where a placement `new` is told to.
+  case Stmt::CXXNewExprClass:
+  // An object that is made, a part of it, what it is made of: where that is.
+  case Stmt::InitListExprClass:
+  case Stmt::CXXConstructExprClass:
+  case Stmt::CXXTemporaryObjectExprClass:
+  case Stmt::CXXParenListInitExprClass:
+  case Stmt::CXXInheritedCtorInitExprClass:
+  case Stmt::CXXStdInitializerListExprClass:
+  case Stmt::CompoundLiteralExprClass:
+  case Stmt::DesignatedInitExprClass:
+  case Stmt::DesignatedInitUpdateExprClass:
+  case Stmt::ParenListExprClass:
+  case Stmt::ParenExprClass:
+  case Stmt::ConstantExprClass:
+  case Stmt::ExprWithCleanupsClass:
+  case Stmt::MaterializeTemporaryExprClass:
+  case Stmt::CXXBindTemporaryExprClass:
+  case Stmt::SubstNonTypeTemplateParmExprClass:
+  case Stmt::OpaqueValueExprClass:
+  case Stmt::CXXDefaultArgExprClass:
+  case Stmt::CXXDefaultInitExprClass:
+  case Stmt::ConditionalOperatorClass:
+  case Stmt::BinaryConditionalOperatorClass:
+  case Stmt::ArrayInitLoopExprClass:
+  case Stmt::ArrayInitIndexExprClass:
+  case Stmt::ImplicitCastExprClass:
+  case Stmt::CStyleCastExprClass:
+  case Stmt::CXXFunctionalCastExprClass:
+  case Stmt::CXXStaticCastExprClass:
+  case Stmt::CXXConstCastExprClass:
+  case Stmt::CXXReinterpretCastExprClass:
+  case Stmt::CXXDynamicCastExprClass:
+  case Stmt::CXXAddrspaceCastExprClass:
+  case Stmt::BuiltinBitCastExprClass:
+  case Stmt::DeclRefExprClass:
+  case Stmt::MemberExprClass:
+  case Stmt::ArraySubscriptExprClass:
+  case Stmt::CXXThisExprClass:
+  case Stmt::LambdaExprClass:
+  case Stmt::IntegerLiteralClass:
+  case Stmt::CharacterLiteralClass:
+  case Stmt::FloatingLiteralClass:
+  case Stmt::FixedPointLiteralClass:
+  case Stmt::ImaginaryLiteralClass:
+  case Stmt::StringLiteralClass:
+  case Stmt::PredefinedExprClass:
+  case Stmt::SourceLocExprClass:
+  case Stmt::EmbedExprClass:
+  case Stmt::CXXBoolLiteralExprClass:
+  case Stmt::CXXNullPtrLiteralExprClass:
+  case Stmt::GNUNullExprClass:
+  case Stmt::ImplicitValueInitExprClass:
+  case Stmt::CXXScalarValueInitExprClass:
+  case Stmt::NoInitExprClass:
+  case Stmt::UnaryExprOrTypeTraitExprClass:
+  case Stmt::OffsetOfExprClass:
+  case Stmt::TypeTraitExprClass:
+  case Stmt::ArrayTypeTraitExprClass:
+  case Stmt::ExpressionTraitExprClass:
+  case Stmt::ConceptSpecializationExprClass:
+  case Stmt::RequiresExprClass:
+  case Stmt::CXXNoexceptExprClass:
+  case Stmt::SizeOfPackExprClass:
+  case Stmt::CXXTypeidExprClass:
+  case Stmt::CXXUuidofExprClass:
+    return placeOfMade(cast<Expr>(Source), Context);
+  // A value that a function gives is stored as any other. A builtin function
+  // stores into what it is given.
+  case Stmt::CallExprClass:
+  case Stmt::CXXMemberCallExprClass:
+  case Stmt::CXXOperatorCallExprClass:
+  case Stmt::UserDefinedLiteralClass: {
+    const auto *Callee = cast<CallExpr>(Source)->getDirectCallee();
+    if (Callee && Callee->getBuiltinID() != 0)
+      return {EPlace::Untold, Source};
+    return placeOfMade(cast<Expr>(Source), Context);
+  }
+  // Something is stored there that can't be told.
+  case Stmt::StmtExprClass:
+  case Stmt::CoawaitExprClass:
+  case Stmt::CoyieldExprClass:
+  case Stmt::DependentCoawaitExprClass:
+  case Stmt::CXXThrowExprClass:
+  case Stmt::CXXDeleteExprClass:
+  case Stmt::CXXPseudoDestructorExprClass:
+  case Stmt::CXXRewrittenBinaryOperatorClass:
+  case Stmt::CXXReflectExprClass:
+  case Stmt::CXXExpansionSelectExprClass:
+  case Stmt::BlockExprClass:
+  case Stmt::VAArgExprClass:
+  case Stmt::AtomicExprClass:
+  case Stmt::AddrLabelExprClass:
+  case Stmt::ChooseExprClass:
+  case Stmt::GenericSelectionExprClass:
+  case Stmt::PseudoObjectExprClass:
+  case Stmt::ShuffleVectorExprClass:
+  case Stmt::ConvertVectorExprClass:
+  case Stmt::ExtVectorElementExprClass:
+  case Stmt::MatrixSubscriptExprClass:
+  case Stmt::MatrixSingleSubscriptExprClass:
+  case Stmt::MatrixElementExprClass:
+  case Stmt::AsTypeExprClass:
+  case Stmt::HLSLOutArgExprClass:
+  case Stmt::SYCLUniqueStableNameExprClass:
+  case Stmt::CUDAKernelCallExprClass:
+  case Stmt::MSPropertyRefExprClass:
+  case Stmt::MSPropertySubscriptExprClass:
+  case Stmt::ArraySectionExprClass:
+  case Stmt::OMPArrayShapingExprClass:
+  case Stmt::OMPIteratorExprClass:
+  case Stmt::OpenACCAsteriskSizeExprClass:
+  case Stmt::ObjCStringLiteralClass:
+  case Stmt::ObjCBoxedExprClass:
+  case Stmt::ObjCArrayLiteralClass:
+  case Stmt::ObjCDictionaryLiteralClass:
+  case Stmt::ObjCEncodeExprClass:
+  case Stmt::ObjCSelectorExprClass:
+  case Stmt::ObjCProtocolExprClass:
+  case Stmt::ObjCIvarRefExprClass:
+  case Stmt::ObjCPropertyRefExprClass:
+  case Stmt::ObjCSubscriptRefExprClass:
+  case Stmt::ObjCMessageExprClass:
+  case Stmt::ObjCIsaExprClass:
+  case Stmt::ObjCIndirectCopyRestoreExprClass:
+  case Stmt::ObjCBoolLiteralExprClass:
+  case Stmt::ObjCAvailabilityCheckExprClass:
+  case Stmt::ObjCBridgedCastExprClass:
+  case Stmt::RecoveryExprClass:
+  case Stmt::PackExpansionExprClass:
+  case Stmt::PackIndexingExprClass:
+  case Stmt::CXXFoldExprClass:
+  case Stmt::FunctionParmPackExprClass:
+  case Stmt::SubstNonTypeTemplateParmPackExprClass:
+  case Stmt::UnresolvedLookupExprClass:
+  case Stmt::UnresolvedMemberExprClass:
+  case Stmt::DependentScopeDeclRefExprClass:
+  case Stmt::CXXDependentScopeMemberExprClass:
+  case Stmt::CXXUnresolvedConstructExprClass:
+    return {EPlace::Untold, Source};
+  // A local, what is returned, the variable of a loop.
+  case Stmt::DeclStmtClass:
+  case Stmt::ReturnStmtClass:
+  case Stmt::CoreturnStmtClass:
+  case Stmt::CoroutineBodyStmtClass:
+  case Stmt::CXXForRangeStmtClass:
+  case Stmt::CXXCatchStmtClass:
+    return {EPlace::Own};
+  case Stmt::NoStmtClass:
+#define ABSTRACT_STMT(Type)
+#define EXPR(Type, Base)
+#define DECLSTMT(Type, Base)
+#define RETURNSTMT(Type, Base)
+#define CORETURNSTMT(Type, Base)
+#define COROUTINEBODYSTMT(Type, Base)
+#define CXXFORRANGESTMT(Type, Base)
+#define CXXCATCHSTMT(Type, Base)
+#define STMT(Type, Base) case Stmt::Type##Class:
+#include "clang/AST/StmtNodes.inc"
+    return {EPlace::Untold, Source};
+  }
+  llvm_unreachable("a statement of a kind clang doesn't have");
+}
+
 /// Whether \p Store puts something into a part that a function gives of a local
 /// container, which a closure's result names, and the container doesn't stay
 /// here: the solve knows that local, but not what goes on with the part. The
@@ -9695,14 +9946,29 @@ static CWayToPlace wayToPlace(llvm::ArrayRef<const Expr *> From,
 /// when the container is named itself.
 static bool keptInLeavingElement(const CInstruction &Store,
                                  ASTContext &Context) {
-  const auto *Assign = dyn_cast_or_null<BinaryOperator>(Store.Source);
-  if (!Assign || Assign->getOpcode() != BO_Assign)
+  if (!Store.Source)
     return false;
-  const Expr *Object = Assign->getLHS();
+  const CStoredPlace Stored = storedPlace(Store.Source, Context);
+  if (Stored.Place == CStoredPlace::EPlace::Own)
+    return false;
+  const auto *Object = dyn_cast_or_null<Expr>(Stored.Expression);
+  if (!Object)
+    return false;
+  if (Stored.Place == CStoredPlace::EPlace::Untold) {
+    // (Into any of what it names.)
+    unsigned None = ~0u;
+    llvm::SmallVector<const Expr *, 4> Named;
+    for (const Stmt *Child : Object->children())
+      if (const auto *Part = dyn_cast_or_null<Expr>(Child))
+        Named.push_back(Part);
+    const CWayToPlace Way = wayToPlace(Named, Context, None);
+    return Way.bByResult || Way.bUntold;
+  }
+  const bool bPlace = Stored.Place == CStoredPlace::EPlace::Named;
   // (A variable by its own name is no part of anything: not all that it can
   // hold is looked through for each store into it.)
   if (const auto *Name = dyn_cast<DeclRefExpr>(Object->IgnoreParens());
-      Name && isa<VarDecl>(Name->getDecl()) &&
+      bPlace && Name && isa<VarDecl>(Name->getDecl()) &&
       !Name->getDecl()->getType()->isReferenceType())
     return false;
   unsigned Lowest = ~0u;
@@ -9714,8 +9980,8 @@ static bool keptInLeavingElement(const CInstruction &Store,
   bool bUntold = false;
   bool bNone = false;
   // (The way has a closure's result: that it is of nothing can't be so.)
-  return partOfLeaving(Object, /*bPlace=*/true, Context, bUntold,
-                       /*bWhole=*/false, &bNone) ||
+  return partOfLeaving(Object, bPlace, Context, bUntold, /*bWhole=*/false,
+                       &bNone) ||
          ((bUntold || bNone) && (!Way.bHeld || Way.bHeldLeaves || Way.bWholeLeaves));
 }
 
@@ -9742,6 +10008,14 @@ void CVerification::makerVariablesKept(const CInstruction &Instruction,
       iOperand < Instruction.OperandSources.size()
           ? dyn_cast_or_null<Expr>(Instruction.OperandSources[iOperand])
           : nullptr;
+  // (What `new` stores into a place it is given is its initializer.)
+  if (const auto *New = dyn_cast_or_null<CXXNewExpr>(Instruction.Source);
+      New && !Given && bStored && iOperand == 0) {
+    Given = New->getInitializer();
+    if (const auto *List = dyn_cast_or_null<ParenListExpr>(Given);
+        List && List->getNumExprs() == 1)
+      Given = List->getExpr(0);
+  }
   // Whether it is a view: a pointer, an lvalue bound to a reference, or an
   // object made here that holds some (viewsMadeIn).
   llvm::SmallVector<CView, 2> Views;

@@ -26,6 +26,8 @@ CNodeS *fg_Pt(DMibReturnsPart() CNodeS &_n); CNodeS *fg_PtU(CNodeS &_n);
 struct CPtrsS { CPtrsS(); CPtrsS(CPtrsS const &); ~CPtrsS(); void f_Insert(DMibKeepsArgument CNodeS *_p); void f_Put(CNodeS *_p); DMibReturnsPart() CNodeS *&operator [] (int _i); CNodeS **m_p; }; struct CArr { CNodeS *m_a[2]; }; struct CTwoS { CNodeS *m_pA; CNodeS *m_pB; };
 void fg_UndN(CNodesS &_n); void fg_UndB(CNodesS &_n) { g_NS = _n; } void fg_UndCB(CNodesS const &_n) { g_NS = _n; } void fg_UndR(CNodesS &_n) { _n.f_Find(0)->m_nCount = 1; } int fg_SumS(CNodesS const &_n); void fg_UndP(CNodesS *_p) { g_NS = *_p; } void fg_ChangeS(CNodeS &_n); struct CTaker { void f_Take(CNodesS &_n); void f_Read(CNodesS const &_n) const; };
 CNodesS &fg_SameD(DMibReturnsPart() CNodesS &_n); int fg_SumD(DMibNotGivenBack CNodesS const &_n);
+void *operator new(__SIZE_TYPE__, void *_p) noexcept; void *operator new[](__SIZE_TYPE__, void *_p) noexcept; struct CRefS { CNodeS &m_r; }; struct CRefN { CNodeS &m_r; int m_n; };
+struct CTakes { CTakes(CNodesS const &_n); int m_n; }; struct CTakesD { CTakesD(DMibNotGivenBack CNodesS const &_n); int m_n; }; void fg_Converts(CTakes _t); bool operator == (CNodesS const &_a, CNodesS const &_b); struct CSame { int m_n; bool operator == (CSame const &) const = default; };
 // By each kind of expression: an object that is made there, a member that is named by a pointer, what a way can not be followed through.
 void n001() { CNodesS H; CNodesS R; CNodesS O; auto l = [&]() -> CNodesS & { return H; }; CArr{{&((void)0, l)()[0], nullptr}}.m_a[0]->m_pParent = &R[0]; g_NS = H; } // W temporary
 // CHECK-MESSAGES: :[[@LINE-1]]:147: warning: 'R' ends with its scope, but what a call gives back of it by its declaration (a parameter decla{{.*}}
@@ -233,3 +235,36 @@ void n112() { CNodesS H; CNodesS R; auto g = [&]() -> CNodesS * { return &H; }; 
 // CHECK-MESSAGES: :[[@LINE-1]]:125: warning: 'R' ends with its scope, but what a call gives back of it by its declaration (a parameter decla{{.*}}
 void n113() { CNodesS H; CNodesS R; auto g = [&](int i) -> CNodeS & { return H[i]; }; if (&g != nullptr) fg_Nop(); g(1).m_pParent = &R[0]; fg_ChangeS(H[0]); } // known, right but reported (a word on the parameter ends it, DMibNotGivenBack): given to a function that declares nothing: the closure tested
 // CHECK-MESSAGES: :[[@LINE-1]]:133: warning: 'R' ends with its scope, but what a call gives back of it by its declaration (a parameter decla{{.*}}
+void n114() { CNodesS H; CNodesS R; auto l = [&]() -> CNodesS & { return H; }; new (&((void)0, l)()[0].m_pParent) CNodeS *(&R[0]); g_NS = H; } // W made by new at the place
+// CHECK-MESSAGES: :[[@LINE-1]]:80: warning: 'R' ends with its scope, but what a call gives back of it by its declaration (a parameter decla{{.*}}
+void n115() { CNodesS H; CNodesS R; auto l = [&]() -> CNodesS & { return H; }; new (&((void)0, l)()[0]) CNodeS{&R[0]}; g_NS = H; } // W an element made by new
+// CHECK-MESSAGES: :[[@LINE-1]]:112: warning: 'R' ends with its scope, but what a call gives back of it by its declaration (a parameter decla{{.*}}
+void n116() { CNodesS H; CNodesS R; auto l = [&]() -> CNodesS & { return H; }; new (&((void)0, l)()[0].m_In) CNodeS::CIn{&R[0]}; g_NS = H; } // W an inner object made by new
+// CHECK-MESSAGES: :[[@LINE-1]]:122: warning: 'R' ends with its scope, but what a call gives back of it by its declaration (a parameter decla{{.*}}
+void n117() { CNodesS H; CNodesS R; auto l = [&]() -> CNodesS & { return H; }; new (&((void)0, l)()[0].m_a) (CNodeS *[2]){&R[0], nullptr}; g_NS = H; } // W an array made by new
+// CHECK-MESSAGES: :[[@LINE-1]]:123: warning: 'R' ends with its scope, but what a call gives back of it by its declaration (a parameter decla{{.*}}
+void n118() { CNodesS H; CNodesS R; auto l = [&]() -> CNodesS & { return H; }; auto **f = &((void)0, l)()[0].m_pParent; new (f) CNodeS *(&R[0]); g_NS = H; } // W made by new where a pointer leads
+// CHECK-MESSAGES: :[[@LINE-1]]:121: warning: 'R' ends with its scope, but what a call gives back of it by its declaration (a parameter decla{{.*}}
+void n119() { CNodesS H; CNodesS R; auto l = [&]() -> CNodesS & { return H; }; new (fg_B() ? &((void)0, l)()[0].m_pParent : &R[1].m_pParent) CNodeS *(&R[0]); g_NS = H; } // W made by new in one of two places
+// CHECK-MESSAGES: :[[@LINE-1]]:80: warning: 'R' ends with its scope, but what a call gives back of it by its declaration (a parameter decla{{.*}}
+void n120() { CNodesS H; CNodesS R; auto l = [&]() -> CNodesS & { return H; }; CRefS v{((void)0, l)()[0]}; auto &[r] = v; r.m_pParent = &R[0]; g_NS = H; } // W a binding to a reference member
+// CHECK-MESSAGES: :[[@LINE-1]]:137: warning: 'R' ends with its scope, but what a call gives back of it by its declaration (a parameter decla{{.*}}
+void n121() { CNodesS H; CNodesS R; auto l = [&]() -> CNodesS & { return H; }; CRefN v{((void)0, l)()[0], 1}; auto [r, n] = v; r.m_pParent = &R[0]; g_NS = H; } // W the same by copy
+// CHECK-MESSAGES: :[[@LINE-1]]:142: warning: 'R' ends with its scope, but what a call gives back of it by its declaration (a parameter decla{{.*}}
+void n122() { CNodesS H; CNodesS R; auto l = [&]() -> CNodesS & { return H; }; CRefS v{((void)0, l)()[0]}; auto &[r] = v; new (&r.m_pParent) CNodeS *(&R[0]); g_NS = H; } // W and made by new there
+// CHECK-MESSAGES: :[[@LINE-1]]:123: warning: 'R' ends with its scope, but what a call gives back of it by its declaration (a parameter decla{{.*}}
+void n123() { CNodesS H; CNodesS R; auto l = [&]() -> CNodesS & { return H; }; ((void)0, l)()[0].m_pParent = &R[0]; CTakes T(H); (void)T; } // W given to a constructor
+// CHECK-MESSAGES: :[[@LINE-1]]:110: warning: 'R' ends with its scope, but what a call gives back of it by its declaration (a parameter decla{{.*}}
+void n124() { CNodesS H; CNodesS R; auto l = [&]() -> CNodesS & { return H; }; ((void)0, l)()[0].m_pParent = &R[0]; new CTakes(H); } // W to one by new
+// CHECK-MESSAGES: :[[@LINE-1]]:110: warning: 'R' ends with its scope, but what a call gives back of it by its declaration (a parameter decla{{.*}}
+void n125() { CNodesS H; CNodesS R; auto l = [&]() -> CNodesS & { return H; }; ((void)0, l)()[0].m_pParent = &R[0]; fg_Converts(H); } // W to one by a conversion
+// CHECK-MESSAGES: :[[@LINE-1]]:110: warning: 'R' ends with its scope, but what a call gives back of it by its declaration (a parameter decla{{.*}}
+void n126() { CNodesS H; CNodesS R; auto l = [&]() -> CNodesS & { return H; }; ((void)0, l)()[0].m_pParent = &R[0]; (void)(H == R); } // W to an operator that is written
+// CHECK-MESSAGES: :[[@LINE-1]]:110: warning: 'R' ends with its scope, but what a call gives back of it by its declaration (a parameter decla{{.*}}
+void n127() { CNodesS H; CNodesS R; auto l = [&]() -> CNodesS & { return H; }; ((void)0, l)()[0].m_pParent = &R[0]; CTakesD T(H); (void)T; } // C to a constructor that declares it
+void n128() { CNodesS H; CNodesS R; auto l = [&]() -> CNodesS & { return H; }; new (&((void)0, l)()[0].m_pParent) CNodeS *(nullptr); g_NS = H; } // C null made by new
+void n129() { CNodesS H; CNodesS R; auto l = [&]() -> CNodesS & { return H; }; (void)&((void)0, l)()[0]; alignas(CNodeS) char b[sizeof(CNodeS)]; auto *p = new (b) CNodeS{&R[0]}; (void)p->m_nCount; } // C an object of its own storage
+void n130() { CNodesS H; CNodesS R; auto l = [&]() -> CNodesS & { return H; }; new (&((void)0, l)()[0].m_pParent) CNodeS *(&R[0]); } // known, right but reported: made by new at the place, stays
+// CHECK-MESSAGES: :[[@LINE-1]]:80: warning: 'R' ends with its scope, but what a call gives back of it by its declaration (a parameter decla{{.*}}
+void n131() { CNodesS H; CNodesS R; auto l = [&]() -> CNodesS & { return H; }; CRefS v{((void)0, l)()[0]}; auto &[r] = v; r.m_pParent = &R[0]; } // known, right but reported: a binding to a reference member, stays
+// CHECK-MESSAGES: :[[@LINE-1]]:137: warning: 'R' ends with its scope, but what a call gives back of it by its declaration (a parameter decla{{.*}}

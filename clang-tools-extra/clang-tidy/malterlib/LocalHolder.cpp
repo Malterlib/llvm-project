@@ -1850,7 +1850,11 @@ struct CHolderWalk {
     if (Parameter->isReferenceType() && localKeepsParameter(Callee, iParameter))
       return EGiven::CalledOn;
     if (bConst)
-      return comparison(Callee) ? EGiven::Compared : EGiven::ToConst;
+      // (An operator that is written is a function as any other: its name says
+      // nothing of what it does. Asked where such a one takes what it is given.)
+      return comparison(Callee) && !(bUntoldLeaves && Callee->isUserProvided())
+                 ? EGiven::Compared
+                 : EGiven::ToConst;
     if (const auto *Call = dyn_cast<CallExpr>(Made);
         Call && swappedArguments(Call).first &&
         carries(swappedArguments(Call).first->getType()) &&
@@ -2352,8 +2356,9 @@ struct CHolderWalk {
         break;
       case EGiven::ToConst:
         if (!nothingGiven(Parameter, What) &&
-            !lentStays(Construct, Callee, ParameterOf, Operands, iOperand,
-                       Offset))
+            (takenAway(Callee, iOperand - Offset) ||
+             !lentStays(Construct, Callee, ParameterOf, Operands, iOperand,
+                        Offset)))
           return false;
         break;
       case EGiven::Changeable:
