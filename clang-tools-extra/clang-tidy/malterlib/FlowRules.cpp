@@ -2263,6 +2263,18 @@ private:
                       llvm::SmallVector<unsigned, 4> Slots,
                       const FieldDecl *Member, const FieldDecl *Pointer,
                       bool bBefore = true) const;
+  /// Of localClearedOf, by the local and the collection's class: whether an
+  /// iterator that it holds can lead only to the collection (LedOnlyTo).
+  mutable llvm::DenseMap<std::pair<unsigned, const CXXRecordDecl *>, bool>
+      LedOnlyToCollection;
+  /// The instructions that name each local or temporary, or a part of it, by
+  /// its declaration or expression (CPlace::anchorKey), but for its end.
+  mutable std::optional<
+      llvm::DenseMap<const void *, llvm::SmallVector<const CInstruction *, 4>>>
+      LocalNamedBy;
+  /// The ones it holds for, in the order they were asked.
+  mutable llvm::SmallVector<std::pair<unsigned, const CXXRecordDecl *>, 4>
+      LedOnlyToAsked;
   /// The collection an entry, an iterator or a view \p View was taken from
   /// (its ELocalFrom), as a designation; \p ThisRoot: the place of the
   /// function's own `this` (ELocalFrom::This), or ~0u when there is none.
@@ -24090,39 +24102,197 @@ bool CVerification::localClearedOf(
                IsNullAt(Made->Operands[0], Depth + 1);
       };
   auto IsNull = [&](const COperand &Value) { return IsNullAt(Value, 0); };
+  // Whether \p Operand is the function's own local or temporary (not one
+  // the object is reached through).
+  auto OwnLocal = [&](const COperand &Operand) {
+    return (Operand.Kind == EOperand::Place ||
+            Operand.Kind == EOperand::Object ||
+            Operand.Kind == EOperand::Address) &&
+           (Solver.place(Operand.Id).Root == ERoot::Local ||
+            Solver.place(Operand.Id).Root == ERoot::Temporary) &&
+           !llvm::is_contained(Slots, Operand.Id);
+  };
+  // Whether the iterator in the place \p Id, a local of the body, can lead only
+  // to the collection: LedOnlyTo below.
+  std::function<bool(unsigned)> LedOnlyTo;
   // Whether \p Each, a call of a function or a constructor of such an iterator,
-  // \p Callee, its arguments from the operand \p iFirst on, does only what the container's own code does by itself: each thing it is given is
-  // a number or null, the collection, an iterator of it, or a key, given by value
-  // or by reference to const, that can hold no reference to anything and that
-  // nothing can call. Anything else can lead to the pointer.
+  // \p Callee, its arguments from the operand \p iFirst on, does only what the
+  // container's own code does by itself: each thing it is given is a number or
+  // null, the collection, an iterator that leads only to it, or a key, given by
+  // value or by reference to const, that can hold no reference to anything and
+  // that nothing can call. Anything else can lead to the pointer.
   auto GivenOnlyItsOwn = [&](const CInstruction &Each,
                              const FunctionDecl *Callee, unsigned iFirst) {
-    return !Callee->isVariadic() &&
-           llvm::all_of(Callee->parameters(), [&](const ParmVarDecl *Parameter) {
-             const unsigned iOperand =
-                 iFirst + Parameter->getFunctionScopeIndex();
-             if (iOperand < Each.Operands.size() &&
-                 IsNull(Each.Operands[iOperand]))
-               return true;
-             const QualType Type = Parameter->getType();
-             const QualType Given = Type.getNonReferenceType();
-             if (Given->isNullPtrType())
-               return true;
-             if (Given->isArithmeticType() || Given->isEnumeralType())
-               // (By reference a character can be a byte of anything.)
-               return !Type->isReferenceType() ||
-                      (!Given->isAnyCharacterType() && !Given->isStdByteType());
-             const CXXRecordDecl *Class =
-                 (Given->isPointerType() ? Given->getPointeeType() : Given)
-                     ->getAsCXXRecordDecl();
-             if (OfMember(Class) || OfMemberIterator(Class))
-               return true;
-             return Class && !Given->isPointerType() &&
-                    (!Type->isReferenceType() ||
-                     (Type->isLValueReferenceType() &&
-                      Given.isConstQualified())) &&
-                    !callableObject(Given) && !canReferBack(Given, Context);
-           });
+    auto OnList = [&](const ParmVarDecl *Parameter) {
+      const unsigned iOperand = iFirst + Parameter->getFunctionScopeIndex();
+      if (iOperand >= Each.Operands.size())
+        return false;
+      const COperand &Operand = Each.Operands[iOperand];
+      if (IsNull(Operand))
+        return true;
+      const QualType Type = Parameter->getType();
+      const QualType Given = Type.getNonReferenceType();
+      if (Given->isNullPtrType())
+        return true;
+      // (By reference a character can be a byte of anything.)
+      if (Given->isArithmeticType() || Given->isEnumeralType())
+        return !Type->isReferenceType() ||
+               (!Given->isAnyCharacterType() && !Given->isStdByteType());
+      const CXXRecordDecl *Class =
+          (Given->isPointerType() ? Given->getPointeeType() : Given)
+              ->getAsCXXRecordDecl();
+      if (OfMember(Class))
+        return true;
+      if (OfMemberIterator(Class))
+        return OwnLocal(Operand) && LedOnlyTo(Operand.Id);
+      const bool bChangeable =
+          Type->isRValueReferenceType() ||
+          (Type->isLValueReferenceType() && !Given.isConstQualified());
+      return Class && !bChangeable && !Given->isPointerType() &&
+             !callableObject(Given) && !canReferBack(Given, Context);
+    };
+    return !Callee->isVariadic() && llvm::all_of(Callee->parameters(), OnList);
+  };
+  // It is made from the things that such a function can be given, by its
+  // constructor or by a function of the collection, and nothing in the body
+  // gives it anything else, wherever: a function of its own with something that
+  // isn't on that list, a store into it, its address, a reference that isn't to
+  // const. What isn't told so counts as given. (A parameter was made
+  // elsewhere.)
+  LedOnlyTo = [&](unsigned Id) {
+    const CPlace &Held = Solver.place(Id);
+    if ((Held.Root != ERoot::Local && Held.Root != ERoot::Temporary) ||
+        !Held.Path.empty() || !MemberClass)
+      return false;
+    // (Asked again while it is told, of two made of each other: yes.)
+    const std::pair<unsigned, const CXXRecordDecl *> Key{
+        Id, MemberClass->getCanonicalDecl()};
+    if (const auto [It, bNew] = LedOnlyToCollection.try_emplace(Key, true);
+        !bNew)
+      return It->second;
+    const size_t nAsked = LedOnlyToAsked.size();
+    LedOnlyToAsked.push_back(Key);
+    // (0: not of it; 1: the whole object; 2: a part of it.)
+    auto Names = [&](const COperand &Operand) {
+      if (Operand.Kind != EOperand::Place &&
+          Operand.Kind != EOperand::Address && Operand.Kind != EOperand::Object)
+        return 0;
+      const CPlace &Place = Solver.place(Operand.Id);
+      if (Place.Root != Held.Root || Place.anchorKey() != Held.anchorKey() ||
+          Place.Context != Held.Context)
+        return 0;
+      return Place.Path.empty() ? 1 : 2;
+    };
+    auto OwnFunction = [&](const FunctionDecl *Callee) {
+      const auto *Method = dyn_cast_or_null<CXXMethodDecl>(Callee);
+      return Method && (OfMember(Method->getParent()) ||
+                        OfMemberIterator(Method->getParent()));
+    };
+    auto Allowed = [&](const CInstruction &Each) {
+      const int Target = Names(Each.Target);
+      const auto *Callee = dyn_cast_or_null<FunctionDecl>(Each.Declaration);
+      const auto *Method = dyn_cast_or_null<CXXMethodDecl>(Callee);
+      const bool bObject = Each.Op == EOp::Call && Method &&
+                           Method->isImplicitObjectMemberFunction();
+      switch (Each.Op) {
+      case EOp::Decl:
+      case EOp::Ends:
+      case EOp::Unwound:
+      case EOp::EndLife:
+      case EOp::InitDone:
+      case EOp::Load:
+      case EOp::Compute:
+      case EOp::Point:
+        return true;
+      case EOp::Construct:
+      case EOp::Call: {
+        // (Made here, or a function of its own called on it.)
+        if (Target == 2)
+          return false;
+        if (Target == 1 ||
+            (bObject && !Each.Operands.empty() && Names(Each.Operands[0])))
+          if (!OwnFunction(Callee) ||
+              !GivenOnlyItsOwn(Each, Callee, bObject ? 1 : 0))
+            return false;
+        // (Given to something: by value or by reference to const.)
+        for (unsigned k = bObject ? 1 : 0; k < Each.Operands.size(); ++k) {
+          if (!Names(Each.Operands[k]))
+            continue;
+          const unsigned iParameter = k - (bObject ? 1 : 0);
+          if (!Callee || iParameter >= Callee->getNumParams())
+            return false;
+          const QualType Type = Callee->getParamDecl(iParameter)->getType();
+          if (Type->isPointerType() || Type->isRValueReferenceType() ||
+              (Type->isLValueReferenceType() &&
+               !Type.getNonReferenceType().isConstQualified()))
+            return false;
+        }
+        return true;
+      }
+      case EOp::Field:
+      case EOp::Base:
+      case EOp::Element:
+      case EOp::Deref:
+      case EOp::Addr:
+      case EOp::Store:
+      case EOp::Pointer:
+      case EOp::PtrAdd:
+      case EOp::Move:
+      case EOp::MkClosure:
+      case EOp::Suspend:
+      case EOp::Ret:
+      case EOp::Coret:
+      case EOp::RampRet:
+      case EOp::Throw:
+      case EOp::Param:
+      case EOp::CatchParam:
+      case EOp::FormFn:
+      case EOp::Default:
+      case EOp::Unknown:
+        return !Target && llvm::none_of(Each.Operands, Names);
+      }
+      return false;
+    };
+    if (!LocalNamedBy) {
+      LocalNamedBy.emplace();
+      for (const CBlock &Block : IR.Blocks)
+        for (const CInstruction &Each : Block.Instructions) {
+          // (Every local alive, at each call: nothing is given there.)
+          if (Each.Op == EOp::Unwound || Each.Op == EOp::Ends)
+            continue;
+          auto Note = [&](const COperand &Operand) {
+            if (Operand.Kind != EOperand::Place &&
+                Operand.Kind != EOperand::Address &&
+                Operand.Kind != EOperand::Object)
+              return;
+            const CPlace &Place = Solver.place(Operand.Id);
+            if (Place.Root != ERoot::Local && Place.Root != ERoot::Temporary)
+              return;
+            auto &Named = (*LocalNamedBy)[Place.anchorKey()];
+            if (Named.empty() || Named.back() != &Each)
+              Named.push_back(&Each);
+          };
+          Note(Each.Target);
+          llvm::for_each(Each.Operands, Note);
+        }
+    }
+    bool bMade = false;
+    const auto Named = LocalNamedBy->find(Held.anchorKey());
+    const bool bOnly =
+        Named != LocalNamedBy->end() &&
+        llvm::all_of(Named->second, [&](const CInstruction *Each) {
+          bMade |= Names(Each->Target) == 1 &&
+                   (Each->Op == EOp::Construct || Each->Op == EOp::Call);
+          return Allowed(*Each);
+        });
+    if (bOnly && bMade)
+      return true;
+    // (What was told meanwhile can rest on this one: asked again.)
+    for (size_t i = nAsked; i < LedOnlyToAsked.size(); ++i)
+      LedOnlyToCollection.erase(LedOnlyToAsked[i]);
+    LedOnlyToAsked.truncate(nAsked);
+    LedOnlyToCollection[Key] = false;
+    return false;
   };
   // The value of the pointer: a load of it, through conversions.
   std::function<bool(const COperand &, unsigned)> PointerValue =
@@ -24254,16 +24424,6 @@ bool CVerification::localClearedOf(
            (Field->getType()->isArithmeticType() ||
             Field->getType()->isEnumeralType());
   };
-  // Whether \p Operand is the function's own local or temporary (not one
-  // the object is reached through).
-  auto OwnLocal = [&](const COperand &Operand) {
-    return (Operand.Kind == EOperand::Place ||
-            Operand.Kind == EOperand::Object ||
-            Operand.Kind == EOperand::Address) &&
-           (Solver.place(Operand.Id).Root == ERoot::Local ||
-            Solver.place(Operand.Id).Root == ERoot::Temporary) &&
-           !llvm::is_contained(Slots, Operand.Id);
-  };
   // Whether \p Ended is the object holding the pointer or holds it: the
   // pointer ends with it, nothing can read it after.
   auto EndsPointer = [&](const COperand &Ended) {
@@ -24325,8 +24485,9 @@ bool CVerification::localClearedOf(
           return EEffect::Clears;
         if (End.Destructor &&
             !OfMemberClass(dyn_cast<CXXMethodDecl>(End.Destructor)) &&
-            !OfMemberIterator(
-                cast<CXXMethodDecl>(End.Destructor)->getParent()))
+            !(OfMemberIterator(
+                  cast<CXXMethodDecl>(End.Destructor)->getParent()) &&
+              OwnLocal(End.Object) && LedOnlyTo(End.Object.Id)))
           return EEffect::Disturbs;
       }
       return EEffect::Neither;
@@ -24348,7 +24509,8 @@ bool CVerification::localClearedOf(
       if (const auto *Method = dyn_cast_or_null<CXXMethodDecl>(Callee);
           Method && Method->isImplicitObjectMemberFunction() &&
           !Each.Operands.empty() && OwnLocal(Each.Operands[0]) &&
-          OfMemberIterator(Method->getParent()) && GivenOnlyItsOwn(Each, Method, 1))
+          OfMemberIterator(Method->getParent()) &&
+          LedOnlyTo(Each.Operands[0].Id) && GivenOnlyItsOwn(Each, Method, 1))
         return EEffect::Neither;
       return EEffect::Disturbs;
     }
