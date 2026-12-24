@@ -2459,7 +2459,10 @@ rules of the checks analyse such a function as they do without this rule.
    asked, not what is beside it: the key of a map, a text or a container of
    numbers next to the pointer. A pointer in a struct that writes no
    destructor, or in a container of pointers, is read by nothing at its end.
-   It is
+   Nor is one that is given another value before every way out of the function,
+   an exception's and a suspension's too, when only a test, a number read
+   through it or a call that just looks at it comes between: not a copy of the
+   holder or the pointer, nor another name of the holder. It is
    reported where it is put there (``m_fOnChange = [&r = m_Data] { ... };``
    with ``m_fOnChange`` declared before ``m_Data``), in a member function, a
    constructor's initializer or body, a default member initializer, and

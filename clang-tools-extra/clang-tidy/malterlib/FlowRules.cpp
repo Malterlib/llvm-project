@@ -3291,6 +3291,77 @@ public:
   /// (keptBy), also through what they hold of that storage (a function
   /// object's closure, its captures).
   CValue heldWithin(const CValue &Of, CState &S);
+  /// Whether on some way from the instruction the check is at to where what is
+  /// viewed ends, the local at \p Viewed, or, of a member of an object that
+  /// isn't the function's, to a way out of the function, also of an exception,
+  /// nothing takes what was put at \p Into out again: a store to the same place
+  /// or one it is a part of, or an assignment the compiler makes
+  /// (assignsAnew) or a function declared DMibReplacesHeldValue on such. Or
+  /// whether something before that can let the value go on, by a closed list
+  /// (7.5.2b): it may be loaded and used at once in a test, a comparison, for a
+  /// number read by it, or by a call that only looks at it. Also where another
+  /// name of the place is made anywhere in the function.
+  bool heldUntilEnd(const CValue &Into, unsigned Viewed);
+  /// Of the whole function, once: the static places each register names, by an
+  /// address or a step from one; and those that something keeps another name
+  /// of, with what they are a part of: a pointer, a reference, a closure that
+  /// isn't run where it is written, an object made with it.
+  struct COtherNames {
+    llvm::DenseMap<unsigned, llvm::SmallVector<unsigned, 1>> Of;
+    llvm::DenseSet<unsigned> Kept;
+    llvm::DenseSet<unsigned> Around;
+  };
+  const COtherNames &otherNames();
+  std::optional<COtherNames> OtherNames;
+  /// The registers whose value goes on (heldUntilEnd): stored, returned or
+  /// given to a call that doesn't only look at it, or what is made of it is.
+  const llvm::DenseSet<unsigned> &goingOn();
+  std::optional<llvm::DenseSet<unsigned>> GoingOn;
+  /// The results of loads that can refer to nothing.
+  llvm::DenseSet<unsigned> NumbersRead;
+  /// What is done with the places in one object or local, once for all that
+  /// heldUntilEnd is asked of in it.
+  struct CSetAgain {
+    enum class EUse : uint8_t {
+      /// Lets what is held there go on.
+      GoesOn,
+      /// Gives it another value.
+      Stored,
+      Replaced,
+      /// By an assignment the compiler makes for Class.
+      Assigned,
+    };
+    struct CUse {
+      CPosition At;
+      unsigned Place = 0;
+      EUse Kind = EUse::GoesOn;
+      const CXXRecordDecl *Class = nullptr;
+    };
+    /// What a use does with what is held at a place.
+    enum class EDone : uint8_t { Nothing, GoesOn, Taken };
+    /// The uses in the order of the code: of a block, of a place, and of what
+    /// is strictly in a place.
+    std::vector<llvm::SmallVector<CUse, 0>> InBlock;
+    llvm::DenseMap<unsigned, llvm::SmallVector<CUse, 1>> Of;
+    llvm::DenseMap<unsigned, llvm::SmallVector<CUse, 1>> Within;
+    /// Where the function, or the local, can be left, in the order of the code.
+    llvm::SmallVector<CPosition, 4> Left;
+    bool bLocal = false;
+    /// The places asked of, and of so many at a time, for each block, whether
+    /// from its start one is held until the end.
+    static constexpr unsigned AtOnce = 1024;
+    llvm::DenseMap<unsigned, unsigned> Asked;
+    std::vector<unsigned> Places;
+    struct CPart {
+      unsigned First = 0;
+      std::vector<llvm::BitVector> Held;
+    };
+    std::vector<CPart> Parts;
+  };
+  CSetAgain &setAgain(unsigned Root);
+  CSetAgain::EDone doneBy(const CSetAgain::CUse &Use, unsigned Held);
+  void solveSetAgain(CSetAgain &Again);
+  std::map<unsigned, CSetAgain> SetAgain;
   /// Of KeptConstParameters' local lifetime: where what is stored into (or
   /// kept by an object at) a place is held.
   struct CHolders {
@@ -10946,6 +11017,702 @@ CValue CVerification::heldWithin(const CValue &Of, CState &S) {
   return Out;
 }
 
+/// Whether an assignment the compiler makes for \p Class gives what is at \p
+/// Held another value, whose path from the step \p At is in the object
+/// assigned: the class of every member and base on the way there has such an
+/// assignment too, or one declared DMibReplacesHeldValue. What another one
+/// leaves there isn't known.
+static bool assignsAnew(const CXXRecordDecl *Class, const CPlace &Held,
+                        size_t At) {
+  // Whether each of a class's own is so; whether one is declared.
+  auto Assigns = [](const CXXRecordDecl *Of, bool &bDeclared) {
+    for (const CXXMethodDecl *Each : Of->methods())
+      if (Each->isUserProvided() && (Each->isCopyAssignmentOperator() ||
+                                     Each->isMoveAssignmentOperator())) {
+        if (!replacesHeldValueDeclared(Each))
+          return false;
+        bDeclared = true;
+      }
+    return true;
+  };
+  Class = Class ? Class->getDefinition() : nullptr;
+  for (bool bFirst = true;; bFirst = false) {
+    if (!Class)
+      return At >= Held.Path.size();
+    bool bDeclared = false;
+    if (!Assigns(Class, bDeclared))
+      return false;
+    if (bDeclared && !bFirst)
+      return true;
+    if (At >= Held.Path.size())
+      return true;
+    const auto *Field = dyn_cast_or_null<FieldDecl>(Held.Path[At].Declaration);
+    QualType Type;
+    if (Held.Path[At].Kind == EStep::Field && Field) {
+      // (A member a base declares can be named on the object.)
+      const auto *Parent = dyn_cast<CXXRecordDecl>(Field->getParent());
+      Parent = Parent ? Parent->getDefinition() : nullptr;
+      bool bBases = true;
+      if (Parent && Parent != Class)
+        Class->forallBases([&](const CXXRecordDecl *Base) {
+          Base = Base->getDefinition();
+          if (Base && (Base == Parent || Base->isDerivedFrom(Parent)))
+            bBases = Assigns(Base, bDeclared) && bBases;
+          return true;
+        });
+      if (!bBases)
+        return false;
+      Type = Field->getType();
+    } else if (Held.Path[At].Kind == EStep::Base) {
+      const auto *Base =
+          dyn_cast_or_null<CXXRecordDecl>(Held.Path[At].Declaration);
+      if (!Base)
+        return false;
+      Class = Base->getDefinition();
+      ++At;
+      continue;
+    } else
+      return false;
+    ++At;
+    Class = Type->getAsCXXRecordDecl();
+    Class = Class ? Class->getDefinition() : nullptr;
+  }
+}
+
+/// Whether a call \p Given only looks at what is given as its operand
+/// \p iOperand (7.5.2b): a function that is named, which takes it as a pointer
+/// or reference to const and keeps it by no declaration, gives nothing that can
+/// refer to anything, and is given nothing else that it could put it in.
+static bool onlyLooksAt(const CInstruction &Given, unsigned iOperand,
+                        const ASTContext &Context) {
+  const auto *Callee = dyn_cast_or_null<FunctionDecl>(Given.Declaration);
+  if (Given.Op != EOp::Call || !Callee || Callee->isVariadic() ||
+      (!Callee->getReturnType()->isVoidType() &&
+       canReferBack(Callee->getReturnType(), Context)))
+    return false;
+  auto Const = [&](QualType Pointee) {
+    return Pointee.isConstQualified() && !Pointee->isPointerType() &&
+           !canReferBack(Pointee, Context);
+  };
+  const auto *Method = dyn_cast<CXXMethodDecl>(Callee);
+  const unsigned Offset =
+      Method && Method->isImplicitObjectMemberFunction() ? 1 : 0;
+  if (Offset &&
+      (!Method->isConst() ||
+       canReferBack(Context.getCanonicalTagType(Method->getParent()), Context)))
+    return false;
+  if (Given.Operands.size() > Offset + Callee->getNumParams())
+    return false;
+  for (unsigned i = 0; i < Callee->getNumParams(); ++i) {
+    const QualType Type = Callee->getParamDecl(i)->getType();
+    if (keepsValueOf(Callee, i))
+      return false;
+    if (Type->isPointerType() || Type->isReferenceType()) {
+      if (!Const(Type->getPointeeType()))
+        return false;
+    } else if (!Type->isArithmeticType() && !Type->isEnumeralType())
+      return false;
+  }
+  return iOperand < Given.Operands.size();
+}
+
+const CVerification::COtherNames &CVerification::otherNames() {
+  if (OtherNames)
+    return *OtherNames;
+  OtherNames.emplace();
+  auto &Of = OtherNames->Of;
+  auto PlacesOf = [&](const COperand &Each) -> llvm::SmallVector<unsigned, 1> {
+    if (Each.Kind == EOperand::Place || Each.Kind == EOperand::Address ||
+        Each.Kind == EOperand::Object)
+      return {Each.Id};
+    if (Each.Kind == EOperand::Register)
+      return Of.lookup(Each.Id);
+    return {};
+  };
+  llvm::DenseSet<unsigned> InPlace;
+  for (const CBlock &Block : IR.Blocks)
+    for (const CInstruction &Each : Block.Instructions)
+      if (Each.Op == EOp::MkClosure && Each.Target.Kind == EOperand::Place &&
+          static_cast<EClosure>(Each.Kind) == EClosure::InPlace)
+        InPlace.insert(Each.Target.Id);
+  for (bool bChanged = true; bChanged;) {
+    bChanged = false;
+    for (const CBlock &Block : IR.Blocks)
+      for (const CInstruction &Each : Block.Instructions) {
+        if (!Each.Result)
+          continue;
+        auto Add = [&](const COperand &From) {
+          for (const unsigned Place : PlacesOf(From))
+            if (auto &Into = Of[Each.Result];
+                !llvm::is_contained(Into, Place)) {
+              Into.push_back(Place);
+              bChanged = true;
+            }
+        };
+        switch (Each.Op) {
+        case EOp::Field:
+        case EOp::Base:
+        case EOp::Element:
+        case EOp::Addr:
+        case EOp::Pointer:
+        case EOp::PtrAdd:
+        case EOp::Move:
+          Add(Each.Target);
+          llvm::for_each(Each.Operands, Add);
+          break;
+        // (What the address of a place leads to is it; what its value does
+        // isn't.)
+        case EOp::Deref:
+          for (const COperand &From : Each.Operands)
+            if (From.Kind != EOperand::Place)
+              Add(From);
+          break;
+        default:
+          break;
+        }
+      }
+  }
+  for (const CBlock &Block : IR.Blocks)
+    for (const CInstruction &Each : Block.Instructions) {
+      bool bKept = false;
+      const auto *Callee = dyn_cast_or_null<FunctionDecl>(Each.Declaration);
+      if (Each.Op == EOp::Store) {
+        const int Object = Each.Target.Kind == EOperand::Place
+                               ? Solver.parentOf(Each.Target.Id)
+                               : -1;
+        bKept = Object < 0 || !InPlace.contains(static_cast<unsigned>(Object));
+      } else if (Each.Op == EOp::Construct) {
+        const auto *Constructor = dyn_cast_or_null<CXXConstructorDecl>(Callee);
+        bKept = !Constructor || !Constructor->isCopyOrMoveConstructor();
+      } else if (Each.Op == EOp::Call && Callee)
+        for (unsigned i = 0; i < Callee->getNumParams() && !bKept; ++i)
+          bKept = keepsValueOf(Callee, i);
+      if (!bKept)
+        continue;
+      for (const COperand &Operand : Each.Operands)
+        if (Operand.Kind != EOperand::Place)
+          for (const unsigned Place : PlacesOf(Operand)) {
+            OtherNames->Kept.insert(Place);
+            for (int At = static_cast<int>(Place); At >= 0;
+                 At = Solver.parentOf(static_cast<unsigned>(At)))
+              OtherNames->Around.insert(static_cast<unsigned>(At));
+          }
+    }
+  return *OtherNames;
+}
+
+const llvm::DenseSet<unsigned> &CVerification::goingOn() {
+  if (GoingOn)
+    return *GoingOn;
+  GoingOn.emplace();
+  // Whether what is loaded from \p Of can refer to anything; true where its
+  // type isn't told: by the place, or the member that is read.
+  auto Refers = [&](const COperand &Of) {
+    QualType Type;
+    if (Of.Kind == EOperand::Place)
+      Type = Solver.placeType(Of.Id);
+    else if (const auto Defined = Definitions.find(Of.Id);
+             Of.Kind == EOperand::Register && Defined != Definitions.end() &&
+             Defined->second.size() == 1) {
+      const auto &[Block, Index] = Defined->second.front();
+      const CInstruction &Made = IR.Blocks[Block].Instructions[Index];
+      if (const auto *Field = dyn_cast_or_null<FieldDecl>(Made.Declaration);
+          Field && Made.Op == EOp::Field)
+        Type = Field->getType();
+    }
+    return Type.isNull() || canReferBack(Type.getNonReferenceType(), Context);
+  };
+  // Of a register, what is made of it.
+  llvm::DenseMap<unsigned, llvm::SmallVector<unsigned, 2>> MadeOf;
+  llvm::SmallVector<unsigned, 16> Work;
+  auto Goes = [&](const COperand &Each) {
+    if (Each.Kind == EOperand::Register && GoingOn->insert(Each.Id).second)
+      Work.push_back(Each.Id);
+  };
+  for (const CBlock &Block : IR.Blocks)
+    for (const CInstruction &Each : Block.Instructions) {
+      auto Makes = [&](const COperand &Of) {
+        if (Each.Result && Of.Kind == EOperand::Register)
+          MadeOf[Of.Id].push_back(Each.Result);
+      };
+      switch (Each.Op) {
+      case EOp::Load:
+        // (A number read by it, or beside it, is none of it.)
+        if (Refers(Each.Target))
+          Makes(Each.Target);
+        else if (Each.Result)
+          NumbersRead.insert(Each.Result);
+        break;
+      case EOp::Compute:
+        if (static_cast<ECompute>(Each.Kind) != ECompute::Other)
+          break;
+        [[fallthrough]];
+      case EOp::Field:
+      case EOp::Base:
+      case EOp::Element:
+      case EOp::Deref:
+      case EOp::Addr:
+      case EOp::Pointer:
+      case EOp::PtrAdd:
+      case EOp::Move:
+        Makes(Each.Target);
+        llvm::for_each(Each.Operands, Makes);
+        break;
+      case EOp::MkClosure:
+      case EOp::InitDone:
+      case EOp::Decl:
+      case EOp::Ends:
+      case EOp::Unwound:
+      case EOp::EndLife:
+      case EOp::Param:
+      case EOp::CatchParam:
+      case EOp::FormFn:
+      case EOp::Point:
+        break;
+      case EOp::Call:
+        for (unsigned i = 0; i < Each.Operands.size(); ++i)
+          if (Each.Operands[i].Kind == EOperand::Register &&
+              !onlyLooksAt(Each, i, Context))
+            Goes(Each.Operands[i]);
+        break;
+      case EOp::Store:
+      case EOp::Construct:
+      case EOp::Suspend:
+      case EOp::Ret:
+      case EOp::Coret:
+      case EOp::RampRet:
+      case EOp::Throw:
+      case EOp::Default:
+      case EOp::Unknown:
+        llvm::for_each(Each.Operands, Goes);
+        break;
+      }
+    }
+  llvm::DenseMap<unsigned, llvm::SmallVector<unsigned, 2>> MadeFrom;
+  for (const auto &[From, Results] : MadeOf)
+    for (const unsigned Result : Results)
+      MadeFrom[Result].push_back(From);
+  while (!Work.empty())
+    if (const auto Found = MadeFrom.find(Work.pop_back_val());
+        Found != MadeFrom.end())
+      for (const unsigned From : Found->second)
+        if (GoingOn->insert(From).second)
+          Work.push_back(From);
+  return *GoingOn;
+}
+
+CVerification::CSetAgain &CVerification::setAgain(unsigned Root) {
+  if (const auto Found = SetAgain.find(Root); Found != SetAgain.end())
+    return Found->second;
+  CSetAgain &Again = SetAgain[Root];
+  Again.bLocal = Solver.place(Root).Root == ERoot::Local;
+  Again.InBlock.resize(IR.Blocks.size());
+  const COtherNames &Names = otherNames();
+  const llvm::DenseSet<unsigned> &Going = goingOn();
+  auto RootOf = [&](unsigned Id) {
+    while (Solver.parentOf(Id) >= 0)
+      Id = static_cast<unsigned>(Solver.parentOf(Id));
+    return Id;
+  };
+  auto Ask = [&](unsigned Id) {
+    if (Again.Asked.try_emplace(Id, Again.Places.size()).second)
+      Again.Places.push_back(Id);
+  };
+  if (Again.bLocal) {
+    const auto Found = LeftAt.find(Root);
+    if (Found != LeftAt.end())
+      Again.Left.append(Found->second.begin(), Found->second.end());
+  }
+  for (unsigned Block = 0; Block < IR.Blocks.size(); ++Block) {
+    const CBlock &Made = IR.Blocks[Block];
+    for (unsigned Index = 0; Index < Made.Instructions.size(); ++Index) {
+      const CInstruction &Each = Made.Instructions[Index];
+      auto Add = [&](unsigned Id, CSetAgain::EUse Kind,
+                     const CXXRecordDecl *Class = nullptr) {
+        if (RootOf(Id) != Root)
+          return;
+        const CSetAgain::CUse Use{{Block, Index}, Id, Kind, Class};
+        Again.InBlock[Block].push_back(Use);
+        Again.Of[Id].push_back(Use);
+        for (int At = Solver.parentOf(Id); At >= 0;
+             At = Solver.parentOf(static_cast<unsigned>(At)))
+          Again.Within[static_cast<unsigned>(At)].push_back(Use);
+      };
+      auto GoesOn = [&](const COperand &Of) {
+        if (Of.Kind == EOperand::Place || Of.Kind == EOperand::Address ||
+            Of.Kind == EOperand::Object)
+          Add(Of.Id, CSetAgain::EUse::GoesOn);
+        else if (Of.Kind == EOperand::Register)
+          if (const auto Found = Names.Of.find(Of.Id); Found != Names.Of.end())
+            for (const unsigned Id : Found->second)
+              Add(Id, CSetAgain::EUse::GoesOn);
+      };
+      switch (Each.Op) {
+      case EOp::Load:
+        if (Each.Result && Going.contains(Each.Result) &&
+            !NumbersRead.contains(Each.Result))
+          GoesOn(Each.Target);
+        break;
+      case EOp::Store:
+        // (What is stored is asked of where it was loaded; another name of a
+        // place, by otherNames.)
+        if (Each.Target.Kind == EOperand::Place &&
+            RootOf(Each.Target.Id) == Root) {
+          Ask(Each.Target.Id);
+          Add(Each.Target.Id, CSetAgain::EUse::Stored);
+        }
+        break;
+      case EOp::Call: {
+        const auto *Method = dyn_cast_or_null<CXXMethodDecl>(Each.Declaration);
+        if (Method && Method->isImplicitObjectMemberFunction() &&
+            !Each.Operands.empty()) {
+          const COperand &Object = Each.Operands[0];
+          const bool bPlace = Object.Kind == EOperand::Place ||
+                              Object.Kind == EOperand::Address;
+          if (bPlace && RootOf(Object.Id) == Root)
+            Ask(Object.Id);
+          // (The object that is given another value, whatever an assignment on
+          // the way that isn't known does with what it had.)
+          // Given it as an argument too, it goes on.
+          const bool bReplaces = replacesHeldValueDeclared(Method);
+          if (bReplaces ||
+              (Object.Kind != EOperand::Register && !Method->isUserProvided() &&
+               (Method->isCopyAssignmentOperator() ||
+                Method->isMoveAssignmentOperator()))) {
+            for (const COperand &Operand : llvm::drop_begin(Each.Operands))
+              GoesOn(Operand);
+            if (bPlace)
+              Add(Object.Id,
+                  bReplaces ? CSetAgain::EUse::Replaced
+                            : CSetAgain::EUse::Assigned,
+                  bReplaces ? nullptr : Method->getParent());
+            break;
+          }
+        }
+        for (const COperand &Operand : Each.Operands)
+          GoesOn(Operand);
+        break;
+      }
+      case EOp::Suspend:
+        if (!Again.bLocal)
+          Again.Left.push_back({Block, Index});
+        [[fallthrough]];
+      case EOp::Construct:
+        if (Each.Target.Kind == EOperand::Place &&
+            RootOf(Each.Target.Id) == Root)
+          Ask(Each.Target.Id);
+        [[fallthrough]];
+      case EOp::Ret:
+      case EOp::Coret:
+      case EOp::RampRet:
+      case EOp::Throw:
+      case EOp::Default:
+      case EOp::Unknown:
+        llvm::for_each(Each.Operands, GoesOn);
+        break;
+      case EOp::Field:
+      case EOp::Base:
+      case EOp::Element:
+      case EOp::Deref:
+      case EOp::Addr:
+      case EOp::Pointer:
+      case EOp::PtrAdd:
+      case EOp::Compute:
+      case EOp::Move:
+      case EOp::MkClosure:
+      case EOp::InitDone:
+      case EOp::Decl:
+      case EOp::Ends:
+      case EOp::Unwound:
+      case EOp::EndLife:
+      case EOp::Param:
+      case EOp::CatchParam:
+      case EOp::FormFn:
+      case EOp::Point:
+        break;
+      }
+    }
+  }
+  llvm::sort(Again.Left);
+  return Again;
+}
+
+CVerification::CSetAgain::EDone
+CVerification::doneBy(const CSetAgain::CUse &Use, unsigned Held) {
+  using EDone = CSetAgain::EDone;
+  if (Use.Kind == CSetAgain::EUse::GoesOn)
+    return EDone::GoesOn;
+  const CPlace &To = Solver.place(Use.Place);
+  const CPlace &Place = Solver.place(Held);
+  // (A part of it is given another value: the rest isn't.)
+  if (To.Path.size() > Place.Path.size())
+    return EDone::Nothing;
+  if (Use.Kind == CSetAgain::EUse::Assigned &&
+      !assignsAnew(Use.Class, Place, To.Path.size()))
+    return EDone::GoesOn;
+  // (One element of several, what a pointer points to: only what is around that
+  // is told to be the same.)
+  if (llvm::any_of(
+          Place.Path,
+          [](const CStep &Step) { return Step.Kind == EStep::Deref; }) ||
+      !llvm::all_of(To.Path, [](const CStep &Step) {
+        return Step.Kind == EStep::Field || Step.Kind == EStep::Base;
+      }))
+    return EDone::Nothing;
+  return EDone::Taken;
+}
+
+/// Whether where \p Block ends the function is left: by a return or an
+/// exception. (Else the program ends there: an exception at a `noexcept`
+/// boundary, a call that doesn't return.)
+static bool leavesAtEnd(const CBlock &Block) {
+  switch (Block.Terminator) {
+  case ETerminator::Return:
+  case ETerminator::Unwind:
+  case ETerminator::Branch:
+  case ETerminator::Switch:
+  case ETerminator::Once:
+  case ETerminator::Dispatch:
+    return true;
+  case ETerminator::Terminate:
+  case ETerminator::Goto:
+    return false;
+  }
+  return true;
+}
+
+void CVerification::solveSetAgain(CSetAgain &Again) {
+  using EDone = CSetAgain::EDone;
+  const unsigned First =
+      Again.Parts.empty() ? 0 : Again.Parts.back().First + CSetAgain::AtOnce;
+  // (Each has all it can but the last, to which later ones are not added.)
+  const unsigned nPlaces = std::min<unsigned>(
+      CSetAgain::AtOnce, static_cast<unsigned>(Again.Places.size()) - First);
+  CSetAgain::CPart &Part = Again.Parts.emplace_back();
+  Part.First = First;
+  // Of a place, the ones asked of that are it or in it.
+  llvm::DenseMap<unsigned, llvm::SmallVector<unsigned, 1>> In;
+  for (unsigned i = 0; i < nPlaces; ++i)
+    for (int At = static_cast<int>(Again.Places[First + i]); At >= 0;
+         At = Solver.parentOf(static_cast<unsigned>(At)))
+      In[static_cast<unsigned>(At)].push_back(i);
+  // What a use of a place that many are in does with each: that it goes on, and
+  // that it is given another value.
+  std::map<std::tuple<unsigned, CSetAgain::EUse, const CXXRecordDecl *>,
+           std::pair<llvm::BitVector, llvm::BitVector>>
+      Many;
+  struct CRow {
+    /// From its start: held until the end or let go on in it; past its end; and
+    /// only on the way of an exception out of its last call.
+    llvm::BitVector Held, Past, Thrown;
+  };
+  std::vector<CRow> Rows(IR.Blocks.size());
+  for (unsigned Block = 0; Block < IR.Blocks.size(); ++Block) {
+    const CBlock &Made = IR.Blocks[Block];
+    CRow &Row = Rows[Block];
+    Row.Held.resize(nPlaces);
+    Row.Thrown.resize(nPlaces);
+    Row.Past.resize(nPlaces, true);
+    const auto Left = llvm::lower_bound(Again.Left, CPosition{Block, 0u});
+    const bool bLeft = Left != Again.Left.end() && Left->first == Block;
+    for (const CSetAgain::CUse &Use : Again.InBlock[Block]) {
+      if (bLeft && Use.At.second >= Left->second)
+        break;
+      const bool bCall = Use.At.second + 1 == Made.Instructions.size() &&
+                         Made.Instructions.back().Op == EOp::Call;
+      auto Done = [&](unsigned i, EDone What) {
+        if (What == EDone::Nothing || !Row.Past.test(i))
+          return;
+        Row.Past.reset(i);
+        if (What == EDone::GoesOn)
+          Row.Held.set(i);
+        else if (bCall)
+          Row.Thrown.set(i);
+      };
+      if (const auto Found = In.find(Use.Place); Found != In.end()) {
+        if (Found->second.size() <= 32)
+          for (const unsigned i : Found->second)
+            Done(i, doneBy(Use, Again.Places[First + i]));
+        else {
+          auto [Known, bNew] =
+              Many.try_emplace(std::make_tuple(Use.Place, Use.Kind, Use.Class));
+          auto &[Going, Taken] = Known->second;
+          if (bNew) {
+            Going.resize(nPlaces);
+            Taken.resize(nPlaces);
+            for (const unsigned i : Found->second)
+              if (const EDone What = doneBy(Use, Again.Places[First + i]);
+                  What == EDone::GoesOn)
+                Going.set(i);
+              else if (What == EDone::Taken)
+                Taken.set(i);
+          }
+          llvm::BitVector Now = Going;
+          Now &= Row.Past;
+          Row.Held |= Now;
+          Now = Taken;
+          Now &= Row.Past;
+          if (bCall)
+            Row.Thrown |= Now;
+          Row.Past.reset(Going);
+          Row.Past.reset(Taken);
+        }
+      }
+      // (One of what it is a part of.)
+      for (int At = Solver.parentOf(Use.Place); At >= 0;
+           At = Solver.parentOf(static_cast<unsigned>(At)))
+        if (const auto Found = Again.Asked.find(static_cast<unsigned>(At));
+            Found != Again.Asked.end() && Found->second >= First &&
+            Found->second < First + nPlaces)
+          Done(Found->second - First, doneBy(Use, static_cast<unsigned>(At)));
+    }
+    if (bLeft ||
+        (Made.Successors.empty() && !Again.bLocal && leavesAtEnd(Made))) {
+      Row.Held |= Row.Past;
+      Row.Past.reset();
+    }
+  }
+  Part.Held.resize(IR.Blocks.size());
+  for (unsigned Block = 0; Block < IR.Blocks.size(); ++Block)
+    Part.Held[Block] = Rows[Block].Held;
+  // Back from what follows each block, until nothing is added.
+  std::vector<llvm::SmallVector<unsigned, 2>> Before(IR.Blocks.size());
+  for (unsigned Block = 0; Block < IR.Blocks.size(); ++Block)
+    for (const CEdge &Edge : IR.Blocks[Block].Successors)
+      if (Edge.Block < IR.Blocks.size())
+        Before[Edge.Block].push_back(Block);
+  std::deque<unsigned> Work;
+  llvm::BitVector Waits(IR.Blocks.size(), true);
+  for (unsigned Block = IR.Blocks.size(); Block-- > 0;)
+    Work.push_back(Block);
+  while (!Work.empty()) {
+    const unsigned Block = Work.front();
+    Work.pop_front();
+    Waits.reset(Block);
+    llvm::BitVector After(nPlaces);
+    llvm::BitVector Thrown(nPlaces);
+    for (const CEdge &Edge : IR.Blocks[Block].Successors)
+      if (Edge.Block < IR.Blocks.size()) {
+        After |= Part.Held[Edge.Block];
+        if (Edge.Kind == EEdge::Exception)
+          Thrown |= Part.Held[Edge.Block];
+      }
+    After &= Rows[Block].Past;
+    Thrown &= Rows[Block].Thrown;
+    After |= Thrown;
+    if (!After.test(Part.Held[Block]))
+      continue;
+    Part.Held[Block] |= After;
+    for (const unsigned Each : Before[Block])
+      if (!Waits.test(Each)) {
+        Waits.set(Each);
+        Work.push_back(Each);
+      }
+  }
+}
+
+bool CVerification::heldUntilEnd(const CValue &Into, unsigned Viewed) {
+  using EDone = CSetAgain::EDone;
+  endsIndex();
+  while (Solver.parentOf(Viewed) >= 0)
+    Viewed = static_cast<unsigned>(Solver.parentOf(Viewed));
+  // (Taken out of the one place it was put at; which of several isn't told.)
+  if (Into.Targets.size() != 1 ||
+      Into.Targets.begin()->kind() != ETarget::Place)
+    return true;
+  const unsigned Held = Into.Targets.begin()->id();
+  // (Another name of it, of a part of it or of what it is a part of.)
+  const COtherNames &Names = otherNames();
+  if (Names.Around.contains(Held))
+    return true;
+  unsigned Root = Held;
+  for (int At = static_cast<int>(Held); At >= 0;
+       At = Solver.parentOf(static_cast<unsigned>(At))) {
+    Root = static_cast<unsigned>(At);
+    if (Names.Kept.contains(Root))
+      return true;
+  }
+  if (Root != Viewed)
+    return true;
+  CSetAgain &Again = setAgain(Root);
+  if (Again.bLocal && Again.Left.empty())
+    return true;
+  const auto [Found, bNew] = Again.Asked.try_emplace(Held, Again.Places.size());
+  if (bNew) {
+    // (One that no instruction names, by a pointer: only what is given another
+    // value around it can take it out.)
+    bool bTaken = false;
+    for (int At = static_cast<int>(Held); At >= 0 && !bTaken;
+         At = Solver.parentOf(static_cast<unsigned>(At)))
+      if (const auto Uses = Again.Of.find(static_cast<unsigned>(At));
+          Uses != Again.Of.end())
+        bTaken = llvm::any_of(Uses->second, [](const CSetAgain::CUse &Use) {
+          return Use.Kind != CSetAgain::EUse::GoesOn;
+        });
+    if (!bTaken) {
+      Again.Asked.erase(Held);
+      return true;
+    }
+    // (After those that are answered.)
+    if (!Again.Parts.empty())
+      Again.Places.resize(std::max<size_t>(
+          Again.Places.size(), Again.Parts.back().First + CSetAgain::AtOnce));
+    Found->second = Again.Places.size();
+    Again.Places.push_back(Held);
+  }
+  const unsigned Asked = Found->second;
+  while (Again.Parts.size() <= Asked / CSetAgain::AtOnce)
+    solveSetAgain(Again);
+  const CSetAgain::CPart &Part = Again.Parts[Asked / CSetAgain::AtOnce];
+  // The first thing that is done with it after the instruction, in its block.
+  const CPosition From{CurrentBlock, CurrentIndex + 1};
+  const CBlock &Made = IR.Blocks[CurrentBlock];
+  std::optional<CPosition> Next;
+  EDone What = EDone::Nothing;
+  auto Look = [&](const llvm::SmallVectorImpl<CSetAgain::CUse> &Uses) {
+    for (auto At = llvm::lower_bound(
+             Uses, From,
+             [](const CSetAgain::CUse &Use, const CPosition &Position) {
+               return Use.At < Position;
+             });
+         At != Uses.end() && At->At.first == CurrentBlock &&
+         (!Next || At->At <= *Next);
+         ++At)
+      if (const EDone Done = doneBy(*At, Held); Done != EDone::Nothing) {
+        if (!Next || At->At < *Next || Done == EDone::GoesOn)
+          What = Done;
+        Next = At->At;
+        if (What == EDone::GoesOn)
+          break;
+      }
+  };
+  for (int At = static_cast<int>(Held); At >= 0;
+       At = Solver.parentOf(static_cast<unsigned>(At)))
+    if (const auto Uses = Again.Of.find(static_cast<unsigned>(At));
+        Uses != Again.Of.end())
+      Look(Uses->second);
+  if (const auto Uses = Again.Within.find(Held); Uses != Again.Within.end())
+    Look(Uses->second);
+  if (const auto Left = llvm::lower_bound(Again.Left, From);
+      Left != Again.Left.end() && Left->first == CurrentBlock &&
+      (!Next || *Left <= *Next))
+    return true;
+  if (What == EDone::GoesOn)
+    return true;
+  if (!Next && Made.Successors.empty())
+    return !Again.bLocal && leavesAtEnd(Made);
+  // (One that can throw may leave before it does.)
+  const bool bThrown = Next && Next->second + 1 == Made.Instructions.size() &&
+                       Made.Instructions.back().Op == EOp::Call;
+  if (Next && !bThrown)
+    return false;
+  return llvm::any_of(Made.Successors, [&](const CEdge &Edge) {
+    return Edge.Block < IR.Blocks.size() &&
+           (!Next || Edge.Kind == EEdge::Exception) &&
+           Part.Held[Edge.Block].test(Asked - Part.First);
+  });
+}
+
 void CVerification::memberOrderKept(const CInstruction &Instruction,
                                     unsigned iOperand, CState &S,
                                     const CValue &Own) {
@@ -11082,7 +11849,8 @@ void CVerification::memberOrderKept(const CInstruction &Instruction,
                                   ->getParent()),
                           HolderField->getParent(), Context))) ||
           !partOfItsRoot(Solver, At.id(), In + 1, Context) ||
-          !partOfItsRoot(Solver, Target.id(), Common + 1, Context))
+          !partOfItsRoot(Solver, Target.id(), Common + 1, Context) ||
+          !heldUntilEnd(Into, Target.id()))
         continue;
       report(CRowFinding::EKind::NoValue, Instruction, iOperand, Member,
              EAnnotation::KeepsArgument, Keeper);
