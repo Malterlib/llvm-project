@@ -192,8 +192,9 @@ void n94() { CElemMap Builds; CElem R; auto l1 = [&]() { Builds[0].m_pParent = &
 // CHECK-MESSAGES: :[[@LINE-1]]:80: warning: 'R' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a{{.*}}
 void n95() { CElemMap Builds; CElem R; auto l1 = [&]() { Builds[0].m_pParent = &R; }; if (&l1 != nullptr) fg_Nop(); l1(); } // C that stays
 void n96() { CElemPtrMap Builds; CElem R; auto l1 = [&]() { *Builds.f_Find(0) = &R; }; if (&l1 != nullptr) fg_Nop(); l1(); g_PMap = Builds; } // W a container of pointers
-// CHECK-MESSAGES: :[[@LINE-1]]:81: warning: 'R' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a{{.*}}
-void n97() { CElemPtrMap Builds; CElem R; auto l1 = [&]() { *Builds.f_Find(0) = &R; }; if (&l1 != nullptr) fg_Nop(); l1(); } // C that stays
+// CHECK-MESSAGES: :[[@LINE-1]]:81: warning: 'R' ends with its scope, but what refers to it is kept here {{.*}}
+void n97() { CElemPtrMap Builds; CElem R; auto l1 = [&]() { *Builds.f_Find(0) = &R; }; if (&l1 != nullptr) fg_Nop(); l1(); } // W a class that writes the pointer type itself and a destructor: that can read what they point to (R319)
+// CHECK-MESSAGES: :[[@LINE-1]]:81: warning: 'R' ends with its scope, but what refers to it is kept here {{.*}}
 void n98() { CElemMap Builds; CElemMap Rules; CElemMap Other; auto l1 = [&]() { auto &R = Rules[0]; auto &B = Builds[0]; B.m_pParent = &R; }; if (&l1 != nullptr) fg_Nop(); l1(); Other = Builds; g_Map = Other; } // W through another local
 // CHECK-MESSAGES: :[[@LINE-1]]:136: warning: 'Rules' ends with its scope, but a view of it (its address, a reference to it or to a part of i{{.*}}
 void n99() { CElemMap Builds; auto l1 = [&]() { CElem *pP = nullptr; for (int i = 0; i < 3; ++i) { auto &G = Builds[i]; G.m_pParent = pP; pP = &G; } }; if (&l1 != nullptr) fg_Nop(); l1(); } // C elements that refer to each other

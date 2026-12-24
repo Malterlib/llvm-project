@@ -58,3 +58,34 @@ template <typename t_CLock> struct TCLock { t_CLock *m_p; TCLock(DMibKeepsArgume
 struct F1 { TCLock<CObj> m_Lock; CObj m_O; F1() : m_Lock(m_O) {} }; // W
 // CHECK-MESSAGES: :[[@LINE-1]]:58: warning: 'm_O' ends before 'm_Lock' when their object is destroyed, since it is made after it,{{.*}}
 struct F2 { CObj m_O; TCLock<CObj> m_Lock; F2() : m_Lock(m_O) {} }; // C the order
+
+// Which pointer is a container's storage is told by the declaration, not by its type (R319): one beside what an accessor gives is a
+// pointer like any other; and that a class owns an array of pointers doesn't say that its end leaves alone what they point to.
+namespace NStorage {
+struct CPlainO { int m_n = 0; }; void fg_R(CPlainO const *_p);
+struct CPart { CPlainO m_O; CPlainO *m_p = &m_O; ~CPart() { fg_R(m_p); } DMibReturnsPart() CPlainO &f_Get() { return m_O; } }; struct CParts { CPlainO m_a[4]; CPlainO *m_pCur = nullptr; ~CParts() { fg_R(m_pCur); } DMibReturnsPart() CPlainO &f_At(int _i) { return m_a[_i]; } }; struct CPartB : CPart {};
+struct CArray { DMibOwnedPart CPlainO **m_pp = new CPlainO *[4]{}; ~CArray() { fg_R(m_pp[0]); delete[] m_pp; } void f_Add(DMibKeepsArgument CPlainO *_p) { m_pp[0] = _p; } DMibReturnsPart() CPlainO *&f_At(int _i) { return m_pp[_i]; } };
+template <typename t_C> struct TCDeletes { DMibOwnedPart t_C **m_pp = new t_C *[4]{}; ~TCDeletes() { delete m_pp[0]; delete[] m_pp; } void f_Add(DMibKeepsArgument t_C *_p) { m_pp[0] = _p; } };
+template <typename t_C> struct TCUntold { DMibOwnedPart t_C *m_pp = new t_C[4]{}; ~TCUntold() { delete[] m_pp; } void f_Add(DMibKeepsArgument t_C const &_p) { m_pp[0] = _p; } };
+struct H1 { CPart m_G; CPlainO m_O; void f() { m_G.m_p = &m_O; } }; // W the accessor gives its own member, the pointer is another
+// CHECK-MESSAGES: :[[@LINE-1]]:58: warning: 'm_O' ends before 'm_G' when their object is destroyed, since it is made after it,{{.*}}
+struct H2 { CParts m_G; CPlainO m_O; void f() { m_G.m_pCur = &m_O; } }; // W a pointer to the current element
+// CHECK-MESSAGES: :[[@LINE-1]]:62: warning: 'm_O' ends before 'm_G' when their object is destroyed, since it is made after it,{{.*}}
+struct H3 { struct CIn { CPartB m_G; int m_n; } m_S; CPlainO m_O; void f() { m_S.m_G.m_p = &m_O; } }; // W in a base, in a struct
+// CHECK-MESSAGES: :[[@LINE-1]]:92: warning: 'm_O' ends before 'm_S' when their object is destroyed, since it is made after it,{{.*}}
+struct H4 { CArray m_G; CPlainO m_O; void f() { m_G.f_Add(&m_O); } }; // W its end reads what they point to
+// CHECK-MESSAGES: :[[@LINE-1]]:59: warning: 'm_O' ends before 'm_G' when their object is destroyed, since it is made after it,{{.*}}
+struct H5 { CArray m_G; CPlainO m_O; void f() { m_G.f_At(0) = &m_O; } }; // W by its accessor
+// CHECK-MESSAGES: :[[@LINE-1]]:63: warning: 'm_O' ends before 'm_G' when their object is destroyed, since it is made after it,{{.*}}
+struct H6 { TCDeletes<CPlainO> m_G; CPlainO m_O; void f() { m_G.f_Add(&m_O); } }; // W its end deletes it
+// CHECK-MESSAGES: :[[@LINE-1]]:71: warning: 'm_O' ends before 'm_G' when their object is destroyed, since it is made after it,{{.*}}
+struct H7 { TCUntold<CPlainO *> m_G; CPlainO m_O; void f() { m_G.f_Add(&m_O); } }; // W no declared container
+// CHECK-MESSAGES: :[[@LINE-1]]:72: warning: 'm_O' ends before 'm_G' when their object is destroyed, since it is made after it,{{.*}}
+struct H8 { TCDec<CPlainO *> m_G; CPlainO m_O; CPlainO *m_pO; void f() { m_G.f_Add(m_pO); m_G.f_Get() = &m_O; } }; // C a declared container of pointers
+void h9() { CPart G; CPlainO O; G.m_p = &O; } // W the same of two locals
+// CHECK-MESSAGES: :[[@LINE-1]]:41: warning: 'O' ends with its scope, but what refers to it is kept here {{.*}}
+void i1() { CArray G; CPlainO O; G.f_Add(&O); } // W
+// CHECK-MESSAGES: :[[@LINE-1]]:42: warning: 'O' ends with its scope, but what refers to it is kept here {{.*}}
+void i2() { TCDeletes<CPlainO> G; CPlainO O; G.f_Add(&O); } // W
+// CHECK-MESSAGES: :[[@LINE-1]]:54: warning: 'O' ends with its scope, but what refers to it is kept here {{.*}}
+}

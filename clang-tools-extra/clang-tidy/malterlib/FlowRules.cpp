@@ -3309,7 +3309,10 @@ public:
   /// stored to; one it only holds through an owner by its type.
   /// \p KeptBy the class whose function keeps it, \p Viewed the local's place.
   bool holderEndReads(const VarDecl *Holder, const CValue &Into, QualType Put,
-                      const CXXRecordDecl *KeptBy, unsigned Viewed);
+                      const CXXRecordDecl *KeptBy, unsigned Viewed,
+                      const FieldDecl *Written);
+  /// The member a store is to, as the code names it.
+  const FieldDecl *writtenMember(const CInstruction &Instruction) const;
   /// The same of what is put at \p Into, in a closure's own copy.
   bool copyEndReads(unsigned Into, QualType Put, const CXXRecordDecl *KeptBy,
                     unsigned Viewed);
@@ -3319,6 +3322,8 @@ public:
     /// Also something else, or it can have been.
     bool bUntold = false;
     llvm::SmallVector<const LambdaExpr *, 1> Closures;
+    /// The local function objects it is given.
+    llvm::SmallVector<const VarDecl *, 1> From;
     /// The locals, closures or such function objects, that hold it by a
     /// capture; and what else is given it so, a local that is made or called
     /// with it, null of anything else.
@@ -3331,6 +3336,11 @@ public:
   bool calledAfter(const VarDecl *Object, const VarDecl *Viewed);
   /// Null of one that is none.
   const CFunctionLocal *functionLocal(const VarDecl *Local);
+  /// Whether the end of the local \p Object, a function object or a closure,
+  /// can read what views something of the type \p View: of what it is given and
+  /// what that captures by value; true of what isn't told.
+  bool functionEndReads(const VarDecl *Object, QualType View,
+                        llvm::SmallPtrSetImpl<const VarDecl *> &Seen);
   std::optional<llvm::DenseMap<const VarDecl *, CFunctionLocal>> FunctionLocals;
   /// The locals that are reported where a closure captures them.
   llvm::DenseSet<std::pair<const CXXRecordDecl *, const VarDecl *>>
@@ -8308,7 +8318,9 @@ void CVerification::judgeKept(const CInstruction &Instruction,
       };
       for (const VarDecl *Each : Holders.Locals)
         if (!Holder && !Copied && declaredBefore(Each, Local, Context) &&
-            holderEndReads(Each, Where, Put, KeptBy, Target.id()) && Read()) {
+            holderEndReads(Each, Where, Put, KeptBy, Target.id(),
+                           writtenMember(Instruction)) &&
+            Read()) {
           Holder = Each;
           bEndReads = true;
         }
@@ -10781,38 +10793,21 @@ static const CClassEnd &endOf(const CXXRecordDecl *Class,
   } else if (!bBuffer) {
     for (const CXXBaseSpecifier &Base : Class->bases())
       Add(Base.getType(), Made->Parts, Made->Pointees);
-    // What a function of the class is declared to give a part of itself of.
-    llvm::SmallPtrSet<const clang::Type *, 4> Given;
+    for (const FieldDecl *Field : Class->fields())
+      if (ownedPartMember(Field) && Field->getType()->isPointerType())
+        Add(Field->getType()->getPointeeType(), Made->Owned,
+            Made->OwnedPointees);
+      else {
+        Add(Field->getType(), Made->Parts, Made->Pointees);
+        const QualType Element = Context.getBaseElementType(Field->getType());
+        Made->bBytes |= Field->getType()->isArrayType() &&
+                        (Element->isCharType() || Element->isStdByteType());
+      }
     for (const CXXMethodDecl *Each : Class->methods()) {
       const QualType Gives = Each->getReturnType();
       if ((Gives->isLValueReferenceType() || Gives->isPointerType()) &&
-          (Gives->getPointeeType()->isRecordType() ||
-           Gives->getPointeeType()->isPointerType()) &&
-          returnsPartOfObject(Each)) {
-        if (Gives->getPointeeType()->isRecordType())
-          Add(Gives->getPointeeType(), Made->Owned, Made->OwnedPointees);
-        Given.insert(Gives->getPointeeType()
-                         .getCanonicalType()
-                         .getUnqualifiedType()
-                         .getTypePtr());
-      }
-    }
-    for (const FieldDecl *Field : Class->fields()) {
-      // (A pointer to such is where it has them: its elements.)
-      const QualType Elements = Field->getType()->isPointerType()
-                                    ? Field->getType()->getPointeeType()
-                                    : QualType();
-      if (!Elements.isNull() &&
-          (ownedPartMember(Field) || Given.contains(Elements.getCanonicalType()
-                                                        .getUnqualifiedType()
-                                                        .getTypePtr()))) {
-        Add(Elements, Made->Owned, Made->OwnedPointees);
-        continue;
-      }
-      Add(Field->getType(), Made->Parts, Made->Pointees);
-      const QualType Element = Context.getBaseElementType(Field->getType());
-      Made->bBytes |= Field->getType()->isArrayType() &&
-                      (Element->isCharType() || Element->isStdByteType());
+          Gives->getPointeeType()->isRecordType() && returnsPartOfObject(Each))
+        Add(Gives->getPointeeType(), Made->Owned, Made->OwnedPointees);
     }
     Made->bKeepsCallable = keepsSomeCallable(Class);
     Made->bReads = bWrites;
@@ -10937,15 +10932,14 @@ static std::pair<bool, bool> waysIn(const CXXRecordDecl *Root,
       const bool bInOwned =
           llvm::any_of(End->Owned, On) || llvm::any_of(End->OwnedPointees, Can);
       // (Its own end goes the ways but those in what it owns, which ends by
-      // itself.)
-      const bool bOwn = llvm::any_of(End->Parts, On) ||
-                        llvm::any_of(End->Pointees, Can) ||
-                        (Sought.bInCallable && End->bKeepsCallable) ||
-                        (Sought.bAny && (End->bKeeps || End->bBytes)) ||
-                        (Sought.bInBytes && End->bBytes) ||
-                        // (Kept as one of what it owns, where that is such.)
-                        (Each.Class == Sought.Keeper &&
-                         llvm::none_of(End->OwnedPointees, Can));
+      // itself. That it owns an array of pointers doesn't say that its end
+      // leaves alone what they point to.)
+      const bool bOwn =
+          llvm::any_of(End->Parts, On) || llvm::any_of(End->Pointees, Can) ||
+          llvm::any_of(End->OwnedPointees, Can) ||
+          (Sought.bInCallable && End->bKeepsCallable) ||
+          (Sought.bAny && (End->bKeeps || End->bBytes)) ||
+          (Sought.bInBytes && End->bBytes) || Each.Class == Sought.Keeper;
       Each.bReads =
           (End->bReads && bOwn) ||
           // (Kept by a function of an owner or a collection, but not
@@ -11053,14 +11047,37 @@ static bool baseEndReads(const CXXRecordDecl *Class,
 /// the path of the place \p Id lead to reads what \p Sought says is put at that
 /// place: of the classes on the way there one whose own end does (CClassEnd),
 /// or, of a place that is an object, what is on a way in it (endReadsSought).
+/// \p Written is the member that is stored to as the code names it: where the
+/// place can't be told, the end of an object of its class, and of what that is
+/// in.
 static bool endReadsPlace(const CFlowSolver &Solver, unsigned Id, size_t From,
-                          const CSought &Sought, const ASTContext &Context) {
+                          const CSought &Sought, const ASTContext &Context,
+                          const FieldDecl *Written = nullptr) {
   // (Of a place that can't be told, `Any`, somewhere in the object above it.)
   bool bWithin = true;
   EStep Below = EStep::Any;
   const FieldDecl *BelowField = nullptr;
   // Whether what is below the place asked was reached through its pointer.
   bool bThrough = false;
+  // The member below it, also through a step that isn't told, by a pointer that
+  // is moved in a container.
+  const FieldDecl *Reached = nullptr;
+  if (Written && !Solver.place(Id).Path.empty() &&
+      Solver.place(Id).Path.back().Kind == EStep::Any)
+    if (const auto *In = dyn_cast<CXXRecordDecl>(Written->getParent());
+        In && In->getDefinition()) {
+      const int Around = Solver.parentOf(Id);
+      const CXXRecordDecl *Class =
+          Around < 0 ? nullptr
+                     : classOf(Solver.placeType(static_cast<unsigned>(Around)),
+                               Context);
+      CSought Way;
+      Way.Within = In->getDefinition();
+      if (Class && Class != Way.Within && waysIn(Class, Way, Context).first) {
+        Reached = Written;
+        bWithin = false;
+      }
+    }
   for (int At = static_cast<int>(Id); At >= 0;
        At = Solver.parentOf(static_cast<unsigned>(At))) {
     const CPlace &Place = Solver.place(static_cast<unsigned>(At));
@@ -11074,12 +11091,11 @@ static bool endReadsPlace(const CFlowSolver &Solver, unsigned Id, size_t From,
       bWithin = Type.isNull() ||
                 (!Place.Path.empty() && Place.Path.back().Kind == EStep::Any);
     } else if (Class && !Type->isArrayType()) {
-      const auto *In = BelowField
-                           ? dyn_cast<CXXRecordDecl>(BelowField->getParent())
-                           : nullptr;
+      const auto *In =
+          Reached ? dyn_cast<CXXRecordDecl>(Reached->getParent()) : nullptr;
       In = In ? In->getDefinition() : nullptr;
       if (In && In != Class && !Class->isDerivedFrom(In) &&
-          !BelowField->getParent()->isAnonymousStructOrUnion()) {
+          !Reached->getParent()->isAnonymousStructOrUnion()) {
         // (A member of what a function of the class gives, named on the object:
         // each class on the way to it, and it.)
         CSought Way;
@@ -11108,6 +11124,8 @@ static bool endReadsPlace(const CFlowSolver &Solver, unsigned Id, size_t From,
         Below == EStep::Field
             ? dyn_cast_or_null<FieldDecl>(Place.Path.back().Declaration)
             : nullptr;
+    if (BelowField || (Below != EStep::Any && Below != EStep::Element))
+      Reached = BelowField;
   }
   return false;
 }
@@ -12020,31 +12038,29 @@ bool CVerification::heldUntilEnd(const CValue &Into, unsigned Viewed) {
   });
 }
 
+const FieldDecl *
+CVerification::writtenMember(const CInstruction &Instruction) const {
+  const CInstruction *Made =
+      Instruction.Op == EOp::Store &&
+              Instruction.Target.Kind == EOperand::Register
+          ? definition(Instruction.Target)
+          : nullptr;
+  return Made && Made->Op == EOp::Field
+             ? dyn_cast_or_null<FieldDecl>(Made->Declaration)
+             : nullptr;
+}
+
 bool CVerification::holderEndReads(const VarDecl *Holder, const CValue &Into,
                                    QualType Put, const CXXRecordDecl *KeptBy,
-                                   unsigned Viewed) {
+                                   unsigned Viewed, const FieldDecl *Written) {
   const QualType View = Solver.placeType(Viewed);
-  if (const CFunctionLocal *Object = functionLocal(Holder)) {
-    // (Its end ends what it was given, and nothing else.)
-    if (!Object->bUntold &&
-        !calledAfter(Holder, dyn_cast_or_null<VarDecl>(
-                                 Solver.place(Viewed).anchorDecl())))
-      return llvm::any_of(Object->Closures, [&](const LambdaExpr *Closure) {
-        return llvm::any_of(
-            Closure->captures(), [&](const LambdaCapture &Each) {
-              if (!Each.capturesVariable() ||
-                  Each.getCaptureKind() == LCK_ByRef)
-                return false;
-              const QualType Type = Each.getCapturedVar()->getType();
-              // (One that can't hold the view, a text beside it, isn't asked;
-              // bytes
-              // can.)
-              CSought Sought = soughtFor(Type, View, nullptr, Context);
-              Sought.bInBytes = true;
-              const CXXRecordDecl *Class = classOf(Type, Context);
-              return Class && waysIn(Class, Sought, Context).second;
-            });
-      });
+  // (The end of a function object ends what it was given, and nothing else.)
+  if (functionLocal(Holder) &&
+      !calledAfter(Holder, dyn_cast_or_null<VarDecl>(
+                               Solver.place(Viewed).anchorDecl()))) {
+    llvm::SmallPtrSet<const VarDecl *, 4> Seen;
+    if (!functionEndReads(Holder, View, Seen))
+      return false;
   }
   const CSought Sought = soughtFor(Put, View, KeptBy, Context);
   bool bPlace = false;
@@ -12055,7 +12071,7 @@ bool CVerification::holderEndReads(const VarDecl *Holder, const CValue &Into,
     if (Place.Root != ERoot::Local || Place.anchorDecl() != Holder)
       continue;
     bPlace = true;
-    if (endReadsPlace(Solver, Target.id(), 0, Sought, Context))
+    if (endReadsPlace(Solver, Target.id(), 0, Sought, Context, Written))
       return true;
   }
   return !bPlace && endReadsSought(Holder->getType(), Sought, Context);
@@ -12066,6 +12082,79 @@ bool CVerification::copyEndReads(unsigned Into, QualType Put,
   return endReadsPlace(
       Solver, Into, 0,
       soughtFor(Put, Solver.placeType(Viewed), KeptBy, Context), Context);
+}
+
+/// The variable whose value \p Each, a capture of \p Lambda that \p Init
+/// initializes, holds: the one captured, or the local that an init capture by
+/// value is made of; null of anything else.
+static const VarDecl *capturedLocal(const LambdaCapture &Each,
+                                    const Expr *Init) {
+  const auto *Variable = Each.capturesVariable()
+                             ? dyn_cast<VarDecl>(Each.getCapturedVar())
+                             : nullptr;
+  if (!Variable || !Variable->isInitCapture())
+    return Variable;
+  if (Variable->getType()->isReferenceType() || !Init)
+    return nullptr;
+  for (int Depth = 0; Depth < 8; ++Depth) {
+    Init = withoutKeeping(Init->IgnoreParenImpCasts());
+    const auto *Made = dyn_cast<CXXConstructExpr>(Init);
+    if (!Made || Made->getNumArgs() != 1)
+      break;
+    Init = Made->getArg(0);
+  }
+  const auto *Name = dyn_cast<DeclRefExpr>(Init);
+  return Name ? dyn_cast<VarDecl>(Name->getDecl()) : nullptr;
+}
+
+/// The name in \p Init that capturedLocal follows.
+static const Stmt *capturedName(const Expr *Init) {
+  for (int Depth = 0; Init && Depth < 8; ++Depth) {
+    Init = withoutKeeping(Init->IgnoreParenImpCasts());
+    const auto *Made = dyn_cast<CXXConstructExpr>(Init);
+    if (!Made || Made->getNumArgs() != 1)
+      break;
+    Init = Made->getArg(0);
+  }
+  return Init;
+}
+
+bool CVerification::functionEndReads(
+    const VarDecl *Object, QualType View,
+    llvm::SmallPtrSetImpl<const VarDecl *> &Seen) {
+  if (!Seen.insert(Object).second)
+    return false;
+  const auto Found = FunctionLocals->find(Object);
+  if (Found == FunctionLocals->end() || Found->second.bUntold)
+    return true;
+  for (const VarDecl *Each : Found->second.From)
+    if (functionEndReads(Each, View, Seen))
+      return true;
+  for (const LambdaExpr *Closure : Found->second.Closures) {
+    auto Init = Closure->capture_init_begin();
+    for (const LambdaCapture &Each : Closure->captures()) {
+      const Expr *Given = *Init++;
+      if (!Each.capturesVariable() || Each.getCaptureKind() == LCK_ByRef)
+        continue;
+      const QualType Type = Each.getCapturedVar()->getType();
+      if (Type->isReferenceType())
+        continue;
+      if (const VarDecl *Of = capturedLocal(Each, Given);
+          Of && FunctionLocals->contains(Of)) {
+        if (functionEndReads(Of, View, Seen))
+          return true;
+        continue;
+      }
+      // (One that can't hold the view, a text beside it, isn't asked; bytes
+      // can.)
+      CSought Sought = soughtFor(Type, View, nullptr, Context);
+      Sought.bInBytes = true;
+      if (const CXXRecordDecl *Class = classOf(Type, Context);
+          Class && waysIn(Class, Sought, Context).second)
+        return true;
+    }
+  }
+  return false;
 }
 
 const CVerification::CFunctionLocal *
@@ -12106,13 +12195,14 @@ CVerification::functionLocal(const VarDecl *Local) {
     llvm::SmallPtrSet<const Stmt *, 16> Placed;
     // What \p Lambda captures is held by \p By.
     auto Hold = [&](const LambdaExpr *Lambda, const VarDecl *By) {
-      for (const LambdaCapture &Each : Lambda->captures())
-        if (const auto *Variable =
-                Each.capturesVariable()
-                    ? dyn_cast<VarDecl>(Each.getCapturedVar())
-                    : nullptr;
-            Variable != By && (Listed(Variable) || Closure(Variable)))
+      auto Init = Lambda->capture_init_begin();
+      for (const LambdaCapture &Each : Lambda->captures()) {
+        const Expr *Given = *Init++;
+        if (const VarDecl *Variable = capturedLocal(Each, Given);
+            Variable && Variable != By &&
+            (Listed(Variable) || Closure(Variable)))
           (*FunctionLocals)[Variable].HeldBy.push_back(By);
+      }
     };
     // What \p Given gives the function object or closure \p To.
     auto Give = [&](const VarDecl *To, const Expr *Given) {
@@ -12150,6 +12240,13 @@ CVerification::functionLocal(const VarDecl *Local) {
             if (Placed.insert(Name).second && Variable != To)
               (*FunctionLocals)[Variable].HeldBy.push_back(To);
             Work.push_back(Variable->getInit());
+          } else if (Listed(Variable)) {
+            // (Another such: what that is given.)
+            Placed.insert(Name);
+            if (Variable != To) {
+              Into.From.push_back(Variable);
+              (*FunctionLocals)[Variable].HeldBy.push_back(To);
+            }
           } else if (!isa<FunctionDecl>(Name->getDecl()))
             Work.push_back(nullptr);
         } else if (!isa<CXXNullPtrLiteralExpr>(Each))
@@ -12158,6 +12255,7 @@ CVerification::functionLocal(const VarDecl *Local) {
       CFunctionLocal &Had = (*FunctionLocals)[To];
       Had.bUntold |= Into.bUntold;
       Had.Closures.append(Into.Closures.begin(), Into.Closures.end());
+      Had.From.append(Into.From.begin(), Into.From.end());
     };
     // Each with the local that is made with what is in it, or whose function is
     // given that; null where that isn't told.
@@ -12268,27 +12366,29 @@ CVerification::functionLocal(const VarDecl *Local) {
         // the body, by its name.)
         auto Init = Lambda->capture_init_begin();
         for (const LambdaCapture &Each : Lambda->captures()) {
-          if (const auto *Variable =
-                  Each.capturesVariable()
-                      ? dyn_cast<VarDecl>(Each.getCapturedVar())
-                      : nullptr) {
-            if (Variable->isInitCapture())
-              Work.push_back({*Init, nullptr});
-            else if (!Placed.contains(Lambda) &&
-                     (Listed(Variable) || Closure(Variable)))
-              (*FunctionLocals)[Variable].GivenTo.push_back(To);
+          const Expr *Given = *Init++;
+          const VarDecl *Variable = capturedLocal(Each, Given);
+          const bool bHeld =
+              Variable && (Listed(Variable) || Closure(Variable));
+          if (Each.capturesVariable() &&
+              cast<VarDecl>(Each.getCapturedVar())->isInitCapture()) {
+            if (bHeld)
+              Placed.insert(capturedName(Given));
+            Work.push_back({Given, nullptr});
           }
-          ++Init;
+          if (bHeld && !Placed.contains(Lambda))
+            (*FunctionLocals)[Variable].GivenTo.push_back(To);
         }
         Work.push_back({Lambda->getBody(), nullptr});
         continue;
       }
       if (const auto *Name = dyn_cast<DeclRefExpr>(At)) {
         // (Anything else can give it another.)
-        if (const VarDecl *Variable = NameOf(Name))
-          (*FunctionLocals)[Variable].bUntold = true;
-        else if (const VarDecl *Holds = ClosureName(Name);
-                 Holds && !Placed.contains(Name))
+        if (const VarDecl *Variable = NameOf(Name)) {
+          if (!Placed.contains(Name))
+            (*FunctionLocals)[Variable].bUntold = true;
+        } else if (const VarDecl *Holds = ClosureName(Name);
+                   Holds && !Placed.contains(Name))
           (*FunctionLocals)[Holds].GivenTo.push_back(To);
       }
       const VarDecl *Into =
@@ -12302,7 +12402,7 @@ CVerification::functionLocal(const VarDecl *Local) {
     }
   }
   // (One that isn't of this body isn't told.)
-  static const CFunctionLocal Untold{true, {}, {}, {}};
+  static const CFunctionLocal Untold{true, {}, {}, {}, {}};
   const auto Found = FunctionLocals->find(Local);
   return Found == FunctionLocals->end() ? &Untold : &Found->second;
 }
@@ -12624,7 +12724,8 @@ void CVerification::memberOrderKept(const CInstruction &Instruction,
       const auto *HolderField = dyn_cast_or_null<FieldDecl>(Keeper);
       const CSought Sought =
           soughtFor(Put, Solver.placeType(Target.id()), KeptBy, Context);
-      if ((!endReadsPlace(Solver, At.id(), In + 1, Sought, Context) &&
+      if ((!endReadsPlace(Solver, At.id(), In + 1, Sought, Context,
+                          writtenMember(Instruction)) &&
            !(HolderField &&
              baseEndReads(dyn_cast<CXXRecordDecl>(
                               cast<FieldDecl>(Viewed.Path[Common].Declaration)

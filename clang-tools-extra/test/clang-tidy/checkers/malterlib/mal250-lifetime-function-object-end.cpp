@@ -61,3 +61,17 @@ void b09() { TCFunction<void ()> f; auto c = [&] { f(); }; CObj O; auto l = [&] 
 void b10() { TCFunction<void ()> f; TCFunction<void ()> h; h = [&] { f(); }; CObj O; auto l = [&] { ++O.m_n; }; f = l; h(); } // C a function object that is only called
 void b11() { TCFunction<void ()> f; auto g = g_OnScopeExit / [f] { f(); }; CObj O; auto l = [&] { ++O.m_n; }; f = l; } // ? the guard has a copy from before
 // CHECK-MESSAGES: :[[@LINE-1]]:94: warning: 'O' ends with its scope, but a view of it (its address, a re{{.*}}
+
+// Only what can run something at its own end can call it (R319): a closure and a function object that hold another run nothing.
+void c01() { TCFunction<void ()> h; TCFunction<void ()> f; CObj O; auto l = [&] { ++O.m_n; }; h = l; f = h; } // C given another function object
+void c02() { TCFunction<void ()> f; CObj O; TCFunction<void ()> h; auto l = [&] { ++O.m_n; }; h = l; f = [h] { h(); }; } // C given a closure that holds one by value
+void c03() { TCFunction<void ()> f; CObj O; TCFunction<void ()> h; auto l = [&] { ++O.m_n; }; h = l; f = [g = h] { g(); }; } // C by an init capture
+void c04() { TCFunction<void ()> f; CObj O; TCFunction<void ()> h; auto l = [&] { ++O.m_n; }; h = l; f = [&h] { h(); }; } // C by reference
+void c05() { TCFunction<void ()> f; CObj O; CReads R; R.f_Set(&O); TCFunction<void ()> h; h = [R] { (void)R; }; f = h; } // W the one it is given holds what reads it
+// CHECK-MESSAGES: :[[@LINE-1]]:96: warning: 'O' ends with its scope, but what refers to it is kept here {{.*}}
+void c06() { TCFunction<void ()> f; TCFunction<void ()> h; auto g = g_OnScopeExit / [&] { h(); }; CObj O; auto l = [&] { ++O.m_n; }; f = l; h = f; } // W a guard calls the one that is given it
+// CHECK-MESSAGES: :[[@LINE-1]]:86: warning: 'h' ends with its scope, but a view of it (its address, a re{{.*}}
+// CHECK-MESSAGES: :[[@LINE-2]]:117: warning: 'O' ends with its scope, but a view of it (its address, a re{{.*}}
+void c07() { TCFunction<void ()> f; TCFunction<void ()> h; h = g_f; CObj O; auto l = [&] { ++O.m_n; }; f = l; f = h; } // W given one that isn't told
+// CHECK-MESSAGES: :[[@LINE-1]]:87: warning: 'O' ends with its scope, but what refers to it is kept here {{.*}}
+void c08() { TCFunction<void ()> f; CObj O; CReads R; R.f_Set(&O); TCFunction<void ()> h; h = [R] { (void)R; }; f = [h] { h(); }; } // ? known miss on every head: two captures deep

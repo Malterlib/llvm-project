@@ -50,7 +50,8 @@ struct W07 { CFc m_f; CD m_D; void f() { m_f = CFc([p = &m_D] { p->f_Get(); }); 
 struct W08 { CFc m_f; CD m_D; W08() : m_f([p = &m_D] { p->f_Get(); }) {} }; // W in the constructor
 // CHECK-MESSAGES: :[[@LINE-1]]:43: warning: 'm_D' ends before 'm_f' when their object is destroyed, since it is made after it,{{.*}}
 struct B14 { TLc<CD> m_V; CD m_D; void f() { m_V.f_Insert(m_D); } }; // C the list copies it
-struct B15 { TLc<CD *> m_V; CD m_D; void f() { m_V.f_Insert(&m_D); } }; // C raw pointers in what a member declared DMibOwnedPart owns
+struct B15 { TLc<CD *> m_V; CD m_D; void f() { m_V.f_Insert(&m_D); } }; // W a class that isn't declared a collection writes a destructor (7.5.4a)
+// CHECK-MESSAGES: :[[@LINE-1]]:61: warning: 'm_D' ends before 'm_V' when their object is destroyed, since it is made after it,{{.*}}
 struct B16 { TLc<CEnd> m_V; CD m_D; void f() { CEnd E; m_V.f_Insert(E); } }; // C views nothing
 struct B17 { CFc m_f; CD m_D; void f() { m_f = CFc([d = m_D] { d.f_Get(); }); } }; // C a copy
 struct B18 { TLc<CD> m_V; CD m_D; void f() { m_V.f_Move(static_cast<CD &&>(m_D)); } }; // C moved in

@@ -2453,7 +2453,8 @@ rules of the checks analyse such a function as they do without this rule.
    told below for members, and it isn't taken out again on every way before
    the later one ends (another value is assigned to the same place, or a
    function declared ``DMibReplacesHeldValue`` is called on it). Of a local function
-   object that is only given closures written in the function, the end is that of
+   object that is only given closures written in the function, or other such
+   function objects, the end is that of
    what they capture: a captured reference or pointer is read by nothing there.
    Not where something that ends later can still call it, a scope guard whose
    closure captures it.
