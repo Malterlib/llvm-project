@@ -2272,7 +2272,7 @@ private:
       ReachingTypes[3];
   /// Of localClearedOf, by the pointer, the collection it is cleared with, the
   /// object they are members of and the variables that object is reached
-  /// through (all that the answer depends on): what each instruction is to the
+  /// through (all that the answer is asked by): what each instruction is to the
   /// pointer (its EEffect), before the removal, after it, and after it in a
   /// block ending in a test of the pointer.
   mutable std::map<std::tuple<const FieldDecl *, const FieldDecl *,
@@ -23948,7 +23948,13 @@ static bool localHoldsClass(QualType Type, const RecordDecl *Class,
 /// and a type that can't be told lead everywhere.
 /// \p bReferred: what is asked of is an object that can be of a class derived
 /// from \p Type: with a virtual function it leads everywhere, and one whose
-/// template arguments name such a class is asked as that class too.
+/// template arguments name such a class, at any depth, is asked as that class
+/// too.
+/// What is given is asked by its template arguments as well; a listed container
+/// or owner by those alone (what it stores, not its policies).
+/// A class that has no definition here leads everywhere, also one of a template
+/// that nothing in the file instantiates (R304 (c)): what else the file uses
+/// can take a report away, never the reason for one.
 /// \p Collection, of an iterator's own class \p Type: past a pointer or a
 /// reference in it the collection, a class nested in it and what it is declared
 /// to store (its template arguments) aren't followed: an iterator leads no
@@ -24000,6 +24006,96 @@ static bool typeReachesPointer(QualType Type, bool bReferred,
   };
   llvm::SmallVector<CEach, 8> Work{{Type, bReferred, false}};
   llvm::DenseSet<std::pair<const void *, unsigned>> Seen;
+  // (A number or a character is no way to anything.)
+  auto IsNumber = [](QualType Each) {
+    return Each->isArithmeticType() || Each->isEnumeralType() ||
+           Each->isNullPtrType();
+  };
+  // Asks what the template arguments \p Arguments name; whether one leads
+  // everywhere. (\p Policies: the parameters, of a listed container, whose
+  // policies are its own code.)
+  std::function<bool(llvm::ArrayRef<TemplateArgument>,
+                     const TemplateParameterList *)>
+      Named = [&](llvm::ArrayRef<TemplateArgument> Arguments,
+                  const TemplateParameterList *Policies) {
+        for (unsigned i = 0; i < Arguments.size(); ++i) {
+          const NamedDecl *Parameter =
+              Policies && i < Policies->size() ? Policies->getParam(i)
+                                               : nullptr;
+          if (Parameter && Parameter->getIdentifier() &&
+              isPolicyParameterName(Parameter->getName()))
+            continue;
+          switch (Arguments[i].getKind()) {
+          case TemplateArgument::Null:
+          case TemplateArgument::NullPtr:
+          case TemplateArgument::Integral:
+            break;
+          case TemplateArgument::Type:
+            if (!IsNumber(Arguments[i].getAsType()))
+              Work.push_back({Arguments[i].getAsType(), true, true});
+            break;
+          case TemplateArgument::Pack:
+            if (Named(Arguments[i].getPackAsArray(), nullptr))
+              return true;
+            break;
+          case TemplateArgument::Declaration:
+          case TemplateArgument::StructuralValue:
+          case TemplateArgument::Template:
+          case TemplateArgument::TemplateExpansion:
+          case TemplateArgument::Expression:
+            return true;
+          }
+        }
+        return false;
+      };
+  // Asks the classes derived from \p Class that \p Arguments name, at any
+  // depth; whether one of them can't be told. (Of an iterator's own class what
+  // the collection stores isn't followed.)
+  std::function<bool(const CXXRecordDecl *, llvm::ArrayRef<TemplateArgument>,
+                     bool, llvm::SmallPtrSetImpl<const Decl *> &)>
+      NamedDerived = [&](const CXXRecordDecl *Class,
+                         llvm::ArrayRef<TemplateArgument> Arguments, bool bPast,
+                         llvm::SmallPtrSetImpl<const Decl *> &Asked) {
+        for (const TemplateArgument &Argument : Arguments)
+          switch (Argument.getKind()) {
+          case TemplateArgument::Null:
+          case TemplateArgument::NullPtr:
+          case TemplateArgument::Integral:
+            break;
+          case TemplateArgument::Type: {
+            const CXXRecordDecl *Own =
+                Argument.getAsType()->getAsCXXRecordDecl();
+            if (!Own || !Asked.insert(Own->getCanonicalDecl()).second)
+              break;
+            if (Derived(Own, Class))
+              Work.push_back({Argument.getAsType(), true, bPast});
+            if (Collection &&
+                Stored(Argument.getAsType().getCanonicalType()))
+              break;
+            // (Whether it derives from it isn't told.)
+            if (!Own->hasDefinition())
+              return true;
+            const auto *Made = dyn_cast<ClassTemplateSpecializationDecl>(Own);
+            if (!Made)
+              break;
+            if (NamedDerived(Class, Made->getTemplateArgs().asArray(), bPast,
+                             Asked))
+              return true;
+            break;
+          }
+          case TemplateArgument::Pack:
+            if (NamedDerived(Class, Argument.getPackAsArray(), bPast, Asked))
+              return true;
+            break;
+          case TemplateArgument::Declaration:
+          case TemplateArgument::StructuralValue:
+          case TemplateArgument::Template:
+          case TemplateArgument::TemplateExpansion:
+          case TemplateArgument::Expression:
+            return true;
+          }
+        return false;
+      };
   while (!Work.empty()) {
     const auto [Asked, bReferred, bPast] = Work.pop_back_val();
     const QualType Each = Asked.getCanonicalType().getUnqualifiedType();
@@ -24010,8 +24106,8 @@ static bool typeReachesPointer(QualType Type, bool bReferred,
       continue;
     }
     // (Before the stop: a collection of such objects, a tree's children.)
-    if (const CXXRecordDecl *Class = Each->getAsCXXRecordDecl();
-        Class && (Same(Class, Holder) ||
+    const CXXRecordDecl *Class = Each->getAsCXXRecordDecl();
+    if (Class && (Same(Class, Holder) ||
                   (bReferred &&
                    (Derived(Holder, Class) || Derived(Class, Holder)))))
       return true;
@@ -24019,9 +24115,7 @@ static bool typeReachesPointer(QualType Type, bool bReferred,
       continue;
     if (bReferred && Context.hasSimilarType(Each, Pointer->getType()))
       return true;
-    if (Each->isNullPtrType())
-      continue;
-    if (Each->isArithmeticType() || Each->isEnumeralType()) {
+    if (IsNumber(Each)) {
       // (By reference a character can be a byte of anything.)
       if (bReferred && (Each->isCharType() || Each->isStdByteType()))
         return true;
@@ -24041,23 +24135,38 @@ static bool typeReachesPointer(QualType Type, bool bReferred,
       Work.push_back({Atomic->getValueType(), bReferred, bPast});
       continue;
     }
-    const CXXRecordDecl *Class = Each->getAsCXXRecordDecl();
-    if (!Class || !Class->hasDefinition())
+    if (!Class)
+      return true;
+    const auto *Special = dyn_cast<ClassTemplateSpecializationDecl>(Class);
+    if (!Collection && Special &&
+        (isListedContainer(Each, Context) ||
+         ownerKindOf(Each, Context) != EOwnerKind::None)) {
+      if (Named(Special->getTemplateArgs().asArray(),
+                Special->getSpecializedTemplate()->getTemplateParameters()))
+        return true;
+      continue;
+    }
+    if (Special) {
+      const llvm::ArrayRef<TemplateArgument> Arguments =
+          Special->getTemplateArgs().asArray();
+      llvm::SmallPtrSet<const Decl *, 8> AskedOwn;
+      if (Collection ? NamedDerived(Class, Arguments, bPast, AskedOwn)
+                     : Named(Arguments, nullptr))
+        return true;
+    }
+    // (Also one that a template makes and nothing has instantiated.)
+    if (!Class->hasDefinition())
       return true;
     Class = Class->getDefinition();
-    if (callableObject(Each) ||
+    // (Its call operator can be a template too.)
+    const bool bCalled = llvm::any_of(Class->decls(), [](const Decl *Member) {
+      const auto *Template = dyn_cast<FunctionTemplateDecl>(Member);
+      return Template && Template->getTemplatedDecl()->getOverloadedOperator() ==
+                             OO_Call;
+    });
+    if (bCalled || callableObject(Each) ||
         (bReferred && Class->isPolymorphic() && !Class->isEffectivelyFinal()))
       return true;
-    if (const auto *Made = dyn_cast<ClassTemplateSpecializationDecl>(Class))
-      for (const TemplateArgument &Argument : Made->getTemplateArgs().asArray())
-        if (Argument.getKind() == TemplateArgument::Type)
-          if (const CXXRecordDecl *Own =
-                  Argument.getAsType()->getAsCXXRecordDecl();
-              Own && Derived(Own, Class))
-            Work.push_back({Argument.getAsType(), bReferred, bPast});
-          // (A container, an owner or a handle that is given: what it is of.)
-          else if (!Collection)
-            Work.push_back({Argument.getAsType(), true, true});
     for (const CXXBaseSpecifier &Base : Class->bases())
       Work.push_back({Base.getType(), false, bPast});
     for (const FieldDecl *Field : Class->fields()) {
