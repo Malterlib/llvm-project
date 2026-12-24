@@ -6063,6 +6063,11 @@ static bool ownershipLeaves(const VarDecl *Owner, ASTContext &Context,
                             bool bThroughCopies = true) {
   if (!Owner)
     return false;
+  COwnershipLeaves &Known = bodyCache<COwnershipLeaves>(Context);
+  auto &Cache = bThroughCopies ? Known.Of : Known.WithoutCopies;
+  auto [It, bNew] = Cache.try_emplace(Owner, false);
+  if (!bNew)
+    return It->second;
   const EOwnerKind Kind = ownerKindOf(Owner->getType(), Context);
   bool bShared = false;
   switch (Kind) {
@@ -6090,11 +6095,6 @@ static bool ownershipLeaves(const VarDecl *Owner, ASTContext &Context,
   case EOwnerKind::Weak:
     return false;
   }
-  COwnershipLeaves &Known = bodyCache<COwnershipLeaves>(Context);
-  auto &Cache = bThroughCopies ? Known.Of : Known.WithoutCopies;
-  auto [It, bNew] = Cache.try_emplace(Owner, false);
-  if (!bNew)
-    return It->second;
   const auto *Function = dyn_cast<FunctionDecl>(Owner->getDeclContext());
   const Stmt *Body = Function ? Function->getBody() : nullptr;
   if (!Body)
@@ -10177,6 +10177,7 @@ void CVerification::makerVariablesKept(const CInstruction &Instruction,
     return false;
   };
   llvm::SmallVector<const VarDecl *, 2> Variables;
+  llvm::SmallPtrSet<const VarDecl *, 2> Added;
   llvm::SmallPtrSet<const VarDecl *, 2> NotSolved;
   for (const CView &Each : Views) {
     const bool bNotFollowed = NotFollowed(Each.Value);
@@ -10192,7 +10193,7 @@ void CVerification::makerVariablesKept(const CInstruction &Instruction,
       if (PointedTo.contains(Variable) &&
           !carries(Variable, EAnnotation::KeepsArgument))
         continue;
-      if (!llvm::is_contained(Variables, Variable))
+      if (Added.insert(Variable).second)
         Variables.push_back(Variable);
       if (bNotFollowed)
         NotSolved.insert(Variable);

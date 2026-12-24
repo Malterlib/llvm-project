@@ -21,6 +21,7 @@
 #include "StorageModel.h"
 #include "clang/AST/ParentMapContext.h"
 #include "clang/AST/StmtCXX.h"
+#include "llvm/ADT/SetVector.h"
 #include <deque>
 
 namespace clang::tidy::malterlib::flow {
@@ -3650,11 +3651,11 @@ struct CDesignations {
   /// (All of it only grows: what several give together is the union of each,
   /// CDesignationSearch::join.)
   struct CAnswer {
-    llvm::SmallVector<const VarDecl *, 2> Variables;
+    llvm::SmallSetVector<const VarDecl *, 8> Variables;
     /// Those of them that were found as places, and the pointer parameters that
     /// were found for what they point to.
-    llvm::SmallVector<const VarDecl *, 2> Places;
-    llvm::SmallVector<const VarDecl *, 1> PointedTo;
+    llvm::SmallSetVector<const VarDecl *, 8> Places;
+    llvm::SmallSetVector<const VarDecl *, 8> PointedTo;
     bool bUntold = false;
     /// Whether what a function gives by declaration of its object or an argument
     /// was gone through.
@@ -3689,19 +3690,11 @@ struct CDesignationSearch {
                ? Found->second.get()
                : nullptr;
   }
-  static void add(const VarDecl *Variable,
-                  llvm::SmallVectorImpl<const VarDecl *> &To) {
-    if (!llvm::is_contained(To, Variable))
-      To.push_back(Variable);
-  }
   static void join(const CDesignations::CAnswer &Answer,
                    CDesignations::CAnswer &Into) {
-    for (const VarDecl *Each : Answer.Variables)
-      add(Each, Into.Variables);
-    for (const VarDecl *Each : Answer.Places)
-      add(Each, Into.Places);
-    for (const VarDecl *Each : Answer.PointedTo)
-      add(Each, Into.PointedTo);
+    Into.Variables.insert_range(Answer.Variables);
+    Into.Places.insert_range(Answer.Places);
+    Into.PointedTo.insert_range(Answer.PointedTo);
     Into.bUntold |= Answer.bUntold;
     Into.bPart |= Answer.bPart;
   }
@@ -3757,9 +3750,7 @@ static void designatedVariables(const Expr *Value, bool bPlace,
     if (Each)
       Followed.push_back({Each, {}, bEachPlace, EachThrough});
   };
-  auto Add = [&](const VarDecl *Variable) {
-    CDesignationSearch::add(Variable, Into.Variables);
-  };
+  auto Add = [&](const VarDecl *Variable) { Into.Variables.insert(Variable); };
   // What it designates isn't told by the names in it.
   auto Untold = [&] { Into.bUntold = true; };
   while (true) {
@@ -3895,7 +3886,7 @@ static void designatedVariables(const Expr *Value, bool bPlace,
   const bool bReference = Variable->getType()->isReferenceType();
   const bool bPointer = Variable->getType()->isPointerType();
   if (bPlace && !bReference) {
-    CDesignationSearch::add(Variable, Into.Places);
+    Into.Places.insert(Variable);
     return Add(Variable);
   }
   if (!bPlace && !bPointer && !bReference)
@@ -3908,7 +3899,7 @@ static void designatedVariables(const Expr *Value, bool bPlace,
   if (Parameter && !(Of && Of->getParent()->isLambda() &&
                      closureInPlace(Of->getParent(), Context))) {
     if (bPointer || (bReference && !bPlace))
-      CDesignationSearch::add(Variable, Into.PointedTo);
+      Into.PointedTo.insert(Variable);
     return Add(Variable);
   }
   if (Parameter && Through && Through->Site) {
@@ -4004,15 +3995,17 @@ void designatedVariables(const Expr *Value, bool bPlace, ASTContext &Context,
   CDesignationSearch Search(Context);
   CDesignations::CAnswer Answer;
   Search.follow(Value, bPlace, Answer);
+  const llvm::SmallPtrSet<const VarDecl *, 4> Before(Out.begin(), Out.end());
   for (const VarDecl *Each : Answer.Variables)
-    CDesignationSearch::add(Each, Out);
+    if (!Before.contains(Each))
+      Out.push_back(Each);
   if (pUntold)
     *pUntold = Answer.bUntold;
   if (pPart)
     *pPart = Answer.bPart;
   if (pPointedTo)
     for (const VarDecl *Each : Answer.PointedTo)
-      if (!llvm::is_contained(Answer.Places, Each))
+      if (!Answer.Places.contains(Each))
         pPointedTo->insert(Each);
 }
 
