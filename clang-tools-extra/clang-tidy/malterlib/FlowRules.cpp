@@ -20607,18 +20607,26 @@ struct CLocalNameQuery {
   std::deque<CClosureCall> Calls;
 
   /// Asks \p Values next, in their order, before all others. (Not one that was
-  /// asked as it is written, nor a list that was: each read of a variable gives
-  /// all that reaches it, reads that the same reaches the same list.)
+  /// asked as it is written.)
   void askNext(llvm::ArrayRef<const Expr *> Values,
                const CClosureCall *Through = nullptr) {
-    if (!Through && Values.size() > 1 && !Lists.insert(Values.data()).second)
-      return;
     for (const Expr *Each : llvm::reverse(Values))
       if (Through || !Written.contains(Each))
         Next.push_back({Each, Through});
   }
+  /// The same of what \p Variable can hold where \p At reads it. Each read
+  /// gives all that reaches it, and reads that the same reaches the same list:
+  /// that is kept for the unit (valuesHeld), so a list is known again by its
+  /// address.
+  void askHeld(const VarDecl *Variable, const Expr *At, ASTContext &Context) {
+    const llvm::ArrayRef<const Expr *> Values =
+        valuesHeld(Variable, At, Context);
+    if (Values.size() < 2 || HeldLists.insert(Values.data()).second)
+      askNext(Values);
+  }
   llvm::DenseSet<const Expr *> Written;
-  llvm::DenseSet<const void *> Lists;
+  /// The lists of askHeld, and no other's.
+  llvm::DenseSet<const Expr *const *> HeldLists;
 
   bool ask(const Expr *E, const CClosureCall *Through) {
     return E && Asked.insert({E, Through ? Through->Site : nullptr}).second;
@@ -21519,7 +21527,7 @@ static void localHeldValues(const VarDecl *Variable, const Expr *E,
       if (const Expr *Given = argumentOf(*Through, Parameter))
         return Query.askNext({Given});
   }
-  Query.askNext(valuesHeld(Variable, E, Context));
+  Query.askHeld(Variable, E, Context);
 }
 
 /// The names \p E can designate a collection by, through `&` and `*`: an
