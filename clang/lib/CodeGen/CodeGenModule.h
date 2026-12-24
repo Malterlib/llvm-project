@@ -1683,6 +1683,12 @@ public:
   /// Emit the annotation line number.
   llvm::Constant *EmitAnnotationLineNo(SourceLocation L);
 
+  /// Whether code is generated for the annotation \p Attr. Not for one of
+  /// Malterlib, whose text starts with `malterlib-`: the checks read it in the
+  /// AST, and what is generated for it hides the annotated value from the
+  /// optimizer.
+  static bool generatesCodeFor(const AnnotateAttr *Attr);
+
   /// Emit additional args of the annotation.
   llvm::Constant *EmitAnnotationArgs(const AnnotateAttr *Attr);
 

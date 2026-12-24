@@ -2844,14 +2844,19 @@ llvm::Value *CodeGenFunction::EmitAnnotationCall(llvm::Function *AnnotationFn,
 void CodeGenFunction::EmitVarAnnotations(const VarDecl *D, llvm::Value *V) {
   assert(D->hasAttr<AnnotateAttr>() && "no annotate attribute");
   for (const auto *I : D->specific_attrs<AnnotateAttr>())
-    EmitAnnotationCall(CGM.getIntrinsic(llvm::Intrinsic::var_annotation,
-                                        {V->getType(), CGM.ConstGlobalsPtrTy}),
-                       V, I->getAnnotation(), D->getLocation(), I);
+    if (CodeGenModule::generatesCodeFor(I))
+      EmitAnnotationCall(
+          CGM.getIntrinsic(llvm::Intrinsic::var_annotation,
+                           {V->getType(), CGM.ConstGlobalsPtrTy}),
+          V, I->getAnnotation(), D->getLocation(), I);
 }
 
 Address CodeGenFunction::EmitFieldAnnotations(const FieldDecl *D,
                                               Address Addr) {
   assert(D->hasAttr<AnnotateAttr>() && "no annotate attribute");
+  if (llvm::none_of(D->specific_attrs<AnnotateAttr>(),
+                    CodeGenModule::generatesCodeFor))
+    return Addr;
   llvm::Value *V = Addr.emitRawPointer(*this);
   llvm::Type *VTy = V->getType();
   auto *PTy = dyn_cast<llvm::PointerType>(VTy);
@@ -2862,6 +2867,8 @@ Address CodeGenFunction::EmitFieldAnnotations(const FieldDecl *D,
                                        {IntrinTy, CGM.ConstGlobalsPtrTy});
 
   for (const auto *I : D->specific_attrs<AnnotateAttr>()) {
+    if (!CodeGenModule::generatesCodeFor(I))
+      continue;
     // FIXME Always emit the cast inst so we can differentiate between
     // annotation on the first field of a struct and annotation on the struct
     // itself.
