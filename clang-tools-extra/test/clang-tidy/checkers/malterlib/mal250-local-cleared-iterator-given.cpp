@@ -360,4 +360,42 @@ struct CReal : CPhaseActor { CRealMap mp_M; DMibActorEntryCleared(mp_M) CRealEnt
 // CHECK-MESSAGES: :[[@LINE-1]]:67: warning: 'mp_M' loses an entry here, but 'mp_p', declared to be cleared with the entry it points to (DMibActorEntryCleared), isn't set to null on every way to it with nothing that can set it again between, or on every way from it before anything can read it (names rule N4)
 // CHECK-MESSAGES: :[[@LINE-2]]:74: warning: 'mp_M' loses an entry here, but 'mp_p', declared to be cleared with the entry it points to (DMibActorEntryCleared), isn't set to null on every way to it with nothing that can set it again between, or on every way from it before anything can read it (names rule N4)
 };
+// An iterator's class answers for an object that is of exactly that class (R293).
+struct CTree { NMib::NContainer::TCMap<int, CTree> mp_L; DMibActorEntryCleared(mp_L) CTree *mp_p = nullptr; CTree(CTree const &) = delete; CTree &operator = (CTree const &) = delete; void t_step(); void t_plain(); };
+using CTreeMap = NMib::NContainer::TCMap<int, CTree>; template <typename T> struct [[clang::annotate("malterlib-entry-iterator")]] TCTreeIt { T *m_p; CTree *m_pTree; TCTreeIt(T *_p); ~TCTreeIt(); TCTreeIt &operator ++ (); }; template <typename T> struct [[clang::annotate("malterlib-entry-iterator")]] TCMapOnly { T *m_p; TCMapOnly(T *_p); ~TCMapOnly(); TCMapOnly &operator ++ (); };
+void CTree::t_step() { TCTreeIt<CTreeMap> i(&mp_L); mp_L.f_Clear(); ++i; mp_p = nullptr; } // W the element type is the holder's class
+// CHECK-MESSAGES: :[[@LINE-1]]:46: warning: 'mp_L' loses an entry here, but 'mp_p', declared to be cleared with the entry it points to (DMibActorEntryCleared), isn't set to null on every way to it with nothing that can set it again between, or on every way from it before anything can read it (names rule N4)
+// CHECK-MESSAGES: :[[@LINE-2]]:53: warning: 'mp_L' loses an entry here, but 'mp_p', declared to be cleared with the entry it points to (DMibActorEntryCleared), isn't set to null on every way to it with nothing that can set it again between, or on every way from it before anything can read it (names rule N4)
+void CTree::t_plain() { TCMapOnly<CTreeMap> i(&mp_L); mp_L.f_Clear(); ++i; mp_p = nullptr; } // C
+template <typename T> struct [[clang::annotate("malterlib-entry-iterator")]] TCVirt { T *m_p; TCVirt(T *_p); virtual ~TCVirt(); virtual void f_Step(); }; template <typename T> struct [[clang::annotate("malterlib-entry-iterator")]] TCVirtF final { T *m_p; TCVirtF(T *_p); virtual ~TCVirtF(); virtual void f_Step(); };
+struct CVirtHolder { TCVirt<CList> *m_pI; TCVirt<CList> m_I; };
+template <typename D, typename T> struct [[clang::annotate("malterlib-entry-iterator")]] TCCrtp { T *m_p; TCCrtp(T *_p); ~TCCrtp(); D &operator ++ (); void f_Go(); }; struct CV2;
+struct CCrtpIt : TCCrtp<CCrtpIt, CList> { CV2 *m_pO; CCrtpIt(CV2 &_a); void f_Next(); }; struct CCrtpFine : TCCrtp<CCrtpFine, CList> { int m_n; CCrtpFine(CList *_p); void f_Next(); };
+struct CV2 : CPhaseActor { CList mp_L; DMibActorEntryCleared(mp_L) CEnt *mp_p = nullptr;
+	void v_ref(TCVirt<CList> &_i) { mp_L.f_Clear(); _i.f_Step(); mp_p = nullptr; } // W it can be of a class derived from it
+// CHECK-MESSAGES: :[[@LINE-1]]:34: warning: 'mp_L' loses an entry here, but 'mp_p', declared to be cleared with the entry it points to (DMibActorEntryCleared), isn't set to null on every way to it with nothing that can set it again between, or on every way from it before anything can read it (names rule N4)
+	void v_ptr(TCVirt<CList> *_p) { mp_L.f_Clear(); _p->f_Step(); mp_p = nullptr; } // W
+// CHECK-MESSAGES: :[[@LINE-1]]:34: warning: 'mp_L' loses an entry here, but 'mp_p', declared to be cleared with the entry it points to (DMibActorEntryCleared), isn't set to null on every way to it with nothing that can set it again between, or on every way from it before anything can read it (names rule N4)
+	void v_own(TCUniquePointer<TCVirt<CList>> const &_p) { mp_L.f_Clear(); _p->f_Step(); mp_p = nullptr; } // W by an owner
+// CHECK-MESSAGES: :[[@LINE-1]]:57: warning: 'mp_L' loses an entry here, but 'mp_p', declared to be cleared with the entry it points to (DMibActorEntryCleared), isn't set to null on every way to it with nothing that can set it again between, or on every way from it before anything can read it (names rule N4)
+	void v_mem(CVirtHolder &_h) { mp_L.f_Clear(); _h.m_pI->f_Step(); mp_p = nullptr; } // W by a member
+// CHECK-MESSAGES: :[[@LINE-1]]:32: warning: 'mp_L' loses an entry here, but 'mp_p', declared to be cleared with the entry it points to (DMibActorEntryCleared), isn't set to null on every way to it with nothing that can set it again between, or on every way from it before anything can read it (names rule N4)
+	void v_del(TCVirt<CList> *_p) { mp_L.f_Clear(); delete _p; mp_p = nullptr; } // W its end
+// CHECK-MESSAGES: :[[@LINE-1]]:34: warning: 'mp_L' loses an entry here, but 'mp_p', declared to be cleared with the entry it points to (DMibActorEntryCleared), isn't set to null on every way to it with nothing that can set it again between, or on every way from it before anything can read it (names rule N4)
+	void v_loc() { TCVirt<CList> i(&mp_L); mp_L.f_Clear(); i.f_Step(); mp_p = nullptr; } // C the function's own object
+	void v_name() { TCVirt<CList> i(&mp_L); auto &r = i; mp_L.f_Clear(); r.f_Step(); mp_p = nullptr; } // C the same object by another name
+	void v_fin(TCVirtF<CList> &_i) { mp_L.f_Clear(); _i.f_Step(); mp_p = nullptr; } // C a final class
+	void c_loc() { CCrtpIt i(*this); mp_L.f_Clear(); ++i; mp_p = nullptr; } // W by its base, whose function calls the class derived from it
+// CHECK-MESSAGES: :[[@LINE-1]]:35: warning: 'mp_L' loses an entry here, but 'mp_p', declared to be cleared with the entry it points to (DMibActorEntryCleared), isn't set to null on every way to it with nothing that can set it again between, or on every way from it before anything can read it (names rule N4)
+	void c_par(CCrtpIt &_i) { mp_L.f_Clear(); ++_i; mp_p = nullptr; } // W
+// CHECK-MESSAGES: :[[@LINE-1]]:28: warning: 'mp_L' loses an entry here, but 'mp_p', declared to be cleared with the entry it points to (DMibActorEntryCleared), isn't set to null on every way to it with nothing that can set it again between, or on every way from it before anything can read it (names rule N4)
+	void c_ptr(CCrtpIt *_p) { mp_L.f_Clear(); _p->f_Go(); mp_p = nullptr; } // W
+// CHECK-MESSAGES: :[[@LINE-1]]:28: warning: 'mp_L' loses an entry here, but 'mp_p', declared to be cleared with the entry it points to (DMibActorEntryCleared), isn't set to null on every way to it with nothing that can set it again between, or on every way from it before anything can read it (names rule N4)
+	void c_base(TCCrtp<CCrtpIt, CList> &_i) { mp_L.f_Clear(); ++_i; mp_p = nullptr; } // W named as the base
+// CHECK-MESSAGES: :[[@LINE-1]]:44: warning: 'mp_L' loses an entry here, but 'mp_p', declared to be cleared with the entry it points to (DMibActorEntryCleared), isn't set to null on every way to it with nothing that can set it again between, or on every way from it before anything can read it (names rule N4)
+	void c_fine(CCrtpFine &_i) { mp_L.f_Clear(); ++_i; mp_p = nullptr; } // C
+	void g_act(TCWeakActor<CV2> _h) { TCIt<CList> i(&mp_L); mp_L.f_Clear(); i.f_With(_h); mp_p = nullptr; } // W given a handle of the holder
+// CHECK-MESSAGES: :[[@LINE-1]]:51: warning: 'mp_L' loses an entry here, but 'mp_p', declared to be cleared with the entry it points to (DMibActorEntryCleared), isn't set to null on every way to it with nothing that can set it again between, or on every way from it before anything can read it (names rule N4)
+// CHECK-MESSAGES: :[[@LINE-2]]:58: warning: 'mp_L' loses an entry here, but 'mp_p', declared to be cleared with the entry it points to (DMibActorEntryCleared), isn't set to null on every way to it with nothing that can set it again between, or on every way from it before anything can read it (names rule N4)
+};
 }

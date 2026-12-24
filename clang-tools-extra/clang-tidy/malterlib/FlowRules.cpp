@@ -2264,15 +2264,18 @@ private:
                       llvm::SmallVector<unsigned, 4> Slots,
                       const FieldDecl *Member, const FieldDecl *Pointer,
                       bool bBefore = true) const;
-  /// Of localClearedOf: typeReachesPointer, by the type, the pointer and
-  /// whether the type is an iterator's own class.
-  mutable llvm::DenseMap<std::pair<const void *, const FieldDecl *>, bool>
-      ReachingTypes[2];
-  /// Of localClearedOf, by the pointer, the object it is a member of and the
-  /// variables that object is reached through: what each instruction is to the
+  /// Of localClearedOf: typeReachesPointer, by the type, the pointer and the
+  /// collection it is cleared with; of anything given, of an object of an
+  /// iterator's own class, and of one that can be of a class derived from it.
+  mutable std::map<
+      std::tuple<const void *, const FieldDecl *, const FieldDecl *>, bool>
+      ReachingTypes[3];
+  /// Of localClearedOf, by the pointer, the collection it is cleared with, the
+  /// object they are members of and the variables that object is reached
+  /// through (all that the answer depends on): what each instruction is to the
   /// pointer (its EEffect), before the removal, after it, and after it in a
   /// block ending in a test of the pointer.
-  mutable std::map<std::tuple<const FieldDecl *,
+  mutable std::map<std::tuple<const FieldDecl *, const FieldDecl *,
                               std::vector<std::pair<unsigned, const void *>>,
                               std::vector<unsigned>>,
                    llvm::DenseMap<const CInstruction *, uint8_t>>
@@ -23943,12 +23946,16 @@ static bool localHoldsClass(QualType Type, const RecordDecl *Class,
 /// derived from it) or to a variable of its type. Untyped storage, a function,
 /// anything that can be called, an object whose class can be another than told
 /// and a type that can't be told lead everywhere.
+/// \p bReferred: what is asked of is an object that can be of a class derived
+/// from \p Type: with a virtual function it leads everywhere, and one whose
+/// template arguments name such a class is asked as that class too.
 /// \p Collection, of an iterator's own class \p Type: past a pointer or a
 /// reference in it the collection, a class nested in it and what it is declared
 /// to store (its template arguments) aren't followed: an iterator leads no
 /// further than the collection, whose own functions are trusted. Null for
 /// anything else.
-static bool typeReachesPointer(QualType Type, const FieldDecl *Pointer,
+static bool typeReachesPointer(QualType Type, bool bReferred,
+                               const FieldDecl *Pointer,
                                const CXXRecordDecl *Collection,
                                ASTContext &Context) {
   const auto *Holder = dyn_cast<CXXRecordDecl>(Pointer->getParent());
@@ -23991,17 +23998,23 @@ static bool typeReachesPointer(QualType Type, const FieldDecl *Pointer,
     bool bReferred;
     bool bPast;
   };
-  llvm::SmallVector<CEach, 8> Work{{Type, false, false}};
+  llvm::SmallVector<CEach, 8> Work{{Type, bReferred, false}};
   llvm::DenseSet<std::pair<const void *, unsigned>> Seen;
   while (!Work.empty()) {
-    auto [Each, bReferred, bPast] = Work.pop_back_val();
-    Each = Each.getCanonicalType().getUnqualifiedType();
+    const auto [Asked, bReferred, bPast] = Work.pop_back_val();
+    const QualType Each = Asked.getCanonicalType().getUnqualifiedType();
     if (!Seen.insert({Each.getAsOpaquePtr(), bReferred * 2u + bPast}).second)
       continue;
     if (Each->isReferenceType()) {
       Work.push_back({Each.getNonReferenceType(), true, true});
       continue;
     }
+    // (Before the stop: a collection of such objects, a tree's children.)
+    if (const CXXRecordDecl *Class = Each->getAsCXXRecordDecl();
+        Class && (Same(Class, Holder) ||
+                  (bReferred &&
+                   (Derived(Holder, Class) || Derived(Class, Holder)))))
+      return true;
     if (Collection && bPast && Stored(Each))
       continue;
     if (bReferred && Context.hasSimilarType(Each, Pointer->getType()))
@@ -24032,11 +24045,19 @@ static bool typeReachesPointer(QualType Type, const FieldDecl *Pointer,
     if (!Class || !Class->hasDefinition())
       return true;
     Class = Class->getDefinition();
-    if (Same(Class, Holder) || callableObject(Each) ||
-        (bReferred &&
-         (Derived(Holder, Class) || Derived(Class, Holder) ||
-          (Class->isPolymorphic() && !Class->isEffectivelyFinal()))))
+    if (callableObject(Each) ||
+        (bReferred && Class->isPolymorphic() && !Class->isEffectivelyFinal()))
       return true;
+    if (const auto *Made = dyn_cast<ClassTemplateSpecializationDecl>(Class))
+      for (const TemplateArgument &Argument : Made->getTemplateArgs().asArray())
+        if (Argument.getKind() == TemplateArgument::Type)
+          if (const CXXRecordDecl *Own =
+                  Argument.getAsType()->getAsCXXRecordDecl();
+              Own && Derived(Own, Class))
+            Work.push_back({Argument.getAsType(), bReferred, bPast});
+          // (A container, an owner or a handle that is given: what it is of.)
+          else if (!Collection)
+            Work.push_back({Argument.getAsType(), true, true});
     for (const CXXBaseSpecifier &Base : Class->bases())
       Work.push_back({Base.getType(), false, bPast});
     for (const FieldDecl *Field : Class->fields()) {
@@ -24237,38 +24258,74 @@ bool CVerification::localClearedOf(
            !llvm::is_contained(Slots, Operand.Id);
   };
   // Whether what is given as \p Type can lead to the pointer
-  // (typeReachesPointer); \p bIterator: an iterator of such a collection, by
-  // its own class.
-  auto Reaches = [&](QualType Type, bool bIterator) {
-    const auto [It, bNew] = ReachingTypes[bIterator].try_emplace(
-        {Type.getCanonicalType().getAsOpaquePtr(), Pointer}, true);
-    if (bNew) {
-      const bool bReaches = typeReachesPointer(
-          Type, Pointer, bIterator ? MemberClass : nullptr, Context);
-      ReachingTypes[bIterator][{Type.getCanonicalType().getAsOpaquePtr(),
-                                Pointer}] = bReaches;
-      return bReaches;
-    }
+  // (typeReachesPointer).
+  enum EGiven { Anything, IteratorItself, IteratorOrDerived };
+  auto Reaches = [&](QualType Type, EGiven Given) {
+    const auto [It, bNew] = ReachingTypes[Given].try_emplace(
+        {Type.getCanonicalType().getAsOpaquePtr(), Pointer, Member}, true);
+    if (bNew)
+      It->second = typeReachesPointer(Type, Given == IteratorOrDerived, Pointer,
+                                      Given == Anything ? nullptr : MemberClass,
+                                      Context);
     return It->second;
   };
   // Whether \p Object, called as an object of \p Class or made or ended as one,
-  // is an iterator of such a collection that can't lead to the pointer.
-  auto TrustedIterator = [&](const CXXRecordDecl *Class,
-                             const COperand &Object) {
-    if (!OfMemberIterator(Class) ||
-        Reaches(Context.getCanonicalTagType(Class), true))
+  // is an iterator of such a collection that can't lead to the pointer. It is
+  // asked as what it is before any step to a base, by its place and by
+  // \p Named, the expression that names it; only the function's own object,
+  // declared by value, is known to be of no class derived from that.
+  auto TrustedIterator = [&](const CXXRecordDecl *Class, const COperand &Object,
+                             const Expr *Named = nullptr) {
+    if (!OfMemberIterator(Class))
       return false;
-    if (Object.Kind != EOperand::Place && Object.Kind != EOperand::Address &&
-        Object.Kind != EOperand::Object)
-      return true;
-    // (The object is reached through it: another one after a step. An object of
-    // a class derived from it can hold more.)
-    const QualType Whole = Solver.placeType(Object.Id);
-    const CXXRecordDecl *Own =
-        Whole.isNull() ? nullptr
-                       : Whole.getNonReferenceType()->getAsCXXRecordDecl();
-    return !llvm::is_contained(Slots, Object.Id) &&
-           (!Own || !Reaches(Context.getCanonicalTagType(Own), true));
+    bool bItself = false;
+    llvm::SmallVector<const CXXRecordDecl *, 3> Classes{Class};
+    auto Add = [&](QualType Type) {
+      if (Type.isNull())
+        return;
+      Type = Type.getNonReferenceType();
+      if (Type->isPointerType())
+        Type = Type->getPointeeType();
+      if (const CXXRecordDecl *Each = Type->getAsCXXRecordDecl())
+        Classes.push_back(Each);
+    };
+    COperand At = Object;
+    for (int Depth = 0; At.Kind == EOperand::Register && Depth < 16; ++Depth) {
+      const CInstruction *Made = definition(At);
+      if (!Made || (Made->Op != EOp::Base && Made->Op != EOp::Addr))
+        break;
+      At = Made->Target;
+    }
+    if (At.Kind == EOperand::Place || At.Kind == EOperand::Address ||
+        At.Kind == EOperand::Object) {
+      unsigned Id = At.Id;
+      while (!Solver.place(Id).Path.empty() &&
+             Solver.place(Id).Path.back().Kind == EStep::Base &&
+             Solver.parentOf(Id) >= 0)
+        Id = static_cast<unsigned>(Solver.parentOf(Id));
+      // (The object is reached through it: another one after a step.)
+      if (llvm::is_contained(Slots, Id) || llvm::is_contained(Slots, At.Id))
+        return false;
+      const CPlace &Place = Solver.place(Id);
+      const QualType Whole = Solver.placeType(Id);
+      Add(Whole);
+      bItself = Place.Path.empty() && !Whole.isNull() &&
+                Whole->isRecordType() &&
+                (Place.Root == ERoot::Local || Place.Root == ERoot::Temporary);
+    }
+    if (Named)
+      Add(Named->IgnoreParenBaseCasts()->getType());
+    return llvm::none_of(Classes, [&](const CXXRecordDecl *Each) {
+      return Reaches(Context.getCanonicalTagType(Each),
+                     bItself ? IteratorItself : IteratorOrDerived);
+    });
+  };
+  // The expression that names the object a member function is called on.
+  auto CalledOn = [](const CInstruction &Each) -> const Expr * {
+    if (const auto *Call = dyn_cast_or_null<CXXMemberCallExpr>(Each.Source))
+      return Call->getImplicitObjectArgument();
+    const auto *Operator = dyn_cast_or_null<CXXOperatorCallExpr>(Each.Source);
+    return Operator && Operator->getNumArgs() ? Operator->getArg(0) : nullptr;
   };
   // Whether \p Each, a call of a function or a constructor of such an iterator,
   // \p Callee, its arguments from the operand \p iFirst on, is given nothing
@@ -24287,8 +24344,11 @@ bool CVerification::localClearedOf(
       if (OfMember(Class))
         return true;
       if (OfMemberIterator(Class))
-        return !Reaches(Context.getCanonicalTagType(Class), true);
-      return !Reaches(Parameter->getType(), false);
+        return !Reaches(Context.getCanonicalTagType(Class),
+                        Parameter->getType()->isRecordType()
+                            ? IteratorItself
+                            : IteratorOrDerived);
+      return !Reaches(Parameter->getType(), Anything);
     };
     return !Callee->isVariadic() &&
            llvm::all_of(Callee->parameters(), Harmless);
@@ -24506,7 +24566,8 @@ bool CVerification::localClearedOf(
       if (const auto *Method = dyn_cast_or_null<CXXMethodDecl>(Callee);
           Method && Method->isImplicitObjectMemberFunction() &&
           !Each.Operands.empty() &&
-          TrustedIterator(Method->getParent(), Each.Operands[0]) &&
+          TrustedIterator(Method->getParent(), Each.Operands[0],
+                          CalledOn(Each)) &&
           GivenOnlyItsOwn(Each, Method, 1))
         return EEffect::Neither;
       return EEffect::Disturbs;
@@ -24578,7 +24639,7 @@ bool CVerification::localClearedOf(
     return EEffect::Disturbs;
   };
   const std::tuple EffectKey{
-      Pointer,
+      Pointer, Member,
       std::vector<std::pair<unsigned, const void *>>(Object.begin(),
                                                      Object.end()),
       std::vector<unsigned>(Slots.begin(), Slots.end())};
