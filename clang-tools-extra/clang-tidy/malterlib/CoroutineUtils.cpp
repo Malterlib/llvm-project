@@ -2172,6 +2172,23 @@ std::optional<unsigned> listedElementArgument(QualType Type,
   return std::nullopt;
 }
 
+/// Whether the class of \p Type is one of NodeStableContainers, by its
+/// canonical type alone (as isListedContainer).
+static bool listedAsNodeStable(QualType Type, const ASTContext &Context) {
+  Type = QualType(Type.getCanonicalType()->getBaseElementTypeUnsafe(), 0);
+  return matchesTypeName(Type.getCanonicalType().getUnqualifiedType(),
+                         vocabulary().NodeStableContainers.names(), Context);
+}
+
+bool listedAsStableAndBuffer(QualType Type, const ASTContext &Context) {
+  return listedAsNodeStable(Type, Context) && isBufferOwningType(Type, Context);
+}
+
+bool isNodeStableContainer(QualType Type, const ASTContext &Context) {
+  return listedAsNodeStable(Type, Context) &&
+         !isBufferOwningType(Type, Context);
+}
+
 bool unlistedCollection(const FieldDecl *Field) {
   if (!Field || Field->getType()->isDependentType())
     return false;
@@ -13786,6 +13803,8 @@ EEntryClearedMisuse entryClearedMisuse(const Decl *Declared,
   const FieldDecl *Of = entryClearedDeclaration(Field);
   if (!Of)
     return EEntryClearedMisuse::Unresolved;
+  if (Of->getType()->isReferenceType())
+    return EEntryClearedMisuse::Reference;
   if (unlistedCollection(Of))
     return EEntryClearedMisuse::Unlisted;
   if (entriesOfShape(Field->getType(), Of, Context) != EEntriesOfShape::Points)

@@ -1,0 +1,6 @@
+NodeStableContainers:
+  - 'TCStable=list'
+  - 'TCBoth=list'
+OwnerTypes:
+  - TCBuffer=buffer
+  - TCBoth=buffer

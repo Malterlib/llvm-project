@@ -4271,6 +4271,21 @@ void ActorPhaseCheck::checkEntryClearedDeclaration(const Decl *Declared,
          "reported; declare a pointer of its own for each")
         << cast<NamedDecl>(Written) << *entryClearedName(Written) << *Further
         << flow::annotationName(flow::EAnnotation::ActorEntryCleared);
+  // (A class listed as both: which one its removals are isn't told.)
+  if (const FieldDecl *Of = creditedEntryCleared(Declared)) {
+    if (listedAsStableAndBuffer(Of->getType(), Context) &&
+        WrittenMisuses.insert({Written->getCanonicalDecl(), 44}).second)
+      diag(Written->getLocation(),
+           "%0 is declared to be cleared with the entry of %1 it points to "
+           "(%2), but the options file lists the class of %1, %3, both as "
+           "node-stable (NodeStableContainers) and as a buffer (OwnerTypes); "
+           "it is taken for a buffer, whose removals and insertions can move "
+           "every entry")
+          << cast<NamedDecl>(Written) << Of
+          << flow::annotationName(flow::EAnnotation::ActorEntryCleared)
+          << Of->getType();
+    return;
+  }
   if (Misuse == EEntryClearedMisuse::None)
     return;
   if (!WrittenMisuses.insert({Written->getCanonicalDecl(), 40}).second)
@@ -4298,7 +4313,9 @@ void ActorPhaseCheck::checkEntryClearedDeclaration(const Decl *Declared,
              "one non-static data member named so|its type doesn't point to "
              "an element of that member|it is also declared "
              "DMibActorEntriesOf or DMibStaticStorage, and a declaration has "
-             "one meaning}3; it credits nothing")
+             "one meaning|that member is a reference, and what removes entries "
+             "from the collection it names doesn't know this pointer}3; it "
+             "credits nothing")
         << Named << Member
         << flow::annotationName(flow::EAnnotation::ActorEntryCleared) << Why;
   };
@@ -4327,6 +4344,9 @@ void ActorPhaseCheck::checkEntryClearedDeclaration(const Decl *Declared,
     return;
   case EEntryClearedMisuse::WithEntriesOf:
     Report(6);
+    return;
+  case EEntryClearedMisuse::Reference:
+    Report(7);
     return;
   }
 }

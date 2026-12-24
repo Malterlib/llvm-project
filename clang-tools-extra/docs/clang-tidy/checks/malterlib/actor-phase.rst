@@ -1828,7 +1828,9 @@ done through its result isn't judged. On a holder it means nothing.
 
 ``DMibActorEntryCleared(Member)`` on a pointer member says it holds null or an
 entry of ``Member``, one member: a second one on the same pointer is reported,
-and only the first is judged. Every removal from ``Member``, with or without
+and only the first is judged. ``Member`` is the object's own collection: one that
+is a reference is reported, as what removes from the collection it names doesn't
+know the pointer. Every removal from ``Member``, with or without
 ``DMibActorEntries``, has the pointer of the same object set to null on every
 way to it with nothing between that can set it again, or on every way from it
 before anything can read it. A chain of assignments (``m_pA = m_pB = nullptr``)

@@ -755,6 +755,12 @@ std::optional<unsigned> listedElementArgument(QualType Type,
 /// `DMibActorEntriesOf`.
 bool unlistedCollection(const FieldDecl *Field);
 
+/// Whether the class of \p Type is node-stable: it keeps every other entry
+/// where it is when one is added or removed. One of NodeStableContainers that
+/// isn't also listed as a buffer (listedAsStableAndBuffer: the contradiction).
+bool isNodeStableContainer(QualType Type, const ASTContext &Context);
+bool listedAsStableAndBuffer(QualType Type, const ASTContext &Context);
+
 /// Whether \p Type, also what a pointer or reference to it is of, is a
 /// declared owner, whose accessors give entries of its own (RULES section
 /// 1): of the buffer kind of OwnerTypes alone (not `sharedbuffer`), laid out
@@ -2338,6 +2344,9 @@ enum class EEntryClearedMisuse {
   Mutable,
   NotPointer,
   Unresolved,
+  // Member is a reference: another object's collection, whose removals no
+  // report judges against this pointer.
+  Reference,
   // Member's class isn't a listed container (unlistedCollection).
   Unlisted,
   NotCollection,
