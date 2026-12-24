@@ -21397,18 +21397,47 @@ struct CLocalNameQuery {
   void askHeld(const VarDecl *Variable, const Expr *At, ASTContext &Context) {
     const llvm::ArrayRef<const Expr *> Values =
         valuesHeld(Variable, At, Context);
-    if (Values.size() < 2 || HeldLists.insert(Values.data()).second)
+    if (Values.size() < 2 ||
+        (HeldLists.insert(Values.data()).second && !nameless(Values, Context)))
       askNext(Values);
   }
   llvm::DenseSet<const Expr *> Written;
   /// The lists of askHeld, and no other's.
   llvm::DenseSet<const Expr *const *> HeldLists;
 
+  /// Whether the names of the collections that the values are iterators of are
+  /// asked for.
+  const bool bIterators;
+  explicit CLocalNameQuery(bool bIterators = false) : bIterators(bIterators) {}
+
+private:
+  /// Whether it is a question of nameless, or has asked one.
+  bool bListAsked = false;
+  /// Whether \p Values, a list of askHeld, names no collection, by all that it
+  /// leads to; then only whether something couldn't be told is added. A long
+  /// list, which many variables can hold (what the calls of a closure give its
+  /// parameter), is asked that once for all. (One such for each question: lists
+  /// that lead to each other would each go through all.)
+  bool nameless(llvm::ArrayRef<const Expr *> Values, ASTContext &Context);
+
+public:
   bool ask(const Expr *E, const CClosureCall *Through) {
     return E && Asked.insert({E, Through ? Through->Site : nullptr}).second;
   }
   /// The names, of any object where a value couldn't be told.
   CLocalNames names() const;
+};
+
+/// What CLocalNameQuery::nameless was told of each list, by its address (they
+/// are kept for the unit, as this is) and whether iterators were asked for.
+/// Added when all that it leads to was gone through, and not while a question
+/// that it can rest on is open (closuresOpen). Not the names of one that has
+/// some: which comes first, and the object it is named on, depend on where
+/// values that lead to each other are entered.
+struct CNamelessLists {
+  enum class EAnswer { Names, None, NoneUntold };
+  llvm::DenseMap<llvm::PointerIntPair<const Expr *const *, 1, bool>, EAnswer>
+      Of;
 };
 } // namespace
 
@@ -22373,16 +22402,21 @@ static void localNamesOfOne(const Expr *E, ASTContext &Context,
     return;
   Query.bUntold = true;
 }
-static void localNamesOf(const Expr *E, ASTContext &Context,
-                         CLocalNameQuery &Query,
-                         const CClosureCall *Through = nullptr) {
-  const size_t nBefore = Query.Next.size();
-  Query.askNext({E}, Through);
+/// Goes through what \p Query still has to ask, but for the first \p nBefore.
+static void localNamesNext(ASTContext &Context, CLocalNameQuery &Query,
+                           size_t nBefore = 0) {
   while (Query.Next.size() > nBefore) {
     const auto [Each, EachThrough] = Query.Next.pop_back_val();
     if (EachThrough || Query.Written.insert(Each).second)
       localNamesOfOne(Each, Context, Query, EachThrough);
   }
+}
+static void localNamesOf(const Expr *E, ASTContext &Context,
+                         CLocalNameQuery &Query,
+                         const CClosureCall *Through = nullptr) {
+  const size_t nBefore = Query.Next.size();
+  Query.askNext({E}, Through);
+  localNamesNext(Context, Query, nBefore);
 }
 
 /// Whether the call operator \p Operator of a closure that runs in place,
@@ -22495,17 +22529,56 @@ static void localIteratorNamesOfOne(const Expr *E, ASTContext &Context,
     return;
   localHeldValues(Variable, E, Through, Context, Query);
 }
+static void localIteratorNamesNext(ASTContext &Context,
+                                   const CLocalEntriesConfig *Config,
+                                   CLocalNameQuery &Query, size_t nBefore = 0) {
+  while (Query.Next.size() > nBefore) {
+    const auto [Each, EachThrough] = Query.Next.pop_back_val();
+    if (EachThrough || Query.Written.insert(Each).second)
+      localIteratorNamesOfOne(Each, Context, Config, Query, EachThrough);
+  }
+}
 static void localIteratorNamesOf(const Expr *E, ASTContext &Context,
                                  const CLocalEntriesConfig *Config,
                                  CLocalNameQuery &Query,
                                  const CClosureCall *Through = nullptr) {
   const size_t nBefore = Query.Next.size();
   Query.askNext({E}, Through);
-  while (Query.Next.size() > nBefore) {
-    const auto [Each, EachThrough] = Query.Next.pop_back_val();
-    if (EachThrough || Query.Written.insert(Each).second)
-      localIteratorNamesOfOne(Each, Context, Config, Query, EachThrough);
+  localIteratorNamesNext(Context, Config, Query, nBefore);
+}
+
+bool CLocalNameQuery::nameless(llvm::ArrayRef<const Expr *> Values,
+                               ASTContext &Context) {
+  if (Values.size() < 4 || closuresOpen())
+    return false;
+  using EAnswer = CNamelessLists::EAnswer;
+  const llvm::PointerIntPair<const Expr *const *, 1, bool> Key{Values.data(),
+                                                               bIterators};
+  const auto &Known = bodyCache<CNamelessLists>(Context).Of;
+  EAnswer Answer;
+  if (const auto Found = Known.find(Key); Found != Known.end())
+    Answer = Found->second;
+  else {
+    if (bListAsked)
+      return false;
+    bListAsked = true;
+    CLocalNameQuery Query(bIterators);
+    Query.bListAsked = true;
+    Query.HeldLists.insert(Values.data());
+    Query.askNext(Values);
+    // (Without the configuration each function of a name is taken to make an
+    // iterator: where there is no name then, there is none with any.)
+    if (bIterators)
+      localIteratorNamesNext(Context, /*Config=*/nullptr, Query);
+    else
+      localNamesNext(Context, Query);
+    Answer = !Query.Names.empty() ? EAnswer::Names
+             : Query.bUntold      ? EAnswer::NoneUntold
+                                  : EAnswer::None;
+    bodyCache<CNamelessLists>(Context).Of[Key] = Answer;
   }
+  bUntold |= Answer == EAnswer::NoneUntold;
+  return Answer != EAnswer::Names;
 }
 
 /// The names \p Values designate a collection by, with \p bView, or, when they
@@ -22523,7 +22596,7 @@ static CLocalNames localNamesOfAll(llvm::ArrayRef<const Expr *> Values,
     if (!Query.Names.empty())
       return Query.names();
   }
-  CLocalNameQuery Query;
+  CLocalNameQuery Query(/*bIterators=*/true);
   for (const Expr *Each : Values)
     localIteratorNamesOf(Each, Context, Config, Query, Through);
   bIterator = !Query.Names.empty();
@@ -22683,11 +22756,20 @@ static CLocalNames localCapturedNames(const VarDecl *Variable,
   bIterator = false;
   if (!Variable || !Lambda || !Variable->hasLocalStorage())
     return Names;
-  llvm::SmallVector<const Expr *, 4> Values;
-  heldValues(Variable, bEver ? nullptr : Lambda, Context, Values);
-  const bool bView = Variable->getType()->isReferenceType() ||
-                     Variable->getType()->isPointerType();
-  return localNamesOfAll(Values, bView, Context, Config, bIterator);
+  const Expr *At = bEver ? nullptr : Lambda;
+  if (Variable->getType()->isReferenceType() ||
+      Variable->getType()->isPointerType()) {
+    CLocalNameQuery Query;
+    Query.askHeld(Variable, At, Context);
+    localNamesNext(Context, Query);
+    if (!Query.Names.empty())
+      return Query.names();
+  }
+  CLocalNameQuery Query(/*bIterators=*/true);
+  Query.askHeld(Variable, At, Context);
+  localIteratorNamesNext(Context, Config, Query);
+  bIterator = !Query.Names.empty();
+  return Query.names();
 }
 
 /// The variable a closure's data member \p Field captures, or null.

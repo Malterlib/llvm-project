@@ -39,6 +39,10 @@ const LambdaExpr *lambdaOfClosure(const CXXRecordDecl *Closure,
 /// else a capture is a boundary, decided by its declaration.
 bool closureInPlace(const CXXRecordDecl *Closure, ASTContext &Context);
 
+/// Whether closureInPlace is working out an answer: what it is asked meanwhile
+/// can rest on the open question, so nothing that asks it may be remembered.
+bool closuresOpen();
+
 /// A call that runs a closure's body.
 struct CClosureCall {
   const CallExpr *Site = nullptr;

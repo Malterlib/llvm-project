@@ -22,6 +22,7 @@
 #include "clang/AST/ParentMapContext.h"
 #include "clang/AST/StmtCXX.h"
 #include "llvm/ADT/SetVector.h"
+#include "llvm/Support/SaveAndRestore.h"
 #include <deque>
 
 namespace clang::tidy::malterlib::flow {
@@ -838,6 +839,9 @@ static bool heldInPlace(const CXXRecordDecl *Closure, ASTContext &Context) {
          });
 }
 
+static thread_local unsigned s_nClosuresOpen = 0;
+bool closuresOpen() { return s_nClosuresOpen != 0; }
+
 bool closureInPlace(const CXXRecordDecl *Closure, ASTContext &Context) {
   if (!Closure || !Closure->isLambda())
     return false;
@@ -855,6 +859,7 @@ bool closureInPlace(const CXXRecordDecl *Closure, ASTContext &Context) {
   const unsigned Own = Known.Open.size();
   const size_t nUnsettled = Known.Unsettled.size();
   Known.Open.push_back({Closure, Own});
+  llvm::SaveAndRestore Opened(s_nClosuresOpen, s_nClosuresOpen + 1);
   // (A coroutine's frame outlives the call that starts it, but one awaited
   // to completion where it is called leaves nothing: a part of the body it
   // is written in, as a closure called there is.)
