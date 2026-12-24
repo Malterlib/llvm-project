@@ -548,4 +548,35 @@ struct CPl3 : CPhaseActor { CList mp_L; DMibActorEntryCleared(mp_L) CEnt *mp_p =
 // CHECK-MESSAGES: :[[@LINE-1]]:49: warning: 'mp_L' loses an entry here, but 'mp_p', declared to be cleared with the entry it points to (DMibActorEntryCleared), isn't set to null on every way to it with nothing that can set it again between, or on every way from it before anything can read it (names rule N4)
 // CHECK-MESSAGES: :[[@LINE-2]]:56: warning: 'mp_L' loses an entry here, but 'mp_p', declared to be cleared with the entry it points to (DMibActorEntryCleared), isn't set to null on every way to it with nothing that can set it again between, or on every way from it before anything can read it (names rule N4)
 };
+// An element of a class derived from the holder, which only its definition tells: completed by nothing and by a sizeof (R306 (a)).
+struct CTrN; template <typename T> struct TCDerN; template <typename T> struct [[clang::annotate("malterlib-entry-iterator")]] TCDerItN { T *m_p; TCDerN<int> *m_pO; TCDerItN(T *_p); void f_Next(); };
+struct CTrN { CTrN(CTrN const &) = delete; CTrN &operator = (CTrN const &) = delete; NMib::NContainer::TCMap<int, TCDerN<int>> mp_L; DMibActorEntryCleared(mp_L) TCDerN<int> *mp_p = nullptr; void f_Step(TCDerItN<NMib::NContainer::TCMap<int, TCDerN<int>>> &_i); };
+template <typename T> struct TCDerN : CTrN { T m_v; };
+void CTrN::f_Step(TCDerItN<NMib::NContainer::TCMap<int, TCDerN<int>>> &_i) { mp_L.f_Clear(); _i.f_Next(); mp_p = nullptr; } // W
+// CHECK-MESSAGES: :[[@LINE-1]]:78: warning: 'mp_L' loses an entry here, but 'mp_p', declared to be cleared with the entry it points to (DMibActorEntryCleared), isn't set to null on every way to it with nothing that can set it again between, or on every way from it before anything can read it (names rule N4)
+struct CTrD; template <typename T> struct TCDerD; template <typename T> struct [[clang::annotate("malterlib-entry-iterator")]] TCDerItD { T *m_p; TCDerD<int> *m_pO; TCDerItD(T *_p); void f_Next(); };
+struct CTrD { CTrD(CTrD const &) = delete; CTrD &operator = (CTrD const &) = delete; NMib::NContainer::TCMap<int, TCDerD<int>> mp_L; DMibActorEntryCleared(mp_L) TCDerD<int> *mp_p = nullptr; void f_Step(TCDerItD<NMib::NContainer::TCMap<int, TCDerD<int>>> &_i); };
+template <typename T> struct TCDerD : CTrD { T m_v; };
+void CTrD::f_Step(TCDerItD<NMib::NContainer::TCMap<int, TCDerD<int>>> &_i) { mp_L.f_Clear(); _i.f_Next(); mp_p = nullptr; } // W
+// CHECK-MESSAGES: :[[@LINE-1]]:78: warning: 'mp_L' loses an entry here, but 'mp_p', declared to be cleared with the entry it points to (DMibActorEntryCleared), isn't set to null on every way to it with nothing that can set it again between, or on every way from it before anything can read it (names rule N4)
+inline unsigned long g_nSize4 = sizeof(TCDerD<int>);
+// The policies of a container that is given: only an empty class holds nothing (R306 (b)).
+struct CPol; struct CLessEmpty { bool operator () (int, int) const; }; struct CLessHolds { CPol *m_pO; bool operator () (int, int) const; }; struct CAllocHolds { CPol *m_pO; }; struct CAllocNumber { int m_n; }; struct CAllocUnknown;
+namespace NPolicies { template <typename t_CKey, typename t_CValue, typename t_CCompare = CLessEmpty, typename t_CAllocator = CHeapA> struct TCMap { struct CNode; CNode *m_pFirst; }; }
+struct CPol : CPhaseActor { CList mp_L; DMibActorEntryCleared(mp_L) CEnt *mp_p = nullptr;
+	void o_def(NPolicies::TCMap<int, int> &_m) { TCIt<CList> i(&mp_L); mp_L.f_Clear(); i.f_With(_m); mp_p = nullptr; } // C both are empty
+	void o_cmp(NPolicies::TCMap<int, int, CLessHolds> &_m) { TCIt<CList> i(&mp_L); mp_L.f_Clear(); i.f_With(_m); mp_p = nullptr; } // W a comparator that holds the object
+// CHECK-MESSAGES: :[[@LINE-1]]:74: warning: 'mp_L' loses an entry here, but 'mp_p', declared to be cleared with the entry it points to (DMibActorEntryCleared), isn't set to null on every way to it with nothing that can set it again between, or on every way from it before anything can read it (names rule N4)
+// CHECK-MESSAGES: :[[@LINE-2]]:81: warning: 'mp_L' loses an entry here, but 'mp_p', declared to be cleared with the entry it points to (DMibActorEntryCleared), isn't set to null on every way to it with nothing that can set it again between, or on every way from it before anything can read it (names rule N4)
+	void o_all(NPolicies::TCMap<int, int, CLessEmpty, CAllocHolds> &_m) { TCIt<CList> i(&mp_L); mp_L.f_Clear(); i.f_With(_m); mp_p = nullptr; } // W an allocator that does
+// CHECK-MESSAGES: :[[@LINE-1]]:87: warning: 'mp_L' loses an entry here, but 'mp_p', declared to be cleared with the entry it points to (DMibActorEntryCleared), isn't set to null on every way to it with nothing that can set it again between, or on every way from it before anything can read it (names rule N4)
+// CHECK-MESSAGES: :[[@LINE-2]]:94: warning: 'mp_L' loses an entry here, but 'mp_p', declared to be cleared with the entry it points to (DMibActorEntryCleared), isn't set to null on every way to it with nothing that can set it again between, or on every way from it before anything can read it (names rule N4)
+	void o_num(NPolicies::TCMap<int, int, CLessEmpty, CAllocNumber> &_m) { TCIt<CList> i(&mp_L); mp_L.f_Clear(); i.f_With(_m); mp_p = nullptr; } // C one that holds a number
+	void o_unk(NPolicies::TCMap<int, int, CLessEmpty, CAllocUnknown> &_m) { TCIt<CList> i(&mp_L); mp_L.f_Clear(); i.f_With(_m); mp_p = nullptr; } // W one that nothing defines
+// CHECK-MESSAGES: :[[@LINE-1]]:89: warning: 'mp_L' loses an entry here, but 'mp_p', declared to be cleared with the entry it points to (DMibActorEntryCleared), isn't set to null on every way to it with nothing that can set it again between, or on every way from it before anything can read it (names rule N4)
+// CHECK-MESSAGES: :[[@LINE-2]]:96: warning: 'mp_L' loses an entry here, but 'mp_p', declared to be cleared with the entry it points to (DMibActorEntryCleared), isn't set to null on every way to it with nothing that can set it again between, or on every way from it before anything can read it (names rule N4)
+	void o_key(NPolicies::TCMap<CPol *, int> &_m) { TCIt<CList> i(&mp_L); mp_L.f_Clear(); i.f_With(_m); mp_p = nullptr; } // W its key
+// CHECK-MESSAGES: :[[@LINE-1]]:65: warning: 'mp_L' loses an entry here, but 'mp_p', declared to be cleared with the entry it points to (DMibActorEntryCleared), isn't set to null on every way to it with nothing that can set it again between, or on every way from it before anything can read it (names rule N4)
+// CHECK-MESSAGES: :[[@LINE-2]]:72: warning: 'mp_L' loses an entry here, but 'mp_p', declared to be cleared with the entry it points to (DMibActorEntryCleared), isn't set to null on every way to it with nothing that can set it again between, or on every way from it before anything can read it (names rule N4)
+};
 }

@@ -23951,7 +23951,8 @@ static bool localHoldsClass(QualType Type, const RecordDecl *Class,
 /// template arguments name such a class, at any depth, is asked as that class
 /// too.
 /// What is given is asked by its template arguments as well; a listed container
-/// or owner by those alone (what it stores, not its policies).
+/// or owner by those alone (what it stores; of its policies those that aren't
+/// empty classes).
 /// A class that has no definition here leads everywhere, also one of a template
 /// that nothing in the file instantiates (R304 (c)): what else the file uses
 /// can take a report away, never the reason for one.
@@ -23975,15 +23976,15 @@ static bool typeReachesPointer(QualType Type, bool bReferred,
     return Class->hasDefinition() && Base->hasDefinition() &&
            Class->getDefinition()->isDerivedFrom(Base->getDefinition());
   };
+  // The collection, a base of it, or a class nested in one of them.
+  auto OfCollection = [&](const CXXRecordDecl *Class) {
+    if (Same(Class, Collection) || Derived(Collection, Class))
+      return true;
+    const auto *Outer = dyn_cast<CXXRecordDecl>(Class->getDeclContext());
+    return Outer && (Same(Outer, Collection) || Derived(Collection, Outer));
+  };
+  // What the collection stores: its element type, its template arguments.
   auto Stored = [&](QualType Each) {
-    const auto *Class = Each->getAsCXXRecordDecl();
-    if (Class) {
-      if (Same(Class, Collection) || Derived(Collection, Class))
-        return true;
-      if (const auto *Outer = dyn_cast<CXXRecordDecl>(Class->getDeclContext());
-          Outer && (Same(Outer, Collection) || Derived(Collection, Outer)))
-        return true;
-    }
     if (isElementTypeOf(Each, Context.getCanonicalTagType(Collection), Context))
       return true;
     const auto *Made = dyn_cast<ClassTemplateSpecializationDecl>(Collection);
@@ -24013,7 +24014,7 @@ static bool typeReachesPointer(QualType Type, bool bReferred,
   };
   // Asks what the template arguments \p Arguments name; whether one leads
   // everywhere. (\p Policies: the parameters, of a listed container, whose
-  // policies are its own code.)
+  // policies are its own code where they hold nothing.)
   std::function<bool(llvm::ArrayRef<TemplateArgument>,
                      const TemplateParameterList *)>
       Named = [&](llvm::ArrayRef<TemplateArgument> Arguments,
@@ -24023,8 +24024,13 @@ static bool typeReachesPointer(QualType Type, bool bReferred,
               Policies && i < Policies->size() ? Policies->getParam(i)
                                                : nullptr;
           if (Parameter && Parameter->getIdentifier() &&
-              isPolicyParameterName(Parameter->getName()))
-            continue;
+              isPolicyParameterName(Parameter->getName()) &&
+              Arguments[i].getKind() == TemplateArgument::Type)
+            if (const CXXRecordDecl *Policy =
+                    Arguments[i].getAsType()->getAsCXXRecordDecl();
+                Policy && Policy->hasDefinition() &&
+                Policy->getDefinition()->isEmpty())
+              continue;
           switch (Arguments[i].getKind()) {
           case TemplateArgument::Null:
           case TemplateArgument::NullPtr:
@@ -24069,12 +24075,14 @@ static bool typeReachesPointer(QualType Type, bool bReferred,
               break;
             if (Derived(Own, Class))
               Work.push_back({Argument.getAsType(), true, bPast});
-            if (Collection &&
-                Stored(Argument.getAsType().getCanonicalType()))
+            if (Collection && OfCollection(Own))
               break;
             // (Whether it derives from it isn't told.)
             if (!Own->hasDefinition())
               return true;
+            if (Collection &&
+                Stored(Argument.getAsType().getCanonicalType()))
+              break;
             const auto *Made = dyn_cast<ClassTemplateSpecializationDecl>(Own);
             if (!Made)
               break;
@@ -24111,8 +24119,16 @@ static bool typeReachesPointer(QualType Type, bool bReferred,
                   (bReferred &&
                    (Derived(Holder, Class) || Derived(Class, Holder)))))
       return true;
-    if (Collection && bPast && Stored(Each))
-      continue;
+    // (What it stores can be such an object too, where no definition tells.)
+    if (Collection && bPast) {
+      if (Class && OfCollection(Class))
+        continue;
+      if (Stored(Each)) {
+        if (Class && !Class->hasDefinition())
+          return true;
+        continue;
+      }
+    }
     if (bReferred && Context.hasSimilarType(Each, Pointer->getType()))
       return true;
     if (IsNumber(Each)) {
@@ -24161,8 +24177,8 @@ static bool typeReachesPointer(QualType Type, bool bReferred,
     // (Its call operator can be a template too.)
     const bool bCalled = llvm::any_of(Class->decls(), [](const Decl *Member) {
       const auto *Template = dyn_cast<FunctionTemplateDecl>(Member);
-      return Template && Template->getTemplatedDecl()->getOverloadedOperator() ==
-                             OO_Call;
+      return Template &&
+             Template->getTemplatedDecl()->getOverloadedOperator() == OO_Call;
     });
     if (bCalled || callableObject(Each) ||
         (bReferred && Class->isPolymorphic() && !Class->isEffectivelyFinal()))
