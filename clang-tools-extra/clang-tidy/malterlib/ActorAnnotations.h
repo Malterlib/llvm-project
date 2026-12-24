@@ -847,6 +847,10 @@ const FieldDecl *entriesOfDeclaration(const Decl *D);
 /// of, on it or what it was instantiated from. None when it isn't declared so.
 std::optional<llvm::StringRef> entryClearedName(const Decl *D);
 
+/// The name of another member that a further `DMibActorEntryCleared(Member)`
+/// written on \p D names. Only the first is credited (entryClearedName).
+std::optional<llvm::StringRef> furtherEntryClearedName(const Decl *D);
+
 /// The member that \p D, a data member, is declared
 /// `DMibActorEntryCleared(Member)` of: the non-static data member of that name
 /// member lookup finds alone in the class that declares \p D, declared in

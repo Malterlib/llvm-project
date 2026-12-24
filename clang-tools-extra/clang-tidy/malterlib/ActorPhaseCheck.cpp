@@ -4078,11 +4078,21 @@ void ActorPhaseCheck::checkEntryClearedDeclaration(const Decl *Declared,
   if (Declared->isTemplated())
     return;
   const EEntryClearedMisuse Misuse = entryClearedMisuse(Declared, Context);
-  if (Misuse == EEntryClearedMisuse::None)
-    return;
   // Once, at the written declaration (of an instantiated member, its
   // pattern's).
   const Decl *Written = writtenDeclaration(Declared, Context);
+  // (Declared cleared with a further member: that one is judged by nothing.)
+  if (const std::optional<StringRef> Further = furtherEntryClearedName(Written);
+      Further &&
+      WrittenMisuses.insert({Written->getCanonicalDecl(), 43}).second)
+    diag(Written->getLocation(),
+         "%0 is declared to be cleared with the entries of both '%1' and '%2' "
+         "(%3), but only the first is judged: a removal from '%2' isn't "
+         "reported; declare a pointer of its own for each")
+        << cast<NamedDecl>(Written) << *entryClearedName(Written) << *Further
+        << flow::annotationName(flow::EAnnotation::ActorEntryCleared);
+  if (Misuse == EEntryClearedMisuse::None)
+    return;
   if (!WrittenMisuses.insert({Written->getCanonicalDecl(), 40}).second)
     return;
   const auto *Named = dyn_cast<NamedDecl>(Written);

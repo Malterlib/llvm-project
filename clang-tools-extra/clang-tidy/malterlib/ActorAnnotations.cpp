@@ -1886,6 +1886,25 @@ std::optional<StringRef> entriesOfName(const Decl *D) {
   return StringRef();
 }
 
+/// The member that \p Attribute, a `DMibActorEntryCleared(Member)`, names.
+static StringRef entryClearedNameOf(const AnnotateAttr &Attribute) {
+  for (const Expr *Argument : Attribute.args())
+    if (const std::optional<StringRef> Text = literalTextOf(Argument))
+      return Text->trim();
+  return StringRef();
+}
+
+std::optional<StringRef> furtherEntryClearedName(const Decl *D) {
+  const std::optional<StringRef> First = entryClearedName(D);
+  if (!First)
+    return std::nullopt;
+  for (const auto *Attribute : D->specific_attrs<AnnotateAttr>())
+    if (Attribute->getAnnotation() == AnnotationActorEntryCleared)
+      if (const StringRef Name = entryClearedNameOf(*Attribute); Name != *First)
+        return Name;
+  return std::nullopt;
+}
+
 std::optional<StringRef> entryClearedName(const Decl *D) {
   // Of a member, on it or its pattern; on any other declaration, too, which
   // is a misuse the declaration check reports.
@@ -1893,10 +1912,7 @@ std::optional<StringRef> entryClearedName(const Decl *D) {
       D ? ownOrPatternAnnotation(D, AnnotationActorEntryCleared) : nullptr;
   if (!Attribute)
     return std::nullopt;
-  for (const Expr *Argument : Attribute->args())
-    if (const std::optional<StringRef> Text = literalTextOf(Argument))
-      return Text->trim();
-  return StringRef();
+  return entryClearedNameOf(*Attribute);
 }
 
 const RecordDecl *
