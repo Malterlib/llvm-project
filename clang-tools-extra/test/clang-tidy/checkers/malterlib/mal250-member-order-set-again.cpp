@@ -169,3 +169,15 @@ struct B38 { CEnd m_E; CObj m_O; CObj m_Q; void f() { m_E.m_p = &m_O; m_E.m_p = 
 struct B39 { union { CObj const *m_a; long m_l; }; CEnd m_E; CObj m_O; B39 *m_pN; void f() { auto &r = m_E; r.m_p = &m_O; r.m_p = nullptr; } }; // ? known: false by a reference to it
 // CHECK-MESSAGES: :[[@LINE-1]]:117: warning: 'm_O' ends before 'm_E' when their object is destroyed, since it is made after it,{{.*}}
 }
+
+// A class whose copy is the compiler's and which has a template of an assignment: a move of what is around it uses that one.
+namespace NForwards {
+struct CWt { CObj const *m_p = nullptr; CWt() = default; CWt(CWt const &) = default; CWt &operator = (CWt const &) = default; template <typename U> CWt &operator = (U &&) noexcept; ~CWt(); }; struct CIn { CWt m_W; };
+struct CWm { CObj const *m_p = nullptr; CWm() = default; CWm(CWm &&) = default; CWm &operator = (CWm &&) = default; template <typename U> CWm &operator = (U &&) noexcept; ~CWm(); }; struct CIm { CWm m_W; }; struct CWb : CWt { }; struct CIb { CWb m_W; };
+struct A1 { CIn m_I; CObj m_O; void f() noexcept { m_I.m_W.m_p = &m_O; m_I = CIn(); } }; // W the template, which declares nothing
+// CHECK-MESSAGES: :[[@LINE-1]]:66: warning: 'm_O' ends before 'm_I' when their object is destroyed, since it is made after it,{{.*}}
+struct A2 { CIn m_I; CObj m_O; void f(CIn const &_i) noexcept { m_I.m_W.m_p = &m_O; m_I = _i; } }; // C the copy
+struct A3 { CIm m_I; CObj m_O; void f() noexcept { m_I.m_W.m_p = &m_O; m_I = CIm(); } }; // C its own move comes before the template
+struct A4 { CIb m_I; CObj m_O; void f() noexcept { m_I.m_W.m_p = &m_O; m_I = CIb(); } }; // W of a base, moved as itself
+// CHECK-MESSAGES: :[[@LINE-1]]:66: warning: 'm_O' ends before 'm_I' when their object is destroyed, since it is made after it,{{.*}}
+}

@@ -3336,6 +3336,8 @@ public:
       unsigned Place = 0;
       EUse Kind = EUse::GoesOn;
       const CXXRecordDecl *Class = nullptr;
+      /// It is its move assignment.
+      bool bMoves = false;
     };
     /// What a use does with what is held at a place.
     enum class EDone : uint8_t { Nothing, GoesOn, Taken };
@@ -11028,9 +11030,10 @@ CValue CVerification::heldWithin(const CValue &Of, CState &S) {
 /// Held another value, whose path from the step \p At is in the object
 /// assigned: the class of every member and base on the way there has such an
 /// assignment too, or one declared DMibReplacesHeldValue. What another one
-/// leaves there isn't known.
-static bool assignsAnew(const CXXRecordDecl *Class, const CPlace &Held,
-                        size_t At) {
+/// leaves there isn't known: for a move (\p bMoves) also a template, where the
+/// class has no move assignment, which would come before it.
+static bool assignsAnew(const CXXRecordDecl *Class, bool bMoves,
+                        const CPlace &Held, size_t At) {
   // Whether each of a class's own is so; whether one is declared.
   auto Assigns = [](const CXXRecordDecl *Of, bool &bDeclared) {
     for (const CXXMethodDecl *Each : Of->methods())
@@ -11042,12 +11045,24 @@ static bool assignsAnew(const CXXRecordDecl *Class, const CPlace &Held,
       }
     return true;
   };
+  auto Forwards = [&](const CXXRecordDecl *Of) {
+    return bMoves && !Of->hasMoveAssignment() &&
+           llvm::any_of(Of->decls(), [](const Decl *Each) {
+             const auto *Template = dyn_cast<FunctionTemplateDecl>(Each);
+             const auto *Method =
+                 Template
+                     ? dyn_cast<CXXMethodDecl>(Template->getTemplatedDecl())
+                     : nullptr;
+             return Method && Method->getOverloadedOperator() == OO_Equal &&
+                    !replacesHeldValueDeclared(Method);
+           });
+  };
   Class = Class ? Class->getDefinition() : nullptr;
   for (bool bFirst = true;; bFirst = false) {
     if (!Class)
       return At >= Held.Path.size();
     bool bDeclared = false;
-    if (!Assigns(Class, bDeclared))
+    if (!Assigns(Class, bDeclared) || (!bFirst && Forwards(Class)))
       return false;
     if (bDeclared && !bFirst)
       return true;
@@ -11064,7 +11079,7 @@ static bool assignsAnew(const CXXRecordDecl *Class, const CPlace &Held,
         Class->forallBases([&](const CXXRecordDecl *Base) {
           Base = Base->getDefinition();
           if (Base && (Base == Parent || Base->isDerivedFrom(Parent)))
-            bBases = Assigns(Base, bDeclared) && bBases;
+            bBases = Assigns(Base, bDeclared) && !Forwards(Base) && bBases;
           return true;
         });
       if (!bBases)
@@ -11335,10 +11350,11 @@ CVerification::CSetAgain &CVerification::setAgain(unsigned Root) {
     for (unsigned Index = 0; Index < Made.Instructions.size(); ++Index) {
       const CInstruction &Each = Made.Instructions[Index];
       auto Add = [&](unsigned Id, CSetAgain::EUse Kind,
-                     const CXXRecordDecl *Class = nullptr) {
+                     const CXXRecordDecl *Class = nullptr,
+                     bool bMoves = false) {
         if (RootOf(Id) != Root)
           return;
-        const CSetAgain::CUse Use{{Block, Index}, Id, Kind, Class};
+        const CSetAgain::CUse Use{{Block, Index}, Id, Kind, Class, bMoves};
         Again.InBlock[Block].push_back(Use);
         Again.Of[Id].push_back(Use);
         for (int At = Solver.parentOf(Id); At >= 0;
@@ -11392,7 +11408,8 @@ CVerification::CSetAgain &CVerification::setAgain(unsigned Root) {
               Add(Object.Id,
                   bReplaces ? CSetAgain::EUse::Replaced
                             : CSetAgain::EUse::Assigned,
-                  bReplaces ? nullptr : Method->getParent());
+                  bReplaces ? nullptr : Method->getParent(),
+                  !bReplaces && Method->isMoveAssignmentOperator());
             break;
           }
         }
@@ -11455,7 +11472,7 @@ CVerification::doneBy(const CSetAgain::CUse &Use, unsigned Held) {
   if (To.Path.size() > Place.Path.size())
     return EDone::Nothing;
   if (Use.Kind == CSetAgain::EUse::Assigned &&
-      !assignsAnew(Use.Class, Place, To.Path.size()))
+      !assignsAnew(Use.Class, Use.bMoves, Place, To.Path.size()))
     return EDone::GoesOn;
   // (One element of several, what a pointer points to: only what is around that
   // is told to be the same.)
@@ -11505,7 +11522,7 @@ void CVerification::solveSetAgain(CSetAgain &Again) {
       In[static_cast<unsigned>(At)].push_back(i);
   // What a use of a place that many are in does with each: that it goes on, and
   // that it is given another value.
-  std::map<std::tuple<unsigned, CSetAgain::EUse, const CXXRecordDecl *>,
+  std::map<std::tuple<unsigned, CSetAgain::EUse, const CXXRecordDecl *, bool>,
            std::pair<llvm::BitVector, llvm::BitVector>>
       Many;
   struct CRow {
@@ -11541,8 +11558,8 @@ void CVerification::solveSetAgain(CSetAgain &Again) {
           for (const unsigned i : Found->second)
             Done(i, doneBy(Use, Again.Places[First + i]));
         else {
-          auto [Known, bNew] =
-              Many.try_emplace(std::make_tuple(Use.Place, Use.Kind, Use.Class));
+          auto [Known, bNew] = Many.try_emplace(
+              std::make_tuple(Use.Place, Use.Kind, Use.Class, Use.bMoves));
           auto &[Going, Taken] = Known->second;
           if (bNew) {
             Going.resize(nPlaces);
