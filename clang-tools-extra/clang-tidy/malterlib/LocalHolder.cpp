@@ -54,6 +54,9 @@ struct CKeptBy {
 
 /// Of the types and locals asked about, what was told.
 struct CLocalHolders {
+  /// Of each parameter asked, whether it stays the function that it was given
+  /// (staysGiven).
+  llvm::DenseMap<const ParmVarDecl *, bool> StaysGiven;
   /// Of the owners asked by ownedStaysLocal.
   llvm::DenseMap<const VarDecl *, bool> OwnedStays;
   /// The names written in a block of a variable declared outside it.
@@ -2735,6 +2738,7 @@ struct CHolderWalk {
       const QualType Other = ParameterOf(i);
       // (What the call keeps goes into the holder, not out of it.)
       if (i == iOperand || ownElement(Operands[i]) ||
+          handsOnOwnGiven(Callee, i - Offset, Operands[i]) ||
           (Linked && Given == EGiven::CalledOn &&
            keyOfContainer(Callee, i - Offset, Operands[i])))
         continue;
@@ -2764,6 +2768,7 @@ struct CHolderWalk {
         const QualType Other = ParameterOf(i);
         // (What a container is given to keep is in it, a pointer too.)
         if (i != iOperand && !ownElement(Operands[i]) &&
+            !handsOnOwnGiven(Callee, i - Offset, Operands[i]) &&
             !goesIntoHolder(Callee, i - Offset) &&
             !(Linked && (keepsArgument(Callee, i - Offset) ||
                          keyOfContainer(Callee, i - Offset, Operands[i]))) &&
@@ -3317,10 +3322,170 @@ struct CHolderWalk {
   /// run, in place or before its completion.
   bool runsOwnGiven(const CallExpr *Call) const {
     const auto *Operator = dyn_cast<CXXOperatorCallExpr>(Call);
-    const Expr *Called =
-        Operator && Operator->getOperator() == OO_Call && Call->getNumArgs() > 0
-            ? Call->getArg(0)
-            : Call->getCallee();
+    return ownGivenToRun(Operator && Operator->getOperator() == OO_Call &&
+                                 Call->getNumArgs() > 0
+                             ? Call->getArg(0)
+                             : Call->getCallee());
+  }
+
+  /// Whether \p Given, for the parameter \p i of \p Callee, is what the function
+  /// that declares the word is given to run, handed on to one that runs it in
+  /// place: what that one gives it is judged where it is written, as what this
+  /// function gives it itself (R260, R290 (e)).
+  bool handsOnOwnGiven(const FunctionDecl *Callee, unsigned i,
+                       const Expr *Given) const {
+    return KeepsOf && Callee && runsInPlaceParameter(Callee, i) &&
+           ownGivenToRun(Given);
+  }
+
+  /// Whether \p Given, a parameter, is the function that it was given all through
+  /// its function's body: every use of it there, in the closures too, is one of
+  /// these (R296 (b)): it is read, a pointer; called; moved or forwarded, and what
+  /// that gives used so; copied or moved from into an object of its own class; given
+  /// by value or to const; called a const member function of; given to a parameter
+  /// that runs it in place; named by a closure that captures it itself. By any other
+  /// (another name of it, its address, a cast, a member of it, a function that gives
+  /// it back) it may have been made another function. By the parameter alone, so
+  /// answered once.
+  bool staysGiven(const ParmVarDecl *Given) const {
+    if (!KeepsOf->getBody())
+      return false;
+    auto &Known = bodyCache<CLocalHolders>(Context).StaysGiven;
+    if (const auto It = Known.find(Given); It != Known.end())
+      return It->second;
+    const bool bStays = llvm::all_of(
+        referencesIn(KeepsOf->getBody(), Given, Context),
+        [&](const DeclRefExpr *Each) { return onlyRun(Each, Each); });
+    // (By the cache again: what is asked above can have added to it.)
+    bodyCache<CLocalHolders>(Context).StaysGiven[Given] = bStays;
+    return bStays;
+  }
+
+  /// Whether the use \p Name of a parameter, of which \p Below is all so far, is on
+  /// staysGiven's list; by each parent of a node that a generic closure shares with
+  /// its instantiations.
+  bool onlyRun(const DeclRefExpr *Name, const Expr *Below, int Depth = 0) const {
+    TraversalKindScope AsIs(Context, TK_AsIs);
+    const auto Parents = parentsOf(Context, *Below);
+    return Depth < 16 && !Parents.empty() &&
+           llvm::all_of(Parents, [&](const DynTypedNode &Each) {
+             const auto *Above = Each.get<Expr>();
+             if (Above)
+               return onlyRunBy(Name, Below, Above, Depth);
+             // (A coroutine moves each parameter into a copy that the compiler
+             // makes: it is still the parameter that the body names.)
+             const auto *Made = Each.get<VarDecl>();
+             return Below->isPRValue() || (Made && Made->isImplicit());
+           });
+  }
+
+  /// Of onlyRun: by its parent \p Above.
+  bool onlyRunBy(const DeclRefExpr *Name, const Expr *Below, const Expr *Above,
+                 int Depth) const {
+    // (A capture is a child of its closure, one with an initializer also of the
+    // variable that this makes: another name of it.)
+    if (isa<LambdaExpr>(Above))
+      return Below->isPRValue() ||
+             llvm::none_of(cast<LambdaExpr>(Above)->captures(),
+                           [&](const LambdaCapture &Each) {
+                             const auto *Made =
+                                 Each.capturesVariable()
+                                     ? dyn_cast<VarDecl>(Each.getCapturedVar())
+                                     : nullptr;
+                             return Made && Made->isInitCapture() &&
+                                    Made->getInit() &&
+                                    namesGiven(Made->getInit(), Name);
+                           });
+    if (isa<ParenExpr, MaterializeTemporaryExpr, CXXBindTemporaryExpr,
+            ExprWithCleanups>(Above))
+      return onlyRun(Name, Above, Depth + 1);
+    if (const auto *Cast = dyn_cast<CastExpr>(Above)) {
+      // (Read: a pointer's value.)
+      if (Cast->getCastKind() == CK_LValueToRValue ||
+          Cast->getCastKind() == CK_ToVoid)
+        return true;
+      // (`static_cast<F &&>(_f)`: forwarded.)
+      return isa<ImplicitCastExpr, CXXStaticCastExpr>(Cast) &&
+             Context.hasSameUnqualifiedType(Cast->getType(), Name->getType()) &&
+             (!isa<CXXStaticCastExpr>(Cast) ||
+              Cast->getType().isAtLeastAsQualifiedAs(Below->getType(), Context)) &&
+             onlyRun(Name, Cast, Depth + 1);
+    }
+    if (const auto *Member = dyn_cast<MemberExpr>(Above)) {
+      const auto *Method = dyn_cast<CXXMethodDecl>(Member->getMemberDecl());
+      return Method && !Member->isArrow() &&
+             (Method->isStatic() || Method->isConst() ||
+              Method->getOverloadedOperator() == OO_Call);
+    }
+    if (const auto *Copy = dyn_cast<CXXConstructExpr>(Above))
+      return takenHarmlessly(Copy->getConstructor(), Copy->getArgs(),
+                             Copy->getNumArgs(), 0, Below);
+    const auto *Call = dyn_cast<CallExpr>(Above);
+    if (!Call)
+      return false;
+    if (Call->getCallee() == Below)
+      return true;
+    if (isRecognisedMoveOrForward(Call))
+      return onlyRun(Name, Call, Depth + 1);
+    const FunctionDecl *Callee = Call->getDirectCallee();
+    const auto *Method = dyn_cast_or_null<CXXMethodDecl>(Callee);
+    const auto *Operator = dyn_cast<CXXOperatorCallExpr>(Call);
+    // (A static call operator is called on an object too.)
+    const bool bCalls = Operator && Operator->getOperator() == OO_Call;
+    const unsigned Offset =
+        Operator && Method &&
+                (Method->isImplicitObjectMemberFunction() || Method->isStatic())
+            ? 1
+            : 0;
+    if (Operator && Call->getArg(0) == Below && (bCalls || Offset == 1 || !Callee))
+      return bCalls || (Method && Method->isConst());
+    return takenHarmlessly(Callee, Call->getArgs(), Call->getNumArgs(), Offset,
+                           Below);
+  }
+
+  /// Whether \p Init, or what is in it, is \p Name.
+  static bool namesGiven(const Expr *Init, const DeclRefExpr *Name) {
+    llvm::SmallVector<const Stmt *, 8> Work{Init};
+    while (!Work.empty()) {
+      const Stmt *Each = Work.pop_back_val();
+      if (Each == Name)
+        return true;
+      for (const Stmt *Child : childrenOnce(Each))
+        if (Child)
+          Work.push_back(Child);
+    }
+    return false;
+  }
+
+  /// Whether \p Callee can't make \p Given, one of its \p nArguments \p Arguments,
+  /// another: it is given by value, to const, or to be run in place, or it is moved
+  /// from into an object of its own class. (A callee that isn't told can.)
+  bool takenHarmlessly(const FunctionDecl *Callee, const Expr *const *Arguments,
+                       unsigned nArguments, unsigned Offset,
+                       const Expr *Given) const {
+    if (!Callee)
+      return false;
+    if (const auto *Constructor = dyn_cast<CXXConstructorDecl>(Callee);
+        Constructor && Constructor->isCopyOrMoveConstructor() &&
+        (Constructor->isCopyConstructor() || Given->isXValue()))
+      return Constructor->isMoveConstructor() ||
+             Constructor->getParamDecl(0)->getType()->getPointeeType()
+                 .isConstQualified();
+    for (unsigned i = Offset; i < nArguments; ++i)
+      if (Arguments[i] == Given) {
+        if (i - Offset >= Callee->getNumParams())
+          return Given->isPRValue();
+        const QualType Type = Callee->getParamDecl(i - Offset)->getType();
+        return !Type->isReferenceType() ||
+               Type->getPointeeType().isConstQualified() ||
+               runsInPlaceParameter(Callee, i - Offset);
+      }
+    return false;
+  }
+
+  /// Whether \p Called names what the function that declares the word is given to
+  /// run, in place or before its completion, also moved or forwarded.
+  bool ownGivenToRun(const Expr *Called) const {
     for (int Depth = 0; Called && Depth < 8; ++Depth) {
       Called = withoutKeeping(Called);
       const auto *Moved = dyn_cast_or_null<CallExpr>(Called);
@@ -3335,9 +3500,10 @@ struct CHolderWalk {
     if (!Given || Given->getDeclContext() != KeepsOf)
       return false;
     const unsigned i = Given->getFunctionScopeIndex();
-    return runsInPlaceParameter(KeepsOf, i) ||
-           runsBeforeCompletionParameter(KeepsOf, i) ||
-           runsToCompletionParameter(KeepsOf, i);
+    return (runsInPlaceParameter(KeepsOf, i) ||
+            runsBeforeCompletionParameter(KeepsOf, i) ||
+            runsToCompletionParameter(KeepsOf, i)) &&
+           staysGiven(Given);
   }
 
   bool staysIn(const Stmt *Parent, const Expr *E, EWhat What) {
