@@ -10631,12 +10631,19 @@ static bool canHold(QualType Pointee, const CSought &Sought,
   if (Pointee->isVoidType())
     return true;
   const CXXRecordDecl *Class = Pointee->getAsCXXRecordDecl();
-  if (Class && !Class->hasDefinition())
-    return true;
+  if (Class && !Class->hasDefinition()) {
+    // (One of a template that is defined is only not needed anywhere: what is
+    // viewed is no part or base of it, or it would be. Otherwise it isn't
+    // known.)
+    const auto *Special = dyn_cast<ClassTemplateSpecializationDecl>(Class);
+    if (!Special ||
+        !Special->getSpecializedTemplate()->getTemplatedDecl()->hasDefinition())
+      return true;
+  }
   return llvm::any_of(Sought.Pointees, [&](const Type *Each) {
     const CXXRecordDecl *Of = Each->getAsCXXRecordDecl();
     return Each == Pointee.getTypePtr() ||
-           (Class && Of && Of->hasDefinition() &&
+           (Class && Of && Class->hasDefinition() && Of->hasDefinition() &&
             (Class->isDerivedFrom(Of) || Of->isDerivedFrom(Class)));
   });
 }

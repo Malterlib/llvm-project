@@ -44,3 +44,11 @@ struct D2 { TCGuard<CObj> m_G; CObj m_O; void f() { m_G.m_p = &m_O; } }; // W
 struct D3 { TCRef<CObj> m_G; CObj m_O; void f() { m_G.f_Set(&m_O); } }; // C
 struct D4 : TCGuard<CObj> { CObj m_O; void f() { f_Set(&m_O); } }; // W a base: the advice names it
 // CHECK-MESSAGES: :[[@LINE-1]]:56: warning: 'm_O' ends before 'TCGuard<CObj>' when their object is destroyed, since it is made after it,{{.*}}'TCGuard<CObj>' is a base, which is made before every member: move 'm_O' to a base declared before it, or make both members, 'm_O' first,{{.*}}
+// An answer doesn't depend on whether something else in the file defines a template class.
+struct CObjP { CObj *m_pO = nullptr; }; template <typename t_C> struct TCThing { t_C m_v; }; template <typename t_C> struct TCThing2 { t_C m_v; }; struct CUnknown;
+struct CTh { TCThing<int> *m_pT = nullptr; ~CTh(); }; struct CMix { CObjP m_I; CTh m_T; DMibReturnsPart() CObj *&f_Ptr(); }; struct CTh2 { TCThing2<int> *m_pT = nullptr; ~CTh2(); }; struct CMix2 { CObjP m_I; CTh2 m_T; DMibReturnsPart() CObj *&f_Ptr(); }; struct CTh3 { CUnknown *m_pT = nullptr; ~CTh3(); }; struct CMix3 { CObjP m_I; CTh3 m_T; DMibReturnsPart() CObj *&f_Ptr(); };
+struct E1 { CMix m_X; CObj m_O; void f() { m_X.f_Ptr() = &m_O; } }; // C nothing defines TCThing<int>
+struct E2 { CMix2 m_X; CObj m_O; void f() { m_X.f_Ptr() = &m_O; } }; // C the next line does
+int fg_Def(TCThing2<int> &_t) { return _t.m_v; }
+struct E3 { CMix3 m_X; CObj m_O; void f() { m_X.f_Ptr() = &m_O; } }; // W a class that isn't known
+// CHECK-MESSAGES: :[[@LINE-1]]:59: warning: 'm_O' ends before 'm_X' when their object is destroyed, since it is made after it,{{.*}}
