@@ -18,7 +18,7 @@ void fg_Lambdas()
 }
 CDesc &fg_Part(DMibReturnsPart() CDesc &_Desc)
 {
-	return [&]() -> CDesc & { CDesc *p = &_Desc; return *p; }(); // C a lambda's result is a boundary
+	return [&]() -> CDesc & { CDesc *p = &_Desc; return *p; }(); // C [3.3.4] called in place, its result is the returned value: _Desc itself
 }
 CDesc &fg_PartRef(DMibReturnsPart() CDesc *_pDesc)
 {

@@ -2,7 +2,7 @@
 
 // The own object of the actor is proven by what it is made from, not by its name (the phase audit's F5): `this`; the
 // member the framework macro DMibDelegatedActorImplementation declares, told by the macro it is declared in, read on an
-// own object; a local or a capture initialized from one of those and never given another value. A name ending in
+// own object; a local or a capture whose values that reach the use are such. A name ending in
 // `This` proves nothing: a local named `pThis` given another object (G06 in a constructor, P13 in a Destroy function),
 // a parameter `_pThis` of a member function (P14) and a member `mp_pThis` that points to another object (X04) are
 // another object, whose collections lose entries outside its phases. Lines marked W must warn, C must stay clean.
@@ -37,7 +37,7 @@ namespace NOwn
 // CHECK-MESSAGES: :[[@LINE-1]]:42: warning: 'mp_Map' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the authority of those phases on its own object (names rule N1a)
 		DMibActorPhase(Destroy) void f_X04L() { CApp *pThis = mp_pThis; pThis->mp_Map.f_Clear(); } // W X04 through a local
 // CHECK-MESSAGES: :[[@LINE-1]]:67: warning: 'mp_Map' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the authority of those phases on its own object (names rule N1a)
-		DMibActorPhase(Destroy) void f_Reassigned(CApp *_pOther) { CApp *pThis = this; pThis = _pOther; pThis->mp_Map.f_Clear(); } // C given another value
+		DMibActorPhase(Destroy) void f_Reassigned(CApp *_pOther) { CApp *pThis = this; pThis = _pOther; pThis->mp_Map.f_Clear(); } // C [5.3.5] the only value that reaches the use is the parameter of a phase function: the call is judged for it (as P13)
 	};
 
 	// A delegated implementation: the member the framework macro declares points to the actor.

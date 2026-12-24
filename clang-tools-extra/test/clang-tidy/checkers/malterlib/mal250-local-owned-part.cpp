@@ -35,7 +35,7 @@ struct CApp : CPhaseActor
 	DMibActorPhase(Destroy) void fp_Local() { CPart *pPart = mp_pPart; pPart->m_Items.f_Clear(); } // C
 	DMibActorPhase(Destroy) void fp_Reference() { CPart &Part = *mp_pPart; Part.m_Items.f_Clear(); } // C
 	DMibActorPhase(Destroy) void fp_Capture() { CPart *pPart = mp_pPart; [&] { pPart->m_Items.f_Clear(); }(); } // C
-	DMibActorPhase(Destroy) void fp_Repointed(CPart *_pOther) { CPart *pPart = mp_pPart; pPart = _pOther; pPart->m_Items.f_Clear(); } // C: re-pointed before the removal
+	DMibActorPhase(Destroy) void fp_Repointed(CPart *_pOther) { CPart *pPart = mp_pPart; pPart = _pOther; pPart->m_Items.f_Clear(); } // C [5.3.5] what reaches the removal is what a parameter of a phase function designates: the call is judged for it, not this body
 	void f_Normal() { mp_pPart->m_Items.f_Clear(); } // W: not in a function of Destroy
 // CHECK-MESSAGES: :[[@LINE-1]]:20: warning: 'm_Items' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the authority of those phases on its own object (names rule N1a)
 };
