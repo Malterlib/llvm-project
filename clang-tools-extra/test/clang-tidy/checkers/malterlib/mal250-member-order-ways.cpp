@@ -52,3 +52,9 @@ struct E2 { CMix2 m_X; CObj m_O; void f() { m_X.f_Ptr() = &m_O; } }; // C the ne
 int fg_Def(TCThing2<int> &_t) { return _t.m_v; }
 struct E3 { CMix3 m_X; CObj m_O; void f() { m_X.f_Ptr() = &m_O; } }; // W a class that isn't known
 // CHECK-MESSAGES: :[[@LINE-1]]:59: warning: 'm_O' ends before 'm_X' when their object is destroyed, since it is made after it,{{.*}}
+
+// A guard made by its constructor before what it guards, whose parameter is a reference to the template's argument.
+template <typename t_CLock> struct TCLock { t_CLock *m_p; TCLock(DMibKeepsArgument t_CLock &_Lock) : m_p(&_Lock) {} TCLock(TCLock const &) = delete; ~TCLock(); };
+struct F1 { TCLock<CObj> m_Lock; CObj m_O; F1() : m_Lock(m_O) {} }; // W
+// CHECK-MESSAGES: :[[@LINE-1]]:58: warning: 'm_O' ends before 'm_Lock' when their object is destroyed, since it is made after it,{{.*}}
+struct F2 { CObj m_O; TCLock<CObj> m_Lock; F2() : m_Lock(m_O) {} }; // C the order
