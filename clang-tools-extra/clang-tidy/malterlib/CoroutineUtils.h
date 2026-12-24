@@ -1673,6 +1673,12 @@ bool copySharesPointees(QualType Type, const ASTContext &Context);
 /// RemovingMethods, also of a base.
 bool isCollectionType(QualType Type);
 
+/// Whether \p Type is like a pointer (ownedPointee) that holds what it gives
+/// in it, like an optional: as a member of that type, in a union, or as
+/// bytes, also of a member or a base it holds by value; not one that only
+/// points to it.
+bool holdsValueInline(QualType Type);
+
 /// What an owning pointer, \p Type, points to: a class like one, not an
 /// iterator, with `operator->` giving a pointer or `operator*` giving a
 /// reference, also inherited, also an instantiation of a member template,

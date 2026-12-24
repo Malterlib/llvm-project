@@ -3572,12 +3572,16 @@ void ActorPhaseCheck::reportStatic(const CStaticFinding &Each,
     // instantiated type).
     if (Each.Annotation == flow::EAnnotation::KeepsArgument) {
       if (Each.Holder && isa_and_nonnull<FieldDecl>(Each.Declared))
-        diag(Each.At, "%0 ends before %1 when their object is destroyed, "
-                      "since it is made after it, but what refers to it "
-                      "is kept here in %1, whose destructor can read it; "
-                      "declare %1 after %0, or keep in it only what ends no "
-                      "earlier than it")
-            << Each.Declared << Each.Holder;
+        diag(Each.At,
+             "%0 ends before %1 when their object is destroyed, "
+             "since it is made after it, but what refers to it "
+             "is kept here in %1, whose destructor can read it; "
+             "%select{declare %1 after %0|%1 is a base, which is made "
+             "before every member: move %0 to a base declared before "
+             "it, or make both members, %0 first}2, or keep in it only "
+             "what ends no earlier than it")
+            << Each.Declared << Each.Holder
+            << (isa<FieldDecl>(Each.Holder) ? 0 : 1);
       else if (Each.Holder)
         diag(Each.At, "%0 ends with its scope, but what refers to it is "
                       "kept here in %1, which is declared in a scope "

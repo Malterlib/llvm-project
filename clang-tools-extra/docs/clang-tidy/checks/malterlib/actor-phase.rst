@@ -2455,8 +2455,11 @@ rules of the checks analyse such a function as they do without this rule.
    a class around the view writes a destructor (what that reads isn't known: a
    guard, a function object) or keeps a callable by a parameter declared
    ``DMibKeepsArgument``; of an owner or a container, what it owns or its
-   element does. A pointer in a struct that writes no destructor, or in a
-   container of pointers, is read by nothing at its end. It is
+   element does. Only what is on a way to a place that can hold the view is
+   asked, not what is beside it: the key of a map, a text or a container of
+   numbers next to the pointer. A pointer in a struct that writes no
+   destructor, or in a container of pointers, is read by nothing at its end.
+   It is
    reported where it is put there (``m_fOnChange = [&r = m_Data] { ... };``
    with ``m_fOnChange`` declared before ``m_Data``), in a member function, a
    constructor's initializer or body, a default member initializer, and

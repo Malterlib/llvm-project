@@ -10363,142 +10363,377 @@ void CVerification::makerVariablesKept(const CInstruction &Instruction,
 }
 
 namespace {
-/// Of the types of a translation unit, what their ends read (endReadsHeld):
-/// each asked once, and each class once for what its declarations say.
-struct CEndReads {
-  llvm::DenseMap<const CXXRecordDecl *, bool> Keeps;
-  llvm::DenseMap<const CXXRecordDecl *, bool> Held;
+/// What the end of an object of a class has to do with what is held in it
+/// (7.5.4a), by its declarations.
+struct CClassEnd {
+  /// Its own end reads or runs what it holds itself: it writes a destructor
+  /// (what that reads isn't known), or keeps a callable. Not of an owner or a
+  /// collection, whose end is that of what it owns.
+  bool bReads = false;
+  /// The same of an owner or a collection by what it writes: of what is put in
+  /// a member of it, or where nothing that it owns can hold a view
+  /// (ownEndReads).
+  bool bWrites = false;
+  /// It keeps a callable: what that holds isn't shown by the members.
+  bool bKeepsCallable = false;
+  /// It has a function that is declared to keep what it is given.
+  bool bKeeps = false;
+  /// It has a member of bytes, in which anything can be made.
+  bool bBytes = false;
+  /// The classes of its members and bases, and what its pointers and references
+  /// refer to.
+  llvm::SmallVector<const CXXRecordDecl *, 4> Parts;
+  llvm::SmallVector<QualType, 4> Pointees;
+  /// The same of what it holds in storage of its own, which ends by itself:
+  /// what an owner owns, the elements of a collection, the value of an
+  /// optional, what a member declared DMibOwnedPart points to, and what a
+  /// function declared to return a part gives (returnsPartOfObject).
+  llvm::SmallVector<const CXXRecordDecl *, 2> Owned;
+  llvm::SmallVector<QualType, 2> OwnedPointees;
+};
+
+/// What is looked for in an object: where a view can be held in it.
+struct CSought {
+  /// Any place that can hold one.
+  bool bAny = false;
+  /// Also in an owner or a collection itself (CClassEnd::bWrites).
+  bool bInOwners = false;
+  /// What a pointer or reference that can hold it refers to.
+  llvm::SmallPtrSet<const Type *, 8> Pointees;
+  /// It is held in an object that is given, which can be put in what keeps a
+  /// callable.
+  bool bInCallable = false;
+  /// The class whose declared function keeps it.
+  const CXXRecordDecl *Keeper = nullptr;
+  /// Only an object of this class.
+  const CXXRecordDecl *Within = nullptr;
+  /// What the answers are remembered by.
+  const void *Key = nullptr;
+};
+
+/// Of the types of a translation unit, what their ends read: each class once
+/// for what its declarations say, and each question once.
+struct CEnds {
+  llvm::DenseMap<const CXXRecordDecl *, std::unique_ptr<CClassEnd>> Of;
+  llvm::DenseMap<const CXXRecordDecl *, bool> KeepsCallable;
+  /// Whether a way leads to it, and whether an end on one reads it.
+  std::map<std::tuple<const void *, const void *, const void *, const void *,
+                      unsigned>,
+           std::pair<bool, bool>>
+      Read;
   /// Of a class, the first member that can hold a view and whose end reads it,
   /// counted from 1; 0 of a base, ~0u of none (endsBeforeHolder).
   llvm::DenseMap<const RecordDecl *, unsigned> FirstHolder;
 };
 } // namespace
 
-/// Whether an object of \p Class can be given what it keeps: a constructor or
-/// member function with a parameter declared DMibKeepsArgument or
-/// DMibKeepsCopyOfArgument, whatever its members show (a type-erased callable).
-static bool keepsWhatItIsGiven(const CXXRecordDecl *Class) {
-  Class = Class ? Class->getDefinition() : nullptr;
-  if (!Class)
-    return false;
-  auto &Known = astCache<CEndReads>(Class->getASTContext()).Keeps;
+/// Whether \p Class is given a callable that it keeps, or keeps a copy of, by
+/// its declarations: any (keepsCallable), or an object of another class that
+/// has a call operator or keeps any (`f_Insert(DMibKeepsArgument CFn &&_f)`).
+static bool keepsSomeCallable(const CXXRecordDecl *Class) {
+  const ASTContext &Context = Class->getASTContext();
+  auto &Known = astCache<CEnds>(Context).KeepsCallable;
   if (const auto Found = Known.find(Class); Found != Known.end())
     return Found->second;
-  const bool bKeeps = llvm::any_of(Class->decls(), [](const Decl *Each) {
-    const auto *Function = dyn_cast_or_null<CXXMethodDecl>(
-        Each->isFunctionOrFunctionTemplate() ? Each->getAsFunction() : nullptr);
-    if (!Function)
-      return false;
-    for (unsigned i = 0; i < Function->getNumParams(); ++i)
-      if (keepsValueOf(Function, i))
-        return true;
-    return false;
-  });
-  astCache<CEndReads>(Class->getASTContext()).Keeps[Class] = bKeeps;
-  return bKeeps;
+  auto Callable = [&](QualType Type) {
+    const CXXRecordDecl *Given =
+        Type.getNonReferenceType()->getAsCXXRecordDecl();
+    Given = Given ? Given->getDefinition() : nullptr;
+    return Given && Given != Class->getDefinition() &&
+           (!Given->lookup(Context.DeclarationNames.getCXXOperatorName(OO_Call))
+                 .empty() ||
+            keepsCallable(Given, /*bCopyToo=*/true));
+  };
+  const bool bKeeps =
+      keepsCallable(Class, /*bCopyToo=*/true) ||
+      llvm::any_of(Class->methods(), [&](const CXXMethodDecl *Method) {
+        for (unsigned i = 0; i < Method->getNumParams(); ++i)
+          if (keepsValueOf(Method, i) &&
+              Callable(Method->getParamDecl(i)->getType()))
+            return true;
+        return false;
+      });
+  return astCache<CEnds>(Context).KeepsCallable[Class] = bKeeps;
 }
 
-/// What an object of \p Class holds in storage of its own, whose end is the
-/// end of each: what an owner owns; the elements of a class that is a
-/// collection by the options (isCollectionType) or its declaration
-/// (DMibEntryContainer) that can hold a view. Empty of any other class: a
-/// guard's template over what it guards is no collection.
-static llvm::SmallVector<QualType, 2>
-heldInOwnStorage(const CXXRecordDecl *Class, const ASTContext &Context) {
-  const QualType Type = Context.getCanonicalTagType(Class);
-  if (ownerKindOf(Type, Context) != EOwnerKind::None)
-    if (const QualType Owned = ownedPointee(Type); !Owned.isNull())
-      return {Owned};
-  const auto *Template = dyn_cast<ClassTemplateSpecializationDecl>(Class);
-  const auto [Declared, iElement] = localAnnotatedContainer(Class);
-  const bool bDeclared = Declared && iElement != LocalNoElement;
-  if (!Template || (!bDeclared && !isCollectionType(Type)))
-    return {};
-  llvm::SmallVector<QualType, 2> Elements;
-  for (const TemplateArgument &Argument :
-       Template->getTemplateArgs().asArray())
-    if (Argument.getKind() == TemplateArgument::Type &&
-        !Argument.getAsType()->isFunctionType() &&
-        (canReferBack(Argument.getAsType(), Context) ||
-         keepsWhatItIsGiven(Argument.getAsType()->getAsCXXRecordDecl())))
-      Elements.push_back(Argument.getAsType());
-  return Elements;
-}
-
-/// Whether \p Class's own end reads or runs what it holds: it writes a
-/// destructor (what that reads isn't known), or keeps a callable. One it
-/// doesn't write, or defaults, reads nothing itself; an owner's or a
-/// collection's is asked by what it holds (heldInOwnStorage).
-static bool ownEndReads(const CXXRecordDecl *Class) {
-  const CXXDestructorDecl *Destructor = Class->getDestructor();
-  return (Destructor && Destructor->isUserProvided() &&
-          !Destructor->isDefaulted()) ||
-         keepsCallable(Class, /*bCopyToo=*/true);
-}
-
-/// Whether the end of an object of \p Type reads or runs a view it holds,
-/// wherever in it: its own (ownEndReads); of an owner or a collection, that of
-/// what it owns; of a class that writes no destructor, that of a member or
-/// base that can hold a view. Each class is answered once: \p bCut is set when
-/// the answer left out a class being asked (\p Asked), which only the first
-/// question's answer decides.
-static bool endReadsHeld(QualType Type, const ASTContext &Context,
-                         llvm::SmallPtrSetImpl<const CXXRecordDecl *> &Asked,
-                         bool &bCut) {
-  if (stackNearlyExhausted())
-    return withStack([&] { return endReadsHeld(Type, Context, Asked, bCut); });
+static const CXXRecordDecl *classOf(QualType Type, const ASTContext &Context) {
   if (Type.isNull() || Type->isReferenceType())
-    return false;
+    return nullptr;
   const CXXRecordDecl *Class =
       Context.getBaseElementType(Type)->getAsCXXRecordDecl();
-  Class = Class ? Class->getDefinition() : nullptr;
+  return Class ? Class->getDefinition() : nullptr;
+}
+
+/// What the declarations of \p Class, a definition, say of its end (CClassEnd).
+static const CClassEnd &endOf(const CXXRecordDecl *Class,
+                              const ASTContext &Context) {
+  if (const auto &Known = astCache<CEnds>(Context).Of; Known.contains(Class))
+    return *Known.find(Class)->second;
+  auto Made = std::make_unique<CClassEnd>();
+  const QualType Type = Context.getCanonicalTagType(Class);
+  auto Add = [&](QualType Each, auto &Classes, auto &Pointees) {
+    Each = Context.getBaseElementType(Each);
+    if (Each->isPointerType() || Each->isReferenceType())
+      Pointees.push_back(Each->getPointeeType());
+    else if (const CXXRecordDecl *Of = classOf(Each, Context);
+             Of && Of != Class)
+      Classes.push_back(Of);
+  };
+  const CXXDestructorDecl *Destructor = Class->getDestructor();
+  const bool bWrites = (Destructor && Destructor->isUserProvided() &&
+                        !Destructor->isDefaulted()) ||
+                       keepsSomeCallable(Class);
+  const auto [Declared, iElement] = localAnnotatedContainer(Class);
+  const EOwnerKind Kind = ownerKindOf(Type, Context);
+  const auto *Template = dyn_cast<ClassTemplateSpecializationDecl>(Class);
+  const QualType OwnedObject =
+      Kind != EOwnerKind::None ? ownedPointee(Type) : QualType();
+  const bool bBuffer =
+      Kind == EOwnerKind::Buffer || Kind == EOwnerKind::SharedBuffer;
+  // (Given a function's type it is a callable, whatever functions it has.)
+  const bool bElements =
+      Template &&
+      llvm::none_of(Template->getTemplateArgs().asArray(),
+                    [](const TemplateArgument &Argument) {
+                      return Argument.getKind() == TemplateArgument::Type &&
+                             Argument.getAsType()->isFunctionType();
+                    });
+  // (An owner, a collection by the options or its declaration, or a value held
+  // inline: its members are how it holds that. A guard's template over what it
+  // guards is none. A buffer of text or bytes holds copies.)
+  if (!OwnedObject.isNull())
+    Add(OwnedObject, Made->Owned, Made->OwnedPointees);
+  else if (bElements &&
+           (bBuffer || isCollectionType(Type) || holdsValueInline(Type) ||
+            (Declared && iElement != LocalNoElement))) {
+    for (const TemplateArgument &Argument :
+         Template->getTemplateArgs().asArray())
+      if (Argument.getKind() == TemplateArgument::Type)
+        Add(Argument.getAsType(), Made->Owned, Made->OwnedPointees);
+      else if (Argument.getKind() == TemplateArgument::Pack)
+        for (const TemplateArgument &Each : Argument.pack_elements())
+          if (Each.getKind() == TemplateArgument::Type)
+            Add(Each.getAsType(), Made->Owned, Made->OwnedPointees);
+  } else if (!bBuffer) {
+    for (const CXXBaseSpecifier &Base : Class->bases())
+      Add(Base.getType(), Made->Parts, Made->Pointees);
+    for (const FieldDecl *Field : Class->fields())
+      if (ownedPartMember(Field) && Field->getType()->isPointerType())
+        Add(Field->getType()->getPointeeType(), Made->Owned,
+            Made->OwnedPointees);
+      else {
+        Add(Field->getType(), Made->Parts, Made->Pointees);
+        const QualType Element = Context.getBaseElementType(Field->getType());
+        Made->bBytes |= Field->getType()->isArrayType() &&
+                        (Element->isCharType() || Element->isStdByteType());
+      }
+    for (const CXXMethodDecl *Each : Class->methods()) {
+      const QualType Gives = Each->getReturnType();
+      if ((Gives->isLValueReferenceType() || Gives->isPointerType()) &&
+          Gives->getPointeeType()->isRecordType() && returnsPartOfObject(Each))
+        Add(Gives->getPointeeType(), Made->Owned, Made->OwnedPointees);
+    }
+    Made->bKeepsCallable = keepsSomeCallable(Class);
+    Made->bReads = bWrites;
+    Made->bKeeps = llvm::any_of(Class->decls(), [](const Decl *Each) {
+      const auto *Function = dyn_cast_or_null<CXXMethodDecl>(
+          Each->isFunctionOrFunctionTemplate() ? Each->getAsFunction()
+                                               : nullptr);
+      for (unsigned i = 0; Function && i < Function->getNumParams(); ++i)
+        if (keepsValueOf(Function, i))
+          return true;
+      return false;
+    });
+  }
+  Made->bWrites = bWrites && !Made->bReads;
+  return *(astCache<CEnds>(Context).Of[Class] = std::move(Made));
+}
+
+/// Whether a pointer or reference to \p Pointee can hold \p Sought.
+static bool canHold(QualType Pointee, const CSought &Sought,
+                    const ASTContext &Context) {
+  if (Sought.bAny)
+    return true;
+  Pointee = Context.getBaseElementType(Pointee)
+                .getCanonicalType()
+                .getUnqualifiedType();
+  if (Pointee->isVoidType())
+    return true;
+  const CXXRecordDecl *Class = Pointee->getAsCXXRecordDecl();
+  if (Class && !Class->hasDefinition())
+    return true;
+  return llvm::any_of(Sought.Pointees, [&](const Type *Each) {
+    const CXXRecordDecl *Of = Each->getAsCXXRecordDecl();
+    return Each == Pointee.getTypePtr() ||
+           (Class && Of && Of->hasDefinition() &&
+            (Class->isDerivedFrom(Of) || Of->isDerivedFrom(Class)));
+  });
+}
+
+/// Whether a way in an object of \p Root leads to where what \p Sought says can
+/// be held, and whether an end on such a way reads or runs it there: of the
+/// classes on a way to a place that can hold that, one whose own end reads it
+/// (CClassEnd). What is beside such a way isn't asked: a map's key, a name, a
+/// collection of numbers (R287). Each class met is answered for good.
+static std::pair<bool, bool> waysIn(const CXXRecordDecl *Root,
+                                    const CSought &Sought,
+                                    const ASTContext &Context) {
+  auto KeyOf = [&](const CXXRecordDecl *Class) {
+    return std::make_tuple(static_cast<const void *>(Class), Sought.Key,
+                           static_cast<const void *>(Sought.Keeper),
+                           static_cast<const void *>(Sought.Within),
+                           (Sought.bInCallable ? 1u : 0u) |
+                               (Sought.bInOwners ? 2u : 0u));
+  };
+  struct CNode {
+    const CXXRecordDecl *Class;
+    /// Null of one that is answered already.
+    const CClassEnd *End;
+    bool bLeads = false;
+    bool bReads = false;
+  };
+  llvm::SmallVector<CNode, 16> Nodes;
+  llvm::DenseMap<const CXXRecordDecl *, unsigned> Of;
+  auto Node = [&](const CXXRecordDecl *Class) {
+    if (!Of.try_emplace(Class, Nodes.size()).second)
+      return;
+    const auto &Known = astCache<CEnds>(Context).Read;
+    if (const auto Found = Known.find(KeyOf(Class)); Found != Known.end())
+      Nodes.push_back(
+          {Class, nullptr, Found->second.first, Found->second.second});
+    else
+      Nodes.push_back({Class, &endOf(Class, Context)});
+  };
+  Node(Root);
+  for (unsigned i = 0; i < Nodes.size(); ++i)
+    if (const CClassEnd *Each = Nodes[i].End) {
+      for (const CXXRecordDecl *Part : Each->Parts)
+        Node(Part);
+      for (const CXXRecordDecl *Part : Each->Owned)
+        Node(Part);
+    }
+  auto Can = [&](QualType Pointee) {
+    return !Sought.Within && canHold(Pointee, Sought, Context);
+  };
+  auto On = [&](const CXXRecordDecl *Part) {
+    return Nodes[Of.lookup(Part)].bLeads;
+  };
+  auto Read = [&](const CXXRecordDecl *Part) {
+    return Nodes[Of.lookup(Part)].bReads;
+  };
+  // (What a class holds is mostly after it.)
+  for (bool bChanged = true; bChanged;) {
+    bChanged = false;
+    for (CNode &Each : llvm::reverse(Nodes)) {
+      const CClassEnd *End = Each.End;
+      if (!End || Each.bLeads)
+        continue;
+      Each.bLeads = llvm::any_of(End->Parts, On) ||
+                    llvm::any_of(End->Owned, On) ||
+                    llvm::any_of(End->Pointees, Can) ||
+                    llvm::any_of(End->OwnedPointees, Can) ||
+                    (Sought.bInCallable && End->bKeepsCallable) ||
+                    (Sought.bAny && (End->bKeeps || End->bBytes)) ||
+                    Each.Class == Sought.Keeper || Each.Class == Sought.Within;
+      bChanged |= Each.bLeads;
+    }
+  }
+  for (bool bChanged = true; bChanged;) {
+    bChanged = false;
+    for (CNode &Each : llvm::reverse(Nodes)) {
+      const CClassEnd *End = Each.End;
+      if (!End || Each.bReads)
+        continue;
+      const bool bInOwned =
+          llvm::any_of(End->Owned, On) || llvm::any_of(End->OwnedPointees, Can);
+      // (Its own end goes the ways but those in what it owns, which ends by
+      // itself.)
+      const bool bOwn = llvm::any_of(End->Parts, On) ||
+                        llvm::any_of(End->Pointees, Can) ||
+                        (Sought.bInCallable && End->bKeepsCallable) ||
+                        (Sought.bAny && (End->bKeeps || End->bBytes)) ||
+                        Each.Class == Sought.Keeper;
+      Each.bReads =
+          (End->bReads && bOwn) ||
+          // (Kept by a function of an owner or a collection, but not
+          // as what that owns: in itself.)
+          (End->bWrites && Each.Class == Sought.Keeper && !bInOwned) ||
+          // (One of what can't hold any keeps it itself.)
+          (End->bWrites && Sought.bInOwners && !Each.bLeads) ||
+          llvm::any_of(End->Parts, Read) || llvm::any_of(End->Owned, Read);
+      bChanged |= Each.bReads;
+    }
+  }
+  auto &Known = astCache<CEnds>(Context).Read;
+  for (const CNode &Each : Nodes)
+    if (Each.End)
+      Known[KeyOf(Each.Class)] = {Each.bLeads, Each.bReads};
+  return {Nodes[0].bLeads, Nodes[0].bReads};
+}
+
+/// Whether the end of an object of \p Type reads or runs what \p Sought says is
+/// held somewhere in it (waysIn).
+static bool endReadsSought(QualType Type, const CSought &Sought,
+                           const ASTContext &Context) {
+  const CXXRecordDecl *Class = classOf(Type, Context);
   if (!Class)
     return false;
-  if (const auto &Known = astCache<CEndReads>(Context).Held;
-      Known.contains(Class))
-    return Known.lookup(Class);
-  if (!Asked.insert(Class).second) {
-    bCut = true;
-    return false;
-  }
-  bool bReads = false;
-  bool bOwnCut = false;
-  if (const auto Held = heldInOwnStorage(Class, Context); !Held.empty())
-    bReads = llvm::any_of(Held, [&](QualType Each) {
-      return endReadsHeld(Each, Context, Asked, bOwnCut);
-    });
-  else if (ownEndReads(Class))
-    bReads = true;
-  else {
-    auto Part = [&](QualType Each) {
-      return (canReferBack(Each, Context) ||
-              keepsWhatItIsGiven(
-                  Context.getBaseElementType(Each)->getAsCXXRecordDecl())) &&
-             endReadsHeld(Each, Context, Asked, bOwnCut);
-    };
-    bReads = llvm::any_of(Class->bases(),
-                          [&](const CXXBaseSpecifier &Base) {
-                            return Part(Base.getType());
-                          }) ||
-             llvm::any_of(Class->fields(), [&](const FieldDecl *Field) {
-               return Part(Field->getType());
-             });
-  }
-  if (bReads || !bOwnCut)
-    astCache<CEndReads>(Context).Held[Class] = bReads;
-  else
-    bCut = true;
-  return bReads;
+  const auto [bLeads, bReads] = waysIn(Class, Sought, Context);
+  if (bLeads || Sought.bAny || Sought.Within)
+    return bReads;
+  // (No member shows where: in bytes, or as something else.)
+  CSought Any;
+  Any.bAny = true;
+  const auto [bAnyLeads, bAnyReads] = waysIn(Class, Any, Context);
+  return bAnyReads || (!bAnyLeads && endOf(Class, Context).bWrites);
 }
-static bool endReadsHeld(QualType Type, const ASTContext &Context) {
-  llvm::SmallPtrSet<const CXXRecordDecl *, 8> Asked;
-  bool bCut = false;
-  const bool bReads = endReadsHeld(Type, Context, Asked, bCut);
-  // (Nothing that was asked reads, or this would: none of them does.)
-  if (!bReads)
-    for (const CXXRecordDecl *Each : Asked)
-      astCache<CEndReads>(Context).Held[Each] = false;
-  return bReads;
+
+/// Whether the end of \p Class itself reads what is put in a member it
+/// declares.
+static bool ownEndReads(const CXXRecordDecl *Class, const ASTContext &Context) {
+  const CClassEnd &End = endOf(Class, Context);
+  if (End.bReads || !End.bWrites)
+    return End.bReads;
+  CSought Any;
+  Any.bAny = true;
+  return !waysIn(Class, Any, Context).first;
+}
+
+/// Whether the end of an object of \p Type can read a view held anywhere in it.
+static bool endReadsAny(QualType Type, const ASTContext &Context) {
+  CSought Any;
+  Any.bAny = true;
+  Any.bInOwners = true;
+  return endReadsSought(Type, Any, Context);
+}
+
+/// Where a view of an object of the type \p Viewed that is given as a \p Stored
+/// can be held: a pointer as such a pointer; in an object, or as a reference,
+/// by what can refer to one of \p Viewed or to what is in it.
+static CSought soughtFor(QualType Stored, QualType Viewed,
+                         const CXXRecordDecl *Keeper,
+                         const ASTContext &Context) {
+  CSought Sought;
+  Sought.Keeper = Keeper ? Keeper->getDefinition() : nullptr;
+  if (!Stored.isNull())
+    Stored = Stored.getCanonicalType().getUnqualifiedType();
+  if (!Stored.isNull() && Stored->isPointerType()) {
+    Sought.Pointees.insert(Context.getBaseElementType(Stored->getPointeeType())
+                               .getCanonicalType()
+                               .getTypePtr());
+    Sought.Key = Stored.getTypePtr();
+  } else if (!Viewed.isNull()) {
+    llvm::SmallPtrSet<const Type *, 16> Parts;
+    partTypes(Viewed, Context, Parts);
+    heldTypes(Context, Parts);
+    Sought.Pointees.insert(Parts.begin(), Parts.end());
+    Sought.bInCallable = true;
+    Sought.Key = Viewed.getCanonicalType().getTypePtr();
+  } else {
+    Sought.bAny = true;
+    Sought.bInCallable = true;
+  }
+  return Sought;
 }
 
 /// Whether a base of \p Class that is \p Declaring, the class that declares
@@ -10515,78 +10750,71 @@ static bool baseEndReads(const CXXRecordDecl *Class,
   Class->forallBases([&](const CXXRecordDecl *Base) {
     Base = Base->getDefinition();
     bReads = bReads || (Base && (Base == Of || Base->isDerivedFrom(Of)) &&
-                        heldInOwnStorage(Base, Context).empty() &&
-                        ownEndReads(Base));
+                        ownEndReads(Base, Context));
     return true;
   });
   return bReads;
 }
 
 /// Whether the end of the part of an object that the first \p From steps of
-/// the path of the place \p Id lead to reads the view put at that place: the
-/// end of a class on the way that reads what it holds (ownEndReads), or of
-/// what the place itself is. \p Put: the type of what is stored to, where an
-/// accessor of a collection gives it, which is named as the collection: the end
-/// of an element of that type decides, not of what else it has (a map's key).
+/// the path of the place \p Id lead to reads what \p Sought says is put at that
+/// place: of the classes on the way there one whose own end does (CClassEnd),
+/// or, of a place that is an object, what is on a way in it (endReadsSought).
 static bool endReadsPlace(const CFlowSolver &Solver, unsigned Id, size_t From,
-                          QualType Put, const ASTContext &Context) {
-  // (Of a place that can't be told, `Any`, somewhere in the object above it:
-  // wherever in that one.)
-  bool bWhole = true;
+                          const CSought &Sought, const ASTContext &Context) {
+  // (Of a place that can't be told, `Any`, somewhere in the object above it.)
+  bool bWithin = true;
   EStep Below = EStep::Any;
   const FieldDecl *BelowField = nullptr;
-  auto StepOf = [&](const CPlace &Place) {
-    Below = Place.Path.back().Kind;
-    BelowField = Below == EStep::Field ? dyn_cast_or_null<FieldDecl>(
-                                             Place.Path.back().Declaration)
-                                       : nullptr;
-  };
+  // Whether what is below the place asked was reached through its pointer.
+  bool bThrough = false;
   for (int At = static_cast<int>(Id); At >= 0;
        At = Solver.parentOf(static_cast<unsigned>(At))) {
     const CPlace &Place = Solver.place(static_cast<unsigned>(At));
     if (Place.Path.size() < From)
       return false;
     const QualType Type = Solver.placeType(static_cast<unsigned>(At));
-    if (bWhole) {
-      const auto *Of = dyn_cast_or_null<ClassTemplateSpecializationDecl>(
-          Type.isNull() ? nullptr : Type->getAsCXXRecordDecl());
-      const bool bElement =
-          Of && !Put.isNull() && !heldInOwnStorage(Of, Context).empty() &&
-          llvm::any_of(Of->getTemplateArgs().asArray(),
-                       [&](const TemplateArgument &Each) {
-                         return Each.getKind() == TemplateArgument::Type &&
-                                Context.hasSameUnqualifiedType(
-                                    Each.getAsType(), Put);
-                       });
-      if (endReadsHeld(bElement ? Put : Type, Context))
+    const CXXRecordDecl *Class = classOf(Type, Context);
+    if (bWithin) {
+      if (endReadsSought(Type, Sought, Context))
         return true;
-      bWhole = Type.isNull() || Place.Path.back().Kind == EStep::Any;
-      StepOf(Place);
-      continue;
+      bWithin = Type.isNull() ||
+                (!Place.Path.empty() && Place.Path.back().Kind == EStep::Any);
+    } else if (Class && !Type->isArrayType()) {
+      const auto *In = BelowField
+                           ? dyn_cast<CXXRecordDecl>(BelowField->getParent())
+                           : nullptr;
+      In = In ? In->getDefinition() : nullptr;
+      if (In && In != Class && !Class->isDerivedFrom(In) &&
+          !BelowField->getParent()->isAnonymousStructOrUnion()) {
+        // (A member of what a function of the class gives, named on the object:
+        // each class on the way to it, and it.)
+        CSought Way;
+        Way.Within = In;
+        if (ownEndReads(In, Context) || endReadsSought(Type, Way, Context))
+          return true;
+      } else {
+        // (Put in the owning member itself, it is ended as what it owns; put in
+        // what that member owns, only the owned object's end can read it.)
+        const bool bOwning = BelowField && ownedPartMember(BelowField) &&
+                             BelowField->getType()->isPointerType();
+        if (bOwning && !bThrough)
+          return true;
+        // (A member a base declares is named on the object: that base's end.)
+        if ((!bOwning && ownEndReads(Class, Context)) ||
+            (BelowField &&
+             baseEndReads(Class, BelowField->getParent(), Context)))
+          return true;
+      }
     }
-    const CXXRecordDecl *Class =
-        Type.isNull() ? nullptr : Type->getAsCXXRecordDecl();
-    Class = Class ? Class->getDefinition() : nullptr;
-    const auto Held = Class ? heldInOwnStorage(Class, Context)
-                            : llvm::SmallVector<QualType, 2>();
-    if (Class && Held.empty() && ownEndReads(Class))
-      return true;
-    // (A member a base declares is named on the object: that base's end.)
-    if (BelowField && baseEndReads(Class, BelowField->getParent(), Context))
-      return true;
-    // (What it owns ends by its own type: asked below it, where the path goes
-    // through its pointer; an access an owner gives names the owner's place.)
-    // Stepped into, the member below was asked already.
-    if (Below != EStep::Deref && llvm::any_of(Held, [&](QualType Each) {
-          const CXXRecordDecl *Owned = Each->getAsCXXRecordDecl();
-          Owned = Owned ? Owned->getDefinition() : nullptr;
-          return (Below == EStep::Field || Below == EStep::Base) && Owned &&
-                         heldInOwnStorage(Owned, Context).empty()
-                     ? ownEndReads(Owned)
-                     : endReadsHeld(Each, Context);
-        }))
-      return true;
-    StepOf(Place);
+    if (Place.Path.empty())
+      continue;
+    bThrough = Below == EStep::Deref;
+    Below = Place.Path.back().Kind;
+    BelowField =
+        Below == EStep::Field
+            ? dyn_cast_or_null<FieldDecl>(Place.Path.back().Declaration)
+            : nullptr;
   }
   return false;
 }
@@ -10596,31 +10824,25 @@ bool endsBeforeHolder(const FieldDecl *Field) {
     return false;
   const RecordDecl *Record = Field->getParent();
   const ASTContext &Context = Field->getASTContext();
-  const auto &Known = astCache<CEndReads>(Context).FirstHolder;
+  const auto &Known = astCache<CEnds>(Context).FirstHolder;
   if (const auto Found = Known.find(Record); Found != Known.end())
     return Found->second <= Field->getFieldIndex();
-  auto Holds = [&](QualType Type) {
-    return (canReferBack(Type, Context) ||
-            keepsWhatItIsGiven(
-                Context.getBaseElementType(Type)->getAsCXXRecordDecl())) &&
-           endReadsHeld(Type, Context);
-  };
   // (Counted from 1; 0 is a base's.)
   unsigned First = ~0u;
   if (const auto *Class = dyn_cast<CXXRecordDecl>(Record);
       Class && Class->hasDefinition() &&
       llvm::any_of(Class->getDefinition()->bases(),
                    [&](const CXXBaseSpecifier &Base) {
-                     return Holds(Base.getType());
+                     return endReadsAny(Base.getType(), Context);
                    }))
     First = 0;
   for (const FieldDecl *Each : Record->fields()) {
     if (First != ~0u)
       break;
-    if (Holds(Each->getType()))
+    if (endReadsAny(Each->getType(), Context))
       First = Each->getFieldIndex() + 1;
   }
-  astCache<CEndReads>(Context).FirstHolder[Record] = First;
+  astCache<CEnds>(Context).FirstHolder[Record] = First;
   return First <= Field->getFieldIndex();
 }
 
@@ -10735,6 +10957,7 @@ void CVerification::memberOrderKept(const CInstruction &Instruction,
   CValue Into;
   CValue Held;
   QualType Put;
+  const CXXRecordDecl *KeptBy = nullptr;
   // The type of the object that what is given names, by the expression.
   QualType Named;
   if (iOperand < Instruction.OperandSources.size())
@@ -10780,6 +11003,8 @@ void CVerification::memberOrderKept(const CInstruction &Instruction,
     if (!bCopies && !bKeeps)
       return;
     Put = Type.getNonReferenceType();
+    if (bKeeps)
+      KeptBy = Method->getParent();
     if (bKeeps && keepsArgumentItself(Method, iParameter))
       Held.join(Own);
     if (bKeeps && canReferBack(Type.getNonReferenceType(), Context))
@@ -10848,7 +11073,9 @@ void CVerification::memberOrderKept(const CInstruction &Instruction,
       // (What either reaches only through a raw pointer isn't a part of it.)
       // (Or that of a base of the object that declares the holder.)
       const auto *HolderField = dyn_cast_or_null<FieldDecl>(Keeper);
-      if ((!endReadsPlace(Solver, At.id(), In + 1, Put, Context) &&
+      const CSought Sought =
+          soughtFor(Put, Solver.placeType(Target.id()), KeptBy, Context);
+      if ((!endReadsPlace(Solver, At.id(), In + 1, Sought, Context) &&
            !(HolderField &&
              baseEndReads(dyn_cast<CXXRecordDecl>(
                               cast<FieldDecl>(Viewed.Path[Common].Declaration)

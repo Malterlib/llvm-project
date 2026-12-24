@@ -1,0 +1,46 @@
+// RUN: %check_clang_tidy -std=c++23-or-later %s malterlib-actor-phase %t -- -config="{CheckOptions: {malterlib.OptionsFile: '%S/Inputs/ClangTidyOptions.yaml', malterlib-actor-phase.KeptConstParameters: true}}" -- -I %S/Inputs
+
+// Whose end is asked (7.5.4a, R287): of the classes on a way to a place that can hold what was put in a member, not of what is beside it.
+#include "malterlib-actor-phase.h"
+using NMib::NContainer::TCMap; using NMib::NContainer::TCVector;
+struct CSt { CSt(); CSt(CSt const &); CSt &operator = (CSt const &); ~CSt(); char *m_p; };
+struct CObj { int m_n = 0; void f_Do(); }; struct CItem { CObj *m_pO = nullptr; int m_n = 0; }; struct CEnd { CObj const *m_p = nullptr; ~CEnd(); };
+template <typename t_C> struct TCOwn { TCOwn(); TCOwn(TCOwn &&) noexcept; ~TCOwn(); DMibReturnsPart() t_C *operator -> () const noexcept; DMibReturnsPart() t_C &operator * () const noexcept; DMibOwnedPart t_C *m_pObject; };
+template <typename t_C> struct DMibEntryContainer(t_C) TCDec { ~TCDec(); void f_Add(DMibKeepsArgument t_C const &_v); DMibReturnsPart() t_C &f_Get(); t_C *m_p; };
+struct A1 { TCVector<TCMap<CSt, CItem>> m_V; CObj m_O; void f(CSt const &_k) { m_V[0][_k].m_pO = &m_O; } }; // C maps in a vector: a key is beside the pointer
+struct A2 { TCMap<CSt, TCVector<CObj *>> m_M; CObj m_O; void f(CSt const &_k) { auto &V = m_M[_k]; V[0] = &m_O; } }; // C
+struct A3 { TCMap<CSt, TCMap<CSt, CObj *>> m_M; CObj m_O; void f(CSt const &_k) { m_M[_k][_k] = &m_O; } }; // C
+struct A4 { TCOwn<TCMap<CSt, CItem>> m_p; CObj m_O; void f(CSt const &_k) { (*m_p)[_k].m_pO = &m_O; } }; // C
+struct A5 { TCMap<CSt, TCMap<CSt, CEnd>> m_M; CObj m_O; void f(CSt const &_k) { m_M[_k][_k].m_p = &m_O; } }; // W the value's end reads it
+// CHECK-MESSAGES: :[[@LINE-1]]:99: warning: 'm_O' ends before 'm_M' when their object is destroyed, since it is made after it,{{.*}}
+struct A6 { TCOwn<TCMap<CSt, CEnd>> m_p; CObj m_O; void f(CSt const &_k) { (*m_p)[_k].m_p = &m_O; } }; // W
+// CHECK-MESSAGES: :[[@LINE-1]]:93: warning: 'm_O' ends before 'm_p' when their object is destroyed, since it is made after it,{{.*}}
+struct CX { CSt m_s; CObj *m_p = nullptr; DMibReturnsPart() CObj *&f_Ptr(); }; struct CXe { CSt m_s; CObj *m_p = nullptr; ~CXe(); DMibReturnsPart() CObj *&f_Ptr(); };
+struct B1 { CX m_X; CObj m_O; void f() { m_X.f_Ptr() = &m_O; } }; // C the accessor gives the pointer, a text is beside it
+struct B2 { TCMap<CSt, CX> m_M; CObj m_O; void f(CSt const &_k) { m_M[_k].f_Ptr() = &m_O; } }; // C
+struct B3 { CXe m_X; CObj m_O; void f() { m_X.f_Ptr() = &m_O; } }; // W
+// CHECK-MESSAGES: :[[@LINE-1]]:57: warning: 'm_O' ends before 'm_X' when their object is destroyed, since it is made after it,{{.*}}
+struct CNumbers { TCDec<int> m_Ids; CObj *m_p = nullptr; DMibReturnsPart() CObj *&f_Ptr(); }; struct CNumbersE { TCDec<int> m_Ids; CEnd m_E; DMibReturnsPart() CObj const *&f_Ptr(); };
+struct B4 { CNumbers m_X; CObj m_O; void f() { m_X.f_Ptr() = &m_O; } }; // C a collection of numbers is beside it
+struct B5 { TCDec<TCDec<CNumbers>> m_X; CObj m_O; void f() { m_X.f_Get().f_Get().m_p = &m_O; } }; // C
+struct B6 { CNumbersE m_X; CObj m_O; void f() { m_X.f_Ptr() = &m_O; } }; // W
+// CHECK-MESSAGES: :[[@LINE-1]]:63: warning: 'm_O' ends before 'm_X' when their object is destroyed, since it is made after it,{{.*}}
+struct CBytes { CBytes(); ~CBytes(); alignas(8) unsigned char m_St[8]; DMibReturnsPart() CObj const *&f_Ptr(); }; struct CVoid { ~CVoid(); void const *m_p = nullptr; DMibReturnsPart() CObj const *&f_Ptr(); };
+struct B7 { CBytes m_X; CObj m_O; void f() { m_X.f_Ptr() = &m_O; } }; // W no member shows where: in the bytes
+// CHECK-MESSAGES: :[[@LINE-1]]:60: warning: 'm_O' ends before 'm_X' when their object is destroyed, since it is made after it,{{.*}}
+struct B8 { CVoid m_X; CObj m_O; void f() { m_X.f_Ptr() = &m_O; } }; // W
+// CHECK-MESSAGES: :[[@LINE-1]]:59: warning: 'm_O' ends before 'm_X' when their object is destroyed, since it is made after it,{{.*}}
+template <unsigned... t_i> struct TCIndices { }; template <unsigned t_i, typename t_C> struct TCLeaf { t_C m_Value; void f_Swap(TCLeaf &_o); }; template <typename t_CI, typename... tp_C> struct TCTupleImpl; template <unsigned... tp_i, typename... tp_C> struct TCTupleImpl<TCIndices<tp_i...>, tp_C...> : TCLeaf<tp_i, tp_C>... { void f_Swap(TCTupleImpl &_o); };
+template <typename t_A, typename t_B> struct TCPairLike { TCTupleImpl<TCIndices<0, 1>, t_A, t_B> m_Base; DMibReturnsPart() t_A &f_First(); void f_Swap(TCPairLike &_o); }; template <typename t_A, typename t_B> void fg_Uses(TCPairLike<t_A, t_B> &_t) { TCIndices<0, 1> I; (void)I; }
+struct C1 { TCPairLike<CObj *, CSt> m_t; CObj m_O; void f() { m_t.f_First() = &m_O; } }; // C the other element's end
+struct C2 { TCPairLike<CEnd, CSt> m_t; CObj m_O; void f() { m_t.f_First().m_p = &m_O; } }; // W
+// CHECK-MESSAGES: :[[@LINE-1]]:81: warning: 'm_O' ends before 'm_t' when their object is destroyed, since it is made after it,{{.*}}
+void c3(TCPairLike<CObj *, CSt> &_t) { fg_Uses(_t); } // C the indices are defined by this: no answer above depends on it
+template <typename t_C> struct TCGuard { t_C *m_p = nullptr; void f_Set(DMibKeepsArgument t_C *_p); void f_Clear(); ~TCGuard(); }; template <typename t_C> struct TCRef { t_C *m_p = nullptr; void f_Set(DMibKeepsArgument t_C *_p); void f_Clear(); ~TCRef() = default; };
+struct D1 { TCGuard<CObj> m_G; CObj m_O; void f() { m_G.f_Set(&m_O); } }; // W a guard that can be cleared is no collection of what it guards
+// CHECK-MESSAGES: :[[@LINE-1]]:63: warning: 'm_O' ends before 'm_G' when their object is destroyed, since it is made after it,{{.*}}
+struct D2 { TCGuard<CObj> m_G; CObj m_O; void f() { m_G.m_p = &m_O; } }; // W
+// CHECK-MESSAGES: :[[@LINE-1]]:63: warning: 'm_O' ends before 'm_G' when their object is destroyed, since it is made after it,{{.*}}
+struct D3 { TCRef<CObj> m_G; CObj m_O; void f() { m_G.f_Set(&m_O); } }; // C
+struct D4 : TCGuard<CObj> { CObj m_O; void f() { f_Set(&m_O); } }; // W a base: the advice names it
+// CHECK-MESSAGES: :[[@LINE-1]]:56: warning: 'm_O' ends before 'TCGuard<CObj>' when their object is destroyed, since it is made after it,{{.*}}'TCGuard<CObj>' is a base, which is made before every member: move 'm_O' to a base declared before it, or make both members, 'm_O' first,{{.*}}
