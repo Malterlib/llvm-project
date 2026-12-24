@@ -2301,6 +2301,12 @@ private:
                               std::vector<unsigned>>,
                    llvm::DenseSet<unsigned>>
       ClearingTests;
+  /// Whether the collection \p Member keeps every other entry where it is when
+  /// one is added or removed: its class is listed in NodeStableContainers. The
+  /// other listed ones are buffers (OwnerTypes `Name=buffer`), and a pointer
+  /// isn't credited as cleared with a member of a class that no list names.
+  bool nodeStableMember(const FieldDecl *Member) const;
+  mutable llvm::DenseMap<const FieldDecl *, bool> NodeStableMembers;
   /// Of each block, the edges into it that aren't exceptional: the block and
   /// the position among its successors.
   mutable std::optional<
@@ -26716,6 +26722,19 @@ static bool typeReachesPointer(QualType Type, bool bReferred,
   return false;
 }
 
+bool CVerification::nodeStableMember(const FieldDecl *Member) const {
+  const auto [It, bNew] = NodeStableMembers.try_emplace(Member, false);
+  if (bNew) {
+    // (The canonical type, as isListedContainer: an alias names no class.)
+    const QualType Type(
+        Member->getType().getCanonicalType()->getBaseElementTypeUnsafe(), 0);
+    It->second =
+        matchesTypeName(Type.getCanonicalType().getUnqualifiedType(),
+                        vocabulary().NodeStableContainers.names(), Context);
+  }
+  return It->second;
+}
+
 bool CVerification::localClearedOf(
     unsigned Block, unsigned Index,
     llvm::SmallVector<std::pair<unsigned, const void *>, 4> Designated,
@@ -27454,6 +27473,10 @@ bool CVerification::localClearedOf(
             Edge.Kind != EEdge::Exception)
           (*EdgesInto)[Edge.Block].push_back({Other, k});
   }
+  // (Of a collection that isn't node-stable, a buffer, a removal or an
+  // insertion moves every entry: only null settles a way, R317.)
+  if (!EntryPlaces.empty() && !nodeStableMember(Member))
+    EntryPlaces.clear();
   // (A variable of the removed entry matters only where a test compares the
   // pointer with it.)
   if (!EntryPlaces.empty()) {

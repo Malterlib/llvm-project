@@ -1817,7 +1817,9 @@ the entry is removed by is pointed elsewhere between the two, and the end of the
 object that holds the pointer. Of a removal that is given several entries (by
 pointers, references or iterators) the test must be against each of them, by
 variables; of one that unlinks an entry (``DMibUnlinksEntry``) against that one,
-not the place it goes to. After the removal that holds of a test that only
+not the place it goes to. In a collection that isn't node-stable (one the options
+file lists as a buffer, not in ``NodeStableContainers``) a removal or an insertion
+can move every entry, so only a test for null settles a way. After the removal that holds of a test that only
 guards the clearing (``if (m_p) m_p = nullptr;``); any other test of the pointer
 there reads it (``bool b = m_p != nullptr;``). Else the removal is reported, naming the pointer.
 A removal in a closure that runs where it is called is judged by what lies

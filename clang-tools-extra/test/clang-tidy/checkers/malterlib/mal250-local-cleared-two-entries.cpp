@@ -94,11 +94,36 @@ struct CDerived : CPhaseActor { NMove::TCLinkedList<CItemOf> mp_A; DMibActorEntr
 // CHECK-MESSAGES: :[[@LINE-1]]:44: warning: 'mp_A' loses an entry here, but 'mp_p', declared to be cleared with the entry it points to (DMibActorEntryCleared), isn't set to null on every way to it with nothing that can set it again between, or on every way from it before anything can read it (names rule N4)
 };
 // A function that removes more than the one entry it is given (R316 (b)): no declaration says so, and a test of that one settles its way.
-namespace NMany { template <typename t_CKey, typename t_CValue> struct TCMap { DMibRemovesEntries void f_RemoveFrom(t_CValue *_pFirst); DMibRemovesEntries void f_InsertMoving(t_CValue const &_New); }; }
+namespace NMany { template <typename t_CKey, typename t_CValue> struct TCMap { DMibRemovesEntries void f_RemoveFrom(t_CValue *_pFirst); }; }
 struct CMany : CPhaseActor { NMany::TCMap<int, CEnt> mp_L; DMibActorEntryCleared(mp_L) CEnt *mp_p = nullptr;
 	void k_from(CEnt *e) { mp_L.f_RemoveFrom(e); if (mp_p == e) mp_p = nullptr; } // C known miss: all from it on are removed
-	void k_move(CEnt *e) { mp_L.f_InsertMoving(*e); if (mp_p == e) mp_p = nullptr; } // C known miss: every entry moves, as in a vector that grows
-	void k_none(CEnt *e) { mp_L.f_InsertMoving(*e); } // W
-// CHECK-MESSAGES: :[[@LINE-1]]:25: warning: 'mp_L' loses an entry here, but 'mp_p', declared to be cleared with the entry it points to (DMibActorEntryCleared), isn't set to null on every way to it with nothing that can set it again between, or on every way from it before anything can read it (names rule N4)
-	void k_null(CEnt *e) { mp_L.f_InsertMoving(*e); mp_p = nullptr; } // C
+};
+// In a buffer a removal or an insertion can move every entry: only null settles a way (R317). The same code on a node-stable list is right.
+namespace NBuffer { template <typename t_CData> struct TCVector { t_CData *m_pData; ~TCVector(); DMibRemovesEntries t_CData *f_InsertLast(t_CData const &_Data); DMibRemovesEntries t_CData *f_InsertLast(t_CData const *_pData, int _Len = 1); DMibRemovesEntries t_CData &f_Push(t_CData const &_Data); DMibRemovesEntries void f_Remove(t_CData *_p); DMibRemovesEntries void f_Clear(); }; template <typename t_CData> struct TCLinkedList { DMibRemovesEntries void f_Remove(t_CData *_p); DMibAddsEntry t_CData &f_Insert(t_CData const &_Data); }; }
+struct CBuffer : CPhaseActor { CBuffer(CBuffer const &) = delete; CBuffer &operator = (CBuffer const &) = delete; NBuffer::TCVector<CEnt> mp_V; DMibActorEntryCleared(mp_V) CEnt *mp_p = nullptr; NBuffer::TCLinkedList<CEnt> mp_S; DMibActorEntryCleared(mp_S) CEnt *mp_s = nullptr;
+	void b_ref(CEnt *e) { mp_V.f_InsertLast(*e); if (mp_p == e) mp_p = nullptr; } // W every entry can move
+// CHECK-MESSAGES: :[[@LINE-1]]:24: warning: 'mp_V' loses an entry here, but 'mp_p', declared to be cleared with the entry it points to (DMibActorEntryCleared), isn't set to null on every way to it with nothing that can set it again between, or on every way from it before anything can read it (names rule N4)
+	void b_ptr(CEnt *e) { mp_V.f_InsertLast(e); if (mp_p == e) mp_p = nullptr; } // W
+// CHECK-MESSAGES: :[[@LINE-1]]:24: warning: 'mp_V' loses an entry here, but 'mp_p', declared to be cleared with the entry it points to (DMibActorEntryCleared), isn't set to null on every way to it with nothing that can set it again between, or on every way from it before anything can read it (names rule N4)
+	void b_before(CEnt *e) { if (mp_p == e) mp_p = nullptr; mp_V.f_Push(*e); } // W
+// CHECK-MESSAGES: :[[@LINE-1]]:58: warning: 'mp_V' loses an entry here, but 'mp_p', declared to be cleared with the entry it points to (DMibActorEntryCleared), isn't set to null on every way to it with nothing that can set it again between, or on every way from it before anything can read it (names rule N4)
+	void b_remove(CEnt *e) { mp_V.f_Remove(e); if (mp_p == e) mp_p = nullptr; } // W what lies after it moves
+// CHECK-MESSAGES: :[[@LINE-1]]:27: warning: 'mp_V' loses an entry here, but 'mp_p', declared to be cleared with the entry it points to (DMibActorEntryCleared), isn't set to null on every way to it with nothing that can set it again between, or on every way from it before anything can read it (names rule N4)
+	void b_else(CEnt *e) { mp_V.f_Push(*e); if (mp_p != e) return; mp_p = nullptr; } // W on the way out
+// CHECK-MESSAGES: :[[@LINE-1]]:25: warning: 'mp_V' loses an entry here, but 'mp_p', declared to be cleared with the entry it points to (DMibActorEntryCleared), isn't set to null on every way to it with nothing that can set it again between, or on every way from it before anything can read it (names rule N4)
+	void b_loop(CEnt *e, int n) { while (n--) { mp_V.f_Push(*e); if (mp_p == e) mp_p = nullptr; } } // W
+// CHECK-MESSAGES: :[[@LINE-1]]:46: warning: 'mp_V' loses an entry here, but 'mp_p', declared to be cleared with the entry it points to (DMibActorEntryCleared), isn't set to null on every way to it with nothing that can set it again between, or on every way from it before anything can read it (names rule N4)
+	void b_null(CEnt *e) { mp_V.f_InsertLast(*e); mp_p = nullptr; } // C null
+	void b_nullb(CEnt *e) { mp_p = nullptr; mp_V.f_InsertLast(*e); } // C before
+	void b_test(CEnt *e) { mp_V.f_InsertLast(*e); if (mp_p) mp_p = nullptr; } // C a test for null
+	void b_both(CEnt *e) { mp_V.f_InsertLast(*e); if (mp_p == e) mp_p = nullptr; else mp_p = nullptr; } // W known false: the comparison reads what has moved (R285)
+// CHECK-MESSAGES: :[[@LINE-1]]:25: warning: 'mp_V' loses an entry here, but 'mp_p', declared to be cleared with the entry it points to (DMibActorEntryCleared), isn't set to null on every way to it with nothing that can set it again between, or on every way from it before anything can read it (names rule N4)
+	void s_remove(CEnt *e) { mp_S.f_Remove(e); if (mp_s == e) mp_s = nullptr; } // C node-stable
+	void s_before(CEnt *e) { if (mp_s == e) mp_s = nullptr; mp_S.f_Remove(e); } // C
+	void s_insert(CEnt *e) { mp_S.f_Insert(*e); if (mp_s == e) mp_s = nullptr; } // C an insertion moves nothing
+};
+using CAlias = NBuffer::TCVector<CEnt>; struct CNamed : CPhaseActor { CNamed(CNamed const &) = delete; CNamed &operator = (CNamed const &) = delete; CAlias mp_V; DMibActorEntryCleared(mp_V) CEnt *mp_p = nullptr;
+	void a_ref(CEnt *e) { mp_V.f_InsertLast(*e); if (mp_p == e) mp_p = nullptr; } // W by another name of the type
+// CHECK-MESSAGES: :[[@LINE-1]]:24: warning: 'mp_V' loses an entry here, but 'mp_p', declared to be cleared with the entry it points to (DMibActorEntryCleared), isn't set to null on every way to it with nothing that can set it again between, or on every way from it before anything can read it (names rule N4)
+	void a_null(CEnt *e) { mp_V.f_InsertLast(*e); mp_p = nullptr; } // C
 };
