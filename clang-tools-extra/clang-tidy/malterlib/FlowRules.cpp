@@ -3169,6 +3169,11 @@ public:
   /// parameter that points or refers to them).
   void outerVariablesAt(unsigned Id,
                         llvm::SmallVectorImpl<const VarDecl *> &Out);
+  /// Of each place, once asked for: whatever is stored there and wherever.
+  llvm::DenseMap<unsigned, llvm::SmallVector<const VarDecl *, 2>>
+      OuterVariables;
+  void findOuterVariables(unsigned Id,
+                          llvm::SmallVectorImpl<const VarDecl *> &Out);
   /// Whether \p Object is a static or thread_local variable declared in a body,
   /// or a part of one held by value: it never ends (7.5.6).
   bool neverEnds(const COperand &Object) const;
@@ -8436,6 +8441,19 @@ static bool leavesByResult(const CInstruction &Given, unsigned iOperand,
 }
 
 void CVerification::outerVariablesAt(
+    unsigned Id, llvm::SmallVectorImpl<const VarDecl *> &Out) {
+  auto Found = OuterVariables.find(Id);
+  if (Found == OuterVariables.end()) {
+    llvm::SmallVector<const VarDecl *, 2> Variables;
+    findOuterVariables(Id, Variables);
+    Found = OuterVariables.try_emplace(Id, std::move(Variables)).first;
+  }
+  for (const VarDecl *Each : Found->second)
+    if (!llvm::is_contained(Out, Each))
+      Out.push_back(Each);
+}
+
+void CVerification::findOuterVariables(
     unsigned Id, llvm::SmallVectorImpl<const VarDecl *> &Out) {
   const CPlace &Place = Solver.place(Id);
   auto Add = [&](llvm::ArrayRef<const VarDecl *> Found) {
