@@ -103,8 +103,10 @@ void b03() { CLock L; XCb B(USE); } // W a base with both, inherited constructor
 void b04() { CLock L; CFo f = USE; } // ? a function object declared after what it captures
 void b05() { CLock L; CFo f(USE); } // ? the same, a constructor
 void b06() { CFo f; CLock L; f = USE; } // W declared before: it ends after
+// CHECK-MESSAGES: :[[@LINE-1]]:34: warning: 'L' ends with its scope, but what refers to it is kept here {{.*}}
 void b07() { int L = 0; CFo f = [&] { ++L; }; } // ? a number, after
 void b08() { CFo f; int L = 0; f = [&] { ++L; }; } // W a number, before
+// CHECK-MESSAGES: :[[@LINE-1]]:37: warning: 'L' ends with its scope, but what refers to it is kept here {{.*}}
 void b09() { CLock L; XHm B(USE); } // W a member that writes one, by the constructor
 // CHECK-MESSAGES: :[[@LINE-1]]:29: warning: 'L' ends with its scope, but a view of it (its address, a re{{.*}}
 void b10() { CLock L; XPl B(USE); } // W known false until 7.2.1g: by a constructor, none written

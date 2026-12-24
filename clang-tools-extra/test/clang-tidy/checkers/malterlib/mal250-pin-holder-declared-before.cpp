@@ -13,3 +13,9 @@ void f_11() { CD L; CFn f; f = [&] { (void)L; }; f(); } // C [7.5.2] declared af
 void f_12() { CD L; CList List; List.f_Add(&L); } // C [7.5.2]
 void f_13() { CTrivial Holder; CD L; Holder.f_Add(&L); } // C [7.5.2] trivially destroyed
 void f_14() { CD const *p = nullptr; CD L; p = &L; (void)p->m_V; } // C [7.5.2] a pointer
+void f_1() { CFn f; CD L; f = [&] { (void)L; }; f(); } // W [7.5.2] a function object ends after L and holds the closure
+// CHECK-MESSAGES: :[[@LINE-1]]:32: warning: 'L' ends with its scope, but what refers to it is kept here {{.*}}
+void f_2() { CList List; CD L; List.f_Add(&L); } // W [7.5.2] a container
+// CHECK-MESSAGES: :[[@LINE-1]]:43: warning: 'L' ends with its scope, but what refers to it is kept here {{.*}}
+void f_3() { CHoldsList Holds; CD L; Holds.m_List.f_Add(&L); } // W [7.5.2] a member of it
+// CHECK-MESSAGES: :[[@LINE-1]]:57: warning: 'L' ends with its scope, but what refers to it is kept here {{.*}}

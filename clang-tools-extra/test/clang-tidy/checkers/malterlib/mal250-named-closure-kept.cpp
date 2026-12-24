@@ -54,6 +54,7 @@ void f06() { CState s; V v; for (int i = 0; i < 2; ++i) { auto f = [&] { s.f_Use
 // CHECK-MESSAGES: :[[@LINE-1]]:69: warning: 's' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that c{{.*}}
 void f07() { CState s; CHd b; auto f = [&] { s.f_Use(); }; RF g = f; b.f_SetIt(&g); } // W the address of a function object that ends first
 // CHECK-MESSAGES: :[[@LINE-1]]:41: warning: 's' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a{{.*}}
+// CHECK-MESSAGES: :[[@LINE-2]]:80: warning: 'g' ends with its scope, but what refers to it is kept here {{.*}}
 void g01() { [&] { CHd b; CState s; auto f = [&] { s.f_Use(); }; b.f_Set(f); }(); } // W the holder first
 // CHECK-MESSAGES: :[[@LINE-1]]:47: warning: 's' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a{{.*}}
 void g02() { [&] { CState s; CHd b; auto f = [&] { s.f_Use(); }; b.f_Set(f); g_h = b; }(); } // W copied out

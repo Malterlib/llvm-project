@@ -31,7 +31,6 @@ Each file holds the lines that fail; the lines of the same rule that hold are in
 | `mal250-pin-flag-holder-replaced-in-phase.cpp` | 8.3.3 | N9, a defect of 8.3.3 |
 | `mal250-pin-formation-in-template-argument.cpp` | 0.4.5 | g2 M1 |
 | `mal250-pin-holder-content-leaves.cpp` | 7.5.3 | a defect of 7.5.3 |
-| `mal250-pin-holder-declared-before.cpp` | 7.5.2 | R35, R46 |
 | `mal250-pin-in-place-callee-arguments.cpp` | 3.3.3 | R58 (b) |
 | `mal250-pin-in-place-callee-results.cpp` | 3.3.4 | R39, R56 (B14) |
 | `mal250-pin-initializer-list-array.cpp` | 7.5.7 | a defect of 7.5.7 |

@@ -519,6 +519,7 @@ static CEngineRun runEngineOnce(
         Found.back().bLocalView = Finding.bLocalView;
         Found.back().bTemporary = Finding.bTemporary;
         Found.back().bClosureCopy = Finding.bClosureCopy;
+        Found.back().bEndReads = Finding.bEndReads;
         Found.back().Root = Finding.Root;
         Found.back().ThroughLocal = Finding.ThroughLocal;
         Found.back().ThroughValue = Finding.ThroughValue;

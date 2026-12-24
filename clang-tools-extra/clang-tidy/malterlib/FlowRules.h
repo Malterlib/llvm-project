@@ -663,6 +663,9 @@ struct CRowFinding {
   /// Of KeptConstParameters' local lifetime: the local is the closure's own
   /// copy of Declared, which ends with the closure.
   bool bClosureCopy = false;
+  /// Of a local held by one: Holder is declared before Declared in the same
+  /// scope, and its end, after Declared's, reads what it holds (7.5.4a).
+  bool bEndReads = false;
   /// What the root is of.
   const Decl *Root = nullptr;
   /// The call of a closure lowered where it runs in whose run it was found.
@@ -825,12 +828,14 @@ struct CCaptureCredits {
 /// With \p Credits, also the credit query of the captures into it.
 /// With \p Defaults, the solved roots of the defaults the root applies (what
 /// a default member initializer gives an aggregate's member).
-void verifyRows(llvm::ArrayRef<CRow> Rows, CFlowSolver &Solver,
-                ASTContext &Context, CTypeSummary *Types,
-                std::function<void(const CRowFinding &)> Report,
-                CCaptureCredits *Credits = nullptr,
-                CDefaultSolutions *Defaults = nullptr,
-                const CLocalEntriesConfig *Local = nullptr);
+/// What it gives is to be called when \p Solver has solved: it reports what
+/// waits until every instruction is seen.
+[[nodiscard]] std::function<void()>
+verifyRows(llvm::ArrayRef<CRow> Rows, CFlowSolver &Solver, ASTContext &Context,
+           CTypeSummary *Types, std::function<void(const CRowFinding &)> Report,
+           CCaptureCredits *Credits = nullptr,
+           CDefaultSolutions *Defaults = nullptr,
+           const CLocalEntriesConfig *Local = nullptr);
 
 /// Whether \p Place of \p Solver is `static(P)` (CONTRACTS.md §2.0.1): a
 /// `Global` (not thread-local), `StaticLiteral` or `Synthetic(Static)` root,

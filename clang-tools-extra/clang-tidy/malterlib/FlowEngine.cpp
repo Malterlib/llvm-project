@@ -160,12 +160,15 @@ public:
       return nullptr;
     auto Solver = std::make_unique<CFlowSolver>(*Entry.IR, Engine.Context,
                                                 Engine.Contracts, *this);
+    std::function<void()> Finish;
     if (Report &&
         !notVerified(Entry.Root, Engine.Context.getSourceManager()))
-      verifyRows(Had, *Solver, Engine.Context, Engine.Types,
-                 Engine.scopedReport(Entry.Root, Report), &Engine.Credits,
-                 this, Engine.LocalEntries);
+      Finish = verifyRows(Had, *Solver, Engine.Context, Engine.Types,
+                          Engine.scopedReport(Entry.Root, Report),
+                          &Engine.Credits, this, Engine.LocalEntries);
     Solver->solve();
+    if (Finish)
+      Finish();
     Solver->release();
     Entry.Solver = std::move(Solver);
     Entry.Solved = Entry.Solver.get();
@@ -1294,9 +1297,11 @@ void CFlowEngine::run(std::function<void(const CRowFinding &)> Report,
         Scratch.bInPlaceAssumed = true;
         // (Its findings are dropped; the removals it meets aren't verified.)
         CFlowSolver Solver(*IR, Context, Contracts, Defaults->of(*IR));
-        verifyRows(Had, Solver, Context, Types, [](const CRowFinding &) {},
-                   &Scratch, &Defaults->of(*IR), LocalEntries);
+        const std::function<void()> Finish = verifyRows(
+            Had, Solver, Context, Types, [](const CRowFinding &) {}, &Scratch,
+            &Defaults->of(*IR), LocalEntries);
         Solver.solve();
+        Finish();
       }
     }
     return Into;
@@ -1505,12 +1510,13 @@ void CFlowEngine::run(std::function<void(const CRowFinding &)> Report,
       // applies that default (CONTRACTS.md §2.5.0 after the seventh audit).
       std::vector<CRowFinding> Found;
       CFlowSolver Solver(*IR, Context, Contracts, Defaults->of(*IR));
-      verifyRows(Had, Solver, Context, Types,
-                 scopedReport(Root,
-                              [&](const CRowFinding &Finding) {
-                                Found.push_back(Finding);
-                              }),
-                 &Credits, &Defaults->of(*IR), LocalEntries);
+      const std::function<void()> Finish =
+          verifyRows(Had, Solver, Context, Types,
+                     scopedReport(Root,
+                                  [&](const CRowFinding &Finding) {
+                                    Found.push_back(Finding);
+                                  }),
+                     &Credits, &Defaults->of(*IR), LocalEntries);
       {
         const unsigned nAsked = Defaults->nAsked;
         std::optional<CCaptureCredits> Before;
@@ -1522,6 +1528,7 @@ void CFlowEngine::run(std::function<void(const CRowFinding &)> Report,
           Before->InPlaceEntryOf = Credits.InPlaceEntryOf;
         }
         Solver.solve();
+        Finish();
         if (Before) {
           auto SameEntries = [&] {
             if (Before->EntryOf.size() != Credits.EntryOf.size())

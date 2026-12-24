@@ -88,6 +88,7 @@ struct CEngineFinding {
   bool bLocalView = false;
   bool bTemporary = false;
   bool bClosureCopy = false;
+  bool bEndReads = false;
   /// What the root is of that it is found in.
   const Decl *Root = nullptr;
   /// The calls of a closure lowered where it runs in whose runs it is found.

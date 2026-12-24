@@ -2448,6 +2448,15 @@ rules of the checks analyse such a function as they do without this rule.
    would be. A name bound to a part of a local is another name of that local:
    ``auto &[a, b] = Local``, the element of ``for (auto &Each : Local)``, a
    reference to an array, ``Local.*pMember``.
+   Of two locals of one scope the one declared first ends last: a view of the
+   later one that is put in it is reported when its end can read or run it, as
+   told below for members, and it isn't taken out again on every way before
+   the later one ends (another value is assigned to the same place, or a
+   function declared ``DMibReplacesHeldValue`` is called on it). Of a local function
+   object that is only given closures written in the function, the end is that of
+   what they capture: a captured reference or pointer is read by nothing there.
+   Not where something that ends later can still call it, a scope guard whose
+   closure captures it.
    Of two members of one object the order they are declared in
    decides, as it does of locals: the later one ends first, and a member of a
    derived class before those of its bases. A view of a member put in a member

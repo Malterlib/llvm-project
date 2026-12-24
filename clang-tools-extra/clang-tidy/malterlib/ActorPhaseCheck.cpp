@@ -3376,10 +3376,11 @@ void ActorPhaseCheck::reportStatic(const CStaticFinding &Each,
                               flow::EAnnotation::KeepsArgument) &&
                Each.Holder)
         diag(Each.At, "%0 ends with its scope, but what refers to it is "
-                      "kept here in %1, which is declared in a scope "
-                      "enclosing %0's and can be read after %0 ends; keep "
+                      "kept here in %1, which is declared %select{in a scope "
+                      "enclosing %0's and can be read after %0 ends|before "
+                      "%0 and whose end, after %0's, can read it}2; keep "
                       "it only in what ends no later than %0")
-            << Each.Declared << Each.Holder;
+            << Each.Declared << Each.Holder << (Each.bEndReads ? 1 : 0);
       else if (!flow::carries(Each.Declared,
                               flow::EAnnotation::KeepsArgument) &&
                Each.bLocalView)
@@ -3584,10 +3585,11 @@ void ActorPhaseCheck::reportStatic(const CStaticFinding &Each,
             << (isa<FieldDecl>(Each.Holder) ? 0 : 1);
       else if (Each.Holder)
         diag(Each.At, "%0 ends with its scope, but what refers to it is "
-                      "kept here in %1, which is declared in a scope "
-                      "enclosing %0's and can be read after %0 ends; keep "
+                      "kept here in %1, which is declared %select{in a scope "
+                      "enclosing %0's and can be read after %0 ends|before "
+                      "%0 and whose end, after %0's, can read it}2; keep "
                       "it only in what ends no later than %0")
-            << Each.Declared << Each.Holder;
+            << Each.Declared << Each.Holder << (Each.bEndReads ? 1 : 0);
       else
         diag(Each.At, "%0 ends with its scope, but what is kept here refers "
                       "to it (given to a parameter declared "
