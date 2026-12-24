@@ -8609,7 +8609,9 @@ static bool partStaysAround(const Expr *Object, const VarDecl *Variable,
                             const Expr *View = nullptr,
                             bool bUntoldLeaves = false) {
   const ParmVarDecl *Through = View ? parameterBehind(View) : nullptr;
-  if (holderStaysLocal(Variable, Context) ||
+  // (Without KeptConstParameters holderStaysLocal lends to a function by whether
+  // it has a body.)
+  if ((!bUntoldLeaves && holderStaysLocal(Variable, Context)) ||
       containerStaysLocal(Variable, /*Copy=*/nullptr, Context, Viewed, Through,
                           bUntoldLeaves))
     return true;

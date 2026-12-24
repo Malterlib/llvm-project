@@ -576,8 +576,8 @@ struct CHolderWalk {
   /// given the address of a part of it, or are made as a copy of it (true). It
   /// stays when they do.
   llvm::SmallVectorImpl<std::pair<const VarDecl *, bool>> *Linked = nullptr;
-  /// Whether a function that declares nothing is asked what it does with what it
-  /// is given (takenAway); else that is lent to it.
+  /// Whether a function that declares nothing takes away what it is given
+  /// (takenAway); else that is lent to it.
   bool bUntoldLeaves = false;
   /// Beside it, the other locals that what a container holds is put into and that
   /// don't end before it: who asks of a view of one says whether it stays there.
@@ -2055,21 +2055,13 @@ struct CHolderWalk {
     return isa<CXXScalarValueInitExpr, ImplicitValueInitExpr>(Given);
   }
 
-  /// Whether \p Given, the container or a part of it, can be taken away by \p
-  /// Callee, a function that declares nothing of its parameter \p i: by what its
-  /// body does with it (usesThatLeave). Without a body it can when it is given the
-  /// whole container to change; a part, or what is given to const, is lent.
-  bool takenAway(const FunctionDecl *Callee, unsigned i, const Expr *Given,
-                 bool bChangeable) const {
-    if (!bUntoldLeaves)
-      return false;
-    const FunctionDecl *Defined = Callee ? Callee->getDefinition() : nullptr;
-    if (Defined && Defined->getBody() && i < Defined->getNumParams()) {
-      llvm::SmallVector<const DeclRefExpr *, 2> Leaving;
-      usesThatLeave(Defined->getParamDecl(i), Context, Leaving);
-      return !Leaving.empty();
-    }
-    return bChangeable && objectNamedBy(Given, Context) == Holder;
+  /// Whether \p Callee can take away the container, or the part of it, that it is
+  /// given for its parameter \p i: unless all that the parameter declares is that
+  /// the result is of it (onlyGivenBack), which is asked where the call gives it.
+  /// (One that is declared to keep it, not to give it back, or to run it in place
+  /// is answered by givenAs before.)
+  bool takenAway(const FunctionDecl *Callee, unsigned i) const {
+    return bUntoldLeaves && !(Callee && onlyGivenBack(Callee, i));
   }
 
   /// Whether the holder stays when its operand \p iOperand of \p Made is given to
@@ -2577,14 +2569,12 @@ struct CHolderWalk {
       // (What a function that declares nothing does with an element that it can
       // change can't be told: a container's is taken for lent.)
       return nothingGiven(Parameter, What) ||
-             (Linked && !takenAway(Callee, iOperand - Offset, Operands[iOperand],
-                                   /*bChangeable=*/true) &&
+             (Linked && !takenAway(Callee, iOperand - Offset) &&
               lentStays(Made, Callee, ParameterOf, Operands, iOperand, Offset));
     case EGiven::ToConst:
       // (Of an owner too: what is given it can take a share, R197.)
       return nothingGiven(Parameter, What) ||
-             (!takenAway(Callee, iOperand - Offset, Operands[iOperand],
-                         /*bChangeable=*/false) &&
+             (!takenAway(Callee, iOperand - Offset) &&
               lentStays(Made, Callee, ParameterOf, Operands, iOperand, Offset));
     case EGiven::Unknown:
       return Holds == EHolds::Ownership;

@@ -25,6 +25,7 @@ struct CVw { CNodeS *m_p = nullptr; };
 CNodeS *fg_Pt(DMibReturnsPart() CNodeS &_n); CNodeS *fg_PtU(CNodeS &_n);
 struct CPtrsS { CPtrsS(); CPtrsS(CPtrsS const &); ~CPtrsS(); void f_Insert(DMibKeepsArgument CNodeS *_p); void f_Put(CNodeS *_p); DMibReturnsPart() CNodeS *&operator [] (int _i); CNodeS **m_p; }; struct CArr { CNodeS *m_a[2]; }; struct CTwoS { CNodeS *m_pA; CNodeS *m_pB; };
 void fg_UndN(CNodesS &_n); void fg_UndB(CNodesS &_n) { g_NS = _n; } void fg_UndCB(CNodesS const &_n) { g_NS = _n; } void fg_UndR(CNodesS &_n) { _n.f_Find(0)->m_nCount = 1; } int fg_SumS(CNodesS const &_n); void fg_UndP(CNodesS *_p) { g_NS = *_p; } void fg_ChangeS(CNodeS &_n); struct CTaker { void f_Take(CNodesS &_n); void f_Read(CNodesS const &_n) const; };
+CNodesS &fg_SameD(DMibReturnsPart() CNodesS &_n); int fg_SumD(DMibNotGivenBack CNodesS const &_n);
 // By each kind of expression: an object that is made there, a member that is named by a pointer, what a way can not be followed through.
 void n001() { CNodesS H; CNodesS R; CNodesS O; auto l = [&]() -> CNodesS & { return H; }; CArr{{&((void)0, l)()[0], nullptr}}.m_a[0]->m_pParent = &R[0]; g_NS = H; } // W temporary
 // CHECK-MESSAGES: :[[@LINE-1]]:147: warning: 'R' ends with its scope, but what a call gives back of it by its declaration (a parameter decla{{.*}}
@@ -216,7 +217,19 @@ void n103() { CNodesS H; CNodesS R; auto l = [&]() -> CNodesS & { return H; }; (
 // CHECK-MESSAGES: :[[@LINE-1]]:110: warning: 'R' ends with its scope, but what a call gives back of it by its declaration (a parameter decla{{.*}}
 void n104() { CNodesS H; CNodesS R; auto l = [&]() -> CNodesS & { return H; }; ((void)0, l)()[0].m_pParent = &R[0]; CTaker T; T.f_Take(H); } // W to a member function
 // CHECK-MESSAGES: :[[@LINE-1]]:110: warning: 'R' ends with its scope, but what a call gives back of it by its declaration (a parameter decla{{.*}}
-void n105() { CNodesS H; CNodesS R; auto l = [&]() -> CNodesS & { return H; }; ((void)0, l)()[0].m_pParent = &R[0]; fg_UndR(H); } // C whose body only changes a number
-void n106() { CNodesS H; CNodesS R; auto l = [&]() -> CNodesS & { return H; }; ((void)0, l)()[0].m_pParent = &R[0]; (void)fg_SumS(H); } // C to const, without a body
-void n107() { CNodesS H; CNodesS R; auto l = [&]() -> CNodesS & { return H; }; ((void)0, l)()[0].m_pParent = &R[0]; fg_ChangeS(H[0]); } // C an element, without a body
-void n108() { CNodesS H; CNodesS R; auto l = [&]() -> CNodesS & { return H; }; ((void)0, l)()[0].m_pParent = &R[0]; CTaker T; T.f_Read(H); } // C to const, to a member function
+void n105() { CNodesS H; CNodesS R; auto l = [&]() -> CNodesS & { return H; }; ((void)0, l)()[0].m_pParent = &R[0]; fg_UndR(H); } // known, right but reported (a word on the parameter ends it, DMibNotGivenBack): given to a function that declares nothing: whose body only changes a number
+// CHECK-MESSAGES: :[[@LINE-1]]:110: warning: 'R' ends with its scope, but what a call gives back of it by its declaration (a parameter decla{{.*}}
+void n106() { CNodesS H; CNodesS R; auto l = [&]() -> CNodesS & { return H; }; ((void)0, l)()[0].m_pParent = &R[0]; (void)fg_SumS(H); } // known, right but reported (a word on the parameter ends it, DMibNotGivenBack): given to a function that declares nothing: to const, without a body
+// CHECK-MESSAGES: :[[@LINE-1]]:110: warning: 'R' ends with its scope, but what a call gives back of it by its declaration (a parameter decla{{.*}}
+void n107() { CNodesS H; CNodesS R; auto l = [&]() -> CNodesS & { return H; }; ((void)0, l)()[0].m_pParent = &R[0]; fg_ChangeS(H[0]); } // known, right but reported (a word on the parameter ends it, DMibNotGivenBack): given to a function that declares nothing: an element, without a body
+// CHECK-MESSAGES: :[[@LINE-1]]:110: warning: 'R' ends with its scope, but what a call gives back of it by its declaration (a parameter decla{{.*}}
+void n108() { CNodesS H; CNodesS R; auto l = [&]() -> CNodesS & { return H; }; ((void)0, l)()[0].m_pParent = &R[0]; CTaker T; T.f_Read(H); } // known, right but reported (a word on the parameter ends it, DMibNotGivenBack): given to a function that declares nothing: to const, to a member function
+// CHECK-MESSAGES: :[[@LINE-1]]:110: warning: 'R' ends with its scope, but what a call gives back of it by its declaration (a parameter decla{{.*}}
+void n109() { CNodesS H; CNodesS R; auto l = [&]() -> CNodesS & { return H; }; ((void)0, l)()[0].m_pParent = &R[0]; (void)fg_SumD(H); } // C given to one that declares it, not given back
+void n110() { CNodesS H; CNodesS R; auto l = [&]() -> CNodesS & { return H; }; ((void)0, l)()[0].m_pParent = &R[0]; (void)fg_SameD(H); } // C declared to give it back, stays
+void n111() { CNodesS H; CNodesS R; auto l = [&]() -> CNodesS & { return H; }; ((void)0, l)()[0].m_pParent = &R[0]; g_NS = fg_SameD(H); } // W declared to give it back, then out
+// CHECK-MESSAGES: :[[@LINE-1]]:110: warning: 'R' ends with its scope, but what a call gives back of it by its declaration (a parameter decla{{.*}}
+void n112() { CNodesS H; CNodesS R; auto g = [&]() -> CNodesS * { return &H; }; auto *p = fg_Move(g)(); (*p)[1].m_pParent = &R[0]; (void)fg_SumS(H); } // known, right but reported (a word on the parameter ends it, DMibNotGivenBack): given to a function that declares nothing: the closure moved
+// CHECK-MESSAGES: :[[@LINE-1]]:125: warning: 'R' ends with its scope, but what a call gives back of it by its declaration (a parameter decla{{.*}}
+void n113() { CNodesS H; CNodesS R; auto g = [&](int i) -> CNodeS & { return H[i]; }; if (&g != nullptr) fg_Nop(); g(1).m_pParent = &R[0]; fg_ChangeS(H[0]); } // known, right but reported (a word on the parameter ends it, DMibNotGivenBack): given to a function that declares nothing: the closure tested
+// CHECK-MESSAGES: :[[@LINE-1]]:133: warning: 'R' ends with its scope, but what a call gives back of it by its declaration (a parameter decla{{.*}}
