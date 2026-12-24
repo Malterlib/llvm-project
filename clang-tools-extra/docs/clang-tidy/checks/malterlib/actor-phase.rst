@@ -1818,9 +1818,11 @@ guards the clearing (``if (m_p) m_p = nullptr;``); any other test of the pointer
 there reads it (``bool b = m_p != nullptr;``). Else the removal is reported, naming the pointer.
 A removal in a closure that runs where it is called is judged by what lies
 around each of its runs. Between, any call but the collection's own functions,
-its iterators' held in locals (made of, and given anywhere in the function,
-nothing but numbers, null, the collection, such an iterator of it or a key that
-can refer to nothing), an owner's access and moves disturbs, and so do a
+its iterators', an owner's access and moves disturbs. (An iterator's function,
+its making and its end are the collection's own code only where neither the
+iterator nor what it is given can lead to the pointer by its type: untyped
+storage, a function, a closure, a reference to the object or to such a pointer
+can. What the collection stores isn't followed from its iterator.) So do a
 suspension, a default member initializer that has side effects, and a store
 into what isn't a local (a number member outside a union doesn't). A
 construction disturbs unless it runs no written code: a trivial one, or one the
