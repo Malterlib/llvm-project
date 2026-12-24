@@ -2446,6 +2446,8 @@ private:
               const NamedDecl *Holder = nullptr, bool bLocalView = false,
               bool bTemporary = false, bool bClosureCopy = false,
               bool bEndReads = false);
+  /// CRowFinding::Replacing of the value \p Of.
+  const FunctionDecl *replacingResult(COperand Of) const;
   /// An object as the IR reaches it, for the rows of DMibActorEntryCleared: a
   /// static place's root, then its steps and the operations on registers
   /// that reach it from there (`field`, `base`, constant `elem`, `deref`,
@@ -3709,6 +3711,26 @@ bool CVerification::sinkOf(const Decl *Declared, ESite Site,
   return false;
 }
 
+const FunctionDecl *CVerification::replacingResult(COperand Of) const {
+  // What the result of the call designates, as it is or dereferenced.
+  for (const CInstruction *Made = definition(Of); Made;
+       Made = Made->Target              ? definition(Made->Target)
+              : Made->Operands.empty() ? nullptr
+                                       : definition(Made->Operands[0])) {
+    if (Made->Op == EOp::Call) {
+      const auto *Method = dyn_cast_or_null<CXXMethodDecl>(Made->Declaration);
+      return Method && replacesHeldValueDeclared(Method) &&
+                     !returnsPart(Method) && !returnsReachable(Method)
+                 ? Method
+                 : nullptr;
+    }
+    if (Made->Op != EOp::Deref && Made->Op != EOp::Pointer &&
+        Made->Op != EOp::Addr)
+      return nullptr;
+  }
+  return nullptr;
+}
+
 void CVerification::report(CRowFinding::EKind Kind,
                            const CInstruction &Instruction, unsigned iOperand,
                            const NamedDecl *Declared,
@@ -3741,6 +3763,9 @@ void CVerification::report(CRowFinding::EKind Kind,
   Finding.bTemporary = bTemporary;
   Finding.bClosureCopy = bClosureCopy;
   Finding.bEndReads = bEndReads;
+  if (Finding.Annotation == EAnnotation::ReturnsPart &&
+      iOperand < Instruction.Operands.size())
+    Finding.Replacing = replacingResult(Instruction.Operands[iOperand]);
   Finding.Run = runCall(Instruction);
   // (What only closures hold of it can be reported where they capture it.)
   if (bEndReads && !ThroughClosures.empty()) {
@@ -16316,17 +16341,6 @@ bool CVerification::partCall(const CInstruction &Made, const COperand &Operand,
       (Callee->getReturnType()->isPointerType() ||
        Callee->getReturnType()->isReferenceType()))
     return partProven(Made.Operands[0], Seen);
-  // A member function declared DMibReplacesHeldValue that gives a reference
-  // or pointer (a variant's `f_Set<1>()`: the alternative it has just
-  // constructed): by its declaration the result is the value now held, a part
-  // of the object it is called on, constructed from nothing it is given.
-  if (!bReachableMode && Method && !Made.Operands.empty() &&
-      Method->isImplicitObjectMemberFunction() && !returnsPart(Callee) &&
-      replacesHeldValueDeclared(Method) &&
-      (Callee->getReturnType()->isReferenceType() ||
-       Callee->getReturnType()->isPointerType()) &&
-      (partOwnStorage(Made.Operands[0]) || partProven(Made.Operands[0], Seen)))
-    return true;
   // A callee declared so given parts (§2.9 (3), the one classification): of
   // the PLACE class the part itself, of the VALUE class the root's own
   // handle (never a part of what holds the slot), of both readings both.

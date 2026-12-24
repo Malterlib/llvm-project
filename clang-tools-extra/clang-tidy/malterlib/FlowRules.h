@@ -666,6 +666,10 @@ struct CRowFinding {
   /// Of a local held by one: Holder is declared before Declared in the same
   /// scope, and its end, after Declared's, reads what it holds (7.5.4a).
   bool bEndReads = false;
+  /// Of a returned value that isn't proven a part: the function it is the result
+  /// of, where that is declared DMibReplacesHeldValue, which says nothing of its
+  /// result (R48). For a note; it decides nothing.
+  const FunctionDecl *Replacing = nullptr;
   /// What the root is of.
   const Decl *Root = nullptr;
   /// The call of a closure lowered where it runs in whose run it was found.

@@ -1700,7 +1700,9 @@ result is storage that holds no object yet. ``DMibReplacesHeldValue`` on a membe
 function: it ends or replaces a value its object holds by value (an optional's,
 an array's or a storage's reset); called on a class that is no container and
 holds a holder by value (not through a pointer), it ends that holder at the call,
-with its body here or not. For a class that can't be annotated the names
+with its body here or not. It says nothing of what the function gives: one whose
+result is the value now held declares ``DMibReturnsPart()`` too, and its body is
+verified against that. For a class that can't be annotated the names
 ``f_Reset``, ``f_Clear``, ``f_CreateNew``, ``reset``, ``clear``, ``f_Detach``,
 ``release`` and ``emplace`` say the same. The replacement is seen only by
 declaration: an undeclared member function that replaces what its object holds

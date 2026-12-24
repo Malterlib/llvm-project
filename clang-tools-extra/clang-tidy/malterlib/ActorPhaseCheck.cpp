@@ -3511,6 +3511,13 @@ void ActorPhaseCheck::reportStatic(const CStaticFinding &Each,
                        : EVerifyFinding::Unproven;
     Finding.Declared = Each.Declared;
     reportVerificationAt(Finding, Each.At, Context);
+    if (Each.Replacing)
+      diag(Each.Replacing->getLocation(),
+           "%0 is declared only to replace what its object holds "
+           "(DMibReplacesHeldValue), which says nothing of its result; declare "
+           "it DMibReturnsPart() too if it gives a part of its object",
+           DiagnosticIDs::Note)
+          << diagnosticDecl(Each.Replacing);
     return;
   }
   case EStaticKind::PointerToFunction:
