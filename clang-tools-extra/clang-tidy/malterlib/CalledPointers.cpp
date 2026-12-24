@@ -239,8 +239,8 @@ struct CCalled {
   /// which is reported there (checkLostAtConversion; of DMibStaticStorage the
   /// formation of the pointer), so that nothing is judged by it here.
   bool bFunction = false;
-  /// One of the pointers declares nothing: what it is cast to further out can
-  /// say it.
+  /// One of the pointers declares nothing itself: what it is cast to says it,
+  /// here and further out, each of the casts.
   bool bUndeclared = false;
 
   void add(CParameters Parameters) {
@@ -276,7 +276,15 @@ struct CCalledOf {
 };
 } // namespace
 
-static void calledBy(const Expr *E, TypeLoc Cast, ASTContext &Context,
+namespace {
+/// What a value is cast to, and the casts around that.
+struct CCastTo {
+  TypeLoc To;
+  const CCastTo *Around = nullptr;
+};
+} // namespace
+
+static void calledBy(const Expr *E, const CCastTo *Cast, ASTContext &Context,
                      CCalled &Into);
 
 /// What \p fTell tells of \p Declared, once, kept in \p Kept.
@@ -304,14 +312,14 @@ static const CCalled &calledBy(const ValueDecl *Declared, ASTContext &Context) {
     }
     // (Another name of a member or an element.)
     if (const auto *Binding = dyn_cast<BindingDecl>(Declared))
-      return calledBy(Binding->getBinding(), TypeLoc(), Context, Into);
+      return calledBy(Binding->getBinding(), nullptr, Context, Into);
     // A variable whose type is what it is made of: declared as that is. (Not
     // what it is assigned later: a declared pointer given to one that isn't
     // declared.)
     if (const auto *Variable = dyn_cast<VarDecl>(Declared);
         Variable && !isa<ParmVarDecl>(Variable) && Variable->getInit() &&
         Variable->getType()->getContainedDeducedType())
-      return calledBy(Variable->getInit(), TypeLoc(), Context, Into);
+      return calledBy(Variable->getInit(), nullptr, Context, Into);
     const auto *Typed = dyn_cast<DeclaratorDecl>(Declared);
     const TypeSourceInfo *Written =
         Typed ? Typed->getTypeSourceInfo() : nullptr;
@@ -320,7 +328,7 @@ static const CCalled &calledBy(const ValueDecl *Declared, ASTContext &Context) {
                                Declared->getType(), &Named));
     // (`decltype(p) q`: as `p` is; of a function named so nothing is said.)
     if (Into.Pointers.empty() && Named) {
-      calledBy(Named, TypeLoc(), Context, Into);
+      calledBy(Named, nullptr, Context, Into);
       Into.bFunction = false;
     }
     if (!Into.declares())
@@ -332,31 +340,37 @@ static const CCalled &calledBy(const ValueDecl *Declared, ASTContext &Context) {
 /// lowering reads the pointer out of a variable or a member, and has no
 /// instruction for what only spells its value otherwise: each such kind is
 /// followed to what it holds. What is left answers with the parameters that its
-/// own type is written with, if any, or \p Cast, the outermost type it is cast
-/// to: a value made here, which no variable or member of the body holds.
-static void calledBy(const Expr *E, TypeLoc Cast, ASTContext &Context,
+/// own type is written with, if any, or else with each of the types that it is
+/// cast to, \p Cast (two that contradict each other are both believed, R286): a
+/// value made here, which no variable or member of the body holds.
+static void calledBy(const Expr *E, const CCastTo *Cast, ASTContext &Context,
                      CCalled &Into) {
   if (stackNearlyExhausted())
     return withStack([&] { calledBy(E, Cast, Context, Into); });
   if (!E)
     return;
   auto Follow = [&](const Expr *Held) { calledBy(Held, Cast, Context, Into); };
+  // Of a value that declares nothing itself: each type that it is cast to.
+  auto ByCasts = [&] {
+    Into.bUndeclared = true;
+    for (const CCastTo *Each = Cast; Each; Each = Each->Around)
+      Into.add(writtenParameters(Each->To, QualType()));
+  };
   auto ByType = [&] {
     CCalled Own;
     Own.add(writtenParameters(TypeLoc(), E->getType()));
-    if (!Own.declares() && Cast)
-      Own.add(writtenParameters(Cast, QualType()));
-    Into.bUndeclared |= !Own.declares();
     Into.add(Own);
+    if (!Own.declares())
+      ByCasts();
   };
   // (A default, which is written once and used in many places.)
   auto FollowOnce = [&](const Decl *Of, const Expr *Default) {
     const CCalled Told = calledOnce(
         &CCalledOf::Defaults, Of, Context, [&](CCalled &Into) {
-          calledBy(Default, TypeLoc(), Context, Into);
+          calledBy(Default, nullptr, Context, Into);
         });
     if (Told.bUndeclared)
-      ByType();
+      ByCasts();
     Into.add(Told);
   };
   switch (E->getStmtClass()) {
@@ -368,8 +382,11 @@ static void calledBy(const Expr *E, TypeLoc Cast, ASTContext &Context,
         calledBy(isa<DeclRefExpr>(E) ? cast<DeclRefExpr>(E)->getDecl()
                                      : cast<MemberExpr>(E)->getMemberDecl(),
                  Context);
-    if (Of.bUndeclared)
+    if (Of.bUndeclared) {
+      // (Its type can be that of a cast in what it is made of.)
       ByType();
+      ByCasts();
+    }
     return Into.add(Of);
   }
   // What only holds or converts the value.
@@ -423,9 +440,10 @@ static void calledBy(const Expr *E, TypeLoc Cast, ASTContext &Context,
   case Stmt::CXXAddrspaceCastExprClass:
   case Stmt::ObjCBridgedCastExprClass:
     if (const TypeSourceInfo *Written =
-            cast<ExplicitCastExpr>(E)->getTypeInfoAsWritten();
-        Written && !Cast)
-      Cast = Written->getTypeLoc();
+            cast<ExplicitCastExpr>(E)->getTypeInfoAsWritten()) {
+      const CCastTo To{Written->getTypeLoc(), Cast};
+      return calledBy(cast<CastExpr>(E)->getSubExpr(), &To, Context, Into);
+    }
     return Follow(cast<CastExpr>(E)->getSubExpr());
   // The value of the last expression.
   case Stmt::StmtExprClass: {
@@ -451,9 +469,11 @@ static void calledBy(const Expr *E, TypeLoc Cast, ASTContext &Context,
     return;
   case Stmt::CompoundLiteralExprClass:
     if (const TypeSourceInfo *Written =
-            cast<CompoundLiteralExpr>(E)->getTypeSourceInfo();
-        Written && !Cast)
-      Cast = Written->getTypeLoc();
+            cast<CompoundLiteralExpr>(E)->getTypeSourceInfo()) {
+      const CCastTo To{Written->getTypeLoc(), Cast};
+      return calledBy(cast<CompoundLiteralExpr>(E)->getInitializer(), &To,
+                      Context, Into);
+    }
     return Follow(cast<CompoundLiteralExpr>(E)->getInitializer());
   // A copy of an array (a structured binding of one).
   case Stmt::ArrayInitLoopExprClass:
@@ -694,7 +714,7 @@ calledPointerParameters(const CallExpr *Call, unsigned iOperand,
   auto Found = Known.find(Callee);
   if (Found == Known.end()) {
     CCalled Of;
-    calledBy(Callee, TypeLoc(), Context, Of);
+    calledBy(Callee, nullptr, Context, Of);
     Found = astCache<CCalledOf>(Context)
                 .Callees.try_emplace(Callee, std::move(Of))
                 .first;

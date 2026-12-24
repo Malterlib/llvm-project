@@ -129,3 +129,17 @@ void c2() { CD L; static_cast<PB>(fg_M())(L, g_c2); } // W the other declares it
 void c3() { auto q = fg_B() ? (P0)g_pa : g_n0; CD L; static_cast<PB>(q)(g_c2, L); } // W
 // CHECK-MESSAGES: :[[@LINE-1]]:79: warning: 'L' ends with its scope, but what is kept here refers to it (given to a parameter declared DMibKeepsArgument, or an object that keeps it); keep there only what outlives what keeps it
 void c4() { CD L; static_cast<PB>(g_pa)(g_c2, L); } // C it is declared so
+void d1() { CD L; static_cast<PA>(static_cast<PB>(g_n0))(L, g_c2); } // W two casts that contradict each other: both are believed
+// CHECK-MESSAGES: :[[@LINE-1]]:58: warning: 'L' ends with its scope, but what is kept here refers to it (given to a parameter declared DMibKeepsArgument, or an object that keeps it); keep there only what outlives what keeps it
+void d2() { CD L; static_cast<PA>(static_cast<PB>(g_n0))(g_c2, L); } // W
+// CHECK-MESSAGES: :[[@LINE-1]]:64: warning: 'L' ends with its scope, but what is kept here refers to it (given to a parameter declared DMibKeepsArgument, or an object that keeps it); keep there only what outlives what keeps it
+void d3() { CD L; static_cast<PA>(static_cast<PB>(g_n0))(g_c2, g_c2); (void)L; } // C
+void d4() { CD L; static_cast<P0>(static_cast<PB>(g_n0))(g_c2, L); } // W one that says nothing takes nothing away
+// CHECK-MESSAGES: :[[@LINE-1]]:64: warning: 'L' ends with its scope, but what is kept here refers to it (given to a parameter declared DMibKeepsArgument, or an object that keeps it); keep there only what outlives what keeps it
+P0 fg_N(DMibReturnsPart() P0 a = static_cast<PB>(g_n0)); inline auto g_q = fg_N();
+void d5() { CD L; static_cast<PA>(fg_N())(L, g_c2); } // W a cast in what is given back and one around it
+// CHECK-MESSAGES: :[[@LINE-1]]:43: warning: 'L' ends with its scope, but what is kept here refers to it (given to a parameter declared DMibKeepsArgument, or an object that keeps it); keep there only what outlives what keeps it
+void d6() { CD L; static_cast<PA>(g_q)(L, g_c2); } // W
+// CHECK-MESSAGES: :[[@LINE-1]]:40: warning: 'L' ends with its scope, but what is kept here refers to it (given to a parameter declared DMibKeepsArgument, or an object that keeps it); keep there only what outlives what keeps it
+void d7() { CD L; static_cast<PA>(g_q)(g_c2, L); } // W
+// CHECK-MESSAGES: :[[@LINE-1]]:46: warning: 'L' ends with its scope, but what is kept here refers to it (given to a parameter declared DMibKeepsArgument, or an object that keeps it); keep there only what outlives what keeps it
