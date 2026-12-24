@@ -513,6 +513,8 @@ then rely on it.
   and ``DMibForwardsArgument`` on a parameter (or a member function, for its
   object); ``DMibFreshStorage`` on a function; ``DMibReplacesHeldValue`` on a
   member function that ends or replaces a value its object holds by value;
+  ``DMibEndReadsNothing`` on a destructor that reads nothing through what its
+  object refers to;
   ``DMibActorEntryKey(Member)`` on
   a variable, parameter or member holding an Owner collection's key; and
   ``DMibDropsAnnotation`` on an identity function (``fg_Unannotated``). Each

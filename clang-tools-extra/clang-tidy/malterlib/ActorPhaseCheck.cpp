@@ -10,10 +10,11 @@
 #include "../utils/ASTUtils.h"
 #include "ASTSnapshot.h"
 #include "ActorAnnotations.h"
-#include "CalledPointers.h"
 #include "AnnotationVerifier.h"
+#include "CalledPointers.h"
 #include "CheckedAccess.h"
 #include "CoroutineUtils.h"
+#include "EndReads.h"
 #include "FlowEntry.h"
 #include "LocalEntries.h"
 #include "LocalHolder.h"
@@ -142,6 +143,8 @@ static bool misplacedKind(const Decl *D, StringRef Kind) {
       Kind == AnnotationGivenFunctionRunsArgumentInPlace ||
       Kind == AnnotationRunsHeldFunctionsInPlace)
     return Variable || Field || Function;
+  if (Kind == AnnotationEndReadsNothing)
+    return !isa<CXXDestructorDecl>(D);
   // A function's result.
   if (Kind == AnnotationFreshStorage)
     return Parameter || Variable || Field;
@@ -1420,6 +1423,46 @@ void ActorPhaseCheck::check(const MatchFinder::MatchResult &Result) {
               << Declared << Attribute->getAnnotation();
           break;
         }
+  // DMibEndReadsNothing: the destructor's own body is held to it, as of each
+  // instantiation.
+  if (const auto *Destructor = dyn_cast_or_null<CXXDestructorDecl>(
+          Result.Nodes.getNodeAs<FunctionDecl>("annotatedFunction"))) {
+    if (writtenAnnotation(Destructor, AnnotationEndReadsNothing) &&
+        statedOnlyLater(Destructor, AnnotationEndReadsNothing))
+      diag(Destructor->getLocation(),
+           "%0 is declared to read nothing through what its object refers to "
+           "(DMibEndReadsNothing) here, but not where it is first declared, so "
+           "it credits nothing; declare it there")
+          << Destructor;
+    if (Destructor->doesThisDeclarationHaveABody() &&
+        !Destructor->isDependentContext() && Destructor->isUserProvided() &&
+        !writtenEndReads(Destructor) && !unverifiedFunction(Destructor)) {
+      llvm::SmallVector<CEndRead, 4> Reads;
+      readsAtEnd(Destructor, *Result.Context, Reads);
+      for (const CEndRead &Each : Reads)
+        if (Each.Member)
+          diag(Each.At->getExprLoc(),
+               "%0 is declared to read nothing through what its object refers "
+               "to (DMibEndReadsNothing), but %1 is used here, by which it "
+               "can; only %select{test it, compare it or |}2give it another "
+               "value, or take the declaration away")
+              << Destructor << Each.Member << Each.bOnlyWritten;
+        else if (Each.bMadeAddress)
+          diag(Each.At->getExprLoc(),
+               "%0 is declared to read nothing through what its object refers "
+               "to (DMibEndReadsNothing), but an address is made here of what "
+               "isn't one, by which it can; keep what it refers to as a "
+               "pointer, or take the declaration away")
+              << Destructor;
+        else
+          diag(Each.At->getExprLoc(),
+               "%0 is declared to read nothing through what its object refers "
+               "to (DMibEndReadsNothing), but the object is given on here, by "
+               "which it can; use only the members that refer to nothing, or "
+               "take the declaration away")
+              << Destructor;
+    }
+  }
   // DMibOwnsLinked only on a member of a class type held by value: the
   // intrusive collection itself, not a reference or pointer to one, nor a
   // scalar or an array.
@@ -3586,10 +3629,17 @@ void ActorPhaseCheck::reportStatic(const CStaticFinding &Each,
              "is kept here in %1, whose destructor can read it; "
              "%select{declare %1 after %0|%1 is a base, which is made "
              "before every member: move %0 to a base declared before "
-             "it, or make both members, %0 first}2, or keep in it only "
+             "it, or make both members, %0 first|%1 is in a base, which "
+             "is made before: declare the destructor of the base "
+             "DMibEndReadsNothing if it reads nothing through it, or move "
+             "%0 to a base declared before that one}2, or keep in it only "
              "what ends no earlier than it")
             << Each.Declared << Each.Holder
-            << (isa<FieldDecl>(Each.Holder) ? 0 : 1);
+            << (!isa<FieldDecl>(Each.Holder) ? 1
+                : namedClassOf(cast<FieldDecl>(Each.Holder)) ==
+                        namedClassOf(cast<FieldDecl>(Each.Declared))
+                    ? 0
+                    : 2);
       else if (Each.Holder)
         diag(Each.At, "%0 ends with its scope, but what refers to it is "
                       "kept here in %1, which is declared %select{in a scope "

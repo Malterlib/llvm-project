@@ -69,6 +69,7 @@ add_clang_library(clangTidyMalterlibModule STATIC
   ValueFlow.cpp
   VariableNamingCheck.cpp
   WorkBudget.cpp
+  EndReads.cpp
   WrittenCode.cpp
 
   LINK_LIBS

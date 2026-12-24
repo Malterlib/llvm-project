@@ -1710,6 +1710,26 @@ isn't reported, at its call or in its body (a class template's own body acts on
 its own storage). An assignment, an explicit destructor call and a placement
 new are events by their kind, with no declaration.
 
+``DMibEndReadsNothing`` on a destructor: it reads nothing through the pointers,
+references and views of its object. Where a view is kept in an object that ends
+after what it views, such a destructor is taken as one that is defaulted; one
+that is written and declares nothing can read it, whatever its body does, which
+isn't looked at there. It is written on the first declaration; on a later one
+only, it credits nothing. The word is of one body: of an object that is reached
+through a pointer or an owner, a virtual destructor's isn't believed unless the
+class is ``final``, since the object can be of a derived class whose destructor
+reads. The body is held to it where it is defined: the object's address may be
+compared, a pointer member tested, compared and given another value, and a member
+that can refer to nothing used in any way; everything else done with the object
+or such a member (read or written through, ended, given to a call, copied,
+captured) is reported there. An array of bytes and a member of a union beside one
+that can refer can hold an address: they may only be given another value. A
+number may be used, but nothing in the body may make a pointer of one. It
+covers that destructor's own body: the ends of the members and bases are asked as
+before, each by its own destructor. A destructor that reaches its own object
+through something else, a global that points to it, is believed: nothing in its
+body names the object.
+
 Unlinking is declared too. A parameter declared ``DMibUnlinksEntry`` (an
 intrusive list's linking functions, insert and insert after; ``EntryUnlinkingMethods``
 for lists that can't be annotated) unlinks what it is given from whatever list it is

@@ -1064,6 +1064,18 @@ void declaredFirst(llvm::SmallVectorImpl<const VarDecl *> &Variables,
   });
 }
 
+bool writtenEndReads(const CXXDestructorDecl *Destructor) {
+  return Destructor && Destructor->isUserProvided() &&
+         !Destructor->isDefaulted() &&
+         !firstDeclarationFact(Destructor, AnnotationEndReadsNothing);
+}
+
+bool endReadsNothingOnlyItself(const CXXDestructorDecl *Destructor) {
+  return Destructor && Destructor->isVirtual() &&
+         Destructor->isUserProvided() && !Destructor->isDefaulted() &&
+         !writtenEndReads(Destructor);
+}
+
 bool replacesHeldValue(const CXXMethodDecl *Method) {
   if (!Method || Method->isConst() || Method->isStatic() ||
       isa<CXXConstructorDecl, CXXDestructorDecl>(Method))

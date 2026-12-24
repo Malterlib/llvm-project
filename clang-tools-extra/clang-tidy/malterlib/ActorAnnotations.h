@@ -131,6 +131,12 @@ inline constexpr llvm::StringLiteral AnnotationForwardsArgument =
 /// or a storage's `f_Reset`, `f_Clear`, `f_CreateNew`).
 inline constexpr llvm::StringLiteral AnnotationReplacesHeldValue =
     "malterlib-replaces-held-value";
+/// On a destructor: it reads nothing through the pointers, references and views
+/// of its object (`DMibEndReadsNothing`), as one that is defaulted. Its own
+/// body, which is held to it (readsAtEnd), not the ends of its members and
+/// bases.
+inline constexpr llvm::StringLiteral AnnotationEndReadsNothing =
+    "malterlib-end-reads-nothing";
 inline constexpr llvm::StringLiteral AnnotationNotGivenBack =
     "malterlib-not-given-back";
 /// On a function: what it is given loses every annotation of what it names,
@@ -527,6 +533,17 @@ bool replacesHeldValue(const CXXMethodDecl *Method);
 /// Whether \p Method is declared `DMibReplacesHeldValue` (not merely named so
 /// by holderReplacingNames).
 bool replacesHeldValueDeclared(const CXXMethodDecl *Method);
+
+/// Whether the end of an object by \p Destructor, null of none, can read what
+/// the object refers to by its own body: one that is written, and isn't
+/// declared `DMibEndReadsNothing`.
+bool writtenEndReads(const CXXDestructorDecl *Destructor);
+
+/// Whether \p Destructor reads nothing by its declaration, but another can run
+/// in its place: it is virtual. What the declaration says is of one body, so of
+/// an object that is reached through a pointer or an owner, which can be of a
+/// derived class, it says nothing (unless the class is final).
+bool endReadsNothingOnlyItself(const CXXDestructorDecl *Destructor);
 
 /// Whether the parameter \p iParameter of \p Function is
 /// `DMibKeepsCopyOfArgument`. Asked for two questions: whether a copy or move

@@ -438,6 +438,11 @@ bool shortLivedLocal(const Decl *Declared);
 /// (of its class, or of a base) that can hold a view of it and whose end
 /// reads what it holds (KeptConstParameters, the order of a class's members).
 bool endsBeforeHolder(const FieldDecl *Field);
+
+/// Whether an object of \p Type can hold a view of another somewhere in it, as
+/// the rule of the ends takes it (7.5.4a): in a pointer, a reference or bytes,
+/// or by a function that is declared to keep what it is given.
+bool canHoldView(QualType Type, const ASTContext &Context);
 /// Whether \p Callee is a copy or move constructor or assignment the
 /// compiler makes (not user-provided): of KeptConstParameters, the object it
 /// makes or assigns designates what the object it copies designates.
