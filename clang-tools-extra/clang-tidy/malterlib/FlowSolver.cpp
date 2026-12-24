@@ -574,6 +574,33 @@ public:
       return std::nullopt;
     return Held;
   }
+  /// What the value of an argument \p Argument, given to a parameter of type
+  /// \p Parameter, holds: what a copy of it, or what is moved from it, refers
+  /// to, never the argument object.
+  CValue heldByArgument(CState &S, const CValue &Argument,
+                        QualType Parameter) {
+    CValue Held = Parameter->isReferenceType() || Parameter->isPointerType()
+                      ? load(S, Argument)
+                      : Argument;
+    // (An object given by value: what it holds, not the callee's copy.)
+    if (Parameter->isRecordType())
+      Held = load(S, Argument);
+    for (const CTarget Target : Argument.Targets) {
+      if (Target.kind() != ETarget::Place)
+        continue;
+      for (int At = static_cast<int>(Target.id()); At >= 0;
+           At = Places[static_cast<unsigned>(At)].Parent)
+        if (const auto Found = KeptBy.find(static_cast<unsigned>(At));
+            Found != KeptBy.end())
+          Held.join(Found->second);
+    }
+    for (const CTarget Target : carried(S, Argument).Targets)
+      if (llvm::none_of(Argument.Targets, [&](const CTarget Each) {
+            return Each.identity() == Target.identity();
+          }))
+        Held.add(Target);
+    return Held;
+  }
   CValue loadPlace(CState &S, unsigned Id, bool &bStale);
   CValue load(CState &S, const CValue &From,
               llvm::ArrayRef<const Decl *> Named = {});
@@ -2210,6 +2237,18 @@ void CFlowSolver::CImpl::call(CState &S, const FunctionDecl *Callee,
           for (const CTarget Target : ResultObject->Targets)
             if (Target.kind() == ETarget::Place)
               KeptBy[Target.id()].join(Arguments[i + First]);
+    // Of a parameter declared DMibResultHoldsCopyOfArgument, what the argument
+    // holds.
+    if (Form == ECallForm::Call && ResultObject)
+      for (unsigned i = 0;
+           i < Callee->getNumParams() && i + First < Arguments.size(); ++i)
+        if (resultHoldsCopyOfParameter(Callee, i)) {
+          const CValue Held = heldByArgument(S, Arguments[i + First],
+                                             Callee->getParamDecl(i)->getType());
+          for (const CTarget Target : ResultObject->Targets)
+            if (Target.kind() == ETarget::Place)
+              KeptBy[Target.id()].join(Held);
+        }
     // Of the object form, the object it is called on.
     if (Form == ECallForm::Call && ResultObject && First == 1 &&
         !Arguments.empty() && resultDesignatesObject(Callee) &&
@@ -2276,6 +2315,16 @@ void CFlowSolver::CImpl::call(CState &S, const FunctionDecl *Callee,
     if (IR.bLentByDeclaration && Form == ECallForm::Call)
       Result.join(
           givenByClosure(dyn_cast_or_null<CallExpr>(Instruction.Source)));
+    // (A pointer or reference to new storage that holds what an argument
+    // holds, DMibResultHoldsCopyOfArgument: a view of that, which is what it
+    // must not outlive.)
+    if (IR.bLentByDeclaration && Form == ECallForm::Call && Callee &&
+        !ResultObject)
+      for (unsigned i = 0;
+           i < Callee->getNumParams() && i + Shift < Arguments.size(); ++i)
+        if (resultHoldsCopyOfParameter(Callee, i))
+          Result.join(heldByArgument(S, Arguments[i + Shift],
+                                     Callee->getParamDecl(i)->getType()));
     QualType ResultType;
     if (Form == ECallForm::Construct && ResultObject &&
         ResultObject->Targets.size() == 1 &&

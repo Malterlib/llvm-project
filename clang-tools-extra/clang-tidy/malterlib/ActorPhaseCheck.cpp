@@ -140,6 +140,7 @@ static bool misplacedKind(const Decl *D, StringRef Kind) {
       Kind == AnnotationReturnsReachable)
     return Variable || Field;
   if (Kind == AnnotationNotGivenBack || Kind == AnnotationAdvancesWithin ||
+      Kind == AnnotationResultHoldsCopyOfArgument ||
       Kind == AnnotationGivenFunctionRunsArgumentInPlace ||
       Kind == AnnotationRunsHeldFunctionsInPlace)
     return Variable || Field || Function;
@@ -258,6 +259,7 @@ constexpr CReliedOn ReliedOn[] = {
     {AnnotationReturnsPart, "DMibReturnsPart"},
     {AnnotationReturnsReachable, "DMibReturnsReachable"},
     {AnnotationForwardsArgument, "DMibForwardsArgument"},
+    {AnnotationResultHoldsCopyOfArgument, "DMibResultHoldsCopyOfArgument"},
     {AnnotationKeepsArgument, "DMibKeepsArgument"},
     {AnnotationKeepsGivenFunction, "DMibKeepsGivenFunction"},
     {AnnotationRunsGivenFunction, "DMibRunsGivenFunction"},
@@ -1615,6 +1617,22 @@ void ActorPhaseCheck::check(const MatchFinder::MatchResult &Result) {
                "(DMibNotGivenBack) as the same parameter of %2, which it "
                "overrides, is; declare them the same")
               << Override->getParamDecl(iParameter) << Override << Overridden;
+    // DMibResultHoldsCopyOfArgument alike: a caller through the base judges by
+    // it what the result holds.
+    for (const CXXMethodDecl *Overridden :
+         snapshotOf(Override->overridden_methods()))
+      for (unsigned iParameter = 0;
+           iParameter < Override->getNumParams() &&
+           iParameter < Overridden->getNumParams();
+           ++iParameter)
+        if (resultHoldsCopyOfParameter(Override, iParameter) !=
+            resultHoldsCopyOfParameter(Overridden, iParameter))
+          diag(Override->getParamDecl(iParameter)->getLocation(),
+               "%0 of %1 and the same parameter of %2, which it overrides, "
+               "aren't both declared to be copied into the result "
+               "(DMibResultHoldsCopyOfArgument), and a virtual call is judged "
+               "by the function it names; declare them the same")
+              << Override->getParamDecl(iParameter) << Override << Overridden;
     // And declared DMibStaticStorage, of its result and its parameters, as
     // what it overrides is, which a virtual call is credited by.
     for (const CXXMethodDecl *Overridden :
@@ -2219,6 +2237,48 @@ void ActorPhaseCheck::check(const MatchFinder::MatchResult &Result) {
              "(DMibNotGivenBack) here, but not where %0 is first declared, so "
              "the calls that see only that declaration don't know it; declare "
              "it so there")
+            << Function;
+    }
+  // DMibResultHoldsCopyOfArgument on a parameter: where the result can't hold a
+  // copy of it, or none that refers to anything, or crosses a suspension.
+  if (const auto *Parameter =
+          Result.Nodes.getNodeAs<ParmVarDecl>("annotatedParameter");
+      Parameter &&
+      writtenAnnotation(Parameter, AnnotationResultHoldsCopyOfArgument))
+    if (const auto *Function =
+            dyn_cast<FunctionDecl>(Parameter->getDeclContext())) {
+      const FunctionDecl *Written = Function->getTemplateInstantiationPattern();
+      const unsigned Index = Parameter->getFunctionScopeIndex();
+      const ParmVarDecl *WrittenParameter =
+          Written && Index < Written->getNumParams()
+              ? Written->getParamDecl(Index)
+              : Parameter;
+      // (Of an instantiation, whose types the written declaration can't tell,
+      // it can mean nothing: 1.1.4.)
+      const int Why = isLambdaFunction(Function)     ? 0
+                      : coroutineMisuseAt(Function) ? 1
+                      : !Written && !Function->getReturnType()->isDependentType() &&
+                              !Function->getReturnType()->isUndeducedType() &&
+                              !canReferBack(
+                                  Function->getReturnType().getNonReferenceType(),
+                                  Context)
+                          ? 2
+                          : -1;
+      if (Why >= 0 && Once(WrittenParameter, 60))
+        diag(WrittenParameter->getLocation(),
+             "%0 is declared to be copied into the result "
+             "(DMibResultHoldsCopyOfArgument), which on %select{a lambda, whose "
+             "body isn't verified as a function's,|a coroutine, whose result "
+             "crosses a suspension before the caller sees it,|a function whose "
+             "result can't refer to anything}1 is a misuse: it credits nothing")
+            << WrittenParameter << Why;
+      else if (!Written && parameterStatedOnlyLater(
+                               Function, AnnotationResultHoldsCopyOfArgument))
+        diag(Function->getLocation(),
+             "%0 has a parameter declared to be copied into the result "
+             "(DMibResultHoldsCopyOfArgument) here, but not where %0 is first "
+             "declared, so the calls that see only that declaration don't know "
+             "it; declare it so there")
             << Function;
     }
   // DMibAdvancesWithin on a parameter (§4): only a reference or a pointer to
@@ -2873,8 +2933,15 @@ void ActorPhaseCheck::onEndOfTranslationUnit() {
       if (!DebugExclusions.empty())
         llvm::outs() << "exclusion-engine not run: the translation unit has "
                         "errors\n";
-    } else
+    } else {
       runNewEngine(*Unit);
+      for (const FunctionDecl *Function : tooLargeForHolders(*Unit))
+        diag(Function->getLocation(),
+             "%0 is too large to verify: what the results that it is given hold "
+             "(DMibResultHoldsCopyOfArgument) is followed only to a limit, and "
+             "what leaves beyond that isn't reported; divide it")
+            << Function;
+    }
   }
   // The lowering of each root of the main file (DebugPhaseRows: dump).
   if (Unit && DebugPhaseRowsOption == "dump") {
@@ -3395,6 +3462,35 @@ void ActorPhaseCheck::reportStatic(const CStaticFinding &Each,
             << Each.Declared << Kept << Each.Holder;
         return;
       }
+      // What to declare a parameter that the result of its function refers to:
+      // DMibReturnsPart() where the result is a pointer or a reference;
+      // DMibKeepsArgument for a result by value, which is no part of it.
+      auto GivesPart = [](const Decl *Of) {
+        const auto *Function = dyn_cast_or_null<FunctionDecl>(Of);
+        return Function && (Function->getReturnType()->isReferenceType() ||
+                            Function->getReturnType()->isPointerType());
+      };
+      const bool bReturned = Each.Kind != EStaticKind::Unfollowed;
+      const auto *ParameterOf =
+          Parameter ? dyn_cast<Decl>(Parameter->getDeclContext()) : nullptr;
+      // Of a function that declares a parameter to be copied into its result:
+      // the result refers to something else that isn't declared.
+      if (Parameter && Each.Holder && Each.Kind != EStaticKind::Unfollowed &&
+          resultHoldsCopyOfParameter(
+              dyn_cast<FunctionDecl>(Parameter->getDeclContext()),
+              Parameter->getFunctionScopeIndex())) {
+        diag(Each.At,
+             "%0 is declared to be copied into the result "
+             "(DMibResultHoldsCopyOfArgument), but the result refers to "
+             "%select{%2|the object %2 is called on}1 here, which nothing "
+             "declares; %select{declare %2 "
+             "%select{DMibReturnsPart()|DMibKeepsArgument}3, or "
+             "DMibResultHoldsCopyOfArgument if only its value is copied|take "
+             "that object as a parameter declared DMibKeepsArgument}1")
+            << Each.Declared << (isa<FunctionDecl>(Each.Holder) ? 1 : 0)
+            << Each.Holder << (GivesPart(ParameterOf) ? 0 : 1);
+        return;
+      }
       // A local of the function: held by a local that outlives it, or a
       // view of it the function forms kept.
       if (Each.Holder && Each.Holder == Each.Declared)
@@ -3444,6 +3540,18 @@ void ActorPhaseCheck::reportStatic(const CStaticFinding &Each,
                       "leaves)}1; keep that result only in local variables, "
                       "or give the call what outlives the result")
             << Each.Declared << (Each.Kind == EStaticKind::Unfollowed ? 1 : 0);
+      else if (Parameter && resultHoldsCopyOfParameter(
+                                dyn_cast<FunctionDecl>(
+                                    Parameter->getDeclContext()),
+                                Parameter->getFunctionScopeIndex()))
+        diag(Each.At, "%0 is declared to be copied into the result "
+                      "(DMibResultHoldsCopyOfArgument), but what it designates "
+                      "is itself %select{returned|kept}1 here, by its address "
+                      "or a reference to it; copy or move its value, or "
+                      "declare it %select{DMibReturnsPart()|"
+                      "DMibKeepsArgument}2")
+            << Each.Declared << (bReturned ? 0 : 1)
+            << (bReturned && GivesPart(ParameterOf) ? 0 : 1);
       else if (Each.Kind == EStaticKind::Unfollowed) {
         const auto *Method = dyn_cast_or_null<CXXMethodDecl>(
             Parameter ? Parameter->getDeclContext() : nullptr);

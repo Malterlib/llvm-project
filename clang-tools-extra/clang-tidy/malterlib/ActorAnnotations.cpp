@@ -1128,6 +1128,14 @@ bool declaresNoKeeping(const FunctionDecl *Function, unsigned iParameter) {
   return true;
 }
 
+bool resultHoldsCopyOfParameter(const FunctionDecl *Function,
+                                unsigned iParameter) {
+  return Function && !isLambdaFunction(Function) &&
+         firstDeclarationParameterFact(Function, iParameter,
+                                       AnnotationResultHoldsCopyOfArgument) &&
+         !Function->getReturnType()->isVoidType() && !mayBeCoroutine(Function);
+}
+
 bool keepsCopyOfArgument(const FunctionDecl *Function, unsigned iParameter) {
   return Function && !isLambdaFunction(Function) &&
          firstDeclarationParameterFact(Function, iParameter,

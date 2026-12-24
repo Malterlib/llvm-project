@@ -12396,8 +12396,11 @@ static bool awaitGivesBack(const Expr *Made, ASTContext &Context) {
 
 /// The call whose result \p Lambda is given into (givenIntoResult), or null:
 /// awaited, only through what is declared to give it back (awaitGivesBack).
+/// \p pOnlyCopied: whether the result only holds a copy of it
+/// (DMibResultHoldsCopyOfArgument).
 static const CallExpr *resultGivenInto(const LambdaExpr *Lambda,
-                                       ASTContext &Context) {
+                                       ASTContext &Context,
+                                       bool *pOnlyCopied = nullptr) {
   if (!Lambda)
     return nullptr;
   // Through what only makes or keeps the closure object (a copy or move into
@@ -12419,14 +12422,19 @@ static const CallExpr *resultGivenInto(const LambdaExpr *Lambda,
                                   ? 1
                                   : 0;
       for (unsigned k = Offset; Callee && k < Call->getNumArgs(); ++k)
-        if (Call->getArg(k) == Given)
+        if (Call->getArg(k) == Given) {
+          if (pOnlyCopied)
+            *pOnlyCopied = k - Offset < Callee->getNumParams() &&
+                           !resultDesignatesParameter(Callee, k - Offset);
           return k - Offset < Callee->getNumParams() &&
-                         resultDesignatesParameter(Callee, k - Offset) &&
+                         (resultDesignatesParameter(Callee, k - Offset) ||
+                          resultHoldsCopyOfParameter(Callee, k - Offset)) &&
                          !Callee->getReturnType()->isReferenceType() &&
                          !Callee->getReturnType()->isPointerType() &&
                          awaitGivesBack(Call, Context)
                      ? Call
                      : nullptr;
+        }
       return nullptr;
     }
     if (!Made || !isa<MaterializeTemporaryExpr, CXXBindTemporaryExpr,
@@ -12437,8 +12445,116 @@ static const CallExpr *resultGivenInto(const LambdaExpr *Lambda,
   return nullptr;
 }
 
+static const VarDecl *initializedLocal(const Expr *Made, ASTContext &Context);
+
+/// Whether the copy of `*this` that \p Lambda captures can refer to anything.
+static bool copiedThisRefersBack(const LambdaExpr *Lambda,
+                                 ASTContext &Context) {
+  llvm::DenseMap<const ValueDecl *, FieldDecl *> Captures;
+  FieldDecl *This = nullptr;
+  Lambda->getLambdaClass()->getCaptureFields(Captures, This);
+  return !This || canReferBack(This->getType(), Context);
+}
+
+namespace {
+/// Of each local that results are put into, whether what it is given at any
+/// time stays (copiedResultStays).
+struct CResultLocals {
+  llvm::DenseMap<const VarDecl *, bool> Stays;
+};
+} // namespace
+
+static bool resultLocalStays(const VarDecl *Local, const Expr *Since,
+                             ASTContext &Context);
+
+/// Whether what the result of \p Call holds, a copy of \p Given
+/// (DMibResultHoldsCopyOfArgument), stays in the local that is made of it: the
+/// result is a holder as any, what is done with that local, a member copied out
+/// of it too, is done with what it holds. A result that no local is made of is
+/// the holder itself (resultContentStays), also where it is put whole: stored,
+/// returned or thrown, it leaves. (The keep rule asks there too, but can only
+/// tell what a function object holds when its constructor declares it.)
+static bool copiedResultStays(const CallExpr *Call, const Expr *Given,
+                              ASTContext &Context) {
+  const VarDecl *Local = initializedLocal(Call, Context);
+  // (None: the call itself is what holds it, and what is done with that, a
+  // member read at once, given on, put into an aggregate, is done with what it
+  // holds. A local that gets it that way ends no later than what the closure
+  // refers to.)
+  if (!Local) {
+    llvm::SmallVector<const VarDecl *, 4> Referred;
+    if (const auto *Lambda = dyn_cast<LambdaExpr>(Given)) {
+      for (const LambdaCapture &Each : Lambda->captures()) {
+        // (No local tells how long the object lasts.)
+        if (Each.capturesThis() &&
+            (Each.getCaptureKind() == LCK_This ||
+             copiedThisRefersBack(Lambda, Context)))
+          return false;
+        if (Each.capturesVariable()) {
+          const ValueDecl *Named = Each.getCapturedVar();
+          const auto *Binding = dyn_cast<BindingDecl>(Named);
+          const auto *Captured = dyn_cast_or_null<VarDecl>(
+              Binding ? Binding->getDecomposedDecl() : Named);
+          if (Captured && Captured->hasLocalStorage() &&
+              (Each.getCaptureKind() == LCK_ByRef ||
+               canReferBack(Named->getType(), Context)))
+            Referred.push_back(Captured);
+        }
+      }
+    } else {
+      // (A name of anything but a local variable: nothing tells how long what
+      // it holds lasts.)
+      const auto *Name = dyn_cast<DeclRefExpr>(Given);
+      const auto *Named = Name ? dyn_cast<VarDecl>(Name->getDecl()) : nullptr;
+      if (!Named || !Named->hasLocalStorage())
+        return false;
+      Referred.push_back(Named);
+    }
+    return llvm::all_of(Referred, [&](const VarDecl *Each) {
+      return resultContentStays(Call, Each, Context);
+    });
+  }
+  // The local ends before what the closure refers to: one that it is assigned
+  // to can be declared around that.
+  if (!endsBeforeReferents(Local, Given, Context))
+    return false;
+  // (Whatever the order is, asked once for all the results that are put into
+  // it; else by what is done with it after this one.)
+  auto &Known = bodyCache<CResultLocals>(Context).Stays;
+  auto It = Known.find(Local);
+  if (It == Known.end()) {
+    const bool bStays = resultLocalStays(Local, nullptr, Context);
+    It = Known.try_emplace(Local, bStays).first;
+  }
+  return It->second || resultLocalStays(Local, Given, Context);
+}
+
+/// Whether what \p Local is given at \p Since (null: at any time) stays.
+/// Assigned to another local, that one holds it too: it stays there, and ends
+/// no later.
+static bool resultLocalStays(const VarDecl *Local, const Expr *Since,
+                             ASTContext &Context) {
+  llvm::SmallVector<const VarDecl *, 2> Held{Local};
+  for (unsigned i = 0; i < Held.size(); ++i) {
+    llvm::SmallVector<const VarDecl *, 2> CopiedInto;
+    if (!holderStaysLocal(Held[i], Context, EHolds::OfResult,
+                          i == 0 ? Since : nullptr, &CopiedInto))
+      return false;
+    for (const VarDecl *Each : CopiedInto) {
+      if (llvm::is_contained(Held, Each))
+        continue;
+      if (!endsBeforeOfResult(Each, Local, Context))
+        return false;
+      Held.push_back(Each);
+    }
+  }
+  return true;
+}
+
 bool givenIntoResult(const LambdaExpr *Lambda, ASTContext &Context) {
-  return resultGivenInto(Lambda, Context) != nullptr;
+  bool bOnlyCopied = false;
+  const CallExpr *Call = resultGivenInto(Lambda, Context, &bOnlyCopied);
+  return Call && (!bOnlyCopied || copiedResultStays(Call, Lambda, Context));
 }
 
 /// Whether \p Call, given \p Given as an argument or as the object it is
@@ -14167,6 +14283,12 @@ inPlaceHolder(const LambdaExpr *Lambda, ASTContext &Context) {
                           resultStaysLocal(Call, Context) &&
                           !judgedWhereGiven(Lambda, Call, k - Offset, Context)
                       ? EInPlaceHolder::GivenInPlace
+                  // (Into a result that only holds a copy of it: that one
+                  // stays, DMibResultHoldsCopyOfArgument.)
+                  : resultHoldsCopyOfParameter(Callee, k - Offset) &&
+                          !resultRefersToParameter(Callee, k - Offset) &&
+                          copiedResultStays(Call, Lambda, Context)
+                      ? EInPlaceHolder::GivenInPlace
                   : calleeClosureParameter(Lambda, Context)
                       ? EInPlaceHolder::GivenToClosure
                       : EInPlaceHolder::None,
@@ -14347,7 +14469,11 @@ static bool givenToInPlaceParameter(const Expr *Name, ASTContext &Context,
                  awaitedResult(Call, Context)) ||
                 (bResultToo && resultRefersToParameter(Callee, k - Offset) &&
                  (resultStaysLocal(Call, Context) ||
-                  resultEndsBefore(Call, Name, Context))));
+                  resultEndsBefore(Call, Name, Context))) ||
+                (bResultToo &&
+                 resultHoldsCopyOfParameter(Callee, k - Offset) &&
+                 !resultRefersToParameter(Callee, k - Offset) &&
+                 copiedResultStays(Call, Name, Context)));
     return false;
   }
   return false;

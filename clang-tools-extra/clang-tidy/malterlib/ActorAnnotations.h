@@ -66,6 +66,11 @@ inline constexpr llvm::StringLiteral AnnotationKeepsArgument =
 /// nothing of the argument object (`DMibKeepsCopyOfArgument`).
 inline constexpr llvm::StringLiteral AnnotationKeepsCopyOfArgument =
     "malterlib-keeps-copy-of-argument";
+/// On a parameter: the function's result holds the value of the argument, a
+/// copy of it or what was moved from it, never the argument object
+/// (`DMibResultHoldsCopyOfArgument`).
+inline constexpr llvm::StringLiteral AnnotationResultHoldsCopyOfArgument =
+    "malterlib-result-holds-copy-of-argument";
 /// On the parameter of a copy constructor or assignment: the copy shares
 /// changeable state with what it is given (`DMibSharesStateWithArgument`).
 inline constexpr llvm::StringLiteral AnnotationSharesStateWithArgument =
@@ -544,6 +549,14 @@ bool writtenEndReads(const CXXDestructorDecl *Destructor);
 /// an object that is reached through a pointer or an owner, which can be of a
 /// derived class, it says nothing (unless the class is final).
 bool endReadsNothingOnlyItself(const CXXDestructorDecl *Destructor);
+
+/// Whether the parameter \p iParameter of \p Function is
+/// `DMibResultHoldsCopyOfArgument`: what the function returns holds the VALUE of
+/// that argument, copied or moved, and nothing of the argument object. Of its
+/// first declaration; not of a lambda, a coroutine or a function that returns
+/// nothing.
+bool resultHoldsCopyOfParameter(const FunctionDecl *Function,
+                                unsigned iParameter);
 
 /// Whether the parameter \p iParameter of \p Function is
 /// `DMibKeepsCopyOfArgument`. Asked for two questions: whether a copy or move

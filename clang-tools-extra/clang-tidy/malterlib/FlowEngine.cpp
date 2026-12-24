@@ -606,7 +606,8 @@ static bool resultHoldsArgument(const FunctionDecl *Callee) {
   if (resultDesignatesObject(Callee))
     return true;
   for (unsigned i = 0; i < Callee->getNumParams(); ++i)
-    if (resultDesignatesParameter(Callee, i))
+    if (resultDesignatesParameter(Callee, i) ||
+        resultHoldsCopyOfParameter(Callee, i))
       return true;
   return false;
 }
@@ -721,6 +722,10 @@ static bool givenBackLocalCanBeKept(const CFunctionIR &IR, bool bGivesView,
         if (Made.Op == EOp::Call && resultHoldsArgument(Callee) &&
             bTemporary)
           return true;
+        // (A pointer to what holds the value of an argument.)
+        if (Made.Op == EOp::Call && Callee)
+          for (unsigned i = 0; i < Callee->getNumParams(); ++i)
+            bGivenBack = bGivenBack || resultHoldsCopyOfParameter(Callee, i);
         // A result object holding a view of a local.
         if (Made.Op == EOp::Call && resultHoldsArgument(Callee))
           for (unsigned k = 0; k < Made.Operands.size() && !bGivenBack; ++k)

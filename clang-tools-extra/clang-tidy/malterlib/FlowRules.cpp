@@ -466,6 +466,7 @@ bool givesNothingBack(const FunctionDecl *Callee, unsigned iOperand) {
   // (What the callable gives comes back through a function that runs it in
   // place, whatever const the parameter has: 3.3.4, judged at the call.)
   return keepsArgument(Callee, iParameter) ||
+         resultHoldsCopyOfParameter(Callee, iParameter) ||
          (keptArgumentSubject(Callee->getParamDecl(iParameter)) &&
           !runsInPlaceParameter(Callee, iParameter));
 }
@@ -521,7 +522,12 @@ static bool keptArgumentSubject(const Decl *Declared) {
   const QualType Pointee = Type->isReferenceType() ? Type.getNonReferenceType()
                            : Type->isPointerType() ? Type->getPointeeType()
                                                    : QualType();
-  return !Pointee.isNull() && Pointee.isConstQualified() &&
+  // (Declared DMibResultHoldsCopyOfArgument, a changeable one too: that the
+  // result holds its value, never the argument, is checked in the body.)
+  return !Pointee.isNull() &&
+         (Pointee.isConstQualified() ||
+          resultHoldsCopyOfParameter(Function,
+                                     Parameter->getFunctionScopeIndex())) &&
          !Pointee->isFunctionType() && !Pointee->isDependentType() &&
          !keepsArgument(Function, Parameter->getFunctionScopeIndex());
 }
@@ -5648,6 +5654,14 @@ bool CVerification::boundToSlotReference(const CInstruction &Instruction,
   return staticStorageSlotReference(Parameter) || staticStorageArray(Parameter);
 }
 
+namespace {
+/// memberPointeeIsPart of the members and types asked for a body: it reads the
+/// names of the type's templates, and is asked for every step of every place.
+struct CPointeeIsPart {
+  llvm::DenseMap<std::pair<const FieldDecl *, const void *>, bool> Of;
+};
+} // namespace
+
 /// Whether the solver's place \p Id is a part of the object its path's first
 /// \p From steps name: the object itself, a subobject held by value (a
 /// member, a base, an element), or what it reaches through a member whose
@@ -5676,8 +5690,13 @@ static bool partOfItsRoot(const CFlowSolver &Solver, unsigned Id, size_t From,
         !Held.Path.empty() && Held.Path.back().Kind == EStep::Field
             ? dyn_cast_or_null<FieldDecl>(Held.Path.back().Declaration)
             : nullptr;
-    if (!memberPointeeIsPart(
-            Member, Solver.placeType(static_cast<unsigned>(Holder)), Context))
+    const QualType Type = Solver.placeType(static_cast<unsigned>(Holder));
+    const auto [It, bNew] =
+        bodyCache<CPointeeIsPart>(Context).Of.try_emplace(
+            {Member, Type.getAsOpaquePtr()}, false);
+    if (bNew)
+      It->second = memberPointeeIsPart(Member, Type, Context);
+    if (!It->second)
       return false;
   }
   return true;
@@ -7815,9 +7834,15 @@ void CVerification::judgeKept(const CInstruction &Instruction,
         isa_and_nonnull<CallExpr>(Instruction.Source) &&
         temporaryResultConsumedInPlace(cast<CallExpr>(Instruction.Source),
                                        Context);
+    // (Declared DMibResultHoldsCopyOfArgument: the result holds what the
+    // argument holds, not the argument; one given back by a pointer or a
+    // reference to new storage too.)
+    const bool bResultCopies =
+        Instruction.Op == EOp::Call && !bObjectOperand &&
+        resultHoldsCopyOfParameter(Callee, iOperand - Offset);
     const bool bIntoResult =
         bByValueResult &&
-        (bObjectOperand || bResultKeeps ||
+        (bObjectOperand || bResultKeeps || bResultCopies ||
          resultDesignatesParameter(Callee, iOperand - Offset));
     // A copy or move the compiler makes (not user-provided) copies what the
     // object it copies designates (the solver's keptBy), nothing else.
@@ -7932,9 +7957,22 @@ void CVerification::judgeKept(const CInstruction &Instruction,
     if (bIntoResult && !bKeeps) {
       const ParmVarDecl *Parameter =
           bObjectOperand ? nullptr : Callee->getParamDecl(iOperand - Offset);
-      bKeptItself = !Parameter || Parameter->getType()->isReferenceType() ||
-                    Parameter->getType()->isPointerType();
+      const bool bItself =
+          bObjectOperand ||
+          resultDesignatesParameter(Callee, iOperand - Offset) ||
+          !bResultCopies;
+      bKeptItself = bItself &&
+                    (!Parameter || Parameter->getType()->isReferenceType() ||
+                     Parameter->getType()->isPointerType());
       Carried = Designated(Own);
+      if (bResultCopies) {
+        Carried.join(Copied(Own));
+        if (Parameter->getType()->isReferenceType() ||
+            Parameter->getType()->isPointerType())
+          Carried.join(Solver.load(S, Own));
+        else
+          Carried.join(Own);
+      }
       if (!bKeptItself && Carried.Targets.empty())
         return;
       // (A callable given as an rvalue: the result has its value.)
@@ -8072,6 +8110,28 @@ void CVerification::judgeKept(const CInstruction &Instruction,
         break;
     }
   }
+  // Of a function that declares a parameter to be copied into its result
+  // (DMibResultHoldsCopyOfArgument): whether this puts something into the
+  // result, and that parameter. What else it can refer to is declared too.
+  const ParmVarDecl *CopiedParameter = nullptr;
+  if (Owner && !unverifiedFunction(Owner))
+    for (unsigned i = 0; i < Owner->getNumParams() && !CopiedParameter; ++i)
+      if (resultHoldsCopyOfParameter(Owner, i))
+        CopiedParameter = Owner->getParamDecl(i);
+  bool bIntoOwnResult = bReturned;
+  if (CopiedParameter && bStored) {
+    const CValue Destination = Solver.valueOf(S, Instruction.Target);
+    bIntoOwnResult = !Destination.Targets.empty() &&
+                     llvm::all_of(Destination.Targets, [&](const CTarget Each) {
+                       return Each.kind() == ETarget::Place &&
+                              Solver.place(Each.id()).Root == ERoot::ReturnSlot;
+                     });
+  }
+  auto Undeclared = [&](const NamedDecl *Referred) {
+    report(CRowFinding::EKind::Unproven, Instruction,
+           iOperand < Instruction.Operands.size() ? iOperand : ~0u,
+           CopiedParameter, EAnnotation::KeepsArgument, Referred);
+  };
   CValue KeptValue = bKeptItself ? Own : CValue();
   KeptValue.join(Carried);
   // (An object given by value: the object, whose designations it keeps.)
@@ -8087,6 +8147,29 @@ void CVerification::judgeKept(const CInstruction &Instruction,
     if (Target.kind() != ETarget::Place)
       continue;
     const CPlace &Place = Solver.place(Target.id());
+    // (Into the result of a function that declares what is copied there: any
+    // other parameter that isn't declared, what it holds or points to too; one
+    // to const itself is reported as one that is given back, below.)
+    if (CopiedParameter && bIntoOwnResult)
+      if (const auto *Other =
+              dyn_cast_or_null<ParmVarDecl>(declaredAs(Place.anchorDecl()));
+          Other && dyn_cast<Decl>(Other->getDeclContext()) == IR.Owner &&
+          !resultHoldsCopyOfParameter(Owner,
+                                      Other->getFunctionScopeIndex()) &&
+          !returnedAsDeclared(Owner, Other) &&
+          !keepsArgument(Owner, Other->getFunctionScopeIndex()) &&
+          (Place.Root == ERoot::ParamReferent ||
+           (Place.Root == ERoot::Local &&
+            llvm::any_of(Place.Path,
+                         [](const auto &Step) {
+                           return Step.Kind == EStep::Deref;
+                         }))) &&
+          !(carries(Other, EAnnotation::KeepsArgument) &&
+            partOfItsRoot(Solver, Target.id(),
+                          Place.Root == ERoot::Local ? 1 : 0, Context))) {
+        Undeclared(Other);
+        continue;
+      }
     // A pointer parameter's own slot (captured by reference, its address
     // kept): what it points to can be read through it after the call.
     if (Place.Root == ERoot::Local && Place.Path.empty() && !bReturned)
@@ -8113,6 +8196,13 @@ void CVerification::judgeKept(const CInstruction &Instruction,
           partOfItsRoot(Solver, Target.id(), 1, Context) &&
           storesInto(static_cast<unsigned>(Slot)).empty())
         Kept(Pointer, iOperand < Instruction.Operands.size() ? iOperand : ~0u);
+      continue;
+    }
+    // (The object it is called on, which the caller's object is.)
+    if (Place.Root == ERoot::This && CopiedParameter && bIntoOwnResult &&
+        !resultDesignatesObject(Owner) && !isLambdaFunction(Owner) &&
+        partOfItsRoot(Solver, Target.id(), 0, Context)) {
+      Undeclared(Owner);
       continue;
     }
     if (Place.Root != ERoot::ParamReferent)

@@ -26,6 +26,12 @@ enum class EHolds {
   /// Every part of it, and what that refers to: whether no address of it, and
   /// nothing read out of it that can refer to anything, is taken beyond it.
   Parts,
+  /// What a result holds by declaration (DMibResultHoldsCopyOfArgument), of the
+  /// result or a local made of it: as Kept, but whatever the static type says
+  /// can be in what an interface, or a pointer to or an owner of a base, is.
+  OfResult,
+  /// How many there are: what is remembered by kind has one place for each.
+  Count,
 };
 
 /// Whether what the local \p Holder holds stays in it, so that it ends with
@@ -80,6 +86,30 @@ bool ownedStaysLocal(const VarDecl *Owner, ASTContext &Context);
 /// in, with those of the closures written there; no when that has none.
 bool eachName(const VarDecl *Local, ASTContext &Context,
               llvm::function_ref<bool(const DeclRefExpr *)> Ask);
+
+/// Whether the local \p Local ends no later than everything that \p Given, a
+/// closure or a name of what holds one, refers to, so that a copy of it kept
+/// there refers to nothing that has ended (7.5.2). What a local holds is told
+/// by its initializer when nothing changes it after; where that, or what it
+/// refers to, can't be told, it is asked of the named local itself.
+bool endsBeforeReferents(const VarDecl *Local, const Expr *Given,
+                         ASTContext &Context);
+
+/// holderEndsBefore, of what a result holds (DMibResultHoldsCopyOfArgument): a
+/// closure's parameter ends with the call, after every local of that call.
+bool endsBeforeOfResult(const VarDecl *Holder, const ValueDecl *Name,
+                        ASTContext &Context);
+
+/// The functions in which what a local keeps was followed to a limit only: it
+/// counts as staying there, and each is reported once as too large.
+llvm::ArrayRef<const FunctionDecl *> tooLargeForHolders(ASTContext &Context);
+
+/// The same of what the result of \p Call holds, which no local is made of: by
+/// what is done with the expression, and with each local that gets some of it,
+/// which must end no later than the local \p Referred, that what it holds
+/// refers to.
+bool resultContentStays(const CallExpr *Call, const VarDecl *Referred,
+                      ASTContext &Context);
 
 /// Whether no function that \p Made, a call or construction of \p Callee, can
 /// run has a body in the translation unit: the callee, or what it is

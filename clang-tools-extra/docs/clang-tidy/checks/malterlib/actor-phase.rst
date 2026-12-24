@@ -2612,6 +2612,34 @@ rules of the checks analyse such a function as they do without this rule.
    it goes). A parameter written with a template parameter keeps what a copy
    of the value refers to.
 
+   A parameter declared ``DMibResultHoldsCopyOfArgument`` says that the
+   function's result holds the argument's VALUE, copied from an lvalue or moved
+   from an rvalue, like the parameters object that a factory makes of a function
+   it is given, and nothing of the argument object. The caller is judged by what
+   the argument holds and how long the result lives: a closure over a local, or
+   a view of one, given to such a factory is fine while the result, or the local
+   made of it, stays in the function, and is reported where the result is kept
+   beyond it, also where no local is made of it: a member of it that is stored
+   (``g_fTask = fg_MakeParams([&] { ++nLocal; }).m_fTask;``), or the result
+   given on to what can keep it, put into an aggregate or a container, or given
+   by a closure that is called; a named function or a closure that captures
+   nothing can go anywhere, and so can the result of a local that holds one. A
+   pointer to new storage that holds the value is judged alike. The declaration
+   speaks of its own argument only: a caller is judged for the other arguments,
+   and for the object, as if it weren't there. In the function's own body the
+   argument's address, or a reference to it, in the result is reported, and so
+   are another parameter, or the object, that the result refers to and that
+   nothing declares. ``DMibReturnsPart()`` is for a
+   result that holds a view of the argument object. The declaration is a misuse
+   on a lambda, on a coroutine and where the result can hold nothing, has to be
+   the same on an override, and is lost at a conversion to a pointer that
+   doesn't declare it.
+
+   How often something is done with such a result, or how large the function is,
+   changes no answer. A function in which what a result holds can't be followed
+   to the end in a number of steps that grows with the function is reported
+   once, as too large to verify, and what leaves beyond that isn't reported.
+
    The rule takes only a function or lambda with such a parameter, or one
    that calls a function that gives back or keeps what it is given; any other
    root (a variable's initializer) is neither judged nor refused for it.
