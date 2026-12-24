@@ -602,6 +602,8 @@ bool endsAfterItsContainer(const LambdaExpr *Lambda, ASTContext &Context);
 /// (givenIntoResult). Empty when nothing named keeps it (called where it is
 /// written, given to a parameter that runs it in place or when the scope
 /// ends): it ends with the full expression or the scope that makes it.
+/// (In the order they are declared in: which is named first may not depend on
+/// where they are in memory.)
 llvm::SmallVector<const VarDecl *, 2> closureHolders(const LambdaExpr *Lambda,
                                                      ASTContext &Context);
 

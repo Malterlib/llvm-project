@@ -1052,6 +1052,18 @@ bool replacesHeldValueDeclared(const CXXMethodDecl *Method) {
          statedFact(Method->getCanonicalDecl(), AnnotationReplacesHeldValue);
 }
 
+void declaredFirst(llvm::SmallVectorImpl<const VarDecl *> &Variables,
+                   const ASTContext &Context) {
+  const SourceManager &SM = Context.getSourceManager();
+  llvm::sort(Variables, [&](const VarDecl *Left, const VarDecl *Right) {
+    if (Left->getLocation() != Right->getLocation())
+      return SM.isBeforeInTranslationUnit(Left->getLocation(),
+                                          Right->getLocation());
+    // (Of one place, two instantiations: in the order they were made.)
+    return Left->getID() < Right->getID();
+  });
+}
+
 bool replacesHeldValue(const CXXMethodDecl *Method) {
   if (!Method || Method->isConst() || Method->isStatic() ||
       isa<CXXConstructorDecl, CXXDestructorDecl>(Method))

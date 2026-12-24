@@ -8168,6 +8168,8 @@ void CVerification::judgeKept(const CInstruction &Instruction,
   // outlives it (declared in a scope enclosing its own).
   if (!bStored && !bReturned && !bGiven)
     return;
+  // (Of several that hold it the earliest declared is named.)
+  declaredFirst(Holders.Locals, Context);
   // (Of what is given, what the parameter keeps; of what is stored or
   // returned, itself, or of an object copied, what the copy carries.)
   CValue LocalsKept =
@@ -13600,7 +13602,12 @@ void CVerification::inPlaceCapture(const CInstruction &Instruction,
           if (const FieldDecl *Of = verifiedEntriesOf(declaredAs(Declared)))
             Members.insert(Of);
         });
-        for (const FieldDecl *Of : Members)
+        llvm::SmallVector<const FieldDecl *, 4> Ordered(Members.begin(),
+                                                        Members.end());
+        llvm::sort(Ordered, [](const FieldDecl *Left, const FieldDecl *Right) {
+          return Left->getID() < Right->getID();
+        });
+        for (const FieldDecl *Of : Ordered)
           Candidates.push_back(CEntryOf{Of, Object});
       }
       for (const CBlock &Block : IR.Blocks)

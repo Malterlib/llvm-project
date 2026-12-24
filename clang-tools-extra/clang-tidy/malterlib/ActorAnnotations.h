@@ -860,6 +860,11 @@ std::optional<llvm::StringRef> furtherEntryClearedName(const Decl *D);
 /// a data member, or the class declares no one such member.
 const FieldDecl *entryClearedDeclaration(const Decl *D);
 
+/// Puts \p Variables in the order they are declared in, whatever the order was:
+/// for what is told of the first of them.
+void declaredFirst(llvm::SmallVectorImpl<const VarDecl *> &Variables,
+                   const ASTContext &Context);
+
 /// The class that declares \p Field as a member of its own: its record, or
 /// of a member of an anonymous struct or union, the named class around it
 /// (with \p Anonymous, when given, the anonymous members from that class

@@ -656,33 +656,51 @@ static void recordErased(CBodyBindings &Into) {
     return Named->getReturnType()->isVoidType() ||
            Context.hasSameType(Named->getReturnType(), Runs->getReturnType());
   };
+  // In the order they are declared in, not that of their addresses, and until
+  // nothing changes: that one isn't told makes its closure used otherwise, and
+  // with that the parameters of the closure not told, whichever is asked first.
+  llvm::SmallVector<const VarDecl *, 8> Order;
+  for (const auto &[Held, Made] : Into.MadeOf)
+    Order.push_back(Held);
+  if (Order.empty())
+    return;
+  declaredFirst(Order, Order.front()->getASTContext());
   llvm::SmallVector<std::pair<const VarDecl *, const Expr *>, 4> Holders;
-  for (const auto &[Held, Made] : Into.MadeOf) {
-    const auto *Parameter = dyn_cast<ParmVarDecl>(Held);
-    bool bTold = Made.size() == 1 && Made.front() && !Otherwise.contains(Held);
-    if (const auto *Of =
-            Parameter ? dyn_cast<CXXMethodDecl>(Parameter->getDeclContext())
-                      : nullptr;
-        bTold && Of) {
-      const auto Calls = Into.Calls.find(Of->getParent());
-      bTold = Calls != Into.Calls.end() && Calls->second.size() == 1 &&
-              !Into.UsedOtherwise.contains(Of->getParent());
+  for (bool bChanged = true; bChanged;) {
+    bChanged = false;
+    Holders.clear();
+    for (const VarDecl *Held : Order) {
+      const llvm::SmallVector<const Expr *, 1> &Made =
+          Into.MadeOf.find(Held)->second;
+      const auto *Parameter = dyn_cast<ParmVarDecl>(Held);
+      bool bTold =
+          Made.size() == 1 && Made.front() && !Otherwise.contains(Held);
+      if (const auto *Of =
+              Parameter ? dyn_cast<CXXMethodDecl>(Parameter->getDeclContext())
+                        : nullptr;
+          bTold && Of) {
+        const auto Calls = Into.Calls.find(Of->getParent());
+        bTold = Calls != Into.Calls.end() && Calls->second.size() == 1 &&
+                !Into.UsedOtherwise.contains(Of->getParent());
+      }
+      const auto Calls = Into.ErasedCalls.find(Held);
+      if (bTold && Calls != Into.ErasedCalls.end()) {
+        const CXXRecordDecl *Closure =
+            Made.front()->getType()->getAsCXXRecordDecl();
+        bTold = llvm::all_of(Calls->second, [&](const auto &Call) {
+          return SameSignature(
+              Call.first, operatorOf(Closure, Call.first->getNumArgs() - 1));
+        });
+      }
+      if (bTold)
+        Holders.push_back({Held, Made.front()});
+      else
+        for (const Expr *Object : Made)
+          if (Object)
+            bChanged |= Into.UsedOtherwise
+                            .insert(Object->getType()->getAsCXXRecordDecl())
+                            .second;
     }
-    const auto Calls = Into.ErasedCalls.find(Held);
-    if (bTold && Calls != Into.ErasedCalls.end()) {
-      const CXXRecordDecl *Closure =
-          Made.front()->getType()->getAsCXXRecordDecl();
-      bTold = llvm::all_of(Calls->second, [&](const auto &Call) {
-        return SameSignature(Call.first,
-                             operatorOf(Closure, Call.first->getNumArgs() - 1));
-      });
-    }
-    if (bTold)
-      Holders.push_back({Held, Made.front()});
-    else
-      for (const Expr *Object : Made)
-        if (Object)
-          Into.UsedOtherwise.insert(Object->getType()->getAsCXXRecordDecl());
   }
   for (const auto &[Held, Object] : Holders) {
     const CXXRecordDecl *Closure = Object->getType()->getAsCXXRecordDecl();

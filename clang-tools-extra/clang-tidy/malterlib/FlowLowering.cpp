@@ -15242,6 +15242,8 @@ llvm::SmallVector<const VarDecl *, 2> closureHolders(const LambdaExpr *Lambda,
   Add(localKeepingObject(Lambda, Context));
   if (const CallExpr *Call = resultGivenInto(Lambda, Context))
     Add(initializedLocal(Call, Context));
+  // (The analysis keeps the names by their addresses.)
+  declaredFirst(Holders, Context);
   return Holders;
 }
 
