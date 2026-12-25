@@ -1728,7 +1728,9 @@ number may be used, but nothing in the body may make a pointer of one. It
 covers that destructor's own body: the ends of the members and bases are asked as
 before, each by its own destructor. A destructor that reaches its own object
 through something else, a global that points to it, is believed: nothing in its
-body names the object.
+body names the object. So is one that gives the address of a number to a function
+that copies it into a pointer (``__builtin_memcpy(&pObject, &m_Address, 8)``):
+nothing there makes a pointer of a number.
 
 Unlinking is declared too. A parameter declared ``DMibUnlinksEntry`` (an
 intrusive list's linking functions, insert and insert after; ``EntryUnlinkingMethods``
