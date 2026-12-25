@@ -3520,10 +3520,27 @@ public:
   /// \p Place is within (withinHeldObject).
   bool leavesBeyond(unsigned Place, const CHolders &Holders) const;
   /// Whether what is held in a closure's own copy, at a place of \p Into, may
-  /// go on from there by something else than \p Instruction that the solve
-  /// doesn't follow: anything where the copy has no cells, else a call that is
-  /// given it and doesn't tell what it gives back.
+  /// go on from there by something else than \p Instruction that doesn't tell
+  /// it (R360 (c)): any use but one that puts it straight where it is judged
+  /// (putWhereJudged) or only looks at it, of any part of the copy.
   bool goesOnUntold(const CInstruction &Instruction, const CValue &Into);
+  /// Whether \p Use, a use of what a closure's own copy that is followed
+  /// (\p bCells) holds, puts it in what isn't the function's own, where it is
+  /// reported, or in \p Copies, others that the same closure \p Of has, whose
+  /// uses are asked too.
+  bool putWhereJudged(const CInstruction &Use, bool bCells,
+                      const LambdaExpr *Of,
+                      llvm::SmallVectorImpl<unsigned> &Copies);
+  /// Of each register, the instructions it is an operand of.
+  const llvm::DenseMap<unsigned, llvm::SmallVector<const CInstruction *, 1>> &
+  usersOf();
+  std::optional<
+      llvm::DenseMap<unsigned, llvm::SmallVector<const CInstruction *, 1>>>
+      UsersOf;
+  /// The places that something else than a closure's own copy is given a view
+  /// of: another name of them, by which what they hold can be read.
+  const llvm::DenseSet<unsigned> &namedElsewhere();
+  std::optional<llvm::DenseSet<unsigned>> NamedElsewhere;
   /// Of each place, once asked for: the first of the instructions that do, so
   /// many that one of them is none that another is made of.
   static constexpr unsigned UntoldAtMost = 16;
@@ -6804,25 +6821,134 @@ bool CVerification::leavesBeyond(unsigned Place,
   });
 }
 
-/// Whether \p Call can give what it is given on in a way that its declaration
-/// doesn't tell: in its result, or as bytes.
-static bool givesOnUntold(const CInstruction &Call, ASTContext &Context) {
-  const auto *Callee = dyn_cast_or_null<FunctionDecl>(Call.Declaration);
-  // (A copy that the compiler makes is followed.)
-  if (const auto *Method = dyn_cast_or_null<CXXMethodDecl>(Callee);
-      Method && !Method->isUserProvided() &&
-      (Method->isCopyAssignmentOperator() ||
-       Method->isMoveAssignmentOperator()))
+static bool onlyLooksAt(const CInstruction &Given, unsigned iOperand,
+                        const ASTContext &Context);
+
+const llvm::DenseMap<unsigned, llvm::SmallVector<const CInstruction *, 1>> &
+CVerification::usersOf() {
+  if (!UsersOf) {
+    UsersOf.emplace();
+    for (const CBlock &Block : IR.Blocks)
+      for (const CInstruction &Each : Block.Instructions) {
+        auto Add = [&](const COperand &Of) {
+          if (Of.Kind == EOperand::Register)
+            (*UsersOf)[Of.Id].push_back(&Each);
+        };
+        Add(Each.Target);
+        Add(Each.Callee);
+        llvm::for_each(Each.Operands, Add);
+      }
+  }
+  return *UsersOf;
+}
+
+const llvm::DenseSet<unsigned> &CVerification::namedElsewhere() {
+  if (NamedElsewhere)
+    return *NamedElsewhere;
+  NamedElsewhere.emplace();
+  const COtherNames &Names = otherNames();
+  for (const CBlock &Block : IR.Blocks)
+    for (const CInstruction &Each : Block.Instructions) {
+      if (Each.Op != EOp::Store ||
+          (Each.Target.Kind == EOperand::Place && closureCopyAt(Each.Target.Id)))
+        continue;
+      for (const COperand &Of : Each.Operands)
+        if (Of.Kind == EOperand::Address)
+          NamedElsewhere->insert(Of.Id);
+        else if (Of.Kind == EOperand::Register)
+          if (const auto Found = Names.Of.find(Of.Id); Found != Names.Of.end())
+            NamedElsewhere->insert(Found->second.begin(), Found->second.end());
+    }
+  return *NamedElsewhere;
+}
+
+bool CVerification::putWhereJudged(const CInstruction &Use, bool bCells,
+                                   const LambdaExpr *Of,
+                                   llvm::SmallVectorImpl<unsigned> &Copies) {
+  auto Judged = [&](const COperand &Into) {
+    if (Into.Kind != EOperand::Place)
+      return false;
+    if (const LambdaExpr *By = nullptr; closureCopyAt(Into.Id, &By)) {
+      Copies.push_back(Into.Id);
+      return By == Of;
+    }
+    switch (Solver.place(Into.Id).Root) {
+    case ERoot::Global:
+    case ERoot::ThreadLocal:
+    case ERoot::ParamReferent:
+    case ERoot::This:
+    case ERoot::Heap:
+    case ERoot::ReturnSlot:
+    case ERoot::Exception:
+      return true;
+    case ERoot::Local:
+    case ERoot::Temporary:
+    case ERoot::Captured:
+    case ERoot::StaticLiteral:
+    case ERoot::Synthetic:
+    case ERoot::MakerObject:
+      return false;
+    }
     return false;
-  if (!Callee ||
-      llvm::any_of(Callee->parameters(), [](const ParmVarDecl *Each) {
-        return Each->getType()->isVoidPointerType();
-      }))
+  };
+  const auto *Method = dyn_cast_or_null<CXXMethodDecl>(Use.Declaration);
+  switch (Use.Op) {
+  case EOp::Call:
+    for (unsigned i = 0; i < Use.Operands.size(); ++i)
+      if (onlyLooksAt(Use, i, Context))
+        return true;
+    return bCells && Method && !Method->isUserProvided() &&
+           (Method->isCopyAssignmentOperator() ||
+            Method->isMoveAssignmentOperator()) &&
+           !Use.Operands.empty() && Judged(Use.Operands[0]);
+  case EOp::Construct: {
+    const auto *Constructor = dyn_cast_or_null<CXXConstructorDecl>(Method);
+    return bCells && Constructor && !Constructor->isUserProvided() &&
+           Constructor->isCopyOrMoveConstructor() && Judged(Use.Target);
+  }
+  case EOp::Ret:
+  case EOp::Throw:
+    return bCells;
+  case EOp::Load: {
+    if (!bCells)
+      return false;
+    llvm::SmallVector<unsigned, 4> Work{Use.Result};
+    llvm::SmallDenseSet<unsigned, 8> Seen;
+    while (!Work.empty()) {
+      const unsigned Read = Work.pop_back_val();
+      if (!goingOn().contains(Read) || !Seen.insert(Read).second)
+        continue;
+      const auto Found = usersOf().find(Read);
+      if (Found == usersOf().end())
+        continue;
+      for (const CInstruction *By : Found->second)
+        switch (By->Op) {
+        case EOp::Pointer:
+        case EOp::Move:
+          Work.push_back(By->Result);
+          break;
+        case EOp::Store:
+          if (By->Operands.empty() ||
+              By->Operands[0].Kind != EOperand::Register ||
+              By->Operands[0].Id != Read || !Judged(By->Target))
+            return false;
+          break;
+        case EOp::Ret:
+        case EOp::Throw:
+          break;
+        case EOp::Call:
+          if (!onlyLooksAt(*By, 0, Context))
+            return false;
+          break;
+        default:
+          return false;
+        }
+    }
     return true;
-  const QualType Result = Callee->getReturnType().getNonReferenceType();
-  return !Result->isVoidType() && !declaresResultSources(Callee) &&
-         (Callee->getReturnType()->isReferenceType() ||
-          canReferBack(Result, Context));
+  }
+  default:
+    return false;
+  }
 }
 
 bool CVerification::goesOnUntold(const CInstruction &Instruction,
@@ -6842,23 +6968,35 @@ bool CVerification::goesOnUntold(const CInstruction &Instruction,
   for (const CTarget Target : Into.Targets) {
     if (Target.kind() != ETarget::Place)
       continue;
-    const unsigned Held = Target.id();
-    const auto [Known, bNew] = UntoldUses.try_emplace(Held);
+    const auto [Known, bNew] = UntoldUses.try_emplace(Target.id());
     if (bNew) {
-      llvm::SmallVector<unsigned, 4> Around;
-      unsigned Root = Held;
-      for (int At = static_cast<int>(Held); At >= 0;
-           At = Solver.parentOf(static_cast<unsigned>(At))) {
-        Root = static_cast<unsigned>(At);
-        // (The closure itself isn't the copy.)
-        if (closureCopyAt(Root))
-          Around.push_back(Root);
-      }
-      const bool bCells =
-          !Around.empty() && cellKindOf(Solver.placeType(Around.back()),
-                                        Types) != ECellKind::None;
       auto &Found = Known->second;
-      if (CSetAgain *Again = setAgain(Root)) {
+      llvm::SmallVector<unsigned, 4> Work{Target.id()};
+      llvm::SmallDenseSet<unsigned, 8> Asked;
+      while (!Work.empty() && Found.size() <= UntoldAtMost) {
+        const unsigned Held = Work.pop_back_val();
+        if (!Asked.insert(Held).second)
+          continue;
+        llvm::SmallVector<unsigned, 4> Around;
+        unsigned Root = Held;
+        const LambdaExpr *Of = nullptr;
+        for (int At = static_cast<int>(Held); At >= 0;
+             At = Solver.parentOf(static_cast<unsigned>(At))) {
+          Root = static_cast<unsigned>(At);
+          // (The closure itself isn't the copy.)
+          if (closureCopyAt(Root, &Of))
+            Around.push_back(Root);
+        }
+        const bool bCells =
+            !Around.empty() && cellKindOf(Solver.placeType(Around.back()),
+                                          Types) != ECellKind::None;
+        if (llvm::any_of(Around, [&](unsigned At) {
+              return namedElsewhere().contains(At);
+            }))
+          Found.push_back(nullptr);
+        CSetAgain *Again = setAgain(Root);
+        if (!Again)
+          continue;
         auto Look = [&](const auto &Uses, unsigned Place) {
           if (const auto At = Uses.find(Place); At != Uses.end())
             for (const CSetAgain::CUse &Use : At->second) {
@@ -6867,21 +7005,17 @@ bool CVerification::goesOnUntold(const CInstruction &Instruction,
               const CInstruction &Made =
                   IR.Blocks[Use.At.first].Instructions[Use.At.second];
               if (Use.Kind == CSetAgain::EUse::GoesOn &&
-                  (!bCells || (Made.Op == EOp::Call &&
-                               givesOnUntold(Made, Context))) &&
-                  !llvm::is_contained(Found, &Made))
+                  !llvm::is_contained(Found, &Made) &&
+                  !putWhereJudged(Made, bCells, Of, Work))
                 Found.push_back(&Made);
             }
         };
-        for (const unsigned At : Around)
-          Look(Again->Of, At);
-        Look(Again->Within, Held);
+        // (Of any part of the copy.)
+        if (!Around.empty()) {
+          Look(Again->Of, Around.back());
+          Look(Again->Within, Around.back());
+        }
       }
-      // (Another name of it, by which it can be read.)
-      if (!bCells && llvm::any_of(Around, [&](unsigned At) {
-            return otherNames().Kept.contains(At);
-          }))
-        Found.push_back(nullptr);
     }
     if (llvm::any_of(Known->second, [&](const CInstruction *Each) {
           return !llvm::is_contained(Own, Each);

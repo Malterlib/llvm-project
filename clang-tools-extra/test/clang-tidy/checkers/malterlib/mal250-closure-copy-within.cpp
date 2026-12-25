@@ -11,13 +11,14 @@ struct CElem { CElem *m_pParent = nullptr; int m_n = 0; };
 struct CPair { CElem m_A; CElem m_B; CElem *m_pOut = nullptr; void f_Keep(DMibKeepsArgument CElem &_E); };
 struct CReads { CElem m_A; CElem m_B; CElem *m_pOut = nullptr; ~CReads(); void f_Keep(DMibKeepsArgument CElem &_E); }; // its end reads what it holds
 struct CShare { NMib::NStorage::TCSharedPointer<CElem> m_pS; CElem m_E; };
-inline CElem *g_pEl; inline CPair g_P; bool fg_B(); void fg_UseE(CElem *_p);
+inline CElem *g_pEl; inline CPair g_P; bool fg_B(); void fg_UseE(CElem const *_p);
 template <typename tf_F> void fg_Now(DMibRunsGivenFunctionInPlace tf_F &&_f) { _f(); }
 using FFn = NMib::NFunction::TCFunction<void ()>;
 void c01() { CPair L; auto l = [L]() mutable { L.m_A.m_pParent = &L.m_B; }; l(); } // C
 void c02() { CPair L; auto l = [L]() mutable { L.m_A.m_pParent = &L.m_A; }; l(); l(); } // C to itself
 void c03(CPair &_P) { auto l = [C = _P]() mutable { C.m_A.m_pParent = &C.m_B; }; l(); } // C an init capture
-void c04() { CPair L; auto l = [L]() mutable { CElem *p = nullptr; for (int i = 0; i < 2; ++i) { auto &G = i ? L.m_A : L.m_B; G.m_pParent = p; p = &G; } }; l(); } // C by a local of the body
+void c04() { CPair L; auto l = [L]() mutable { CElem *p = nullptr; for (int i = 0; i < 2; ++i) { auto &G = i ? L.m_A : L.m_B; G.m_pParent = p; p = &G; } }; l(); } // C by a local of the body (reported: another name of the copy)
+// CHECK-MESSAGES: :[[@LINE-1]]:141: warning: the closure's own copy of 'L' ends with the closure, but what refers to it is kept here (stored where it can {{.*}}
 void c05() { CPair L; auto l = [L]() mutable { L.f_Keep(L.m_A); }; l(); } // C kept by the copy itself
 void c06() { CReads L; auto l = [L]() mutable { L.m_pOut = &L.m_B; L.f_Keep(L.m_A); }; l(); } // C its own end reads a part that is still there (known: the first is reported, since the whole, of a class that writes a destructor, is given to a call)
 // CHECK-MESSAGES: :[[@LINE-1]]:60: warning: 'L' ends with its scope, but what is kept here refers to it (given {{.*}}

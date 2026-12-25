@@ -2492,11 +2492,12 @@ rules of the checks analyse such a function as they do without this rule.
    end of that one can read it, since the order the copies end in isn't
    specified. Kept anywhere else, read out of the copy or copied with it, it is
    reported there. Where the closure itself is given to what can hold a copy of
-   it longer (a function object that is assigned, a result), or the copy to a
-   function that doesn't tell what it gives back of it, the view is reported
-   where it is put in the copy; and so is one in a copy whose members aren't
-   followed (an owner, a class that writes a destructor) that is used otherwise
-   too.
+   it longer (a function object that is assigned, a result), or the copy, a part
+   of it or a pointer read out of it to a function or a constructor, the view is
+   reported where it is put in the copy, unless that only looks at it (it takes
+   it as const, and nothing it is given or gives back can refer to anything);
+   and so is one in a copy whose members aren't followed (an owner, a class that
+   writes a destructor) that is used otherwise too.
    Of two members of one object the order they are declared in
    decides, as it does of locals: the later one ends first, and a member of a
    derived class before those of its bases. A view of a member put in a member
