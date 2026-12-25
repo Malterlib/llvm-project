@@ -3465,6 +3465,19 @@ public:
   /// heldUntilEnd of what views \p Viewed, another local, at \p Held.
   bool heldUntilLeft(unsigned Held, unsigned Viewed);
   CSetAgain::EDone doneBy(const CSetAgain::CUse &Use, unsigned Held);
+  /// What is done with what is held at a place, in the order of the code.
+  using CDoneAt = std::pair<CPosition, CSetAgain::EDone>;
+  /// Of a place, once: by the code alone, whatever the state is.
+  llvm::DenseMap<unsigned, llvm::SmallVector<CDoneAt, 4>> DoneWith;
+  size_t nDoneWith = 0;
+  const llvm::SmallVector<CDoneAt, 4> &doneWith(unsigned Held);
+  /// Whether on some way from after the instruction the check is at one of \p
+  /// Left, sorted, is reached (or, where \p bEnds, the function left) before
+  /// what is held is taken out, or after it can have gone on: by \p Next, the
+  /// first thing in the block of a position that is done with it from there.
+  bool leftBeforeTaken(
+      llvm::ArrayRef<CPosition> Left, bool bEnds,
+      llvm::function_ref<std::optional<CDoneAt>(const CPosition &)> Next);
   void solveSetAgain(CSetAgain &Again);
   std::map<unsigned, CSetAgain> SetAgain;
   /// Of KeptConstParameters' local lifetime: where what is stored into (or
@@ -12234,26 +12247,21 @@ void CVerification::solveSetAgain(CSetAgain &Again) {
   }
 }
 
-bool CVerification::heldUntilLeft(unsigned Held, unsigned Viewed) {
+const llvm::SmallVector<CVerification::CDoneAt, 4> &
+CVerification::doneWith(unsigned Held) {
   using EDone = CSetAgain::EDone;
-  const auto Found = LeftAt.find(Viewed);
+  if (const auto Known = DoneWith.find(Held); Known != DoneWith.end())
+    return Known->second;
   unsigned Root = Held;
   while (Solver.parentOf(Root) >= 0)
     Root = static_cast<unsigned>(Solver.parentOf(Root));
-  if (Found == LeftAt.end())
-    return true;
-  CSetAgain *Again = setAgain(Root);
-  llvm::SmallVector<CPosition, 4> Left(Found->second.begin(),
-                                       Found->second.end());
-  llvm::sort(Left);
-  // What is done with it, in the order of the code.
-  llvm::SmallVector<std::pair<CPosition, EDone>, 4> Uses;
+  llvm::SmallVector<CDoneAt, 4> Uses;
   auto Add = [&](const llvm::SmallVectorImpl<CSetAgain::CUse> &From) {
     for (const CSetAgain::CUse &Use : From)
       if (const EDone Done = doneBy(Use, Held); Done != EDone::Nothing)
         Uses.push_back({Use.At, Done});
   };
-  if (Again) {
+  if (const CSetAgain *Again = setAgain(Root)) {
     for (int At = static_cast<int>(Held); At >= 0;
          At = Solver.parentOf(static_cast<unsigned>(At)))
       if (const auto Each = Again->Of.find(static_cast<unsigned>(At));
@@ -12264,35 +12272,65 @@ bool CVerification::heldUntilLeft(unsigned Held, unsigned Viewed) {
   }
   // (Let go on before it is given another value by one instruction.)
   llvm::sort(Uses);
-  llvm::BitVector Seen(IR.Blocks.size());
+  // (Of many places in one object, each with what is done with the whole, not
+  // all are kept.)
+  if (nDoneWith + Uses.size() > (1u << 20)) {
+    DoneWith.clear();
+    nDoneWith = 0;
+  }
+  nDoneWith += Uses.size();
+  return DoneWith[Held] = std::move(Uses);
+}
+
+bool CVerification::leftBeforeTaken(
+    llvm::ArrayRef<CPosition> Left, bool bEnds,
+    llvm::function_ref<std::optional<CDoneAt>(const CPosition &)> Next) {
+  llvm::SmallDenseSet<unsigned, 16> Seen;
   llvm::SmallVector<CPosition, 16> Work{{CurrentBlock, CurrentIndex + 1}};
   while (!Work.empty()) {
     const CPosition From = Work.pop_back_val();
     const CBlock &Made = IR.Blocks[From.first];
-    const auto Next = llvm::lower_bound(
-        Uses, From,
-        [](const std::pair<CPosition, EDone> &Each, const CPosition &Position) {
-          return Each.first < Position;
-        });
-    const bool bUsed = Next != Uses.end() && Next->first.first == From.first;
+    const std::optional<CDoneAt> Used = Next(From);
     if (const auto Out = llvm::lower_bound(Left, From);
         Out != Left.end() && Out->first == From.first &&
-        (!bUsed || *Out <= Next->first))
+        (!Used || *Out <= Used->first))
       return true;
-    if (bUsed && Next->second == EDone::GoesOn)
+    if (Used && Used->second == CSetAgain::EDone::GoesOn)
+      return true;
+    if (!Used && bEnds && Made.Successors.empty() && leavesAtEnd(Made))
       return true;
     // (One that can throw may leave before it does.)
-    if (bUsed && (Next->first.second + 1 != Made.Instructions.size() ||
-                  Made.Instructions.back().Op != EOp::Call))
+    if (Used && (Used->first.second + 1 != Made.Instructions.size() ||
+                 Made.Instructions.back().Op != EOp::Call))
       continue;
     for (const CEdge &Edge : Made.Successors)
-      if (Edge.Block < IR.Blocks.size() && !Seen.test(Edge.Block) &&
-          (!bUsed || Edge.Kind == EEdge::Exception)) {
-        Seen.set(Edge.Block);
+      if (Edge.Block < IR.Blocks.size() &&
+          (!Used || Edge.Kind == EEdge::Exception) &&
+          Seen.insert(Edge.Block).second)
         Work.push_back({Edge.Block, 0});
-      }
   }
   return false;
+}
+
+bool CVerification::heldUntilLeft(unsigned Held, unsigned Viewed) {
+  const auto Found = LeftAt.find(Viewed);
+  if (Found == LeftAt.end())
+    return true;
+  llvm::SmallVector<CPosition, 4> Left(Found->second.begin(),
+                                       Found->second.end());
+  llvm::sort(Left);
+  const llvm::SmallVector<CDoneAt, 4> &Uses = doneWith(Held);
+  return leftBeforeTaken(
+      Left, /*bEnds=*/false,
+      [&](const CPosition &From) -> std::optional<CDoneAt> {
+        const auto Next = llvm::lower_bound(
+            Uses, From, [](const CDoneAt &Each, const CPosition &Position) {
+              return Each.first < Position;
+            });
+        if (Next == Uses.end() || Next->first.first != From.first)
+          return std::nullopt;
+        return *Next;
+      });
 }
 
 bool CVerification::heldUntilEnd(const CValue &Into, unsigned Viewed) {
