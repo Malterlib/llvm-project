@@ -3,8 +3,8 @@
 // Round 328, entries-of finding 5: the coroutine misuse of a dependent result
 // type, decided by one routine, in the function, parameter and result forms
 // (lines marked // W must warn, // C must stay clean). A coroutine by its body
-// (K12): of a template, as written; a declaration whose body isn't seen is
-// none here.
+// (K12): of a template, as written; a declaration whose body isn't seen may
+// be one by its result type, which is reported too (R355 (c)).
 #include "malterlib-actor-phase.h"
 struct CEntry { int m_Value = 0; CIntrusiveTestLink m_Link; };
 namespace NR328 { template <typename T> struct TCPool { T *f_GetFirst(); }; }
@@ -16,7 +16,8 @@ struct CMembers : CPhaseActor
 // CHECK-MESSAGES: :[[@LINE-1]]:66: warning: 'fp_CoA' is a coroutine declared to give an entry (DMibActorEntriesOf){{.*}}
 	template <typename T> DMibReturnsPart() TCFuture<T const *> fp_CoPart() { co_return nullptr; } // W
 // CHECK-MESSAGES: :[[@LINE-1]]:62: warning: 'fp_CoPart' is a coroutine declared to return a part{{.*}}
-	template <typename T> DMibReturnsPart() TCFuture<T const *> fp_DeclaredPart(); // C its body isn't seen: no coroutine here
+	template <typename T> DMibReturnsPart() TCFuture<T const *> fp_DeclaredPart(); // W its result has a promise: by its declaration it may be a coroutine, a body here or not (R355 (c))
+// CHECK-MESSAGES: :[[@LINE-1]]:62: warning: 'fp_DeclaredPart' is declared DMibReturnsPart, but what it returns is a type with a promise, so by its declaration it may be a coroutine, and{{.*}}
 	void f_Use()
 	{
 		(void)fp_CoT<TCFuture<CEntry *>>();

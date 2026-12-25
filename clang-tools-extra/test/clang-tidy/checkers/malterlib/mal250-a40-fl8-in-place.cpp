@@ -19,13 +19,14 @@ inline CRun g_Kept;
 inline CRun const *g_pKept;
 
 // B-1: a definition that is no coroutine (it returns a future made otherwise): no misuse, its body verified.
-TCFuture<int> fg_FutureResult(DMibRunsGivenFunctionInPlace CRun const &_f) { (void)_f(1); return {}; } // C
-TCFuture<int> fg_FutureResultStored(DMibRunsGivenFunctionInPlace CRun const &_f) { g_Kept = _f; return {}; } // W stored
-// CHECK-MESSAGES: :[[@LINE-1]]:93: warning: 'fg_FutureResultStored' is declared to call the callable it is given only before it return{{.*}}
-TCFuture<int> fg_FutureResultLambda(DMibRunsGivenFunctionInPlace CRun const &_f) { int i = _f(1); return [i]() -> TCFuture<int> { co_return i; }(); } // C (a coroutine lambda that doesn't capture it)
+DMibNotCoroutine TCFuture<int> fg_FutureResult(DMibRunsGivenFunctionInPlace CRun const &_f) { (void)_f(1); return {}; } // C
+DMibNotCoroutine TCFuture<int> fg_FutureResultStored(DMibRunsGivenFunctionInPlace CRun const &_f) { g_Kept = _f; return {}; } // W stored
+// CHECK-MESSAGES: :[[@LINE-1]]:110: warning: 'fg_FutureResultStored' is declared to call the callable it is given only before it returns (DMibRunsGivenFunctionInPlace), but '_f' can be k{{.*}}
+DMibNotCoroutine TCFuture<int> fg_FutureResultLambda(DMibRunsGivenFunctionInPlace CRun const &_f) { int i = _f(1); return [i]() -> TCFuture<int> { co_return i; }(); } // C (a coroutine lambda that doesn't capture it)
 TCFuture<int> fg_Coroutine(DMibRunsGivenFunctionInPlace CRun _f) { co_return _f(1); } // W (the misuse: a coroutine)
 // CHECK-MESSAGES: :[[@LINE-1]]:62: warning: '_f' is declared to be called by 'fg_Coroutine' only before it returns (DMibRunsGivenFunct{{.*}}
-TCFuture<int> fg_Declared(DMibRunsGivenFunctionInPlace CRun const &_f); // C no body seen: no coroutine here, the misuse is reported where its body is; with a future result not credited (mayBeCoroutine)
+TCFuture<int> fg_Declared(DMibRunsGivenFunctionInPlace CRun const &_f); // W its result has a promise: by its declaration it may be a coroutine, a body here or not (R355 (c))
+// CHECK-MESSAGES: :[[@LINE-1]]:68: warning: '_f' is declared DMibRunsGivenFunctionInPlace, but what 'fg_Declared' returns is a type with a promise, so by its declaration it may be a cor{{.*}}
 
 // B-3: captures by a lambda called in place, each spelling; the same not called in place.
 int fg_CaptureCopy(DMibRunsGivenFunctionInPlace CRun _f) { return [_f] { return _f(1); }(); } // C

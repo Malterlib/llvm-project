@@ -15,8 +15,9 @@ namespace NNgbMisuse
 	// On a coroutine: what its future gives crosses a suspension before the caller sees it.
 	TCFuture<CE *> fg_Coroutine(DMibNotGivenBack CKey const &_Key) { co_return &g_E; } // W
 // CHECK-MESSAGES-NEW: :[[@LINE-1]]:59: warning: '_Key' is declared not to be given back by 'fg_Coroutine' (DMibNotGivenBack), but 'fg_Coro{{.*}}
-	// A declaration whose body isn't seen is no coroutine here, reported where its body is; not credited here.
-	TCFuture<CE *> fg_CoroutineDeclared(DMibNotGivenBack CKey const &_Key); // C
+	// A declaration whose body isn't seen may be one by its result type: not credited, and that is reported (R355 (c)).
+	TCFuture<CE *> fg_CoroutineDeclared(DMibNotGivenBack CKey const &_Key); // W its result has a promise: by its declaration it may be a coroutine, a body here or not (R355 (c))
+// CHECK-MESSAGES-NEW: :[[@LINE-1]]:67: warning: '_Key' is declared DMibNotGivenBack, but what 'fg_CoroutineDeclared' returns is a type with a promise, so by its declaration it may be a coro{{.*}}
 	template <typename t_CKey> TCFuture<CE *> fg_TemplateCoroutine(DMibNotGivenBack t_CKey const &_Key) // W of the instantiation, reported once
 // CHECK-MESSAGES-NEW: :[[@LINE-1]]:96: warning: '_Key' is declared not to be given back by 'fg_TemplateCoroutine' (DMibNotGivenBack), but {{.*}}
 	{

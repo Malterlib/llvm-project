@@ -475,7 +475,9 @@ Options
    are a misuse, reported at the declaration and credited nowhere: what its
    future gives crosses a suspension, and possibly a thread, before the
    caller sees it; no ``co_return`` is verified and an awaited call gives
-   nothing by them. The annotation vouches for the result only:
+   nothing by them. On any other function whose result type has a promise they
+   are credited, and verified, only when it is declared ``DMibNotCoroutine``,
+   and reported at the declaration when it isn't. The annotation vouches for the result only:
    what the function is given is judged as for any function that stores it.
    The annotated member functions of one of :option:`ThreadLocalTemplates`
    are verified like any other (a primitive there takes a ``NOLINT``); their

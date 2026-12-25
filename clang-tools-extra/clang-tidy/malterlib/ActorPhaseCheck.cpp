@@ -170,6 +170,9 @@ static bool misplacedKind(const Decl *D, StringRef Kind) {
     return Parameter || Variable || Function;
   if (Kind == AnnotationUnverified || Kind == AnnotationReleasesOwned)
     return Parameter || Variable || Field;
+  // A function.
+  if (Kind == AnnotationNotCoroutine)
+    return Parameter || Variable || Field;
   // A member function of the result a call gives.
   if (Kind == AnnotationWaitsForCompletion)
     return Parameter || Variable || Field;
@@ -1603,6 +1606,15 @@ void ActorPhaseCheck::check(const MatchFinder::MatchResult &Result) {
              "the same")
             << Override << Overridden;
     }
+    // DMibNotCoroutine too, as a virtual call is credited by the function it
+    // names.
+    for (const CXXMethodDecl *Overridden :
+         snapshotOf(Override->overridden_methods()))
+      if (declaredNotCoroutine(Overridden) && !declaredNotCoroutine(Override))
+        diag(Override->getLocation(),
+             "%0 isn't declared to be no coroutine (DMibNotCoroutine) as %1, "
+             "which it overrides, is; declare them the same")
+            << Override << Overridden;
     // DMibNotGivenBack alike, on its parameters: a virtual call is judged by
     // the function it names.
     for (const CXXMethodDecl *Overridden :
@@ -1920,7 +1932,56 @@ void ActorPhaseCheck::check(const MatchFinder::MatchResult &Result) {
     // DMibStaticStorage is the one that applies (round 326). The one
     // routine, reported where it is written (coroutineMisuseAt, round 328).
     const FunctionDecl *Misused = coroutineMisuseAt(Function);
-    const bool Coroutine = Misused != nullptr;
+    // What isn't credited because the declaration doesn't tell that it is none.
+    const bool Uncredited =
+        !isLambdaFunction(Function) && uncreditedAsCoroutine(Function);
+    const bool Coroutine = Misused != nullptr || Uncredited;
+    // (A part that the result can't be is that misuse, whatever it is.)
+    const bool NoPart = Uncredited && !resultCanBePart(Function);
+    if (Uncredited)
+      for (const auto &[Kind, Name, Number] :
+           {std::tuple{AnnotationReturnsPart, "DMibReturnsPart", 46},
+            std::tuple{AnnotationActorEntriesOf, "DMibActorEntriesOf", 47},
+            std::tuple{AnnotationReturnsReachable, "DMibReturnsReachable", 48},
+            std::tuple{AnnotationFreshStorage, "DMibFreshStorage", 49}})
+        if (const NamedDecl *At = writtenAt(Function, std::nullopt, Kind);
+            At && !(NoPart && Kind == AnnotationReturnsPart) &&
+            Once(Written, Number))
+          diag(At->getLocation(),
+               "%0 is declared %1, but what it returns is a type with a "
+               "promise, so by its declaration it may be a coroutine, and "
+               "nothing is credited; declare it DMibNotCoroutine if it is "
+               "none, else take %1 away")
+              << diagnosticDecl(Written) << Name;
+    // DMibNotCoroutine: held to where the body is; it says nothing of a
+    // function whose result type has no promise (of a template, only one that
+    // no instantiation gives one).
+    if (Misused && declaredNotCoroutine(Function) && Once(Misused, 43)) {
+      const FunctionDecl *Defined = Misused->getDefinition();
+      diag((Defined ? Defined : Misused)->getLocation(),
+           "%0 is declared to be no coroutine (DMibNotCoroutine), but its body "
+           "is one (it has a co_await, co_yield or co_return): callers "
+           "credit what it is declared by that; take the declaration away, or "
+           "make it a function that only gives a future")
+          << diagnosticDecl(Misused);
+    } else if (writtenAnnotation(Written, AnnotationNotCoroutine)) {
+      if (statedOnlyLater(Function, AnnotationNotCoroutine)) {
+        if (Once(Written, 44))
+          diag(Written->getLocation(),
+               "%0 is declared to be no coroutine (DMibNotCoroutine) here, but "
+               "not where it is first declared, so the calls that see only "
+               "that declaration don't know it; declare it so there")
+              << diagnosticDecl(Written);
+      } else if (!promiseResult(Function) &&
+                 !Written->getReturnType()->isDependentType() &&
+                 !Written->getReturnType()->isUndeducedType() &&
+                 Once(Written, 45))
+        diag(Written->getLocation(),
+             "%0 is declared to be no coroutine (DMibNotCoroutine), but it "
+             "returns %1, for which there is no promise, so that it can't be "
+             "one: the declaration says nothing; take it away")
+            << diagnosticDecl(Written) << Written->getReturnType();
+    }
     if (Misused && !isLambdaFunction(Function))
       for (const auto &[Kind, Which] : {std::pair{AnnotationReturnsPart, 0},
                                         std::pair{AnnotationActorEntriesOf, 1}})
@@ -1957,7 +2018,7 @@ void ActorPhaseCheck::check(const MatchFinder::MatchResult &Result) {
     // set of rules for a plain declaration and an instantiation, decided on
     // what clang made (the instantiation's types), reported once at the
     // written declaration (round 361).
-    if (!isLambdaFunction(Function) && !Coroutine &&
+    if (!isLambdaFunction(Function) && (!Coroutine || NoPart) &&
         writtenAnnotation(Written, AnnotationReturnsPart)) {
       if (!Method || Method->isStatic()) {
         if (Once(Written, 7))
@@ -2107,6 +2168,42 @@ void ActorPhaseCheck::check(const MatchFinder::MatchResult &Result) {
            "container's own parameter, or declare the class "
            "DMibEntryContainer(...)")
           << Parameter << Parameter->getType() << Function;
+  // What a parameter is declared that isn't credited because the function may
+  // be a coroutine by its declaration (uncreditedAsCoroutine).
+  if (const auto *Parameter =
+          Result.Nodes.getNodeAs<ParmVarDecl>("annotatedParameter"))
+    if (const auto *Function =
+            dyn_cast<FunctionDecl>(Parameter->getDeclContext());
+        Function && uncreditedAsCoroutine(Function)) {
+      const FunctionDecl *Written = Function->getTemplateInstantiationPattern();
+      const unsigned Index = Parameter->getFunctionScopeIndex();
+      const ParmVarDecl *WrittenParameter =
+          Written && Index < Written->getNumParams()
+              ? Written->getParamDecl(Index)
+              : Parameter;
+      for (const auto &[Kind, Name, Number] :
+           {std::tuple{AnnotationReturnsPart, "DMibReturnsPart", 50},
+            std::tuple{AnnotationNotGivenBack, "DMibNotGivenBack", 51},
+            std::tuple{AnnotationReturnsReachable, "DMibReturnsReachable", 52},
+            std::tuple{AnnotationAdvancesWithin, "DMibAdvancesWithin", 53},
+            std::tuple{AnnotationResultHoldsCopyOfArgument,
+                       "DMibResultHoldsCopyOfArgument", 54}})
+        // (Of a closure's parameters only the part is credited at all. What
+        // the result can't be or hold is that misuse, below.)
+        if (const NamedDecl *At = writtenAt(Function, Index, Kind);
+            At &&
+            (!isLambdaFunction(Function) || Kind == AnnotationReturnsPart) &&
+            !(Kind == AnnotationReturnsPart && !resultCanBePart(Function)) &&
+            !(Kind == AnnotationResultHoldsCopyOfArgument &&
+              !canReferBack(Function->getReturnType(), Context)) &&
+            Once(WrittenParameter, Number))
+          diag(At->getLocation(),
+               "%0 is declared %1, but what %2 returns is a type with a "
+               "promise, so by its declaration it may be a coroutine, and "
+               "nothing is credited; declare %2 DMibNotCoroutine if it is "
+               "none, else take %1 away")
+              << At << Name << diagnosticDecl(Written ? Written : Function);
+    }
   if (const auto *Parameter =
           Result.Nodes.getNodeAs<ParmVarDecl>("annotatedParameter");
       Parameter && writtenAnnotation(Parameter, AnnotationReturnsPart))
@@ -2130,6 +2227,8 @@ void ActorPhaseCheck::check(const MatchFinder::MatchResult &Result) {
             << Parameter << Misused;
         return;
       }
+      if (uncreditedAsCoroutine(Function) && resultCanBePart(Function))
+        return;
       if (Written) {
         const QualType Type = Parameter->getType();
         // (A parameter by value whose written type names a template

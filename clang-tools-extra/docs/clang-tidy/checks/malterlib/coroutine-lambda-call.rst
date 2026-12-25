@@ -520,7 +520,11 @@ stored or returned it is reported. A closure written at an argument bound to suc
 :doc:`malterlib-actor-phase <actor-phase>`'s entries rule as a lambda called in
 place there: its captures of the caller's locals keep what they hold, unless
 something in the caller or the closure can remove from the collection the entry
-came from.
+came from. A function whose result type has a promise, a ``TCFuture``, may be a
+coroutine by its declaration, which returns at its first suspension: this
+annotation and ``DMibRunsHeldFunctionsInPlace`` are credited, and verified, of it
+only when it is declared ``DMibNotCoroutine`` (:doc:`malterlib-actor-phase
+<actor-phase>`), and reported at the parameter when it isn't.
 
 .. code-block:: c++
 

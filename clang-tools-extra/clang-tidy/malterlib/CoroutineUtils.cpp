@@ -354,14 +354,11 @@ bool coroutineByBody(const FunctionDecl *Function) {
 }
 
 bool mayBeCoroutine(const FunctionDecl *Function) {
-  if (!Function)
-    return false;
-  // By its body where one is seen (its own, or of an instantiation the
-  // pattern's); by its declaration where none is.
-  const FunctionDecl *Pattern = Function->getTemplateInstantiationPattern();
-  if (Function->getBody() || (Pattern && Pattern->getBody()))
-    return coroutineByBody(Function);
-  return promiseResult(Function);
+  return promiseResult(Function) && !declaredNotCoroutine(Function);
+}
+
+bool uncreditedAsCoroutine(const FunctionDecl *Function) {
+  return mayBeCoroutine(Function) && !coroutineByBody(Function);
 }
 
 const FunctionDecl *coroutineMisuseAt(const FunctionDecl *Function) {

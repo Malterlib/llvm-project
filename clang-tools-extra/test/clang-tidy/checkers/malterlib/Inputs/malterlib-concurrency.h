@@ -65,6 +65,8 @@
 #define DMibKeepsThis [[clang::annotate("malterlib-keeps-this")]]
 #define DMibDistinct [[clang::annotate("malterlib-distinct")]]
 #define DMibReturnsNew [[clang::annotate("malterlib-returns-new")]]
+// On a function whose result type has a promise: it is no coroutine.
+#define DMibNotCoroutine [[clang::annotate("malterlib-not-coroutine")]]
 #define DMibOwnedPart [[clang::annotate("malterlib-owned-part")]]
 // On an intrusive collection held by value: what is linked in it belongs to the object.
 #define DMibOwnsLinked [[clang::annotate("malterlib-owns-linked")]]

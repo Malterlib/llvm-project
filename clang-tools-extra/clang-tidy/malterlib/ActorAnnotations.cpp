@@ -700,6 +700,10 @@ static bool firstDeclarationFact(const FunctionDecl *Function, StringRef Kind) {
   return statedAnnotation(Function, std::nullopt, Kind) != nullptr;
 }
 
+bool declaredNotCoroutine(const FunctionDecl *Function) {
+  return firstDeclarationFact(Function, AnnotationNotCoroutine);
+}
+
 // Of what may be a coroutine (mayBeCoroutine), no result annotation
 // but DMibStaticStorage is credited (round 326).
 bool statedThreadLocalBoth(const FunctionDecl *Function) {
@@ -1340,6 +1344,28 @@ bool keepsGivenFunctionParameter(const FunctionDecl *Function,
 bool firstDeclarationParameterFact(const FunctionDecl *Function,
                                    unsigned iParameter, StringRef Kind) {
   return statedAnnotation(Function, iParameter, Kind) != nullptr;
+}
+
+const NamedDecl *writtenAt(const FunctionDecl *Function,
+                           std::optional<unsigned> iParameter, StringRef Kind) {
+  if (const FunctionDecl *Pattern = Function->getTemplateInstantiationPattern())
+    Function = Pattern;
+  const NamedDecl *Written = nullptr;
+  // (Of several, the first.)
+  for (const FunctionDecl *Each = Function->getMostRecentDecl(); Each;
+       Each = Each->getPreviousDecl()) {
+    const NamedDecl *Of = Each;
+    if (iParameter)
+      Of = *iParameter < Each->getNumParams() ? Each->getParamDecl(*iParameter)
+                                              : nullptr;
+    if (Of && llvm::any_of(Of->specific_attrs<AnnotateAttr>(),
+                           [&](const AnnotateAttr *Attribute) {
+                             return Attribute->getAnnotation() == Kind &&
+                                    !Attribute->isInherited();
+                           }))
+      Written = Of;
+  }
+  return Written;
 }
 
 bool parameterStatedOnlyLater(const FunctionDecl *Function, StringRef Kind) {

@@ -3417,7 +3417,20 @@ void ThreadLocalStorageCheck::check(const MatchFinder::MatchResult &Result) {
                "possibly a thread, before the caller sees it, so nothing is "
                "credited")
               << Misused << Name;
-      } else if (statedOnlyLater(Annotated, Kind))
+      } else if (const NamedDecl *At =
+                     !isLambdaFunction(Annotated) &&
+                             uncreditedAsCoroutine(Annotated)
+                         ? writtenAt(Annotated, std::nullopt, Kind)
+                         : nullptr)
+        // It may be one, by its declaration. (The same text of each
+        // instantiation: said once.)
+        diag(At->getLocation(),
+             "%0 is declared %1, but what it returns is a type with a promise, "
+             "so by its declaration it may be a coroutine, and nothing is "
+             "credited; declare it DMibNotCoroutine if it is none, else take "
+             "%1 away")
+            << diagnosticDecl(At) << Name;
+      else if (statedOnlyLater(Annotated, Kind))
         diag(Annotated->getLocation(),
              "%0 is declared %1 here, but not where it is first declared, so "
              "the calls that see only that declaration don't know it; "

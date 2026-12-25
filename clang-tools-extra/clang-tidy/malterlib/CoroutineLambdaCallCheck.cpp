@@ -341,6 +341,30 @@ void CoroutineLambdaCallCheck::check(const MatchFinder::MatchResult &Result) {
     // suspension; together with what keeps or runs the function's callables
     // otherwise; stated on a later declaration only. Each once, at the
     // written declaration.
+    // Of a function that may be one, by its declaration, neither is credited,
+    // nor what a container holds (uncreditedAsCoroutine), decided on an
+    // instantiation and reported where it is written. (The same text of each
+    // instantiation: said once.)
+    const bool Uncredited =
+        !isLambdaFunction(Function) && uncreditedAsCoroutine(Function);
+    if (Uncredited) {
+      const FunctionDecl *Pattern = Function->getTemplateInstantiationPattern();
+      for (const ParmVarDecl *Parameter : Function->parameters())
+        for (const auto &[Kind, Name] :
+             {std::pair{AnnotationRunsGivenFunctionInPlace,
+                        "DMibRunsGivenFunctionInPlace"},
+              std::pair{AnnotationRunsHeldFunctionsInPlace,
+                        "DMibRunsHeldFunctionsInPlace"}}) {
+          if (const NamedDecl *At =
+                  writtenAt(Function, Parameter->getFunctionScopeIndex(), Kind))
+            diag(At->getLocation(),
+                 "%0 is declared %1, but what %2 returns is a type with a "
+                 "promise, so by its declaration it may be a coroutine, and "
+                 "nothing is credited; declare %2 DMibNotCoroutine if it is "
+                 "none, else take %1 away")
+                << At << Name << diagnosticDecl(Pattern ? Pattern : Function);
+        }
+    }
     if (!isLambdaFunction(Function) && !Function->isTemplateInstantiation())
       for (const ParmVarDecl *Parameter : Function->parameters()) {
         if (!llvm::any_of(Parameter->specific_attrs<AnnotateAttr>(),
@@ -376,7 +400,7 @@ void CoroutineLambdaCallCheck::check(const MatchFinder::MatchResult &Result) {
                "(DMibKeepsGivenFunction, DMibRunsGivenFunction), which is a "
                "misuse: neither is credited; declare one")
               << Parameter << diagnosticDecl(Function);
-        else if (Function != Function->getFirstDecl() &&
+        else if (Function != Function->getFirstDecl() && !Uncredited &&
                  !runsInPlaceParameter(Function,
                                        Parameter->getFunctionScopeIndex()))
           diag(Parameter->getLocation(),
@@ -405,6 +429,7 @@ void CoroutineLambdaCallCheck::check(const MatchFinder::MatchResult &Result) {
                  "calls after it; nothing is credited")
                 << Parameter << Macro << diagnosticDecl(Function);
           else if (Function != Function->getFirstDecl() &&
+                   !(bHeld && Uncredited) &&
                    !(bHeld
                          ? runsHeldFunctionsParameter(Function, Index)
                          : givenFunctionRunsArgumentParameter(Function, Index)))

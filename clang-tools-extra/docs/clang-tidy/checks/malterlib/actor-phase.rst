@@ -440,21 +440,32 @@ misuse reported at the declaration and credited nowhere: ``DMibReturnsPart``
 <thread-local-storage>`). What a future gives crosses a suspension, and
 possibly a thread, before the caller sees it; an awaited call gives nothing
 by these annotations and no ``co_return`` is verified for them.
-``DMibStaticStorage`` on a coroutine's result is the one exception. What a
-coroutine is is decided by the body alone, never by the result type: a
-function returning a future that has no coroutine body (an accessor of a
-container of futures returning a reference to one) is no coroutine, and a
-declaration whose body isn't seen in the translation unit is none either (its
-annotations are checked where its body is), but what it is declared is not
-credited when its result type is one the language finds a promise for (it
-may be a coroutine): the result annotations above, ``DMibNotGivenBack`` and
-``DMibRunsGivenFunctionInPlace``. Where a rule asks whether a
-callee's body may run after the call returns (a view given to it), the
-question is a different one: whether the language finds a promise for its
-declared result type (a future of :option:`FutureTypes`, a class that
-declares or inherits ``promise_type``, or one a specialization of
-``std::coroutine_traits`` is declared for, partial ones included, as
-Malterlib's ``TCAsyncGenerator`` and ``TCWrapped``).
+``DMibStaticStorage`` on a coroutine's result is the one exception. That
+misuse is decided by the body alone, where it is. What is credited is decided
+by the declaration alone, whether the body is seen or not: a function whose
+declared result type is one the language finds a promise for (a future of
+:option:`FutureTypes`, a class that declares or inherits ``promise_type``, or
+one a specialization of ``std::coroutine_traits`` is declared for, partial ones
+included, as Malterlib's ``TCAsyncGenerator`` and ``TCWrapped``; not a
+reference to one) may be a coroutine, and nothing is credited of it that says
+what its result is or what it does with an argument before it returns: the
+result annotations above, ``DMibReturnsReachable``, ``DMibFreshStorage``,
+``DMibNotGivenBack``, ``DMibAdvancesWithin``, ``DMibResultHoldsCopyOfArgument``,
+``DMibRunsGivenFunctionInPlace`` and ``DMibRunsHeldFunctionsInPlace``. Each of
+them on such a function is reported where it is written, by the check that
+reports its misuse on a coroutine: it is wrong, or the function lacks
+``DMibNotCoroutine``. Where a rule asks whether a callee's body may run after the
+call returns (a view given to it), the question is the same one of the result
+type.
+
+**DMibNotCoroutine** (``[[clang::annotate("malterlib-not-coroutine")]]``; on a
+function whose result type has a promise): the function is no coroutine, it only
+gives a future, so that what it and its parameters are declared is credited.
+Its body is held to it where the function is defined: a ``co_await``,
+``co_yield`` or ``co_return`` in it is reported at the function. On a function
+whose result type has no promise it says nothing, on a later declaration only
+the callers that see the first don't know it, and an override of a function
+declared so is declared so too; each is reported.
 
 **DMibSetInConstructor** (a member that only its constructors and destructor
 change). In a constructor or the destructor of its class acting on ``this``

@@ -4,9 +4,10 @@
 // Since K12 that is its body alone, never its result type: a declaration whose
 // body isn't seen, whatever promise the language finds for its result type
 // (through std::coroutine_traits, partial or explicit, or an inherited
-// promise_type), is no coroutine for the result annotations' misuse. Whether
-// a callee's body may run after the call returns is a different question, by
-// the declared result type (promiseResult): a view of a member declared
+// promise_type), isn't said to be one. Since R355 (c) it may be one by its
+// declaration, so that the annotation isn't credited, which is reported. Whether
+// a callee's body may run after the call returns is the same question of the
+// declared result type (promiseResult): a view of a member declared
 // DMibSetInConstructor given to such a callee in a constructor leaves (lines
 // marked // W must warn, // C must stay clean).
 #include "malterlib-actor-phase.h"
@@ -25,12 +26,16 @@ namespace std
 	template <>
 	struct coroutine_traits<CWrappedLike> { using promise_type = CWrappedLike::CPromise; };
 }
-DMibReturnsThreadLocal TCAsyncGeneratorLike<CPlain *> fg_Generator(); // C its body isn't seen: no coroutine
-DMibReturnsThreadLocal CWrappedLike fg_Wrapped(); // C its body isn't seen: no coroutine
-DMibReturnsThreadLocal CInheritedLike fg_Inherited(); // C its body isn't seen: no coroutine
+DMibReturnsThreadLocal TCAsyncGeneratorLike<CPlain *> fg_Generator(); // W its result has a promise: by its declaration it may be a coroutine, a body here or not (R355 (c))
+// CHECK-MESSAGES: :[[@LINE-1]]:55: warning: 'fg_Generator' is declared DMibReturnsThreadLocal, but what it returns is a type with a promise, so by its declaration it may be a coroutine,{{.*}}
+DMibReturnsThreadLocal CWrappedLike fg_Wrapped(); // W its result has a promise: by its declaration it may be a coroutine, a body here or not (R355 (c))
+// CHECK-MESSAGES: :[[@LINE-1]]:37: warning: 'fg_Wrapped' is declared DMibReturnsThreadLocal, but what it returns is a type with a promise, so by its declaration it may be a coroutine, a{{.*}}
+DMibReturnsThreadLocal CInheritedLike fg_Inherited(); // W its result has a promise: by its declaration it may be a coroutine, a body here or not (R355 (c))
+// CHECK-MESSAGES: :[[@LINE-1]]:39: warning: 'fg_Inherited' is declared DMibReturnsThreadLocal, but what it returns is a type with a promise, so by its declaration it may be a coroutine,{{.*}}
 struct CHolder
 {
-	DMibReturnsPart() TCAsyncGeneratorLike<int const *> f_Part(); // C its body isn't seen: no coroutine
+	DMibReturnsPart() TCAsyncGeneratorLike<int const *> f_Part(); // W its result has a promise: by its declaration it may be a coroutine, a body here or not (R355 (c))
+// CHECK-MESSAGES: :[[@LINE-1]]:54: warning: 'f_Part' is declared DMibReturnsPart, but what it returns is a type with a promise, so by its declaration it may be a coroutine, and nothing {{.*}}
 };
 DMibReturnsThreadLocal CPlain *fg_NotCoroutine(); // C
 CWrappedLike fg_Later(int &_Value);

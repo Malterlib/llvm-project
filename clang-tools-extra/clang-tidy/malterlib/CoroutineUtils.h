@@ -612,11 +612,16 @@ bool promiseResult(const FunctionDecl *Function);
 bool coroutineByBody(const FunctionDecl *Function);
 
 /// Whether \p Function may be a coroutine, for what is credited by its
-/// declarations: where a body is seen, whether it is one (coroutineByBody);
-/// of a declaration alone, whether its result type has a promise
-/// (promiseResult). The misuses are reported by coroutineByBody alone, where
-/// the body is.
+/// declarations: whether its result type has a promise (promiseResult) and it
+/// isn't declared to be none (DMibNotCoroutine), whether its body is seen or
+/// not. The misuses are reported by coroutineByBody alone, where the body is.
 bool mayBeCoroutine(const FunctionDecl *Function);
+
+/// Whether \p Function isn't credited what it is declared because it may be a
+/// coroutine (mayBeCoroutine), and no body tells that it is one
+/// (coroutineByBody), which is a misuse of its own: it lacks DMibNotCoroutine,
+/// or what it is declared is wrong, and that is reported where it is written.
+bool uncreditedAsCoroutine(const FunctionDecl *Function);
 
 /// The one routine for the coroutine misuse of a result annotation: the
 /// declaration where it is written, of \p Function or of what it was

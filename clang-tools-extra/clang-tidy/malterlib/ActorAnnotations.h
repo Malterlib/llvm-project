@@ -222,6 +222,11 @@ inline constexpr llvm::StringLiteral AnnotationReleasesOwned =
 /// that expression ends, as when the result is awaited where it is made.
 inline constexpr llvm::StringLiteral AnnotationWaitsForCompletion =
     "malterlib-waits-for-completion";
+/// On a function whose result type has a promise: it is no coroutine
+/// (DMibNotCoroutine), so that what it and its parameters are declared is
+/// credited (mayBeCoroutine). Its body is held to it where it is defined.
+inline constexpr llvm::StringLiteral AnnotationNotCoroutine =
+    "malterlib-not-coroutine";
 inline constexpr llvm::StringLiteral AnnotationKeepsThis =
     "malterlib-keeps-this";
 inline constexpr llvm::StringLiteral AnnotationDistinct =
@@ -728,6 +733,12 @@ bool annotatedLambda(const LambdaExpr *Lambda, StringRef Kind);
 /// declaration don't see.
 bool parameterStatedOnlyLater(const FunctionDecl *Function, StringRef Kind);
 
+/// Where \p Kind is written on \p Function, or on its parameter \p iParameter:
+/// the declaration of it, or of what it is instantiated from, that has the
+/// annotation itself, not inherited; null when none has.
+const NamedDecl *writtenAt(const FunctionDecl *Function,
+                           std::optional<unsigned> iParameter, StringRef Kind);
+
 /// The member `DMibReturnsPart(Member)` on \p Function names, as written:
 /// none without the annotation on the function, empty for the object as a
 /// whole.
@@ -979,6 +990,10 @@ bool isErrorResult(const Expr *E);
 /// f_IsDestroyed()`: a flag, a function that returns it, or a disjunction
 /// with them.
 unsigned testedPhaseFlags(const Expr *E);
+
+/// Whether \p Function is declared to be no coroutine, where it is first
+/// declared (DMibNotCoroutine).
+bool declaredNotCoroutine(const FunctionDecl *Function);
 
 /// The phases that an `fg_OnResume` callback guards: those whose flags it
 /// tests and returns an error for, or throws for, before it can return

@@ -21,7 +21,9 @@ struct CRunner : CActor { TCFuture<int> f_Run(DMibRunsGivenFunctionInPlace CRun 
 // CHECK-MESSAGES-DEFAULT: :[[@LINE-2]]:81: warning: '_f' is declared to be called by 'f_Run' only before it returns (DMibRunsGivenFunctionInPl{{.*}}
 // A declaration whose body isn't seen is no coroutine here (reported where its body is); with a future result it isn't
 // credited (mayBeCoroutine).
-struct CRunnerDeclared : CActor { TCFuture<int> f_Run(DMibRunsGivenFunctionInPlace CRun _f); }; // C
+struct CRunnerDeclared : CActor { TCFuture<int> f_Run(DMibRunsGivenFunctionInPlace CRun _f); }; // W its result has a promise: by its declaration it may be a coroutine, a body here or not (R355 (c))
+// CHECK-MESSAGES: :[[@LINE-1]]:89: warning: '_f' is declared DMibRunsGivenFunctionInPlace, but what 'f_Run' returns is a type with a promise, so by its declaration it may be a coroutine{{.*}}
+// CHECK-MESSAGES-DEFAULT: :[[@LINE-2]]:89: warning: '_f' is declared DMibRunsGivenFunctionInPlace, but what 'f_Run' returns is a type with a promise, so by its declaration it may be a coroutine{{.*}}
 
 // The verification: every way the callable can be used in the body.
 int fg_Called(DMibRunsGivenFunctionInPlace CRun const &_f) { return _f(1) + _f(2); } // C called, twice
