@@ -2570,7 +2570,10 @@ rules of the checks analyse such a function as they do without this rule.
    Nor is one that is given another value before every way out of the function,
    an exception's and a suspension's too, when only a test, a number read
    through it or a call that just looks at it comes between: not a copy of the
-   holder or the pointer, nor another name of the holder. It is
+   holder or the pointer, nor another name of the holder. A view that is put in
+   an array or a container through a pointer that was stepped, indexed or offset
+   is reported also where the same pointer takes it out again before every way
+   out (known, a false report): which element that is at isn't told. It is
    reported where it is put there (``m_fOnChange = [&r = m_Data] { ... };``
    with ``m_fOnChange`` declared before ``m_Data``), in a member function, a
    constructor's initializer or body, a default member initializer, and

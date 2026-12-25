@@ -5767,14 +5767,18 @@ struct CPointeeIsPart {
 /// object holds it); not what another raw pointer or reference member points
 /// to, which has its own lifetime.
 static bool partOfItsRoot(const CFlowSolver &Solver, unsigned Id, size_t From,
-                          ASTContext &Context) {
+                          ASTContext &Context, bool bStepped = false) {
   for (int At = static_cast<int>(Id); At >= 0;
        At = Solver.parentOf(static_cast<unsigned>(At))) {
     const CPlace &Place = Solver.place(static_cast<unsigned>(At));
     if (Place.Path.size() <= From)
       return true;
     const CStep &Last = Place.Path.back();
-    if (Last.Kind == EStep::Any && Last.Index != 0)
+    // (A pointer that was stepped and is written through is still into the
+    // array
+    // it was into: \p bStepped.)
+    if (Last.Kind == EStep::Any && Last.Index != 0 &&
+        !(bStepped && Last.Index == 2))
       return false;
     if (Last.Kind != EStep::Deref)
       continue;
@@ -13677,7 +13681,7 @@ void CVerification::memberOrderKept(const CInstruction &Instruction,
                                   ->getParent()),
                           HolderField->getParent(), Context,
                           /*bReached=*/false))) ||
-          !partOfItsRoot(Solver, At.id(), In + 1, Context) ||
+          !partOfItsRoot(Solver, At.id(), In + 1, Context, /*bStepped=*/true) ||
           !partOfItsRoot(Solver, Target.id(), Common + 1, Context) ||
           !heldUntilEnd(Into, Target.id()))
         continue;
