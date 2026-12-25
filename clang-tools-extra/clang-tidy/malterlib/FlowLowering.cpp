@@ -676,7 +676,11 @@ private:
   std::vector<CFGElement> languageOrder(const CFGBlock &Block) const;
   /// Puts the elements of the operands \p Order of the element \p Parent
   /// in that order.
-  void reorderOperands(std::vector<CFGElement> &Elements, unsigned Parent,
+  /// Of each statement, where in a block it is an element, in order.
+  using CElementsOf =
+      llvm::DenseMap<const Stmt *, llvm::SmallVector<unsigned, 1>>;
+  void reorderOperands(std::vector<CFGElement> &Elements, CElementsOf &At,
+                       unsigned Parent,
                        llvm::ArrayRef<const Stmt *> Order) const;
   bool evaluatedIn(unsigned Ctx, const Stmt *S) const {
     for (const CEffectIndex *Index : Contexts[Ctx].Indexes)
@@ -1303,6 +1307,7 @@ void CLowering::jump(unsigned To) {
 
 std::vector<CFGElement> CLowering::languageOrder(const CFGBlock &Block) const {
   std::vector<CFGElement> Elements(Block.begin(), Block.end());
+  CElementsOf At;
   // The operands the language orders otherwise than the CFG: of a built-in
   // compound assignment, the right first (N17); of a lambda, its captures
   // in the closure's member order.
@@ -1320,7 +1325,12 @@ std::vector<CFGElement> CLowering::languageOrder(const CFGBlock &Block) const {
           Order.push_back(Init);
     if (Order.size() < 2)
       continue;
-    reorderOperands(Elements, iElement, Order);
+    // (Once for the block: it can have a closure in every statement.)
+    if (At.empty())
+      for (unsigned i = 0; i < Elements.size(); ++i)
+        if (const auto Each = Elements[i].getAs<CFGStmt>())
+          At[Each->getStmt()].push_back(i);
+    reorderOperands(Elements, At, iElement, Order);
   }
   // The loops whose end declaration is in the block.
   llvm::SmallVector<const CXXForRangeStmt *, 2> Loops;
@@ -1375,7 +1385,7 @@ std::vector<CFGElement> CLowering::languageOrder(const CFGBlock &Block) const {
 }
 
 void CLowering::reorderOperands(std::vector<CFGElement> &Elements,
-                                unsigned Parent,
+                                CElementsOf &At, unsigned Parent,
                                 llvm::ArrayRef<const Stmt *> Order) const {
   // The elements before the parent that are of each operand, put in the
   // language's order in the positions they had; only when no operand has a
@@ -1397,23 +1407,35 @@ void CLowering::reorderOperands(std::vector<CFGElement> &Elements,
     }
     Under.push_back(std::move(Found));
   }
-  llvm::SmallVector<unsigned, 8> Positions;
-  llvm::SmallVector<llvm::SmallVector<CFGElement, 4>, 4> Groups(Order.size());
-  for (unsigned iElement = 0; iElement < Parent; ++iElement) {
-    const auto Statement = Elements[iElement].getAs<CFGStmt>();
-    if (!Statement)
-      continue;
-    for (unsigned iOperand = 0; iOperand < Order.size(); ++iOperand)
-      if (Under[iOperand].contains(Statement->getStmt())) {
-        Positions.push_back(iElement);
-        Groups[iOperand].push_back(Elements[iElement]);
-        break;
-      }
+  // (Each of the first operand it is of.)
+  llvm::DenseSet<unsigned> Taken;
+  llvm::SmallVector<unsigned, 8> Positions, From;
+  for (const llvm::DenseSet<const Stmt *> &Operand : Under) {
+    const size_t nBefore = From.size();
+    for (const Stmt *Each : Operand)
+      if (const auto Found = At.find(Each); Found != At.end())
+        for (const unsigned Position : Found->second)
+          if (Position < Parent && Taken.insert(Position).second)
+            From.push_back(Position);
+    std::sort(From.begin() + nBefore, From.end());
   }
-  unsigned iPosition = 0;
-  for (const auto &Group : Groups)
-    for (const CFGElement &Element : Group)
-      Elements[Positions[iPosition++]] = Element;
+  Positions = From;
+  llvm::sort(Positions);
+  if (Positions == From)
+    return;
+  llvm::SmallVector<CFGElement, 8> Moved;
+  for (const unsigned Each : From)
+    Moved.push_back(Elements[Each]);
+  for (unsigned i = 0; i < Positions.size(); ++i)
+    Elements[Positions[i]] = Moved[i];
+  // (One that is an element again after the parent stays there.)
+  for (const CFGElement &Each : Moved)
+    llvm::erase_if(At[Each.castAs<CFGStmt>().getStmt()],
+                   [&](unsigned Position) { return Taken.contains(Position); });
+  for (unsigned i = 0; i < Positions.size(); ++i) {
+    auto &Of = At[Moved[i].castAs<CFGStmt>().getStmt()];
+    Of.insert(llvm::upper_bound(Of, Positions[i]), Positions[i]);
+  }
 }
 
 /// The parent of a node: of one a template's instantiation shares with its
@@ -2316,7 +2338,10 @@ void CLowering::lowerGraph(const CFG &Graph, unsigned Ctx, unsigned ExitTo,
   for (const CFGBlock *Block : llvm::reverse(Graph))
     if (Block && !Ordered[Block->getBlockID()])
       Add(Block);
-  IR.Blocks.reserve(IR.Blocks.size() + Order.size());
+  // (By doubling: also for the graph of each closure that is lowered in place.)
+  if (const size_t nBlocks = IR.Blocks.size() + Order.size();
+      nBlocks > IR.Blocks.capacity())
+    IR.Blocks.reserve(std::max(nBlocks, 2 * IR.Blocks.capacity()));
   for (const CFGBlock *Block : Order) {
     if (Block == &Graph.getExit())
       StartOf[Block->getBlockID()] = ExitTo;
@@ -9153,6 +9178,32 @@ void CLowering::chains() {
       FlowMust(DispatchOf(Site), Carried);
     }
   }
+  // The frame's own places that hold an object, locals and temporaries, in the
+  // order an `unwound` names them in, by their text; and of each object its
+  // place there, ~0u of none. Once, for the first: every way out of a function
+  // names all that are alive there.
+  std::vector<unsigned> Unwinds;
+  std::vector<unsigned> UnwindOf;
+  auto IndexUnwinds = [&] {
+    UnwindOf.assign(nObjects, ~0u);
+    std::vector<std::pair<std::string, unsigned>> Texts;
+    llvm::DenseMap<unsigned, unsigned> At;
+    for (const CObjectInfo &Info : Objects) {
+      const CPlace &Place = IR.Places[Info.Place];
+      if (Place.Path.empty() &&
+          (Place.Root == ERoot::Local || Place.Root == ERoot::Temporary) &&
+          At.try_emplace(Info.Place, 0u).second)
+        Texts.push_back({placeText(IR, Info.Place), Info.Place});
+    }
+    llvm::sort(Texts);
+    for (const auto &Each : Texts) {
+      At[Each.second] = Unwinds.size();
+      Unwinds.push_back(Each.second);
+    }
+    for (unsigned Object = 0; Object < nObjects; ++Object)
+      if (const auto Found = At.find(Objects[Object].Place); Found != At.end())
+        UnwindOf[Object] = Found->second;
+  };
   // Each landing (LOWERING.md §5.6): of an exception's way, ONE `unwound`
   // of the frame places whose scopes the way leaves, which hold no object
   // any more; no destructor, deallocation or cleanup is stated there. Of a
@@ -9199,22 +9250,19 @@ void CLowering::chains() {
                  destructorOf(Objects[Object].Type), !Sure.test(Object));
       flushEnds(/*bEdges=*/false, /*Kind=*/1);
     } else {
-      // The frame's own places: locals and temporaries.
-      llvm::SmallVector<std::pair<std::string, unsigned>, 8> Unwound;
-      for (unsigned Object : Alive.set_bits()) {
-        const CPlace &Place = IR.Places[Objects[Object].Place];
-        if (Ends(Site, Object) && Place.Path.empty() &&
-            (Place.Root == ERoot::Local || Place.Root == ERoot::Temporary))
-          Unwound.push_back(
-              {placeText(IR, Objects[Object].Place), Objects[Object].Place});
-      }
-      if (!Unwound.empty()) {
-        // (The objects of two copies of a local's code are of one place.)
-        llvm::sort(Unwound);
-        Unwound.erase(llvm::unique(Unwound), Unwound.end());
+      // The frame's own places: locals and temporaries. (The objects of two
+      // copies of a local's code are of one place.)
+      if (UnwindOf.empty() && nObjects)
+        IndexUnwinds();
+      llvm::BitVector Unwound(Unwinds.size());
+      for (unsigned Object : Alive.set_bits())
+        if (UnwindOf[Object] != ~0u && Ends(Site, Object))
+          Unwound.set(UnwindOf[Object]);
+      if (Unwound.any()) {
         CInstruction &Made = emit(EOp::Unwound, Site.Context, Site.Source);
-        for (const auto &Each : Unwound)
-          Made.Operands.push_back({EOperand::Place, Each.second});
+        Made.Operands.reserve(Unwound.count());
+        for (const unsigned Each : Unwound.set_bits())
+          Made.Operands.push_back({EOperand::Place, Unwinds[Each]});
       }
     }
     endWith({{Target, EEdge::Normal}});
