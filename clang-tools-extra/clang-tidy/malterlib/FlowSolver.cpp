@@ -319,6 +319,29 @@ public:
   /// What each object keeps by a parameter declared DMibKeepsArgument of a
   /// constructor or member function called on it (CFlowSolver::keptBy).
   llvm::DenseMap<unsigned, CValue> KeptBy;
+  /// The objects of KeptBy that are parts of each object, held in it by value:
+  /// up to PartDepth steps in, no pointer or reference on the way.
+  llvm::DenseMap<unsigned, llvm::SmallVector<unsigned, 1>> KeptByParts;
+  static constexpr unsigned PartDepth = 8;
+  /// The entry of KeptBy of the object \p Id, for something it keeps to be
+  /// added.
+  CValue &keptOf(unsigned Id) {
+    const auto [It, bNew] = KeptBy.try_emplace(Id);
+    if (bNew) {
+      // (Up to a root: another one can have a higher number.)
+      int At = static_cast<int>(Id);
+      for (unsigned nSteps = 0; nSteps < PartDepth; ++nSteps) {
+        const CPlace &Place = Places[static_cast<unsigned>(At)].Place;
+        if (Place.Path.empty() || Place.Path.back().Kind == EStep::Deref)
+          break;
+        At = Places[static_cast<unsigned>(At)].Parent;
+        if (At < 0)
+          break;
+        KeptByParts[static_cast<unsigned>(At)].push_back(Id);
+      }
+    }
+    return It->second;
+  }
   /// The members stored into in objects that have no cells: what such an object
   /// holds, KeptBy doesn't tell.
   llvm::DenseSet<const Decl *> StoredInMemory;
@@ -339,33 +362,27 @@ public:
     llvm::SmallVector<std::pair<llvm::SmallVector<CStep, 2>, CValue>, 2> Parts;
     for (const CTarget Target : From.Targets)
       if (Target.kind() == ETarget::Place)
-        for (const auto &[Id, Designated] : KeptBy) {
-          llvm::SmallVector<CStep, 2> Steps;
-          int At = static_cast<int>(Id);
-          // (Up to a root: another one can have a higher number.)
-          for (; At > static_cast<int>(Target.id()) && Steps.size() < 8 &&
-                 !Places[static_cast<unsigned>(At)].Place.Path.empty();
-               At = Places[static_cast<unsigned>(At)].Parent)
-            Steps.push_back(
-                Places[static_cast<unsigned>(At)].Place.Path.back());
-          if (At == static_cast<int>(Target.id()) && !Steps.empty() &&
-              llvm::none_of(Steps, [](const CStep &Each) {
-                return Each.Kind == EStep::Deref;
-              }))
-            Parts.push_back({Steps, Designated});
-        }
+        if (const auto Under = KeptByParts.find(Target.id());
+            Under != KeptByParts.end())
+          for (const unsigned Id : Under->second) {
+            llvm::SmallVector<CStep, 2> Steps;
+            for (unsigned At = Id; At != Target.id();
+                 At = static_cast<unsigned>(Places[At].Parent))
+              Steps.push_back(Places[At].Place.Path.back());
+            Parts.push_back({std::move(Steps), KeptBy.find(Id)->second});
+          }
     for (const auto &[Steps, Designated] : Parts)
       for (const CTarget Target : Into.Targets)
         if (Target.kind() == ETarget::Place) {
           unsigned Part = Target.id();
           for (const CStep &Step : llvm::reverse(Steps))
             Part = stepPlace(Part, Step);
-          KeptBy[Part].join(Designated);
+          keptOf(Part).join(Designated);
         }
     if (!Kept.Targets.empty())
       for (const CTarget Target : Into.Targets)
         if (Target.kind() == ETarget::Place)
-          KeptBy[Target.id()].join(Kept);
+          keptOf(Target.id()).join(Kept);
   }
   bool bReplaying = false;
   unsigned CurrentSite = 0;
@@ -2215,7 +2232,7 @@ void CFlowSolver::CImpl::call(CState &S, const FunctionDecl *Callee,
           Kept.join(Type->isReferenceType() ? load(S, Given) : Given);
         for (const CTarget Target : Object->Targets)
           if (Target.kind() == ETarget::Place)
-            KeptBy[Target.id()].join(Kept);
+            keptOf(Target.id()).join(Kept);
       }
     // A copy or move the compiler makes: what the copied object designates.
     if (Object && copiesDesignations(Callee) && Offset < Arguments.size())
@@ -2236,7 +2253,7 @@ void CFlowSolver::CImpl::call(CState &S, const FunctionDecl *Callee,
         if (resultDesignatesParameter(Callee, i))
           for (const CTarget Target : ResultObject->Targets)
             if (Target.kind() == ETarget::Place)
-              KeptBy[Target.id()].join(Arguments[i + First]);
+              keptOf(Target.id()).join(Arguments[i + First]);
     // Of a parameter declared DMibResultHoldsCopyOfArgument, what the argument
     // holds.
     if (Form == ECallForm::Call && ResultObject)
@@ -2247,7 +2264,7 @@ void CFlowSolver::CImpl::call(CState &S, const FunctionDecl *Callee,
                                              Callee->getParamDecl(i)->getType());
           for (const CTarget Target : ResultObject->Targets)
             if (Target.kind() == ETarget::Place)
-              KeptBy[Target.id()].join(Held);
+              keptOf(Target.id()).join(Held);
         }
     // Of the object form, the object it is called on.
     if (Form == ECallForm::Call && ResultObject && First == 1 &&
@@ -2256,7 +2273,7 @@ void CFlowSolver::CImpl::call(CState &S, const FunctionDecl *Callee,
         !Callee->getReturnType()->isPointerType())
       for (const CTarget Target : ResultObject->Targets)
         if (Target.kind() == ETarget::Place)
-          KeptBy[Target.id()].join(Arguments[0]);
+          keptOf(Target.id()).join(Arguments[0]);
   }
   CValue Result;
   // What a callee's body converts of what it is given: this root's own
@@ -3105,7 +3122,7 @@ void CFlowSolver::CImpl::transfer(CState &S, unsigned Block, unsigned Index) {
         if (const CXXRecordDecl *Class =
                 Type.isNull() ? nullptr : Type->getAsCXXRecordDecl();
             Class && Class->isLambda())
-          KeptBy[static_cast<unsigned>(Closure)].join(Value);
+          keptOf(static_cast<unsigned>(Closure)).join(Value);
       }
     break;
   }

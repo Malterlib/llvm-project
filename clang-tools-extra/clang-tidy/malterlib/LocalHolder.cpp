@@ -1300,6 +1300,11 @@ struct CHolderWalk {
           return Each->getType()->isPointerType() || variableStays(Each, What);
         });
       }
+      // (Into what isn't told to be a local: that rests on nothing that this
+      // walk found, and is a way out of a result's local for all that it is
+      // given, LeavesOfResult.)
+      if (Holds == EHolds::OfResult)
+        bConditional = bOuterConditional;
     }
     // (A pointer variable too, given another address.)
     const VarDecl *Local = objectNamedBy(Into, Context);
