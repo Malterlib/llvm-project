@@ -935,9 +935,11 @@ static bool slotPartType(QualType Type, const ASTContext &Context) {
 bool returnsPartSlotMisuse(QualType Slot, const FunctionDecl *Function) {
   // What a slot points to is never a part of it: the result's referent must
   // be the slot type itself or something the slot holds by value (round
-  // 336, generalizing round 329's reference to a pointer).
+  // 336, generalizing round 329's reference to a pointer). (Only of a raw
+  // pointer, below: whether a class is a slot, slotPartType, isn't asked. This
+  // is asked at every call.)
   if (!Function || Slot.isNull() || Slot->isDependentType() ||
-      !slotPartType(Slot, Function->getASTContext()))
+      !Slot.getCanonicalType()->isPointerType())
     return false;
   const QualType Result = Function->getReturnType();
   if (Result->isDependentType())
@@ -951,9 +953,8 @@ bool returnsPartSlotMisuse(QualType Slot, const FunctionDecl *Function) {
   // A reference or pointer result: of a raw pointer slot, unless the slot
   // itself, what is loaded from it; of a slot of class type, both readings
   // (partResultKind, round 347), no misuse.
-  return Slot.getCanonicalType()->isPointerType() &&
-         Slot.getCanonicalType().getUnqualifiedType() !=
-             Result->getPointeeType().getCanonicalType().getUnqualifiedType();
+  return Slot.getCanonicalType().getUnqualifiedType() !=
+         Result->getPointeeType().getCanonicalType().getUnqualifiedType();
 }
 
 /// The type of the part \p Function names: of the parameter \p iParameter
