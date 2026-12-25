@@ -29,6 +29,7 @@
 #include "ParameterNamingCheck.h"
 #include "ParameterOwnershipCheck.h"
 #include "RunsToCompletionCheck.h"
+#include "SelfMoveCheck.h"
 #include "StructNotClassCheck.h"
 #include "ThreadLocalStorageCheck.h"
 #include "TypeNamingCheck.h"
@@ -81,6 +82,7 @@ public:
         "malterlib-parameter-ownership");
     CheckFactories.registerCheck<RunsToCompletionCheck>(
         "malterlib-runs-to-completion");
+    CheckFactories.registerCheck<SelfMoveCheck>("malterlib-self-move");
     CheckFactories.registerCheck<StructNotClassCheck>(
         "malterlib-struct-not-class");
     CheckFactories.registerCheck<ThreadLocalStorageCheck>(

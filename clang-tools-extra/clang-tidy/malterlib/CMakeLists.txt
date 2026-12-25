@@ -58,6 +58,7 @@ add_clang_library(clangTidyMalterlibModule STATIC
   ParameterOwnershipCheck.cpp
   RunsToCompletion.cpp
   RunsToCompletionCheck.cpp
+  SelfMoveCheck.cpp
   StackSegments.cpp
   StorageModel.cpp
   StructNotClassCheck.cpp

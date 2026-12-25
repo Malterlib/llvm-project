@@ -282,6 +282,7 @@ Clang-Tidy Checks
    :doc:`malterlib-parameter-naming <malterlib/parameter-naming>`,
    :doc:`malterlib-parameter-ownership <malterlib/parameter-ownership>`,
    :doc:`malterlib-runs-to-completion <malterlib/runs-to-completion>`,
+   :doc:`malterlib-self-move <malterlib/self-move>`,
    :doc:`malterlib-struct-not-class <malterlib/struct-not-class>`, "Yes"
    :doc:`malterlib-thread-local-storage <malterlib/thread-local-storage>`,
    :doc:`malterlib-type-naming <malterlib/type-naming>`,

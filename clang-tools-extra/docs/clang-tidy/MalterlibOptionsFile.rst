@@ -342,6 +342,7 @@ names:
   ``LowerCaseTypes`` and ``MinimumNameLength``, of
   ``malterlib-type-naming``; ``DeclarationFileExtensions`` and
   ``OutOfClassFileExtensions``, of ``malterlib-header-declarations-only``;
+  ``ValueHolderTypes`` and ``SourceFirstTypes``, of ``malterlib-self-move``;
   ``WorkLimit``, of every check: each check's documentation tells what they
   are.
 - ``DebugExclusions`` (``malterlib-actor-phase``,

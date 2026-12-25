@@ -81,6 +81,8 @@ constexpr COptionsFileKey OptionsFileKeys[] = {
      "thread-local-storage;coroutine-thread-local-reference"},
     {"ScopeExitHelpers",
      "thread-local-storage;coroutine-thread-local-reference"},
+    {"ValueHolderTypes", "self-move"},
+    {"SourceFirstTypes", "self-move"},
     {"SmartPointerTypes", "conceptual-prefix"},
     {"SmartPointerHandleTypes", "conceptual-prefix"},
     {"FunctionObjectTypes", "conceptual-prefix"},
