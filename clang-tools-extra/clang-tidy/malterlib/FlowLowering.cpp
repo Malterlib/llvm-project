@@ -497,6 +497,21 @@ private:
     unsigned Instance = 0;
     bool bTerminates = false;
   };
+  /// Where \p S begins (Stmt::getBeginLoc): of a chain of calls each begins where the
+  /// first does, which each would go down to.
+  SourceLocation beginOf(const Stmt *S) const;
+  mutable llvm::DenseMap<const Stmt *, SourceLocation> Begins;
+  /// The `try`s whose blocks \p S is in, innermost first, also through the
+  /// statements the contexts it is in are evaluated for. Of each statement on the way
+  /// up from one that was asked, which of TriesAround.
+  llvm::ArrayRef<const Stmt *> triesOf(const Stmt *S) const;
+  mutable std::deque<llvm::SmallVector<const Stmt *, 2>> TriesAround;
+  mutable llvm::DenseMap<const Stmt *, unsigned> TriesAroundOf;
+  /// Of a statement in a context, the next above it, up its uses, that is an operand
+  /// in no order with others, or the last (sequencing). Until something is indexed.
+  llvm::DenseMap<std::pair<unsigned, const Stmt *>,
+                 std::pair<unsigned, const Stmt *>>
+      UsesAbove;
   CRoute routeOf(unsigned Ctx, const Stmt *Source,
                  const Stmt *Past = nullptr) const;
   SourceLocation anchorOf(unsigned Ctx, const Stmt *S) const;
@@ -1049,6 +1064,8 @@ unsigned CLowering::context(EContext Kind, const Stmt *Anchor,
 }
 
 void CLowering::index(unsigned Ctx, const Stmt *Subtree) {
+  // (What is above a statement can be told now where it wasn't.)
+  UsesAbove.clear();
   if (!Subtree)
     return;
   const CEffectIndex *Index = nullptr;
@@ -1241,21 +1258,40 @@ void CLowering::sequencing(unsigned Ctx, const Stmt *Source,
                            CInstruction &Made) {
   // Up the uses from the instruction's statement, through the contexts it is
   // evaluated in (an inlined lambda's call, a splice's use).
+  // (Those that say nothing are gone past once: each instruction of a chain of calls
+  // would go up all of it.)
+  llvm::SmallVector<std::pair<unsigned, const Stmt *>, 8> Path;
+  const auto Reached = [&](unsigned In, const Stmt *At) {
+    for (const auto &Each : Path)
+      UsesAbove.try_emplace(Each, std::make_pair(In, At));
+    Path.clear();
+  };
   const Stmt *At = Source;
   for (unsigned In = Ctx; At;) {
+    if (const auto Known = UsesAbove.find({In, At}); Known != UsesAbove.end()) {
+      const auto [AboveIn, Above] = Known->second;
+      Reached(AboveIn, Above);
+      In = AboveIn;
+      At = Above;
+    }
     const CEffectIndex::CUse *Use = useOf(In, At);
     if (!Use || !Use->Parent) {
-      if (!In || Contexts[In].Kind == EContext::Root)
+      if (!In || Contexts[In].Kind == EContext::Root) {
+        Reached(In, At);
         break;
+      }
+      Path.push_back({In, At});
       At = Contexts[In].Anchor;
       In = Contexts[In].Parent;
       continue;
     }
     if (const int Operand = unsequencedOperand(Use->Parent, At); Operand >= 0) {
+      Reached(In, At);
       const auto [It, bNew] = Groups.try_emplace(
           {In, Use->Parent}, static_cast<unsigned>(Groups.size() + 1));
       Made.Unsequenced.push_back({It->second, static_cast<unsigned>(Operand)});
-    }
+    } else
+      Path.push_back({In, At});
     At = Use->Parent;
   }
 }
@@ -1977,19 +2013,29 @@ bool annotatedDeclaration(const Decl *Declared) {
 
 } // namespace
 
-/// The `try`s whose blocks \p S is in, innermost first, also through the
-/// statements the contexts it is in are evaluated for.
-static llvm::SmallVector<const Stmt *, 2> triesOf(const Stmt *S,
-                                                  ASTContext &Context) {
-  llvm::SmallVector<const Stmt *, 2> Tries;
+llvm::ArrayRef<const Stmt *> CLowering::triesOf(const Stmt *S) const {
   if (!S)
-    return Tries;
+    return {};
   // The parents as the AST has them, implicit nodes included, whatever the
   // check's traversal is.
   TraversalKindScope AsIs(Context, TK_AsIs);
+  // Up to one that is known: each statement on the way, and the `try` that what is
+  // above it is in the block of, or null.
+  llvm::SmallVector<std::pair<const Stmt *, const Stmt *>, 8> Path;
+  if (TriesAround.empty())
+    TriesAround.emplace_back();
+  unsigned Of = 0;
   DynTypedNode Node = DynTypedNode::create(*S);
   const Stmt *Child = S;
   while (true) {
+    if (Path.empty() || Path.back().first != Child) {
+      if (const auto Known = TriesAroundOf.find(Child);
+          Known != TriesAroundOf.end()) {
+        Of = Known->second;
+        break;
+      }
+      Path.push_back({Child, nullptr});
+    }
     const auto Parents = parentsOf(Context, Node);
     if (Parents.empty())
       break;
@@ -2002,19 +2048,28 @@ static llvm::SmallVector<const Stmt *, 2> triesOf(const Stmt *S,
     }
     if (const auto *Try = dyn_cast<CXXTryStmt>(Parent);
         Try && Child == Try->getTryBlock())
-      Tries.push_back(Try);
+      Path.back().second = Try;
     // An `@try`: from its body, its dispatch; from a handler
     // of one with an `@finally`, that `@finally`, which runs on the way out
     // and throws on (LOWERING.md §5.14).
     if (const auto *Try = dyn_cast<ObjCAtTryStmt>(Parent)) {
       if (Child == Try->getTryBody())
-        Tries.push_back(Try);
+        Path.back().second = Try;
       else if (isa<ObjCAtCatchStmt>(Child) && Try->getFinallyStmt())
-        Tries.push_back(Try->getFinallyStmt());
+        Path.back().second = Try->getFinallyStmt();
     }
     Child = Parent;
   }
-  return Tries;
+  for (const auto &[Each, Try] : llvm::reverse(Path)) {
+    if (Try) {
+      llvm::SmallVector<const Stmt *, 2> Tries{Try};
+      Tries.append(TriesAround[Of].begin(), TriesAround[Of].end());
+      Of = TriesAround.size();
+      TriesAround.push_back(std::move(Tries));
+    }
+    TriesAroundOf.try_emplace(Each, Of);
+  }
+  return TriesAround[Of];
 }
 
 /// The statement whose CFG element ends the full expression \p At: past
@@ -2193,7 +2248,7 @@ CLowering::triesAt(unsigned Ctx, const Stmt *Source) {
   llvm::SmallVector<const Stmt *, 2> Tries;
   const Stmt *From = Source;
   for (unsigned At = Ctx;;) {
-    for (const Stmt *Each : triesOf(From, Context))
+    for (const Stmt *Each : triesOf(From))
       if (!llvm::is_contained(Tries, Each))
         Tries.push_back(Each);
     if (At == 0)
@@ -2217,7 +2272,7 @@ CLowering::CRoute CLowering::routeOf(unsigned Ctx, const Stmt *Source,
   CRoute Route;
   const Stmt *From = Source;
   for (unsigned At = Ctx;;) {
-    for (const Stmt *Each : triesOf(From, Context))
+    for (const Stmt *Each : triesOf(From))
       if (Each == Past)
         continue;
       else if (const auto It = enclosingEntry(Dispatches, At, Each);
@@ -2270,6 +2325,39 @@ void CLowering::throwing(unsigned Ctx, const Stmt *Source) {
   Current = Next;
 }
 
+SourceLocation CLowering::beginOf(const Stmt *S) const {
+  llvm::SmallVector<const Stmt *, 8> Path;
+  SourceLocation Begin;
+  for (const Stmt *At = S; At;) {
+    if (const auto Known = Begins.find(At); Known != Begins.end()) {
+      Begin = Known->second;
+      break;
+    }
+    // (What begins where another does: that, the next.)
+    const Stmt *Next = nullptr;
+    if (At->getStmtClass() == Stmt::CXXMemberCallExprClass)
+      Next = dyn_cast<MemberExpr>(cast<CXXMemberCallExpr>(At)->getCallee());
+    else if (const auto *Member = dyn_cast<MemberExpr>(At))
+      Next = Member->isImplicitAccess() ? nullptr : Member->getBase();
+    else if (const auto *Cast = dyn_cast<ImplicitCastExpr>(At))
+      Next = Cast->getSubExpr();
+    else if (At->getStmtClass() == Stmt::BinaryOperatorClass)
+      Next = cast<BinaryOperator>(At)->getLHS();
+    if (!Next) {
+      Begin = At->getBeginLoc();
+      break;
+    }
+    Path.push_back(At);
+    At = Next;
+  }
+  // (Without a place there: as it tells itself.)
+  if (Begin.isInvalid())
+    return S->getBeginLoc();
+  for (const Stmt *Each : Path)
+    Begins.try_emplace(Each, Begin);
+  return Begin;
+}
+
 SourceLocation CLowering::anchorOf(unsigned Ctx, const Stmt *S) const {
   // A default's evaluation is reported where it is used.
   for (unsigned At = Ctx; At; At = Contexts[At].Parent)
@@ -2284,8 +2372,8 @@ SourceLocation CLowering::anchorOf(unsigned Ctx, const Stmt *S) const {
       if (Used.isValid())
         return Used;
     }
-  if (S && S->getBeginLoc().isValid())
-    return S->getBeginLoc();
+  if (S && beginOf(S).isValid())
+    return beginOf(S);
   // What has no location (a value-initialization in braces): what uses it
   // (the braces), else the element being lowered, the nearest enclosing
   // statement that has one.
@@ -2293,12 +2381,12 @@ SourceLocation CLowering::anchorOf(unsigned Ctx, const Stmt *S) const {
     const CEffectIndex::CUse *Use = useOf(Ctx, At);
     if (!Use || !Use->Parent)
       break;
-    if (Use->Parent->getBeginLoc().isValid())
-      return Use->Parent->getBeginLoc();
+    if (beginOf(Use->Parent).isValid())
+      return beginOf(Use->Parent);
     At = Use->Parent;
   }
-  if (CurrentElement && CurrentElement->getBeginLoc().isValid())
-    return CurrentElement->getBeginLoc();
+  if (CurrentElement && beginOf(CurrentElement).isValid())
+    return beginOf(CurrentElement);
   for (unsigned At = Ctx; At; At = Contexts[At].Parent)
     if (Contexts[At].Anchor && Contexts[At].Anchor->getBeginLoc().isValid())
       return Contexts[At].Anchor->getBeginLoc();
@@ -2598,7 +2686,7 @@ void CLowering::lowerGraph(const CFG &Graph, unsigned Ctx, unsigned ExitTo,
         if (!evaluatedIn(Ctx, S))
           break;
         const Stmt *const Enclosing = CurrentElement;
-        if (S->getBeginLoc().isValid())
+        if (beginOf(S).isValid())
           CurrentElement = S;
         lowerElement(Ctx, S);
         CurrentElement = Enclosing;

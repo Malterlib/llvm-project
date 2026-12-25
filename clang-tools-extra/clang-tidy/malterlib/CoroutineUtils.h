@@ -1792,6 +1792,11 @@ bool givesItsObject(const CXXMethodDecl *Method);
 std::optional<CObjectRelation> returnedRelation(const CXXMethodDecl *Method,
                                                 ASTContext *Context);
 
+/// What objectRelation told of the expressions of one body, for one question of which
+/// object: answers that rested on no open question and not on the budget.
+struct CObjectRelations {
+  llvm::DenseMap<const Expr *, CObjectRelation> Told;
+};
 /// What \p E is relative to the object, what \p IsObject is true of, like
 /// `this`, a parameter or the object of an actor: one classifier, a switch
 /// over every class of expression, that tells the receiver of a call, what is
@@ -1801,7 +1806,8 @@ std::optional<CObjectRelation> returnedRelation(const CXXMethodDecl *Method,
 /// in copies and changes isn't followed.
 CObjectRelation objectRelation(const Expr *E,
                                llvm::function_ref<bool(const Expr *)> IsObject,
-                               ASTContext *Context);
+                               ASTContext *Context,
+                               CObjectRelations *Shared = nullptr);
 
 /// Whether \p Method is named as one of \p Patterns (matchesNamePattern), or
 /// is one whose body calls such a member function of its object, `this` or

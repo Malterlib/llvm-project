@@ -3042,6 +3042,10 @@ private:
     explicit operator bool() const { return Declared; }
   };
   CCollection collectionOf(const COperand &Operand);
+  CCollection collectionOfOnce(const COperand &Operand);
+  /// What collectionOf answered of each register: by the instructions alone, which don't
+  /// change. A chain of calls asks of each what all before it give.
+  llvm::DenseMap<unsigned, CCollection> CollectionsOf;
   /// Whether \p Operand is a whole collection of \p Expected: one on the same
   /// path annotated with the same member, or one made empty or from proven
   /// entries (a temporary).
@@ -20687,6 +20691,18 @@ bool CVerification::entryGiven(const COperand &Operand, bool bReference,
 
 CVerification::CCollection
 CVerification::collectionOf(const COperand &Operand) {
+  if (Operand.Kind != EOperand::Register)
+    return collectionOfOnce(Operand);
+  if (const auto Known = CollectionsOf.find(Operand.Id);
+      Known != CollectionsOf.end())
+    return Known->second;
+  CCollection Of = collectionOfOnce(Operand);
+  CollectionsOf.try_emplace(Operand.Id, Of);
+  return Of;
+}
+
+CVerification::CCollection
+CVerification::collectionOfOnce(const COperand &Operand) {
   auto Shaped = [&](const Decl *Declared) {
     const FieldDecl *Of = verifiedEntriesOf(declaredAs(Declared));
     const auto *Value = dyn_cast_or_null<ValueDecl>(declaredAs(Declared));

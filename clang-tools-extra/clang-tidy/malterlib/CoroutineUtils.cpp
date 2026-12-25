@@ -9471,24 +9471,45 @@ objectRelationStep(const Expr *E,
 
 CObjectRelation objectRelation(const Expr *E,
                                llvm::function_ref<bool(const Expr *)> IsObject,
-                               ASTContext *Context) {
+                               ASTContext *Context, CObjectRelations *Shared) {
   // Each expression once, also one that several ways lead to, like the
   // aliases of a chain of conditionals of the one before, within a budget;
   // while it is told, a way back to it tells nothing.
   int Steps = 0;
   llvm::DenseMap<const Expr *, CObjectRelation> Told;
+  // (For \p Shared: which are being told, how many answers rested on one of them or on
+  // the budget, and which answers did, wherever they are read again.)
+  llvm::DenseSet<const Expr *> Open, Rested;
+  unsigned nRested = 0;
   TCRecursive<CObjectRelation(const Expr *)> Relation =
       [&](const Expr *Of) -> CObjectRelation {
     if (!Of)
       return {EObjectRelation::Unrelated, nullptr};
-    if (const auto It = Told.find(Of); It != Told.end())
+    if (const auto It = Told.find(Of); It != Told.end()) {
+      nRested += Shared && (Open.contains(Of) || Rested.contains(Of));
       return It->second;
-    if (++Steps > 4096)
+    }
+    if (Shared)
+      if (const auto It = Shared->Told.find(Of); It != Shared->Told.end())
+        return It->second;
+    if (++Steps > 4096) {
+      ++nRested;
       return {EObjectRelation::Unknown, nullptr};
+    }
     Told[Of] = {EObjectRelation::Unrelated, nullptr};
+    if (Shared)
+      Open.insert(Of);
+    const unsigned nBefore = nRested;
     const CObjectRelation Result =
         objectRelationStep(Of, IsObject, Relation, Context);
     Told[Of] = Result;
+    if (Shared) {
+      Open.erase(Of);
+      if (nRested == nBefore)
+        Shared->Told.try_emplace(Of, Result);
+      else
+        Rested.insert(Of);
+    }
     return Result;
   };
   return Relation(E);
@@ -9514,6 +9535,9 @@ static bool callsOwnMethodUncached(const COwnCallsKey &Key) {
   // (In the body of a lambda that captures `*this`: its `this` is the copy,
   // another object.)
   bool bThisCopy = false;
+  // (What was told of the objects of the calls before: a chain of calls asks for each
+  // what all before it are called on.)
+  CObjectRelations Shared[2];
   auto IsSelf = [&](const Expr *Object) {
     return objectRelation(
                Object,
@@ -9521,7 +9545,7 @@ static bool callsOwnMethodUncached(const COwnCallsKey &Key) {
                  return !(bThisCopy && isa<CXXThisExpr>(E)) &&
                         Self.isNamedBy(E);
                },
-               &Context)
+               &Context, &Shared[bThisCopy])
                .Kind == EObjectRelation::SameObject;
   };
   TCRecursive<bool(const Stmt *)> Calls = [&](const Stmt *S) {
@@ -9542,14 +9566,15 @@ static bool callsOwnMethodUncached(const COwnCallsKey &Key) {
                                     }));
       return Calls(Lambda->getBody());
     }
-    if (const CMemberCall Inner = memberCallOf(S);
-        Inner && Inner->getMethodDecl() && Inner->getImplicitObjectArgument() &&
-        IsSelf(Inner->getImplicitObjectArgument()) &&
-        !hasConstObject(Inner->getMethodDecl()) &&
-        callsOwnMethod(Inner->getMethodDecl(), Patterns))
+    // Not in what never runs, `if constexpr (false) f_Clear();`. (What a call is called
+    // on before the call: then its object is told by what was told of that.)
+    if (llvm::any_of(evaluatedChildren(S, Context), Calls))
       return true;
-    // Not in what never runs, `if constexpr (false) f_Clear();`.
-    return llvm::any_of(evaluatedChildren(S, Context), Calls);
+    const CMemberCall Inner = memberCallOf(S);
+    return Inner && Inner->getMethodDecl() && Inner->getImplicitObjectArgument() &&
+           IsSelf(Inner->getImplicitObjectArgument()) &&
+           !hasConstObject(Inner->getMethodDecl()) &&
+           callsOwnMethod(Inner->getMethodDecl(), Patterns);
   };
   return Calls(Definition->getBody());
 }
