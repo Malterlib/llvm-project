@@ -3541,9 +3541,10 @@ public:
                        const CValue &Into, QualType Put,
                        const CXXRecordDecl *KeptBy);
   /// Whether \p Given, a view of a part of a closure's own copy that was read
-  /// out of such a copy, is put in what \p Holder names at \p Into, whose end
-  /// reads it after the copy's: in the closure's body the solve doesn't follow
-  /// what a member of the closure holds, so only where that is lowered tells it.
+  /// out of such a copy or is put by a closure in that one, is put in what
+  /// \p Holder names at \p Into, whose end reads it after the copy's: in the
+  /// closure's body the solve doesn't follow what a member of the closure
+  /// holds, so only where that is lowered tells it.
   bool takenOutToRead(const COperand &Given, const VarDecl *Holder,
                       unsigned Viewed, const CValue &Into, QualType Put,
                       const CXXRecordDecl *KeptBy);
@@ -6575,6 +6576,13 @@ static const ValueDecl *localCapturedVariable(const FieldDecl *Field);
 static bool ownCopiesFollowed(const LambdaExpr *Closure, ASTContext &Context) {
   if (!Closure)
     return false;
+  // (What a closure around it that leaves, or is copied, keeps of its own
+  // copies isn't told.)
+  for (const DeclContext *Around = Closure->getLambdaClass()->getDeclContext();
+       Around; Around = Around->getParent())
+    if (const auto *Class = dyn_cast<CXXRecordDecl>(Around);
+        Class && Class->isLambda() && !closureInPlace(Class, Context))
+      return false;
   const CClosuresAsWritten Lowered(EClosuresAsked::Lowered);
   return splicedWhereCalled(Closure->getLambdaClass(), Context) &&
          copiesEndFirst(Closure->getLambdaClass(), Context);
@@ -6906,6 +6914,8 @@ bool CVerification::endsWithClosure(unsigned Viewed, const CHolders &Holders,
          });
 }
 
+static const DeclContext *functionAround(const Expr *Made, ASTContext &Context);
+
 bool CVerification::takenOutToRead(const COperand &Given,
                                    const VarDecl *Holder, unsigned Viewed,
                                    const CValue &Into, QualType Put,
@@ -6931,11 +6941,23 @@ bool CVerification::takenOutToRead(const COperand &Given,
              holderEndReads(Holder, Into, Put, KeptBy, Viewed, nullptr);
   if (!bReads)
     return false;
-  bool bOutOfCopy = false;
+  // (In a closure in it the closure's own body doesn't tell it either.)
+  const auto *Written = dyn_cast_or_null<Expr>(
+      IR.Blocks[CurrentBlock].Instructions[CurrentIndex].Source);
+  bool bTold = Written && functionAround(Written, Context) !=
+                              Of->getLambdaClass()->getLambdaCallOperator();
   llvm::SmallVector<unsigned, 4> Places;
-  placesViewed(Given, Places, &bOutOfCopy);
-  return bOutOfCopy && llvm::is_contained(Places, Viewed) &&
-         heldUntilEnd(Into, Viewed);
+  placesViewed(Given, Places, &bTold);
+  if (!bTold || !llvm::is_contained(Places, Viewed))
+    return false;
+  // (The copy ends with the object that the closure is.)
+  endsIndex();
+  const VarDecl *Object = variableMadeOf(Of, Context);
+  const llvm::SmallVector<unsigned, 1> Objects =
+      Object ? LocalPlacesOf.lookup(Object) : ClosureObjects.lookup(Of);
+  return Objects.empty() || llvm::any_of(Objects, [&](unsigned Each) {
+           return heldUntilEnd(Into, Each);
+         });
 }
 
 bool CVerification::heldByOwnCopies(const VarDecl *Holder, unsigned Viewed,

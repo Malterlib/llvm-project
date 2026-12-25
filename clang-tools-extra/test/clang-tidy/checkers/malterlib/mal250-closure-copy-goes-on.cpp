@@ -60,6 +60,16 @@ void b04() { CReads L; CPair M; auto l = [L, M]() mutable { L.m_A.m_pParent = M.
 void b05() { CPair L; CPair M; auto l = [L, M]() mutable { M.m_A.m_pParent = &M.m_B; L.m_A.m_pParent = M.m_A.m_pParent; }; l(); } // C its end reads nothing
 void b06() { CReads L; CPair M; auto l = [L, M]() mutable { M.m_A.m_pParent = &L.m_B; L.m_pOut = M.m_A.m_pParent; }; l(); } // C a part of itself, by the other one
 void b07() { CPair L; CPair M; auto l = [&L, M]() mutable { M.m_A.m_pParent = &M.m_B; L.m_A.m_pParent = M.m_A.m_pParent; }; l(); } // C
+void b08() { CReads L; CPair M; auto l = [L, M]() mutable { M.m_A.m_pParent = &M.m_B; L.m_A.m_pParent = M.m_A.m_pParent; L.m_A.m_pParent = nullptr; }; l(); } // C taken out again before
+void b09() { CReads L; CPair M; auto l = [&L, M]() mutable { M.m_A.m_pParent = &M.m_B; L.m_A.m_pParent = M.m_A.m_pParent; }; l(); L.m_A.m_pParent = nullptr; } // C
+void b10() { CReads L; CPair M; auto l = [L, M]() mutable { M.m_pOut = &M.m_B; auto m = [&] { L.m_A.m_pParent = &M.m_B; }; m(); }; l(); } // W put there by a closure in it
+// CHECK-MESSAGES: :[[@LINE-1]]:113: warning: the closure's own copy of 'M' ends with the closure, but what refers to it is kept here in 'L'; keep it {{.*}}
+void b11() { CReads L; CPair M; auto l = [L, M]() mutable { auto m = [&] { auto k = [&] { L.m_A.m_pParent = &M.m_B; }; k(); }; m(); }; l(); } // W
+// CHECK-MESSAGES: :[[@LINE-1]]:109: warning: the closure's own copy of 'M' ends with the closure, but what refers to it is kept here in 'L'; keep it {{.*}}
+void b12() { CReads L; CPair M; auto l = [&L, M]() mutable { auto m = [&] { L.m_A.m_pParent = &M.m_B; }; m(); }; l(); } // W
+// CHECK-MESSAGES: :[[@LINE-1]]:95: warning: the closure's own copy of 'M' ends with the closure, but what refers to it is kept here in 'L'; keep it {{.*}}
+void b13() { CPair L; CPair M; auto l = [L, M]() mutable { auto m = [&] { L.m_A.m_pParent = &M.m_B; }; m(); }; l(); } // C its end reads nothing
+void b14() { CReads L; CPair M; auto l = [L, M]() mutable { auto m = [&] { L.m_A.m_pParent = &M.m_B; L.m_A.m_pParent = nullptr; }; m(); }; l(); } // C
 // An object of the closure that is made of another one.
 void k01() { CPair L; FFn f; { auto l = L_; l(); f = l; } f(); } // W a copy that is called when the first one ended
 // CHECK-MESSAGES: :[[@LINE-1]]:41: warning: the closure's own copy of 'L' ends with the closure, but what refers to it is kept here (stored where it can {{.*}}
@@ -77,3 +87,6 @@ void k06() { CPair L; FFn f; for (int i = 0; i < 2; ++i) { auto l = L_; if (i) f
 void k07() { CPair L; auto l = L_; l(); auto k = l; k(); } // C the copy ends first
 void k08() { CPair L; auto l = L_; l(); auto m = [l]() mutable { l(); }; m(); } // C
 void k09() { CPair L; auto l = L_; auto m = [&] { l(); }; m(); m(); } // C
+void k10(CPair *_p) { CPair L; auto l = [L, _p]() mutable { _p->m_A.m_pParent = &L.m_B; }; l(); auto k = l; k(); } // W (known miss: a closure that is copied isn't in place, and what it keeps of its own copies isn't judged)
+void k11(CPair *_p) { CPair L; auto l = [L, _p]() mutable { _p->m_A.m_pParent = &L.m_B; auto m = [L]() mutable { L.m_A.m_pParent = &L.m_B; }; m(); }; l(); auto k = l; k(); } // W nor is what a closure in such a one keeps told: the view is reported where it is put in the copy
+// CHECK-MESSAGES: :[[@LINE-1]]:132: warning: the closure's own copy of 'L' ends with the closure, but what refers to it is kept here (stored where it can {{.*}}
