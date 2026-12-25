@@ -49,6 +49,12 @@ struct CListUse {
   QualType Collection;
   /// Of an iterator, its class.
   const CXXRecordDecl *IteratorClass = nullptr;
+  /// Whether what the function's body calls says nothing of it: of a collection
+  /// that is declared to keep its entries (R323 (a)).
+  bool bByDeclaration = false;
+  /// Of the object of a function that has a word of its entries, in its own body: any
+  /// class, a base of a container too.
+  bool bOwnObject = false;
 };
 
 /// The lists listEffectOf reads, its check's options.

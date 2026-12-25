@@ -9538,7 +9538,7 @@ static bool callsOwnMethodUncached(const COwnCallsKey &Key) {
   // (What was told of the objects of the calls before: a chain of calls asks for each
   // what all before it are called on.)
   CObjectRelations Shared[2];
-  auto IsSelf = [&](const Expr *Object) {
+  auto RelationOf = [&](const Expr *Object) {
     return objectRelation(
                Object,
                [&](const Expr *E) {
@@ -9546,7 +9546,22 @@ static bool callsOwnMethodUncached(const COwnCallsKey &Key) {
                         Self.isNamedBy(E);
                },
                &Context, &Shared[bThisCopy])
-               .Kind == EObjectRelation::SameObject;
+        .Kind;
+  };
+  auto IsSelf = [&](const Expr *Object) {
+    // (Of a very long chain from its start on, so that no question of one of its calls
+    // comes to the budget, whose answers aren't shared.)
+    llvm::SmallVector<const Expr *, 8> Chain;
+    for (const Expr *At = Object; At && !Shared[bThisCopy].Told.contains(At);) {
+      Chain.push_back(At);
+      const CMemberCall Before = memberCallOf(At->IgnoreParenImpCasts());
+      At = Before ? Before->getImplicitObjectArgument() : nullptr;
+    }
+    for (size_t i = Chain.size(); i > 256;) {
+      i -= 256;
+      RelationOf(Chain[i]);
+    }
+    return RelationOf(Object) == EObjectRelation::SameObject;
   };
   TCRecursive<bool(const Stmt *)> Calls = [&](const Stmt *S) {
     if (!S)
@@ -9566,15 +9581,14 @@ static bool callsOwnMethodUncached(const COwnCallsKey &Key) {
                                     }));
       return Calls(Lambda->getBody());
     }
-    // Not in what never runs, `if constexpr (false) f_Clear();`. (What a call is called
-    // on before the call: then its object is told by what was told of that.)
-    if (llvm::any_of(evaluatedChildren(S, Context), Calls))
+    if (const CMemberCall Inner = memberCallOf(S);
+        Inner && Inner->getMethodDecl() && Inner->getImplicitObjectArgument() &&
+        IsSelf(Inner->getImplicitObjectArgument()) &&
+        !hasConstObject(Inner->getMethodDecl()) &&
+        callsOwnMethod(Inner->getMethodDecl(), Patterns))
       return true;
-    const CMemberCall Inner = memberCallOf(S);
-    return Inner && Inner->getMethodDecl() && Inner->getImplicitObjectArgument() &&
-           IsSelf(Inner->getImplicitObjectArgument()) &&
-           !hasConstObject(Inner->getMethodDecl()) &&
-           callsOwnMethod(Inner->getMethodDecl(), Patterns);
+    // Not in what never runs, `if constexpr (false) f_Clear();`.
+    return llvm::any_of(evaluatedChildren(S, Context), Calls);
   };
   return Calls(Definition->getBody());
 }

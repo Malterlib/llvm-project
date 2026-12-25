@@ -64,6 +64,93 @@ inline constexpr unsigned LocalNoElement = ~0u;
 std::pair<const CXXRecordDecl *, unsigned>
 localAnnotatedContainer(const CXXRecordDecl *Record);
 
+/// The member function whose own object is one that keeps its entries, in its body and in
+/// the closures made there: it declares so (DMibKeepsEntries, DMibGivesEntry,
+/// DMibAddsEntry), or the options' lists name it as one of its container (R350, R363).
+struct CLocalOwnWord {
+  const CXXMethodDecl *Method = nullptr;
+  /// Whether it can add one.
+  bool bAdds = false;
+  /// Whether the lists say it, and what it is declared.
+  bool bListed = false;
+  llvm::StringRef Macro;
+};
+/// Of \p Owner, a member function or the call operator of a closure made in one; or none.
+/// Not of a function that is declared DMibUnverified, or to remove entries.
+std::optional<CLocalOwnWord> localOwnWord(const Decl *Owner, ASTContext &Context);
+
+/// Whether the body of \p Owner, which has a word or is a closure's made in a function
+/// that has one, has anything that can break it, by the types and declarations: a call on
+/// an object of that class that doesn't keep the entries, an object of it given on, ended,
+/// or written, and any kind of statement or expression that isn't known to do nothing.
+/// One that has nothing isn't gone through; that no answer changes by it is a build
+/// without it to show.
+bool localCanBreakWord(const Decl *Owner, ASTContext &Context);
+
+/// The options' lists for localOwnWord, which roots are asked by before the rule runs.
+struct CLocalListsAsked {
+  const CListLists *Lists = nullptr;
+};
+
+/// Whether \p This, in a body or a closure made there, is the object of a function that
+/// has a word (localOwnWord), not the copy that a closure captured (`[*this]`): that
+/// function.
+const CXXMethodDecl *localOwnThis(const CXXThisExpr *This, ASTContext &Context);
+/// The same of \p Parameter, the explicit object of a function, by reference.
+const CXXMethodDecl *localOwnExplicit(const Decl *Parameter, ASTContext &Context);
+/// Whether a closure between \p Owner, its call operator, and the function it is made in
+/// has a copy of that function's object.
+bool localCopiesThis(const Decl *Owner);
+
+/// Whether \p Result, of a function that is called on an object of \p Class or given it,
+/// can be that object: a pointer or a reference that isn't to const, to a class of its line.
+bool localOwnLine(QualType Result, const CXXRecordDecl *Class);
+/// Whether one of the two classes is the other or is derived from it.
+bool localSameLine(const CXXRecordDecl *One, const CXXRecordDecl *Other);
+
+struct CEntriesCall;
+/// What is said where the function of \p Word calls \p Called on its own object, which
+/// does \p Of; empty where that breaks nothing. With \p bOfFunction it is said of the
+/// function, where it is defined.
+std::string localBrokenWord(const CLocalOwnWord &Word, const CXXMethodDecl *Called,
+                            const CEntriesCall &Of, bool &bOfFunction);
+
+/// What a call does to the entries of the object it is called on.
+enum class EEntriesCall {
+  /// It takes entries out, or can (a declaration, or a list, says so).
+  Removes,
+  /// It can add one: said only of an object that is declared to keep its entries.
+  Adds,
+  /// It leaves them where they are.
+  Keeps,
+  /// No declaration and no list says what it does.
+  NotListed,
+  /// By its name no list knows more of it than that it isn't one that keeps them.
+  Unsaid,
+  /// It ends the object.
+  Ends,
+  /// It assigns the object as a whole.
+  Assigns,
+};
+
+struct CEntriesCall {
+  EEntriesCall Does = EEntriesCall::NotListed;
+  /// What the lists or the declaration say, which tells what its result is.
+  CListEffect Effect;
+  /// A function whose declaration the lists contradict, and what to say of it.
+  const CXXMethodDecl *Conflict = nullptr;
+  std::string ConflictText;
+};
+
+/// THE answer for a call on an object with entries, \p Use of the object: asked where
+/// the object is named, from outside or in the body of a function that has a word for its
+/// own object (localUsesDecided). Of an object that is declared to
+/// keep its entries the lists name only the functions of a container's own class: one of
+/// the same name of a derived class, or of another base, declares nothing (R358).
+CEntriesCall localCallOnObject(const CListUse &Use,
+                               const CLocalEntriesConfig &Config,
+                               const ASTContext &Context);
+
 /// What \p Use does: by the container's declaration of the function where it
 /// has one; else by the lists (without the configuration's lists, a container
 /// that declares its element isn't asked about: a const function keeps

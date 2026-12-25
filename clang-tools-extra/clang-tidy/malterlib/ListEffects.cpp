@@ -515,7 +515,7 @@ static CListEffect namedEffectOf(const CXXMethodDecl *Method,
                                  const ASTContext &Context) {
   const bool OnView = Use.Receiver == EListReceiver::View;
   if (isRemovingName(Method, Lists.RemovingMethods) ||
-      (OnView && Method->getIdentifier() &&
+      (OnView && Method->getIdentifier() && !Use.bByDeclaration &&
        callsOwnMethod(Method, Lists.RemovingMethods)))
     return {EListEffect::Removes};
   if (Method->getIdentifier() &&
@@ -572,7 +572,7 @@ static CListEffect objectEffectOf(const CXXMethodDecl *Method,
   // Also one whose body calls one of its object that removes, `f_GetArray(
   // _Len)` of `f_SetLen(_Len); return f_GetArray();`, also deeper, and one
   // RemovingMethods names: given the key it removes by.
-  if (Method->getIdentifier() &&
+  if (Method->getIdentifier() && !Use.bByDeclaration &&
       callsOwnMethod(Method, Lists.RemovingMethods)) {
     CListEffect Effect{EListEffect::Removes};
     if (Use.Call && Use.Call->getNumArgs() > 0)

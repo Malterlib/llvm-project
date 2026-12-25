@@ -720,7 +720,10 @@ bool declaredWith(const Decl *Declared, EAnnotation Annotation) {
   // holds one is judged by the rule's holder events).
   case EAnnotation::LocalEntries:
     return writtenWith(Declared, AnnotationActorEntries) ||
-           writtenWith(Declared, AnnotationActorPhaseFlag);
+           writtenWith(Declared, AnnotationActorPhaseFlag) ||
+           // (A function that has a word is held to it in its own body.)
+           (isa_and_nonnull<CXXMethodDecl>(Declared) &&
+            localDeclaredEntries(cast<CXXMethodDecl>(Declared)).has_value());
   }
   return false;
 }
@@ -2141,8 +2144,11 @@ private:
     /// Of ELocalFrom::Object, Sibling, This: the collection, a member of
     /// that object (Declared, of an entry declared DMibActorEntriesOf it).
     const FieldDecl *FromMember = nullptr;
+    /// The object of the function \p Declared, in its own body (localOwnWord): what takes
+    /// its entries is reported, not where it goes.
+    bool bSelf = false;
     bool operator==(const CLocalView &Other) const {
-      return Declared == Other.Declared && Kind == Other.Kind &&
+      return Declared == Other.Declared && Kind == Other.Kind && bSelf == Other.bSelf &&
              bClearedOnly == Other.bClearedOnly &&
              bOfMakerObject == Other.bOfMakerObject && Root == Other.Root &&
              Receiver == Other.Receiver && bConst == Other.bConst &&
@@ -2158,7 +2164,7 @@ private:
           Declared, static_cast<unsigned>(Kind), static_cast<unsigned>(Root),
           static_cast<unsigned>(Receiver), bConst, Object, Through,
           bClearedOnly, bOfMakerObject, EntryParameter, FromBlock, FromIndex,
-          FromPosition, static_cast<unsigned>(From), FromMember);
+          FromPosition, static_cast<unsigned>(From), FromMember, bSelf);
     }
   };
   /// Whether an entry given to what unlinks it, a member function called on
@@ -24700,8 +24706,10 @@ struct CLocalName {
   /// Whether that is held by value in a local: the function's own storage, which
   /// is always allowed (DEFINITION-2 5.3.9), in a closure in place too (5.3.4).
   bool bOwn = false;
+  /// The object of the function Declared (CLocalView::bSelf).
+  bool bSelf = false;
   bool operator==(const CLocalName &Other) const {
-    return Declared == Other.Declared && bThis == Other.bThis &&
+    return Declared == Other.Declared && bThis == Other.bThis && bSelf == Other.bSelf &&
            Through == Other.Through && bOwn == Other.bOwn;
   }
 };
@@ -24717,8 +24725,21 @@ struct CLocalNameQuery {
   bool bUntold = false;
   llvm::DenseSet<std::pair<const Expr *, const CallExpr *>> Asked;
   /// The values still to be asked, the next last: values that lead to each
-  /// other can be as many as there are assignments, one after the other.
-  llvm::SmallVector<std::pair<const Expr *, const CClosureCall *>, 8> Next;
+  /// other can be as many as there are assignments, one after the other. Of what a
+  /// function is called on or given, whose result can be it: the class of that result.
+  struct CNext {
+    const Expr *Value;
+    const CClosureCall *Through;
+    const CXXRecordDecl *Given;
+  };
+  llvm::SmallVector<CNext, 8> Next;
+  /// Of the value asked now, where a function was given it: then only an object that is
+  /// declared to keep its entries, of the line of that class, is told (R363). What was
+  /// asked otherwise too isn't asked again.
+  const CXXRecordDecl *Given = nullptr;
+  llvm::DenseSet<std::pair<const Expr *, const CallExpr *>> AskedGiven;
+  llvm::DenseSet<const Expr *> WrittenGiven;
+  void addName(const CLocalName &Name);
   /// The calls they are asked through.
   std::deque<CClosureCall> Calls;
 
@@ -24728,7 +24749,7 @@ struct CLocalNameQuery {
                const CClosureCall *Through = nullptr) {
     for (const Expr *Each : llvm::reverse(Values))
       if (Through || !Written.contains(Each))
-        Next.push_back({Each, Through});
+        Next.push_back({Each, Through, Given});
   }
   /// The same of what \p Variable can hold where \p At reads it. Each read
   /// gives all that reaches it, and reads that the same reaches the same list:
@@ -24737,13 +24758,14 @@ struct CLocalNameQuery {
   void askHeld(const VarDecl *Variable, const Expr *At, ASTContext &Context) {
     const llvm::ArrayRef<const Expr *> Values =
         valuesHeld(Variable, At, Context);
-    if (Values.size() < 2 ||
-        (HeldLists.insert(Values.data()).second && !nameless(Values, Context)))
+    if (Given ? Values.size() < 2 || HeldGiven.insert(Values.data()).second
+               : Values.size() < 2 || (HeldLists.insert(Values.data()).second &&
+                                       !nameless(Values, Context)))
       askNext(Values);
   }
   llvm::DenseSet<const Expr *> Written;
   /// The lists of askHeld, and no other's.
-  llvm::DenseSet<const Expr *const *> HeldLists;
+  llvm::DenseSet<const Expr *const *> HeldLists, HeldGiven;
 
   /// Whether the names of the collections that the values are iterators of are
   /// asked for.
@@ -24762,7 +24784,11 @@ private:
 
 public:
   bool ask(const Expr *E, const CClosureCall *Through) {
-    return E && Asked.insert({E, Through ? Through->Site : nullptr}).second;
+    const std::pair<const Expr *, const CallExpr *> Key(
+        E, Through ? Through->Site : nullptr);
+    if (Given)
+      return E && !Asked.contains(Key) && AskedGiven.insert(Key).second;
+    return E && Asked.insert(Key).second;
   }
   /// The names, of any object where a value couldn't be told.
   CLocalNames names() const;
@@ -24781,9 +24807,36 @@ struct CNamelessLists {
 };
 } // namespace
 
+/// The class of the object that is declared to keep its entries: a parameter, or a function
+/// for its own.
+static const CXXRecordDecl *localKeptClass(const NamedDecl *Declared, bool bSelf) {
+  if (bSelf)
+    return cast<CXXMethodDecl>(Declared)->getParent();
+  const auto *Value = dyn_cast<ValueDecl>(Declared);
+  QualType Type = Value ? Value->getType().getNonReferenceType() : QualType();
+  if (!Type.isNull() && Type->isPointerType())
+    Type = Type->getPointeeType();
+  return Type.isNull() ? nullptr : Type->getAsCXXRecordDecl();
+}
+static const CXXRecordDecl *localKeptClass(const CLocalName &Name) {
+  return localKeptClass(Name.Declared, Name.bSelf);
+}
+/// Whether \p Callee is declared to give an entry of its object, which isn't the object.
+static bool localGivesDeclaredEntry(const FunctionDecl *Callee) {
+  const std::optional<CLocalDeclared> Declared =
+      Callee ? localDeclaredEntries(Callee) : std::nullopt;
+  return Declared && Declared->Kind == "gives";
+}
+
 static void addLocalName(CLocalNames &Into, const CLocalName &Name) {
   if (!llvm::is_contained(Into, Name))
     Into.push_back(Name);
+}
+
+void CLocalNameQuery::addName(const CLocalName &Name) {
+  if (!Given || ((Name.bSelf || localKeptByWord(Name.Declared)) &&
+                 localSameLine(Given, localKeptClass(Name))))
+    addLocalName(Names, Name);
 }
 
 CLocalNames CLocalNameQuery::names() const {
@@ -25700,7 +25753,7 @@ static void localNamesOfOne(const Expr *E, ASTContext &Context,
   // put in it is judged there.)
   if (const auto *Member = dyn_cast<MemberExpr>(E)) {
     if (const std::optional<CLocalName> Name = localMemberName(Member))
-      addLocalName(Query.Names, *Name);
+      Query.addName(*Name);
     return;
   }
   if (const auto *Call = dyn_cast<CallExpr>(E)) {
@@ -25715,40 +25768,77 @@ static void localNamesOfOne(const Expr *E, ASTContext &Context,
       Query.Calls.push_back(std::move(Inner));
       return Query.askNext(Returned, &Query.Calls.back());
     }
+    // What gives a pointer or a reference to a class of the line of an object that is
+    // declared to keep its entries can give that: what it is called on, or given (R363).
+    const QualType GivenType =
+        Call->isGLValue() ? Context.getLValueReferenceType(Call->getType())
+                          : Call->getType();
+    const CXXRecordDecl *Gives =
+        (GivenType->isReferenceType() || GivenType->isPointerType()) &&
+                !GivenType->getPointeeType().isConstQualified()
+            ? GivenType->getPointeeType()->getAsCXXRecordDecl()
+            : nullptr;
+    if (Gives && (!Query.Given || localSameLine(Query.Given, Gives)) &&
+        !localGivesDeclaredEntry(Call->getDirectCallee())) {
+      const llvm::SaveAndRestore<const CXXRecordDecl *> Given(Query.Given, Gives);
+      if (const auto *Member = dyn_cast<CXXMemberCallExpr>(Call))
+        Query.askNext({Member->getImplicitObjectArgument()}, Through);
+      for (const Expr *Argument : Call->arguments())
+        if (Argument->getType()->isRecordType() ||
+            (Argument->getType()->isPointerType() &&
+             Argument->getType()->getPointeeType()->isRecordType()))
+          Query.askNext({Argument}, Through);
+    }
     // (A function gives a collection only declared so; what it is given is
     // judged at the call.)
     if (const FunctionDecl *Callee = Call->getDirectCallee();
         !Callee || localEntriesPhases(Callee) || !Callee->getIdentifier())
-      Query.bUntold = true;
+      Query.bUntold |= !Query.Given;
     return;
   }
   if (const auto *Ref = dyn_cast<DeclRefExpr>(E)) {
     const auto *Variable = dyn_cast<VarDecl>(Ref->getDecl());
     if (!Variable)
       return;
+    if (const CXXMethodDecl *Own = localOwnExplicit(Variable, Context)) {
+      CLocalName Name{Own, true};
+      Name.bSelf = true;
+      return Query.addName(Name);
+    }
     if (localEntriesPhases(Variable))
-      return addLocalName(Query.Names,
-                          {Variable, localMadeFromThis(Variable, &Context)});
+      return Query.addName({Variable, localMadeFromThis(Variable, &Context)});
     if (!Variable->hasLocalStorage() ||
         !(Variable->getType()->isReferenceType() ||
           Variable->getType()->isPointerType()))
       return;
     return localHeldValues(Variable, E, Through, Context, Query);
   }
+  if (const auto *This = dyn_cast<CXXThisExpr>(E)) {
+    if (const CXXMethodDecl *Own = localOwnThis(This, Context)) {
+      CLocalName Name{Own, true};
+      Name.bSelf = true;
+      Query.addName(Name);
+    }
+    return;
+  }
   // (An object made here, a null pointer: no collection of an actor.)
   if (isa<CXXConstructExpr, CXXNullPtrLiteralExpr, GNUNullExpr, IntegerLiteral,
           CXXNewExpr, InitListExpr, CXXParenListInitExpr, ImplicitValueInitExpr,
           CXXScalarValueInitExpr, CXXThisExpr, LambdaExpr, StringLiteral>(E))
     return;
-  Query.bUntold = true;
+  Query.bUntold |= !Query.Given;
 }
 /// Goes through what \p Query still has to ask, but for the first \p nBefore.
 static void localNamesNext(ASTContext &Context, CLocalNameQuery &Query,
                            size_t nBefore = 0) {
   while (Query.Next.size() > nBefore) {
-    const auto [Each, EachThrough] = Query.Next.pop_back_val();
-    if (EachThrough || Query.Written.insert(Each).second)
-      localNamesOfOne(Each, Context, Query, EachThrough);
+    const CLocalNameQuery::CNext Each = Query.Next.pop_back_val();
+    const llvm::SaveAndRestore<const CXXRecordDecl *> Given(Query.Given, Each.Given);
+    if (Each.Through ||
+        (Each.Given ? !Query.Written.contains(Each.Value) &&
+                           Query.WrittenGiven.insert(Each.Value).second
+                     : Query.Written.insert(Each.Value).second))
+      localNamesOfOne(Each.Value, Context, Query, Each.Through);
   }
 }
 static void localNamesOf(const Expr *E, ASTContext &Context,
@@ -25840,6 +25930,10 @@ static void localIteratorNamesOfOne(const Expr *E, ASTContext &Context,
       Use.Call = memberCallOf(Call, true);
       Use.Operand = EListOperand::Object;
       Use.Collection = Collection.getUnqualifiedType();
+      // (Of an object that is declared to keep its entries no body tells it.)
+      Use.bByDeclaration = llvm::all_of(Of.Names, [](const CLocalName &Each) {
+        return Each.bSelf || localKeptByWord(Each.Declared);
+      });
       if (localEffectOf(Use, *Config, Context, nullptr, nullptr).Effect !=
           EListEffect::MakesIterator)
         return;
@@ -25873,7 +25967,9 @@ static void localIteratorNamesNext(ASTContext &Context,
                                    const CLocalEntriesConfig *Config,
                                    CLocalNameQuery &Query, size_t nBefore = 0) {
   while (Query.Next.size() > nBefore) {
-    const auto [Each, EachThrough] = Query.Next.pop_back_val();
+    const CLocalNameQuery::CNext Asked = Query.Next.pop_back_val();
+    const Expr *Each = Asked.Value;
+    const CClosureCall *EachThrough = Asked.Through;
     if (EachThrough || Query.Written.insert(Each).second)
       localIteratorNamesOfOne(Each, Context, Config, Query, EachThrough);
   }
@@ -29326,6 +29422,10 @@ bool localRootWritten(ERootKind Kind, const Decl *Owner, const Expr *Default,
 
 static bool localRootWrittenOnce(ERootKind Kind, const Decl *Owner,
                                  const Expr *Default, ASTContext &Context) {
+  // The body of a function that has a word for its own object.
+  if ((Kind == ERootKind::Function || Kind == ERootKind::Lambda) &&
+      localCanBreakWord(Owner, Context))
+    return true;
   // A NAME: as localRootJudged's.
   auto Named = [&](const Decl *Declared) {
     return localNamed(Declared, Context);
@@ -29619,7 +29719,8 @@ bool localRootJudged(const CFunctionIR &IR, ASTContext &Context,
     return localNamed(Declared, Context);
   };
   if (const auto *Function = dyn_cast_or_null<FunctionDecl>(IR.Owner)) {
-    if (Named(Function) || llvm::any_of(Function->parameters(), Named))
+    if (Named(Function) || llvm::any_of(Function->parameters(), Named) ||
+        localCanBreakWord(Function, Context))
       return true;
     // A closure's capture of a name of its maker: a variable declared so,
     // or one made from a member declared so (the names localUses gives a
@@ -29872,7 +29973,8 @@ void CVerification::localUsesDecided() {
     CLocalView View;
     View.Declared = Name.Declared;
     View.Phases = localEntriesPhases(Name.Declared).value_or(0);
-    View.bClearedOnly = !localEntriesPhases(Name.Declared);
+    View.bSelf = Name.bSelf;
+    View.bClearedOnly = !Name.bSelf && !localEntriesPhases(Name.Declared);
     View.Root = Name.bThis     ? ELocalRoot::This
                 : Name.bOwn    ? ELocalRoot::Own
                 : Name.Through ? ELocalRoot::Received
@@ -30326,6 +30428,17 @@ void CVerification::localUsesDecided() {
     return Type;
   };
 
+  // The function's own object, where it has a word (R352, R363): as a parameter by
+  // reference that is declared to keep its entries.
+  const std::optional<CLocalOwnWord> OwnWord =
+      IR.Kind == ERootKind::Function || IR.Kind == ERootKind::Lambda
+          ? localOwnWord(IR.Owner, Context)
+          : std::nullopt;
+  // (An explicit object by reference is that object too; by value it is a copy.)
+  const bool bOwnThis =
+      OwnWord && !localCopiesThis(IR.Owner) &&
+      (!OwnWord->Method->isExplicitObjectMemberFunction() ||
+       localOwnExplicit(OwnWord->Method->getParamDecl(0), Context));
   // THE SEEDS: where a collection is NAMED.
   // A place operand whose path names one: an annotated member (by value the
   // collection, a pointer or reference one the variable holding it), or
@@ -30406,6 +30519,25 @@ void CVerification::localUsesDecided() {
         Seed(OperandAt(Made, Position), View);
         Work.push_back({Block, Index, Position, View, false});
       }
+      return;
+    }
+    if (bOwnThis &&
+        (Place.Root == ERoot::MakerObject ||
+         (Place.Root == ERoot::This && IR.Owner == OwnWord->Method)) &&
+        llvm::all_of(Place.Path, [](const CStep &Each) {
+          return Each.Kind == EStep::Base;
+        })) {
+      if (Position == TargetOperand && !localStepsFromTarget(Made.Op))
+        return;
+      CLocalView View;
+      View.Declared = OwnWord->Method;
+      View.bSelf = true;
+      View.bConst = bConstView;
+      View.Root = ELocalRoot::This;
+      View.Kind = Operand.Kind == EOperand::Address ? ELocalKind::Pointer
+                                                    : ELocalKind::Object;
+      Seed(OperandAt(Made, Position), View);
+      Work.push_back({Block, Index, Position, View, false});
       return;
     }
     // Each named declaration on the path: the anchor (step -1) and each
@@ -30893,6 +31025,7 @@ void CVerification::localUsesDecided() {
     const ParmVarDecl *Parameter;
   };
   llvm::SmallVector<CPendingLink, 2> PendingLinks;
+  const auto &RecordAny = Record;
   while (!Work.empty()) {
     if (bTakenLeftOut && bTakenAsked)
       return;
@@ -30907,8 +31040,27 @@ void CVerification::localUsesDecided() {
     const bool bCollection = View.Kind == ELocalKind::Object ||
                              View.Kind == ELocalKind::Pointer;
     auto What = [&]() { return localWhat(View.Declared, View.Phases); };
-    // (Of a parameter declared to keep its entries: no phase can answer it.)
-    const bool bByWord = localKeptByWord(View.Declared);
+    // (Of a parameter declared to keep its entries, and of the function's own object: no
+    // phase can answer it.)
+    const bool bByWord = View.bSelf || localKeptByWord(View.Declared);
+    // (By the view: a root without a word can name it too, a static local's initializer.)
+    const std::optional<CLocalOwnWord> SelfWord =
+        View.bSelf ? localOwnWord(View.Declared, Context) : std::nullopt;
+    // (Where the own object goes isn't reported, but what takes its entries: OwnBroken.)
+    auto Record = [&](unsigned AtBlock, unsigned AtIndex, const Stmt *Where,
+                      const NamedDecl *Declared, const std::string &Text) {
+      if (!View.bSelf)
+        RecordAny(AtBlock, AtIndex, Where, Declared, Text);
+    };
+    auto OwnBroken = [&](const Stmt *Where, const std::string &Text) {
+      RecordAny(Block, Index, Where, View.Declared,
+                "'" + View.Declared->getNameAsString() + "' is " +
+                    (SelfWord->bListed
+                         ? std::string("named by the options' lists as a function that "
+                                       "keeps the entries")
+                         : "declared " + SelfWord->Macro.str()) +
+                    ", but its object " + Text);
+    };
     auto Said = [&](std::string Text) {
       if (bByWord)
         for (const auto &[Phase, Word] :
@@ -31029,6 +31181,11 @@ void CVerification::localUsesDecided() {
         Cleared(Where);
       if (View.bClearedOnly)
         return;
+      if (View.bSelf) {
+        if (Arm != "N1c")
+          OwnBroken(Where, How + " here (names rule " + Arm.str() + ")");
+        return;
+      }
       if (const char *Reason = localAuthority(Made, View))
         return Trace(Where, (Arm + " allowed " + Reason).str());
       Record(Block, Index, Where, View.Declared,
@@ -31145,6 +31302,24 @@ void CVerification::localUsesDecided() {
                          const CInstruction *By = nullptr) {
       if (Followed(Into))
         return AddPlace(Into.Id, View, By);
+      // (The own object in a part of a local, `struct { C *p; } s{this}`: what is loaded
+      // from there is it. Anywhere else it is out of this body's hands.)
+      if (View.bSelf) {
+        if (Into.Kind != EOperand::Place && Into.Kind != EOperand::Object)
+          return;
+        const CPlace &Place = Solver.place(Into.Id);
+        if (!View.bConst && !Place.Path.empty() &&
+            (Place.Root == ERoot::Local || Place.Root == ERoot::Temporary) &&
+            llvm::none_of(Place.Path, [](const CStep &Each) {
+              const auto *Field = Each.Kind == EStep::Field
+                                      ? dyn_cast_or_null<FieldDecl>(Each.Declaration)
+                                      : nullptr;
+              return Each.Kind == EStep::Deref || (Field && localCapturedVariable(Field)) ||
+                     (Field && cast<CXXRecordDecl>(Field->getParent())->isLambda());
+            }))
+          AddPlace(Into.Id, View, By);
+        return;
+      }
       if (Into.Kind != EOperand::Place && Into.Kind != EOperand::Object &&
           Into.Kind != EOperand::Address) {
         // Into a member of an object a register designates.
@@ -31409,6 +31584,17 @@ void CVerification::localUsesDecided() {
       default:
         break;
       }
+      // (The address of the variable itself, kept in another local, and what it gives.)
+      if (View.bSelf) {
+        if (Made.Op == EOp::Store && Position == 0 && Followed(Made.Target)) {
+          for (const auto &[LoadBlock, LoadIndex, Loaded] :
+               LoadsAt.lookup(Made.Target.Id))
+            AddSlotRegister(Loaded, View);
+        } else if (Made.Result &&
+                   (Made.Op == EOp::Deref || Made.Op == EOp::Addr || Made.Op == EOp::Move))
+          AddSlotRegister(Made.Result, View);
+        continue;
+      }
       if (View.Kind != ELocalKind::Entry)
         Unlisted(At, "it is used here, through the variable that holds a "
                      "pointer to it, in a way the names rule doesn't list");
@@ -31507,12 +31693,62 @@ void CVerification::localUsesDecided() {
       // uses, and the loop variable's when `*` of it gives the iterator
       // itself, are followed as any iterator's); its end is only compared
       // with.
-      switch (localRangeForCall(Made.Source, Context)) {
+      // A member function of the collection that nothing says keeps its entries.
+      const auto NotDeclared = [&] {
+        Report(Made.Source,
+               "'" + Method->getNameAsString() +
+                   "' isn't declared to keep entries (DMibAddsEntry, "
+                   "DMibGivesEntry, DMibKeepsEntries) or to remove them "
+                   "(DMibRemovesEntries); declare it (its body isn't "
+                   "checked against that), list it "
+                   "(EntryGivingMethods, EntryAddingMethods, "
+                   "RemovingMethods), or call it in a function of those "
+                   "phases (names rule N1a)");
+      };
+      const ELocalRangeFor Loop = localRangeForCall(Made.Source, Context);
+      // (Its own `begin` and `end` do what any function that it calls does: of a class
+      // that is derived from a container they aren't the container's.)
+      if (Loop != ELocalRangeFor::None && bByWord && bCollection && !View.bConst &&
+          Method && View.Kind != ELocalKind::Entry &&
+          View.Kind != ELocalKind::Key && View.Kind != ELocalKind::Handle) {
+        CListUse Use;
+        Use.Callee = Method;
+        Use.Call = memberCallOf(Made.Source, true);
+        Use.Collection =
+            View.bSelf ? Context.getCanonicalTagType(localKeptClass(View.Declared, true))
+                       : CollectionOf(View.Declared);
+        Use.bByDeclaration = true;
+        Use.bOwnObject = View.bSelf;
+        const CEntriesCall Of = localCallOnObject(Use, Config, Context);
+        bool bOfFunction = false;
+        if (View.bSelf) {
+          if (const std::string Text = localBrokenWord(*SelfWord, Method, Of, bOfFunction);
+              !Text.empty())
+            RecordAny(Block, Index, Made.Source, View.Declared, Text);
+        } else {
+          switch (Of.Does) {
+          case EEntriesCall::Keeps:
+            break;
+          case EEntriesCall::Removes:
+          case EEntriesCall::Adds:
+          case EEntriesCall::NotListed:
+          case EEntriesCall::Unsaid:
+          case EEntriesCall::Ends:
+          case EEntriesCall::Assigns:
+            NotDeclared();
+            break;
+          }
+        }
+      }
+      switch (Loop) {
       case ELocalRangeFor::None:
         break;
       case ELocalRangeFor::End:
         continue;
       case ELocalRangeFor::Begin: {
+        // (What is done with an entry of the own object is another question.)
+        if (View.bSelf)
+          continue;
         if (View.Kind == ELocalKind::Entry || View.Kind == ELocalKind::Key)
           continue;
         CLocalView Iterator = Taken(With(ELocalKind::Handle));
@@ -31556,7 +31792,28 @@ void CVerification::localUsesDecided() {
               : nullptr;
       const auto *Given = dyn_cast_or_null<Expr>(At);
       const CMemberCall Call = memberCallOf(Made.Source, true);
-      const QualType Collection = CollectionOf(View.Declared);
+      const QualType Collection =
+          View.bSelf ? Context.getCanonicalTagType(localKeptClass(View.Declared, true))
+                     : CollectionOf(View.Declared);
+      // What gives a pointer or a reference to a class of the object's line gives the
+      // object, when it is called on it or given it (R363): by its declaration.
+      // (By the call's own type: a builtin's declaration has none, `__builtin_launder`.)
+      const auto *Giving = dyn_cast_or_null<CallExpr>(Made.Source);
+      const QualType GivenType =
+          !Giving ? (Callee ? Callee->getReturnType() : QualType())
+          : Giving->isGLValue()
+              ? Context.getLValueReferenceType(Giving->getType())
+              : Giving->getType();
+      if (bByWord && bCollection && Made.Result && Callee &&
+          View.Receiver == EListReceiver::Collection &&
+          !(Method && Method->getParent()->isLambda()) &&
+          !localGivesDeclaredEntry(Callee) &&
+          localOwnLine(GivenType, localKeptClass(View.Declared, View.bSelf))) {
+        CLocalView Given = With(GivenType->isPointerType() ? ELocalKind::Pointer
+                                                           : ELocalKind::Object);
+        Given.bConst = false;
+        AddRegister(Made.Result, Given);
+      }
       // Handed on explicitly without its annotation: what is done through
       // the result isn't judged.
       const bool bObject =
@@ -31645,18 +31902,6 @@ void CVerification::localUsesDecided() {
         } else {
           if (View.bConst)
             break;
-          if (isa<CXXDestructorDecl>(Method)) {
-            NeedsAuthority(Made.Source, "is ended", "N1e");
-            break;
-          }
-          // Assigned as a whole: its entries are replaced.
-          if (View.Receiver == EListReceiver::Collection &&
-              (Method->getOverloadedOperator() == OO_Equal ||
-               Method->isCopyAssignmentOperator() ||
-               Method->isMoveAssignmentOperator())) {
-            NeedsAuthority(Made.Source, "is assigned", "N1e");
-            break;
-          }
         }
         // What the function does to the entries: by the container's
         // declaration, else by the lists.
@@ -31672,17 +31917,45 @@ void CVerification::localUsesDecided() {
         Use.Collection = Collection;
         if (Use.Receiver == EListReceiver::Iterator)
           Use.IteratorClass = Method->getParent();
-        const CXXMethodDecl *Conflict = nullptr;
-        std::string ConflictText;
-        const CListEffect Effect =
-            localEffectOf(Use, Config, Context, &Conflict, &ConflictText);
-        if (Conflict)
+        Use.bByDeclaration = bByWord;
+        Use.bOwnObject = View.bSelf;
+        const CEntriesCall Of = localCallOnObject(Use, Config, Context);
+        if (View.bSelf) {
+          // (An explicit object: what another function declares waits for the word that
+          // tells an lvalue from an rvalue, R362.)
+          if (SelfWord->Method->isExplicitObjectMemberFunction() &&
+              localDeclaredEntries(Method) &&
+              !(Config.Lists && isRemovingName(Method, Config.Lists->RemovingMethods)))
+            break;
+          if (SelfWord->Method->isExplicitObjectMemberFunction() && SelfWord->bListed &&
+              Of.Does != EEntriesCall::Removes)
+            break;
+          if (Of.Conflict)
+            (*LocalFound)[{Block, Index}].push_back(
+                {nullptr, Of.Conflict->getLocation(), View.Declared, Of.ConflictText});
+          bool bOfFunction = false;
+          if (const std::string Text = localBrokenWord(*SelfWord, Method, Of, bOfFunction);
+              !Text.empty()) {
+            if (bOfFunction)
+              (*LocalFound)[{Block, Index}].push_back(
+                  {nullptr, View.Declared->getLocation(), View.Declared, Text});
+            else
+              RecordAny(Block, Index, Made.Source, View.Declared, Text);
+          }
+          break;
+        }
+        if (Of.Conflict)
           (*LocalFound)[{Block, Index}].push_back(
-              {nullptr, Conflict->getLocation(), View.Declared, ConflictText});
-        switch (Effect.Effect) {
-        case EListEffect::Removes:
-        case EListEffect::MovesElements:
-        case EListEffect::Consumes: {
+              {nullptr, Of.Conflict->getLocation(), View.Declared,
+               Of.ConflictText});
+        switch (Of.Does) {
+        case EEntriesCall::Ends:
+          NeedsAuthority(Made.Source, "is ended", "N1e");
+          break;
+        case EEntriesCall::Assigns:
+          NeedsAuthority(Made.Source, "is assigned", "N1e");
+          break;
+        case EEntriesCall::Removes: {
           // Owner (N5): one entry removed by the key this function added it
           // by, made fresh for the collection and unchanged since; a key
           // that crosses a boundary is the collection's owned key only where
@@ -31721,30 +31994,14 @@ void CVerification::localUsesDecided() {
                          "N1a");
           break;
         }
-        case EListEffect::ConstObject:
-        case EListEffect::Lookup:
-        case EListEffect::Adds:
-        case EListEffect::MakesValue:
-        case EListEffect::ElementAccess:
-        case EListEffect::Harmless:
-        case EListEffect::Copies:
-        case EListEffect::MakesIterator:
-        case EListEffect::MakesView:
-          // (Declared to keep its entries it gets none either; `operator []` of
-          // a map adds what it doesn't find.)
-          if (bByWord && !Method->isConst() &&
-              (Effect.Effect == EListEffect::Adds ||
-               (Effect.Effect == EListEffect::Lookup &&
-                isLookupOperator(Method->getOverloadedOperator()) &&
-                // (One that is declared to give an entry adds none.)
-                !(localDeclaredEntries(Method) &&
-                  localDeclaredEntries(Method)->Kind == "gives") &&
-                ownerKindOf(Collection, Context) != EOwnerKind::Buffer)))
-            Record(Block, Index, Made.Source, View.Declared,
-                   What() + ", but it can get one more by '" +
-                       Method->getNameAsString() +
-                       "' here; look it up by a function that adds none, or "
-                       "declare it DMibAddsEntry (names rule N1a)");
+        case EEntriesCall::Adds:
+          Record(Block, Index, Made.Source, View.Declared,
+                 What() + ", but it can get one more by '" +
+                     Method->getNameAsString() +
+                     "' here; look it up by a function that adds none, or "
+                     "declare it DMibAddsEntry (names rule N1a)");
+          [[fallthrough]];
+        case EEntriesCall::Keeps:
           // A reference to the iterator or view itself: it.
           if (View.Kind == ELocalKind::Handle && Made.Result) {
             const QualType Result = Method->getReturnType();
@@ -31755,12 +32012,12 @@ void CVerification::localUsesDecided() {
               break;
             }
           }
-          Gives(Method, Effect.Effect, Collection);
+          Gives(Method, Of.Effect.Effect, Collection);
           break;
         // A non-const member function no list and no declaration
         // classifies: it can remove; it needs authority, and the answer is
         // a declaration.
-        case EListEffect::NotListed: {
+        case EEntriesCall::NotListed: {
           // (The call has the authority of the phases, or it is reported; what
           // a function of a listed container that no list classifies gives is
           // followed as before either way, a view of the representation:
@@ -31772,26 +32029,18 @@ void CVerification::localUsesDecided() {
           } else {
             Trace(Made.Source,
                   "N1a unlisted " + Method->getQualifiedNameAsString());
-            Report(Made.Source,
-                   "'" + Method->getNameAsString() +
-                       "' isn't declared to keep entries (DMibAddsEntry, "
-                       "DMibGivesEntry, DMibKeepsEntries) or to remove them "
-                       "(DMibRemovesEntries); declare it (its body isn't "
-                       "checked against that), list it "
-                       "(EntryGivingMethods, EntryAddingMethods, "
-                       "RemovingMethods), or call it in a function of those "
-                       "phases (names rule N1a)");
+            NotDeclared();
           }
-          if (isListedContainer(
-                  Context.getCanonicalTagType(Method->getParent()), Context))
+          // (One of a derived class with a name of the lists: what it gives is
+          // followed as what they say that the name gives.)
+          if (Of.Effect.Effect != EListEffect::NotListed)
+            Gives(Method, Of.Effect.Effect, Collection);
+          else if (isListedContainer(
+                       Context.getCanonicalTagType(Method->getParent()), Context))
             Gives(Method, EListEffect::Harmless, Collection);
           break;
         }
-        case EListEffect::IsCollection:
-        case EListEffect::GivesUnfollowed:
-        case EListEffect::Virtual:
-        case EListEffect::GivenCallable:
-        case EListEffect::UnlinksEntry:
+        case EEntriesCall::Unsaid:
           // (A call the lists don't say keeps the entries needs authority,
           // as a function no list classifies does: the function's own
           // storage and the phases' own object have it, FB2.)
@@ -31892,6 +32141,12 @@ void CVerification::localUsesDecided() {
                        "loses an entry to '" + Target->getNameAsString() +
                            "', which unlinks it from the list it is in",
                        "N1a");
+        break;
+      }
+      // Ended, also with no destructor to call, `delete this` of a trivial one. (From
+      // outside a `delete` is told by what lets an entry out.)
+      if (View.bSelf && bCollection && isa_and_nonnull<CXXDeleteExpr>(Made.Source)) {
+        NeedsAuthority(Made.Source, "is ended", "N1e");
         break;
       }
       // Its bytes written or converted (a const view's bytes only read).
@@ -32202,6 +32457,12 @@ void CVerification::localUsesDecided() {
       }
       case EPointer::Unconst:
         ReachedUnconst.insert({Block, Index});
+        if (View.bSelf) {
+          CLocalView Changeable = View;
+          Changeable.bConst = false;
+          AddRegister(Made.Result, Changeable);
+          break;
+        }
         if (View.bConst && View.Kind != ELocalKind::Entry) {
           Record(Block, Index, Made.Source, View.Declared,
                  What() + ", but the const of a view of it is cast away here "
@@ -32224,7 +32485,8 @@ void CVerification::localUsesDecided() {
             !To.isNull() &&
             (To->isPointerType() ? To->getPointeeType().isConstQualified()
                                  : To.isConstQualified());
-        if (View.bConst || bToConst || View.Kind == ELocalKind::Entry) {
+        // (The own object is followed through its address as anything.)
+        if (View.bConst || bToConst || View.Kind == ELocalKind::Entry || View.bSelf) {
           CLocalView Converted = View;
           Converted.bConst = View.bConst || bToConst;
           AddRegister(Made.Result, Converted);
@@ -32242,6 +32504,8 @@ void CVerification::localUsesDecided() {
       }
       // Converted to an integer, also a const view: no name survives.
       case EPointer::ToInt:
+        if (View.bSelf)
+          AddRegister(Made.Result, View);
         if (View.Kind != ELocalKind::Entry)
           Record(Block, Index, At, View.Declared,
                  What() + ", but " +

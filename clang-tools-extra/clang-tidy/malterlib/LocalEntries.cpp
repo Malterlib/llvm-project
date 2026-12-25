@@ -8,7 +8,9 @@
 
 #include "LocalEntries.h"
 #include "ActorAnnotations.h"
+#include "ClosureBindings.h"
 #include "CoroutineUtils.h"
+#include "FlowLowering.h"
 #include "clang/AST/DeclTemplate.h"
 #include "clang/AST/ExprCXX.h"
 
@@ -227,6 +229,537 @@ static EListEffect declaredEffect(const CLocalDeclared &Declared,
   return EListEffect::ElementAccess;
 }
 
+/// What is said where the declaration \p Declared of \p Method disagrees with the lists.
+static std::string disagreement(const CXXMethodDecl *Method,
+                                const CLocalDeclared &Declared, bool bRemoves) {
+  return "'" + Method->getNameAsString() + "' is declared " +
+         Declared.Macro.str() + ", but the options' lists say it " +
+         (bRemoves ? "removes entries" : "keeps every entry") +
+         "; a declaration and the lists must agree (a configuration error) "
+         "(names rule, declarations)";
+}
+
+/// The member function that \p Owner is, or that the closure it is the call operator of is
+/// made in, also deeper; or null. \p bCopied: whether one of them has a copy of its object.
+static const CXXMethodDecl *makerOf(const Decl *Owner, bool &bCopied) {
+  bCopied = false;
+  const auto *Method = dyn_cast_or_null<CXXMethodDecl>(Owner);
+  while (Method && Method->getParent()->isLambda()) {
+    bCopied |= llvm::any_of(Method->getParent()->captures(),
+                            [](const LambdaCapture &Each) {
+                              return Each.getCaptureKind() == LCK_StarThis;
+                            });
+    const DeclContext *Around = Method->getParent()->getDeclContext();
+    while (Around && !isa<FunctionDecl>(Around))
+      Around = Around->getParent();
+    Method = dyn_cast_or_null<CXXMethodDecl>(Around);
+  }
+  return Method;
+}
+
+bool localCopiesThis(const Decl *Owner) {
+  bool bCopied;
+  makerOf(Owner, bCopied);
+  return bCopied;
+}
+
+namespace {
+struct CLocalOwnWords {
+  llvm::DenseMap<const CXXMethodDecl *, std::optional<CLocalOwnWord>> Of;
+};
+} // namespace
+
+std::optional<CLocalOwnWord> localOwnWord(const Decl *Owner, ASTContext &Context) {
+  bool bCopied;
+  const CXXMethodDecl *Method = makerOf(Owner, bCopied);
+  if (!Method || Method->isStatic() || Method->isImplicit() || Method->isDefaulted() ||
+      Method->isDependentContext())
+    return std::nullopt;
+  const auto [It, bNew] =
+      astCache<CLocalOwnWords>(Context).Of.try_emplace(Method);
+  if (!bNew)
+    return It->second;
+  CLocalOwnWord Word;
+  Word.Method = Method;
+  if (const std::optional<CLocalDeclared> Declared = localDeclaredEntries(Method)) {
+    if (Declared->Kind == "removes" || unverifiedFunction(Method))
+      return std::nullopt;
+    Word.bAdds = Declared->Kind == "adds";
+    Word.Macro = Declared->Macro;
+    return It->second = Word;
+  }
+  // (A list entry is a declaration: what is believed of it at each call is held here. A
+  // const one is believed by its const; one called on an rvalue isn't believed: each such
+  // call takes the object.)
+  const CListLists *Lists = astCache<CLocalListsAsked>(Context).Lists;
+  if (!Lists || hasConstObject(Method) || Method->getRefQualifier() == RQ_RValue ||
+      (Method->isExplicitObjectMemberFunction() &&
+       Method->getParamDecl(0)->getType()->isRValueReferenceType()) || isa<CXXConstructorDecl, CXXDestructorDecl>(Method) ||
+      (!isListedContainer(Context.getCanonicalTagType(Method->getParent()), Context) &&
+       !localAnnotatedContainer(Method->getParent()).first) ||
+      unverifiedFunction(Method))
+    return std::nullopt;
+  CLocalEntriesConfig Config;
+  Config.Lists = Lists;
+  CListUse Use;
+  Use.Callee = Method;
+  Use.Operand = EListOperand::Object;
+  Use.Collection = Context.getCanonicalTagType(Method->getParent());
+  Use.bByDeclaration = Use.bOwnObject = true;
+  switch (localCallOnObject(Use, Config, Context).Does) {
+  case EEntriesCall::Keeps:
+    break;
+  case EEntriesCall::Adds:
+    Word.bAdds = true;
+    break;
+  case EEntriesCall::Removes:
+  case EEntriesCall::NotListed:
+  case EEntriesCall::Unsaid:
+  case EEntriesCall::Ends:
+  case EEntriesCall::Assigns:
+    return std::nullopt;
+  }
+  Word.bListed = true;
+  // (The map can have grown meanwhile.)
+  return astCache<CLocalOwnWords>(Context).Of[Method] = Word;
+}
+
+/// Whether \p Type, past references and pointers, is a class of the line of \p Class. (What
+/// makes the address of one anything else is a cast, which localCanBreakWord tells.)
+static bool canBeOwn(QualType Type, const CXXRecordDecl *Class) {
+  Type = Type.getNonReferenceType();
+  while (Type->isPointerType())
+    Type = Type->getPointeeType();
+  return localSameLine(Type->getAsCXXRecordDecl(), Class);
+}
+
+/// Whether \p Callee, given \p Given for its parameter \p i, which can be the object of a
+/// function that has a word, can take its entries by what is declared or listed: anything
+/// it does to an argument that localUsesDecided reports of such an object.
+static bool givenCanTake(const FunctionDecl *Callee, unsigned i, const Expr *Given,
+                         const CLocalEntriesConfig &Config, ASTContext &Context) {
+  if (Given->isXValue() || i >= Callee->getNumParams() ||
+      localArgumentContract(Callee, static_cast<int>(i)) != ELocalContract::None ||
+      localRemovesParameter(Callee, i) ||
+      (Callee->getIdentifier() && (isSwapFunction(Callee->getName()) ||
+                                   isExchangeFunction(Callee->getName()))))
+    return true;
+  const QualType Type = Callee->getParamDecl(i)->getType();
+  if (Type->isRValueReferenceType())
+    return true;
+  CListUse Use;
+  Use.Callee = Callee;
+  Use.Given = Given;
+  Use.Operand = EListOperand::Argument;
+  Use.iParameter = i;
+  switch (localEffectOf(Use, Config, Context, nullptr, nullptr).Effect) {
+  case EListEffect::Removes:
+  case EListEffect::MovesElements:
+  case EListEffect::Consumes:
+    return true;
+  case EListEffect::ConstObject:
+  case EListEffect::Lookup:
+  case EListEffect::Adds:
+  case EListEffect::MakesValue:
+  case EListEffect::ElementAccess:
+  case EListEffect::Harmless:
+  case EListEffect::Copies:
+  case EListEffect::MakesIterator:
+  case EListEffect::MakesView:
+  case EListEffect::NotListed:
+  case EListEffect::IsCollection:
+  case EListEffect::GivesUnfollowed:
+  case EListEffect::Virtual:
+  case EListEffect::GivenCallable:
+  case EListEffect::UnlinksEntry:
+    return false;
+  }
+  llvm_unreachable("every effect is decided above");
+}
+
+bool localCanBreakWord(const Decl *Owner, ASTContext &Context) {
+  const std::optional<CLocalOwnWord> Word = localOwnWord(Owner, Context);
+  const auto *Function = dyn_cast_or_null<FunctionDecl>(Owner);
+  if (!Word || !Function)
+    return false;
+  const CXXRecordDecl *Class = Word->Method->getParent();
+  CLocalEntriesConfig Config;
+  Config.Lists = astCache<CLocalListsAsked>(Context).Lists;
+  llvm::SmallVector<const Stmt *, 64> Work{Function->getBody()};
+  if (const auto *Constructor = dyn_cast<CXXConstructorDecl>(Function))
+    for (const CXXCtorInitializer *Init : Constructor->inits())
+      Work.push_back(Init->getInit());
+  while (!Work.empty()) {
+    const Stmt *Each = Work.pop_back_val();
+    if (!Each)
+      continue;
+    const auto Children = childrenOnce(Each);
+    Work.append(Children.begin(), Children.end());
+    if (const auto *E = dyn_cast<Expr>(Each); E && E->isInstantiationDependent())
+      return true;
+    // CAN IT is the default: only what is named here, with a `break`, does nothing by
+    // itself to an object of the class (what is in it is asked for itself).
+    switch (Each->getStmtClass()) {
+    case Stmt::CompoundStmtClass:
+    case Stmt::IfStmtClass:
+    case Stmt::ForStmtClass:
+    case Stmt::WhileStmtClass:
+    case Stmt::DoStmtClass:
+    case Stmt::SwitchStmtClass:
+    case Stmt::CaseStmtClass:
+    case Stmt::DefaultStmtClass:
+    case Stmt::BreakStmtClass:
+    case Stmt::ContinueStmtClass:
+    case Stmt::GotoStmtClass:
+    case Stmt::LabelStmtClass:
+    case Stmt::NullStmtClass:
+    case Stmt::ReturnStmtClass:
+    case Stmt::AttributedStmtClass:
+    case Stmt::CXXTryStmtClass:
+    case Stmt::CXXCatchStmtClass:
+    case Stmt::CXXForRangeStmtClass:
+      break;
+    // (The calls of a tuple's `get` are in the variables that hold what they give.)
+    case Stmt::DeclStmtClass:
+      for (const Decl *Declared : cast<DeclStmt>(Each)->decls()) {
+        if (const auto *Parts = dyn_cast<DecompositionDecl>(Declared))
+          for (const BindingDecl *Binding : Parts->bindings())
+            if (Binding->getHoldingVar())
+              return true;
+        if (!isa<VarDecl, TypeDecl, StaticAssertDecl, UsingDecl, UsingDirectiveDecl,
+                 UsingShadowDecl, EmptyDecl, FunctionDecl>(Declared))
+          return true;
+      }
+      break;
+    // (`int $3` of an assertion; what is given one is asked.)
+    case Stmt::GCCAsmStmtClass:
+      for (const Stmt *Operand : Children)
+        if (const auto *Given = dyn_cast_or_null<Expr>(Operand);
+            Given && canBeOwn(Given->getType(), Class))
+          return true;
+      break;
+    case Stmt::IntegerLiteralClass:
+    case Stmt::FloatingLiteralClass:
+    case Stmt::CharacterLiteralClass:
+    case Stmt::StringLiteralClass:
+    case Stmt::CXXBoolLiteralExprClass:
+    case Stmt::CXXNullPtrLiteralExprClass:
+    case Stmt::GNUNullExprClass:
+    case Stmt::PredefinedExprClass:
+    case Stmt::SourceLocExprClass:
+    case Stmt::DeclRefExprClass:
+    case Stmt::MemberExprClass:
+    case Stmt::CXXThisExprClass:
+    case Stmt::ParenExprClass:
+    case Stmt::ConstantExprClass:
+    case Stmt::ExprWithCleanupsClass:
+    case Stmt::MaterializeTemporaryExprClass:
+    case Stmt::CXXBindTemporaryExprClass:
+    case Stmt::SubstNonTypeTemplateParmExprClass:
+    case Stmt::OpaqueValueExprClass:
+    case Stmt::ConditionalOperatorClass:
+    case Stmt::BinaryConditionalOperatorClass:
+    case Stmt::ArraySubscriptExprClass:
+    case Stmt::InitListExprClass:
+    case Stmt::ImplicitValueInitExprClass:
+    case Stmt::CXXScalarValueInitExprClass:
+    case Stmt::CXXDefaultArgExprClass:
+    case Stmt::CXXRewrittenBinaryOperatorClass:
+    // (Not evaluated.)
+    case Stmt::UnaryExprOrTypeTraitExprClass:
+    case Stmt::SizeOfPackExprClass:
+    case Stmt::TypeTraitExprClass:
+    case Stmt::CXXNoexceptExprClass:
+    case Stmt::RequiresExprClass:
+    case Stmt::ConceptSpecializationExprClass:
+      break;
+    // (Built in: of a number or a pointer.)
+    case Stmt::UnaryOperatorClass:
+      break;
+    // Written as a whole, not by its operator; called by a pointer to a member.
+    case Stmt::BinaryOperatorClass:
+    case Stmt::CompoundAssignOperatorClass: {
+      const auto *Binary = cast<BinaryOperator>(Each);
+      if ((Binary->isAssignmentOp() && Binary->getLHS()->getType()->isRecordType()) ||
+          Binary->isPtrMemOp())
+        return true;
+      break;
+    }
+    // Its address as anything else, a number too, which can be made one again; and as a
+    // class that is derived from it, whose other bases aren't of its line.
+    case Stmt::ImplicitCastExprClass:
+    case Stmt::CStyleCastExprClass:
+    case Stmt::CXXFunctionalCastExprClass:
+    case Stmt::CXXStaticCastExprClass:
+    case Stmt::CXXDynamicCastExprClass:
+    case Stmt::CXXReinterpretCastExprClass:
+    case Stmt::CXXConstCastExprClass: {
+      const auto *Cast = cast<CastExpr>(Each);
+      switch (Cast->getCastKind()) {
+      case CK_NoOp:
+      case CK_LValueToRValue:
+      case CK_DerivedToBase:
+      case CK_UncheckedDerivedToBase:
+      case CK_ToVoid:
+      case CK_PointerToBoolean:
+      case CK_ConstructorConversion:
+      case CK_UserDefinedConversion:
+        break;
+      default:
+        if (canBeOwn(Cast->getSubExpr()->getType(), Class))
+          return true;
+        break;
+      }
+      break;
+    }
+    // A closure made here: what it does can be done here. (One with an `auto` parameter
+    // is written of types that aren't told: an operator or a `delete` there is no call
+    // yet.)
+    case Stmt::LambdaExprClass: {
+      const auto *Lambda = cast<LambdaExpr>(Each);
+      if (Lambda->isGenericLambda() ||
+          (Lambda->getBody() && Lambda->getCallOperator()->isDependentContext()))
+        return true;
+      Work.push_back(Lambda->getBody());
+      break;
+    }
+    case Stmt::CXXDeleteExprClass:
+      if (canBeOwn(cast<CXXDeleteExpr>(Each)->getArgument()->getType(), Class))
+        return true;
+      break;
+    case Stmt::CXXNewExprClass:
+      if (llvm::any_of(cast<CXXNewExpr>(Each)->placement_arguments(),
+                       [&](const Expr *Argument) {
+                         return canBeOwn(Argument->getType(), Class);
+                       }))
+        return true;
+      break;
+    case Stmt::CXXConstructExprClass:
+    case Stmt::CXXTemporaryObjectExprClass: {
+      const auto *Construct = cast<CXXConstructExpr>(Each);
+      for (unsigned i = 0; i < Construct->getNumArgs(); ++i)
+        if (canBeOwn(Construct->getArg(i)->getType(), Class) &&
+            givenCanTake(Construct->getConstructor(), i, Construct->getArg(i), Config,
+                         Context))
+          return true;
+      break;
+    }
+    case Stmt::CallExprClass:
+    case Stmt::CXXMemberCallExprClass:
+    case Stmt::CXXOperatorCallExprClass:
+    case Stmt::UserDefinedLiteralClass: {
+      const auto *Call = cast<CallExpr>(Each);
+      const CMemberCall Member = memberCallOf(Call, true);
+      const CXXMethodDecl *Called = Member ? Member->getMethodDecl() : nullptr;
+      const FunctionDecl *Callee = Call->getDirectCallee();
+      unsigned nObject = 0;
+      if (Called && Member->getImplicitObjectArgument()) {
+        nObject = isa<CXXOperatorCallExpr>(Call) ||
+                          Called->isExplicitObjectMemberFunction()
+                      ? 1
+                      : 0;
+        if (localSameLine(Called->getParent(), Class)) {
+          CListUse Use;
+          Use.Callee = Called;
+          Use.Call = Member;
+          Use.Operand = EListOperand::Object;
+          Use.Collection = Context.getCanonicalTagType(Class);
+          Use.bByDeclaration = Use.bOwnObject = true;
+          const CEntriesCall Of = localCallOnObject(Use, Config, Context);
+          bool bOfFunction;
+          if (Of.Conflict ||
+              !localBrokenWord(*Word, Called, Of, bOfFunction).empty())
+            return true;
+        }
+      }
+      // Given to a function: what that declares to do to it; a swap; one a list names;
+      // code that can't be named.
+      const unsigned nBefore =
+          Called && isa<CXXOperatorCallExpr>(Call) &&
+                  !Called->isExplicitObjectMemberFunction()
+              ? 1
+              : 0;
+      for (unsigned i = nObject; i < Call->getNumArgs(); ++i)
+        if (canBeOwn(Call->getArg(i)->getType(), Class) &&
+            (!Callee ||
+             givenCanTake(Callee, i - nBefore, Call->getArg(i), Config, Context)))
+          return true;
+      break;
+    }
+    default:
+      return true;
+    }
+  }
+  return false;
+}
+
+const CXXMethodDecl *localOwnThis(const CXXThisExpr *This, ASTContext &Context) {
+  DynTypedNode Node = DynTypedNode::create(*This);
+  while (true) {
+    const auto Parents = parentsOf(Context, Node);
+    if (Parents.empty())
+      return nullptr;
+    Node = Parents[0];
+    const auto *Lambda = Node.get<LambdaExpr>();
+    const Decl *Owner = Lambda ? Lambda->getCallOperator() : Node.get<FunctionDecl>();
+    if (!Owner)
+      continue;
+    if (localCopiesThis(Owner))
+      return nullptr;
+    const auto Word = localOwnWord(Owner, Context);
+    return Word && !Word->Method->isExplicitObjectMemberFunction() ? Word->Method
+                                                                   : nullptr;
+  }
+}
+
+const CXXMethodDecl *localOwnExplicit(const Decl *Declared, ASTContext &Context) {
+  const auto *Parameter = dyn_cast_or_null<ParmVarDecl>(Declared);
+  if (!Parameter || !Parameter->isExplicitObjectParameter() ||
+      !Parameter->getType()->isReferenceType())
+    return nullptr;
+  const auto Word = localOwnWord(dyn_cast<Decl>(Parameter->getDeclContext()), Context);
+  return Word && Word->Method == Parameter->getDeclContext() ? Word->Method : nullptr;
+}
+
+bool localSameLine(const CXXRecordDecl *One, const CXXRecordDecl *Other) {
+  return One && Other && One->hasDefinition() && Other->hasDefinition() &&
+         (declaresSameEntity(One, Other) || One->isDerivedFrom(Other) ||
+          Other->isDerivedFrom(One));
+}
+
+bool localOwnLine(QualType Result, const CXXRecordDecl *Class) {
+  return (Result->isPointerType() || Result->isReferenceType()) &&
+         !Result->getPointeeType().isConstQualified() &&
+         localSameLine(Result->getPointeeType()->getAsCXXRecordDecl(), Class);
+}
+
+std::string localBrokenWord(const CLocalOwnWord &Word, const CXXMethodDecl *Called,
+                            const CEntriesCall &Of, bool &bOfFunction) {
+  bOfFunction = false;
+  const std::string Name =
+      "'" + Word.Method->getNameAsString() + "' is " +
+      (Word.bListed ? std::string("named by the options' lists as a function that keeps "
+                                  "the entries")
+                    : "declared " + Word.Macro.str());
+  const std::string Calls = "'" + Called->getNameAsString() + "'";
+  const std::optional<CLocalDeclared> Does = localDeclaredEntries(Called);
+  switch (Of.Does) {
+  case EEntriesCall::Removes:
+    if (Does)
+      return Name + ", but its object loses entries by " + Calls +
+             " here, which is declared " + Does->Macro.str() +
+             "; one of the two declarations is wrong (names rule N1a)";
+    if (Word.bListed)
+      return Name + ", but its object loses entries by " + Calls +
+             " here; declare it DMibRemovesEntries (names rule N1a)";
+    // (By its name.)
+    bOfFunction = true;
+    return "'" + Word.Method->getNameAsString() + "' is declared " + Word.Macro.str() +
+           ", but the options' lists say it removes entries; a declaration and the "
+           "lists must agree (a configuration error) (names rule, declarations)";
+  case EEntriesCall::Adds:
+    if (Word.bAdds)
+      return {};
+    return Name + ", but its object can get one more entry by " + Calls +
+           " here; declare it DMibAddsEntry (names rule N1a)";
+  case EEntriesCall::Keeps:
+    return {};
+  case EEntriesCall::NotListed:
+  case EEntriesCall::Unsaid:
+    return Name +
+           ", which its callers take to keep the entries of its object, but " + Calls +
+           ", which it calls on it here, isn't declared to keep entries "
+           "(DMibAddsEntry, DMibGivesEntry, DMibKeepsEntries) or to remove "
+           "them (DMibRemovesEntries); declare it (names rule N1a)";
+  case EEntriesCall::Ends:
+    return Name + ", but its object is ended here (names rule N1e)";
+  case EEntriesCall::Assigns:
+    return Name + ", but its object is assigned here, which replaces "
+                  "its entries (names rule N1e)";
+  }
+  llvm_unreachable("every answer is decided above");
+}
+
+CEntriesCall localCallOnObject(const CListUse &Use,
+                               const CLocalEntriesConfig &Config,
+                               const ASTContext &Context) {
+  CEntriesCall Of;
+  const auto *Method = cast<CXXMethodDecl>(Use.Callee);
+  if (isa<CXXDestructorDecl>(Method)) {
+    Of.Does = EEntriesCall::Ends;
+    return Of;
+  }
+  const bool bCollection = Use.Receiver == EListReceiver::Collection;
+  // Assigned as a whole: its entries are replaced.
+  if (bCollection && (Method->getOverloadedOperator() == OO_Equal ||
+                      Method->isCopyAssignmentOperator() ||
+                      Method->isMoveAssignmentOperator())) {
+    Of.Does = EEntriesCall::Assigns;
+    return Of;
+  }
+  Of.Effect = localEffectOf(Use, Config, Context, &Of.Conflict, &Of.ConflictText);
+  // (A name of a class that has no way to a container is on no list: it contradicts none.)
+  if (Of.Conflict && Use.bByDeclaration && bCollection &&
+      !containerOrDerived(Method->getParent(), const_cast<ASTContext &>(Context)))
+    Of.Conflict = nullptr;
+  const bool bByWord = Use.bByDeclaration && !hasConstObject(Method);
+  const std::optional<CLocalDeclared> Declared = localDeclaredEntries(Method);
+  switch (Of.Effect.Effect) {
+  case EListEffect::Removes:
+  case EListEffect::MovesElements:
+  case EListEffect::Consumes:
+    Of.Does = EEntriesCall::Removes;
+    break;
+  // (Declared to keep its entries it gets none either.)
+  case EListEffect::Adds:
+    Of.Does = bByWord ? EEntriesCall::Adds : EEntriesCall::Keeps;
+    break;
+  // (`operator []` of a map adds what it doesn't find; one that is declared to give an
+  // entry adds none.)
+  case EListEffect::Lookup:
+    Of.Does = bByWord && isLookupOperator(Method->getOverloadedOperator()) &&
+                      !(Declared && Declared->Kind == "gives") &&
+                      ownerKindOf(Use.Collection, Context) != EOwnerKind::Buffer
+                  ? EEntriesCall::Adds
+                  : EEntriesCall::Keeps;
+    break;
+  case EListEffect::ConstObject:
+  case EListEffect::MakesValue:
+  case EListEffect::ElementAccess:
+  case EListEffect::Harmless:
+  case EListEffect::Copies:
+  case EListEffect::MakesIterator:
+  case EListEffect::MakesView:
+    Of.Does = EEntriesCall::Keeps;
+    break;
+  case EListEffect::NotListed:
+    Of.Does = EEntriesCall::NotListed;
+    break;
+  case EListEffect::IsCollection:
+  case EListEffect::GivesUnfollowed:
+  case EListEffect::Virtual:
+  case EListEffect::GivenCallable:
+  case EListEffect::UnlinksEntry:
+    Of.Does = EEntriesCall::Unsaid;
+    break;
+  }
+  // (By their names: a container's own class. The entry lists name the class too.)
+  if (bByWord && bCollection && !Declared && !Method->isStatic() &&
+      !isListedContainer(Context.getCanonicalTagType(Method->getParent()), Context) &&
+      !localAnnotatedContainer(Method->getParent()).first &&
+      !entryListingOf(Method).bGivesEntry && !entryListingOf(Method).bAdds &&
+      (Use.bOwnObject ||
+       (!Use.Collection.isNull() &&
+        containerOrDerived(Use.Collection->getAsCXXRecordDecl(),
+                           const_cast<ASTContext &>(Context))))) {
+    // (What it gives is followed as what the name would, where that keeps them.)
+    if (Of.Does != EEntriesCall::Keeps && Of.Does != EEntriesCall::Adds)
+      Of.Effect.Effect = EListEffect::NotListed;
+    Of.Does = EEntriesCall::NotListed;
+  }
+  return Of;
+}
+
 CListEffect localEffectOf(const CListUse &Use, const CLocalEntriesConfig &Config,
                           const ASTContext &Context,
                           const CXXMethodDecl **Conflict,
@@ -270,7 +803,13 @@ CListEffect localEffectOf(const CListUse &Use, const CLocalEntriesConfig &Config
         Listed.Effect == EListEffect::Harmless && !Listed.bListedEntry &&
         (localAnnotatedContainer(Method->getParent()).first ||
          (Use.Receiver == EListReceiver::Collection &&
-          isListedContainer(Use.Collection, Context) &&
+          (isListedContainer(Use.Collection, Context) ||
+           // (And of a class that is derived from a container: a function of it,
+           // or of any other base, which nothing here tells what it can do.)
+           (Use.bByDeclaration && !Use.Collection.isNull() &&
+            (Use.bOwnObject ||
+             containerOrDerived(Use.Collection->getAsCXXRecordDecl(),
+                                const_cast<ASTContext &>(Context))))) &&
           !entryListingOf(Method).bGivesEntry &&
           !entryListingOf(Method).bAdds)) &&
         !Method->isConst()) {
@@ -283,6 +822,13 @@ CListEffect localEffectOf(const CListUse &Use, const CLocalEntriesConfig &Config
   if (!Kind) {
     CListEffect Effect;
     Effect.Effect = declaredEffect(*Declared, Method);
+    return Effect;
+  }
+  // (Without the body, which can show that a listed name removes, `f_GetArray(_Len)`:
+  // the declaration that says so is believed, and disagrees with nothing.)
+  if (Use.bByDeclaration && Declared->Kind == "removes") {
+    CListEffect Effect = Listed;
+    Effect.Effect = EListEffect::Removes;
     return Effect;
   }
   // (A function that adds and gives an entry, `operator[]`, is both: only
@@ -301,12 +847,7 @@ CListEffect localEffectOf(const CListUse &Use, const CLocalEntriesConfig &Config
     *Conflict = Method;
   if (ConflictText)
     *ConflictText =
-        "'" + Method->getNameAsString() + "' is declared " +
-        Declared->Macro.str() + ", but the options' lists say it " +
-        (llvm::StringRef(Kind) == "removes" ? "removes entries"
-                                            : "keeps every entry") +
-        "; a declaration and the lists must agree (a configuration error) "
-        "(names rule, declarations)";
+        disagreement(Method, *Declared, llvm::StringRef(Kind) == "removes");
   CListEffect Effect;
   Effect.Effect = declaredEffect(*Declared, Method);
   return Effect;
@@ -387,6 +928,9 @@ bool localMutatesElements(const FunctionDecl *Callee,
   Use.Operand = EListOperand::Object;
   Use.Receiver = EListReceiver::Collection;
   Use.Collection = Context.getCanonicalTagType(Method->getParent());
+  // (Of one that declares it no body tells it: a long one is dear to read, the intrusive
+  // list's f_MergeSort.)
+  Use.bByDeclaration = localDeclaredEntries(Method).has_value();
   switch (localEffectOf(Use, Config, Context, nullptr, nullptr).Effect) {
   case EListEffect::Removes:
   case EListEffect::Consumes:

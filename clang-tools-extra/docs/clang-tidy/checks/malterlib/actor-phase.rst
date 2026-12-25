@@ -1702,6 +1702,27 @@ beside it. A member function declared so isn't held to it yet.
     _Items[Key]; // reported: it can add one
   }
 
+On an object declared so, a call of a member function that isn't const and declares
+nothing of the entries is reported, whether its body is seen or not: a function of the
+object's class, or of any base of it, also one that is no container, which can have a way
+to the entries by a cast, a template argument or an override. One that keeps the entries
+declares ``DMibKeepsEntries``. A function that declares that it keeps the entries, gives or
+adds one, is held to it in its own body for what it calls on its own object: one that
+removes, one that adds where that isn't declared, and one that isn't const and declares
+nothing are reported there, and so is assigning the object as a whole, moving from it or
+ending it. In that body ``this`` is followed as a parameter declared so is, also by what a
+function gives that is called on it or given it and returns a pointer or reference to a
+class of its line that isn't const. What a call on it gives that isn't it, an entry, an
+iterator or a view, isn't followed there (``f_GetIterator().f_Remove()`` isn't reported in
+the body, but is from outside). Where the object only goes out of sight, given to a
+constructor or another function or stored elsewhere, it isn't reported there. A function
+that gives its object away (``return {fg_Move(*this)};``) keeps no entries, also one called
+on an rvalue: it is declared ``DMibRemovesEntries``.
+
+The options' lists name the functions of a container's own class, and are a declaration of
+it: such a function without a word is held to it in its own body too. ``f_GetIterator`` of
+a class that is derived from a container declares nothing until it has a word.
+
 A const member function keeps
 entries unless declared otherwise; a non-const one that neither a declaration nor
 a list classifies needs authority, also on a listed container (declare it or

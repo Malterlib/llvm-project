@@ -252,6 +252,8 @@ static CEngineRun runEngineOnce(
     llvm::ArrayRef<const Decl *> FormingDefinitions) {
   CEngineRun Run;
   const SourceManager &SM = Context.getSourceManager();
+  if (LocalEntries)
+    astCache<flow::CLocalListsAsked>(Context).Lists = LocalEntries->Lists;
   // The engine runs for a rule only when the translation unit declares
   // something its rows verify (SOLVER.md §9):
   // every finding of a row is about such a declaration, a pointer formation

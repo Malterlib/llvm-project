@@ -92,6 +92,7 @@ struct TCVector {
   // Removes entries through its explicit object.
   int *f_GetArray(this TCVector &_Self, int _Len) {
     _Self.f_SetLen(_Len);
+// CHECK-MESSAGES: :[[@LINE-1]]:5: warning: 'f_GetArray' is named by the options' lists as a function that keeps the entries, but its object loses entries by 'f_SetLen' here; declare it DMibRemovesEntries (names rule N1a)
     return nullptr;
   }
   int *f_View(this TCVector &_Self) {

@@ -3842,6 +3842,7 @@ struct TCVector {
   t_CType *f_GetArray() { return fg_ModelResult<t_CType *>(*this); }
   t_CType *f_GetArray(unsigned _Len) {
     f_SetLen(_Len);
+// CHECK-MESSAGES: :[[@LINE-1]]:5: warning: 'f_GetArray' is named by the options' lists as a function that keeps the entries, but its object loses entries by 'f_SetLen' here; declare it DMibRemovesEntries (names rule N1a)
     return f_GetArray();
   }
 };
