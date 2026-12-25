@@ -174,15 +174,17 @@ static bool inTypeOnly(const CXXRecordDecl *Outermost) {
 }
 
 /// The body the closure \p Closure is made in that is no closure's: of the
-/// function, through the closures and blocks between; of a default member
-/// initializer, the initializer. With \p bWithin of what is in the body of
-/// \p Closure, which is its own when it is a lambda's in a type.
+/// function or the Objective-C method, through the closures and blocks between;
+/// of a default member initializer, the initializer. With \p bWithin of what is
+/// in the body of \p Closure, which is its own when it is a lambda's in a type.
 static const Stmt *bodyAround(const CXXRecordDecl *Closure,
                               bool bWithin = false) {
   const DeclContext *Around = Closure->getDeclContext();
   const CXXRecordDecl *Outermost = Closure;
+  const BlockDecl *OutermostBlock = nullptr;
   while (Around) {
     if (const auto *Block = dyn_cast<BlockDecl>(Around)) {
+      OutermostBlock = Block;
       Around = Block->getDeclContext();
       continue;
     }
@@ -190,12 +192,16 @@ static const Stmt *bodyAround(const CXXRecordDecl *Closure,
     if (!Method || !Method->getParent()->isLambda())
       break;
     Outermost = Method->getParent();
+    OutermostBlock = nullptr;
     Around = Outermost->getDeclContext();
   }
   if ((bWithin || Outermost != Closure) && inTypeOnly(Outermost))
     return Outermost->getLambdaCallOperator()->getBody();
-  if (const auto *Function = dyn_cast_or_null<FunctionDecl>(Around))
-    return Function->getBody();
+  if (isa_and_nonnull<FunctionDecl, ObjCMethodDecl>(Around))
+    return cast<Decl>(Around)->getBody();
+  // (Of a block that is in neither.)
+  if (OutermostBlock)
+    return OutermostBlock->getBody();
   if (const auto *Field =
           dyn_cast_or_null<FieldDecl>(Outermost->getLambdaContextDecl()))
     return Field->getInClassInitializer();
@@ -210,7 +216,8 @@ static const Stmt *bodyAround(const CXXRecordDecl *Closure,
   return Operator ? Operator->getBody() : nullptr;
 }
 
-/// The function whose body bodyAround gives, or null for an initializer.
+/// The function whose body bodyAround gives, or null for an initializer, an
+/// Objective-C method or a block.
 static const FunctionDecl *functionAround(const CXXRecordDecl *Closure,
                                           bool bWithin = false) {
   const DeclContext *Around = Closure->getDeclContext();
@@ -1724,8 +1731,11 @@ const Expr *argumentOf(const CClosureCall &Call, const ParmVarDecl *Parameter) {
 static const CBodyBindings *bindingsOfVariable(const VarDecl *Variable,
                                                ASTContext &Context) {
   const DeclContext *Around = Variable->getParentFunctionOrMethod();
-  while (const auto *Block = dyn_cast_or_null<BlockDecl>(Around))
+  const BlockDecl *OutermostBlock = nullptr;
+  while (const auto *Block = dyn_cast_or_null<BlockDecl>(Around)) {
+    OutermostBlock = Block;
     Around = Block->getDeclContext();
+  }
   if (const auto *Method = dyn_cast_or_null<CXXMethodDecl>(Around);
       Method && Method->getParent()->isLambda()) {
     const Stmt *Body = bodyAround(Method->getParent(), /*bWithin=*/true);
@@ -1735,9 +1745,12 @@ static const CBodyBindings *bindingsOfVariable(const VarDecl *Variable,
                               Context)
                 : nullptr;
   }
-  const auto *Function = dyn_cast_or_null<FunctionDecl>(Around);
-  const Stmt *Body = Function ? Function->getBody() : nullptr;
-  return Body ? &bindingsOf(Body, Function, Context) : nullptr;
+  // (Of a variable of a block that is in no function.)
+  if (!isa_and_nonnull<FunctionDecl, ObjCMethodDecl>(Around))
+    Around = OutermostBlock;
+  const Stmt *Body = Around ? cast<Decl>(Around)->getBody() : nullptr;
+  return Body ? &bindingsOf(Body, dyn_cast<FunctionDecl>(Around), Context)
+              : nullptr;
 }
 
 /// Whether each name of the parameter \p Given reads its value: nothing changes

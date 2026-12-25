@@ -12990,9 +12990,6 @@ enum class EInPlaceHolder {
   Container,
 };
 
-/// The function whose body \p Context is in, through the blocks written
-/// there (the body of an Objective-C block is a part of the function it is
-/// written in, as a closure's is): null when it is no function's.
 static bool blockUnderConstruction(const BlockDecl *Block) {
   // A block written in a constructor's member initializer that captures
   // `this`: the constructor is refused (refusalOf), nothing in it is verified,
@@ -13015,13 +13012,22 @@ static bool blockUnderConstruction(const BlockDecl *Block) {
   return false;
 }
 
-static const FunctionDecl *functionThroughBlocks(const DeclContext *Context) {
+/// The body \p Context is in, through the blocks written there (the body of an
+/// Objective-C block is a part of the function or method it is written in, as a
+/// closure's is; outside any, the outermost block's own): null when it is
+/// none's.
+static const Decl *bodyThroughBlocks(const DeclContext *Context) {
+  const Decl *Outermost = nullptr;
   while (const auto *Block = dyn_cast_or_null<BlockDecl>(Context)) {
     if (blockUnderConstruction(Block))
       return nullptr;
+    Outermost = Block;
     Context = Block->getDeclContext();
   }
-  return dyn_cast_or_null<FunctionDecl>(Context);
+  const Decl *Body = isa_and_nonnull<FunctionDecl, ObjCMethodDecl>(Context)
+                         ? cast<Decl>(Context)
+                         : Outermost;
+  return Body && Body->getBody() ? Body : nullptr;
 }
 
 /// The local variable \p Given (a closure, or a name of what holds one) is
@@ -13048,9 +13054,7 @@ static const VarDecl *assignedHolder(const Expr *Given, ASTContext &Context) {
           Local->getType()->isReferenceType() ||
           Local->getType()->isPointerType())
         return nullptr;
-      const FunctionDecl *Function =
-          functionThroughBlocks(Local->getDeclContext());
-      return Function && Function->getBody() ? Local : nullptr;
+      return bodyThroughBlocks(Local->getDeclContext()) ? Local : nullptr;
     }
     if (!Made ||
         !isa<MaterializeTemporaryExpr, CXXBindTemporaryExpr, ImplicitCastExpr,
@@ -13141,7 +13145,7 @@ static bool assignedObject(const Expr *Name, ASTContext &Context) {
 /// its specializations.
 struct CInPlaceAnalyses {
   /// By the way that closures are given to what keeps them, too.
-  llvm::DenseMap<const FunctionDecl *, CInPlaceOfFunction> Of[2][2];
+  llvm::DenseMap<const Decl *, CInPlaceOfFunction> Of[2][2];
 };
 } // namespace
 
@@ -14459,24 +14463,27 @@ inPlaceHolder(const LambdaExpr *Lambda, ASTContext &Context) {
   if (!Local || !Local->isLocalVarDecl() || Local->isStaticLocal() ||
       Local->getType()->isPointerType())
     return {EInPlaceHolder::None, nullptr};
-  const FunctionDecl *Function = functionThroughBlocks(Local->getDeclContext());
-  if (!Function || !Function->getBody())
+  if (!bodyThroughBlocks(Local->getDeclContext()))
     return {EInPlaceHolder::None, nullptr};
   return {EInPlaceHolder::Local, Local};
 }
 
-/// The function the lambda of the class \p Closure is written in that is no
-/// lambda's call operator (through the closures it is written in), or null: a
-/// lambda outside a function body.
-static const FunctionDecl *outermostFunction(const CXXRecordDecl *Closure) {
+/// The body the lambda of the class \p Closure is written in that is no
+/// lambda's call operator (through the closures it is written in): a function,
+/// an Objective-C method, a block that is in neither; or null: a lambda outside
+/// any.
+static const Decl *outermostBody(const CXXRecordDecl *Closure) {
   const DeclContext *Around = Closure->getDeclContext();
-  const FunctionDecl *Outermost = nullptr;
+  const Decl *Outermost = nullptr;
   while (true) {
     while (const auto *Block = dyn_cast_or_null<BlockDecl>(Around)) {
       if (blockUnderConstruction(Block))
         return nullptr;
+      Outermost = Block;
       Around = Block->getDeclContext();
     }
+    if (const auto *Method = dyn_cast_or_null<ObjCMethodDecl>(Around))
+      return Method;
     const auto *Function = dyn_cast_or_null<FunctionDecl>(Around);
     // (Written in a closure that is in no function, a default member
     // initializer's: the outermost closure's call operator is the body it is
@@ -14698,9 +14705,8 @@ static bool calledName(const Expr *Name, ASTContext &Context,
 
 /// Whether each closure written in \p Function is called in place: the
 /// greatest fixpoint of calledOnlyInPlace's rule over them all.
-static CInPlaceOfFunction inPlaceOf(const FunctionDecl *Function,
-                                    bool bPatterns, EGivenWay Way,
-                                    ASTContext &Context) {
+static CInPlaceOfFunction inPlaceOf(const Decl *Function, bool bPatterns,
+                                    EGivenWay Way, ASTContext &Context) {
   TraversalKindScope AsIs(Context, TK_AsIs);
   // Every lambda expression of the body, the closures' bodies included: of a
   // generic lambda the specializations' bodies (the pattern's, dependent, has
@@ -14743,10 +14749,9 @@ static CInPlaceOfFunction inPlaceOf(const FunctionDecl *Function,
     const LambdaExpr *CaptureOf = nullptr;
     /// Whether that capture is by reference.
     bool bCaptureByReference = false;
-    const FunctionDecl *Outer;
+    const Decl *Outer;
     EGivenWay Way;
-    CWalk(ASTContext &Context, bool bPatterns, const FunctionDecl *Outer,
-          EGivenWay Way)
+    CWalk(ASTContext &Context, bool bPatterns, const Decl *Outer, EGivenWay Way)
         : Context(Context), bPatterns(bPatterns), Outer(Outer), Way(Way) {}
     bool shouldVisitImplicitCode() const { return true; }
     bool walkBody(const LambdaExpr *E, const FunctionDecl *Operator) {
@@ -14908,7 +14913,7 @@ static CInPlaceOfFunction inPlaceOf(const FunctionDecl *Function,
       // name.
       const DeclContext *Declared = Name->getDeclContext();
       unsigned First = 0;
-      if (Declared != Outer) {
+      if (dyn_cast<Decl>(Declared) != Outer) {
         First = Stack.size() + 1;
         for (unsigned i = 0; i < Stack.size(); ++i)
           if (Stack[i].second == Declared)
@@ -15161,7 +15166,7 @@ static CInPlaceOfFunction inPlaceOf(const FunctionDecl *Function,
 /// The in-place analysis of the function \p Outer that has what \p Has
 /// tells (the specializations' walk first, then the patterns'), or null.
 static const CInPlaceOfFunction *
-inPlaceAnalysisWith(const FunctionDecl *Outer, ASTContext &Context,
+inPlaceAnalysisWith(const Decl *Outer, ASTContext &Context,
                     llvm::function_ref<bool(const CInPlaceOfFunction &)> Has,
                     EGivenWay Way = EGivenWay::Itself) {
   const unsigned iWay = static_cast<unsigned>(Way);
@@ -15191,7 +15196,7 @@ bool endsAfterItsContainer(const LambdaExpr *Lambda, ASTContext &Context) {
 
 /// The one of the function \p Lambda is written in that has it.
 static const CInPlaceOfFunction *
-inPlaceAnalysisOf(const LambdaExpr *Lambda, const FunctionDecl *Outer,
+inPlaceAnalysisOf(const LambdaExpr *Lambda, const Decl *Outer,
                   ASTContext &Context, EGivenWay Way = EGivenWay::Itself) {
   return inPlaceAnalysisWith(
       Outer, Context,
@@ -15224,7 +15229,7 @@ static const NamedDecl *closureKeepsItsArgument(const CXXRecordDecl *Closure,
         Operators.push_back(cast<CXXMethodDecl>(Each));
   } else
     Operators.push_back(Written);
-  const FunctionDecl *Outer = outermostFunction(Closure);
+  const Decl *Outer = outermostBody(Closure);
   const CInPlaceOfFunction *Analysis =
       Outer ? inPlaceAnalysisWith(Outer, Context,
                                   [&](const CInPlaceOfFunction &Each) {
@@ -15444,7 +15449,7 @@ bool calledOnlyInPlace(const LambdaExpr *Lambda, ASTContext &Context,
   // explicit object parameter) the object of a call of its call operator or
   // captured (not by an init capture), in the body that names it or in the
   // body of a closure written there that is itself in place.
-  const FunctionDecl *Outer = outermostFunction(Lambda->getLambdaClass());
+  const Decl *Outer = outermostBody(Lambda->getLambdaClass());
   if (!Outer) {
     const auto [Holder, Local] = inPlaceHolder(Lambda, Context);
     return Holder == EInPlaceHolder::Called ||
@@ -15460,7 +15465,7 @@ bool awaitedWhereCalled(const LambdaExpr *Lambda, ASTContext &Context) {
     return false;
   // Decided with the closures in place, in the one fixpoint: called or given
   // where the result is awaited, or a coroutine closure whose every name is.
-  const FunctionDecl *Outer = outermostFunction(Lambda->getLambdaClass());
+  const Decl *Outer = outermostBody(Lambda->getLambdaClass());
   if (!Outer)
     return awaitedWhereMade(Lambda, Context).first;
   const CInPlaceOfFunction *Analysis =
@@ -15507,7 +15512,7 @@ llvm::SmallVector<const VarDecl *, 2> closureHolders(const LambdaExpr *Lambda,
       Holders.push_back(Local);
   };
   Add(initializedLocal(Lambda, Context));
-  if (const FunctionDecl *Outer = outermostFunction(Lambda->getLambdaClass()))
+  if (const Decl *Outer = outermostBody(Lambda->getLambdaClass()))
     if (const CInPlaceOfFunction *Analysis =
             inPlaceAnalysisOf(Lambda, Outer, Context))
       if (const auto Found = Analysis->Holders.find(Lambda);

@@ -19,6 +19,8 @@
 #include "OncePerTypeVisitor.h"
 #include "StorageModel.h"
 #include "RunsToCompletion.h"
+#include "clang/AST/DeclObjC.h"
+#include "clang/AST/ExprObjC.h"
 #include "clang/AST/ParentMap.h"
 #include "clang/AST/ExprCXX.h"
 #include "clang/AST/ParentMapContext.h"
@@ -28,6 +30,7 @@
 #include "llvm/ADT/SetVector.h"
 #include "llvm/ADT/DenseSet.h"
 #include "llvm/ADT/ScopeExit.h"
+#include <deque>
 #include <map>
 
 namespace clang::tidy::malterlib {
@@ -140,7 +143,7 @@ struct CLocalHolders {
       std::pair<std::pair<const VarDecl *, const VarDecl *>, unsigned>, bool>
       ContentStays;
   /// How many names a function has: how large it is.
-  llvm::DenseMap<const FunctionDecl *, unsigned> NamesCount;
+  llvm::DenseMap<const Decl *, unsigned> NamesCount;
   /// Of a container, a closure that has a copy of it, or null, and what the view
   /// is of, or null (containerStaysLocal).
   std::map<std::tuple<const VarDecl *, const LambdaExpr *, const VarDecl *,
@@ -151,10 +154,11 @@ struct CLocalHolders {
   /// (ownsOneObject).
   llvm::DenseMap<const VarDecl *, bool> OwnsOne;
   llvm::DenseMap<std::pair<const VarDecl *, const CXXRecordDecl *>, bool> Through;
-  /// The names of each variable in a function's body, by that function.
-  llvm::DenseMap<const FunctionDecl *,
-                 std::shared_ptr<llvm::DenseMap<
-                     const VarDecl *, llvm::SmallVector<const DeclRefExpr *, 4>>>>
+  /// The names of each variable in a body, by its function, method or block.
+  llvm::DenseMap<
+      const Decl *,
+      std::shared_ptr<llvm::DenseMap<
+          const VarDecl *, llvm::SmallVector<const DeclRefExpr *, 4>>>>
       Names;
 };
 
@@ -396,8 +400,26 @@ const FunctionDecl *functionAround(const DeclContext *Around) {
   return Outermost;
 }
 
-std::shared_ptr<CNames> namesIn(const FunctionDecl *Function,
-                                ASTContext &Context) {
+/// The body \p Around is in: functionAround's, or that of an Objective-C method
+/// or of a block that is in neither.
+const Decl *bodyAround(const DeclContext *Around) {
+  const Decl *Outermost = nullptr;
+  for (; Around; Around = Around->getParent()) {
+    if (isa<ObjCMethodDecl>(Around))
+      return cast<Decl>(Around);
+    if (isa<BlockDecl>(Around))
+      Outermost = cast<Decl>(Around);
+    else if (const auto *Function = dyn_cast<FunctionDecl>(Around)) {
+      const auto *Method = dyn_cast<CXXMethodDecl>(Function);
+      if (!Method || !Method->getParent()->isLambda())
+        return Function;
+      Outermost = Function;
+    }
+  }
+  return Outermost;
+}
+
+std::shared_ptr<CNames> namesIn(const Decl *Function, ASTContext &Context) {
   if (!Function || !Function->getBody())
     return nullptr;
   auto &Known = bodyCache<CLocalHolders>(Context).Names;
@@ -424,7 +446,7 @@ std::shared_ptr<CNames> namesIn(const FunctionDecl *Function,
 
 std::shared_ptr<CNames> namesAround(const VarDecl *Variable,
                                     ASTContext &Context) {
-  return namesIn(functionAround(Variable->getDeclContext()), Context);
+  return namesIn(bodyAround(Variable->getDeclContext()), Context);
 }
 
 /// Whether \p Name is only read, or captured by reference (its names in the
@@ -1176,8 +1198,10 @@ struct CHolderWalk {
   bool gaveUp() const {
     if (Holds != EHolds::OfResult || !bGaveUp)
       return false;
-    if (Function)
-      astCache<CTooLarge>(Context).Functions.insert(Function);
+    // (Of a method nobody would hear that: what it holds leaves then.)
+    if (!Function)
+      return false;
+    astCache<CTooLarge>(Context).Functions.insert(Function);
     return true;
   }
 
