@@ -2486,6 +2486,17 @@ rules of the checks analyse such a function as they do without this rule.
    what they capture: a captured reference or pointer is read by nothing there.
    Not where something that ends later can still call it, a scope guard whose
    closure captures it.
+   What a closure captures by copy is a part of the closure and ends with it. A
+   view of a part of such a copy that is put in the same copy is kept nowhere
+   beyond it; put in another copy of the same closure it is reported when the
+   end of that one can read it, since the order the copies end in isn't
+   specified. Kept anywhere else, read out of the copy or copied with it, it is
+   reported there. Where the closure itself is given to what can hold a copy of
+   it longer (a function object that is assigned, a result), or the copy to a
+   function that doesn't tell what it gives back of it, the view is reported
+   where it is put in the copy; and so is one in a copy whose members aren't
+   followed (an owner, a class that writes a destructor) that is used otherwise
+   too.
    Of two members of one object the order they are declared in
    decides, as it does of locals: the later one ends first, and a member of a
    derived class before those of its bases. A view of a member put in a member

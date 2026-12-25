@@ -3326,8 +3326,10 @@ public:
   /// through pointer steps, a local pointer's reaching stores and a call only
   /// where its declaration gives the argument back. Not what the solve can only
   /// assume of an undeclared call.
+  /// \p pOutOfCopy: whether it was read out of a closure's own copy.
   void placesViewed(const COperand &Given,
-                    llvm::SmallVectorImpl<unsigned> &Places);
+                    llvm::SmallVectorImpl<unsigned> &Places,
+                    bool *pOutOfCopy = nullptr);
   /// Whether \p Given views the local \p Local, or is an object that holds a
   /// view of it, as told (placesViewed): then \p Closures are those that the
   /// object holds, and \p bOnlyHeld is set.
@@ -3517,6 +3519,34 @@ public:
   /// Whether every place of \p Holders that leaves holds a part of the object
   /// \p Place is within (withinHeldObject).
   bool leavesBeyond(unsigned Place, const CHolders &Holders) const;
+  /// Whether what is held in a closure's own copy, at a place of \p Into, may
+  /// go on from there by something else than \p Instruction that the solve
+  /// doesn't follow: anything where the copy has no cells, else a call that is
+  /// given it and doesn't tell what it gives back.
+  bool goesOnUntold(const CInstruction &Instruction, const CValue &Into);
+  /// Of each place, once asked for: the first of the instructions that do, so
+  /// many that one of them is none that another is made of.
+  static constexpr unsigned UntoldAtMost = 16;
+  llvm::DenseMap<unsigned, llvm::SmallVector<const CInstruction *, 1>>
+      UntoldUses;
+  /// Whether nothing of \p Holders that is given \p Viewed, a part of a
+  /// closure's own copy, at \p Into can be read after it ended: it is in the
+  /// same copy, or in another of the same closure whose end doesn't read it.
+  bool endsWithClosure(unsigned Viewed, const CHolders &Holders,
+                       const CValue &Into, QualType Put,
+                       const CXXRecordDecl *KeptBy);
+  /// The same of the variable \p Holder, where the closure is lowered: what is
+  /// named by it at \p Into is the closure's own copy.
+  bool heldByOwnCopies(const VarDecl *Holder, unsigned Viewed,
+                       const CValue &Into, QualType Put,
+                       const CXXRecordDecl *KeptBy);
+  /// Whether \p Given, a view of a part of a closure's own copy that was read
+  /// out of such a copy, is put in what \p Holder names at \p Into, whose end
+  /// reads it after the copy's: in the closure's body the solve doesn't follow
+  /// what a member of the closure holds, so only where that is lowered tells it.
+  bool takenOutToRead(const COperand &Given, const VarDecl *Holder,
+                      unsigned Viewed, const CValue &Into, QualType Put,
+                      const CXXRecordDecl *KeptBy);
   /// Whether \p Operand, given to a parameter that is a reference to an array
   /// of pointers declared DMibStaticStorage, is an array declared so, or one
   /// made for the call each element of which is proven. \p iOperand: which
@@ -6539,6 +6569,17 @@ static bool ownershipLeaves(const VarDecl *Owner, ASTContext &Context,
 
 static const ValueDecl *localCapturedVariable(const FieldDecl *Field);
 
+/// Whether what the closure \p Closure keeps of its own copies in themselves is
+/// told where it goes on: its body is lowered where it runs, which follows what
+/// is read out of them, and no object made of the closure is read after it.
+static bool ownCopiesFollowed(const LambdaExpr *Closure, ASTContext &Context) {
+  if (!Closure)
+    return false;
+  const CClosuresAsWritten Lowered(EClosuresAsked::Lowered);
+  return splicedWhereCalled(Closure->getLambdaClass(), Context) &&
+         copiesEndFirst(Closure->getLambdaClass(), Context);
+}
+
 void CVerification::holderOfPlace(unsigned Id, CHolders &Into) {
   const CPlace &Place = Solver.place(Id);
   // A capture of a closure that this one, in place, returns: what the calls
@@ -6566,8 +6607,27 @@ void CVerification::holderOfPlace(unsigned Id, CHolders &Into) {
     break;
   case ERoot::Temporary:
     break;
-  case ERoot::ParamReferent:
   case ERoot::This:
+    // (A closure's own copy, in its body: a view of a part of the same copy
+    // ends with it.)
+    if (const LambdaExpr *Closure = nullptr;
+        closureCopyAt(Id, &Closure) && ownCopiesFollowed(Closure, Context)) {
+      unsigned Copy = Id;
+      while (Solver.place(Copy).Path.size() > 1 && Solver.parentOf(Copy) >= 0) {
+        Copy = static_cast<unsigned>(Solver.parentOf(Copy));
+        // (What an owner in it owns can outlive the closure.)
+        const EOwnerKind Owner = ownerKindOf(Solver.placeType(Copy), Context);
+        if (Owner != EOwnerKind::None && Owner != EOwnerKind::Buffer) {
+          Into.Within.push_back({static_cast<int>(Copy), true});
+          return;
+        }
+      }
+      Into.Within.push_back({static_cast<int>(Copy), false});
+      return;
+    }
+    Into.Within.push_back({-1, false});
+    return;
+  case ERoot::ParamReferent:
   case ERoot::Global:
   case ERoot::ThreadLocal:
   case ERoot::Captured:
@@ -6734,6 +6794,168 @@ bool CVerification::leavesBeyond(unsigned Place,
     One.Within.push_back(Object);
     return !withinHeldObject(Place, One);
   });
+}
+
+/// Whether \p Call can give what it is given on in a way that its declaration
+/// doesn't tell: in its result, or as bytes.
+static bool givesOnUntold(const CInstruction &Call, ASTContext &Context) {
+  const auto *Callee = dyn_cast_or_null<FunctionDecl>(Call.Declaration);
+  // (A copy that the compiler makes is followed.)
+  if (const auto *Method = dyn_cast_or_null<CXXMethodDecl>(Callee);
+      Method && !Method->isUserProvided() &&
+      (Method->isCopyAssignmentOperator() ||
+       Method->isMoveAssignmentOperator()))
+    return false;
+  if (!Callee ||
+      llvm::any_of(Callee->parameters(), [](const ParmVarDecl *Each) {
+        return Each->getType()->isVoidPointerType();
+      }))
+    return true;
+  const QualType Result = Callee->getReturnType().getNonReferenceType();
+  return !Result->isVoidType() && !declaresResultSources(Callee) &&
+         (Callee->getReturnType()->isReferenceType() ||
+          canReferBack(Result, Context));
+}
+
+bool CVerification::goesOnUntold(const CInstruction &Instruction,
+                                 const CValue &Into) {
+  // (What it is made of: the accesses that lead to the place and the value.)
+  llvm::SmallVector<const CInstruction *, UntoldAtMost> Own{&Instruction};
+  for (size_t i = 0; i < Own.size() && Own.size() < UntoldAtMost; ++i) {
+    auto Add = [&](const COperand &Each) {
+      if (const CInstruction *Made = definition(Each);
+          Made && !llvm::is_contained(Own, Made))
+        Own.push_back(Made);
+    };
+    const CInstruction *Each = Own[i];
+    Add(Each->Target);
+    llvm::for_each(Each->Operands, Add);
+  }
+  for (const CTarget Target : Into.Targets) {
+    if (Target.kind() != ETarget::Place)
+      continue;
+    const unsigned Held = Target.id();
+    const auto [Known, bNew] = UntoldUses.try_emplace(Held);
+    if (bNew) {
+      llvm::SmallVector<unsigned, 4> Around;
+      unsigned Root = Held;
+      for (int At = static_cast<int>(Held); At >= 0;
+           At = Solver.parentOf(static_cast<unsigned>(At))) {
+        Root = static_cast<unsigned>(At);
+        // (The closure itself isn't the copy.)
+        if (closureCopyAt(Root))
+          Around.push_back(Root);
+      }
+      const bool bCells =
+          !Around.empty() && cellKindOf(Solver.placeType(Around.back()),
+                                        Types) != ECellKind::None;
+      auto &Found = Known->second;
+      if (CSetAgain *Again = setAgain(Root)) {
+        auto Look = [&](const auto &Uses, unsigned Place) {
+          if (const auto At = Uses.find(Place); At != Uses.end())
+            for (const CSetAgain::CUse &Use : At->second) {
+              if (Found.size() > UntoldAtMost)
+                return;
+              const CInstruction &Made =
+                  IR.Blocks[Use.At.first].Instructions[Use.At.second];
+              if (Use.Kind == CSetAgain::EUse::GoesOn &&
+                  (!bCells || (Made.Op == EOp::Call &&
+                               givesOnUntold(Made, Context))) &&
+                  !llvm::is_contained(Found, &Made))
+                Found.push_back(&Made);
+            }
+        };
+        for (const unsigned At : Around)
+          Look(Again->Of, At);
+        Look(Again->Within, Held);
+      }
+      // (Another name of it, by which it can be read.)
+      if (!bCells && llvm::any_of(Around, [&](unsigned At) {
+            return otherNames().Kept.contains(At);
+          }))
+        Found.push_back(nullptr);
+    }
+    if (llvm::any_of(Known->second, [&](const CInstruction *Each) {
+          return !llvm::is_contained(Own, Each);
+        }))
+      return true;
+  }
+  return false;
+}
+
+bool CVerification::endsWithClosure(unsigned Viewed, const CHolders &Holders,
+                                    const CValue &Into, QualType Put,
+                                    const CXXRecordDecl *KeptBy) {
+  if (!leavesBeyond(Viewed, Holders))
+    return true;
+  // (Kept in another copy that the same closure has: the order they end in
+  // isn't specified, R201 (c).)
+  CHolders Closure;
+  for (const auto &[Copy, bOwned] : Holders.Within) {
+    if (Copy < 0 || bOwned || !closureCopyAt(static_cast<unsigned>(Copy)))
+      return false;
+    const int Object = Solver.parentOf(static_cast<unsigned>(Copy));
+    if (Object < 0)
+      return false;
+    Closure.Within.push_back({Object, false});
+  }
+  return !leavesBeyond(Viewed, Closure) &&
+         llvm::none_of(Into.Targets, [&](const CTarget Each) {
+           return Each.kind() == ETarget::Place &&
+                  copyEndReads(Each.id(), Put, KeptBy, Viewed);
+         });
+}
+
+bool CVerification::takenOutToRead(const COperand &Given,
+                                   const VarDecl *Holder, unsigned Viewed,
+                                   const CValue &Into, QualType Put,
+                                   const CXXRecordDecl *KeptBy) {
+  const LambdaExpr *Of = nullptr;
+  // (A part of the holder itself ends with it.)
+  if (closureCopyAt(Viewed, &Of) == Holder || !Of)
+    return false;
+  // (Another copy that the same closure has; the order they end in isn't
+  // specified.)
+  bool bCopy = false;
+  bool bReads = false;
+  for (const CTarget Each : Into.Targets)
+    if (Each.kind() == ETarget::Place &&
+        Solver.place(Each.id()).anchorDecl() == Holder)
+      if (const LambdaExpr *By = nullptr;
+          closureCopyAt(Each.id(), &By) && By == Of) {
+        bCopy = true;
+        bReads = bReads || copyEndReads(Each.id(), Put, KeptBy, Viewed);
+      }
+  if (!bCopy)
+    bReads = declaredBefore(Holder, variableMadeOf(Of, Context), Context) &&
+             holderEndReads(Holder, Into, Put, KeptBy, Viewed, nullptr);
+  if (!bReads)
+    return false;
+  bool bOutOfCopy = false;
+  llvm::SmallVector<unsigned, 4> Places;
+  placesViewed(Given, Places, &bOutOfCopy);
+  return bOutOfCopy && llvm::is_contained(Places, Viewed) &&
+         heldUntilEnd(Into, Viewed);
+}
+
+bool CVerification::heldByOwnCopies(const VarDecl *Holder, unsigned Viewed,
+                                    const CValue &Into, QualType Put,
+                                    const CXXRecordDecl *KeptBy) {
+  const LambdaExpr *Of = nullptr;
+  if (!closureCopyAt(Viewed, &Of) || !ownCopiesFollowed(Of, Context))
+    return false;
+  bool bHeld = false;
+  for (const CTarget Each : Into.Targets) {
+    if (Each.kind() != ETarget::Place ||
+        Solver.place(Each.id()).anchorDecl() != Holder)
+      continue;
+    const LambdaExpr *By = nullptr;
+    if (!closureCopyAt(Each.id(), &By) || By != Of ||
+        copyEndReads(Each.id(), Put, KeptBy, Viewed))
+      return false;
+    bHeld = true;
+  }
+  return bHeld;
 }
 
 /// Whether \p Local is declared in a closure whose body is lowered where it is
@@ -7784,6 +8006,8 @@ void CVerification::judgeKept(const CInstruction &Instruction,
   QualType Put;
   const CXXRecordDecl *KeptBy = nullptr;
   bool bOwnHolders = false;
+  // Kept by an object that Holders tells, which isn't of that storage.
+  bool bKeptWithin = false;
   // Of a parameter declared DMibKeepsArgument it is given to: whether the
   // object it designates is kept itself, and what is kept of what a copy of
   // its value refers to.
@@ -8067,10 +8291,12 @@ void CVerification::judgeKept(const CInstruction &Instruction,
             continue;
           }
           bOwnStorage = false;
+          Objects.Within.push_back({-1, false});
           break;
         }
         if (Target.kind() != ETarget::Place) {
           bOwnStorage = false;
+          Objects.Within.push_back({-1, false});
           break;
         }
         if (Solver.place(Target.id()).Root == ERoot::ReturnSlot) {
@@ -8083,9 +8309,11 @@ void CVerification::judgeKept(const CInstruction &Instruction,
       // (The object in the function's own storage: what is done with it is
       // done with the argument; of a local it designates, kept by that
       // object, which may outlive it.)
-      if (bOwnStorage && !bResult) {
+      bKeptWithin = !bOwnStorage && !bResult && !Objects.bOwn &&
+                    !Objects.Within.empty();
+      if ((bOwnStorage && !bResult) || bKeptWithin) {
         Holders = std::move(Objects);
-        bOwnHolders = true;
+        bOwnHolders = bOwnStorage;
         Where = Object;
         if (iOperand >= Offset && iOperand - Offset < Callee->getNumParams())
           Put = Callee->getParamDecl(iOperand - Offset)
@@ -8537,6 +8765,18 @@ void CVerification::judgeKept(const CInstruction &Instruction,
     // (The closure's own copy of what it captures ends with the closure, a
     // temporary or a local of this body, or the one this root is of.)
     const VarDecl *Copied = closureCopyAt(Target.id());
+    // (Not of what something else keeps that what is put there refers to.)
+    auto Is = [&](const CTarget Each) {
+      return Each.kind() == ETarget::Place && Each.id() == Target.id();
+    };
+    const bool bCopyPut =
+        Copied && (llvm::any_of(Own.Targets, Is) ||
+                   llvm::any_of(Carried.Targets, Is) ||
+                   (!Own.Targets.empty() &&
+                    llvm::all_of(Own.Targets, [&](const CTarget Each) {
+                      return Each.kind() == ETarget::Place &&
+                             closureCopyAt(Each.id());
+                    })));
     if (Copied)
       Local = Copied;
     else if (!bOwnLocal &&
@@ -8570,7 +8810,10 @@ void CVerification::judgeKept(const CInstruction &Instruction,
     bool bOnlyHeld = false;
     if (bOwnHolders) {
       for (const VarDecl *Each : Holders.Locals)
-        if (!Holder && readAfterEnd(Each, Target.id()))
+        if (!Holder && readAfterEnd(Each, Target.id()) &&
+            !(bCopyPut &&
+              heldByOwnCopies(Each, Target.id(), Where, Put, KeptBy) &&
+              !goesOnUntold(Instruction, Where)))
           Holder = Each;
       // (Or one whose end, after the local's, reads it, 7.5.4a: declared before
       // it in the same scope, or a closure's own copy of what it captures,
@@ -8609,7 +8852,18 @@ void CVerification::judgeKept(const CInstruction &Instruction,
             bEndReads = true;
           }
         }
+      for (const VarDecl *Each : Holders.Locals)
+        if (!Holder && Copied && iOperand < Instruction.Operands.size() &&
+            takenOutToRead(Instruction.Operands[iOperand], Each, Target.id(),
+                           Where, Put, KeptBy)) {
+          Holder = Each;
+          bEndReads = true;
+        }
       if (!Holder)
+        continue;
+    } else if (bCopyPut && (bStored || (bKeptWithin && !bFreeKeeps))) {
+      if (endsWithClosure(Target.id(), Holders, Where, Put, KeptBy) &&
+          !goesOnUntold(Instruction, Where))
         continue;
     } else if (bStored && !leavesBeyond(Target.id(), Holders))
       continue;
@@ -12853,7 +13107,8 @@ static bool resultViewsOperand(const FunctionDecl *Callee, unsigned iOperand) {
 }
 
 void CVerification::placesViewed(const COperand &Given,
-                                 llvm::SmallVectorImpl<unsigned> &Places) {
+                                 llvm::SmallVectorImpl<unsigned> &Places,
+                                 bool *pOutOfCopy) {
   llvm::SmallVector<COperand, 8> Work{Given};
   llvm::DenseSet<std::pair<unsigned, unsigned>> Seen;
   while (!Work.empty()) {
@@ -12892,6 +13147,8 @@ void CVerification::placesViewed(const COperand &Given,
         // (Of a local pointer or reference: the stores that reach the read.)
         if (Solver.place(Made->Target.Id).Root != ERoot::Local)
           continue;
+        if (pOutOfCopy && closureCopyAt(Made->Target.Id))
+          *pOutOfCopy = true;
         {
           llvm::SmallVector<const CInstruction *, 4> Reaching;
           reachingStores(Made->Target.Id, At, Reaching);

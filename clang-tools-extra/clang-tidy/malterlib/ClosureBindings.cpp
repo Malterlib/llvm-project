@@ -857,6 +857,28 @@ static bool heldInPlace(const CXXRecordDecl *Closure, ASTContext &Context) {
          });
 }
 
+// (One copied to another closure variable, or into a closure that captures it,
+// is made after it in a scope that ends no later; closures can't be assigned.
+// What gives it to anything else, or back, isn't told.)
+bool copiesEndFirst(const CXXRecordDecl *Closure, ASTContext &Context) {
+  llvm::SmallVector<const CXXRecordDecl *, 4> Work{Closure};
+  llvm::SmallPtrSet<const CXXRecordDecl *, 4> Seen;
+  while (!Work.empty()) {
+    const CXXRecordDecl *Each = Work.pop_back_val();
+    if (!Each || !Seen.insert(Each).second)
+      continue;
+    const CBodyBindings *Bindings = bindingsAround(Each, Context);
+    if (!Bindings || Bindings->UsedOtherwise.contains(Each) ||
+        Bindings->GivenBack.contains(Each))
+      return false;
+    if (const auto Named = Bindings->NamedIn.find(Each);
+        Named != Bindings->NamedIn.end())
+      for (const LambdaExpr *In : Named->second)
+        Work.push_back(In->getLambdaClass());
+  }
+  return true;
+}
+
 static thread_local unsigned s_nClosuresOpen = 0;
 bool closuresOpen() { return s_nClosuresOpen != 0; }
 

@@ -39,6 +39,10 @@ const LambdaExpr *lambdaOfClosure(const CXXRecordDecl *Closure,
 /// else a capture is a boundary, decided by its declaration.
 bool closureInPlace(const CXXRecordDecl *Closure, ASTContext &Context);
 
+/// Whether no copy of an object of \p Closure can be read after that object
+/// ended, by the body it is made in.
+bool copiesEndFirst(const CXXRecordDecl *Closure, ASTContext &Context);
+
 /// Whether closureInPlace is working out an answer: what it is asked meanwhile
 /// can rest on the open question, so nothing that asks it may be remembered.
 bool closuresOpen();
