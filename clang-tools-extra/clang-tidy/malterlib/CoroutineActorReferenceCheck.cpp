@@ -11113,6 +11113,9 @@ static bool mayFree(const FunctionDecl *Method) {
               Name.contains("realloc");
       return;
     }
+    // A listed cast ends nothing.
+    if (listedCast(Callee))
+      return;
     if (Callee->isTrivial())
       return;
     if (const auto *Member = dyn_cast<CXXMethodDecl>(Callee);

@@ -10120,6 +10120,80 @@ bool refersToCurrentActorObject(const Expr *E, ASTContext *Context) {
   return Of.Kind == EObjectRelation::SameObject && !isCopyStorage(Of);
 }
 
+bool listedCast(const FunctionDecl *Function) {
+  return Function && Function->getNumParams() == 1 &&
+         (Function->getReturnType()->isReferenceType() ||
+          Function->getReturnType()->isPointerType()) &&
+         isListedMoveOrForward(Function);
+}
+
+const Stmt *beyondCast(const FunctionDecl *Definition) {
+  const Stmt *Whole = Definition->getBody();
+  const auto *Body = dyn_cast_or_null<CompoundStmt>(Whole);
+  // (A function whose body is a `try` block.)
+  if (!Body)
+    return Whole;
+  bool Returned = false;
+  for (const Stmt *Statement : Body->body()) {
+    if (isa<NullStmt>(Statement))
+      continue;
+    if (const auto *Declarations = dyn_cast<DeclStmt>(Statement);
+        Declarations && llvm::all_of(Declarations->decls(), [](const Decl *D) {
+          // (The size of a variable-length array is evaluated there.)
+          if (const auto *Named = dyn_cast<TypedefNameDecl>(D);
+              Named && Named->getUnderlyingType()->isVariablyModifiedType())
+            return false;
+          return isa<StaticAssertDecl, TypedefNameDecl, UsingDecl,
+                     UsingDirectiveDecl, UsingShadowDecl,
+                     UnresolvedUsingValueDecl, UnresolvedUsingTypenameDecl>(D);
+        }))
+      continue;
+    const auto *Return = dyn_cast<ReturnStmt>(Statement);
+    if (!Return || Returned || !Return->getRetValue())
+      return Statement;
+    // Its parameter, through casts to a reference or a pointer, none of which
+    // makes a value or calls a conversion, and through other listed casts,
+    // which are held to the same.
+    const Expr *Value = Return->getRetValue();
+    while (true) {
+      Value = Value->IgnoreParens();
+      if (const auto *Call = dyn_cast<CallExpr>(Value)) {
+        const FunctionDecl *Callee = Call->getDirectCallee();
+        if (!isRecognisedMoveOrForward(Call) ||
+            !(Call->isGLValue() || Call->getType()->isPointerType() ||
+              Call->isTypeDependent()) ||
+            (Callee &&
+             Callee->getCanonicalDecl() == Definition->getCanonicalDecl()))
+          return Statement;
+        Value = Call->getArg(0);
+        continue;
+      }
+      const auto *Cast = dyn_cast<CastExpr>(Value);
+      if (!Cast)
+        break;
+      const auto *Written = dyn_cast<ExplicitCastExpr>(Cast);
+      const QualType To =
+          Written ? Written->getTypeAsWritten() : Cast->getType();
+      const bool Location = To->isReferenceType() || To->isPointerType() ||
+                            (!Written && Cast->isGLValue());
+      if (!Location || To->isVariablyModifiedType() ||
+          Cast->getCastKind() == CK_UserDefinedConversion ||
+          Cast->getCastKind() == CK_ConstructorConversion)
+        return Statement;
+      Value = Cast->getSubExpr();
+    }
+    // (A parameter held by value isn't the argument, but a pointer is.)
+    const auto *Ref = dyn_cast<DeclRefExpr>(Value);
+    const auto *Parameter =
+        Ref ? dyn_cast<ParmVarDecl>(Ref->getDecl()) : nullptr;
+    if (!Parameter || !(Parameter->getType()->isReferenceType() ||
+                        Parameter->getType()->isPointerType()))
+      return Statement;
+    Returned = true;
+  }
+  return Returned ? nullptr : Whole;
+}
+
 bool returnsItsParameter(const FunctionDecl *Function) {
   if (!Function)
     return false;
@@ -10138,6 +10212,8 @@ bool returnsItsParameter(const FunctionDecl *Function) {
   const QualType Result = Function->getReturnType();
   if (!Result->isReferenceType() && !Result->isPointerType())
     return false;
+  if (listedCast(Function))
+    return true;
   const FunctionDecl *Definition = nullptr;
   const auto *Body = Function->hasBody(Definition)
                          ? dyn_cast_or_null<CompoundStmt>(Definition->getBody())

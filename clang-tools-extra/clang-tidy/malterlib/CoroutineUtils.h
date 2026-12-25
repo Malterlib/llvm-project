@@ -1452,6 +1452,19 @@ bool refersToOwnObject(const Expr *E, ASTContext *Context);
 /// function is given there must be the object of the actor it runs on.
 bool takesActorObject(const ParmVarDecl *Parameter);
 
+/// Whether \p Function is one of MoveFunctions or ForwardFunctions, of one
+/// parameter, that gives a reference or a pointer: a cast of its argument,
+/// whether its body is in sight or not, which is held to that where it is
+/// defined (beyondCast). Not one that only declares DMibForwardsArgument: that
+/// tells what it gives, not that it does nothing else.
+bool listedCast(const FunctionDecl *Function);
+
+/// The statement of \p Definition, a function with a body, that does more
+/// than give its parameter through casts, or through other listed ones, beside
+/// static assertions, names of types, using-declarations and empty statements;
+/// null when there is none.
+const Stmt *beyondCast(const FunctionDecl *Definition);
+
 /// Whether \p Function only gives back what it is given, as a reference or
 /// pointer: its body returns a parameter, also through casts, after nothing
 /// but static assertions, like `fg_Forward` and `fg_Move`, or it is a builtin

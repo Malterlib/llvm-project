@@ -953,7 +953,9 @@ pointer subscripted is the pointer stepped):
   its coroutine's result annotations, which are a misuse
   (:doc:`malterlib-actor-phase <actor-phase>`); of ``std::move``, ``std::forward`` and ``std::addressof``
   as clang knows them, and the MoveFunctions and ForwardFunctions options for
-  Malterlib's, what they are given. Anything else a call gives, also of a
+  Malterlib's, what they are given: a listed function is believed to be only a
+  cast, and :doc:`malterlib-actor-phase <actor-phase>` holds its body to that,
+  so this relies on that check being enabled. Anything else a call gives, also of a
   lambda called in place (only its captures are followed), a member function
   of the future, ``f_Move()``, and the ``co_return`` of a coroutine, isn't
   credited, whatever the body;

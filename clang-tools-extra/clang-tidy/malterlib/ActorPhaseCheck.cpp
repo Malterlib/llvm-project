@@ -652,6 +652,9 @@ void ActorPhaseCheck::registerMatchers(MatchFinder *Finder) {
                              unless(isExceptionVariable()))
                          .bind("annotatedVariable"),
                      this);
+  Finder->addMatcher(functionDecl(isDefinition(), unless(cxxMethodDecl()))
+                         .bind("listedFunction"),
+                     this);
   Finder->addMatcher(functionDecl(hasAttr(attr::Annotate)).bind("annotatedFunction"),
                      this);
   // An annotation of this work on a structured binding: a misuse.
@@ -1302,6 +1305,71 @@ bool ActorPhaseCheck::checkOwnActor(const MatchFinder::MatchResult &Result) {
   return false;
 }
 
+/// Whether \p S, or what is in it, depends on a template's parameters.
+static bool isDependent(const Stmt *S) {
+  llvm::SmallVector<const Stmt *, 16> Work{S};
+  while (!Work.empty()) {
+    const Stmt *Each = Work.pop_back_val();
+    if (!Each)
+      continue;
+    if (const auto *E = dyn_cast<Expr>(Each);
+        E && E->isInstantiationDependent())
+      return true;
+    if (const auto *Declarations = dyn_cast<DeclStmt>(Each))
+      for (const Decl *Declared : Declarations->decls())
+        if (const auto *Value = dyn_cast<ValueDecl>(Declared);
+            Value && Value->getType()->isInstantiationDependentType())
+          return true;
+    llvm::append_range(Work, Each->children());
+  }
+  return false;
+}
+
+// A list entry is a declaration (R363 (c), R386, R388): the body of a free
+// function of one parameter that MoveFunctions or ForwardFunctions names is held
+// to it where it is defined. Of a template, what doesn't depend on its
+// parameters as it is written, and else each instantiation, of which the first
+// that does more is reported, once for the template.
+void ActorPhaseCheck::checkListedCast(const FunctionDecl *Function,
+                                      ASTContext &Context) {
+  if (!Function->hasBody() || isa<CXXMethodDecl>(Function))
+    return;
+  const FunctionDecl *Pattern = Function->getTemplateInstantiationPattern();
+  const FunctionDecl *Written = (Pattern ? Pattern : Function)->getCanonicalDecl();
+  const auto [It, Inserted] = ListedCasts.try_emplace(Written, false);
+  if (Inserted)
+    It->second =
+        isListedMoveOrForward(Function) &&
+        !Context.getSourceManager().isInSystemHeader(Written->getLocation());
+  if (!It->second || Function->getNumParams() != 1)
+    return;
+  const QualType Type = Function->getReturnType();
+  const bool ByValue = !Type->isReferenceType() && !Type->isPointerType() &&
+                       !Type->isInstantiationDependentType() &&
+                       !Type->isUndeducedType();
+  const Stmt *Beyond = ByValue ? nullptr : beyondCast(Function);
+  if (!ByValue && (!Beyond || (Function->isDependentContext() &&
+                               isDependent(Beyond))))
+    return;
+  // Told once.
+  It->second = false;
+  std::string Instantiated;
+  if (Pattern) {
+    llvm::raw_string_ostream Stream(Instantiated);
+    Function->getNameForDiagnostic(Stream, Context.getPrintingPolicy(),
+                                   /*Qualified=*/true);
+  }
+  diag(ByValue ? (Pattern ? Pattern : Function)->getLocation()
+               : Beyond->getBeginLoc(),
+       "%0 is listed as a move or a forward (MoveFunctions, "
+       "ForwardFunctions), which its callers take for a cast of its argument, "
+       "but %select{its body does more here|it gives a value}1%select{| where "
+       "it is instantiated as '%3'}2; only return the parameter through casts "
+       "to a reference or a pointer, or take it off the list")
+      << (Pattern ? Pattern : Function) << ByValue << (Pattern != nullptr)
+      << Instantiated;
+}
+
 void ActorPhaseCheck::check(const MatchFinder::MatchResult &Result) {
   // The translation unit, for the flow engine at its end.
   if (Result.Nodes.getNodeAs<TranslationUnitDecl>("unit")) {
@@ -1326,6 +1394,11 @@ void ActorPhaseCheck::check(const MatchFinder::MatchResult &Result) {
            "holds is stored in a variable that outlives the object; keep it "
            "only in the object and in local variables")
           << Member << Method->getParent();
+    return;
+  }
+  if (const auto *Function =
+          Result.Nodes.getNodeAs<FunctionDecl>("listedFunction")) {
+    checkListedCast(Function, Context);
     return;
   }
   if (checkOwnActor(Result))

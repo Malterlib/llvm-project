@@ -47,6 +47,7 @@ public:
     Repeated.invalidate();
     EntriesOfClassesChecked.clear();
     WrittenMisuses.clear();
+    ListedCasts.clear();
     Unit = nullptr;
   }
   void onEndOfTranslationUnit() override;
@@ -57,6 +58,7 @@ public:
 private:
   void checkPhaseUse(const Expr *Use, const FunctionDecl *Function,
                      unsigned Phases, ASTContext &Context);
+  void checkListedCast(const FunctionDecl *Function, ASTContext &Context);
   void checkFlagUse(const Expr *Use, const ValueDecl *Flag,
                     ASTContext &Context);
   /// The phase flags' rule at an assignment, a swap, an exchange, an owner's
@@ -185,6 +187,11 @@ private:
 
   /// The nodes checked before in the translation unit.
   CRepeatedMatches Repeated;
+
+  /// Of each function or template, as it is written, whether its body is still
+  /// to be held to MoveFunctions and ForwardFunctions (checkListedCast): not of
+  /// one that they don't name, nor of one that is reported.
+  llvm::DenseMap<const FunctionDecl *, bool> ListedCasts;
 };
 
 } // namespace clang::tidy::malterlib

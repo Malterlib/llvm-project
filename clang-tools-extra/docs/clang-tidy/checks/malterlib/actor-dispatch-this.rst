@@ -265,6 +265,11 @@ relied on.
     }
   };
 
+A function that the ``MoveFunctions`` or ``ForwardFunctions`` option lists is
+believed to be only a cast of its argument: giving it the object of an actor
+isn't a use of that. This relies on :doc:`malterlib-actor-phase <actor-phase>`,
+which holds the body of a listed function to that, being enabled.
+
 Options
 -------
 

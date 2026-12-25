@@ -2413,6 +2413,19 @@ rules of the checks analyse such a function as they do without this rule.
    ``DMibReturnsPart()`` on the parameter. A copy returned by value returns
    nothing of it. Stored, it still needs ``DMibKeepsArgument``.
 
+   A function that ``MoveFunctions`` or ``ForwardFunctions`` lists is held to
+   that where it is defined, at the default options too: a free function of one
+   parameter may only have static assertions, names of types,
+   using-declarations, empty statements and one ``return`` of its parameter
+   through casts to a reference or a pointer, or through a call of another
+   listed function. A template is judged by its instantiations, each unit's
+   own, and reported once, naming one that does more; one that an ``extern
+   template`` declares isn't instantiated in the unit: its callers there believe
+   the list, and it is reported in the unit that defines the instantiation, not
+   in this one, also with the template's body in sight. Its callers, also in the
+   coroutine checks and ``malterlib-actor-dispatch-this``, take it for a cast
+   whether its body is in sight or not.
+
    A result by value of a call given an argument at a parameter declared
    ``DMibReturnsPart()`` or ``DMibForwardsArgument`` (or of the object form,
    the object) contains it or holds a view of it: the result object keeps
