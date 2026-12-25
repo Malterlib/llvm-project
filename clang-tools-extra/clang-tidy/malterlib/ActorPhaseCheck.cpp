@@ -11,6 +11,7 @@
 #include "ASTSnapshot.h"
 #include "ActorAnnotations.h"
 #include "AnnotationVerifier.h"
+#include "BodyQuestion.h"
 #include "CalledPointers.h"
 #include "CheckedAccess.h"
 #include "CoroutineUtils.h"
@@ -2083,6 +2084,11 @@ void ActorPhaseCheck::check(const MatchFinder::MatchResult &Result) {
     if (const auto *Function =
             dyn_cast<FunctionDecl>(Parameter->getDeclContext()))
       ReportBodiless(Function);
+  // What a function is given to compare by.
+  if (const auto *Parameter =
+          Result.Nodes.getNodeAs<ParmVarDecl>("annotatedParameter");
+      Parameter && writtenAnnotation(Parameter, AnnotationEntryComparer))
+    GivenComparers.insert(Parameter);
   // DMibKeepsEntries where no body can be held to it: it credits nothing. (In a
   // template it is for the containers that this is instantiated with.)
   if (const auto *Parameter =
@@ -2935,6 +2941,7 @@ void ActorPhaseCheck::onEndOfTranslationUnit() {
                         "errors\n";
     } else {
       runNewEngine(*Unit);
+      checkBodyWords(*Unit);
       for (const FunctionDecl *Function : tooLargeForHolders(*Unit))
         diag(Function->getLocation(),
              "%0 is too large to verify: what the results that it is given hold "
@@ -2969,6 +2976,7 @@ void ActorPhaseCheck::onEndOfTranslationUnit() {
            "class it constructs can't be told; construct it as its class")
           << OwnActorMacro;
   OwnActorUnknownConstructs.clear();
+  GivenComparers.clear();
   bOwnActorConstructors = false;
   Unit = nullptr;
 }
@@ -2976,6 +2984,188 @@ void ActorPhaseCheck::onEndOfTranslationUnit() {
 static bool rootRemovesFrom(const Decl *Owner, const FieldDecl *Member,
                             ASTContext &Context);
 static std::string diagnosticName(const NamedDecl *Named, ASTContext &Context);
+
+/// The definitions of the call operators of \p Class and its bases, those that
+/// their templates are instantiated as.
+static void callOperatorsOf(const CXXRecordDecl *Class,
+                            llvm::SmallVectorImpl<const FunctionDecl *> &Out) {
+  auto Add = [&](const FunctionDecl *Each) {
+    const FunctionDecl *Defined = nullptr;
+    if (Each->getOverloadedOperator() == OO_Call && Each->hasBody(Defined) &&
+        !Defined->isTemplated())
+      Out.push_back(Defined);
+  };
+  llvm::SmallVector<const CXXRecordDecl *, 2> Work{Class};
+  llvm::SmallPtrSet<const CXXRecordDecl *, 4> Seen;
+  while (!Work.empty()) {
+    const CXXRecordDecl *Of = Work.pop_back_val();
+    if (!Of || !Of->hasDefinition() ||
+        !Seen.insert(Of->getCanonicalDecl()).second)
+      continue;
+    Of = Of->getDefinition();
+    for (const CXXBaseSpecifier &Base : Of->bases())
+      Work.push_back(Base.getType()->getAsCXXRecordDecl());
+    for (const Decl *Each : Of->decls())
+      if (const auto *Template = dyn_cast<FunctionTemplateDecl>(Each)) {
+        for (const FunctionDecl *Made : Template->specializations())
+          Add(Made);
+      } else if (const auto *Function = dyn_cast<FunctionDecl>(Each))
+        Add(Function);
+  }
+}
+
+/// What \p Leaving says happens where it is reported.
+static std::string leavingText(const flow::CLeaving &Leaving,
+                               ASTContext &Context) {
+  const std::string To =
+      Leaving.To ? diagnosticName(Leaving.To, Context) : std::string();
+  switch (Leaving.Way) {
+  case flow::EBodyWay::Result:
+    return "returned here";
+  case flow::EBodyWay::ResultObject:
+    return "held here by what is returned";
+  case flow::EBodyWay::Parameter:
+    if (const auto *Parameter = dyn_cast_or_null<ParmVarDecl>(Leaving.To)) {
+      const auto *Function =
+          dyn_cast<FunctionDecl>(Parameter->getDeclContext());
+      const unsigned iParameter = Parameter->getFunctionScopeIndex();
+      if (Function)
+        return "given here to parameter " + std::to_string(iParameter + 1) +
+               " of " + diagnosticName(Function, Context) +
+               (keepsArgument(Function, iParameter)
+                    ? ", which keeps it"
+                    : ", which doesn't declare so");
+    }
+    return "given here to what isn't told";
+  case flow::EBodyWay::ThisObject:
+    return To.empty() ? "kept here in the object the function is called on"
+                      : "kept here in " + To;
+  case flow::EBodyWay::OtherObject:
+    return To.empty() ? "kept here in another object"
+                      : "kept here in what " + To + " leads to";
+  case flow::EBodyWay::Static:
+    return To.empty() ? "kept here in what never ends"
+                      : "kept here in " + To + ", which never ends";
+  case flow::EBodyWay::Thrown:
+    return "thrown here";
+  case flow::EBodyWay::Frame:
+    return "kept here in " + To + ", which can be read after it ended";
+  case flow::EBodyWay::Untold:
+    return "put here where it isn't followed";
+  }
+  llvm_unreachable("a way");
+}
+
+void ActorPhaseCheck::checkBodyWords(ASTContext &Context) {
+  const SourceManager &SM = Context.getSourceManager();
+  enum class EWord : unsigned { OnlyCompared, LinkedBeside, Comparer };
+  struct CAsked {
+    llvm::SmallVector<flow::CBodyQuestion, 2> Questions;
+    llvm::SmallVector<EWord, 2> Words;
+  };
+  llvm::MapVector<const FunctionDecl *, CAsked> Bodies;
+  auto Ask = [&](const FunctionDecl *Function, unsigned iParameter,
+                 EWord Word) {
+    const ParmVarDecl *Parameter = Function->getParamDecl(iParameter);
+    const QualType Type = Parameter->getType();
+    // (By address; with the option a parameter to const is asked already.)
+    if ((!Type->isReferenceType() && !Type->isPointerType()) ||
+        (KeptConstParameters &&
+         flow::carries(Parameter, flow::EAnnotation::KeepsArgument)))
+      return;
+    CAsked &Of = Bodies[Function];
+    if (llvm::any_of(Of.Questions, [&](const flow::CBodyQuestion &Each) {
+          return Each.Subject.Of == Parameter;
+        }))
+      return;
+    Of.Questions.push_back(
+        Word == EWord::LinkedBeside
+            ? flow::linkedBesideQuestion(Function, iParameter)
+        : Word == EWord::Comparer
+            ? flow::comparerQuestion(Function, iParameter)
+            : flow::onlyComparedQuestion(Function, iParameter));
+    Of.Words.push_back(Word);
+  };
+  auto Verified = [&](const FunctionDecl *Function) {
+    return !Function->isInvalidDecl() && !Function->isTemplated() &&
+           !SM.isInSystemHeader(Function->getLocation()) &&
+           !unverifiedFunction(Function);
+  };
+  for (const FunctionDecl *Each : definitionsOf(Context)) {
+    if (!Verified(Each))
+      continue;
+    for (unsigned i = 0; i < Each->getNumParams(); ++i)
+      if (flow::parameterWord(Each, i, AnnotationOnlyCompared))
+        Ask(Each, i, EWord::OnlyCompared);
+      else if (flow::parameterWord(Each, i, AnnotationLinkedBeside))
+        Ask(Each, i, EWord::LinkedBeside);
+  }
+  // The comparers: what is given to a parameter declared to be what the function
+  // compares by (DMibGivenEntryComparer). Never told by the shape of a class: an
+  // element can be called too (R353 (b)).
+  for (const ParmVarDecl *Each : GivenComparers) {
+    QualType Type = Each->getType().getNonReferenceType();
+    if (Type->isPointerType())
+      Type = Type->getPointeeType();
+    llvm::SmallVector<const FunctionDecl *, 2> Operators;
+    callOperatorsOf(Type->getAsCXXRecordDecl(), Operators);
+    for (const FunctionDecl *Operator : Operators)
+      if (Verified(Operator))
+        for (unsigned i = 0; i < Operator->getNumParams(); ++i)
+          Ask(Operator, i, EWord::Comparer);
+  }
+  if (Bodies.empty())
+    return;
+  // An engine of its own: what is asked here changes nothing of what the rules'
+  // run says.
+  flow::CFlowEngine Engine(Context, flow::keptArgumentRows(), {});
+  Engine.CastAwayConst = &CastAwayConst;
+  // (One place, one report, whatever a template is instantiated for.)
+  std::set<std::pair<unsigned, std::string>> Said;
+  for (auto &[Function, Asked] : Bodies) {
+    llvm::SmallVector<flow::CLeaving, 4> Out;
+    flow::CBodyQuestions Questions{Asked.Questions, Out};
+    flow::CRefusedRoot Refused;
+    const bool bAnalysed = Engine.leavesBody(Function, Questions, Refused);
+    auto Says = [&](const ValueDecl *Of, SourceLocation Loc) {
+      return Loc.isValid() &&
+             Said.insert({SM.getExpansionLoc(Loc).getRawEncoding(),
+                          Of->getNameAsString()})
+                 .second;
+    };
+    for (size_t i = 0; i < Asked.Questions.size(); ++i) {
+      const ValueDecl *Of = Asked.Questions[i].Subject.Of;
+      const unsigned Word = static_cast<unsigned>(Asked.Words[i]);
+      for (const flow::CLeaving &Each : Out) {
+        if (Each.Of != Of)
+          continue;
+        SourceLocation Loc =
+            Each.At ? findingLocation(Each.At, Context) : SourceLocation();
+        if (Loc.isInvalid())
+          Loc = reportLocation(Each.Anchor, SM);
+        if (Says(Of, Loc))
+          diag(Loc,
+               "%0 of %1 is %select{declared to be only compared "
+               "(DMibOnlyCompared)|declared to be an entry that another one is "
+               "linked beside (DMibLinkedBeside)|given to a comparer of a "
+               "container, which only compares it}2, but its address is %3; "
+               "%select{compare it, or give it only to a parameter that is "
+               "declared so or to const|keep it only in a link of the entry that "
+               "is linked, or give it to a parameter declared so|only compare "
+               "it}2")
+              << Of << Function << Word << leavingText(Each, Context);
+      }
+      if (!bAnalysed && Says(Of, Of->getLocation()))
+        diag(Of->getLocation(),
+             "%0 of %1 is %select{declared to be only compared "
+             "(DMibOnlyCompared)|declared to be an entry that another one is "
+             "linked beside (DMibLinkedBeside)|given to a comparer of a "
+             "container, which only compares it}2, but the body isn't analysed: "
+             "%3; nothing holds it to that")
+            << Of << Function << Word << Refused.Reason;
+    }
+  }
+}
 
 /// The closure that \p Root, a function template's instantiation, is made for:
 /// a template argument of it, or what one refers or points to. Null of any

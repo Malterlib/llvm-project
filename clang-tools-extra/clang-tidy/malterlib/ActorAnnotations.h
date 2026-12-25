@@ -189,6 +189,18 @@ inline constexpr llvm::StringLiteral AnnotationOwnedPart =
 /// one from the link on.
 inline constexpr llvm::StringLiteral AnnotationOwnsLinked =
     "malterlib-owns-linked";
+/// On a parameter: what it is given is only compared (`DMibOnlyCompared`).
+inline constexpr llvm::StringLiteral AnnotationOnlyCompared =
+    "malterlib-only-compared";
+/// On a parameter of a function: what is given there is what the function compares
+/// entries by (`DMibGivenEntryComparer`).
+inline constexpr llvm::StringLiteral AnnotationEntryComparer =
+    "malterlib-entry-comparer";
+/// On a parameter: an entry, or the link of one, that the function links another
+/// one beside (`DMibLinkedBeside`): nothing of any other entry gets into it, and
+/// no address of it is kept but by the links.
+inline constexpr llvm::StringLiteral AnnotationLinkedBeside =
+    "malterlib-linked-beside";
 /// On a parameter: the function unlinks the entry it is given from whatever
 /// list holds it (and links it into its own) (DMibUnlinksEntry): the
 /// framework's declaration of what EntryUnlinkingMethods names of external

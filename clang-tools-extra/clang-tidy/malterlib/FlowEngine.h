@@ -68,6 +68,14 @@ public:
   void run(std::function<void(const CRowFinding &)> Report,
            std::function<void(const CRefusedRoot &)> Refused);
 
+  /// Of an engine of the row of keptArgumentRows alone, which isn't run: what
+  /// is asked of the body of \p Function, a definition (BodyQuestion.h). It is
+  /// lowered and solved for this alone, so that nothing that is asked here
+  /// changes what a run of the other rules says. False where the body isn't
+  /// analysed: why, in \p Refused.
+  bool leavesBody(const FunctionDecl *Function, CBodyQuestions &Asked,
+                  CRefusedRoot &Refused);
+
   /// Where the run records what it leaves out, with why (the check's debug
   /// mode, LOWERING.md §14); none when null.
   CExclusions *Exclusions = nullptr;
@@ -121,6 +129,8 @@ public:
   class CDefaults;
 
 private:
+  /// What the lowering of every root is given.
+  void prepareLowering();
   /// THE ONE PLACE that decides which rules a root has (SOLVER.md §9f): every
   /// rule whose sinks can be anywhere, and a body rule only where
   /// inCarryingBody holds. Its rows (kept by the engine, so that a solver

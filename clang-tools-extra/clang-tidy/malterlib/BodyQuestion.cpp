@@ -9,7 +9,6 @@
 #include "BodyQuestion.h"
 #include "ActorAnnotations.h"
 #include "FlowRules.h"
-#include "clang/AST/DeclCXX.h"
 
 namespace clang::tidy::malterlib::flow {
 
@@ -57,6 +56,44 @@ CBodyQuestion constParameterQuestion(const FunctionDecl *Function,
                              EBodyWay::Static,     EBodyWay::Thrown};
   else if (returnedAsDeclared(Function, Parameter))
     Question.Allowed.Ways = {EBodyWay::Result};
+  return Question;
+}
+
+CBodyQuestion onlyComparedQuestion(const FunctionDecl *Function,
+                                   unsigned iParameter) {
+  CBodyQuestion Question;
+  Question.Subject.Of = Function->getParamDecl(iParameter);
+  Question.Allowed.ParameterWords = {AnnotationOnlyCompared};
+  Question.Allowed.bToGivenFunction = true;
+  if (resultDesignatesParameter(Function, iParameter))
+    Question.Allowed.Ways = {EBodyWay::Result, EBodyWay::ResultObject};
+  return Question;
+}
+
+CBodyQuestion comparerQuestion(const FunctionDecl *Function,
+                               unsigned iParameter) {
+  CBodyQuestion Question = onlyComparedQuestion(Function, iParameter);
+  Question.Allowed.Ways = {EBodyWay::Result, EBodyWay::ResultObject};
+  return Question;
+}
+
+CBodyQuestion linkedBesideQuestion(const FunctionDecl *Function,
+                                   unsigned iParameter) {
+  CBodyQuestion Question;
+  const ParmVarDecl *Parameter = Function->getParamDecl(iParameter);
+  Question.Subject.Of = Parameter;
+  Question.Allowed.ParameterWords = {AnnotationLinkedBeside,
+                                     AnnotationOnlyCompared};
+  if (resultDesignatesParameter(Function, iParameter))
+    Question.Allowed.Ways = {EBodyWay::Result, EBodyWay::ResultObject};
+  for (unsigned i = 0; i < Function->getNumParams(); ++i)
+    if (i == iParameter || unlinksEntryParameter(Function, i))
+      Question.Allowed.Into.push_back(Function->getParamDecl(i));
+  const auto *Method = dyn_cast<CXXMethodDecl>(Function);
+  const CXXRecordDecl *Link = Parameter->getType()->getPointeeCXXRecordDecl();
+  if (Method && Link &&
+      declaresSameEntity(Method->getParent(), Link))
+    Question.Allowed.Ways.push_back(EBodyWay::ThisObject);
   return Question;
 }
 

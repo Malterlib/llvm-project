@@ -131,6 +131,14 @@ private:
   using EStaticKind = CEngineFinding::EKind;
   using CStaticFinding = CEngineFinding;
   void reportStatic(const CStaticFinding &Each, ASTContext &Context);
+  /// The words of a parameter that say what its function does with it, asked
+  /// of the function's body (flow::CFlowEngine::leavesBody), whatever
+  /// KeptConstParameters is: `DMibOnlyCompared`, `DMibLinkedBeside`; and of
+  /// what a comparer of a container is given, that no address of it is kept.
+  void checkBodyWords(ASTContext &Context);
+  /// The parameters declared to be given what a function compares by
+  /// (DMibGivenEntryComparer), in the order met.
+  llvm::SetVector<const ParmVarDecl *> GivenComparers;
   ASTContext *Unit = nullptr;
   /// `DMibOwnActor` (AnnotationOwnActor): what is given to a parameter or
   /// stored into a member declared so is the own object of the code that

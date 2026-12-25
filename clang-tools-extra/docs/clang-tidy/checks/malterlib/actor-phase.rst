@@ -1641,6 +1641,19 @@ it is that collection's key: ``DMibActorEntryKey(mp_Downloads)``.
 7. Containers and helpers are declared
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
+A function that is given what it compares entries by has ``DMibGivenEntryComparer`` on
+that parameter. No address of what such a class, or closure, is given to compare may be
+kept: not in its object, a global or a static, nor by giving it to a parameter that
+isn't to const and declares nothing. It may return a part of it, a key. Every call
+operator of the class is asked, so one that is a handler too is reported at its handler.
+What is only run in place is no comparer.
+
+Limits: a function that takes what is compared by a reference or a pointer to const is
+taken at its word at the default options; whether its own body keeps it is asked with
+``KeptConstParameters``. A pointer to a function isn't asked, nor a function object that
+runs any function. A call operator that is a template, or a member of a class template,
+is asked where something instantiates it.
+
 A container class declares its element, ``DMibEntryContainer(Parameter)``
 naming the template parameter, an iterator class ``DMibEntryIterator``, and each
 member function what it does to the entries: ``DMibRemovesEntries`` (an entry

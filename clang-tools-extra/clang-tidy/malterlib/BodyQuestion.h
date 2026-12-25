@@ -16,7 +16,8 @@
 #ifndef LLVM_CLANG_TOOLS_EXTRA_CLANG_TIDY_MALTERLIB_BODYQUESTION_H
 #define LLVM_CLANG_TOOLS_EXTRA_CLANG_TIDY_MALTERLIB_BODYQUESTION_H
 
-#include "clang/AST/Decl.h"
+#include "clang/AST/DeclCXX.h"
+#include "llvm/ADT/ArrayRef.h"
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/ADT/StringRef.h"
 
@@ -80,6 +81,9 @@ struct CAllowedWays {
   llvm::SmallVector<llvm::StringRef, 2> ParameterWords;
   /// The parameters whose object, the one they refer or point to, may hold it.
   llvm::SmallVector<const ParmVarDecl *, 1> Into;
+  /// Whether it may be given to what the function is itself given to run in
+  /// place, and what that gives be returned.
+  bool bToGivenFunction = false;
 
   bool allows(EBodyWay Way, const NamedDecl *To) const;
 };
@@ -97,6 +101,16 @@ struct CLeaving {
   const NamedDecl *To = nullptr;
   /// The local that holds it (Frame).
   const VarDecl *Through = nullptr;
+  /// The subject, and where it leaves (null: at Anchor).
+  const ValueDecl *Of = nullptr;
+  const Stmt *At = nullptr;
+  SourceLocation Anchor;
+};
+
+/// What is asked of one body, and the answers.
+struct CBodyQuestions {
+  llvm::ArrayRef<CBodyQuestion> Questions;
+  llvm::SmallVectorImpl<CLeaving> &Out;
 };
 
 /// The question of a parameter by reference or pointer to const that isn't
@@ -104,6 +118,25 @@ struct CLeaving {
 /// the result only, where that is declared.
 CBodyQuestion constParameterQuestion(const FunctionDecl *Function,
                                      const ParmVarDecl *Parameter);
+
+/// The question of the parameter \p iParameter of \p Function, a definition,
+/// that is declared `DMibOnlyCompared`: no address of what it designates leaves
+/// but by the result where that is declared, and it is given only to parameters
+/// declared so, to const, or to what the function is given to run in place.
+CBodyQuestion onlyComparedQuestion(const FunctionDecl *Function,
+                                   unsigned iParameter);
+/// The same of a parameter of \p Function, by which a container compares. What
+/// it returns can be a part of what it is given, a key: the container's function
+/// that calls it has that.
+CBodyQuestion comparerQuestion(const FunctionDecl *Function,
+                               unsigned iParameter);
+/// The question of one declared `DMibLinkedBeside`: an address of it is kept
+/// only in what a parameter declared `DMibUnlinksEntry` designates, the entry
+/// that is linked, in itself, or, in a function of the link's own class, in the
+/// link that it is called on. It is given only to parameters declared so or
+/// `DMibOnlyCompared`, or to const.
+CBodyQuestion linkedBesideQuestion(const FunctionDecl *Function,
+                                   unsigned iParameter);
 
 } // namespace clang::tidy::malterlib::flow
 

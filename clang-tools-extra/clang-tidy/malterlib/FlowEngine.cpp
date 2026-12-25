@@ -1147,12 +1147,7 @@ bool CFlowEngine::solveNeeded(const CRoot &Root, const CFunctionIR &IR,
   return false;
 }
 
-void CFlowEngine::run(std::function<void(const CRowFinding &)> Report,
-                      std::function<void(const CRefusedRoot &)> Refused) {
-  if (bRun)
-    return;
-  bRun = true;
-  Defaults->Report = Report;
+void CFlowEngine::prepareLowering() {
   Lowering.Exclusions = Exclusions;
   ConstFacts = std::make_unique<CCastAwayConstFacts>(
       CastAwayConst ? *CastAwayConst : castAwayConstBuiltInOptions());
@@ -1164,6 +1159,51 @@ void CFlowEngine::run(std::function<void(const CRowFinding &)> Report,
   Lowering.bLentByDeclaration = llvm::any_of(Rows, [](const CRow &Row) {
     return Row.Site == ESite::ConstParameterKept;
   });
+}
+
+bool CFlowEngine::leavesBody(const FunctionDecl *Function,
+                             CBodyQuestions &Asked, CRefusedRoot &Refused) {
+  if (!ConstFacts) {
+    prepareLowering();
+    Lowering.bAnnotated = true;
+  }
+  const SourceManager &SM = Context.getSourceManager();
+  bool bAnalysed = true;
+  const Decl *Within = Function;
+  for (const CRoot &Root : rootsOf(Context, nullptr, false, nullptr, Within)) {
+    if (notVerified(Root, SM))
+      continue;
+    // (A default is a body of its own, which has no name of a parameter.)
+    if (Root.Default)
+      continue;
+    const std::unique_ptr<CFunctionIR> IR = lowerRoot(Root, Context, Lowering);
+    if (!IR) {
+      bAnalysed = false;
+      if (!Lowering.RefusedAt.empty())
+        Refused = {ownerOf(Root), Lowering.RefusedAt.back().At,
+                   Lowering.RefusedAt.back().Use,
+                   Lowering.RefusedAt.back().Reason,
+                   {}};
+      continue;
+    }
+    const CBodySolved Solved(*IR);
+    CFlowSolver Solver(*IR, Context, Contracts, Defaults->of(*IR));
+    const std::function<void()> Finish = verifyRows(
+        Rows, Solver, Context, Types, [](const CRowFinding &) {}, &Credits,
+        &Defaults->of(*IR), nullptr, &Asked);
+    Solver.solve();
+    Finish();
+  }
+  return bAnalysed;
+}
+
+void CFlowEngine::run(std::function<void(const CRowFinding &)> Report,
+                      std::function<void(const CRefusedRoot &)> Refused) {
+  if (bRun)
+    return;
+  bRun = true;
+  Defaults->Report = Report;
+  prepareLowering();
   const SourceManager &SM = Context.getSourceManager();
   // The declarations carrying an annotation of this work, met by the root
   // finder's walk (the translation unit with instantiations).

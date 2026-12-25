@@ -3175,6 +3175,9 @@ public:
   /// What is asked of \p Declared in this body: null when nothing is. Of the row
   /// ConstParameterKept, of a parameter the axiom is checked on.
   const CBodyQuestion *questionOf(const Decl *Declared);
+  /// The questions that are asked of this body, and their answers; null: those
+  /// of the row.
+  CBodyQuestions *Body = nullptr;
   std::map<const Decl *, std::optional<CBodyQuestion>> Asked;
   /// The ways by which what is given at operand \p iOperand of \p Instruction
   /// leaves: with the result (\p bReturned), stored in what \p Into designates,
@@ -3186,6 +3189,14 @@ public:
   /// \p Instruction by the ways \p Out; reported there where one isn't allowed.
   void leaves(const CBodyQuestion &Question, const CInstruction &Instruction,
               unsigned iOperand, llvm::ArrayRef<CLeaving> Out);
+  /// Of the questions that are asked of this body: an address of a subject,
+  /// \p Own designating it, that a call gives to a parameter which declares
+  /// nothing of what becomes of it: one that isn't to const. (One to const is
+  /// asked in its own body.)
+  void handedOn(const CInstruction &Instruction, unsigned iOperand, CState &S,
+                const CValue &Own);
+  /// Whether \p Instruction calls what this function is given to run in place.
+  bool runsGiven(const CInstruction &Instruction, CState &S);
   /// constParameterKept of what Judged says.
   void judgeKept(const CInstruction &Instruction, unsigned iOperand, CState &S,
                  const CValue &Own);
@@ -8011,6 +8022,13 @@ static bool leavesByResult(const CInstruction &Given, unsigned iOperand,
                            ASTContext &Context);
 
 const CBodyQuestion *CVerification::questionOf(const Decl *Declared) {
+  if (Body) {
+    const auto Found = llvm::find_if(
+        Body->Questions, [&](const CBodyQuestion &Each) {
+          return Each.Subject.Of == Declared;
+        });
+    return Found == Body->Questions.end() ? nullptr : &*Found;
+  }
   const auto [It, bNew] = Asked.try_emplace(Declared);
   if (bNew)
     if (const auto *Parameter = dyn_cast_or_null<ParmVarDecl>(Declared);
@@ -8120,10 +8138,99 @@ void CVerification::leaves(const CBodyQuestion &Question,
   });
   if (Found == Out.end())
     return;
+  if (Body) {
+    ++nReports;
+    if (!Done.insert({CurrentBlock, CurrentIndex, iOperand,
+                      Question.Subject.Of})
+             .second)
+      return;
+    CLeaving Leaving = *Found;
+    Leaving.Of = Question.Subject.Of;
+    Leaving.At = iOperand < Instruction.OperandSources.size()
+                     ? static_cast<const Stmt *>(
+                           Instruction.OperandSources[iOperand])
+                     : nullptr;
+    Leaving.Anchor = Instruction.Anchor;
+    Body->Out.push_back(Leaving);
+    return;
+  }
   report(Found->Way == EBodyWay::Result ? CRowFinding::EKind::Unproven
                                     : CRowFinding::EKind::Unfollowed,
          Instruction, iOperand, Question.Subject.Of,
          EAnnotation::KeepsArgument);
+}
+
+bool CVerification::runsGiven(const CInstruction &Instruction, CState &S) {
+  const auto *Owner = dyn_cast_or_null<FunctionDecl>(IR.Owner);
+  if (Instruction.Op != EOp::Call || !Owner)
+    return false;
+  const auto *Method = dyn_cast_or_null<CXXMethodDecl>(Instruction.Declaration);
+  const bool bObject = Method &&
+                       Method->getOverloadedOperator() == OO_Call &&
+                       Method->isImplicitObjectMemberFunction() &&
+                       !Instruction.Operands.empty();
+  if (!bObject && Instruction.Declaration)
+    return false;
+  const COperand &Of = bObject ? Instruction.Operands[0] : Instruction.Callee;
+  // (The object that is called: the place that is named, or what is reached.)
+  CValue Called;
+  if (Of.Kind == EOperand::Place || Of.Kind == EOperand::Object)
+    Called.add(CTarget::make(ETarget::Place, Of.Id, false));
+  else
+    Called = Solver.valueOf(S, Of);
+  return !Called.Targets.empty() &&
+         llvm::all_of(Called.Targets, [&](const CTarget Target) {
+           if (Target.kind() != ETarget::Place)
+             return false;
+           const auto *Given = dyn_cast_or_null<ParmVarDecl>(
+               declaredAs(Solver.place(Target.id()).anchorDecl()));
+           return Given && dyn_cast<FunctionDecl>(Given->getDeclContext()) ==
+                               Owner &&
+                  runsInPlaceParameter(Owner, Given->getFunctionScopeIndex());
+         });
+}
+
+void CVerification::handedOn(const CInstruction &Instruction,
+                             unsigned iOperand, CState &S, const CValue &Own) {
+  const auto *Callee = dyn_cast_or_null<FunctionDecl>(Instruction.Declaration);
+  if ((Instruction.Op != EOp::Call && Instruction.Op != EOp::Construct) ||
+      !Callee || boundCallOf(Instruction))
+    return;
+  const auto *Method = dyn_cast<CXXMethodDecl>(Callee);
+  const unsigned Offset = Instruction.Op == EOp::Call && Method &&
+                                  Method->isImplicitObjectMemberFunction()
+                              ? 1
+                              : 0;
+  if (iOperand < Offset || iOperand - Offset >= Callee->getNumParams())
+    return;
+  const unsigned iParameter = iOperand - Offset;
+  const ParmVarDecl *Given = Callee->getParamDecl(iParameter);
+  const QualType To = Given->getType()->getPointeeType();
+  // (Declared to be kept, or to be given back: judged where that goes. Of a
+  // closure that is lowered here, what it does with it is judged there.)
+  if (To.isNull() || To.isConstQualified() ||
+      keepsArgument(Callee, iParameter) ||
+      givesArgumentBack(Callee, iOperand) || loweredWithin(Given, IR.Owner))
+    return;
+  const bool bToGiven = runsGiven(Instruction, S);
+  for (const CTarget Target : Own.Targets) {
+    if (Target.kind() != ETarget::Place)
+      continue;
+    const CPlace &Place = Solver.place(Target.id());
+    const auto *Subject =
+        Place.Root == ERoot::ParamReferent || Place.Root == ERoot::Local
+            ? dyn_cast_or_null<ParmVarDecl>(declaredAs(Place.anchorDecl()))
+            : nullptr;
+    const CBodyQuestion *Question =
+        Subject && IR.hasParameter(Subject) ? questionOf(Subject) : nullptr;
+    if (Question && !(bToGiven && Question->Allowed.bToGivenFunction) &&
+        partOfItsRoot(
+            Solver, Target.id(),
+            Subject->getType().getNonReferenceType()->isPointerType() ? 1 : 0,
+            Context))
+      leaves(*Question, Instruction, iOperand,
+             CLeaving{EBodyWay::Parameter, Given});
+  }
 }
 
 void CVerification::constParameterKept(const CInstruction &Instruction,
@@ -8133,6 +8240,8 @@ void CVerification::constParameterKept(const CInstruction &Instruction,
               ESite::ConstParameterKept))
     return;
   nReportsBefore = nReports;
+  if (Body)
+    handedOn(Instruction, iOperand, S, Own);
   if (!bJudgedTwice)
     return judgeKept(Instruction, iOperand, S, Own);
   for (const EJudged Each : {EJudged::OwnLocals, EJudged::Elsewhere}) {
@@ -8579,6 +8688,14 @@ void CVerification::judgeKept(const CInstruction &Instruction,
     // parameters' declarations are taken as given, unverifiedSkips.)
     if (unverifiedFunction(Owner))
       return;
+    // (What such a function gives: the callers of this one follow that.)
+    if (bReturned && Question.Allowed.bToGivenFunction) {
+      const CInstruction *Made = definition(Instruction.Operands[iOperand]);
+      while (Made && (Made->Op == EOp::Addr || Made->Op == EOp::Deref))
+        Made = definition(Made->Target);
+      if (Made && runsGiven(*Made, S))
+        return;
+    }
     llvm::SmallVector<CLeaving, 2> Out;
     const CValue Into =
         bStored ? Solver.valueOf(S, Instruction.Target) : CValue();
@@ -8715,7 +8832,9 @@ void CVerification::judgeKept(const CInstruction &Instruction,
       if (Pointer && Pointer->getType()->isPointerType() &&
           IR.hasParameter(Pointer) && questionOf(Pointer) &&
           partOfItsRoot(Solver, Target.id(), 1, Context) &&
-          storesInto(static_cast<unsigned>(Slot)).empty())
+          // (The place is what it points to on entry: the solver's state tells
+          // where it is given another value.)
+          (Body || storesInto(static_cast<unsigned>(Slot)).empty()))
         Kept(*questionOf(Pointer),
              iOperand < Instruction.Operands.size() ? iOperand : ~0u);
       continue;
@@ -11294,7 +11413,9 @@ void CVerification::makerVariablesKept(const CInstruction &Instruction,
         Out.push_back({Each->hasLocalStorage() ? EBodyWay::OtherObject
                                                : EBodyWay::Static,
                        Each});
-      leaves(constParameterQuestion(Of, Parameter), Instruction, iOperand, Out);
+      leaves(Body ? *questionOf(Parameter)
+                  : constParameterQuestion(Of, Parameter),
+             Instruction, iOperand, Out);
       continue;
     }
     if (!shortLivedLocal(Variable) || ownershipLeaves(Variable, Context) ||
@@ -33416,11 +33537,12 @@ std::function<void()>
 verifyRows(llvm::ArrayRef<CRow> Rows, CFlowSolver &Solver, ASTContext &Context,
            CTypeSummary *Types, std::function<void(const CRowFinding &)> Report,
            CCaptureCredits *Credits, CDefaultSolutions *Defaults,
-           const CLocalEntriesConfig *Local) {
+           const CLocalEntriesConfig *Local, CBodyQuestions *Asked) {
   auto Verification = std::make_shared<CVerification>(
       Rows, Solver, Context, Types, std::move(Report), Credits);
   Verification->Solutions = Defaults;
   Verification->LocalConfig = Local;
+  Verification->Body = Asked;
   Verification->outside();
   Verification->judgeRootWithoutInstructions();
   Solver.setVisitor([Verification](unsigned Block, unsigned Index,

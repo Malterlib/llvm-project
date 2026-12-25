@@ -33,6 +33,8 @@ struct CKeepsOptions;
 
 namespace clang::tidy::malterlib::flow {
 
+struct CBodyQuestions;
+
 /// An annotation the contract table has rows of.
 enum class EAnnotation : uint8_t {
   /// `DMibStaticStorage` (CONTRACTS.md §2.5).
@@ -837,6 +839,8 @@ struct CCaptureCredits {
 /// With \p Credits, also the credit query of the captures into it.
 /// With \p Defaults, the solved roots of the defaults the root applies (what
 /// a default member initializer gives an aggregate's member).
+/// With \p Asked, the row ConstParameterKept answers these questions instead of
+/// that of each parameter to const, into it, and not to \p Report.
 /// What it gives is to be called when \p Solver has solved: it reports what
 /// waits until every instruction is seen.
 [[nodiscard]] std::function<void()>
@@ -844,7 +848,8 @@ verifyRows(llvm::ArrayRef<CRow> Rows, CFlowSolver &Solver, ASTContext &Context,
            CTypeSummary *Types, std::function<void(const CRowFinding &)> Report,
            CCaptureCredits *Credits = nullptr,
            CDefaultSolutions *Defaults = nullptr,
-           const CLocalEntriesConfig *Local = nullptr);
+           const CLocalEntriesConfig *Local = nullptr,
+           CBodyQuestions *Asked = nullptr);
 
 /// Whether \p Place of \p Solver is `static(P)` (CONTRACTS.md §2.0.1): a
 /// `Global` (not thread-local), `StaticLiteral` or `Synthetic(Static)` root,
