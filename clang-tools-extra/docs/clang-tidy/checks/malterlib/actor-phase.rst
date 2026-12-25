@@ -1140,7 +1140,18 @@ const says of its argument (:option:`KeptConstParameters`), and the function's o
 is held to it: neither the object's address nor that of a part of it is kept beyond the
 call, or given back but by a result that is declared so, ``DMibReturnsPart()``, or
 ``DMibReturnsReachable()`` where it is of what the object leads to. The object can hold
-its own address. An explicit object parameter to const is held to the same, by the
+its own address by a store into a member that is written as one, by value all the way
+(``m_Holder.m_pOwner = this``). Given to a member that keeps it
+(``m_Holder.f_Set(this)``), it is reported also where that member stays in the object:
+whether it leaves, by a copy, with what is around it or by its bytes, isn't followed.
+So is a store into such a member that is reached by a pointer or by another name than a
+local reference, though the address stays in the object (known, false reports): by a
+local pointer, a range-``for`` over a built-in array, a structured binding, a parameter
+of a closure that runs in place, or behind a comma.
+Not reported yet: an address that a store has put into a member that then leaves by a
+copy, or a call into an element of a local vector that is returned; one kept through a
+copy of a shared pointer; in a closure that calls itself the object by another name
+(``[p = this]``, a local, what the closure gives). An explicit object parameter to const is held to the same, by the
 words on that parameter. What the object holds, what a pointer member points to, isn't
 asked. At the call nothing changes: what a member function gives that doesn't declare
 where it comes from is taken to designate its object.

@@ -18,6 +18,7 @@
 #ifndef LLVM_CLANG_TOOLS_EXTRA_CLANG_TIDY_MALTERLIB_FLOWRULES_H
 #define LLVM_CLANG_TOOLS_EXTRA_CLANG_TIDY_MALTERLIB_FLOWRULES_H
 
+#include "BodyQuestion.h"
 #include "FlowContracts.h"
 #include "FlowSolver.h"
 #include "LocalEntries.h"
@@ -677,6 +678,8 @@ struct CRowFinding {
   /// of, where that is declared DMibReplacesHeldValue, which says nothing of its
   /// result (R48). For a note; it decides nothing.
   const FunctionDecl *Replacing = nullptr;
+  /// Of what leaves a body that is asked (CBodyQuestion): how.
+  std::optional<CLeaving> Leaves;
   /// What the root is of.
   const Decl *Root = nullptr;
   /// The call of a closure lowered where it runs in whose run it was found.

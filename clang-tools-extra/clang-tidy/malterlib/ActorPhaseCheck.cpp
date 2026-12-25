@@ -3191,11 +3191,29 @@ static void callOperatorsOf(const CXXRecordDecl *Class,
   }
 }
 
+/// \p Named as it is written, in quotes: of what a template is instantiated for
+/// the name in the template, so that one place has one report.
+static std::string writtenName(const NamedDecl *Named, ASTContext &Context) {
+  if (const auto *Function = dyn_cast<FunctionDecl>(Named)) {
+    if (const FunctionDecl *Pattern = Function->getTemplateInstantiationPattern())
+      Named = Pattern;
+  } else if (const auto *Variable = dyn_cast<VarDecl>(Named))
+    if (const VarDecl *Pattern = Variable->getTemplateInstantiationPattern())
+      Named = Pattern;
+  // (The type it converts to as written, not by the parameters' numbers.)
+  if (const auto *Conversion = dyn_cast<CXXConversionDecl>(Named))
+    return "'operator " +
+           Conversion->getConversionType().getAsString(
+               Context.getPrintingPolicy()) +
+           "'";
+  return diagnosticName(Named, Context);
+}
+
 /// What \p Leaving says happens where it is reported.
 static std::string leavingText(const flow::CLeaving &Leaving,
                                ASTContext &Context) {
   const std::string To =
-      Leaving.To ? diagnosticName(Leaving.To, Context) : std::string();
+      Leaving.To ? writtenName(Leaving.To, Context) : std::string();
   switch (Leaving.Way) {
   case flow::EBodyWay::Result:
     return "returned here";
@@ -3206,9 +3224,13 @@ static std::string leavingText(const flow::CLeaving &Leaving,
       const auto *Function =
           dyn_cast<FunctionDecl>(Parameter->getDeclContext());
       const unsigned iParameter = Parameter->getFunctionScopeIndex();
+      // (A copy that the compiler makes: nobody can declare anything of it.)
+      if (Function && !Function->isUserProvided() &&
+          isa<CXXMethodDecl>(Function))
+        return "kept here by a copy of what holds it";
       if (Function)
         return "given here to parameter " + std::to_string(iParameter + 1) +
-               " of " + diagnosticName(Function, Context) +
+               " of " + writtenName(Function, Context) +
                (keepsArgument(Function, iParameter)
                     ? ", which keeps it"
                     : ", which doesn't declare so");
@@ -3221,6 +3243,9 @@ static std::string leavingText(const flow::CLeaving &Leaving,
     return To.empty() ? "kept here in another object"
                       : "kept here in what " + To + " leads to";
   case flow::EBodyWay::Static:
+    if (const auto *Variable = dyn_cast_or_null<VarDecl>(Leaving.To);
+        Variable && Variable->getTLSKind() != VarDecl::TLS_None)
+      return "kept here in " + To + ", which lasts as long as its thread";
     return To.empty() ? "kept here in what never ends"
                       : "kept here in " + To + ", which never ends";
   case flow::EBodyWay::Thrown:
@@ -3813,21 +3838,37 @@ void ActorPhaseCheck::reportStatic(const CStaticFinding &Each,
     if (Each.Annotation == flow::EAnnotation::KeepsArgument) {
       // The object that a const member function is called on.
       if (const auto *Method = dyn_cast_or_null<CXXMethodDecl>(Each.Declared)) {
+        // (Named as it is written: of all that a template is instantiated for
+        // one report.)
+        const flow::EBodyWay Way =
+            Each.Leaves ? Each.Leaves->Way : flow::EBodyWay::Untold;
+        const unsigned How =
+            Way == flow::EBodyWay::Result &&
+                    (Method->getReturnType()->isReferenceType() ||
+                     Method->getReturnType()->isPointerType())
+                ? 0
+            : Way == flow::EBodyWay::Result || Way == flow::EBodyWay::ResultObject
+                ? 1
+                : 2;
         diag(Each.At,
              "%0 is const, by which callers trust that the object it is called "
              "on isn't kept beyond the call, but %select{it, or a part of it, is "
-             "returned here; declare %0 DMibReturnsPart() if the result is meant "
+             "returned here|its address, or that of a part of it, is held here "
+             "by what is returned|its address, or that of a part of it, is %4}1; "
+             "%select{declare %0 DMibReturnsPart() if the result is meant to "
+             "refer to the object, or DMibReturnsReachable() if it refers to what "
+             "that leads to|declare %0 DMibReturnsPart() if the result is meant "
              "to refer to the object, or DMibReturnsReachable() if it refers to "
-             "what that leads to|its address, or that of a part of it, is "
-             "kept here (stored where it can be read after the call, given to a "
-             "parameter declared DMibKeepsArgument, or captured by a closure "
-             "that leaves); keep it only in local variables, or don't declare "
-             "%0 const}1%select{|; declare %2, which it overrides, the same}3")
-            << Method << (Each.Kind == EStaticKind::Unfollowed ? 1 : 0)
+             "what that leads to|keep it only in local variables, or don't "
+             "declare %0 const}1%select{|; declare %2, which it overrides, the "
+             "same}3")
+            << writtenName(Method, Context) << How
             << (Method->size_overridden_methods()
-                    ? *Method->begin_overridden_methods()
-                    : Method)
-            << (Method->size_overridden_methods() ? 1 : 0);
+                    ? writtenName(*Method->begin_overridden_methods(), Context)
+                    : std::string())
+            << (Method->size_overridden_methods() ? 1 : 0)
+            << (How == 2 && Each.Leaves ? leavingText(*Each.Leaves, Context)
+                                        : std::string());
         return;
       }
       const auto *Parameter = dyn_cast_or_null<ParmVarDecl>(Each.Declared);

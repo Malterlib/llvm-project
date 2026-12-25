@@ -91,6 +91,8 @@ struct CEngineFinding {
   bool bEndReads = false;
   /// CRowFinding::Replacing.
   const FunctionDecl *Replacing = nullptr;
+  /// CRowFinding::Leaves.
+  std::optional<flow::CLeaving> Leaves = {};
   /// What the root is of that it is found in.
   const Decl *Root = nullptr;
   /// The calls of a closure lowered where it runs in whose runs it is found.

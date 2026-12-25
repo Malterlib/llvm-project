@@ -84,8 +84,9 @@ void t1() { g_f = ^{ m_n = 2; }; } // (not asked, as of a closure) this, kept
 void t2() { g_l = new CL([this] { m_n = 2; }); } // (not asked, as of a closure) its lambda twin
 void t3() { ^{ m_n = 2; }(); } // C
 void t4() { [&] { g_f = ^{ m_n = 2; }; }(); } // (not asked, as of a closure) this, by a lambda
-void t5() const { g_f = ^{ fg_Use(&m_n); }; } // (not asked, as of a closure) this to const
-void t6() const { g_l = new CL([this] { fg_Use(&m_n); }); } // (not asked, as of a closure) twin
+void t5() const { g_f = ^{ fg_Use(&m_n); }; } // (not asked yet of a block) this to const
+void t6() const { g_l = new CL([this] { fg_Use(&m_n); }); } // W the twin: the object of a const member function
+// CHECK-MESSAGES: :[[@LINE-1]]:33: warning: 't6' is const, by which callers trust that the object it is called on isn't kept beyond the call{{.*}}
 };
 void t7() { CT1 L; g_f = ^{ fg_X(L.m_x); }; } // C a copy of the object
 void t8(CX const &_r) { g_f = ^{ fg_X(_r); }; } // W a parameter by reference: the same object

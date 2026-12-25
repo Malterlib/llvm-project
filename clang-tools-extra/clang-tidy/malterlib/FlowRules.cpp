@@ -2491,7 +2491,8 @@ private:
               std::optional<EAnnotation> Rule = std::nullopt,
               const NamedDecl *Holder = nullptr, bool bLocalView = false,
               bool bTemporary = false, bool bClosureCopy = false,
-              bool bEndReads = false);
+              bool bEndReads = false,
+              const CLeaving *Leaves = nullptr);
   /// CRowFinding::Replacing of the value \p Of.
   const FunctionDecl *replacingResult(COperand Of) const;
   /// An object as the IR reaches it, for the rows of DMibActorEntryCleared: a
@@ -3913,7 +3914,8 @@ void CVerification::report(CRowFinding::EKind Kind,
                            const NamedDecl *Declared,
                            std::optional<EAnnotation> Rule,
                            const NamedDecl *Holder, bool bLocalView,
-                           bool bTemporary, bool bClosureCopy, bool bEndReads) {
+                           bool bTemporary, bool bClosureCopy, bool bEndReads,
+                           const CLeaving *Leaves) {
   ++nReports;
   // Of a coroutine's copy of a parameter, the parameter.
   Declared = dyn_cast_or_null<NamedDecl>(declaredAs(Declared));
@@ -3940,6 +3942,8 @@ void CVerification::report(CRowFinding::EKind Kind,
   Finding.bTemporary = bTemporary;
   Finding.bClosureCopy = bClosureCopy;
   Finding.bEndReads = bEndReads;
+  if (Leaves)
+    Finding.Leaves = *Leaves;
   if (Finding.Annotation == EAnnotation::ReturnsPart &&
       iOperand < Instruction.Operands.size())
     Finding.Replacing = replacingResult(Instruction.Operands[iOperand]);
@@ -5874,6 +5878,95 @@ static bool partOfItsRoot(const CFlowSolver &Solver, unsigned Id, size_t From,
       return false;
   }
   return true;
+}
+
+/// Whether the part of the object that the place \p Id names (partOfItsRoot, from
+/// \p From steps on) is in what the object shares, which can outlive it.
+static bool inWhatIsShared(const CFlowSolver &Solver, unsigned Id, size_t From,
+                           ASTContext &Context) {
+  for (int At = static_cast<int>(Id); At >= 0;
+       At = Solver.parentOf(static_cast<unsigned>(At))) {
+    if (Solver.place(static_cast<unsigned>(At)).Path.size() <= From)
+      return false;
+    const QualType Type = Solver.placeType(static_cast<unsigned>(At));
+    if (Type.isNull())
+      continue;
+    const EOwnerKind Kind = ownerKindOf(Type, Context);
+    if (Kind == EOwnerKind::Shared || Kind == EOwnerKind::SharedBuffer ||
+        Kind == EOwnerKind::Weak)
+      return true;
+  }
+  return false;
+}
+
+/// Whether \p Place, an lvalue or a pointer to one, is written as a member of the
+/// object of the function it is in, by value all the way: through no pointer, and
+/// nothing that a function or an operator gives, whose place the solver names by
+/// the object it is called on. A local reference is what it is bound to.
+static bool directMember(const Expr *Place) {
+  for (int Depth = 0; Place && Depth < 64; ++Depth) {
+    Place = Place->IgnoreParens();
+    if (isa<CXXThisExpr>(Place))
+      return true;
+    if (const auto *Cast = dyn_cast<CastExpr>(Place)) {
+      switch (Cast->getCastKind()) {
+      case CK_NoOp:
+      case CK_DerivedToBase:
+      case CK_UncheckedDerivedToBase:
+      case CK_BaseToDerived:
+      case CK_ArrayToPointerDecay:
+        break;
+      default:
+        return false;
+      }
+      Place = Cast->getSubExpr();
+    } else if (const auto *Member = dyn_cast<MemberExpr>(Place)) {
+      const auto *Field = dyn_cast<FieldDecl>(Member->getMemberDecl());
+      if (!Field || Field->getType()->isReferenceType())
+        return false;
+      Place = Member->getBase();
+    } else if (const auto *Unary = dyn_cast<UnaryOperator>(Place);
+               Unary && (Unary->getOpcode() == UO_Deref ||
+                         Unary->getOpcode() == UO_AddrOf))
+      Place = Unary->getSubExpr();
+    else if (const auto *Subscript = dyn_cast<ArraySubscriptExpr>(Place))
+      Place = Subscript->getBase();
+    else if (const auto *Either = dyn_cast<ConditionalOperator>(Place)) {
+      if (!directMember(Either->getTrueExpr()))
+        return false;
+      Place = Either->getFalseExpr();
+    } else if (const auto *Name = dyn_cast<DeclRefExpr>(Place)) {
+      if (const auto *Parameter = dyn_cast<ParmVarDecl>(Name->getDecl()))
+        return Parameter->isExplicitObjectParameter() &&
+               Parameter->getType()->isReferenceType();
+      const auto *Variable = dyn_cast<VarDecl>(Name->getDecl());
+      if (!Variable || !Variable->hasLocalStorage() ||
+          !Variable->getType()->isReferenceType())
+        return false;
+      Place = Variable->getInit();
+    } else
+      return false;
+  }
+  return false;
+}
+
+/// The object that \p Instruction, a store or a call of a member function, puts
+/// something into, as it is written: the left side, or what the function is called
+/// on. Null of any other.
+static const Expr *writtenInto(const CInstruction &Instruction) {
+  if (const auto *Assign =
+          dyn_cast_or_null<BinaryOperator>(Instruction.Source);
+      Assign && Assign->isAssignmentOp())
+    return Assign->getLHS();
+  if (const auto *Call =
+          dyn_cast_or_null<CXXMemberCallExpr>(Instruction.Source))
+    return Call->getImplicitObjectArgument();
+  if (const auto *Operator =
+          dyn_cast_or_null<CXXOperatorCallExpr>(Instruction.Source);
+      Operator && Operator->getNumArgs() > 0 &&
+      isa_and_nonnull<CXXMethodDecl>(Operator->getDirectCallee()))
+    return Operator->getArg(0);
+  return nullptr;
 }
 
 /// Whether the expression \p Written converts an address to an integer by
@@ -8222,9 +8315,7 @@ const CBodyQuestion *CVerification::questionOf(const Decl *Declared) {
   if (Body) {
     const auto Found = llvm::find_if(
         Body->Questions, [&](const CBodyQuestion &Each) {
-          return Each.Subject.What == CBodySubject::EWhat::Object
-                     ? Declared == IR.Owner
-                     : Each.Subject.Of == Declared;
+          return Each.Subject.Of == Declared;
         });
     return Found == Body->Questions.end() ? nullptr : &*Found;
   }
@@ -8238,6 +8329,56 @@ const CBodyQuestion *CVerification::questionOf(const Decl *Declared) {
       It->second = constParameterQuestion(
           dyn_cast_or_null<FunctionDecl>(IR.Owner), Parameter);
   return It->second ? &*It->second : nullptr;
+}
+
+/// Whether the place \p Id is the object the function is called on or a part of
+/// it; with \p Captured, the capture of `this` of the closure whose body it is,
+/// the object of the closure's maker.
+static bool inObject(const CFlowSolver &Solver, unsigned Id,
+                     const FieldDecl *Captured, ASTContext &Context) {
+  const CPlace &Place = Solver.place(Id);
+  if (Place.Root != ERoot::This)
+    return false;
+  if (!Captured)
+    return partOfItsRoot(Solver, Id, 0, Context);
+  return Place.Path.size() >= 2 && Place.Path[0].Kind == EStep::Field &&
+         Place.Path[0].Declaration == Captured &&
+         Place.Path[1].Kind == EStep::Deref &&
+         partOfItsRoot(Solver, Id, 2, Context);
+}
+
+/// Whether \p Instruction stores into that object (inObject) itself: all that
+/// \p Into designates is in it, and it is written as a member of it
+/// (directMember). Only a store: what is given to a member that keeps it can leave
+/// with that member, which isn't followed (R393).
+static bool storedInItself(const CInstruction &Instruction,
+                           const CFlowSolver &Solver, const CValue &Into,
+                           const FieldDecl *Captured, ASTContext &Context) {
+  if (Instruction.Op != EOp::Store)
+    return false;
+  bool bAny = false;
+  for (const CTarget Target : Into.Targets) {
+    if (Target.kind() == ETarget::Null)
+      continue;
+    if (Target.kind() != ETarget::Place ||
+        !inObject(Solver, Target.id(), Captured, Context))
+      return false;
+    bAny = true;
+  }
+  return bAny && directMember(writtenInto(Instruction));
+}
+
+/// The function whose object `this` is in \p Operator, the call operator of a
+/// closure that runs in place, as those do that it is written in. Null else.
+static const CXXMethodDecl *objectOfMaker(const CXXMethodDecl *Operator,
+                                          ASTContext &Context) {
+  while (Operator && Operator->getParent()->isLambda()) {
+    if (!closureInPlace(Operator->getParent(), Context))
+      return nullptr;
+    Operator =
+        dyn_cast_or_null<CXXMethodDecl>(Operator->getParent()->getDeclContext());
+  }
+  return Operator;
 }
 
 void CVerification::waysOut(const CInstruction &Instruction, unsigned iOperand,
@@ -8310,7 +8451,10 @@ void CVerification::waysOut(const CInstruction &Instruction, unsigned iOperand,
       });
       // (Not in it: what a pointer of it leads to.)
       const bool bPart = partOfItsRoot(Solver, Target.id(), 0, Context);
-      Out.push_back({bPart ? EBodyWay::ThisObject : EBodyWay::OtherObject,
+      // (In what it shares isn't in it either: that can outlive it.)
+      Out.push_back({bPart && !inWhatIsShared(Solver, Target.id(), 0, Context)
+                         ? EBodyWay::ThisObject
+                         : EBodyWay::OtherObject,
                      !bPart || Member == Place.Path.end()
                          ? nullptr
                          : dyn_cast_or_null<NamedDecl>(Member->Declaration)});
@@ -8360,8 +8504,9 @@ void CVerification::leaves(const CBodyQuestion &Question,
   }
   report(Found->Way == EBodyWay::Result ? CRowFinding::EKind::Unproven
                                     : CRowFinding::EKind::Unfollowed,
-         Instruction, iOperand, Question.Subject.Of,
-         EAnnotation::KeepsArgument);
+         Instruction, iOperand, Question.Subject.Of, EAnnotation::KeepsArgument,
+         /*Holder=*/nullptr, /*bLocalView=*/false, /*bTemporary=*/false,
+         /*bClosureCopy=*/false, /*bEndReads=*/false, &*Found);
 }
 
 bool CVerification::runsGiven(const CInstruction &Instruction, CState &S) {
@@ -8977,6 +9122,12 @@ void CVerification::judgeKept(const CInstruction &Instruction,
     // parameters' declarations are taken as given, unverifiedSkips.)
     if (unverifiedFunction(Owner))
       return;
+    // (An object can hold its own address.)
+    if (Question.Subject.What == CBodySubject::EWhat::Object && bStored &&
+        storedInItself(Instruction, Solver,
+                       Solver.valueOf(S, Instruction.Target),
+                       /*Captured=*/nullptr, Context))
+      return;
     // (What such a function gives: the callers of this one follow that.)
     if (bReturned && Question.Allowed.bToGivenFunction) {
       const CInstruction *Made = definition(Instruction.Operands[iOperand]);
@@ -8989,6 +9140,11 @@ void CVerification::judgeKept(const CInstruction &Instruction,
     const CValue Into =
         bStored ? Solver.valueOf(S, Instruction.Target) : CValue();
     waysOut(Instruction, iOperand, bReturned, bStored ? &Into : nullptr, Out);
+    // (In a part of it that isn't written as one: storedInItself.)
+    if (Question.Subject.What == CBodySubject::EWhat::Object)
+      for (CLeaving &Each : Out)
+        if (Each.Way == EBodyWay::ThisObject)
+          Each.Way = EBodyWay::OtherObject;
     leaves(Question, Instruction, At, Out);
   };
   // A pointer parameter's value, loaded from its own (unchanged) slot,
@@ -11691,7 +11847,23 @@ void CVerification::makerVariablesKept(const CInstruction &Instruction,
     for (const CTarget Target : Own.Targets)
       if (Target.kind() == ETarget::Place)
         outerVariablesAt(Target.id(), Variables);
-  if (Variables.empty())
+  // (What the maker of a closure in place is called on is asked as its
+  // parameters are.)
+  const CBodyQuestion *MakerObject = nullptr;
+  const CXXMethodDecl *Maker = nullptr;
+  FieldDecl *Captured = nullptr;
+  if (Owner && bClosure && !bOwnStorage) {
+    llvm::DenseMap<const ValueDecl *, FieldDecl *> Fields;
+    Owner->getParent()->getCaptureFields(Fields, Captured);
+  }
+  if (Captured && llvm::any_of(Own.Targets, [&](const CTarget Target) {
+        return Target.kind() == ETarget::Place &&
+               inObject(Solver, Target.id(), Captured, Context);
+      })) {
+    Maker = objectOfMaker(Owner, Context);
+    MakerObject = questionOf(Maker);
+  }
+  if (Variables.empty() && !MakerObject)
     return;
   // (Of a local bound to the parameter of an object that keeps what it is
   // given, what its value refers to.)
@@ -11712,18 +11884,7 @@ void CVerification::makerVariablesKept(const CInstruction &Instruction,
   const Expr *Object = nullptr;
   llvm::SmallVector<const VarDecl *, 2> Around;
   if (bStored || bGiven) {
-    if (const auto *Assign =
-            dyn_cast_or_null<BinaryOperator>(Instruction.Source);
-        bStored && Assign && Assign->isAssignmentOp())
-      Object = Assign->getLHS();
-    else if (const auto *Call =
-                 dyn_cast_or_null<CXXMemberCallExpr>(Instruction.Source))
-      Object = Call->getImplicitObjectArgument();
-    else if (const auto *Operator =
-                 dyn_cast_or_null<CXXOperatorCallExpr>(Instruction.Source);
-             Operator && Operator->getNumArgs() > 0 &&
-             isa_and_nonnull<CXXMethodDecl>(Operator->getDirectCallee()))
-      Object = Operator->getArg(0);
+    Object = writtenInto(Instruction);
     bool bPart = false;
     if (Object)
       designatedVariables(Object,
@@ -11766,6 +11927,26 @@ void CVerification::makerVariablesKept(const CInstruction &Instruction,
         !Holders.bLeaves)
       return;
   }
+  // Of \p Question, a parameter's or an object's of the bodies around.
+  auto LeavesAround = [&](const CBodyQuestion &Question) {
+    llvm::SmallVector<CLeaving, 2> Out;
+    if (bReturned)
+      Out.push_back({EBodyWay::Result});
+    else if (Around.empty())
+      Out.push_back({EBodyWay::OtherObject});
+    for (const VarDecl *Each : Around)
+      Out.push_back({Each->hasLocalStorage() ? EBodyWay::OtherObject
+                                             : EBodyWay::Static,
+                     Each});
+    leaves(Question, Instruction, iOperand, Out);
+  };
+  if (MakerObject && (!bHeldAround || bLeavesAround) &&
+      !unverifiedFunction(Maker) &&
+      !(bStored &&
+        storedInItself(Instruction, Solver,
+                       Solver.valueOf(S, Instruction.Target), Captured,
+                       Context)))
+    LeavesAround(*MakerObject);
   // Whether a view of \p Of leaves with what it is put into.
   auto LeavesWith = [&](const VarDecl *Of) {
     return bLeavesAround && !llvm::all_of(Around, [&](const VarDecl *Each) {
@@ -11809,18 +11990,8 @@ void CVerification::makerVariablesKept(const CInstruction &Instruction,
     if (Parameter && questionOf(Parameter)) {
       if ((bHeldAround && !LeavesWith(Parameter)) || unverifiedFunction(Of))
         continue;
-      llvm::SmallVector<CLeaving, 2> Out;
-      if (bReturned)
-        Out.push_back({EBodyWay::Result});
-      else if (Around.empty())
-        Out.push_back({EBodyWay::OtherObject});
-      for (const VarDecl *Each : Around)
-        Out.push_back({Each->hasLocalStorage() ? EBodyWay::OtherObject
-                                               : EBodyWay::Static,
-                       Each});
-      leaves(Body ? *questionOf(Parameter)
-                  : constParameterQuestion(Of, Parameter),
-             Instruction, iOperand, Out);
+      LeavesAround(Body ? *questionOf(Parameter)
+                        : constParameterQuestion(Of, Parameter));
       continue;
     }
     if (!shortLivedLocal(Variable) || ownershipLeaves(Variable, Context) ||
