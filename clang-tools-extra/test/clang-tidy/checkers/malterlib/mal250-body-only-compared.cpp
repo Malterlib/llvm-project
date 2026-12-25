@@ -39,7 +39,7 @@ struct K1 { bool operator () (CE const &_a, CE const &_b) const { g_pE = &_a; re
 struct K2 { template <typename A, typename B> static bool operator () (A &&_a, B &&_b) { g_pE = &_a; return _a == _b; } }; // W a template
 // CHECK-MESSAGES: :[[@LINE-1]]:97: warning: '_a' of 'operator()<CE &, CE &>' is given to a comparer of a container, which only compares it, but its address is kept here in 'g_pE', which never ends; only compare it
 struct K5 { CE const **m_pp; bool operator () (CE const &_a, CE const &_b) const { *m_pp = &_a; return true; } }; // W by its own pointer
-// CHECK-MESSAGES-OFF: :[[@LINE-1]]:92: warning: '_a' of 'operator()' is given to a comparer of a container, which only compares it, but its address is kept here in 'm_pp'; only compare it
+// CHECK-MESSAGES-OFF: :[[@LINE-1]]:92: warning: '_a' of 'operator()' is given to a comparer of a container, which only compares it, but its address is kept here in another object; only compare it
 // CHECK-MESSAGES-ON: :[[@LINE-2]]:92: warning: '_a' is given by reference to const, which callers trust not to be kept beyond the call, but what it designates is kept here (stored where it can be r{{.*}}
 struct K6 { mutable CE const *m_p; bool operator () (CE const &_a, CE const &_b) const { m_p = &_a; return true; } }; // W in a member
 // CHECK-MESSAGES-OFF: :[[@LINE-1]]:96: warning: '_a' of 'operator()' is given to a comparer of a container, which only compares it, but its address is kept here in 'm_p'; only compare it

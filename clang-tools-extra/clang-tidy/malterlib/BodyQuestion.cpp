@@ -59,6 +59,32 @@ CBodyQuestion constParameterQuestion(const FunctionDecl *Function,
   return Question;
 }
 
+bool constObjectSubject(const FunctionDecl *Function) {
+  const auto *Method = dyn_cast_or_null<CXXMethodDecl>(Function);
+  if (!Method || !Method->isUserProvided() || Method->isDeleted() ||
+      Method->getParent()->isLambda())
+    return false;
+  if (Method->isExplicitObjectMemberFunction())
+    return Method->getNumParams() &&
+           carries(Method->getParamDecl(0), EAnnotation::KeepsArgument);
+  return Method->isImplicitObjectMemberFunction() && Method->isConst();
+}
+
+CBodyQuestion objectQuestion(const CXXMethodDecl *Method) {
+  CBodyQuestion Question;
+  Question.Subject.What = CBodySubject::EWhat::Object;
+  const bool bExplicit =
+      Method->isExplicitObjectMemberFunction() && Method->getNumParams();
+  Question.Subject.Of =
+      bExplicit ? static_cast<const ValueDecl *>(Method->getParamDecl(0))
+                : Method;
+  Question.Allowed.Ways = {EBodyWay::ThisObject};
+  if (bExplicit ? resultDesignatesParameter(Method, 0)
+                : resultDesignatesObject(Method))
+    Question.Allowed.Ways.append({EBodyWay::Result, EBodyWay::ResultObject});
+  return Question;
+}
+
 CBodyQuestion onlyComparedQuestion(const FunctionDecl *Function,
                                    unsigned iParameter) {
   CBodyQuestion Question;

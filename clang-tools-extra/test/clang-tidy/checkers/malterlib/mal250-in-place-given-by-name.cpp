@@ -10,6 +10,7 @@
 struct CProperties
 {
 	int const *f_Get() const { return &m_Value; }
+// CHECK-MESSAGES: :[[@LINE-1]]:36: warning: 'f_Get' is const, by which callers trust{{.*}}it, or a part of it, is returned here{{.*}}
 	int m_Value = 0;
 };
 template <bool tf_bX, typename tf_FFill>

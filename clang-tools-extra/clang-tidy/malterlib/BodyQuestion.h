@@ -63,9 +63,9 @@ struct CBodySubject {
     /// What its members point to.
     BehindMembers,
   };
-  /// Only Parameter is answered yet.
+  /// Only Parameter and Object are answered yet.
   EWhat What = EWhat::Parameter;
-  /// The parameter or the member.
+  /// The parameter or the member; of Object, the member function.
   const ValueDecl *Of = nullptr;
   /// Whether it is about the subject itself, or a part it holds by value: its
   /// address.
@@ -118,6 +118,18 @@ struct CBodyQuestions {
 /// the result only, where that is declared.
 CBodyQuestion constParameterQuestion(const FunctionDecl *Function,
                                      const ParmVarDecl *Parameter);
+
+/// Whether the object of \p Function is asked about as a parameter to const is
+/// (constParameterQuestion): a const member function with a body of its own, not a
+/// closure's; one with an explicit object parameter where that is to const and isn't
+/// declared `DMibKeepsArgument`.
+bool constObjectSubject(const FunctionDecl *Function);
+/// The question of the object that the member function \p Method is called on:
+/// what a parameter to const is asked, whether \p Method is const or declares it
+/// of its object. An address of it, or of a part of it, can leave by the result
+/// only, where that is declared; the object can hold its own. (Of an explicit
+/// object parameter, that parameter is what it is about: Subject.Of.)
+CBodyQuestion objectQuestion(const CXXMethodDecl *Method);
 
 /// The question of the parameter \p iParameter of \p Function, a definition,
 /// that is declared `DMibOnlyCompared`: no address of what it designates leaves

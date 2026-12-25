@@ -8,6 +8,7 @@
 
 #include "FlowEngine.h"
 #include "ActorAnnotations.h"
+#include "BodyQuestion.h"
 #include "CalledPointers.h"
 #include "ClosureBindings.h"
 #include "CoroutineUtils.h"
@@ -304,7 +305,8 @@ static bool keptArgumentScoped(const CRoot &Root, ASTContext &Context) {
   const Decl *Owner = ownerOf(Root);
   const auto *Function =
       Root.Default ? nullptr : dyn_cast_or_null<FunctionDecl>(Owner);
-  if (llvm::any_of(parametersOf(Owner), [](const ParmVarDecl *Parameter) {
+  if (constObjectSubject(Function) ||
+      llvm::any_of(parametersOf(Owner), [](const ParmVarDecl *Parameter) {
         return carries(Parameter, EAnnotation::KeepsArgument) ||
                shortLivedLocal(Parameter);
       }))
@@ -851,7 +853,8 @@ static bool constParameterCanBeKept(const CFunctionIR &IR,
                           return carries(Parameter, EAnnotation::KeepsArgument);
                         });
   });
-  if (llvm::none_of(parametersOf(IR.Owner), [](const ParmVarDecl *Parameter) {
+  if (!constObjectSubject(dyn_cast<FunctionDecl>(IR.Owner)) &&
+      llvm::none_of(parametersOf(IR.Owner), [](const ParmVarDecl *Parameter) {
         return carries(Parameter, EAnnotation::KeepsArgument);
       })) {
     if (LocalCanBeKept())

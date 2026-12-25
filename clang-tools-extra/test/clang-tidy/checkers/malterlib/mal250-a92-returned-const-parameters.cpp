@@ -99,10 +99,11 @@ void g25() { CD Local; CD const *p = &fPart(Local); (void)p->m_V; } // C kept in
 void g27() { CD Local; CD const *p = &Local; g_p = fPointer(p); } // W through a local pointer
 // CHECK-MESSAGES-KEPT: :[[@LINE-1]]:52: warning: 'Local' ends with its scope{{.*}}is kept here (stored where{{.*}}
 
-// A member function returning a part of its object isn't this rule's subject: `this` is no parameter. A caller keeping
+// A const member function returning a part of its object undeclared is reported (R356 (1)). A caller keeping
 // what it gives of a local object is (local lifetime): a result that doesn't declare where it comes from designates
 // its object.
 struct CHolder { CD m_D; CD const &f_Get() const { return m_D; } };
+// CHECK-MESSAGES-KEPT: :[[@LINE-1]]:59: warning: 'f_Get' is const, by which callers trust{{.*}}it, or a part of it, is returned here{{.*}}
 void g26() { CHolder Local; g_p = &Local.f_Get(); } // W
 // CHECK-MESSAGES-KEPT: :[[@LINE-1]]:35: warning: 'Local' ends with its scope, but a view of it{{.*}}
 

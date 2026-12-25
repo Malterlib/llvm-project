@@ -8222,12 +8222,17 @@ const CBodyQuestion *CVerification::questionOf(const Decl *Declared) {
   if (Body) {
     const auto Found = llvm::find_if(
         Body->Questions, [&](const CBodyQuestion &Each) {
-          return Each.Subject.Of == Declared;
+          return Each.Subject.What == CBodySubject::EWhat::Object
+                     ? Declared == IR.Owner
+                     : Each.Subject.Of == Declared;
         });
     return Found == Body->Questions.end() ? nullptr : &*Found;
   }
   const auto [It, bNew] = Asked.try_emplace(Declared);
-  if (bNew)
+  if (const auto *Method = dyn_cast_or_null<CXXMethodDecl>(Declared);
+      bNew && constObjectSubject(Method))
+    It->second = objectQuestion(Method);
+  else if (bNew)
     if (const auto *Parameter = dyn_cast_or_null<ParmVarDecl>(Declared);
         Parameter && carries(Parameter, EAnnotation::KeepsArgument))
       It->second = constParameterQuestion(
@@ -8303,8 +8308,10 @@ void CVerification::waysOut(const CInstruction &Instruction, unsigned iOperand,
       const auto Member = llvm::find_if(Place.Path, [](const CStep &Step) {
         return Step.Kind == EStep::Field;
       });
-      Out.push_back({EBodyWay::ThisObject,
-                     Member == Place.Path.end()
+      // (Not in it: what a pointer of it leads to.)
+      const bool bPart = partOfItsRoot(Solver, Target.id(), 0, Context);
+      Out.push_back({bPart ? EBodyWay::ThisObject : EBodyWay::OtherObject,
+                     !bPart || Member == Place.Path.end()
                          ? nullptr
                          : dyn_cast_or_null<NamedDecl>(Member->Declaration)});
       break;
@@ -8414,6 +8421,13 @@ void CVerification::handedOn(const CInstruction &Instruction,
     if (Target.kind() != ETarget::Place)
       continue;
     const CPlace &Place = Solver.place(Target.id());
+    if (Place.Root == ERoot::This) {
+      if (const CBodyQuestion *Object = questionOf(IR.Owner);
+          Object && partOfItsRoot(Solver, Target.id(), 0, Context))
+        leaves(*Object, Instruction, iOperand,
+               CLeaving{EBodyWay::Parameter, Given});
+      continue;
+    }
     const auto *Subject =
         Place.Root == ERoot::ParamReferent || Place.Root == ERoot::Local
             ? dyn_cast_or_null<ParmVarDecl>(declaredAs(Place.anchorDecl()))
@@ -9121,6 +9135,14 @@ void CVerification::judgeKept(const CInstruction &Instruction,
         !resultDesignatesObject(Owner) && !isLambdaFunction(Owner) &&
         partOfItsRoot(Solver, Target.id(), 0, Context)) {
       Undeclared(Owner);
+      continue;
+    }
+    // The object that a const member function is called on.
+    if (Place.Root == ERoot::This) {
+      if (const CBodyQuestion *Question = questionOf(Owner);
+          Question && partOfItsRoot(Solver, Target.id(), 0, Context))
+        Kept(*Question,
+             iOperand < Instruction.Operands.size() ? iOperand : ~0u);
       continue;
     }
     if (Place.Root != ERoot::ParamReferent)

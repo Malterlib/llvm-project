@@ -3403,6 +3403,8 @@ void ActorPhaseCheck::runNewEngine(ASTContext &Context) {
         case flow::EAnnotation::KeepsArgument:
           return Finding.bTemporary ||
                  flow::carries(Finding.Declared, Finding.Annotation) ||
+                 flow::constObjectSubject(
+                     dyn_cast_or_null<FunctionDecl>(Finding.Declared)) ||
                  (Finding.Holder && isa<FieldDecl>(Finding.Declared)) ||
                  flow::shortLivedLocal(Finding.Declared);
         // The local rule: its findings carry their own text.
@@ -3809,6 +3811,25 @@ void ActorPhaseCheck::reportStatic(const CStaticFinding &Each,
     // forward), what designates it kept by the
     // caller: kept beyond its life.
     if (Each.Annotation == flow::EAnnotation::KeepsArgument) {
+      // The object that a const member function is called on.
+      if (const auto *Method = dyn_cast_or_null<CXXMethodDecl>(Each.Declared)) {
+        diag(Each.At,
+             "%0 is const, by which callers trust that the object it is called "
+             "on isn't kept beyond the call, but %select{it, or a part of it, is "
+             "returned here; declare %0 DMibReturnsPart() if the result is meant "
+             "to refer to the object, or DMibReturnsReachable() if it refers to "
+             "what that leads to|its address, or that of a part of it, is "
+             "kept here (stored where it can be read after the call, given to a "
+             "parameter declared DMibKeepsArgument, or captured by a closure "
+             "that leaves); keep it only in local variables, or don't declare "
+             "%0 const}1%select{|; declare %2, which it overrides, the same}3")
+            << Method << (Each.Kind == EStaticKind::Unfollowed ? 1 : 0)
+            << (Method->size_overridden_methods()
+                    ? *Method->begin_overridden_methods()
+                    : Method)
+            << (Method->size_overridden_methods() ? 1 : 0);
+        return;
+      }
       const auto *Parameter = dyn_cast_or_null<ParmVarDecl>(Each.Declared);
       // A temporary (R37, R184).
       if (Each.bTemporary) {

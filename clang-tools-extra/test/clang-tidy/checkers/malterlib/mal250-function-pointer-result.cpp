@@ -11,6 +11,7 @@ struct CCalls
 	FType *m_apFunctions[4];
 	template <int t_i> FType *f_GetFunction() const { return m_apFunctions[t_i]; }
 	int const *f_GetData() const { return &m_Data; }
+// CHECK-MESSAGES: :[[@LINE-1]]:40: warning: 'f_GetData' is const, by which callers trust{{.*}}it, or a part of it, is returned here{{.*}}
 	int m_Data;
 };
 struct CVTable { CCalls m_Calls; };

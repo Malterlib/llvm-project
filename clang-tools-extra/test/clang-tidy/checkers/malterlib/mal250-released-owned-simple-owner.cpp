@@ -16,6 +16,7 @@ struct TCOwnerA
 	~TCOwnerA() { if (m_p) fg_Free(m_p); }
 	DMibReleasesOwned t_CPointer f_Steal() { auto p = m_p; m_p = nullptr; return p; }
 	t_CPointer f_Get() const { return m_p; }
+// CHECK-MESSAGES: :[[@LINE-1]]:36: warning: 'f_Get' is const, by which callers trust{{.*}}it, or a part of it, is returned here{{.*}}
 	DMibOwnedPart t_CPointer m_p;
 };
 template <typename t_CType>

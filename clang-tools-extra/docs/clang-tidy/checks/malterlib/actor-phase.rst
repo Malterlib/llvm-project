@@ -1135,6 +1135,16 @@ function. The value rules (``DMibStaticStorage``, ``DMibActorEntriesOf``,
 one that the rule of ``DMibActorEntries`` looks at: what that rule's R2 says of
 a local a closure only reads is its own.
 
+``const`` on a member function says of the object it is called on what a parameter to
+const says of its argument (:option:`KeptConstParameters`), and the function's own body
+is held to it: neither the object's address nor that of a part of it is kept beyond the
+call, or given back but by a result that is declared so, ``DMibReturnsPart()``, or
+``DMibReturnsReachable()`` where it is of what the object leads to. The object can hold
+its own address. An explicit object parameter to const is held to the same, by the
+words on that parameter. What the object holds, what a pointer member points to, isn't
+asked. At the call nothing changes: what a member function gives that doesn't declare
+where it comes from is taken to designate its object.
+
 A lost annotation is an error. A non-const reference or pointer to a variable,
 member or parameter declared ``DMibStaticStorage``, ``DMibActorEntriesOf``,
 ``DMibActorEntryCleared`` or ``DMibSetInConstructor``, through which what the

@@ -166,6 +166,7 @@ void k6(CD const &_D) { auto pKeep = fg_MakeKeep(); pKeep->m_p = &_D; } // W a p
 // (iv) The result of a member function that doesn't declare where it comes from designates its object (the
 // conservative assumption, for a local as for a parameter): kept, the local is.
 struct CA { int m_x = 0; int const &f_Get() const { return m_x; } };
+// CHECK-MESSAGES-KEPT: :[[@LINE-1]]:60: warning: 'f_Get' is const, by which callers trust{{.*}}it, or a part of it, is returned here{{.*}}
 void l1() { CA Local; g_pInt = &Local.f_Get(); } // W
 // CHECK-MESSAGES-KEPT: :[[@LINE-1]]:32: warning: 'Local' ends with its scope, but a view of it{{.*}}
 void l2(CA const &_x) { g_pInt = &_x.f_Get(); } // W the same of a parameter (reported before)
