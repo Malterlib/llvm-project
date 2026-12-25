@@ -77,13 +77,35 @@ static bool joinSorted(llvm::SmallVectorImpl<uint32_t> &Into,
   return true;
 }
 
+/// Whether the sorted \p Into has every target of the sorted \p From, mutable
+/// where that is. (A few targets are searched for in many: most joins add
+/// nothing to a set that has grown large.)
+static bool hasTargets(llvm::ArrayRef<CTarget> Into,
+                       llvm::ArrayRef<CTarget> From) {
+  if (From.size() > Into.size())
+    return false;
+  const bool bSearch = From.size() < Into.size() / 16;
+  const CTarget *At = Into.begin();
+  for (const CTarget Each : From) {
+    if (bSearch)
+      At = std::lower_bound(At, Into.end(), Each, lessIdentity);
+    else
+      while (At != Into.end() && lessIdentity(*At, Each))
+        ++At;
+    if (At == Into.end() || At->identity() != Each.identity() ||
+        (Each.mut() && !At->mut()))
+      return false;
+  }
+  return true;
+}
+
 bool CValue::join(const CValue &Other) {
   bool bChanged = false;
   if (Other.bStale && !bStale) {
     bStale = true;
     bChanged = true;
   }
-  if (!Other.Targets.empty()) {
+  if (!hasTargets(Targets, Other.Targets)) {
     llvm::SmallVector<CTarget, 4> Merged;
     Merged.reserve(Targets.size() + Other.Targets.size());
     unsigned iLeft = 0, iRight = 0;

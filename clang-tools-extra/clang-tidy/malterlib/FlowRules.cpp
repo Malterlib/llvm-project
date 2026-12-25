@@ -11296,12 +11296,19 @@ CValue CVerification::heldWithin(const CValue &Of, CState &S) {
     for (const CTarget Target : Solver.carried(S, Object).Targets)
       if (Target.kind() != ETarget::Place || Target.id() != Each)
         Held.add(Target);
+    llvm::SmallVector<const CValue *, 2> Kept;
     for (int At = static_cast<int>(Each); At >= 0;
          At = Solver.parentOf(static_cast<unsigned>(At)))
-      if (const CValue *Kept = Solver.keptBy(static_cast<unsigned>(At)))
-        Held.join(*Kept);
-    Out.join(Held);
-    Add(Held);
+      if (const CValue *Of = Solver.keptBy(static_cast<unsigned>(At)))
+        Kept.push_back(Of);
+    // (Mostly one set, and a large one: joined as it is, not copied first.)
+    const bool bOne = Kept.size() == 1 && Held.Targets.empty();
+    if (!bOne)
+      for (const CValue *Of : Kept)
+        Held.join(*Of);
+    const CValue &All = bOne ? *Kept.front() : Held;
+    Out.join(All);
+    Add(All);
   }
   return Out;
 }
