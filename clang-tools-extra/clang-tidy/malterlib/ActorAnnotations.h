@@ -589,6 +589,10 @@ bool notGivenBackParameter(const FunctionDecl *Function, unsigned iParameter);
 /// coroutine, of a function declared `DMibKeepsGivenFunction` or
 /// `DMibRunsGivenFunction`).
 bool runsInPlaceParameter(const FunctionDecl *Function, unsigned iParameter);
+/// The annotation of \p Kind on the parameter \p iParameter of \p Function
+/// as the declaration rules count it (statedAnnotation).
+bool firstDeclarationParameterFact(const FunctionDecl *Function,
+                                   unsigned iParameter, llvm::StringRef Kind);
 /// Whether the parameter \p iParameter of \p Function is declared
 /// `DMibGivenFunctionRunsArgumentInPlace` (on its first declaration or what it
 /// was instantiated from; never of a lambda).

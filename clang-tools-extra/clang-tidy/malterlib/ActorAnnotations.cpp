@@ -461,8 +461,6 @@ bool keepsGivenFunction(const CXXRecordDecl *Record) {
 }
 
 static bool firstDeclarationFact(const FunctionDecl *Function, StringRef Kind);
-static bool firstDeclarationParameterFact(const FunctionDecl *Function,
-                                          unsigned iParameter, StringRef Kind);
 
 bool isLambdaFunction(const FunctionDecl *Function) {
   const auto *Method = dyn_cast_or_null<CXXMethodDecl>(Function);
@@ -1338,10 +1336,8 @@ bool keepsGivenFunctionParameter(const FunctionDecl *Function,
                                        AnnotationKeepsGivenFunction);
 }
 
-/// The annotation of \p Kind on the parameter \p iParameter of \p Function
-/// as the declaration rules count it (statedAnnotation).
-static bool firstDeclarationParameterFact(const FunctionDecl *Function,
-                                          unsigned iParameter, StringRef Kind) {
+bool firstDeclarationParameterFact(const FunctionDecl *Function,
+                                   unsigned iParameter, StringRef Kind) {
   return statedAnnotation(Function, iParameter, Kind) != nullptr;
 }
 
