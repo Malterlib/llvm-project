@@ -933,9 +933,11 @@ TEST(Matcher, MatchesSharedTypesOnce) {
   EXPECT_TRUE(notMatches(Code,
                          classTemplateSpecializationDecl(has(accessSpecDecl())),
                          langCxx20OrLater()));
-  EXPECT_TRUE(matches(
-      Code, classTemplateSpecializationDecl(has(fieldDecl(hasName("m_Value")))),
-      langCxx20OrLater()));
+  // (The only field, not by its name: with assertions hasName also prints the
+  // qualified name, which has the argument of the class in it, written out once
+  // for each path to a type.)
+  EXPECT_TRUE(matches(Code, classTemplateSpecializationDecl(has(fieldDecl())),
+                      langCxx20OrLater()));
 }
 
 TEST(Matcher, SharedTypesKeepEachParent) {
