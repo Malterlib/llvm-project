@@ -23,6 +23,7 @@
 #include "llvm/ADT/BitVector.h"
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/ScopeExit.h"
+#include "llvm/ADT/SetVector.h"
 #include "llvm/ADT/SmallPtrSet.h"
 #include <algorithm>
 #include <deque>
@@ -747,6 +748,26 @@ public:
   /// Of each block, whether its entry state is kept: the entry's, and where
   /// paths meet.
   std::vector<bool> Kept;
+  /// Of each block, whether it is an exception's way out of the function: one
+  /// `unwound`, and then only blocks that end what the caller made. While
+  /// solving, the state is taken there without what it leaves: a cell without
+  /// an entry holds nothing, as one of an object that has ended does.
+  llvm::BitVector WaysOut;
+  void findWaysOut();
+  /// What of \p S goes on where \p Way, one of WaysOut, leaves to.
+  CState goesOut(const CState &S, unsigned Way);
+  void leaveBy(unsigned Way, const CState &S);
+  /// The places that leaveBy was told of.
+  llvm::DenseSet<unsigned> Left;
+  /// The cells of by-value parameters whose first value (initial), which makes
+  /// a place, wasn't asked for yet: a join asks for it where one side has an
+  /// entry for the cell.
+  llvm::SmallSetVector<unsigned, 4> InitialsPending;
+  llvm::DenseSet<unsigned> InitialsAsked;
+  /// Whether at most one of them has an entry in \p S or where \p Way leaves
+  /// to: of more, the order the joins make their places in is the maps'.
+  bool fewPending(const CState &S, unsigned Way) const;
+  void pendInitials(const CCellObject &Object, const CCells &Named);
 
   std::string targetText(CTarget Target, const SourceManager &SM) const;
   std::string valueText(const CValue &Value, const SourceManager &SM) const;
@@ -1036,6 +1057,16 @@ void CFlowSolver::CImpl::leaves(unsigned Id,
   Out.push_back(Id);
 }
 
+void CFlowSolver::CImpl::pendInitials(const CCellObject &Object,
+                                      const CCells &Named) {
+  // (As initial asks.)
+  if (Object.bParameter && !Object.bTaken)
+    for (const unsigned Cell : Named.Cells)
+      if (!Places[Places[Cell].Root].Place.Context &&
+          !InitialsAsked.contains(Cell))
+        InitialsPending.insert(Cell);
+}
+
 const CCells &CFlowSolver::CImpl::cellsOf(unsigned Id) {
   if (const auto It = CellCache.find(Id); It != CellCache.end())
     return It->second;
@@ -1049,6 +1080,7 @@ const CCells &CFlowSolver::CImpl::cellsOf(unsigned Id) {
     // aggregate holds one, §1.C.1).
     Made.Cells.push_back(Root);
     Made.bExact = Id == Root;
+    pendInitials(Object, Made);
     return CellCache[Id] = std::move(Made);
   }
   // Along the path, every place each step may name.
@@ -1113,6 +1145,7 @@ const CCells &CFlowSolver::CImpl::cellsOf(unsigned Id) {
   Made.Cells.erase(std::unique(Made.Cells.begin(), Made.Cells.end()),
                    Made.Cells.end());
   Made.bExact = !bWild && Made.Cells.size() == 1;
+  pendInitials(Object, Made);
   return CellCache[Id] = std::move(Made);
 }
 
@@ -1196,8 +1229,11 @@ CValue CFlowSolver::CImpl::initial(unsigned Cell) {
   // parameter of a closure's body lowered where it runs, which each run gives.
   if (Places[Cell].Object >= 0 &&
       Plan.Objects[Places[Cell].Object].bParameter &&
-      !Places[Places[Cell].Root].Place.Context)
+      !Places[Places[Cell].Root].Place.Context) {
+    if (InitialsAsked.insert(Cell).second)
+      InitialsPending.remove(Cell);
     return memoryValue(Cell);
+  }
   CValue Value;
   Value.add(CTarget::make(ETarget::Uninit, 0, false));
   return Value;
@@ -3718,6 +3754,77 @@ void CFlowSolver::CImpl::prepare() {
   }
 }
 
+void CFlowSolver::CImpl::findWaysOut() {
+  const unsigned nBlocks = IR.Blocks.size();
+  WaysOut.resize(nBlocks);
+  for (unsigned Block = 0; Block < nBlocks; ++Block) {
+    const CBlock &Made = IR.Blocks[Block];
+    if (!Kept[Block] && Made.Instructions.size() == 1 &&
+        Made.Instructions[0].Op == EOp::Unwound &&
+        llvm::all_of(Made.Successors, [&](const CEdge &Edge) {
+          const CBlock &To = IR.Blocks[Edge.Block];
+          return Edge.Block != IR.Exit && Kept[Edge.Block] &&
+                 To.Successors.empty() &&
+                 llvm::all_of(To.Instructions, [](const CInstruction &Each) {
+                   return Each.Op == EOp::Ends;
+                 });
+        }))
+      WaysOut.set(Block);
+  }
+}
+
+bool CFlowSolver::CImpl::fewPending(const CState &S, unsigned Way) const {
+  unsigned nPending = 0;
+  for (const unsigned Cell : InitialsPending)
+    if (S.Cells.count(Cell) ||
+        llvm::any_of(IR.Blocks[Way].Successors, [&](const CEdge &Edge) {
+          return In[Edge.Block].Cells.count(Cell);
+        }))
+      ++nPending;
+  return nPending <= 1;
+}
+
+CState CFlowSolver::CImpl::goesOut(const CState &S, unsigned Way) {
+  CState Out;
+  Out.bReached = S.bReached;
+  Out.bSuspended = S.bSuspended;
+  const CBlock &Made = IR.Blocks[Way];
+  // (Nothing asks for it where no instruction follows.)
+  if (InitialsPending.empty() &&
+      llvm::all_of(Made.Successors, [&](const CEdge &Edge) {
+        return IR.Blocks[Edge.Block].Instructions.empty();
+      }))
+    return Out;
+  Out.Given = S.Given;
+  llvm::BitVector Ended(IR.Places.size());
+  for (const COperand &Place : Made.Instructions[0].Operands)
+    // (A closure's own parameters, in a run, end there too.)
+    if (isExactCell(Place.Id) &&
+        (!Plan.Objects[Places[Place.Id].Object].bParameter ||
+         Places[Place.Id].Place.Context))
+      Ended.set(Place.Id);
+  for (const auto &[Cell, Value] : S.Cells) {
+    const unsigned Root = Places[Cell].Root;
+    if (Root >= Ended.size() || !Ended.test(Root))
+      Out.Cells.try_emplace(Cell, Value);
+  }
+  for (const auto &[Register, Value] : S.Registers)
+    if (Register < LiveIn[Way].size() && LiveIn[Way].test(Register))
+      Out.Registers.try_emplace(Register, Value);
+  return Out;
+}
+
+void CFlowSolver::CImpl::leaveBy(unsigned Way, const CState &S) {
+  // (The cells of what ends are places, made in this order.)
+  for (const COperand &Place : IR.Blocks[Way].Instructions[0].Operands)
+    if (Left.insert(Place.Id).second && isExactCell(Place.Id))
+      cellsOf(Place.Id);
+  CurrentSite = FirstSite[Way] + 1;
+  for (const CEdge &Edge : IR.Blocks[Way].Successors)
+    if (joinState(In[Edge.Block], S, &LiveIn[Edge.Block]))
+      Work->insert(Edge.Block);
+}
+
 void CFlowSolver::CImpl::run(unsigned Block, CState S,
                              std::set<unsigned> *Work) {
   // The block, then on along every successor that only it reaches, with the
@@ -3725,13 +3832,23 @@ void CFlowSolver::CImpl::run(unsigned Block, CState S,
   // Without Work, a replay: the points, what is returned, the exit state,
   // the assertion.
   ChainStart = Block;
-  llvm::SmallVector<std::pair<unsigned, CState>, 4> Chain;
+  struct CChained {
+    unsigned Block;
+    CState State;
+    /// Only what goes out by it (goesOut).
+    bool bLeaves = false;
+  };
+  llvm::SmallVector<CChained, 4> Chain;
   Chain.push_back({Block, std::move(S)});
   while (!Chain.empty()) {
-    auto [At, State] = std::move(Chain.back());
+    auto [At, State, bLeaves] = std::move(Chain.back());
     Chain.pop_back();
     if (Work)
       ++Passes[At];
+    if (bLeaves) {
+      leaveBy(At, State);
+      continue;
+    }
     if (!Work) {
       // The assertion on the state the block starts with.
       for (const auto &[Cell, Value] : State.Cells)
@@ -3741,10 +3858,23 @@ void CFlowSolver::CImpl::run(unsigned Block, CState S,
     const CBlock &Made = IR.Blocks[At];
     const unsigned nInstructions = Made.Instructions.size();
     const bool bThrowing = nInstructions && Made.Instructions.back().bThrows;
+    // The way out that an exception of its last instruction takes, if it takes
+    // one and no other way.
+    unsigned Way = ~0u;
+    if (Work && bThrowing && Made.Terminator != ETerminator::Branch)
+      for (const CEdge &Edge : Made.Successors)
+        if (Edge.Kind == EEdge::Exception) {
+          Way = Way == ~0u && WaysOut.test(Edge.Block) ? Edge.Block : ~0u;
+          if (Way == ~0u)
+            break;
+        }
     for (unsigned Index = 0; Index < nInstructions; ++Index) {
       // (Past the budget: the solve stops.)
-      if (bThrowing && Index + 1 == nInstructions)
-        Before = State;
+      if (bThrowing && Index + 1 == nInstructions) {
+        if (Way != ~0u && !fewPending(State, Way))
+          Way = ~0u;
+        Before = Way != ~0u ? goesOut(State, Way) : State;
+      }
       if (!Work && Made.Instructions[Index].Op == EOp::Point)
         Points.push_back({At, Index, State});
       if (!Work && Visit) {
@@ -3755,6 +3885,9 @@ void CFlowSolver::CImpl::run(unsigned Block, CState S,
         CurrentSite = FirstSite[At] + Index;
         viewUses(State, At, Index);
       }
+      // (In the replay nothing asks what follows it, and its cells are places.)
+      if (!Work && WaysOut.test(At))
+        break;
       transfer(State, At, Index);
     }
     if (!Work && At == IR.Exit)
@@ -3766,6 +3899,16 @@ void CFlowSolver::CImpl::run(unsigned Block, CState S,
       // or after what it did.
       CState Out;
       const CState *From = &State;
+      if (Edge.Kind == EEdge::Exception && bThrowing && Way != ~0u) {
+        // (Of several that the instruction gave an entry, in the map's order.)
+        if (InitialsPending.size() > 1)
+          for (const auto &[Cell, Value] : State.Cells)
+            if (InitialsPending.contains(Cell) && !Before.Cells.count(Cell))
+              initial(Cell);
+        joinState(Before, goesOut(State, Way), nullptr);
+        Chain.push_back({Way, std::move(Before), /*bLeaves=*/true});
+        continue;
+      }
       if (Edge.Kind == EEdge::Exception && bThrowing) {
         Out = Before;
         joinState(Out, State, nullptr);
@@ -3808,6 +3951,7 @@ void CFlowSolver::CImpl::solve() {
   Kept.assign(nBlocks, false);
   for (unsigned Block = 0; Block < nBlocks; ++Block)
     Kept[Block] = Block == IR.Entry || nPredecessors[Block] != 1;
+  findWaysOut();
   In[IR.Entry].bReached = true;
   // In the blocks' order, which is the order they run in where there is
   // one: a block is taken again when what reaches it changed, or an OPEN
