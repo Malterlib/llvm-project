@@ -2549,17 +2549,16 @@ bool AArch64InstrInfo::expandPostRAPseudo(MachineInstr &MI) const {
   }
 
   if (MI.getOpcode() == AArch64::CATCHRET) {
-    // Skip to the first instruction before the epilog.
+    // Skip to the first instruction of the epilog. Every instruction before it
+    // belongs to the handler's body, also when it is the first of the block: it
+    // may clobber or read X0, so the address has to be set after it.
     const TargetInstrInfo *TII =
       MBB.getParent()->getSubtarget().getInstrInfo();
     MachineBasicBlock *TargetMBB = MI.getOperand(0).getMBB();
-    auto MBBI = MachineBasicBlock::iterator(MI);
-    MachineBasicBlock::iterator FirstEpilogSEH = std::prev(MBBI);
-    while (FirstEpilogSEH->getFlag(MachineInstr::FrameDestroy) &&
-           FirstEpilogSEH != MBB.begin())
-      FirstEpilogSEH = std::prev(FirstEpilogSEH);
-    if (FirstEpilogSEH != MBB.begin())
-      FirstEpilogSEH = std::next(FirstEpilogSEH);
+    auto FirstEpilogSEH = MachineBasicBlock::iterator(MI);
+    while (FirstEpilogSEH != MBB.begin() &&
+           std::prev(FirstEpilogSEH)->getFlag(MachineInstr::FrameDestroy))
+      --FirstEpilogSEH;
     BuildMI(MBB, FirstEpilogSEH, DL, TII->get(AArch64::ADRP))
         .addReg(AArch64::X0, RegState::Define)
         .addMBB(TargetMBB);
