@@ -31,11 +31,6 @@ using namespace clang::ast_matchers;
 
 namespace clang::tidy::malterlib {
 
-/// The annotation, `DMibCastsAwayConst` (PROPOSAL §2.1; its name is
-/// provisional).
-static constexpr llvm::StringLiteral AnnotationCastsAwayConst =
-    "malterlib-casts-away-const";
-
 namespace {
 
 // ---------------------------------------------------------------------------

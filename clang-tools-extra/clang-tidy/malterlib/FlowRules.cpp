@@ -30890,6 +30890,378 @@ static bool localNamed(const Decl *Declared, ASTContext &Context) {
   return It->second;
 }
 
+/// Whether \p Type, without its reference or pointer, is a collection: a
+/// listed container, or a class that declares its element.
+static bool localCollectionType(QualType Type, ASTContext &Context) {
+  if (Type.isNull())
+    return false;
+  Type = Type.getNonReferenceType();
+  if (Type->isPointerType())
+    Type = Type->getPointeeType();
+  const auto *Class = Type->getAsCXXRecordDecl();
+  if (!Class)
+    return false;
+  const auto [Container, Element] = localAnnotatedContainer(Class);
+  return isListedContainer(Type, Context) ||
+         (Container == Class && Element != LocalNoElement);
+}
+
+/// Whether \p Callee is declared to take const away (DMibCastsAwayConst) from
+/// what its parameter \p iParameter, or without one its object, designates.
+static bool localTakesConst(const FunctionDecl *Callee,
+                            std::optional<unsigned> iParameter) {
+  if (!Callee)
+    return false;
+  if (iParameter)
+    return *iParameter < Callee->getNumParams() &&
+           statedAnnotation(Callee, *iParameter, AnnotationCastsAwayConst);
+  // (Of a function that isn't a const member function the word is on its
+  // result.)
+  const auto *Method = dyn_cast<CXXMethodDecl>(Callee);
+  return Method && Method->isInstance() && Method->isConst() &&
+         statedAnnotation(Callee, std::nullopt, AnnotationCastsAwayConst);
+}
+
+/// Whether \p Callee is declared to take const away from a collection it is
+/// given or called on.
+static bool localTakesCollectionConst(const FunctionDecl *Callee,
+                                      ASTContext &Context) {
+  const auto *Method = dyn_cast_or_null<CXXMethodDecl>(Callee);
+  if (Method && localTakesConst(Callee, std::nullopt) &&
+      localCollectionType(Context.getCanonicalTagType(Method->getParent()),
+                          Context))
+    return true;
+  for (unsigned iParameter = 0; Callee && iParameter < Callee->getNumParams();
+       ++iParameter)
+    if (localCollectionType(Callee->getParamDecl(iParameter)->getType(),
+                            Context) &&
+        localTakesConst(Callee, iParameter))
+      return true;
+  return false;
+}
+
+/// Of each local reference declared so, whether it excuses (localUnconstReference).
+struct CLocalUnconstReferences {
+  llvm::DenseMap<const VarDecl *, bool> Of;
+};
+
+/// Whether \p Initializer, of a reference to a \p Referent, may name a
+/// collection that is declared so (DMibActorEntries, localNamed): one of its own
+/// type is named anywhere in it, itself or through the initializers of the
+/// local references and pointers it names; also where a pointer there is given
+/// another value, which can be the address of one. (Not what an accessor gives,
+/// `f_List()`, whose collection isn't named.)
+static bool localMayNameCollection(const Expr *Initializer, QualType Referent,
+                                   ASTContext &Context) {
+  Referent = Referent.getCanonicalType().getUnqualifiedType();
+  const auto Designated = [](QualType Type) {
+    Type = Type.getNonReferenceType();
+    if (Type->isPointerType())
+      Type = Type->getPointeeType();
+    return Type.getCanonicalType().getUnqualifiedType();
+  };
+  llvm::SmallVector<const Stmt *, 16> Work{Initializer};
+  llvm::DenseSet<const Stmt *> Visited;
+  while (!Work.empty()) {
+    const Stmt *Each = Work.pop_back_val();
+    if (!Each || isa<LambdaExpr>(Each) || !Visited.insert(Each).second)
+      continue;
+    const ValueDecl *Declared = nullptr;
+    if (const auto *Name = dyn_cast<DeclRefExpr>(Each))
+      Declared = Name->getDecl();
+    else if (const auto *Member = dyn_cast<MemberExpr>(Each))
+      Declared = Member->getMemberDecl();
+    if (Declared && localNamed(Declared, Context) &&
+        Designated(Declared->getType()) == Referent)
+      return true;
+    if (const auto *Bound = dyn_cast_or_null<BindingDecl>(Declared))
+      Work.push_back(Bound->getBinding());
+    if (const auto *Variable = dyn_cast_or_null<VarDecl>(Declared);
+        Variable && !isa<ParmVarDecl>(Variable) &&
+        (Variable->getType()->isReferenceType() ||
+         Variable->getType()->isPointerType()) &&
+        Designated(Variable->getType()) == Referent) {
+      if (!Variable->getInit() || (Variable->getType()->isPointerType() &&
+                                   isChangedVariable(Variable)))
+        return true;
+      Work.push_back(Variable->getInit());
+    }
+    for (const Stmt *Child : childrenOnce(Each))
+      Work.push_back(Child);
+  }
+  return false;
+}
+
+/// Whether \p Declared is a local reference that is declared so
+/// (DMibCastsAwayConst) and excuses by it: where const is taken away from what it
+/// refers to, the site says it itself. Not one to a pointer, which can point
+/// elsewhere, nor, in any body, one whose initializer may name a collection
+/// declared DMibActorEntries (localMayNameCollection).
+static bool localUnconstReference(const Decl *Declared) {
+  const auto *Variable = dyn_cast_or_null<VarDecl>(Declared);
+  if (!Variable || isa<ParmVarDecl>(Variable) ||
+      !Variable->hasLocalStorage() || Variable->isInitCapture() ||
+      !Variable->getType()->isReferenceType() ||
+      Variable->getType().getNonReferenceType()->isPointerType() ||
+      !llvm::any_of(Variable->specific_attrs<AnnotateAttr>(),
+                    [](const AnnotateAttr *Each) {
+                      return Each->getAnnotation() == AnnotationCastsAwayConst;
+                    }))
+    return false;
+  ASTContext &Context = Variable->getASTContext();
+  auto &Of = bodyCache<CLocalUnconstReferences>(Context).Of;
+  if (const auto It = Of.find(Variable); It != Of.end())
+    return It->second;
+  const bool bExcuses =
+      !Variable->getInit() ||
+      !localMayNameCollection(Variable->getInit(),
+                              Variable->getType().getNonReferenceType(),
+                              Context);
+  return Of[Variable] = bExcuses;
+}
+
+/// Whether \p Name, in a closure, names the closure's own copy of the variable
+/// and not the variable itself.
+static bool localNamesCopy(const DeclRefExpr *Name, ASTContext &Context) {
+  if (!Name->refersToEnclosingVariableOrCapture())
+    return false;
+  DynTypedNode Node = DynTypedNode::create(*Name);
+  for (int Depth = 0; Depth < 4096; ++Depth) {
+    const auto Parents = instantiatedParents(Node, Context);
+    if (Parents.empty())
+      return true;
+    Node = Parents[0];
+    if (Node.get<BlockDecl>() || Node.get<BlockExpr>())
+      return true;
+    const CXXRecordDecl *Closure = nullptr;
+    if (const auto *Lambda = Node.get<LambdaExpr>())
+      Closure = Lambda->getLambdaClass();
+    else if (const auto *Function = Node.get<FunctionDecl>()) {
+      if (Function == Name->getDecl()->getDeclContext())
+        return false;
+      if (const auto *Method = dyn_cast<CXXMethodDecl>(Function);
+          Method && Method->getParent()->isLambda())
+        Closure = Method->getParent();
+      else
+        return true;
+    }
+    if (!Closure)
+      continue;
+    for (const LambdaCapture &Capture : Closure->captures())
+      if (Capture.capturesVariable() &&
+          Capture.getCapturedVar() == Name->getDecl() &&
+          Capture.getCaptureKind() != LCK_ByRef)
+        return true;
+    if (Closure->getDeclContext()->getRedeclContext() ==
+        Name->getDecl()->getDeclContext()->getRedeclContext())
+      return false;
+  }
+  return true;
+}
+
+/// The local reference declared so that \p E names, by itself or by its
+/// address (`&Key`, where a pointer is asked for), null of anything else.
+static const VarDecl *localDeclaredUnconst(const Expr *E) {
+  if (E)
+    E = E->IgnoreParenImpCasts();
+  if (const auto *Address = dyn_cast_or_null<UnaryOperator>(E);
+      Address && Address->getOpcode() == UO_AddrOf)
+    E = Address->getSubExpr()->IgnoreParenImpCasts();
+  const auto *Name = dyn_cast_or_null<DeclRefExpr>(E);
+  return Name && localUnconstReference(Name->getDecl()) &&
+                 !localNamesCopy(Name, Name->getDecl()->getASTContext())
+             ? cast<VarDecl>(Name->getDecl())
+             : nullptr;
+}
+
+/// Of each function asked: its pointer parameters that its body may give
+/// another value, everything that names one but a read of its value.
+struct CLocalChangedParameters {
+  llvm::DenseMap<const FunctionDecl *, llvm::DenseSet<const ParmVarDecl *>>
+      Of;
+};
+
+/// Whether \p E, in a body of \p Owner, names, whole, a parameter of it or of
+/// the function around it that is declared to have its const taken away
+/// (DMibCastsAwayConst), as its caller gave it: that is the function's contract,
+/// and each call of it is judged.
+static bool localDeclaredParameter(const Expr *E, const Decl *Owner,
+                                   ASTContext &Context) {
+  if (E)
+    E = E->IgnoreParenImpCasts();
+  // (`*_p` and `&_o`: the same thing.)
+  const auto *Unary = dyn_cast_or_null<UnaryOperator>(E);
+  if (Unary && (Unary->getOpcode() == UO_AddrOf ||
+                Unary->getOpcode() == UO_Deref))
+    E = Unary->getSubExpr()->IgnoreParenImpCasts();
+  else
+    Unary = nullptr;
+  const auto *Name = dyn_cast_or_null<DeclRefExpr>(E);
+  const auto *Parameter =
+      Name ? dyn_cast<ParmVarDecl>(Name->getDecl()) : nullptr;
+  if (Parameter && Unary &&
+      Parameter->getType()->isReferenceType() !=
+          (Unary->getOpcode() == UO_AddrOf))
+    return false;
+  // (Also in a closure that captures it by reference.)
+  const auto *In = Parameter ? dyn_cast<FunctionDecl>(Parameter->getDeclContext())
+                             : nullptr;
+  if (!In || !localTakesConst(In, Parameter->getFunctionScopeIndex()) ||
+      (cast<Decl>(In) != Owner && localNamesCopy(Name, Context)))
+    return false;
+  if (Parameter->getType()->isReferenceType())
+    return true;
+  auto &Of = bodyCache<CLocalChangedParameters>(Context).Of;
+  auto It = Of.find(In);
+  if (It == Of.end()) {
+    llvm::DenseSet<const ParmVarDecl *> Changed;
+    llvm::DenseSet<const Expr *> Read;
+    llvm::SmallVector<const Stmt *, 32> Work{In->getBody()};
+    llvm::SmallVector<const DeclRefExpr *, 8> Named;
+    llvm::DenseSet<const Stmt *> Visited;
+    while (!Work.empty()) {
+      const Stmt *Each = Work.pop_back_val();
+      if (!Each || !Visited.insert(Each).second)
+        continue;
+      if (const auto *Cast = dyn_cast<ImplicitCastExpr>(Each);
+          Cast && Cast->getCastKind() == CK_LValueToRValue)
+        Read.insert(Cast->getSubExpr()->IgnoreParens());
+      if (const auto *One = dyn_cast<DeclRefExpr>(Each);
+          One && isa<ParmVarDecl>(One->getDecl()))
+        Named.push_back(One);
+      for (const Stmt *Child : childrenOnce(Each))
+        Work.push_back(Child);
+    }
+    for (const DeclRefExpr *One : Named)
+      if (!Read.contains(One))
+        Changed.insert(cast<ParmVarDecl>(One->getDecl()));
+    It = Of.try_emplace(In, std::move(Changed)).first;
+  }
+  return !It->second.contains(Parameter);
+}
+
+/// Whether the const of a collection is taken away where \p Given is given to
+/// the parameter \p iParameter of \p Callee, or without one is the object it is
+/// called on, in a body of \p Owner: declared so (localTakesConst), and neither
+/// a local reference (localDeclaredUnconst) nor a parameter of \p Owner
+/// (localDeclaredParameter) says that it is meant.
+static bool localConstTakenAt(const FunctionDecl *Callee,
+                              std::optional<unsigned> iParameter,
+                              const Expr *Given, const Decl *Owner,
+                              ASTContext &Context) {
+  if (!Given || !localTakesConst(Callee, iParameter))
+    return false;
+  QualType Type = Given->IgnoreParenImpCasts()->getType();
+  if (Type->isPointerType())
+    Type = Type->getPointeeType();
+  return Type.isConstQualified() && localCollectionType(Type, Context) &&
+         !localDeclaredUnconst(Given) &&
+         !localDeclaredParameter(Given, Owner, Context);
+}
+
+/// Calls \p fTaken with each expression whose const the call or construction
+/// \p E takes away by its callee's declaration (localTakesConst): the object, an
+/// argument. (In generic code, where what is called isn't known, with each.)
+static void localEachTaken(const Expr *E, ASTContext &Context,
+                           llvm::function_ref<void(const Expr *)> fTaken) {
+  if (const auto *Call = dyn_cast<CallExpr>(E)) {
+    const FunctionDecl *Callee = Call->getDirectCallee();
+    if (!Callee) {
+      const Expr *Called = Call->getCallee()->IgnoreParenImpCasts();
+      if (const auto *Member = dyn_cast<CXXDependentScopeMemberExpr>(Called);
+          Member && !Member->isImplicitAccess())
+        fTaken(Member->getBase());
+      if (const auto *Member = dyn_cast<UnresolvedMemberExpr>(Called);
+          Member && !Member->isImplicitAccess())
+        fTaken(Member->getBase());
+      for (const Expr *Argument : Call->arguments())
+        fTaken(Argument);
+      return;
+    }
+    if (!localTakesCollectionConst(Callee, Context))
+      return;
+    const Expr *Object = nullptr;
+    llvm::SmallVector<const Expr *, 4> Bound;
+    bindCallArguments(Call, Callee, Object, Bound);
+    if (Object && localTakesConst(Callee, std::nullopt))
+      fTaken(Object);
+    for (unsigned iParameter = 0; iParameter < Bound.size(); ++iParameter)
+      if (Bound[iParameter] && localTakesConst(Callee, iParameter))
+        fTaken(Bound[iParameter]);
+  } else if (const auto *Construct = dyn_cast<CXXConstructExpr>(E)) {
+    if (localTakesCollectionConst(Construct->getConstructor(), Context))
+      for (unsigned k = 0; k < Construct->getNumArgs(); ++k)
+        if (localTakesConst(Construct->getConstructor(), k))
+          fTaken(Construct->getArg(k));
+  } else if (const auto *Unresolved = dyn_cast<CXXUnresolvedConstructExpr>(E)) {
+    for (const Expr *Argument : Unresolved->arguments())
+      fTaken(Argument);
+  } else if (const auto *List = dyn_cast<ParenListExpr>(E)) {
+    for (unsigned k = 0; k < List->getNumExprs(); ++k)
+      fTaken(List->getExpr(k));
+  }
+}
+
+/// Whether the call or construction \p E in a body of \p Owner takes the const
+/// of a collection away from anything it is given (localConstTakenAt).
+static bool localTakesConstHere(const Stmt *E, const Decl *Owner,
+                                ASTContext &Context) {
+  if (const auto *Call = dyn_cast_or_null<CallExpr>(E)) {
+    const FunctionDecl *Callee = Call->getDirectCallee();
+    if (!Callee || !localTakesCollectionConst(Callee, Context))
+      return false;
+    const Expr *Object = nullptr;
+    llvm::SmallVector<const Expr *, 4> Bound;
+    bindCallArguments(Call, Callee, Object, Bound);
+    if (localConstTakenAt(Callee, std::nullopt, Object, Owner, Context))
+      return true;
+    for (unsigned iParameter = 0; iParameter < Bound.size(); ++iParameter)
+      if (localConstTakenAt(Callee, iParameter, Bound[iParameter], Owner,
+                            Context))
+        return true;
+    return false;
+  }
+  if (const auto *Construct = dyn_cast_or_null<CXXConstructExpr>(E))
+    if (const FunctionDecl *Callee = Construct->getConstructor();
+        localTakesCollectionConst(Callee, Context))
+      for (unsigned k = 0; k < Construct->getNumArgs(); ++k)
+        if (localConstTakenAt(Callee, k, Construct->getArg(k), Owner, Context))
+          return true;
+  return false;
+}
+
+/// The local references of a collection in \p Body, also in the lambdas in it,
+/// that are declared so (localUnconstReference) and that no cast there names,
+/// nor what gives one to a function declared to take the const away.
+static llvm::SmallVector<const VarDecl *, 1>
+localUnusedUnconst(const Stmt *Body, ASTContext &Context) {
+  llvm::SmallVector<const VarDecl *, 1> Declared;
+  llvm::SmallPtrSet<const VarDecl *, 4> Used;
+  llvm::SmallVector<const Stmt *, 32> Work{Body};
+  llvm::DenseSet<const Stmt *> Visited;
+  while (!Work.empty()) {
+    const Stmt *Each = Work.pop_back_val();
+    if (!Each || !Visited.insert(Each).second)
+      continue;
+    if (const auto *Statement = dyn_cast<DeclStmt>(Each))
+      for (const Decl *One : Statement->decls())
+        if (localUnconstReference(One) &&
+            localCollectionType(cast<VarDecl>(One)->getType(), Context))
+          Declared.push_back(cast<VarDecl>(One));
+    if (const auto *Cast = dyn_cast<ExplicitCastExpr>(Each))
+      Used.insert(localDeclaredUnconst(Cast->getSubExpr()));
+    if (const Expr *E = dyn_cast<Expr>(Each))
+      localEachTaken(E, Context, [&](const Expr *Given) {
+        Used.insert(localDeclaredUnconst(Given));
+      });
+    for (const Stmt *Child : childrenOnce(Each))
+      Work.push_back(Child);
+  }
+  llvm::erase_if(Declared,
+                 [&](const VarDecl *One) { return Used.contains(One); });
+  return Declared;
+}
+
 /// Whether \p E (past parentheses) is an explicit cast that takes const away
 /// from a pointer to no class (`const_cast<void *>(p)`): a const view of
 /// bytes made changeable.
@@ -31099,7 +31471,9 @@ static bool localRootWrittenOnce(ERootKind Kind, const Decl *Owner,
           // (Its initializer is a child of the statement: pushed below, once.
           // Twice doubled the time for each closure held in a local of
           // another.)
-          if (Named(Variable) || Holder(Variable->getType()))
+          if (Named(Variable) || Holder(Variable->getType()) ||
+              (localUnconstReference(Variable) &&
+               localCollectionType(Variable->getType(), Context)))
             return true;
         }
     // (The bodies of a closure lowered where it is called.)
@@ -31179,6 +31553,8 @@ static bool localRootWrittenOnce(ERootKind Kind, const Decl *Owner,
         Callee = Call->getDirectCallee();
       else if (const auto *Construct = dyn_cast<CXXConstructExpr>(E))
         Callee = Construct->getConstructor();
+      if (localTakesConstHere(E, Owner, Context))
+        return true;
       if (Callee) {
         // (By the callee's declaration, once per callee.)
         const auto [Known, bNew] =
@@ -31266,6 +31642,10 @@ bool localRootJudged(const CFunctionIR &IR, ASTContext &Context,
   for (const CPlace &Place : IR.Places) {
     if (Named(Place.anchorDecl()))
       return true;
+    if (localUnconstReference(Place.anchorDecl()) &&
+        localCollectionType(cast<VarDecl>(Place.anchorDecl())->getType(),
+                            Context))
+      return true;
     for (const CStep &Step : Place.Path)
       if (Named(Step.Declaration))
         return true;
@@ -31283,7 +31663,8 @@ bool localRootJudged(const CFunctionIR &IR, ASTContext &Context,
       const auto *Callee = dyn_cast_or_null<FunctionDecl>(Made.Declaration);
       // A function that unlinks an entry it is given (the chain of
       // DMibUnlinksEntry).
-      if (Callee && localUnlinksAnyEntry(Callee))
+      if ((Callee && localUnlinksAnyEntry(Callee)) ||
+          localTakesConstHere(Made.Source, IR.Owner, Context))
         return true;
       // A holder or a collection given to a phase function's parameter (D6).
       if (Callee && contextPhases(Callee))
@@ -32524,6 +32905,9 @@ void CVerification::localUsesDecided() {
   };
   // EACH USE, classified by the instruction it is an operand of.
   llvm::DenseSet<std::pair<unsigned, unsigned>> ReachedUnconst;
+  // The arguments, by their position, that a followed name reaches of a
+  // parameter that takes const away.
+  llvm::DenseSet<std::tuple<unsigned, unsigned, unsigned>> ReachedTaken;
   // Where an object is made at the address a received pointer holds (a
   // placement new): the node there is a fresh one, in no list; and the links
   // of a received entry, judged after the walk against them.
@@ -33301,6 +33685,28 @@ void CVerification::localUsesDecided() {
           Target && iParameter < Target->getNumParams()
               ? Target->getParamDecl(iParameter)
               : nullptr;
+      // Given where const is taken away by the declaration
+      // (DMibCastsAwayConst): as its cast (EPointer::Unconst).
+      const bool bGivenObject = Offset == 1 && Position == 0;
+      const bool bTakesConst =
+          bCollection && !bActor &&
+          localTakesConst(Callee, bGivenObject
+                                      ? std::nullopt
+                                      : std::optional<unsigned>(iParameter));
+      if (bTakesConst) {
+        ReachedTaken.insert({Block, Index, Position});
+        // (Of a changeable name too: what is declared so can change what it is
+        // given as const.)
+        if (!View.bSelf) {
+          Record(Block, Index, At, View.Declared,
+                 What() + ", but the const of a view of it is taken away here "
+                          "by '" +
+                     Callee->getNameAsString() +
+                     "', which is declared to (DMibCastsAwayConst) (names "
+                     "rule N1f)");
+          break;
+        }
+      }
       const auto *Given = dyn_cast_or_null<Expr>(At);
       const CMemberCall Call = memberCallOf(Made.Source, true);
       const QualType Collection =
@@ -33351,6 +33757,8 @@ void CVerification::localUsesDecided() {
                                      ? ELocalKind::Object
                                      : View.Kind)
                           : View;
+          if (bTakesConst)
+            Given.bConst = false;
           // A parameter DECLARED to give its argument back
           // (resultRefersToParameter: DMibForwardsArgument, DMibReturnsPart):
           // a result of one of the collection's element types is an entry of
@@ -35135,57 +35543,76 @@ void CVerification::localUsesDecided() {
 
   // A cast that takes the const away from a collection that no name the
   // rule follows reaches, or that makes a changeable collection of a pointer
-  // to no class (`void *`, bytes): reported (outside a template's
-  // instantiation).
-  // D19: only GENERIC code is exempt: in the template's pattern the type the
-  // cast converts is not known to be a container (a bare template parameter,
-  // a dependent name, a decltype). A type the pattern names by its class
-  // template (an actor class template's `TCMap<t_CKey, CE> const &fp_C()
-  // const`) is reported in the instantiation.
+  // to no class (`void *`, bytes): reported, in a template's instantiation as
+  // in any function (R432: D19's exemption of generic code doesn't hold for
+  // casts: what is cast is known there, and no caller is judged for it).
   const auto *Function = dyn_cast_or_null<FunctionDecl>(IR.Owner);
-  const FunctionDecl *Pattern =
-      Function ? Function->getTemplateInstantiationPattern() : nullptr;
-  llvm::DenseMap<unsigned, QualType> PatternTypes;
-  if (Pattern && Pattern->getBody()) {
-    llvm::SmallVector<const Stmt *, 32> Work{Pattern->getBody()};
-    while (!Work.empty()) {
-      const Stmt *Each = Work.pop_back_val();
-      if (!Each)
-        continue;
-      if (const auto *Cast = dyn_cast<ExplicitCastExpr>(Each))
-        PatternTypes.try_emplace(Cast->getBeginLoc().getRawEncoding(),
-                                 Cast->getType());
-      for (const Stmt *Child : childrenOnce(Each))
-        Work.push_back(Child);
-    }
-  }
-  // Whether the cast written at \p Source is generic code: in the pattern
-  // the class its result designates isn't named by a class template.
-  auto GenericCast = [&](const Stmt *Source) {
-    if (!Pattern)
-      return false;
-    if (!Pattern->getBody())
-      return true;
-    const auto Found =
-        Source ? PatternTypes.find(Source->getBeginLoc().getRawEncoding())
-               : PatternTypes.end();
-    if (Found == PatternTypes.end())
-      return true;
-    QualType Written = Found->second.getNonReferenceType();
-    while (Written->isPointerType())
-      Written = Written->getPointeeType();
-    Written = Written.getCanonicalType();
-    // (A class named by its template, or a class: known.)
-    return !(isa<RecordType>(Written) ||
-             isa<TemplateSpecializationType>(Written) ||
-             isa<InjectedClassNameType>(Written));
+  // What \p Callee takes the const away from by its declaration
+  // (localTakesConst), \p Given to its parameter \p iParameter or its object:
+  // reported where that is a const collection, unless a local reference says
+  // so.
+  auto TakenFrom = [&](unsigned Block, unsigned Index,
+                       const FunctionDecl *Callee,
+                       std::optional<unsigned> iParameter, const Expr *Given) {
+    if (!localConstTakenAt(Callee, iParameter, Given, IR.Owner, Context))
+      return;
+    Given = Given->IgnoreParenImpCasts();
+    QualType Type = Given->getType();
+    if (Type->isPointerType())
+      Type = Type->getPointeeType();
+    Record(Block, Index, Given, Type->getAsCXXRecordDecl(),
+           "the const of a collection is taken away here by '" +
+               Callee->getNameAsString() +
+               "', which is declared to (DMibCastsAwayConst), through a view "
+               "the names rule can't follow to its name; take it from a local "
+               "reference declared DMibCastsAwayConst where that is meant "
+               "(names rule N1f)");
   };
   for (unsigned Block = 0; Block < IR.Blocks.size(); ++Block)
     for (unsigned Index = 0; Index < IR.Blocks[Block].Instructions.size();
          ++Index) {
       const CInstruction &Made = IR.Blocks[Block].Instructions[Index];
-      if (GenericCast(Made.Source))
+      // Given to a parameter, or as the object of a const member function,
+      // that is declared to take the const away: as the cast below. (A call
+      // that gives it back is one such cast in the IR, of that call.)
+      const auto *Taking = dyn_cast_or_null<CallExpr>(Made.Source);
+      const bool bCastByCall =
+          Taking && Made.Op == EOp::Pointer &&
+          static_cast<EPointer>(Made.Kind) == EPointer::Unconst &&
+          localTakesCollectionConst(Taking->getDirectCallee(), Context);
+      if (bCastByCall) {
+        if (ReachedUnconst.contains({Block, Index}))
+          continue;
+        const Expr *Object = nullptr;
+        llvm::SmallVector<const Expr *, 4> Bound;
+        bindCallArguments(Taking, Taking->getDirectCallee(), Object, Bound);
+        TakenFrom(Block, Index, Taking->getDirectCallee(), std::nullopt,
+                  Object);
+        for (unsigned iParameter = 0; iParameter < Bound.size(); ++iParameter)
+          TakenFrom(Block, Index, Taking->getDirectCallee(), iParameter,
+                    Bound[iParameter]);
         continue;
+      }
+      if (Made.Op == EOp::Call || Made.Op == EOp::Construct) {
+        const auto *Callee = dyn_cast_or_null<FunctionDecl>(Made.Declaration);
+        const auto *Method = dyn_cast_or_null<CXXMethodDecl>(Callee);
+        const unsigned Offset =
+            Made.Op == EOp::Call && Method &&
+                    Method->isImplicitObjectMemberFunction() &&
+                    !isa<CXXConstructorDecl>(Method)
+                ? 1
+                : 0;
+        for (unsigned Position = 0;
+             Callee && Position < Made.Operands.size() &&
+             Position < Made.OperandSources.size();
+             ++Position)
+          if (!ReachedTaken.contains({Block, Index, Position}))
+            TakenFrom(Block, Index, Callee,
+                      Position < Offset
+                          ? std::nullopt
+                          : std::optional<unsigned>(Position - Offset),
+                      dyn_cast_or_null<Expr>(Made.OperandSources[Position]));
+      }
       if (const auto *Cast = dyn_cast_or_null<CastExpr>(Made.Source);
           Made.Op == EOp::Pointer &&
           static_cast<EPointer>(Made.Kind) == EPointer::Bits && Cast &&
@@ -35209,16 +35636,30 @@ void CVerification::localUsesDecided() {
           Made.ObjectType.isNull() || ReachedUnconst.contains({Block, Index}))
         continue;
       const QualType Type = Made.ObjectType.getNonReferenceType();
-      const auto *Class = Type->getAsCXXRecordDecl();
-      if (!Class)
-        continue;
-      const auto [Container, Element] = localAnnotatedContainer(Class);
-      if (isListedContainer(Type, Context) ||
-          (Container == Class && Element != LocalNoElement))
-        Record(Block, Index, Made.Source, Class,
+      // (Not of a local reference that says so.)
+      const auto *Cast = dyn_cast_or_null<CastExpr>(Made.Source);
+      if (localCollectionType(Type, Context) &&
+          !(Cast && (localDeclaredUnconst(Cast->getSubExpr()) ||
+                     localDeclaredParameter(Cast->getSubExpr(), IR.Owner,
+                                            Context))))
+        Record(Block, Index, Made.Source, Type->getAsCXXRecordDecl(),
                "the const of a collection is cast away here, through a view "
                "the names rule can't follow to its name (names rule N1f)");
     }
+  // Declared so, and nothing takes its const.
+  if (const auto First = llvm::find_if(
+          IR.Blocks,
+          [](const CBlock &Each) { return !Each.Instructions.empty(); });
+      Function && Function->getBody() && First != IR.Blocks.end())
+    for (const VarDecl *Variable :
+         localUnusedUnconst(Function->getBody(), Context))
+      if (Variable->getDeclContext() == Function)
+        (*LocalFound)[{static_cast<unsigned>(First - IR.Blocks.begin()), 0}]
+            .push_back({nullptr, Variable->getLocation(), Variable,
+                        "'" + Variable->getNameAsString() +
+                            "' is declared DMibCastsAwayConst, but nothing "
+                            "here takes its const away; take the word off "
+                            "(names rule N1f)"});
 }
 
 void CVerification::judgeRootWithoutInstructions() {

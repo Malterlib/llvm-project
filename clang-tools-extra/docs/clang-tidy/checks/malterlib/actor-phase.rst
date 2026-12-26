@@ -1662,6 +1662,36 @@ authority; a boundary (section 3); and reported: a cast other than to a const
 view, const cast away, its bytes written or converted to an integer, a data
 member of the collection named, a pointer to the member formed.
 
+Const is taken away by a cast and by giving the collection to a parameter
+declared ``DMibCastsAwayConst`` (or calling a const member function declared so
+on it), ``fg_RemoveQualifiers(Object.f_List()).f_Clear()``: the same thing, told
+by the declaration, whether the body is in sight or not. It is reported by the
+type, a listed container or a class that declares its element, also where no
+name is followed to the collection, and in generic code too, where the template
+writes a bare parameter, a dependent name or a ``decltype``: there it is judged in
+each instantiation, whose types are known, since no caller is judged for a cast
+that its declarations don't tell. A parameter that is declared
+``DMibCastsAwayConst`` itself is the function's contract: its const can be taken
+away in the body, and each call of the function is judged. (Not judged yet: a
+call that can't see the word, through a pointer or a reference to the function, a
+pointer to a member function, a base's virtual function whose overrider alone has
+it, an inherited constructor; an object of a class derived from a collection given
+to such a parameter; and a parameter of the function's own that isn't declared so
+and is given to a function that gives it back.) Code
+that means it, a key moved out of a map that is given away, says so with a local
+reference: ``DMibCastsAwayConst auto &Key = Entry.f_Key();`` and then
+``const_cast<CKey &>(Key)`` or ``fg_RemoveQualifiers(Key)``, or ``&Key`` where a
+pointer is asked for, ``Keys.f_Extract(&Key)``. The word excuses
+only that reference, named in a closure too where that captures it by reference.
+Not another one bound to it, a closure's own copy of it, a pointer, a reference to
+a pointer, which can point elsewhere, or a value; and, in any body, not one whose
+initializer names a collection declared ``DMibActorEntries``, itself or through
+other local references and pointers. One got through an accessor that gives such a
+collection, ``DMibCastsAwayConst auto &List = f_List();``, does excuse: the names
+rule can't tell what an accessor gives, and the word there is the explicit
+opt-out. On a reference whose const
+nothing takes away it is reported.
+
 3. Boundaries
 ~~~~~~~~~~~~~
 

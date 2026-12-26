@@ -162,6 +162,10 @@ inline constexpr llvm::StringLiteral AnnotationNotGivenBack =
 /// Assignment 91 item 2).
 inline constexpr llvm::StringLiteral AnnotationDropsAnnotation =
     "malterlib-drops-annotation";
+/// `DMibCastsAwayConst`: const may be taken away from what the declaration
+/// designates (malterlib-cast-away-const).
+inline constexpr llvm::StringLiteral AnnotationCastsAwayConst =
+    "malterlib-casts-away-const";
 /// On a function: its declarations are taken as given, its body is not
 /// verified against them (DMibUnverified): the framework's few primitives a
 /// check can't follow by construction (a cast past a header, a tagged link,
