@@ -413,14 +413,24 @@ static unsigned objectArguments(const CallExpr *Call,
           Operator->isExplicitObjectMemberFunction());
 }
 
-/// Whether \p Type is, or refers to, a class with a call operator that isn't a
-/// closure's.
+/// Whether \p Type is, or refers to, a class with a call operator, its own or a
+/// base's, that isn't a closure's.
 static bool functionObject(QualType Type) {
   const CXXRecordDecl *Class = Type.getNonReferenceType()->getAsCXXRecordDecl();
-  return Class && !Class->isLambda() && Class->hasDefinition() &&
-         llvm::any_of(Class->methods(), [](const CXXMethodDecl *Method) {
-           return Method->getOverloadedOperator() == OO_Call;
-         });
+  if (!Class || Class->isLambda() || !Class->hasDefinition())
+    return false;
+  auto Callable = [](const CXXRecordDecl *Each) {
+    return llvm::any_of(Each->methods(), [](const CXXMethodDecl *Method) {
+      return Method->getOverloadedOperator() == OO_Call;
+    });
+  };
+  bool bCallable = Callable(Class);
+  if (!bCallable)
+    Class->forallBases([&](const CXXRecordDecl *Base) {
+      bCallable = Callable(Base);
+      return !bCallable;
+    });
+  return bCallable;
 }
 
 /// Whether the object \p Made makes of its one argument holds that and nothing
