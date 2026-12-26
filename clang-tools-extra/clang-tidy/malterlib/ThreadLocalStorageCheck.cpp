@@ -1348,6 +1348,7 @@ ThreadLocalStorageCheck::templatePatterns(ASTContext &Context) {
   if (PatternsOf == &Context)
     return Patterns;
   PatternsOf = &Context;
+  noteWholeUnitWalk(Context, "template patterns");
   Patterns.clear();
   llvm::SmallVector<const DeclContext *, 32> Work{
       Context.getTranslationUnitDecl()};

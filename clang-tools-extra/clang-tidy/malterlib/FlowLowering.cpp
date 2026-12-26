@@ -11263,25 +11263,49 @@ std::vector<CRoot> rootsOf(ASTContext &Context, CExclusions *Exclusions,
   if (Within.empty()) {
     // Each context with whether it is in a closure nothing uses (whose
     // functions, those of its local classes too, never run).
-    llvm::SmallVector<std::pair<const DeclContext *, bool>, 64> Work{
-        {Context.getTranslationUnitDecl(), false}};
+    llvm::SmallVector<std::pair<const DeclContext *, bool>, 64> Work;
     llvm::DenseSet<const Decl *> Walked;
+    // In a compile that makes only some of the unit's definitions (madeHere),
+    // what it makes; what a precompiled header has was looked at when it was
+    // built.
+    const auto Made = madeHere(Context);
+    if (!Made)
+      noteWholeUnitWalk(Context, "closures");
+    auto OfHeader = [&](const Decl *Each) {
+      return Made && Each->isFromASTFile();
+    };
+    if (Made)
+      for (const Decl *Each : llvm::reverse(*Made)) {
+        // The call operator of a closure of the header, which a unit makes
+        // only of a generic one.
+        if (const auto *Method = dyn_cast<CXXMethodDecl>(Each);
+            Method && Method->getParent()->isLambda() &&
+            Method->getParent()->isFromASTFile() && Method->isUsed())
+          Take(Method, Take);
+        if (const auto *In = dyn_cast<DeclContext>(Each);
+            In && Walked.insert(Each).second)
+          Work.push_back({In, false});
+      }
+    Work.push_back({Context.getTranslationUnitDecl(), false});
     while (!Work.empty()) {
       const auto [In, bInUnused] = Work.pop_back_val();
-      for (const Decl *Each : In->decls()) {
+      for (const Decl *Each : declaredHere(In, !Made)) {
         if (const auto *Template = dyn_cast<FunctionTemplateDecl>(Each)) {
           for (const FunctionDecl *Function :
                snapshotOf(Template->specializations()))
-            if (Walked.insert(Function).second)
+            if (!OfHeader(Function) && Walked.insert(Function).second)
               Work.push_back({Function, bInUnused});
           Each = Template->getTemplatedDecl();
         } else if (const auto *Template = dyn_cast<ClassTemplateDecl>(Each)) {
           for (const auto *Class : snapshotOf(Template->specializations()))
-            if (Walked.insert(Class).second)
+            if (!OfHeader(Class) && Walked.insert(Class).second)
               Work.push_back({Class, bInUnused});
           Each = Template->getTemplatedDecl();
-        } else if (const auto *Friend = dyn_cast<FriendDecl>(Each))
+        } else if (const auto *Friend = dyn_cast<FriendDecl>(Each)) {
           Each = Friend->getFriendDecl();
+          if (Each && OfHeader(Each))
+            continue;
+        }
         const auto *Inner = dyn_cast_or_null<DeclContext>(Each);
         if (!Inner || !Walked.insert(Each).second)
           continue;
@@ -11319,15 +11343,15 @@ std::vector<CRoot> rootsOf(ASTContext &Context, CExclusions *Exclusions,
   // one written where no traversal and no declaration context reaches it (a
   // lambda as a non-type template argument, the type of `decltype(lambda)`
   // as a type argument). Of the whole translation unit only.
-  if (Within.empty())
+  if (const auto Made = madeHere(Context); Within.empty())
     // (By index, the size read each turn: what is asked below can load types
     // from a precompiled header, which grows the list and can move it.)
     for (size_t iType = 0; iType < Context.getTypes().size(); ++iType) {
       const Type *Each = Context.getTypes()[iType];
       const auto *Class =
           isa<RecordType>(Each) ? Each->getAsCXXRecordDecl() : nullptr;
-      if (!Class || !Class->isLambda() || Class->isDependentContext() ||
-          Finder.Met.contains(Class))
+      if (!Class || (Made && Class->isFromASTFile()) || !Class->isLambda() ||
+          Class->isDependentContext() || Finder.Met.contains(Class))
         continue;
       llvm::SmallVector<const CXXMethodDecl *, 2> Operators;
       if (const FunctionTemplateDecl *Generic =
@@ -15803,8 +15827,8 @@ std::unique_ptr<CFunctionIR> lowerRoot(const CRoot &Root, ASTContext &Context,
       Refusal.Reason) {
     ++Stats.Refused[Refusal.Reason];
     if (!Stats.bAnnotated)
-      Stats.bAnnotated =
-          declaresAnnotated(Context, [](const Decl *) { return true; });
+      Stats.bAnnotated = declaresAnnotated(
+          Context, [](const Decl *) { return true; }, nullptr);
     if (Refusal.bWouldWarn || *Stats.bAnnotated)
       ++Stats.RefusedWouldWarn[Refusal.Reason];
     Stats.RefusedAt.push_back({Refusal.At, Refusal.AtUse, Refusal.Reason});
@@ -15858,8 +15882,8 @@ std::unique_ptr<CFunctionIR> lowerRoot(const CRoot &Root, ASTContext &Context,
     const char *Reason = "code clang can't build a control-flow graph for";
     ++Stats.Refused[Reason];
     if (!Stats.bAnnotated)
-      Stats.bAnnotated =
-          declaresAnnotated(Context, [](const Decl *) { return true; });
+      Stats.bAnnotated = declaresAnnotated(
+          Context, [](const Decl *) { return true; }, nullptr);
     if (*Stats.bAnnotated)
       ++Stats.RefusedWouldWarn[Reason];
     Stats.RefusedAt.push_back({At, SourceLocation(), Reason});

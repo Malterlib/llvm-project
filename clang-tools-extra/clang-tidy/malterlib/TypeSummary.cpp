@@ -213,7 +213,15 @@ public:
   llvm::DenseMap<const clang::Type *, llvm::SmallVector<QualType, 1>>
       TrustedElements;
   bool bTrustedCollected = false;
+  /// The classes that were asked what they give (trustOf), and the iterators a
+  /// precompiled header was asked of.
+  llvm::DenseSet<const CXXRecordDecl *> TrustedOf;
+  llvm::DenseSet<const CXXRecordDecl *> AskedOfHeader;
   void collectTrusted();
+  /// Trusts what \p Class gives when it is an owner.
+  void trustOf(const CXXRecordDecl *Class);
+  /// \p Type as the maps have it when it is a trusted handle, else null.
+  const clang::Type *trusted(QualType Type);
 
   CStep plainStep(QualType Type);
   CStep callableStep(QualType Type);
@@ -331,11 +339,84 @@ static bool isIteratorAccessorName(const CXXMethodDecl *Method) {
                   Name->getName().starts_with("f_GetIterator"));
 }
 
+void eachIteratorGiven(const CXXRecordDecl *Class,
+                       llvm::function_ref<void(QualType)> Each) {
+  if (!Class->isThisDeclarationADefinition() || Class->isDependentContext())
+    return;
+  // (Not of a class that a function declares.)
+  for (const DeclContext *In = Class->getDeclContext(); In;
+       In = In->getParent())
+    if (In->isFunctionOrMethod())
+      return;
+  for (const CXXMethodDecl *Method : Class->methods()) {
+    if (!isIteratorAccessorName(Method))
+      continue;
+    const QualType Result =
+        Method->getReturnType().getNonReferenceType().getCanonicalType();
+    const auto *Iterator = Result->getAsCXXRecordDecl();
+    if (Iterator && !isDestructiveIterator(Iterator))
+      Each(Result.getUnqualifiedType());
+  }
+}
+
+void CTypeSummary::CImpl::trustOf(const CXXRecordDecl *Class) {
+  if (!TrustedOf.insert(Class).second)
+    return;
+  // The accessors first: whether the class is an owner (a match of its
+  // name) is asked only of one that has such an accessor.
+  llvm::SmallVector<const clang::Type *, 4> Results;
+  eachIteratorGiven(
+      Class, [&](QualType Given) { Results.push_back(Given.getTypePtr()); });
+  if (Results.empty())
+    return;
+  const QualType Type = Context.getCanonicalTagType(Class);
+  if (!isOwnerOfAnyKind(Type, Context) && !isDeclaredOwnerType(Type, Context))
+    return;
+  Trusted.insert(Results.begin(), Results.end());
+  llvm::SmallVector<QualType, 2> Elements;
+  elementTypesOf(Type, Context, Elements, nullptr, elementAliases(),
+                 keyAliases());
+  for (const clang::Type *Result : Results) {
+    auto &Into = TrustedElements[Result];
+    for (const QualType Element : Elements)
+      if (!Element.isNull() && !llvm::is_contained(Into, canonical(Element)))
+        Into.push_back(canonical(Element));
+  }
+}
+
+const clang::Type *CTypeSummary::CImpl::trusted(QualType Type) {
+  const clang::Type *Asked =
+      Type.getCanonicalType().getUnqualifiedType().getTypePtr();
+  if (!bTrustedCollected)
+    collectTrusted();
+  // Of the classes of a precompiled header, which tells them by the iterator
+  // (madeHere), when first asked of it.
+  if (const CXXRecordDecl *Iterator = Asked->getAsCXXRecordDecl();
+      Iterator && AskedOfHeader.insert(Iterator->getCanonicalDecl()).second)
+    eachHeaderClassGiving(Context, Iterator,
+                          [&](const CXXRecordDecl *Class) { trustOf(Class); });
+  return Trusted.contains(Asked) ? Asked : nullptr;
+}
+
 void CTypeSummary::CImpl::collectTrusted() {
   // The result types of a declared owner's own `begin`, `end` and
   // `f_GetIterator…` member functions, but the destructive iterators: over
-  // the classes of the translation unit and their specializations.
+  // the classes of the translation unit and their specializations, or, of a
+  // compile with a precompiled header that tells its own (trusted), those
+  // that the compile makes.
   bTrustedCollected = true;
+  if (const auto Made = madeHere(Context)) {
+    for (const CXXRecordDecl *Class : classesOf(Context))
+      trustOf(Class);
+    // (Of a class of the header, an accessor whose result only its body
+    // tells, which the compile instantiates.)
+    for (const Decl *Each : *Made)
+      if (const auto *Method = dyn_cast<CXXMethodDecl>(Each);
+          Method && isIteratorAccessorName(Method))
+        trustOf(Method->getParent());
+    return;
+  }
+  noteWholeUnitWalk(Context, "trusted iterators");
   llvm::SmallVector<const DeclContext *, 64> Work{
       Context.getTranslationUnitDecl()};
   llvm::DenseSet<const CXXRecordDecl *> Seen;
@@ -343,34 +424,7 @@ void CTypeSummary::CImpl::collectTrusted() {
     if (!Class || !Class->isThisDeclarationADefinition() ||
         Class->isDependentContext() || !Seen.insert(Class).second)
       return false;
-    // The accessors first: whether the class is an owner (a match of its
-    // name) is asked only of one that has such an accessor.
-    llvm::SmallVector<const clang::Type *, 4> Results;
-    for (const CXXMethodDecl *Method : Class->methods()) {
-      if (!isIteratorAccessorName(Method))
-        continue;
-      const QualType Result =
-          Method->getReturnType().getNonReferenceType().getCanonicalType();
-      const auto *Iterator = Result->getAsCXXRecordDecl();
-      if (!Iterator || isDestructiveIterator(Iterator))
-        continue;
-      Results.push_back(Result.getUnqualifiedType().getTypePtr());
-    }
-    if (Results.empty())
-      return true;
-    const QualType Type = Context.getCanonicalTagType(Class);
-    if (!isOwnerOfAnyKind(Type, Context) && !isDeclaredOwnerType(Type, Context))
-      return true;
-    Trusted.insert(Results.begin(), Results.end());
-    llvm::SmallVector<QualType, 2> Elements;
-    elementTypesOf(Type, Context, Elements, nullptr, elementAliases(),
-                   keyAliases());
-    for (const clang::Type *Result : Results) {
-      auto &Into = TrustedElements[Result];
-      for (const QualType Element : Elements)
-        if (!Element.isNull() && !llvm::is_contained(Into, canonical(Element)))
-          Into.push_back(canonical(Element));
-    }
+    trustOf(Class);
     return true;
   };
   while (!Work.empty()) {
@@ -414,7 +468,9 @@ bool CTypeSummary::CImpl::isCoroutineClass(const CXXRecordDecl *Class,
   }
   if (!bStdFound) {
     bStdFound = true;
-    for (const Decl *Each : Context.getTranslationUnitDecl()->decls())
+    for (const NamedDecl *Each :
+         snapshotOf(Context.getTranslationUnitDecl()->lookup(
+             &Context.Idents.get("std"))))
       if (const auto *Namespace = dyn_cast<NamespaceDecl>(Each);
           Namespace && Namespace->isStdNamespace())
         StdNamespace = Namespace;
@@ -1185,20 +1241,14 @@ const llvm::DenseSet<const clang::Type *> &CTypeSummary::containmentOf(QualType 
 bool CTypeSummary::isTrustedHandle(QualType Type) {
   if (Type.isNull())
     return false;
-  if (!Impl->bTrustedCollected)
-    Impl->collectTrusted();
-  return Impl->Trusted.contains(
-      Type.getCanonicalType().getUnqualifiedType().getTypePtr());
+  return Impl->trusted(Type) != nullptr;
 }
 
 void CTypeSummary::trustedHandleElements(
     QualType Type, llvm::SmallVectorImpl<QualType> &Elements) {
   if (Type.isNull())
     return;
-  if (!Impl->bTrustedCollected)
-    Impl->collectTrusted();
-  const auto Found = Impl->TrustedElements.find(
-      Type.getCanonicalType().getUnqualifiedType().getTypePtr());
+  const auto Found = Impl->TrustedElements.find(Impl->trusted(Type));
   if (Found != Impl->TrustedElements.end())
     Elements.append(Found->second.begin(), Found->second.end());
 }

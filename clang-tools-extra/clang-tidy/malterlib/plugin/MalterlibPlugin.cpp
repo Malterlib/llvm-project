@@ -71,6 +71,7 @@
 #include "../../ClangTidyDiagnosticConsumer.h"
 #include "../../ClangTidyModule.h"
 #include "../ASTSnapshot.h"
+#include "../CoroutineUtils.h"
 #include "../MalterlibCheck.h"
 #include "../NamingUtils.h"
 #include "clang/AST/ASTMutationListener.h"
@@ -84,6 +85,7 @@
 #include "clang/StaticAnalyzer/Core/AnalyzerOptions.h"
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/DenseSet.h"
+#include "llvm/ADT/StringExtras.h"
 #include "llvm/Support/FileSystem.h"
 #include "llvm/Support/JSON.h"
 #include "llvm/Support/MemoryBuffer.h"
@@ -427,6 +429,11 @@ class MalterlibPluginAction : public PluginASTAction {
     /// The checks that don't run, with -w, which the callbacks they gave the
     /// preprocessor, like those of macro naming, still refer to.
     std::unique_ptr<ASTConsumer> Idle;
+    /// What the checks judge with: their names and what selects the files
+    /// whose declarations they judge.
+    std::string JudgedWith;
+    /// The AST the checks judged.
+    const ASTContext *pJudged = nullptr;
 
     /// Records the definitions the compile instantiates, of functions and
     /// variables, also those whose templates are from a precompiled header,
@@ -434,6 +441,14 @@ class MalterlibPluginAction : public PluginASTAction {
     class CInstantiations : public ASTMutationListener {
     public:
       std::vector<const Decl *> Definitions;
+      /// The functions the compile defines itself, `CValue(CValue const &)`,
+      /// also of a class that a precompiled header declares, not of one that is
+      /// written nowhere, like that of `va_list`.
+      std::vector<const Decl *> Implicit;
+      void CompletedImplicitDefinition(const FunctionDecl *D) override {
+        if (D->getLocation().isValid())
+          Implicit.push_back(D);
+      }
       void FunctionDefinitionInstantiated(const FunctionDecl *D) override {
         Definitions.push_back(D);
       }
@@ -476,10 +491,10 @@ class MalterlibPluginAction : public PluginASTAction {
                  std::unique_ptr<DiagnosticsEngine> DiagEngine,
                  std::shared_ptr<SourceFileEnd> End,
                  std::vector<std::unique_ptr<ASTConsumer>> Consumers,
-                 std::unique_ptr<ASTConsumer> Idle)
+                 std::unique_ptr<ASTConsumer> Idle, std::string JudgedWith)
         : MultiplexConsumer(std::move(Consumers)), Context(std::move(Context)),
           DiagEngine(std::move(DiagEngine)), End(std::move(End)),
-          Idle(std::move(Idle)) {}
+          Idle(std::move(Idle)), JudgedWith(std::move(JudgedWith)) {}
 
     void HandleTranslationUnit(ASTContext &Ctx) override {
       // Before the checks report through the compilation's diagnostics,
@@ -487,7 +502,20 @@ class MalterlibPluginAction : public PluginASTAction {
       noteUncompilableErrors(Ctx);
       const std::vector<Decl *> PreviousScope = Ctx.getTraversalScope();
       Ctx.setTraversalScope(reportedDecls(Ctx));
+      // What the compile makes of what a precompiled header declares, whose
+      // own definitions were checked when it was built.
+      std::vector<const Decl *> Made = Instantiations.Definitions;
+      llvm::append_range(Made, Instantiations.Implicit);
+      setMadeHere(Ctx, Made, JudgedWith);
       MultiplexConsumer::HandleTranslationUnit(Ctx);
+      checkHeaderFacts(Ctx);
+      setMadeHere(Ctx, std::nullopt);
+      // Told before the compile writes a precompiled header, which is after
+      // this. With -w nothing was judged.
+      if (!Idle) {
+        setJudged(Ctx, JudgedWith);
+        pJudged = &Ctx;
+      }
       Ctx.setTraversalScope(PreviousScope);
       End->flush();
       // The checks are done with the translation unit, and the compile
@@ -495,7 +523,11 @@ class MalterlibPluginAction : public PluginASTAction {
       releaseAstFacts();
     }
 
-    ~WrapConsumer() override { End->end(); }
+    ~WrapConsumer() override {
+      if (pJudged)
+        setJudged(*pJudged, std::nullopt);
+      End->end();
+    }
 
     /// The checks have no listener of their own, so the one of the
     /// multiplexed consumers is unused.
@@ -1180,9 +1212,19 @@ public:
     } else
       Consumers.push_back(std::move(Checks));
     Analyzer.CheckersAndPackages = CheckersAndPackages;
+    // What a precompiled header was judged with is compared with what a compile
+    // that uses it judges with (setJudged).
+    std::string JudgedWith = llvm::join(Factory.getCheckNames(), ",");
+    const ClangTidyOptions &Options = Context->getOptions();
+    for (const std::string &Selecting :
+         {Options.HeaderFilterRegex.value_or(""),
+          Options.ExcludeHeaderFilterRegex.value_or(""),
+          std::string(Options.SystemHeaders.value_or(false) ? "1" : "0"),
+          RulesText})
+      JudgedWith += "\n" + Selecting;
     return std::make_unique<WrapConsumer>(
         std::move(Context), std::move(DiagEngine), std::move(End),
-        std::move(Consumers), std::move(Idle));
+        std::move(Consumers), std::move(Idle), std::move(JudgedWith));
   }
 
   bool ParseArgs(const CompilerInstance &Compiler,
@@ -1306,6 +1348,7 @@ public:
         return false;
       }
       Rules = std::make_shared<const RepositoryRules>(std::move(*Parsed));
+      RulesText = (*Text)->getBuffer().str();
       GlobalOptions.IsHeaderReported = [Rules = Rules](StringRef Name,
                                                        StringRef Real) {
         return Rules->isChecked(Name, Real);
@@ -1380,6 +1423,8 @@ private:
   bool IgnoreWarnings = false;
   /// The rules of the repositories, when they decide which files are checked.
   std::shared_ptr<const RepositoryRules> Rules;
+  /// Their text.
+  std::string RulesText;
   /// What reads the configuration files, which the context owns.
   ClangTidyOptionsProvider *Provider = nullptr;
   /// The configuration and repositories files the arguments name.

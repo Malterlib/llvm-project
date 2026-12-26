@@ -1518,6 +1518,7 @@ void CFlowEngine::run(std::function<void(const CRowFinding &)> Report,
       [&](llvm::function_ref<void(const Decl *)> Each) {
         if (!bOutsideScopeRead) {
           bOutsideScopeRead = true;
+          noteWholeUnitWalk(Context, "annotated declarations (stored)");
           llvm::DenseSet<const Decl *> Met(AnnotatedDecls.begin(),
                                            AnnotatedDecls.end());
           eachAnnotatedOutsideScope(Context, false, [&](const Decl *Declared) {
@@ -1543,6 +1544,11 @@ void CFlowEngine::run(std::function<void(const CRowFinding &)> Report,
                 if (declaredWith(Each, Row.Annotation))
                   return true;
               return false;
+            },
+            [&](EAnnotation Annotation) {
+              return llvm::any_of(Rows, [&](const CRow &Row) {
+                return Row.Annotation == Annotation;
+              });
             },
             Lowering.bFixedFacts))
       for (const CRow &Row : Rows)

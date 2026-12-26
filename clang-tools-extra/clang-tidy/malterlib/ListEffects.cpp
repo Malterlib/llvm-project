@@ -1081,6 +1081,7 @@ bool memberAddressTaken(const FieldDecl *Field) {
   CAddressTaken &Taken = astCache<CAddressTaken>(Context);
   if (!Taken.bMade) {
     Taken.bMade = true;
+    noteWholeUnitWalk(Context, "member addresses");
     CAddressTakenFinder(Taken.Fields).TraverseDecl(
         Context.getTranslationUnitDecl());
   }
@@ -1388,6 +1389,7 @@ static void expandAllRelated(const CListLists &Lists,
   if (Cache.bAllExpanded)
     return;
   Cache.bAllExpanded = true;
+  noteWholeUnitWalk(Context, "listed containers");
   struct CFind : RecursiveASTVisitor<CFind> {
     const ASTContext &Context;
     llvm::SmallVector<const CXXRecordDecl *, 16> Containers;

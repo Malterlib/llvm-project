@@ -672,6 +672,38 @@ static bool writtenWith(const Decl *Declared, llvm::StringRef Kind) {
                                   });
 }
 
+void forEachAnnotation(llvm::function_ref<void(EAnnotation)> Each) {
+  // One case per annotation, no default: one added without its case doesn't
+  // compile (a precompiled header would not tell that it declares it).
+#pragma clang diagnostic push
+#pragma clang diagnostic error "-Wswitch"
+  for (unsigned i = 0;; ++i) {
+    const auto Annotation = static_cast<EAnnotation>(i);
+    switch (Annotation) {
+    case EAnnotation::StaticStorage:
+    case EAnnotation::ActorEntriesOf:
+    case EAnnotation::ReturnsThreadLocal:
+    case EAnnotation::ReturnsGivenThreadLocal:
+    case EAnnotation::ReturnsPart:
+    case EAnnotation::NotGivenBack:
+    case EAnnotation::KeepsGivenFunction:
+    case EAnnotation::RunsGivenFunctionInPlace:
+    case EAnnotation::SetInConstructor:
+    case EAnnotation::ConstMember:
+    case EAnnotation::ActorEntryCleared:
+    case EAnnotation::ActorEntries:
+    case EAnnotation::KeepsArgument:
+    case EAnnotation::LocalEntries:
+    case EAnnotation::AdvancesWithin:
+    case EAnnotation::FreshStorage:
+      Each(Annotation);
+      continue;
+    }
+    return;
+  }
+#pragma clang diagnostic pop
+}
+
 bool declaredWith(const Decl *Declared, EAnnotation Annotation) {
   switch (Annotation) {
   case EAnnotation::StaticStorage:
@@ -25918,9 +25950,6 @@ struct CLocalHeld {
                  std::pair<llvm::SmallVector<const FieldDecl *, 2>,
                            llvm::SmallVector<const FieldDecl *, 2>>>
       Held;
-  std::optional<std::vector<const CXXRecordDecl *>> Polymorphic;
-  /// Of them, those that hold an annotated member or a phase flag.
-  std::optional<std::vector<const CXXRecordDecl *>> PolymorphicHolders;
   /// Of localHolderType: per type, whether it is a holder (bit 0) and
   /// whether it or a class derived from it is one (bit 1).
   llvm::DenseMap<const clang::Type *, uint8_t> Holder;
@@ -26003,22 +26032,51 @@ static void localHeldBy(QualType Type, const ASTContext &Context,
   Flags.append(OwnFlags.begin(), OwnFlags.end());
 }
 
+namespace {
 /// The polymorphic classes of the translation unit (what a pointer to a base
-/// with a virtual destructor can point to).
-static llvm::ArrayRef<const CXXRecordDecl *>
-localPolymorphicClasses(ASTContext &Context) {
-  std::optional<std::vector<const CXXRecordDecl *>> &Classes =
-      bodyCache<CLocalHeld>(Context).Polymorphic;
-  if (!Classes) {
-    Classes.emplace();
-    for (const clang::Type *Each : snapshotOf(Context.getTypes()))
-      if (const CXXRecordDecl *Class =
-              isa<RecordType>(Each) ? Each->getAsCXXRecordDecl() : nullptr;
-          Class && Class->hasDefinition() && !Class->isDependentType() &&
-          Class->getDefinition()->isPolymorphic())
-        Classes->push_back(Class->getDefinition());
+/// with a virtual destructor can point to) by each class they have as a base,
+/// at any depth (its first declaration), each in the order of the unit's types
+/// or walk; of a compile with a precompiled header that tells its own
+/// (madeHere), those the compile makes, never those that happen to be loaded.
+/// Made once per unit, of its classes alone.
+struct CPolymorphicClasses {
+  bool bFound = false;
+  llvm::DenseMap<const CXXRecordDecl *,
+                 llvm::SmallVector<const CXXRecordDecl *, 2>>
+      Derived;
+};
+} // namespace
+
+/// Gives \p Each the polymorphic classes of the translation unit that are
+/// derived from \p Base: those of its precompiled header, when that tells them
+/// (madeHere), and the others.
+static void eachPolymorphicDerivedFrom(
+    const CXXRecordDecl *Base, ASTContext &Context,
+    llvm::function_ref<void(const CXXRecordDecl *)> Each) {
+  auto &Classes = astCache<CPolymorphicClasses>(Context);
+  if (!Classes.bFound) {
+    Classes.bFound = true;
+    auto Add = [&](const CXXRecordDecl *Class) {
+      if (Class->isDependentContext() || !Class->isPolymorphic())
+        return;
+      llvm::SmallSetVector<const CXXRecordDecl *, 8> Bases;
+      allBasesOf(Class, Bases);
+      for (const CXXRecordDecl *Of : Bases)
+        Classes.Derived[Of].push_back(Class);
+    };
+    if (madeHere(Context))
+      llvm::for_each(classesOf(Context), Add);
+    else
+      for (const clang::Type *Of : snapshotOf(Context.getTypes()))
+        if (const CXXRecordDecl *Class =
+                isa<RecordType>(Of) ? Of->getAsCXXRecordDecl() : nullptr;
+            Class && Class->hasDefinition())
+          Add(Class->getDefinition());
   }
-  return *Classes;
+  eachHeaderClassDerivedFrom(Context, Base, Each);
+  if (const auto Found = Classes.Derived.find(Base->getCanonicalDecl());
+      Found != Classes.Derived.end())
+    llvm::for_each(Found->second, Each);
 }
 
 /// Whether an object of type \p From can reach, by DECLARED TYPES only, an
@@ -26079,9 +26137,10 @@ static bool localTypeReaches(QualType From,
       // (What a pointer to a polymorphic class points to may be of a class
       // derived from it.)
       if (Class->isPolymorphic())
-        for (const CXXRecordDecl *Derived : localPolymorphicClasses(Context))
-          if (Derived->isDerivedFrom(Class))
-            Work.push_back({Context.getCanonicalTagType(Derived), true});
+        eachPolymorphicDerivedFrom(
+            Class, Context, [&](const CXXRecordDecl *Derived) {
+              Work.push_back({Context.getCanonicalTagType(Derived), true});
+            });
     }
     for (const CXXBaseSpecifier &Base : Class->bases())
       Work.push_back({Base.getType(), bPointee});
@@ -26186,23 +26245,16 @@ static bool localHolderType(QualType Type, ASTContext &Context, bool bDerived,
   uint8_t Bits = bHolder ? 3 : 0;
   if (!bHolder && Depth == 0 && Class->hasDefinition() &&
       Class->getDestructor() && Class->getDestructor()->isVirtual()) {
-    // (The polymorphic classes of the unit that hold one, once.)
-    auto &Holders = bodyCache<CLocalHeld>(Context).PolymorphicHolders;
-    if (!Holders) {
-      Holders.emplace();
-      for (const CXXRecordDecl *Each : localPolymorphicClasses(Context)) {
-        Members.clear();
-        Flags.clear();
-        localHeldBy(Context.getCanonicalTagType(Each), Context, Members,
-                    Flags);
-        if (!Members.empty() || !Flags.empty())
-          Holders->push_back(Each);
-      }
-    }
-    if (llvm::any_of(*Holders, [&](const CXXRecordDecl *Derived) {
-          return Derived->isDerivedFrom(Class);
-        }))
-      Bits |= 2;
+    // (A polymorphic class of the unit that is derived from it and holds one.)
+    eachPolymorphicDerivedFrom(Class, Context, [&](const CXXRecordDecl *Each) {
+      if (Bits & 2)
+        return;
+      Members.clear();
+      Flags.clear();
+      localHeldBy(Context.getCanonicalTagType(Each), Context, Members, Flags);
+      if (!Members.empty() || !Flags.empty())
+        Bits |= 2;
+    });
   }
   if (Depth == 0)
     Cache[Key] = Bits;
@@ -34985,10 +35037,11 @@ void CVerification::localUsesDecided() {
       if (const CXXRecordDecl *Base = Type->getAsCXXRecordDecl();
           Base && Base->hasDefinition() && Base->getDestructor() &&
           Base->getDestructor()->isVirtual())
-        for (const CXXRecordDecl *Derived : localPolymorphicClasses(Context))
-          if (Derived->isDerivedFrom(Base))
-            localHeldBy(Context.getCanonicalTagType(Derived), Context, Members,
-                        Flags);
+        eachPolymorphicDerivedFrom(
+            Base, Context, [&](const CXXRecordDecl *Derived) {
+              localHeldBy(Context.getCanonicalTagType(Derived), Context,
+                          Members, Flags);
+            });
     if (Members.empty() && Flags.empty() && ClearedHeld.empty())
       return;
     const ValueDecl *Through = nullptr;

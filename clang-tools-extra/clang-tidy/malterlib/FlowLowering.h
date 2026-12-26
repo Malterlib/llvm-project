@@ -672,14 +672,21 @@ struct CNamedReference {
 void namedReferences(ASTContext &Context, llvm::ArrayRef<CRoot> Roots,
                      llvm::function_ref<void(const CNamedReference &)> Each,
                      CExclusions *Exclusions = nullptr);
+/// An annotation of a row (FlowRules.h).
+enum class EAnnotation : uint8_t;
+
 /// Whether \p Context's translation unit declares anything carrying one
 /// of this work's annotations (`malterlib-…`) that \p Wanted accepts: a rule
 /// warns every refused root then (CONTRACTS.md §5.14, §2.5.0 after the fifth
 /// audit).
 /// With \p bConstMembers, a const member counts as carrying the language's
 /// annotation (CONTRACTS.md §2.1).
+/// Of a precompiled header that tells the rules its declarations are of
+/// (headerRules), \p OfHeader is asked of each such rule instead of \p Wanted
+/// of its declarations; null when any annotation is wanted.
 bool declaresAnnotated(ASTContext &Context,
                        llvm::function_ref<bool(const Decl *)> Wanted,
+                       llvm::function_ref<bool(EAnnotation)> OfHeader,
                        bool bConstMembers = false);
 /// The root of the default \p Key (its expression, a `default`
 /// instruction's Key) of \p Declared, a member or a parameter.

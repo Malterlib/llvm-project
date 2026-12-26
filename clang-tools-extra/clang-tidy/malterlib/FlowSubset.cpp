@@ -9,6 +9,7 @@
 #include "ActorAnnotations.h"
 #include "CoroutineUtils.h"
 #include "FlowLowering.h"
+#include "FlowRules.h"
 #include "OncePerTypeVisitor.h"
 #include "clang/AST/APValue.h"
 #include "clang/AST/ASTContext.h"
@@ -1677,14 +1678,27 @@ public:
 
 bool declaresAnnotated(ASTContext &Context,
                        llvm::function_ref<bool(const Decl *)> Wanted,
+                       llvm::function_ref<bool(EAnnotation)> OfHeader,
                        bool bConstMembers) {
   CAnnotatedVisitor Visitor(Wanted, bConstMembers);
   Visitor.TraverseAST(Context);
   if (Visitor.bFound)
     return true;
   // Also those the traversal scope leaves out, a precompiled header's: an
-  // annotated declaration is a fact wherever it is declared.
+  // annotated declaration is a fact wherever it is declared. The header tells
+  // which rules its declarations are of, or else each is read.
   bool bFound = false;
+  if (const std::optional<uint64_t> Rules =
+          headerRules(Context, bConstMembers)) {
+    if (!OfHeader)
+      return *Rules & HeaderRuleAny;
+    forEachAnnotation([&](EAnnotation Annotation) {
+      if (!bFound &&
+          (*Rules & (uint64_t(1) << static_cast<unsigned>(Annotation))))
+        bFound = OfHeader(Annotation);
+    });
+    return bFound;
+  }
   eachAnnotatedOutsideScope(Context, bConstMembers, [&](const Decl *D) {
     bFound = Wanted(D);
     return !bFound;

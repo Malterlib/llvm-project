@@ -2583,6 +2583,79 @@ StringRef calleeName(const CallExpr *Call);
 void eachAnnotatedOutsideScope(const ASTContext &Context, bool bConstMembers,
                                llvm::function_ref<bool(const Decl *)> Each);
 
+/// Tells that the compile of \p Context makes only what isn't from a
+/// precompiled header, and, of what one declares, \p Made: the definitions it
+/// instantiates or defines itself (the plugin, which knows them); none when
+/// the compile is done. \p Checks is what the compile judges with: the names of
+/// its checks and what selects the files whose declarations are judged.
+void setMadeHere(const ASTContext &Context,
+                 std::optional<llvm::ArrayRef<const Decl *>> Made,
+                 StringRef Checks = {});
+
+/// Tells that the checks have judged \p Context with \p Checks (setMadeHere),
+/// which a precompiled header stores that is written of it; none when the
+/// compile is done.
+void setJudged(const ASTContext &Context, std::optional<StringRef> Checks);
+
+/// What the compile of \p Context makes of what its precompiled header
+/// declares, when it is to walk only what it makes itself: the header stores
+/// the facts the checks ask of it (headerRules, eachHeaderClassGiving,
+/// eachHeaderClassDerivedFrom), and its definitions were judged when it was
+/// built, with the same checks and options (setJudged). None of any other, like
+/// a header built with `-w` or one that the repositories leave out: the whole
+/// translation unit is to be walked.
+std::optional<llvm::ArrayRef<const Decl *>> madeHere(const ASTContext &Context);
+
+/// The declarations in \p In: all of them with \p bWhole, which loads those of
+/// a precompiled header, or those that aren't from one.
+llvm::SmallVector<const Decl *, 0> declaredHere(const DeclContext *In,
+                                                bool bWhole);
+
+/// The bit of headerRules that a declaration with any annotation of this work
+/// sets.
+inline constexpr uint64_t HeaderRuleAny = uint64_t(1) << 63;
+
+/// The rules (a bit for each flow::EAnnotation) that something annotated in the
+/// precompiled header of \p Context is declared with (flow::declaredWith), with
+/// \p bConstMembers also what its const data members are; none when it doesn't
+/// tell them (madeHere).
+std::optional<uint64_t> headerRules(const ASTContext &Context,
+                                    bool bConstMembers);
+
+/// Gives \p Each the classes of the precompiled header of \p Context (madeHere)
+/// that give an \p Iterator (eachIteratorGiven).
+void eachHeaderClassGiving(
+    const ASTContext &Context, const CXXRecordDecl *Iterator,
+    llvm::function_ref<void(const CXXRecordDecl *)> Each);
+
+/// Adds to \p Bases the first declaration of each class that \p Class has as a
+/// base, at any depth.
+void allBasesOf(const CXXRecordDecl *Class,
+                llvm::SmallSetVector<const CXXRecordDecl *, 8> &Bases);
+
+/// Gives \p Each the polymorphic classes of the precompiled header of
+/// \p Context (madeHere) that are derived from \p Base.
+void eachHeaderClassDerivedFrom(
+    const ASTContext &Context, const CXXRecordDecl *Base,
+    llvm::function_ref<void(const CXXRecordDecl *)> Each);
+
+/// The definitions of classes in the translation unit of \p Context, or, when
+/// its precompiled header tells its own (madeHere), those the compile makes
+/// (definitionsOf's walk, FlowEntry.cpp).
+const llvm::SmallVector<const CXXRecordDecl *, 0> &
+classesOf(ASTContext &Context);
+
+/// Says that \p Walk is about to walk the whole translation unit, which loads
+/// what a precompiled header declares, of a compile with one that was built with
+/// the plugin (MALTERLIB_TIDY_COUNT_HEADER_WALKS).
+void noteWholeUnitWalk(const ASTContext &Context, StringRef Walk);
+
+/// Stops the compile at the first fact that the precompiled header of
+/// \p Context, with what the compile makes, doesn't tell as a walk of the whole
+/// translation unit does (MALTERLIB_TIDY_CHECK_HEADER_FACTS, which the header
+/// has to be built with too).
+void checkHeaderFacts(ASTContext &Context);
+
 /// Whether what an object of \p Type is or leads to can be awaited (R63,
 /// R151 (c), R177, R195): the one answer for every rule that asks whether a
 /// call is given another future. Through pointers, references, arrays, what a

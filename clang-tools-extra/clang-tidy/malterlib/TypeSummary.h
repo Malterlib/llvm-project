@@ -251,6 +251,13 @@ private:
 /// (FlowCells.cpp).
 bool isDestructiveIterator(const CXXRecordDecl *Class);
 
+/// Gives \p Each the class types that `begin`, `end` and `f_GetIterator...`
+/// of \p Class, the definition of a class that isn't a function's, give, but
+/// the destructive iterators: what is trusted as a handle when \p Class is an
+/// owner.
+void eachIteratorGiven(const CXXRecordDecl *Class,
+                       llvm::function_ref<void(QualType)> Each);
+
 /// The text of an operation's kind and effect, for the dump.
 llvm::StringRef operationKindName(EOperationKind Kind);
 llvm::StringRef operationEffectName(EOperationEffect Effect);

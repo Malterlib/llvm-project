@@ -118,14 +118,26 @@ struct CEngineRun {
   std::vector<CEngineFinding> Findings;
 };
 
+/// The function definitions with a body, and the definitions of classes, of a
+/// translation unit.
+struct CWholeUnit {
+  llvm::SmallVector<const FunctionDecl *, 0> Definitions;
+  llvm::SmallVector<const CXXRecordDecl *, 0> Classes;
+};
+
 /// Every function definition with a body that clang has in the translation
 /// unit of \p Context, from its own declaration contexts and template
-/// specializations (the walk runs once per unit): the walk loads every
-/// declaration a precompiled header or a module holds, so that what is asked
-/// of the unit's classes after it is the same as with the header read as
-/// text.
+/// specializations (the walk runs once per unit); of a compile with a
+/// precompiled header that stores the facts the checks ask of it (madeHere),
+/// those the compile makes, as the header's own were checked when it was built.
+/// What the checks ask of the header's other declarations they ask of those
+/// facts, never of what happens to be loaded.
 const llvm::SmallVector<const FunctionDecl *, 0> &
 definitionsOf(ASTContext &Context);
+
+/// Those of the whole translation unit of \p Context, which loads all that a
+/// precompiled header declares.
+CWholeUnit walkWholeUnit(ASTContext &Context);
 
 /// Runs the flow engine of \p Context for the rules \p Rules (each the rows
 /// of one rule): the rows of each rule whose annotations the translation

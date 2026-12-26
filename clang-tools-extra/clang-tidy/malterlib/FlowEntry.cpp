@@ -86,28 +86,43 @@ static void uniqueFindings(
   Findings = std::move(Kept);
 }
 
-/// Every function definition with a body that clang has in the translation
-/// unit of \p Context, from its own declaration contexts and template
+/// The function definitions with a body and the classes of the translation unit
+/// of \p Context, from its own declaration contexts and template
 /// specializations, independently of the engine (the accounting's list, and
-/// the body rules' shortcut).
-static llvm::SmallVector<const FunctionDecl *, 0>
-walkDefinitions(ASTContext &Context) {
+/// the body rules' shortcut): all of them, or, of a compile with a precompiled
+/// header that tells what is asked of its own (madeHere), those that the
+/// compile makes: what it declares, and what it instantiates or defines of what
+/// the header declares, which \p Made has.
+static CWholeUnit
+walkDefinitions(ASTContext &Context,
+                std::optional<llvm::ArrayRef<const Decl *>> Made) {
   struct CDefinitions {
-    llvm::SmallVector<const FunctionDecl *, 0> Found;
+    CWholeUnit Found;
+    bool bWhole = true;
     llvm::DenseSet<const Decl *> Seen;
-    void function(const FunctionDecl *Function) {
-      if (!Function || !Seen.insert(Function).second)
+    /// Whether \p Each, met from another declaration, is left out: the
+    /// header's, whose definition the compile doesn't make (unless Made has
+    /// it).
+    bool ofHeader(const Decl *Each) const {
+      return !bWhole && Each->isFromASTFile();
+    }
+    void function(const FunctionDecl *Function, bool bMade = false) {
+      if (!Function || (!bMade && ofHeader(Function)) ||
+          !Seen.insert(Function).second)
         return;
       if (Function->doesThisDeclarationHaveABody())
-        Found.push_back(Function);
+        Found.Definitions.push_back(Function);
       context(Function);
     }
-    void record(const CXXRecordDecl *Class) {
-      if (Class && Seen.insert(Class).second)
-        context(Class);
+    void record(const CXXRecordDecl *Class, bool bMade = false) {
+      if (!Class || (!bMade && ofHeader(Class)) || !Seen.insert(Class).second)
+        return;
+      if (Class->isThisDeclarationADefinition())
+        Found.Classes.push_back(Class);
+      context(Class);
     }
     void context(const DeclContext *Context) {
-      for (const Decl *Each : Context->decls()) {
+      for (const Decl *Each : declaredHere(Context, bWhole)) {
         if (const auto *Template = dyn_cast<FunctionTemplateDecl>(Each)) {
           function(Template->getTemplatedDecl());
           for (const FunctionDecl *Specialization :
@@ -140,7 +155,15 @@ walkDefinitions(ASTContext &Context) {
       }
     }
   } Definitions;
+  Definitions.bWhole = !Made;
   Definitions.context(Context.getTranslationUnitDecl());
+  if (Made)
+    for (const Decl *Each : *Made) {
+      if (const auto *Function = dyn_cast<FunctionDecl>(Each))
+        Definitions.function(Function, /*bMade=*/true);
+      else if (const auto *Class = dyn_cast<CXXRecordDecl>(Each))
+        Definitions.record(Class, /*bMade=*/true);
+    }
   // Every closure class with a body in the AST, wherever it is written (a
   // declaration context doesn't hold a closure class): its call operators
   // (of a generic lambda, each specialization).
@@ -151,7 +174,10 @@ walkDefinitions(ASTContext &Context) {
     const clang::Type *Each = Context.getTypes()[iType];
     const auto *Class =
         isa<RecordType>(Each) ? Each->getAsCXXRecordDecl() : nullptr;
-    if (!Class || !Class->isLambda() || Class->isDependentContext())
+    // (Of a closure of the header, Made has the specializations of its call
+    // operator that the compile makes.)
+    if (!Class || (Made && Class->isFromASTFile()) || !Class->isLambda() ||
+        Class->isDependentContext())
       continue;
     if (const FunctionTemplateDecl *Generic =
             Class->getDependentLambdaCallOperator()) {
@@ -164,31 +190,48 @@ walkDefinitions(ASTContext &Context) {
   return std::move(Definitions.Found);
 }
 
+CWholeUnit walkWholeUnit(ASTContext &Context) {
+  return walkDefinitions(Context, std::nullopt);
+}
+
 namespace {
-/// The unit's definitions (walkDefinitions), once the walk has run.
+/// The unit's definitions and classes (walkDefinitions), once the walk has run.
 struct CUnitDefinitions {
-  std::optional<llvm::SmallVector<const FunctionDecl *, 0>> Found;
+  std::optional<CWholeUnit> Found;
 };
 } // namespace
 
-const llvm::SmallVector<const FunctionDecl *, 0> &
-definitionsOf(ASTContext &Context) {
+static const CWholeUnit &unitOf(ASTContext &Context) {
   CUnitDefinitions &Unit = astCache<CUnitDefinitions>(Context);
-  if (!Unit.Found)
-    Unit.Found = walkDefinitions(Context);
+  if (!Unit.Found) {
+    const auto Made = madeHere(Context);
+    if (!Made)
+      noteWholeUnitWalk(Context, "definitions");
+    Unit.Found = walkDefinitions(Context, Made);
+  }
   return *Unit.Found;
 }
 
+const llvm::SmallVector<const FunctionDecl *, 0> &
+definitionsOf(ASTContext &Context) {
+  return unitOf(Context).Definitions;
+}
+
+const llvm::SmallVector<const CXXRecordDecl *, 0> &
+classesOf(ASTContext &Context) {
+  return unitOf(Context).Classes;
+}
+
 /// The Objective-C methods that are defined in \p Within, for the body rules.
-static void methodsDefinedIn(const DeclContext *Within,
+static void methodsDefinedIn(const DeclContext *Within, bool bWhole,
                              llvm::SmallVectorImpl<const Decl *> &Out) {
-  for (const Decl *Each : Within->decls()) {
+  for (const Decl *Each : declaredHere(Within, bWhole)) {
     if (const auto *Implementation = dyn_cast<ObjCImplDecl>(Each)) {
       for (const ObjCMethodDecl *Method : Implementation->methods())
         if (Method->hasBody())
           Out.push_back(Method);
     } else if (const auto *Linkage = dyn_cast<LinkageSpecDecl>(Each))
-      methodsDefinedIn(Linkage, Out);
+      methodsDefinedIn(Linkage, bWhole, Out);
   }
 }
 
@@ -320,6 +363,19 @@ static CEngineRun runEngineOnce(
           }
           return bAll;
         },
+        [&](flow::EAnnotation Annotation) {
+          bool bAll = true;
+          for (size_t i = 0; i < Rules.size(); ++i) {
+            if (flow::bodyRule(Rules[i]))
+              continue;
+            DeclaredOf[i] = DeclaredOf[i] ||
+                            llvm::any_of(Rules[i], [&](const flow::CRow &Row) {
+                              return Row.Annotation == Annotation;
+                            });
+            bAll = bAll && DeclaredOf[i];
+          }
+          return bAll;
+        },
         llvm::any_of(Rules, [](llvm::ArrayRef<flow::CRow> Rule) {
           return llvm::any_of(Rule, [](const flow::CRow &Row) {
             return Row.Annotation == flow::EAnnotation::ConstMember;
@@ -354,7 +410,8 @@ static CEngineRun runEngineOnce(
       }
     llvm::SmallVector<const Decl *, 8> Methods;
     if (Context.getLangOpts().ObjC)
-      methodsDefinedIn(Context.getTranslationUnitDecl(), Methods);
+      methodsDefinedIn(Context.getTranslationUnitDecl(), !madeHere(Context),
+                       Methods);
     for (const Decl *Each : Methods)
       if (!Each->isInvalidDecl() && !SM.isInSystemHeader(Each->getLocation()) &&
           llvm::any_of(flow::ruleAnnotations(Rules[i].front().Annotation),

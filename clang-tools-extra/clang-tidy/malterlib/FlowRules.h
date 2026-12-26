@@ -106,6 +106,9 @@ enum class EAnnotation : uint8_t {
   FreshStorage,
 };
 
+/// Gives \p Each every annotation there is.
+void forEachAnnotation(llvm::function_ref<void(EAnnotation)> Each);
+
 /// The cell of the table a row is in (CONTRACTS.md §2).
 enum class ECell : uint8_t {
   /// (1) What reading a declaration that carries it gives.

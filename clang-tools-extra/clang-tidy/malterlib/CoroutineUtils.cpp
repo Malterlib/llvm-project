@@ -12,12 +12,15 @@
 #include "AnnotationVerifier.h"
 #include "CastAwayConstClassifier.h"
 #include "CheckedAccess.h"
+#include "FlowEntry.h"
+#include "FlowRules.h"
 #include "HeldData.h"
 #include "MalterlibCheck.h"
 #include "NamingUtils.h"
 #include "OncePerTypeVisitor.h"
 #include "SourceOrder.h"
 #include "StorageModel.h"
+#include "TypeSummary.h"
 #include "UseClassifier.h"
 #include "ValueFlow.h"
 #include "clang/AST/ASTContext.h"
@@ -52,6 +55,7 @@
 #include "llvm/Bitstream/BitstreamWriter.h"
 #include "llvm/Support/Endian.h"
 #include "llvm/Support/SaveAndRestore.h"
+#include "llvm/Support/xxhash.h"
 #include <cstdlib>
 #include <functional>
 
@@ -240,24 +244,21 @@ static bool coroutineTraitsFor(QualType Result, ASTContext &Context) {
   const ClassTemplateDecl *ResultTemplate =
       Specialized ? Specialized->getSpecializedTemplate() : nullptr;
   // `std::coroutine_traits`, also in an inline namespace of `std`.
+  // (By name, which reads only what has it from a precompiled header; a lookup
+  // in a namespace finds what its redeclarations and inline namespaces have.)
   llvm::SmallVector<const ClassTemplateDecl *, 2> Traits;
-  TCRecursive<void(const DeclContext *, int)> Find = [&](const DeclContext *In,
-                                                         int Depth) {
-    if (Depth > 4)
-      return;
-    for (const Decl *Each : In->decls())
-      if (const auto *Template = dyn_cast<ClassTemplateDecl>(Each);
-          Template && Template->getIdentifier() &&
-          Template->getName() == "coroutine_traits")
-        Traits.push_back(Template->getCanonicalDecl());
-      else if (const auto *Inline = dyn_cast<NamespaceDecl>(Each);
-               Inline && Inline->isInline())
-        Find(Inline, Depth + 1);
-  };
-  for (const Decl *Each : Context.getTranslationUnitDecl()->decls())
+  llvm::SmallPtrSet<const DeclContext *, 2> Spaces;
+  for (const NamedDecl *Each :
+       snapshotOf(Context.getTranslationUnitDecl()->lookup(
+           &Context.Idents.get("std"))))
     if (const auto *Std = dyn_cast<NamespaceDecl>(Each);
-        Std && Std->getIdentifier() && Std->getName() == "std")
-      Find(Std, 0);
+        Std && Spaces.insert(Std->getPrimaryContext()).second)
+      for (const NamedDecl *Found :
+           snapshotOf(Std->lookup(&Context.Idents.get("coroutine_traits"))))
+        if (const auto *Template = dyn_cast<ClassTemplateDecl>(Found);
+            Template &&
+            !llvm::is_contained(Traits, Template->getCanonicalDecl()))
+          Traits.push_back(Template->getCanonicalDecl());
   auto Matches = [&](const TemplateArgument &First) {
     if (First.getKind() != TemplateArgument::Type)
       return false;
@@ -18138,7 +18139,60 @@ enum EOverridesRecord : unsigned {
   /// The IDs of the const data members (which carry the language's
   /// annotation, CONTRACTS.md §2.1).
   OverridesRecord_ConstMembers,
+  /// Three numbers: what the header was judged with (judgedWith), the rules
+  /// that something annotated is declared with (headerRules), and those that a
+  /// const data member is. Only of a header that was judged.
+  OverridesRecord_Rules,
+  /// Pairs of the IDs of the first declaration of a class that `begin`, `end`
+  /// or `f_GetIterator...` of a class gives, and of that class.
+  OverridesRecord_Iterators,
+  /// Of each polymorphic class: its ID, how many bases it has at any depth,
+  /// and the IDs of their first declarations.
+  OverridesRecord_Polymorphic,
+  /// The IDs of the function definitions, only of a header made to be
+  /// compared with (checkHeaderFacts).
+  OverridesRecord_Definitions,
 };
+
+/// The switch that compares what a precompiled header stores with a walk of the
+/// whole translation unit (checkHeaderFacts), of the header's compile and of
+/// those that use it.
+bool comparesHeaderFacts() {
+  static const bool s_bCompares =
+      std::getenv("MALTERLIB_TIDY_CHECK_HEADER_FACTS") != nullptr;
+  return s_bCompares;
+}
+
+/// A number of \p Checks and the vocabulary of this thread, by what is in its
+/// lists, the same in every compile that judges the same with the same options.
+uint64_t judgedKey(StringRef Checks) {
+  std::string Text = Checks.str();
+  Text += vocabulary().KeptConstParameters ? "\n1" : "\n0";
+  vocabulary().forEachList([&](StringRef Name, const CNameList &List) {
+    Text += "\n";
+    Text += Name;
+    Text += "=";
+    Text += List.joined();
+  });
+  return llvm::xxh3_64bits(Text);
+}
+
+/// The rules \p D is declared with, a bit each (headerRules).
+uint64_t rulesOf(const Decl *D) {
+  uint64_t Rules = 0;
+  flow::forEachAnnotation([&](flow::EAnnotation Annotation) {
+    if (flow::declaredWith(D, Annotation))
+      Rules |= uint64_t(1) << static_cast<unsigned>(Annotation);
+  });
+  return Rules;
+}
+
+/// Whether \p Class is a definition of a class whose objects a pointer to a
+/// base can point to.
+bool polymorphicDefinition(const CXXRecordDecl *Class) {
+  return Class->isThisDeclarationADefinition() &&
+         !Class->isDependentContext() && Class->isPolymorphic();
+}
 
 /// Whether \p D carries an annotation of this work.
 bool annotated(const Decl *D) {
@@ -18195,6 +18249,13 @@ void eachAnnotatedOrConst(const ASTContext &Context,
 
 class COverridesReader;
 
+/// The ASTs whose declarations this compile judged, with what (judgedKey),
+/// until they are written (setJudged).
+llvm::DenseMap<const ASTContext *, uint64_t> &judgedHeaders() {
+  static llvm::DenseMap<const ASTContext *, uint64_t> s_Judged;
+  return s_Judged;
+}
+
 /// The readers of the overrides of precompiled headers, by the AST they are
 /// read into, each while its reader exists.
 llvm::DenseMap<const ASTContext *, const COverridesReader *> &
@@ -18227,7 +18288,7 @@ public:
       if (Entry->Kind != llvm::BitstreamEntry::Record)
         break;
       Record.clear();
-      StringRef Blob;
+      StringRef Blob = {};
       llvm::Expected<unsigned> Code =
           Stream.readRecord(Entry->ID, Record, &Blob);
       if (!Code) {
@@ -18248,10 +18309,24 @@ public:
       } else if (*Code == OverridesRecord_ConstMembers) {
         ConstMembers = Blob;
         bConstMembersRead = true;
+      } else if (*Code == OverridesRecord_Rules && Record.size() == 3) {
+        JudgedWith = Record[0];
+        Rules = Record[1];
+        ConstMemberRules = Record[2];
+        bRules = true;
+      } else if (*Code == OverridesRecord_Iterators && Blob.size() % 8 == 0) {
+        Iterators = Blob;
+        bIterators = true;
+      } else if (*Code == OverridesRecord_Polymorphic) {
+        Polymorphic = Blob;
+        bPolymorphic = true;
+      } else if (*Code == OverridesRecord_Definitions) {
+        Definitions = Blob;
       }
     }
     bValid = bPairs && bContexts;
     bAnnotated = bValid && bAnnotatedRead && bConstMembersRead;
+    bFacts = bAnnotated && bRules && bIterators && bPolymorphic;
     overridesReaders()[Context] = this;
   }
 
@@ -18298,6 +18373,57 @@ public:
     return id(Blob, iEntry);
   }
 
+  /// Whether it stores what a compile that walks only its own declarations
+  /// asks of the header's, and the header was judged with what \p Judged tells
+  /// (judgedKey).
+  bool storesFacts(uint64_t Judged) const {
+    return bFacts && JudgedWith == Judged;
+  }
+  /// The rules its annotated declarations, and its const data members, are
+  /// declared with.
+  uint64_t rules(bool bConstMembers) const {
+    return bConstMembers ? Rules | ConstMemberRules : Rules;
+  }
+  /// The classes that give \p Iterator, by their IDs.
+  llvm::ArrayRef<GlobalDeclID> givers(GlobalDeclID Iterator) const {
+    if (!bGiversRead) {
+      bGiversRead = true;
+      for (size_t i = 0; i < Iterators.size() / 8; ++i)
+        Givers[id(Iterators, 2 * i)].push_back(id(Iterators, 2 * i + 1));
+    }
+    const auto Found = Givers.find(Iterator);
+    return Found == Givers.end() ? llvm::ArrayRef<GlobalDeclID>()
+                                 : llvm::ArrayRef(Found->second);
+  }
+  /// The polymorphic classes that have \p Base as a base at any depth.
+  llvm::ArrayRef<GlobalDeclID> derivedFrom(GlobalDeclID Base) const {
+    if (!bDerivedRead) {
+      bDerivedRead = true;
+      eachDerived([&](GlobalDeclID Class, GlobalDeclID Of) {
+        Derived[Of].push_back(Class);
+      });
+    }
+    const auto Found = Derived.find(Base);
+    return Found == Derived.end() ? llvm::ArrayRef<GlobalDeclID>()
+                                  : llvm::ArrayRef(Found->second);
+  }
+  /// Gives \p Each every polymorphic class with each of its bases.
+  void eachDerived(
+      llvm::function_ref<void(GlobalDeclID, GlobalDeclID)> Each) const {
+    const size_t nNumbers = Polymorphic.size() / 4;
+    for (size_t i = 0; i + 1 < nNumbers;) {
+      const GlobalDeclID Class = id(Polymorphic, i);
+      const size_t nBases =
+          llvm::support::endian::read32le(Polymorphic.data() + 4 * (i + 1));
+      for (size_t j = 0; j < nBases && i + 2 + j < nNumbers; ++j)
+        Each(Class, id(Polymorphic, i + 2 + j));
+      i += 2 + nBases;
+    }
+  }
+  /// The function definitions, of a header made to be compared with.
+  StringRef definitions() const { return Definitions; }
+  StringRef iterators() const { return Iterators; }
+
   ASTReader &Reader;
 
 private:
@@ -18307,8 +18433,25 @@ private:
   StringRef Contexts;
   StringRef Annotated;
   StringRef ConstMembers;
+  StringRef Iterators;
+  StringRef Polymorphic;
+  StringRef Definitions;
+  uint64_t JudgedWith = 0;
+  uint64_t Rules = 0;
+  uint64_t ConstMemberRules = 0;
   bool bValid = false;
   bool bAnnotated = false;
+  bool bFacts = false;
+  bool bRules = false;
+  bool bIterators = false;
+  bool bPolymorphic = false;
+  /// Iterators and Polymorphic by what is asked, read when first asked.
+  mutable bool bGiversRead = false;
+  mutable bool bDerivedRead = false;
+  mutable llvm::DenseMap<GlobalDeclID, llvm::SmallVector<GlobalDeclID, 1>>
+      Givers;
+  mutable llvm::DenseMap<GlobalDeclID, llvm::SmallVector<GlobalDeclID, 2>>
+      Derived;
 };
 
 /// Writes the overrides of a precompiled header, the walk of what it
@@ -18332,8 +18475,8 @@ public:
     bool bWritten = true;
     // The ID of a declaration this file writes, not one of those the reader
     // makes itself, like the translation unit.
-    auto Append = [&](llvm::SmallString<0> &To, const Decl *D) {
-      if (D->isFromASTFile() || !Writer.wasDeclEmitted(D)) {
+    auto Append = [&](llvm::SmallVectorImpl<char> &To, const Decl *D) {
+      if (D->isFromASTFile() || !Writer.isDeclWritten(D)) {
         bWritten = false;
         return false;
       }
@@ -18369,13 +18512,61 @@ public:
     // whole translation unit for them.
     llvm::SmallString<0> Annotated;
     llvm::SmallString<0> ConstMembers;
+    const auto Judged = judgedHeaders().find(&Context);
+    const bool bJudged = Judged != judgedHeaders().end();
+    uint64_t Rules[] = {bJudged ? Judged->second : 0, 0, 0};
     eachAnnotatedOrConst(Context, [&](const Decl *D) {
-      if (annotated(D))
+      if (annotated(D)) {
         Append(Annotated, D);
-      if (constMember(D))
+        if (bJudged)
+          Rules[1] |= rulesOf(D) | HeaderRuleAny;
+      }
+      if (constMember(D)) {
         Append(ConstMembers, D);
+        if (bJudged)
+          Rules[2] |= rulesOf(D) | HeaderRuleAny;
+      }
       return bWritten;
     });
+    const bool bAnnotatedWritten = bWritten;
+    // What the checks ask of its classes, wherever they are written: those the
+    // walk of the whole translation unit meets, but one that is written in
+    // nothing the file has, which no compile can name. Only of a header that
+    // was judged (setJudged): with any other a compile walks it all. Not
+    // written either, which a compile that uses the header tells, when one of
+    // them isn't this file's.
+    llvm::SmallString<0> Iterators;
+    llvm::SmallString<0> Polymorphic;
+    CWholeUnit Whole;
+    if (bJudged)
+      Whole = walkWholeUnit(const_cast<ASTContext &>(Context));
+    for (const CXXRecordDecl *Class : Whole.Classes) {
+      if (!Writer.isDeclWritten(Class))
+        continue;
+      flow::eachIteratorGiven(Class, [&](QualType Given) {
+        Append(Iterators, Given->getAsCXXRecordDecl()->getCanonicalDecl());
+        Append(Iterators, Class);
+      });
+      if (!polymorphicDefinition(Class))
+        continue;
+      llvm::SmallSetVector<const CXXRecordDecl *, 8> Bases;
+      allBasesOf(Class, Bases);
+      if (Bases.empty())
+        continue;
+      llvm::SmallString<64> Of;
+      for (const CXXRecordDecl *Base : Bases)
+        Append(Of, Base);
+      Append(Polymorphic, Class);
+      char Bytes[4];
+      llvm::support::endian::write32le(Bytes, Of.size() / 4);
+      Polymorphic.append(Bytes, Bytes + 4);
+      Polymorphic += Of;
+    }
+    llvm::SmallString<0> Definitions;
+    if (comparesHeaderFacts())
+      for (const FunctionDecl *Definition : Whole.Definitions)
+        if (Writer.isDeclWritten(Definition))
+          Append(Definitions, Definition);
     auto Abbreviation = std::make_shared<llvm::BitCodeAbbrev>();
     Abbreviation->Add(llvm::BitCodeAbbrevOp(llvm::BitCodeAbbrevOp::Fixed, 8));
     Abbreviation->Add(llvm::BitCodeAbbrevOp(llvm::BitCodeAbbrevOp::Blob));
@@ -18384,11 +18575,22 @@ public:
     Stream.EmitRecordWithBlob(Abbrev, PairsRecord, Pairs);
     uint64_t ContextsRecord[] = {OverridesRecord_Contexts};
     Stream.EmitRecordWithBlob(Abbrev, ContextsRecord, Contexts);
-    if (bWritten) {
+    if (bAnnotatedWritten) {
       uint64_t AnnotatedRecord[] = {OverridesRecord_Annotated};
       Stream.EmitRecordWithBlob(Abbrev, AnnotatedRecord, Annotated);
       uint64_t ConstMembersRecord[] = {OverridesRecord_ConstMembers};
       Stream.EmitRecordWithBlob(Abbrev, ConstMembersRecord, ConstMembers);
+    }
+    if (bWritten && bJudged) {
+      Stream.EmitRecord(OverridesRecord_Rules, Rules);
+      uint64_t IteratorsRecord[] = {OverridesRecord_Iterators};
+      Stream.EmitRecordWithBlob(Abbrev, IteratorsRecord, Iterators);
+      uint64_t PolymorphicRecord[] = {OverridesRecord_Polymorphic};
+      Stream.EmitRecordWithBlob(Abbrev, PolymorphicRecord, Polymorphic);
+      if (comparesHeaderFacts()) {
+        uint64_t DefinitionsRecord[] = {OverridesRecord_Definitions};
+        Stream.EmitRecordWithBlob(Abbrev, DefinitionsRecord, Definitions);
+      }
     }
   }
 
@@ -18403,7 +18605,7 @@ public:
   static char ID;
 
   ModuleFileExtensionMetadata getExtensionMetadata() const override {
-    return {"malterlib-overrides", 1, 1, ""};
+    return {"malterlib-overrides", 1, 3, ""};
   }
 
   std::unique_ptr<ModuleFileExtensionWriter>
@@ -18417,7 +18619,7 @@ public:
                         const llvm::BitstreamCursor &Stream) override {
     // One of another version is left unread: the compile walks the whole
     // translation unit.
-    if (Metadata.MajorVersion != 1 || Metadata.MinorVersion != 1)
+    if (Metadata.MajorVersion != 1 || Metadata.MinorVersion != 3)
       return nullptr;
     return std::make_unique<COverridesReader>(this, Reader, File, Stream);
   }
@@ -18627,6 +18829,15 @@ orderedOverriders(COverrideFacts &Facts, const CXXMethodDecl *Overridden) {
 }
 } // namespace
 
+void allBasesOf(const CXXRecordDecl *Class,
+                llvm::SmallSetVector<const CXXRecordDecl *, 8> &Bases) {
+  for (const CXXBaseSpecifier &Base : Class->bases())
+    if (const CXXRecordDecl *Of = Base.getType()->getAsCXXRecordDecl();
+        Of && Bases.insert(Of->getCanonicalDecl()) &&
+        Of->hasDefinition())
+      allBasesOf(Of->getDefinition(), Bases);
+}
+
 void eachAnnotatedOutsideScope(const ASTContext &Context, bool bConstMembers,
                                llvm::function_ref<bool(const Decl *)> Each) {
   const std::vector<Decl *> Scope = Context.getTraversalScope();
@@ -18651,6 +18862,249 @@ void eachAnnotatedOutsideScope(const ASTContext &Context, bool bConstMembers,
   eachAnnotatedOrConst(Context, [&](const Decl *D) {
     return !(annotated(D) || (bConstMembers && constMember(D))) || Each(D);
   });
+}
+
+void setJudged(const ASTContext &Context, std::optional<StringRef> Checks) {
+  if (Checks)
+    judgedHeaders()[&Context] = judgedKey(*Checks);
+  else
+    judgedHeaders().erase(&Context);
+}
+
+namespace {
+/// What the compile of an AST makes of what a precompiled header declares
+/// (setMadeHere), and what it judges it with (judgedKey).
+struct CMadeHere {
+  llvm::ArrayRef<const Decl *> Made;
+  uint64_t Judged = 0;
+};
+} // namespace
+
+static llvm::DenseMap<const ASTContext *, CMadeHere> &madeHereOf() {
+  static llvm::DenseMap<const ASTContext *, CMadeHere> s_Made;
+  return s_Made;
+}
+
+void setMadeHere(const ASTContext &Context,
+                 std::optional<llvm::ArrayRef<const Decl *>> Made,
+                 StringRef Checks) {
+  if (Made)
+    madeHereOf()[&Context] = {*Made, judgedKey(Checks)};
+  else
+    madeHereOf().erase(&Context);
+}
+
+/// The precompiled header of \p Context when it stores the facts the checks
+/// ask of it (madeHere), else null.
+static const COverridesReader *headerFacts(const ASTContext &Context) {
+  const auto Reader = overridesReaders().find(&Context);
+  const auto Made = madeHereOf().find(&Context);
+  return Reader != overridesReaders().end() && Made != madeHereOf().end() &&
+                 Reader->second->covers(Context) &&
+                 Reader->second->storesFacts(Made->second.Judged)
+             ? Reader->second
+             : nullptr;
+}
+
+std::optional<llvm::ArrayRef<const Decl *>>
+madeHere(const ASTContext &Context) {
+  if (!headerFacts(Context))
+    return std::nullopt;
+  return madeHereOf().lookup(&Context).Made;
+}
+
+llvm::SmallVector<const Decl *, 0> declaredHere(const DeclContext *In,
+                                                bool bWhole) {
+  llvm::SmallVector<const Decl *, 0> Declared;
+  if (bWhole)
+    llvm::append_range(Declared, In->decls());
+  else
+    for (const Decl *Each : In->noload_decls())
+      if (!Each->isFromASTFile())
+        Declared.push_back(Each);
+  return Declared;
+}
+
+std::optional<uint64_t> headerRules(const ASTContext &Context,
+                                    bool bConstMembers) {
+  const COverridesReader *Header = headerFacts(Context);
+  return Header ? std::optional(Header->rules(bConstMembers)) : std::nullopt;
+}
+
+/// The class of the header of \p Header with the ID \p ID.
+static const CXXRecordDecl *classAt(const COverridesReader &Header,
+                                    GlobalDeclID ID) {
+  const auto *Class =
+      dyn_cast_or_null<CXXRecordDecl>(Header.Reader.GetDecl(ID));
+  return Class ? Class->getDefinition() : nullptr;
+}
+
+void eachHeaderClassGiving(
+    const ASTContext &Context, const CXXRecordDecl *Iterator,
+    llvm::function_ref<void(const CXXRecordDecl *)> Each) {
+  const COverridesReader *Header = headerFacts(Context);
+  Iterator = Iterator ? Iterator->getCanonicalDecl() : nullptr;
+  if (!Header || !Iterator || !Iterator->isFromASTFile())
+    return;
+  for (const GlobalDeclID ID : Header->givers(Iterator->getGlobalID()))
+    if (const CXXRecordDecl *Class = classAt(*Header, ID))
+      Each(Class);
+}
+
+void eachHeaderClassDerivedFrom(
+    const ASTContext &Context, const CXXRecordDecl *Base,
+    llvm::function_ref<void(const CXXRecordDecl *)> Each) {
+  const COverridesReader *Header = headerFacts(Context);
+  Base = Base ? Base->getCanonicalDecl() : nullptr;
+  if (!Header || !Base || !Base->isFromASTFile())
+    return;
+  for (const GlobalDeclID ID : Header->derivedFrom(Base->getGlobalID()))
+    if (const CXXRecordDecl *Class = classAt(*Header, ID))
+      Each(Class);
+}
+
+void noteWholeUnitWalk(const ASTContext &Context, StringRef Walk) {
+  static const bool s_bCounts =
+      std::getenv("MALTERLIB_TIDY_COUNT_HEADER_WALKS") != nullptr;
+  if (s_bCounts && overridesReaders().contains(&Context))
+    llvm::errs() << "header walk: " << Walk << "\n";
+}
+
+void checkHeaderFacts(ASTContext &Context) {
+  if (!comparesHeaderFacts())
+    return;
+  const COverridesReader *Header = headerFacts(Context);
+  if (!Header)
+    return;
+  const SourceManager &SM = Context.getSourceManager();
+  auto Stop = [&](StringRef Fact, const NamedDecl *Of, StringRef What) {
+    std::string Name;
+    llvm::raw_string_ostream Stream(Name);
+    if (Of) {
+      Of->getNameForDiagnostic(Stream, Context.getPrintingPolicy(), true);
+      Stream << " at " << Of->getLocation().printToString(SM);
+    }
+    llvm::report_fatal_error(llvm::Twine("malterlib header facts: ") + Fact +
+                                 ": " + Name + " " + What,
+                             /*gen_crash_diag=*/false);
+  };
+  // What the compile made, before the walks below load the header.
+  const llvm::SmallVector<const FunctionDecl *, 0> Definitions =
+      definitionsOf(Context);
+  llvm::DenseSet<const CXXRecordDecl *> ClassesHere;
+  for (const CXXRecordDecl *Class : classesOf(Context))
+    ClassesHere.insert(Class);
+  // Whether \p Definition is the compile's, in a closure that the header has
+  // too, as another declaration of its class: one in a `requires` that both ask.
+  // The walk meets the operator of one of the two.
+  auto InSharedClosure = [](const FunctionDecl *Definition) {
+    if (Definition->isFromASTFile())
+      return false;
+    for (const DeclContext *In = Definition->getParent(); In;
+         In = In->getParent())
+      if (const auto *Class = dyn_cast<CXXRecordDecl>(In);
+          Class && Class->isLambda() &&
+          llvm::any_of(Class->redecls(), [](const TagDecl *Each) {
+            return Each->isFromASTFile();
+          }))
+        return true;
+    return false;
+  };
+  // The definitions: the header's with the compile's are those of the walk of
+  // the whole translation unit.
+  llvm::DenseSet<const Decl *> Known(Definitions.begin(), Definitions.end());
+  const size_t nHere = Known.size();
+  for (size_t i = 0; i < Header->definitions().size() / 4; ++i)
+    Known.insert(
+        Header->Reader.GetDecl(Header->storedID(Header->definitions(), i)));
+  size_t nWalked = 0;
+  if (Header->definitions().empty())
+    Stop("definitions", nullptr,
+         "not stored: build the header with the switch too");
+  const CWholeUnit Whole = walkWholeUnit(Context);
+  llvm::DenseSet<const Decl *> Walked;
+  for (const FunctionDecl *Definition : Whole.Definitions) {
+    Walked.insert(Definition);
+    ++nWalked;
+    if (!Known.contains(Definition) && !InSharedClosure(Definition))
+      Stop("definitions", Definition,
+           "is neither the header's nor made by the compile");
+  }
+  for (const FunctionDecl *Definition : Definitions)
+    if (!Walked.contains(Definition) && !InSharedClosure(Definition))
+      Stop("definitions", Definition,
+           "made by the compile, isn't met by the walk");
+  // The rules.
+  uint64_t OfHeader = 0, OfConstMembers = 0;
+  eachAnnotatedOrConst(Context, [&](const Decl *D) {
+    if (!D->isFromASTFile())
+      return true;
+    if (annotated(D))
+      OfHeader |= rulesOf(D) | HeaderRuleAny;
+    if (constMember(D))
+      OfConstMembers |= rulesOf(D) | HeaderRuleAny;
+    return true;
+  });
+  if (OfHeader != Header->rules(false) ||
+      (OfHeader | OfConstMembers) != Header->rules(true))
+    Stop("rules", nullptr, "differ from those of the header's declarations");
+  // The classes: those that give an iterator, and those derived from another.
+  size_t nGivers = 0, nDerived = 0;
+  // (A function of a class of the header whose result only its body tells,
+  // which the compile instantiates: asked of the compile's.)
+  llvm::DenseSet<const CXXRecordDecl *> MembersHere;
+  for (const Decl *Each : *madeHere(Context))
+    if (const auto *Method = dyn_cast<CXXMethodDecl>(Each))
+      MembersHere.insert(Method->getParent());
+  for (const CXXRecordDecl *Class : Whole.Classes) {
+    if (ClassesHere.contains(Class))
+      continue;
+    flow::eachIteratorGiven(Class, [&](QualType Given) {
+      ++nGivers;
+      bool bFound = MembersHere.contains(Class);
+      eachHeaderClassGiving(
+          Context, Given->getAsCXXRecordDecl(),
+          [&](const CXXRecordDecl *Each) { bFound |= Each == Class; });
+      if (!bFound)
+        Stop("iterators", Class, "gives one that the header doesn't tell");
+    });
+    if (!polymorphicDefinition(Class))
+      continue;
+    llvm::SmallSetVector<const CXXRecordDecl *, 8> Bases;
+    allBasesOf(Class, Bases);
+    for (const CXXRecordDecl *Base : Bases) {
+      ++nDerived;
+      bool bFound = false;
+      eachHeaderClassDerivedFrom(Context, Base, [&](const CXXRecordDecl *Each) {
+        bFound |= Each == Class;
+      });
+      if (!bFound)
+        Stop("derived classes", Class,
+             "has a base that the header doesn't tell");
+    }
+  }
+  // And nothing else: each class the header tells is one the walk meets.
+  llvm::DenseSet<const Decl *> Classes(Whole.Classes.begin(),
+                                       Whole.Classes.end());
+  for (size_t i = 0; i < Header->iterators().size() / 8; ++i)
+    if (const auto *Class = cast_or_null<CXXRecordDecl>(Header->Reader.GetDecl(
+            Header->storedID(Header->iterators(), 2 * i + 1)));
+        !Classes.contains(Class))
+      Stop("iterators", Class, "isn't met by the walk");
+  Header->eachDerived([&](GlobalDeclID ID, GlobalDeclID BaseID) {
+    const auto *Class = cast_or_null<CXXRecordDecl>(Header->Reader.GetDecl(ID));
+    const auto *Base =
+        cast_or_null<CXXRecordDecl>(Header->Reader.GetDecl(BaseID));
+    if (!Classes.contains(Class) || !polymorphicDefinition(Class))
+      Stop("derived classes", Class, "isn't one that the walk meets");
+    if (!Base || !Class->isDerivedFrom(Base))
+      Stop("derived classes", Class, "hasn't a base that the header tells");
+  });
+  llvm::errs() << "header facts: " << nWalked << " definitions, " << nHere
+               << " of them the compile's, " << nGivers << " iterators given, "
+               << nDerived
+               << " derived classes, the same as the walk of the translation "
+                  "unit\n";
 }
 
 llvm::SmallVector<const CXXMethodDecl *, 4>

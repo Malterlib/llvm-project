@@ -9,6 +9,7 @@
 #include "NamingUtils.h"
 #include "ASTSnapshot.h"
 #include "CheckedAccess.h"
+#include "CoroutineUtils.h"
 #include "LibraryFunctions.h"
 #include "OncePerTypeVisitor.h"
 #include "Summaries.h"
@@ -1620,6 +1621,7 @@ static CTemplateUses &templateUses(ASTContext &Context) {
   CTemplateUses &Uses = astCache<CTemplateUses>(Context);
   if (!Uses.Collected) {
     Uses.Collected = true;
+    noteWholeUnitWalk(Context, "template uses");
     CTemplateUseCollector Collector(Uses);
     for (Decl *Declared : Context.getTranslationUnitDecl()->decls())
       Collector.TraverseDecl(Declared);
