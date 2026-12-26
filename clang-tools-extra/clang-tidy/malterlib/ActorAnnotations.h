@@ -1024,9 +1024,10 @@ const FunctionDecl *calleeThroughPointer(const CallExpr *Call,
 /// through the functions it calls, like a `f_StopWrapper()` that calls
 /// `f_StopApp()`. Not in the branch an `if constexpr` discards. With
 /// \p ThisForeign, `this` in \p S is another object than the own, like in
-/// the destructor of what is destroyed.
+/// the destructor of what is destroyed. Without \p bFollowsCallees only what
+/// \p S itself does and the declarations of what it calls tell.
 unsigned startedPhases(const Stmt *S, const ASTContext &Context,
-                       bool ThisForeign = false);
+                       bool ThisForeign = false, bool bFollowsCallees = true);
 
 /// The phases that destroying an object of \p Record starts or runs, like
 /// `startedPhases` of its destructor's body, also of the destructors of its

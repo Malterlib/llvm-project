@@ -1334,28 +1334,18 @@ public:
     }
     return true;
   }
-  // A view of a slot formed in a template argument is given to the template:
-  // its body, where it is verified (as each instantiation), judges what it
-  // does with it; of a template whose body isn't verified here (written in a
-  // system header, or not seen) nothing does, so the view leaves where the
-  // specialization is named (a view given to a parameter that isn't const).
+  // A view of a slot formed in a template argument is given to the template (a
+  // view given to a parameter that isn't const): it leaves where the
+  // specialization of a function is named, whose body is another function's. Of
+  // a class or a variable that isn't written in a system header its definition,
+  // which each unit that uses it has, judges what it does with it.
   // By the specialization's own arguments, however they are written: a
   // template's parameter given on (`fg_System<t_pSlot>()`) is found where its
   // instantiation names the other.
   bool unverifiedBody(const Decl *Specialization) const {
     const SourceManager &SM = Context.getSourceManager();
     const Decl *Defined = Specialization;
-    if (const auto *Function = dyn_cast<FunctionDecl>(Specialization)) {
-      const FunctionDecl *Definition = Function->getDefinition();
-      // (One not instantiated yet: its pattern's.)
-      if (!Definition)
-        if (const FunctionDecl *Pattern =
-                Function->getTemplateInstantiationPattern())
-          Definition = Pattern->getDefinition();
-      if (!Definition)
-        return true;
-      Defined = Definition;
-    } else if (const auto *Class = dyn_cast<CXXRecordDecl>(Specialization))
+    if (const auto *Class = dyn_cast<CXXRecordDecl>(Specialization))
       if (const CXXRecordDecl *Definition = Class->getDefinition())
         Defined = Definition;
     return SM.isInSystemHeader(SM.getExpansionLoc(Defined->getLocation()));
@@ -1397,14 +1387,13 @@ public:
                      llvm::ArrayRef<TemplateArgumentLoc> Written,
                      const Expr *E) {
     const TemplateArgumentList *Own = Function->getTemplateSpecializationArgs();
-    // (Of a member function whose body isn't seen, of a class that is
-    // verified: what the class is given.)
+    // (Of a member function of a class that is verified: what the class is
+    // given.)
     const auto *Method = dyn_cast<CXXMethodDecl>(Function);
     const auto *Class = Method ? dyn_cast<ClassTemplateSpecializationDecl>(
                                      Method->getParent())
                                : nullptr;
-    if ((!Own && !Class) || Function->isTemplated() ||
-        !unverifiedBody(Function))
+    if ((!Own && !Class) || Function->isTemplated())
       return;
     givenToTemplate(Own, Written, E, E->getBeginLoc());
     if (Class && !Function->isImplicit() && !Function->isDefaulted() &&

@@ -115,7 +115,7 @@ const Expr *initializerOf(const CXXCtorInitializer *Initializer) {
   return Init && !Init->getType().isNull() ? Init : nullptr;
 }
 
-static bool runsNothing(const Expr *E);
+static bool runsNothing(const Expr *E, bool bReadsConstructors = false);
 
 bool isEvaluable(const Expr *E) {
   return E && !E->isValueDependent() && !E->containsErrors();
@@ -138,13 +138,23 @@ std::optional<llvm::APSInt> integerConstantExprOf(const Expr *E,
   return E->getIntegerConstantExpr(Context);
 }
 
-std::optional<APValue> foldedValueOf(const Expr *E, const ASTContext &Context) {
-  if (!isEvaluable(E) || !runsNothing(E))
+static std::optional<APValue>
+foldedValue(const Expr *E, const ASTContext &Context, bool bReadsConstructors) {
+  if (!isEvaluable(E) || !runsNothing(E, bReadsConstructors))
     return std::nullopt;
   Expr::EvalResult Result;
   if (!E->EvaluateAsRValue(Result, Context) || Result.HasSideEffects)
     return std::nullopt;
   return Result.Val;
+}
+
+std::optional<APValue> foldedValueOf(const Expr *E, const ASTContext &Context) {
+  return foldedValue(E, Context, /*bReadsConstructors=*/false);
+}
+
+std::optional<APValue> foldedObjectOf(const Expr *E,
+                                      const ASTContext &Context) {
+  return foldedValue(E, Context, /*bReadsConstructors=*/true);
 }
 
 Expr::NullPointerConstantKind
@@ -290,6 +300,8 @@ namespace {
 /// same way, `CA1(CA0 = CA0(), CA0 = CA0())`, is met once for each way to it,
 /// a number of times that doubles with each level.
 struct CRunsNothing {
+  /// Whether the bodies of constexpr constructors are read (foldedObjectOf).
+  bool bReadsConstructors = false;
   llvm::DenseMap<std::tuple<const Expr *, const CXXConstructorDecl *, unsigned>,
                  bool>
       Shared;
@@ -309,7 +321,7 @@ static bool runsNothing(const Expr *E, const CXXConstructorDecl *Within,
 static bool constructsWithNothingToRun(const CXXConstructorDecl *Constructor,
                                        unsigned Depth, CRunsNothing &Told) {
   const FunctionDecl *Defined = nullptr;
-  if (Depth >= 8 || !Constructor->isConstexpr() ||
+  if (!Told.bReadsConstructors || Depth >= 8 || !Constructor->isConstexpr() ||
       !Constructor->isDefined(Defined))
     return false;
   // Each constructor once at each depth (CRunsNothing); one that is being
@@ -338,7 +350,8 @@ static bool constructsWithNothingToRun(const CXXConstructorDecl *Constructor,
 /// them, type traits, `sizeof`, the value of a template argument, a concept-id
 /// or requires expression clang decided, a constant clang stored the value
 /// of, also named, an enumerator or `c_Value` of `constexpr int c_Value = 1`,
-/// a construction that runs nothing but what its arguments run
+/// a construction by a trivial constructor, or, where the bodies of
+/// constructors are read, by one that runs nothing but what its arguments run
 /// (constructsWithNothingToRun), `CInt(1)`, and an aggregate of such. Not a
 /// call, also of an operator or a conversion a class declares, another
 /// construction nor another variable, whose evaluation can run any constexpr
@@ -497,8 +510,9 @@ static bool runsNothing(const Expr *E, const CXXConstructorDecl *Within,
   llvm_unreachable("a statement of a kind clang doesn't have");
 }
 
-static bool runsNothing(const Expr *E) {
+static bool runsNothing(const Expr *E, bool bReadsConstructors) {
   CRunsNothing Told;
+  Told.bReadsConstructors = bReadsConstructors;
   return runsNothing(E, nullptr, 0, Told);
 }
 

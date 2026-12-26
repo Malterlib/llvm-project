@@ -17,6 +17,7 @@
 #include "CoroutineUtils.h"
 #include "EndReads.h"
 #include "FlowEntry.h"
+#include "FlowLowering.h"
 #include "LocalEntries.h"
 #include "LocalHolder.h"
 #include "UseClassifier.h"
@@ -612,8 +613,9 @@ void ActorPhaseCheck::registerMatchers(MatchFinder *Finder) {
   // member, `const_cast<bool &>(f_Status())`, also by a C-style cast,
   // `(bool &)f_Status()`.
   Finder->addMatcher(
-      explicitCastExpr(anyOf(cxxConstCastExpr(), cStyleCastExpr()),
-                       unless(isInUnevaluatedContext()))
+      explicitCastExpr(
+          anyOf(cxxConstCastExpr(), cStyleCastExpr(), cxxFunctionalCastExpr()),
+          unless(isInUnevaluatedContext()))
           .bind("constCast"),
       this);
   // A static flag, named without an object, also through its definition
@@ -757,15 +759,229 @@ void ActorPhaseCheck::registerMatchers(MatchFinder *Finder) {
                      this);
 }
 
-/// Where a pointer that the call \p Call gives back, the address of what it
-/// is given as \p Child, `T const *fg_Pointer(T const &_Value) { return
-/// &_Value; }`, can change it: the call, when it points to what isn't const,
-/// or where the const is cast away, `const_cast<bool *>(fg_Pointer(Flag))`.
-/// Null when it can't.
-static const Expr *mutableAddressOf(const CallExpr *Call, const Expr *Child,
-                                    ASTContext &Context) {
-  if (!Call->getType()->isPointerType() ||
-      !llvm::is_contained(returnedArguments(Call, /*Addressed=*/true), Child))
+/// Whether \p Call gives a part of the object it is called on, or of an
+/// argument, by the declaration of its callee.
+static bool declaredToGivePart(const CallExpr *Call) {
+  const FunctionDecl *Callee = Call->getDirectCallee();
+  if (!Callee)
+    return false;
+  if (returnsPartOfObject(Callee))
+    return true;
+  for (unsigned i = 0; i < Callee->getNumParams(); ++i)
+    if (returnsPartOfParameter(Callee, i))
+      return true;
+  return false;
+}
+
+static bool derivesFrom(const CXXRecordDecl *Class, const CXXRecordDecl *Base);
+static DynTypedNode parentOf(const Expr *E, ASTContext &Context,
+                             const Expr *&Child);
+
+namespace {
+/// The flags of phases that an object of a class holds: in it, in its bases and
+/// in the members it holds by value; the first of each type, and the first of
+/// all.
+struct CHeldFlags {
+  const FieldDecl *First = nullptr;
+  llvm::SmallDenseMap<const Type *, const FieldDecl *, 2> ByType;
+
+  void add(const FieldDecl *Flag, const Type *Of) {
+    if (!First)
+      First = Flag;
+    ByType.try_emplace(Of, Flag);
+  }
+};
+
+/// What each class holds (heldFlags), by its canonical declaration: asked of a
+/// complete class after the translation unit is parsed, when no class changes
+/// any more.
+struct CClassFlags {
+  llvm::DenseMap<const CXXRecordDecl *, std::unique_ptr<CHeldFlags>> Of;
+};
+} // namespace
+
+/// The canonical type of what \p Type is an array of, or of it, unqualified.
+static const Type *unqualifiedElement(QualType Type, ASTContext &Context) {
+  return Context.getBaseElementType(Type)
+      .getCanonicalType()
+      .getUnqualifiedType()
+      .getTypePtr();
+}
+
+static const CHeldFlags &heldFlags(const CXXRecordDecl *Record,
+                                   ASTContext &Context) {
+  static const CHeldFlags None;
+  if (!Record || !Record->hasDefinition())
+    return None;
+  Record = Record->getDefinition();
+  auto &Of = astCache<CClassFlags>(Context).Of;
+  const CXXRecordDecl *Key = Record->getCanonicalDecl();
+  if (const auto It = Of.find(Key); It != Of.end())
+    return *It->second;
+  if (stackNearlyExhausted()) {
+    const CHeldFlags *Found = nullptr;
+    withStack([&] { Found = &heldFlags(Record, Context); });
+    return *Found;
+  }
+  auto Held = std::make_unique<CHeldFlags>();
+  auto Within = [&](QualType Type) {
+    const CHeldFlags &Inner = heldFlags(
+        Context.getBaseElementType(Type)->getAsCXXRecordDecl(), Context);
+    if (!Inner.First)
+      return;
+    if (!Held->First)
+      Held->First = Inner.First;
+    for (const auto &[Type, Flag] : Inner.ByType)
+      Held->ByType.try_emplace(Type, Flag);
+  };
+  for (const FieldDecl *Field : Record->fields()) {
+    if (annotatedPhases(Field, AnnotationActorPhaseFlag))
+      Held->add(Field, unqualifiedElement(Field->getType(), Context));
+    Within(Field->getType());
+  }
+  for (const CXXBaseSpecifier &Base : Record->bases())
+    Within(Base.getType());
+  return *(Of[Key] = std::move(Held));
+}
+
+/// The flag of a phase that what \p Call is declared to give a part of
+/// (declaredToGivePart, or the member \p Named) can be: any in the object and
+/// in each argument declared so, by the types they are declared with and those
+/// they are given with, whatever the type of the result is, as a part that
+/// isn't named can be read as anything; one of the type of the result first.
+/// Null when there is none.
+static const ValueDecl *flagInPartGiven(const CallExpr *Call,
+                                        const FieldDecl *Named,
+                                        ASTContext &Context) {
+  const FunctionDecl *Callee = Call->getDirectCallee();
+  const QualType Result = Callee->getReturnType();
+  // (What gives neither can't have its const cast away.)
+  if (!Result->isPointerType() && !Result->isReferenceType())
+    return nullptr;
+  auto In = [&](QualType Object) -> const ValueDecl * {
+    if (Object.isNull())
+      return nullptr;
+    if (Object->isPointerType() || Object->isReferenceType())
+      Object = Object->getPointeeType();
+    const CHeldFlags &Held = heldFlags(
+        Context.getBaseElementType(Object)->getAsCXXRecordDecl(), Context);
+    const auto It =
+        Held.ByType.find(unqualifiedElement(Result->getPointeeType(), Context));
+    return It != Held.ByType.end() ? It->second : Held.First;
+  };
+  if (Named)
+    return In(Named->getType());
+  if (const CMemberCall Member = memberCallOf(Call);
+      Member && returnsPartOfObject(Callee)) {
+    const Expr *Object = Member->getImplicitObjectArgument();
+    if (const ValueDecl *Flag =
+            In(Object ? Object->IgnoreParenImpCasts()->getType() : QualType()))
+      return Flag;
+    if (const ValueDecl *Flag = In(Context.getCanonicalTagType(
+            cast<CXXMethodDecl>(Callee)->getParent())))
+      return Flag;
+  }
+  const unsigned Offset =
+      isa<CXXOperatorCallExpr>(Call) && isa<CXXMethodDecl>(Callee) &&
+              cast<CXXMethodDecl>(Callee)->isImplicitObjectMemberFunction()
+          ? 1
+          : 0;
+  for (unsigned i = 0;
+       i < Callee->getNumParams() && i + Offset < Call->getNumArgs(); ++i) {
+    if (!returnsPartOfParameter(Callee, i))
+      continue;
+    const Expr *Argument = Call->getArg(i + Offset)->IgnoreParenImpCasts();
+    // The flag itself, given by its address.
+    if (const auto *Address = dyn_cast<UnaryOperator>(Argument);
+        Address && Address->getOpcode() == UO_AddrOf) {
+      const Expr *Of = Address->getSubExpr()->IgnoreParenImpCasts();
+      const ValueDecl *Given = nullptr;
+      if (const auto *Member = dyn_cast<MemberExpr>(Of))
+        Given = Member->getMemberDecl();
+      else if (const auto *Ref = dyn_cast<DeclRefExpr>(Of))
+        Given = Ref->getDecl();
+      if (Given && annotatedPhases(Given, AnnotationActorPhaseFlag))
+        return Given;
+    }
+    if (const ValueDecl *Flag = In(Argument->getType()))
+      return Flag;
+    if (const ValueDecl *Flag = In(Callee->getParamDecl(i)->getType()))
+      return Flag;
+  }
+  return nullptr;
+}
+
+/// What is used of what \p Cast, a reference or a pointer that can change it,
+/// designates: through casts, a dereference or an element, the expression that
+/// is used, an lvalue, or a pointer that a member function is called through;
+/// with \p bKept, a pointer that is kept, given or returned as one that can
+/// change it. Null where it is only compared, tested, dropped or converted to
+/// const.
+/// A member that is named on the way isn't what is given: null too.
+static const Expr *usedThrough(const Expr *Cast, bool &bKept,
+                               ASTContext &Context) {
+  const Expr *At = Cast;
+  DynTypedNode Node = DynTypedNode::create(*Cast);
+  for (int Depth = 0; Depth < 256; ++Depth) {
+    const auto Parents = instantiatedParents(Node, Context);
+    if (Parents.empty())
+      return At;
+    Node = Parents[0];
+    if (Node.get<ParenExpr>() || Node.get<ExprWithCleanups>() ||
+        Node.get<MaterializeTemporaryExpr>())
+      continue;
+    const bool bPointer = !At->isGLValue();
+    if (const auto *Member = Node.get<MemberExpr>()) {
+      // (A flag that is named is judged there.)
+      return isa<FieldDecl>(Member->getMemberDecl()) ? nullptr : At;
+    }
+    if (const auto *Other = Node.get<CastExpr>()) {
+      const QualType Type = Other->getType();
+      // (What a reference is cast to, or read as, is what its use is judged
+      // by.)
+      if (!bPointer && Other->getCastKind() != CK_ArrayToPointerDecay)
+        if (!isa<ExplicitCastExpr>(Other) || !Other->isGLValue())
+          return At;
+      if (Other->isGLValue()
+              ? Type.isConstQualified()
+              : Type->isBooleanType() || Type->isVoidType() ||
+                    (Type->isPointerType() && pointsToConst(Type)))
+        return nullptr;
+      if (!Other->isGLValue() && !Type->isPointerType()) {
+        bKept = true;
+        return At;
+      }
+      At = Other;
+      continue;
+    }
+    if (!bPointer)
+      return At;
+    if (const auto *Element = Node.get<ArraySubscriptExpr>()) {
+      At = Element;
+      continue;
+    }
+    if (const auto *Unary = Node.get<UnaryOperator>();
+        Unary && Unary->getOpcode() == UO_Deref) {
+      At = Unary;
+      continue;
+    }
+    if (const auto *Binary = Node.get<BinaryOperator>();
+        Binary && Binary->isComparisonOp())
+      return nullptr;
+    if (Node.get<CompoundStmt>())
+      return nullptr;
+    bKept = true;
+    return At;
+  }
+  return At;
+}
+
+/// Where a pointer that the call \p Call gives back to what it is given,
+/// `T const *fg_Pointer(DMibReturnsPart() T const &_Value)`, can change it: the
+/// call, when it points to what isn't const, or where the const is cast away,
+/// `const_cast<bool *>(fg_Pointer(Flag))`. Null when it can't.
+static const Expr *mutableAddressOf(const CallExpr *Call, ASTContext &Context) {
+  if (!Call->getType()->isPointerType())
     return nullptr;
   if (!pointsToConst(Call->getType()))
     return Call;
@@ -2575,8 +2791,9 @@ void ActorPhaseCheck::check(const MatchFinder::MatchResult &Result) {
       return;
     }
   if (const auto *Cast = Result.Nodes.getNodeAs<ExplicitCastExpr>("constCast")) {
-    // A C-style cast that casts const away, to a reference or pointer.
-    if (isa<CStyleCastExpr>(Cast)) {
+    // A C-style cast, or one written as a call, that casts const away, to a
+    // reference or pointer.
+    if (!isa<CXXConstCastExpr>(Cast)) {
       const QualType To = Cast->getTypeAsWritten();
       const QualType From = Cast->getSubExpr()->IgnoreParenImpCasts()->getType();
       auto Pointee = [](QualType Type) {
@@ -2587,10 +2804,11 @@ void ActorPhaseCheck::check(const MatchFinder::MatchResult &Result) {
           !Pointee(From).isConstQualified() || Pointee(To).isConstQualified())
         return;
     }
-    // A getter whose body can be seen, which returns only a member of its
-    // object, `bool const &f_Status() const { return m_bStopping; }`, also
-    // through a local reference to what it gives, `auto const &Alias =
-    // f_Items();`.
+    // A getter declared to give a member of its object,
+    // `DMibReturnsPart(m_bStopping) bool const &f_Status() const`, or one
+    // that isn't declared to give a part whose body can be seen and returns
+    // only a member, also through a local reference to what it gives, `auto
+    // const &Alias = f_Items();`.
     // Also what a pointer it gives points to, `*f_Items()`, and a local
     // pointer to it, `auto pItems = f_Items();`, what it holds there.
     const Expr *Source = Cast->getSubExpr()->IgnoreParenImpCasts();
@@ -2598,6 +2816,13 @@ void ActorPhaseCheck::check(const MatchFinder::MatchResult &Result) {
       if (const auto *Deref = dyn_cast<UnaryOperator>(Source);
           Deref && Deref->getOpcode() == UO_Deref) {
         Source = Deref->getSubExpr()->IgnoreParenImpCasts();
+        continue;
+      }
+      // Cast to another type first, `const_cast<bool *>(static_cast<bool const
+      // *>(f_Get()))`.
+      if (const auto *Other = dyn_cast<ExplicitCastExpr>(Source);
+          Other && (Other->isGLValue() || Other->getType()->isPointerType())) {
+        Source = Other->getSubExpr()->IgnoreParenImpCasts();
         continue;
       }
       const auto *Ref = dyn_cast<DeclRefExpr>(Source);
@@ -2614,13 +2839,25 @@ void ActorPhaseCheck::check(const MatchFinder::MatchResult &Result) {
       Source = Value->IgnoreParenImpCasts();
     }
     const CMemberCall Getter = memberCallOf(Source);
+    const FieldDecl *Field =
+        Getter ? returnsPartMember(Getter->getMethodDecl()) : nullptr;
+    // What is declared to give a part, but not which, of its object or of what
+    // it is given, can give each flag in it; also in a member named,
+    // `DMibReturnsPart(m_State)`.
+    const ValueDecl *Flag = Field;
+    if (const auto *Call = dyn_cast<CallExpr>(Source);
+        Call && (Field ? !annotatedPhases(Field, AnnotationActorPhaseFlag)
+                       : declaredToGivePart(Call))) {
+      Flag = flagInPartGiven(Call, Field, Context);
+      if (!Flag)
+        return;
+    }
     // Of the body that runs (calledDefinition).
     const FunctionDecl *Definition =
-        Getter ? calledDefinition(Getter) : nullptr;
+        Getter && !Flag ? calledDefinition(Getter) : nullptr;
     const Stmt *Body = Definition ? Definition->getBody() : nullptr;
     // Each of its returns, also through a local reference to the member,
     // `bool const &Alias = m_bStopping; return Alias;`, gives the same one.
-    const FieldDecl *Field = nullptr;
     bool Other = false;
     TCRecursive<void(const Stmt *)> Returns = [&](const Stmt *S) {
       if (!S || Other || isa<LambdaExpr>(S))
@@ -2657,18 +2894,24 @@ void ActorPhaseCheck::check(const MatchFinder::MatchResult &Result) {
         Returns(Child);
     };
     Returns(Body);
-    if (!Field || Other)
+    if (!Flag)
+      Flag = Other ? nullptr : Field;
+    if (!Flag || !annotatedPhases(Flag, AnnotationActorPhaseFlag))
       return;
     // What is done through the cast is done with the member of the object
     // the getter is called on.
-    const Expr *Through = Cast;
-    if (Cast->getType()->isPointerType())
-      if (const auto *Deref = parentOf(Cast, Context, Through)
-                                  .get<UnaryOperator>();
-          Deref && Deref->getOpcode() == UO_Deref)
-        Through = Deref;
-    if (annotatedPhases(Field, AnnotationActorPhaseFlag))
-      checkFlagUse(Through, Field, Context);
+    bool bKept = false;
+    const Expr *Through = usedThrough(Cast, bKept, Context);
+    if (!Through)
+      return;
+    // A pointer kept or given that can change it, like its address cast so.
+    if (bKept)
+      diag(Cast->getBeginLoc(),
+           "%0 is the flag of a phase, which is only ever set to true, so "
+           "that what runs in the phase can rely on it staying set")
+          << Flag;
+    else
+      checkFlagUse(Through, Flag, Context);
     return;
   }
   if (const auto *Ref = Result.Nodes.getNodeAs<DeclRefExpr>("fieldRef")) {
@@ -4964,20 +5207,15 @@ void ActorPhaseCheck::checkFlagUse(const Expr *Use, const ValueDecl *Flag,
     if (Binary->getOpcode() == BO_OrAssign &&
         Binary->getLHS()->getType()->isBooleanType())
       SetsTrue = true;
-    // Whether what \p S calls can set the flag before it is written back: a
-    // function whose body can't be seen, or one whose body names the flag
-    // other than to read its value, `return mp_bDestroyed || ...`, also
-    // through what it calls in turn, each once.
+    // Whether what \p S calls can set the flag before it is written back: every
+    // function that is written can, as no declaration says that it doesn't. A
+    // closure written in this body, and what the compiler makes, are followed,
+    // each once: they can by a use of the flag other than to read its value.
     // Also what constructs, `Set{this}`, and destroys temporaries, and the
     // default arguments it evaluates. A virtual function that isn't final can
     // be overridden by one that does.
     llvm::SmallPtrSet<const FunctionDecl *, 8> Followed;
     llvm::DenseMap<const Expr *, bool> Defaults;
-    // Whether the body of a member function, called on a local object of its
-    // own, writes the flag other than through `this`, each once; one that is
-    // reached again while its body is being walked, `Other.f_Check(_n - 1)`
-    // in `f_Check`, adds nothing to what that walk finds.
-    llvm::DenseMap<const FunctionDecl *, bool> LocalMembers;
     TCRecursive<bool(const Stmt *)> MayWriteFlag;
     auto Follow = [&](const FunctionDecl *Callee) {
       if (!Callee)
@@ -4990,6 +5228,11 @@ void ActorPhaseCheck::checkFlagUse(const Expr *Use, const ValueDecl *Flag,
         return true;
       const FunctionDecl *Definition = Callee->getDefinition();
       if (!Definition || !Definition->getBody())
+        return true;
+      if (isLambdaFunction(Callee)
+              ? flow::outermostDefinition(Definition) !=
+                    flow::outermostDefinition(bodyFunctionOf(Binary, Context))
+              : Callee->isUserProvided())
         return true;
       if (Followed.size() >= 64)
         return true;
@@ -5028,46 +5271,6 @@ void ActorPhaseCheck::checkFlagUse(const Expr *Use, const ValueDecl *Flag,
       if (const auto *Member = dyn_cast<MemberExpr>(S);
           Member && Member->getMemberDecl() == Flag)
         return true;
-      // A member function of a local object of its own, `Other.f_Stop()` of
-      // `CState Other = mp_State;`, sets the flag of that object through
-      // `this`, which isn't the one assigned.
-      if (const CMemberCall Member = memberCallOf(S)) {
-        const auto *Object = dyn_cast_or_null<DeclRefExpr>(
-            Member->getImplicitObjectArgument()
-                ? Member->getImplicitObjectArgument()->IgnoreParenImpCasts()
-                : nullptr);
-        const auto *Local =
-            Object ? dyn_cast<VarDecl>(Object->getDecl()) : nullptr;
-        const FunctionDecl *Definition =
-            Member->getMethodDecl() ? Member->getMethodDecl()->getDefinition()
-                                    : nullptr;
-        if (Local && Local->hasLocalStorage() && !isa<ParmVarDecl>(Local) &&
-            !Local->getType()->isReferenceType() &&
-            !Local->getType()->isPointerType() && Definition &&
-            Definition->getBody() && !callsOverride(Member)) {
-          TCRecursive<bool(const Stmt *)> OtherThanOwn =
-              [&](const Stmt *Inner) {
-                if (!Inner || isa<LambdaExpr>(Inner))
-                  return false;
-                if (const auto *Access = dyn_cast<MemberExpr>(Inner);
-                    Access && Access->getMemberDecl() == Flag &&
-                    isa<CXXThisExpr>(Access->getBase()->IgnoreParenImpCasts()))
-                  return false;
-                if (isa<CallExpr, CXXConstructExpr, CXXBindTemporaryExpr,
-                        DeclRefExpr, MemberExpr, CXXDefaultArgExpr,
-                        CXXDefaultInitExpr>(Inner))
-                  return MayWriteFlag(Inner);
-                return llvm::any_of(keptChildren(Inner), OtherThanOwn);
-              };
-          auto [It, Inserted] = LocalMembers.try_emplace(Definition, false);
-          bool Writes = It->second;
-          if (Inserted) {
-            Writes = OtherThanOwn(Definition->getBody());
-            LocalMembers[Definition] = Writes;
-          }
-          return Writes || llvm::any_of(Member->arguments(), MayWriteFlag);
-        }
-      }
       if (const auto *Call = dyn_cast<CallExpr>(S);
           Call && Follow(Call->getDirectCallee()))
         return true;
@@ -5130,6 +5333,8 @@ void ActorPhaseCheck::checkFlagUse(const Expr *Use, const ValueDecl *Flag,
         return Fixed(Deref->getSubExpr(), true);
       return false;
     };
+    // Whether only what is called beside the flag keeps it from staying set.
+    bool bCalledBeside = false;
     TCRecursive<bool(const Expr *)> KeepsSet = [&](const Expr *Value) {
       Value = Value->IgnoreParenImpCasts();
       // The flag itself, which an expression that changes something, like
@@ -5143,11 +5348,16 @@ void ActorPhaseCheck::checkFlagUse(const Expr *Use, const ValueDecl *Flag,
           Folded && Folded->isInt())
         return !Folded->getInt().isZero();
       const auto *Or = dyn_cast<BinaryOperator>(Value);
-      return Or && Or->getOpcode() == BO_LOr &&
-             ((KeepsSet(Or->getLHS()) && !suspendsIn(Or->getRHS(), Context) &&
-               !startedPhases(Or->getRHS(), Context) &&
-               !MayWriteFlag(Or->getRHS())) ||
-              KeepsSet(Or->getRHS()));
+      if (!Or || Or->getOpcode() != BO_LOr)
+        return false;
+      if (KeepsSet(Or->getLHS()) && !suspendsIn(Or->getRHS(), Context) &&
+          !startedPhases(Or->getRHS(), Context, /*ThisForeign=*/false,
+                         /*bFollowsCallees=*/false)) {
+        if (!MayWriteFlag(Or->getRHS()))
+          return true;
+        bCalledBeside = true;
+      }
+      return KeepsSet(Or->getRHS());
     };
     if (Binary->getOpcode() == BO_Assign && KeepsSet(Binary->getRHS()))
       SetsTrue = true;
@@ -5158,7 +5368,15 @@ void ActorPhaseCheck::checkFlagUse(const Expr *Use, const ValueDecl *Flag,
     if (Binary->getOpcode() == BO_Assign) {
       const auto *Literal = dyn_cast<CXXBoolLiteralExpr>(
           Binary->getRHS()->IgnoreParenImpCasts());
-      if (!Literal || !Literal->getValue())
+      if (bCalledBeside)
+        diag(Binary->getOperatorLoc(),
+             "%0 is the flag of a phase, which is only ever set to true, so "
+             "that what runs in the phase can rely on it staying set, but what "
+             "is called beside it here can set it before it is assigned what "
+             "it was; add it with '|=', set the flag to true in an 'if', or "
+             "make the call before")
+            << Flag;
+      else if (!Literal || !Literal->getValue())
         Report(Binary->getOperatorLoc());
       // What the assignment gives is the flag, like in `(bFlag = true) =
       // false`.
@@ -5487,14 +5705,20 @@ void ActorPhaseCheck::checkFlagUse(const Expr *Use, const ValueDecl *Flag,
       if (Type->isReferenceType() &&
           !Type.getNonReferenceType().isConstQualified())
         Report(Use->getBeginLoc());
-      // What gives it back is the flag too, `fg_Const(m_bDestroyed)`, also
-      // as a const reference that a cast can change.
-      else if (Call->isGLValue() &&
-               llvm::is_contained(returnedArguments(Call), Child))
+      // What gives it back is the flag too, `fg_Const(m_bDestroyed)`, also as
+      // a const reference that a cast can change: by its declaration, or by
+      // its body where it can be seen. Also a pointer to it that it gives back,
+      // through which it can be changed, `*const_cast<bool *>(fg_Pointer(
+      // m_bStopping)) = false`.
+      else if (keptPointerArgument(Call) != Child &&
+               !resultRefersToParameter(Callee, iArgument - Offset) &&
+               !llvm::is_contained(
+                   returnedArguments(Call, /*Addressed=*/!Call->isGLValue()),
+                   Child))
+        continue;
+      else if (Call->isGLValue())
         checkFlagUse(Call, Flag, Context);
-      // Also a pointer to it that it gives back, through which it can be
-      // changed, `*const_cast<bool *>(fg_Pointer(m_bStopping)) = false`.
-      else if (const Expr *Mutable = mutableAddressOf(Call, Child, Context))
+      else if (const Expr *Mutable = mutableAddressOf(Call, Context))
         Report(Mutable->getBeginLoc());
     }
     return;
@@ -5565,8 +5789,6 @@ void ActorPhaseCheck::checkFlagUse(const Expr *Use, const ValueDecl *Flag,
       !pointsToConst(Type))
     Report(Use->getBeginLoc());
 }
-
-static bool derivesFrom(const CXXRecordDecl *Class, const CXXRecordDecl *Base);
 
 
 CListLists ActorPhaseCheck::lists() const {

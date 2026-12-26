@@ -145,15 +145,29 @@ headers that each one sees, so together they verify the whole program:
 - A ``DMibActorPhaseFlag`` member, also a static one, through its definition
   outside of its class too, or a structured binding of it, is only set to
   ``true`` (and what that assignment gives is the flag too, and so is what a
-  function gives back of it, ``fg_Const(m_bDestroyed)``), and no pointer to
+  function gives back of it, ``fg_Const(m_bDestroyed)``, and what a getter
+  gives whose const is cast away, ``const_cast<bool &>(f_IsDestroyed())``: by
+  the declaration, ``DMibReturnsPart(m_bDestroyed)``, or where the function
+  isn't declared so by its body, where that can be seen; what is declared
+  ``DMibReturnsPart()``, a part that isn't named, can be any flag in the object,
+  or in what the function is given, whatever the type of the result is; naming
+  the member, ``DMibReturnsPart(m_bOther)``, tells that it is none, and so does a
+  member named of what it gives, ``const_cast<CState &>(f_Get()).m_nOther = 3``.
+  Not followed: a member written in a flag of a class, by its name too,
+  ``m_Flag.m_bValue = false``; a flag reached by a member of another class or of a
+  union laid over it, by a reference member bound to it, past the end of an
+  array beside it, or by the address of another member that is cast or stepped to
+  it), and no pointer to
   it as a non-const member, like ``&CApp::m_bDestroyed``, is taken: by
   assignment of what is true, also a constant, ``bFlag = c_bYes``, by or-ing,
   ``bFlag |= bOther``, also in the value, ``bFlag = bFlag || bOther`` or
   ``bFlag = bOther || true`` (not when what is or-ed after the flag suspends,
   ``bFlag = bFlag || co_await fg_Work()``, which assigns what the flag was
-  before it was set while suspended, nor when it starts the phase, ``bFlag =
-  bFlag || f_Begin()``, also by setting the flag in a function it calls,
-  which sets the flag before it is assigned what it was), or
+  before it was set while suspended, nor when it calls a function, ``bFlag =
+  bFlag || f_Begin()``, which can set the flag before it is assigned what it
+  was: no declaration says that one doesn't; a closure that is called where
+  it is written is judged by its body; ``bFlag |= f_Begin()``, ``if
+  (f_Begin()) bFlag = true;`` and a call before the assignment are fine), or
   for an atomic, ``store(true)``, ``exchange(true)`` or
   ``compare_exchange_strong(Expected, true)``, and for Malterlib's,
   ``f_Store(true)``, ``f_Exchange(true)`` or
@@ -565,7 +579,9 @@ an implicit or defaulted move construction or move assignment), or given to
 a swap or an exchange (``std::swap``, ``std::exchange``, ``fg_Swap``,
 ``std::ranges::swap`` unless the class has a swap of its own), outside a
 constructor or the destructor of the member's class, the member is changed
-there and that is reported. At each level the operation clang selects
+there and that is reported. Defaulted is an operation that is so where it is
+first declared: one that is defaulted outside its class is judged, and
+reported, in its own body, as a written one is. At each level the operation clang selects
 decides: a user-written one is judged in its own body, a move that copies
 (no move, a const member) leaves its source unchanged, a trivially copyable
 source is unchanged, an owner of OwnerTypes moved from is changed. A copy's
@@ -779,9 +795,10 @@ isn't verified: bodies in system headers are not verified, and a report could
 only point into the library; Malterlib's own helpers aren't system headers and
 are verified as instantiations. A changeable view of an annotated declaration
 formed in a template argument, ``*fg_System<&g_pName>() = &Local``, is formed in
-user code: it is reported where user code names the template, when the template
-is written in a system header or has no body in the translation unit; of any
-other template its instantiation is verified. Code in an operand that isn't
+user code: it is reported where user code names the specialization of a
+function, whose body is another function's and never read there; of a class or
+a variable template only when that is written in a system header, as its
+instantiation is verified otherwise. Code in an operand that isn't
 evaluated (``sizeof``, ``noexcept``, ``__builtin_assume``, ``[[assume]]``) never
 runs and isn't judged, a lambda written in it neither; a lambda written in a
 ``decltype`` is judged, since its type can be used elsewhere.

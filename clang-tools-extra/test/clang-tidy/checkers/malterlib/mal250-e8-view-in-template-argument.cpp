@@ -50,7 +50,8 @@ using CAlias = TCSystemBox<&g_p>; // W
 // Given on by a template of user code: found in its instantiation, where it names the other.
 template <auto V> auto fg_GivesOn() { return fg_SystemValue<V>(); } // W
 // CHECK-MESSAGES: :[[@LINE-1]]:61: warning: 'g_p' is declared to point to what has static storage duration (DMibStaticStorage), b{{.*}}
-void w12() { char L = 0; *fg_GivesOn<&g_p>() = &L; }
+void w12() { char L = 0; *fg_GivesOn<&g_p>() = &L; } // W the body of a function template isn't read where it is named (R355)
+// CHECK-MESSAGES: :[[@LINE-1]]:38: warning: 'g_p' is declared to point to what has static storage duration (DMibStaticStorage), but is changed or given here where what it is set to can'{{.*}}
 // No body here.
 template <auto V> TV *fg_Unseen();
 void w13() { char L = 0; *fg_Unseen<&g_p>() = &L; } // W
@@ -58,12 +59,14 @@ void w13() { char L = 0; *fg_Unseen<&g_p>() = &L; } // W
 template <auto V> struct TCUnseen { TV *f_Get() const; };
 void w14() { char L = 0; *TCUnseen<&g_p>().f_Get() = &L; } // W
 // CHECK-MESSAGES: :[[@LINE-1]]:27: warning: 'g_p' is declared to point to what has static storage duration (DMibStaticStorage), b{{.*}}
-// Of user code: judged in the instantiation.
+// Of user code: judged in the instantiation, and where it is named.
 template <auto V> constexpr auto fg_UserValue() { return V; } // W
 // CHECK-MESSAGES: :[[@LINE-1]]:58: warning: 'g_p' is declared to point to what has static storage duration (DMibStaticStorage), b{{.*}}
-void w15() { char L = 0; *fg_UserValue<&g_p>() = &L; }
+void w15() { char L = 0; *fg_UserValue<&g_p>() = &L; } // W
+// CHECK-MESSAGES: :[[@LINE-1]]:40: warning: 'g_p' is declared to point to what has static storage duration (DMibStaticStorage), but is changed or given here where what it is set to can'{{.*}}
 template <auto V> TV fg_UserLoads() { return *V; }
-void c01() { (void)fg_UserLoads<&g_p>(); } // C
+void c01() { (void)fg_UserLoads<&g_p>(); } // W as w12: that it only loads is in its body
+// CHECK-MESSAGES: :[[@LINE-1]]:33: warning: 'g_p' is declared to point to what has static storage duration (DMibStaticStorage), but is changed or given here where what it is set to can'{{.*}}
 // Not a changeable view of an annotated slot.
 void c02() { char L = 0; *fg_SystemValue<&g_pPlain>() = &L; } // C
 void c03() { (void)fg_SystemValue<static_cast<TV const *>(&g_p)>(); } // C

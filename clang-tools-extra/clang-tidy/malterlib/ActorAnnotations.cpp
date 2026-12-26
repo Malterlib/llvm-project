@@ -3037,7 +3037,7 @@ static bool isThisThroughAliases(const Expr *E) {
 }
 
 unsigned startedPhases(const Stmt *S, const ASTContext &Context,
-                       bool ThisForeign) {
+                       bool ThisForeign, bool bFollowsCallees) {
   unsigned Phases = 0;
   // The helpers followed, each with which of its parameters are given
   // another object, since a helper given another object first, `fs_Stop(
@@ -3097,7 +3097,7 @@ unsigned startedPhases(const Stmt *S, const ASTContext &Context,
       return;
     if (const CXXDestructorDecl *Destructor = Record->getDestructor())
       if (const FunctionDecl *Definition = Destructor->getDefinition();
-          Definition && Definition->getBody() &&
+          bFollowsCallees && Definition && Definition->getBody() &&
           Helpers.insert({Definition, 0}).second)
         Started(Definition->getBody());
     for (const FieldDecl *Field : Record->fields())
@@ -3126,6 +3126,8 @@ unsigned startedPhases(const Stmt *S, const ASTContext &Context,
   auto Follow = [&](const FunctionDecl *Definition,
                     llvm::ArrayRef<const Expr *> Arguments, unsigned Offset,
                     bool ForeignThis) {
+    if (!bFollowsCallees)
+      return;
     llvm::SmallVector<const ParmVarDecl *, 4> Given;
     uint64_t Mask = 0;
     for (unsigned iArgument = Offset;

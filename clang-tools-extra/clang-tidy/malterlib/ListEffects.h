@@ -302,14 +302,9 @@ void holderClasses(QualType Type,
 llvm::ArrayRef<llvm::StringRef> holderReplacingNames();
 
 /// Whether \p Method, called on an object of \p Record, replaces or ends what
-/// the object holds (actor-phase.rst: "A non-const member function of a
-/// holder without a body is a change at the call"): a function of
-/// holderReplacingNames of an owner of OwnerTypes, or of any record one that
-/// isn't const and has no body here.
-/// With \p bAnyName (a debug option, the phase rows only): of any record, any
-/// member function that isn't const and has no body here, whatever its name.
-bool replacesHeld(const CXXMethodDecl *Method, const CXXRecordDecl *Record,
-                  bool bAnyName = false);
+/// the object holds: a function of holderReplacingNames of an owner of
+/// OwnerTypes, or of any record one that isn't const.
+bool replacesHeld(const CXXMethodDecl *Method, const CXXRecordDecl *Record);
 
 /// Whether the address of the data member \p Field (a pointer, of the fresh-key
 /// credit's identity through it) is taken anywhere in its translation unit

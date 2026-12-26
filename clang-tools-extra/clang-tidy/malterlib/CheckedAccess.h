@@ -123,12 +123,16 @@ std::optional<llvm::APSInt> integerConstantExprOf(const Expr *E,
 
 /// The value \p E is a constant of, of any type, when it can be evaluated
 /// (isEvaluable) and is written with nothing to run (runsNothing): also a
-/// constant clang stored the value of, `c_One` of `constexpr CInt c_One(1)`,
-/// and a construction by a constructor that runs nothing, `CInt(1)` of
-/// `constexpr CInt(umint _Value) : m_Value(_Value) {}`; none otherwise, of a
-/// call or a constructor that runs something, which clang never evaluated
-/// where it is.
+/// constant clang stored the value of, `c_One` of `constexpr CInt c_One(1)`;
+/// none otherwise, of a call or a constructor that is written, which clang
+/// never evaluated where it is.
 std::optional<APValue> foldedValueOf(const Expr *E, const ASTContext &Context);
+
+/// foldedValueOf, also of a construction by a constexpr constructor whose body
+/// runs nothing, `CInt(1)` of `constexpr CInt(umint _Value) : m_Value(_Value)
+/// {}`. It reads the constructor's body: only for malterlib-no-zero-bit-scan,
+/// which follows the bodies it sees.
+std::optional<APValue> foldedObjectOf(const Expr *E, const ASTContext &Context);
 
 /// Whether \p E is a null pointer constant, as Expr::isNullPointerConstant
 /// tells: in C, before C++11 and with Microsoft's rules it evaluates an

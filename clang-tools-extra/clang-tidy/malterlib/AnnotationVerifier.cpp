@@ -1970,14 +1970,11 @@ static CSelected selectedOperation(const CXXRecordDecl *Class,
   return Result;
 }
 
-/// Whether \p Method, the operation a call resolved to, is defaulted,
-/// wherever it is defaulted (also out of line), or implicit.
+/// Whether \p Method, the operation a call resolved to, is implicit or
+/// defaulted where it is first declared. One defaulted later is judged in its
+/// own body, like one that is written.
 static bool defaultedOperation(const FunctionDecl *Method) {
-  if (!Method)
-    return false;
-  if (const FunctionDecl *Definition = Method->getDefinition())
-    return Definition->isDefaulted();
-  return !Method->isUserProvided();
+  return Method && !Method->isUserProvided();
 }
 
 static bool defaultedSelection(const CSelected &Selected) {

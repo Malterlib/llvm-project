@@ -2083,7 +2083,7 @@ static llvm::APInt knownSetMemberBits(const Expr *E,
   if (!E->isValueDependent() && E->getType()->isRecordType() &&
       Members.front()->getParent()->getCanonicalDecl() ==
           E->getType()->getAsRecordDecl()->getCanonicalDecl()) {
-    if (const std::optional<APValue> Folded = foldedValueOf(E, Context)) {
+    if (const std::optional<APValue> Folded = foldedObjectOf(E, Context)) {
       const APValue *Value = &*Folded;
       for (const FieldDecl *Member : Members) {
         if (!Value->isStruct() ||
@@ -2500,7 +2500,7 @@ static bool isNonZeroByConstruction(const Expr *E, const ASTContext &Context) {
   // A constant of an integer class, like `constexpr CInt c_One(1)`, or
   // `CInt(1)` of a constructor that runs nothing.
   if (!E->isValueDependent() && E->getType()->isRecordType())
-    if (const std::optional<APValue> Folded = foldedValueOf(E, Context))
+    if (const std::optional<APValue> Folded = foldedObjectOf(E, Context))
       if (const std::optional<bool> Set = hasBitSet(*Folded))
         return *Set;
   if (const auto *Cast = dyn_cast<CastExpr>(E)) {
@@ -2888,7 +2888,8 @@ static EZero comparedWithZero(const Expr *Left, const Expr *Right,
             initializerOf(Constant) && Constant->getType()->isRecordType()) {
           // What clang stored of it is what it is, which can differ from
           // what it is given, `CByte(256)`.
-          if (const std::optional<APValue> Stored = foldedValueOf(Ref, Context))
+          if (const std::optional<APValue> Stored =
+                  foldedObjectOf(Ref, Context))
             return hasBitSet(*Stored) == false;
           Side = initializerOf(Constant);
           continue;
@@ -2909,7 +2910,7 @@ static EZero comparedWithZero(const Expr *Left, const Expr *Right,
                             }) &&
                !Construct->getConstructor()->isCopyOrMoveConstructor()) {
         if (const std::optional<APValue> Made =
-                foldedValueOf(Construct, Context))
+                foldedObjectOf(Construct, Context))
           return hasBitSet(*Made) == false;
         Side = Construct->getArg(0);
       }
@@ -2923,12 +2924,12 @@ static EZero comparedWithZero(const Expr *Left, const Expr *Right,
     // A constant of an integer class clang stored, or with nothing to run, is
     // zero when none of its bits is set.
     if (Side->getType()->isRecordType()) {
-      const std::optional<APValue> Folded = foldedValueOf(Side, Context);
+      const std::optional<APValue> Folded = foldedObjectOf(Side, Context);
       return Folded && hasBitSet(*Folded) == false;
     }
     // Also a floating point one, `_Bits == 0.0`, which only zero converts to.
     if (Side->getType()->isRealFloatingType()) {
-      const std::optional<APValue> Folded = foldedValueOf(Side, Context);
+      const std::optional<APValue> Folded = foldedObjectOf(Side, Context);
       return Folded && Folded->isFloat() && Folded->getFloat().isZero();
     }
     std::optional<llvm::APSInt> Value = integerConstantExprOf(Side, Context);
@@ -3020,7 +3021,7 @@ static EZero comparedWithConstant(const Expr *Left, const Expr *Right,
     const Expr *Compared = ConstantOnLeft ? Right : Left;
     if (!Side->getType()->isRealFloatingType() || Side->isValueDependent())
       continue;
-    const std::optional<APValue> Folded = foldedValueOf(Side, Context);
+    const std::optional<APValue> Folded = foldedObjectOf(Side, Context);
     if (!Folded || !Folded->isFloat())
       continue;
     const llvm::APFloat &Value = Folded->getFloat();
@@ -3137,7 +3138,7 @@ static EZero comparedWithConstant(const Expr *Left, const Expr *Right,
       // words, `CInt(0, 1)`, is too, below.
       if (!Construct || Construct->getConstructor()->isCopyOrMoveConstructor()) {
         const std::optional<APValue> Named = isa<DeclRefExpr, MemberExpr>(Made)
-                                                 ? foldedValueOf(Made, Context)
+                                                 ? foldedObjectOf(Made, Context)
                                                  : std::nullopt;
         if (!Named)
           return std::nullopt;
@@ -3150,7 +3151,7 @@ static EZero comparedWithConstant(const Expr *Left, const Expr *Right,
       // of an `unsigned`, which is what is compared, rather than what it is
       // given.
       if (const std::optional<APValue> Whole =
-              foldedValueOf(Construct, Context)) {
+              foldedObjectOf(Construct, Context)) {
         if (hasBitSet(*Whole) == false)
           return llvm::APSInt::get(0);
         return Held(*Whole);
@@ -3379,7 +3380,7 @@ static EZero comparedWithAllOnes(const Expr *Left, const Expr *Right,
     if (Side->isValueDependent())
       return false;
     if (!Integral) {
-      const std::optional<APValue> Folded = foldedValueOf(Side, Context);
+      const std::optional<APValue> Folded = foldedObjectOf(Side, Context);
       return Folded && AllOnesValue(*Folded);
     }
     std::optional<llvm::APSInt> Value = integerConstantExprOf(Side, Context);
@@ -3526,7 +3527,7 @@ static bool checksWhatItWrites(const Expr *Condition,
             integerConstantExprOf(Side, Context))
       return Value->isZero();
     if (Side->getType()->isRecordType())
-      if (const std::optional<APValue> Folded = foldedValueOf(Side, Context))
+      if (const std::optional<APValue> Folded = foldedObjectOf(Side, Context))
         if (const std::optional<bool> Set = hasBitSet(*Folded))
           return !*Set;
     return false;
@@ -3827,7 +3828,7 @@ static std::optional<llvm::APSInt> integerConstant(const Expr *E,
                       [](const Expr *Argument) {
                         return isa<CXXDefaultArgExpr>(Argument);
                       })) {
-      const std::optional<APValue> Evaluated = foldedValueOf(Made, Context);
+      const std::optional<APValue> Evaluated = foldedObjectOf(Made, Context);
       if (!Evaluated)
         return std::nullopt;
       return integerOfClass(*Evaluated, Made->getType(), Context);
@@ -3841,7 +3842,7 @@ static std::optional<llvm::APSInt> integerConstant(const Expr *E,
       // As the class converts it, `uint256(-1)`, the largest, not `-1`.
       if (isIntegerClass(Construct->getType()))
         if (const std::optional<APValue> Evaluated =
-                foldedValueOf(Construct, Context))
+                foldedObjectOf(Construct, Context))
           if (const std::optional<llvm::APSInt> Made =
                   integerOfClass(*Evaluated, Construct->getType(), Context))
             return Made;

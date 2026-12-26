@@ -23854,15 +23854,16 @@ void CVerification::fixedUses() {
   }
   if (!bSet && !bConstMembers)
     return;
-  // A defaulted or implicit copy or move constructor or assignment has no
-  // body of its own: what it does is the operation that calls it (the holder
-  // report, at the call; isVerifiedRoot). (Of a
+  // A copy or move constructor or assignment that is implicit or defaulted
+  // where it is first declared has no body of its own: what it does is the
+  // operation that calls it (the holder report, at the call; isVerifiedRoot).
+  // One that is defaulted later is judged here, like one that is written. (Of a
   // defaulted default constructor, the default member initializers it runs
   // are judged.)
   if (const auto *Method = dyn_cast_or_null<CXXMethodDecl>(IR.Owner);
-      Method && !Method->getParent()->isLambda() &&
-      (Method->isDefaulted() || Method->isImplicit()) &&
-      (Method->isCopyAssignmentOperator() || Method->isMoveAssignmentOperator() ||
+      Method && !Method->getParent()->isLambda() && !Method->isUserProvided() &&
+      (Method->isCopyAssignmentOperator() ||
+       Method->isMoveAssignmentOperator() ||
        (isa<CXXConstructorDecl>(Method) &&
         cast<CXXConstructorDecl>(Method)->isCopyOrMoveConstructor())))
     return;

@@ -3067,7 +3067,7 @@ struct CApp : CDistributedAppActor {
 
   void f_OrStarts() {
     mp_State.m_bStoppingApp = mp_State.m_bStoppingApp || f_Begin();
-// CHECK-MESSAGES: :[[@LINE-1]]:29: warning: 'm_bStoppingApp' is the flag of a phase, which is only ever set to true, so that what runs in the phase can rely on it staying set [malterlib-actor-phase]
+// CHECK-MESSAGES: :[[@LINE-1]]:29: warning: 'm_bStoppingApp' is the flag of a phase, which is only ever set to true, so that what runs in the phase can rely on it staying set, but what {{.*}}
   }
 
   void f_OrKeeps(bool _bOther) {
@@ -3103,7 +3103,7 @@ struct CApp : CPhaseActor {
 
   void f_Run() {
     m_bStopping = m_bStopping || f_SetStopping();
-// CHECK-MESSAGES: :[[@LINE-1]]:17: warning: 'm_bStopping' is the flag of a phase, which is only ever set to true, so that what runs in the phase can rely on it staying set [malterlib-actor-phase]
+// CHECK-MESSAGES: :[[@LINE-1]]:17: warning: 'm_bStopping' is the flag of a phase, which is only ever set to true, so that what runs in the phase can rely on it staying set, but what is {{.*}}
   }
 };
 }
@@ -3192,7 +3192,7 @@ struct CApp : CActor {
   }
   void f_Clear() {
     ms_bDestroying = ms_bDestroying || fs_Begin();
-// CHECK-MESSAGES: :[[@LINE-1]]:20: warning: 'ms_bDestroying' is the flag of a phase, which is only ever set to true, so that what runs in the phase can rely on it staying set [malterlib-actor-phase]
+// CHECK-MESSAGES: :[[@LINE-1]]:20: warning: 'ms_bDestroying' is the flag of a phase, which is only ever set to true, so that what runs in the phase can rely on it staying set, but what {{.*}}
   }
 };
 bool CApp::ms_bDestroying = false;
@@ -3550,7 +3550,7 @@ struct CApp : CActor {
   DMibActorPhaseFlag(StopApp) bool m_bStopped = false;
   bool f_Start();
   void f_Test() { m_bStopped = m_bStopped || f_Start(); }
-// CHECK-MESSAGES: :[[@LINE-1]]:30: warning: 'm_bStopped' is the flag of a phase, which is only ever set to true, so that what runs in the phase can rely on it staying set [malterlib-actor-phase]
+// CHECK-MESSAGES: :[[@LINE-1]]:30: warning: 'm_bStopped' is the flag of a phase, which is only ever set to true, so that what runs in the phase can rely on it staying set, but what is c{{.*}}
 };
 
 // Elements that differ by the side effects of the subscripts.
@@ -3579,7 +3579,7 @@ struct CSet {
 struct CApp : CActor {
   DMibActorPhaseFlag(StopApp) bool m_bStopped = false;
   void f_Test() { m_bStopped = m_bStopped || CSet{this}; }
-// CHECK-MESSAGES: :[[@LINE-1]]:30: warning: 'm_bStopped' is the flag of a phase, which is only ever set to true, so that what runs in the phase can rely on it staying set [malterlib-actor-phase]
+// CHECK-MESSAGES: :[[@LINE-1]]:30: warning: 'm_bStopped' is the flag of a phase, which is only ever set to true, so that what runs in the phase can rely on it staying set, but what is c{{.*}}
 };
 CSet::CSet(CApp *_pApp) { _pApp->m_bStopped = true; }
 
@@ -3659,12 +3659,14 @@ struct CApp : CActor {
 }
 
 namespace NRound166 {
-// A function that only reads the flag can't set it.
+// A function that only reads the flag can't set it, but nothing says so where
+// it is called: reported (R355), `|=` is the way.
 struct CApp : CActor {
   DMibActorPhaseFlag(Destroy) bool mp_bDestroyed = false;
   bool m_bStopRequested = false;
   bool f_ShouldDestroy() const { return mp_bDestroyed || m_bStopRequested; }
   void f_Update() { mp_bDestroyed = mp_bDestroyed || f_ShouldDestroy(); }
+// CHECK-MESSAGES: :[[@LINE-1]]:35: warning: 'mp_bDestroyed' is the flag of a phase, which is only ever set to true, so that what runs in the phase can rely on it staying set, but what i{{.*}}
 };
 }
 
@@ -3760,7 +3762,8 @@ struct CApp : CActor {
 }
 
 namespace NRound199 {
-// A member function of a local copy sets the flag of the copy.
+// A member function of a local copy sets the flag of the copy, but nothing says
+// so where it is called: reported (R355).
 struct CState {
   DMibActorPhaseFlag(StopApp) bool m_bStoppingApp = false;
   bool f_Stop() {
@@ -3773,6 +3776,7 @@ struct CApp : CActor {
   void f_Run() {
     CState Other = mp_State;
     mp_State.m_bStoppingApp = mp_State.m_bStoppingApp || Other.f_Stop();
+// CHECK-MESSAGES: :[[@LINE-1]]:29: warning: 'm_bStoppingApp' is the flag of a phase, which is only ever set to true, so that what runs in the phase can rely on it staying set, but what {{.*}}
   }
 };
 }
@@ -4414,7 +4418,8 @@ struct CApp : CDistributedAppActor
 
 namespace NLocalMemberRecursion {
 // A member function of a local object that calls itself on another local
-// object, `Other.f_Check(_n - 1)`, sets only the flags of those objects.
+// object, `Other.f_Check(_n - 1)`, sets only the flags of those objects, but
+// nothing says so where it is called: reported (R355).
 struct CState {
   DMibActorPhaseFlag(StopApp) bool m_bStoppingApp = false;
   bool f_Check(int _n) {
@@ -4428,6 +4433,7 @@ struct CApp : CActor {
   void f_Run() {
     CState Other;
     mp_State.m_bStoppingApp = mp_State.m_bStoppingApp || Other.f_Check(2);
+// CHECK-MESSAGES: :[[@LINE-1]]:29: warning: 'm_bStoppingApp' is the flag of a phase, which is only ever set to true, so that what runs in the phase can rely on it staying set, but what {{.*}}
   }
 };
 } // namespace NLocalMemberRecursion
@@ -4457,7 +4463,7 @@ struct CApp : CActor {
   void f_Run() {
     CState Other;
     mp_State.m_bStoppingApp = mp_State.m_bStoppingApp || Other.f_Check(2);
-// CHECK-MESSAGES: :[[@LINE-1]]:29: warning: 'm_bStoppingApp' is the flag of a phase, which is only ever set to true, so that what runs in the phase can rely on it staying set [malterlib-actor-phase]
+// CHECK-MESSAGES: :[[@LINE-1]]:29: warning: 'm_bStoppingApp' is the flag of a phase, which is only ever set to true, so that what runs in the phase can rely on it staying set, but what {{.*}}
   }
 };
 } // namespace NLocalMemberMutualRecursion

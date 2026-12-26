@@ -38,11 +38,13 @@ void d3() { constexpr TV k = &gc_C; struct It { DMibStaticStorage TV m = k; }; I
 // A part of a template parameter object is a constant: what it designates.
 template <auto V> constexpr auto fg_NTC1() { return V.m; }
 // CHECK-MESSAGES: :[[@LINE-1]]:53: warning: 'g_p' is declared to point to what has static storage duration (DMibStaticStorage), but is changed or given here wh{{.*}}
-void t1() { char L = 0; *fg_NTC1<TBox<TV *>{&g_p}>() = &L; } // reported in the template (a view of the slot returned)
+void t1() { char L = 0; *fg_NTC1<TBox<TV *>{&g_p}>() = &L; } // W where the template is named, and in it (a view of the slot returned)
+// CHECK-MESSAGES: :[[@LINE-1]]:34: warning: 'g_p' is declared to point to what has static storage duration (DMibStaticStorage), but is changed or given here where what it is set to can'{{.*}}
 template <auto V> constexpr auto fg_NTC2() { return V.m; }
 // CHECK-MESSAGES: :[[@LINE-1]]:53: warning: 'g_p' is declared to point to what has static storage duration (DMibStaticStorage), but is changed or given here wh{{.*}}
-void t2() { TV &rv = g_p; char L = 0; *fg_NTC2<TBox<TV *>{&rv}>() = &L; } // reported in the template
+void t2() { TV &rv = g_p; char L = 0; *fg_NTC2<TBox<TV *>{&rv}>() = &L; } // W where the template is named, and in it
 // CHECK-MESSAGES: :[[@LINE-1]]:22: warning: 'g_p' is declared to point to what has static storage duration (DMibStaticStorage), but is changed or given here wh{{.*}}
+// CHECK-MESSAGES: :[[@LINE-2]]:48: warning: 'g_p' is declared to point to what has static storage duration (DMibStaticStorage), but is changed or given here where what it is set to can'{{.*}}
 template <auto V> void fg_NTC3() { fg_Need(V.m); }
 void t3() { fg_NTC3<TBox<TV>{&gc_C}>(); } // C
 // A block that captures this while the object is made is not analysed (the hand-out of a closure under initialization

@@ -1827,18 +1827,12 @@ llvm::ArrayRef<llvm::StringRef> holderReplacingNames() {
   return Names;
 }
 
-bool replacesHeld(const CXXMethodDecl *Method, const CXXRecordDecl *Record,
-                  bool bAnyName) {
-  if (Method && Record && Record->hasDefinition() && bAnyName &&
-      !Method->isConst() && !Method->hasBody() && !Method->isStatic() &&
-      !isa<CXXConstructorDecl, CXXDestructorDecl>(Method))
-    return true;
+bool replacesHeld(const CXXMethodDecl *Method, const CXXRecordDecl *Record) {
   if (!Method || !Record || !Record->hasDefinition() ||
       !Method->getIdentifier() ||
       !llvm::is_contained(holderReplacingNames(), Method->getName()))
     return false;
-  return !ownedType(Record->getDefinition()).isNull() ||
-         (!Method->isConst() && !Method->hasBody());
+  return !Method->isConst() || !ownedType(Record->getDefinition()).isNull();
 }
 
 } // namespace clang::tidy::malterlib

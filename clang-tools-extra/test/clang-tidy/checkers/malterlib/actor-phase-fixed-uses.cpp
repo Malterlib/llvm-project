@@ -1175,7 +1175,8 @@ struct COutOfLine
 	DMibSetInConstructor TCVector<int> m_Values;
 	COutOfLine &operator = (COutOfLine const &_Other);
 };
-COutOfLine &COutOfLine::operator = (COutOfLine const &_Other) = default;
+COutOfLine &COutOfLine::operator = (COutOfLine const &_Other) = default; // W in its own body, as of one that is written (R355)
+// CHECK-MESSAGES: :[[@LINE-1]]:61: warning: 'm_Values' is declared to change only while its object is made (DMibSetInConstructor), but is changed here in 'operator=', or given where it {{.*}}
 struct CMoveOnlyProvided
 {
 	DMibSetInConstructor TCVector<int> m_Values;
@@ -1199,8 +1200,7 @@ struct CRuleActor : CActor
 
 	void f_OutOfLine(COutOfLine const &_Other)
 	{
-		mp_OutOfLine = _Other; // W (audit of the differential) (restored after the audit of the differential) (defaulted out of line)
-// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'm_Values' is declared to change only while its object is made (DMibSetInConstructor), but{{.*}}
+		mp_OutOfLine = _Other; // C (defaulted out of line)
 	}
 
 	void f_Move()
