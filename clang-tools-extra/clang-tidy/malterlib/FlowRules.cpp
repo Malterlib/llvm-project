@@ -8661,6 +8661,19 @@ void CVerification::constParameterKept(const CInstruction &Instruction,
 static bool keptInLeavingElement(const CInstruction &Store,
                                  ASTContext &Context);
 
+/// Whether \p Variable is declared in the code that \p IR is of.
+static bool declaredHere(const CFunctionIR &IR, const VarDecl *Variable) {
+  return Variable && llvm::any_of(IR.Blocks, [&](const CBlock &Block) {
+           return llvm::any_of(Block.Instructions, [&](const CInstruction &Each) {
+             return Each.Op == EOp::Decl &&
+                    Each.Target.Kind == EOperand::Place &&
+                    Each.Target.Id < IR.Places.size() &&
+                    IR.Places[Each.Target.Id].Root == ERoot::Local &&
+                    IR.Places[Each.Target.Id].anchorDecl() == Variable;
+           });
+         });
+}
+
 void CVerification::judgeKept(const CInstruction &Instruction,
                               unsigned iOperand, CState &S, const CValue &Own,
                               const CValue *Whole) {
@@ -9463,7 +9476,8 @@ void CVerification::judgeKept(const CInstruction &Instruction,
       const CTemporaryEnd End = temporaryEnd(Made, Context);
       // (One of a default argument itself, not of a closure that is called in
       // it, ends with the call that uses it, after the parameter that is given
-      // it.)
+      // it; or later, with the loop whose range the call is written in, by whose
+      // variable it is extended then.)
       const bool bGivenToParameter =
           IR.Kind == ERootKind::DefaultArgument &&
           (bReturned || (bStored && !Where.Targets.empty() &&
@@ -9472,7 +9486,7 @@ void CVerification::judgeKept(const CInstruction &Instruction,
                                   Solver.place(Each.id()).Root ==
                                       ERoot::ReturnSlot;
                          })));
-      if (End.bNever || (bGivenToParameter && !End.Extending &&
+      if (End.bNever || (bGivenToParameter && !declaredHere(IR, End.Extending) &&
                          !madeInClosure(Place.Context)))
         continue;
       // (What a reference member's default is bound to directly lives as long
