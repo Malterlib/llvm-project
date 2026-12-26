@@ -1,6 +1,6 @@
 // RUN: %check_clang_tidy -std=c++23-or-later %s malterlib-actor-phase %t -- -config="{CheckOptions: {malterlib.OptionsFile: '%S/Inputs/ClangTidyOptions.yaml', malterlib-actor-phase.KeptConstParameters: true}}" -- -I %S/Inputs
 
-// How what a class is given to keep gets to its members. W: reported, C: clean.
+// What a class is given to keep, put into its members in many ways: by the type of each member, not by the body that puts it. W: reported, C: clean.
 #define KA [[clang::annotate("malterlib-keeps-argument")]]
 void *operator new (decltype(sizeof(0)), void *_p) noexcept;
 struct CV { CV(); CV(CV const &); CV &operator = (CV const &); ~CV(); void f_Set(CV const &_v); void f_To(CV &_v) const; void f_Run(); int *m_p; };
@@ -39,8 +39,11 @@ struct P14 { CV m_v; CV m_w; void s(KA CV const &_v) { m_v = _v; } void t() { m_
 // CHECK-MESSAGES: :[[@LINE-1]]:109: warning: 'm_w' can refer to what 'P14' is given to keep only as long as the object lives (DMibKeepsArgument), but here it, a part {{.*}}
 struct P15 { CV m_v; void s(KA CV const &_v) { _v.f_To(m_v); } void o() { g_V = m_v; } }; // W put there by what is given
 // CHECK-MESSAGES: :[[@LINE-1]]:81: warning: 'm_v' can refer to what 'P15' is given to keep only as long as the object lives (DMibKeepsArgument), but here it, a part {{.*}}
-struct N01 { CV m_v, m_w; void s(KA CV const &_v) { CV L = m_w; L = _v; m_v = L; } void o() { g_V = m_w; } }; // C a copy of the other member is written
-struct N02 { CV m_v, m_w; void s(KA CV const &_v) { auto &X = m_v; X = _v; auto &Y = m_w; Y.f_Run(); } void o() { g_V = m_w; } }; // C the other name
+struct N01 { CV m_v, m_w; void s(KA CV const &_v) { CV L = m_w; L = _v; m_v = L; } void o() { g_V = m_w; } }; // W known false, by the type: a copy of the other member is written
+// CHECK-MESSAGES: :[[@LINE-1]]:101: warning: 'm_w' can refer to what 'N01' is given to keep only as long as the object lives (DMibKeepsArgument), but here it, a part of it, or what it holds is st{{.*}}
+struct N02 { CV m_v, m_w; void s(KA CV const &_v) { auto &X = m_v; X = _v; auto &Y = m_w; Y.f_Run(); } void o() { g_V = m_w; } }; // W known false, by the type: the other name
+// CHECK-MESSAGES: :[[@LINE-1]]:121: warning: 'm_w' can refer to what 'N02' is given to keep only as long as the object lives (DMibKeepsArgument), but here it, a part of it, or what it holds is st{{.*}}
 struct N03 { CV m_v; CV *m_p; void s(KA CV const &_v) { CV *p = m_p; p = &m_v; *p = _v; } void o() { g_V = m_v; } }; // W a pointer set twice
 // CHECK-MESSAGES: :[[@LINE-1]]:108: warning: 'm_v' can refer to what 'N03' is given to keep only as long as the object lives (DMibKeepsArgument), but here it, a part {{.*}}
-struct N04 { CV m_v, m_w; void s(KA CV const &_v) { m_v = _v; m_w.f_Run(); } void o() { g_V = m_w; } }; // C only run beside it
+struct N04 { CV m_v, m_w; void s(KA CV const &_v) { m_v = _v; m_w.f_Run(); } void o() { g_V = m_w; } }; // W known false, by the type: only run beside it
+// CHECK-MESSAGES: :[[@LINE-1]]:95: warning: 'm_w' can refer to what 'N04' is given to keep only as long as the object lives (DMibKeepsArgument), but here it, a part of it, or what it holds is st{{.*}}

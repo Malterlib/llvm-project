@@ -71,6 +71,11 @@ inline constexpr llvm::StringLiteral AnnotationKeepsCopyOfArgument =
 /// (`DMibResultHoldsCopyOfArgument`).
 inline constexpr llvm::StringLiteral AnnotationResultHoldsCopyOfArgument =
     "malterlib-result-holds-copy-of-argument";
+/// The annotation, beside `DMibKeepsArgument` or `DMibKeepsCopyOfArgument`, that
+/// names the member of the object that the parameter is kept in, repeated for each
+/// (`DMibKeepsArgumentIn(Member)`, whose macro writes `DMibKeepsArgument` too).
+inline constexpr llvm::StringLiteral AnnotationKeepsArgumentIn =
+    "malterlib-keeps-argument-in";
 /// On the parameter of a copy constructor or assignment: the copy shares
 /// changeable state with what it is given (`DMibSharesStateWithArgument`).
 inline constexpr llvm::StringLiteral AnnotationSharesStateWithArgument =
@@ -586,6 +591,12 @@ bool resultHoldsCopyOfParameter(const FunctionDecl *Function,
 /// whether a local object that is given a closure or a holder keeps a value of
 /// it, not its address (keepsValueOf). No rule verifies the declaration yet.
 bool keepsCopyOfArgument(const FunctionDecl *Function, unsigned iParameter);
+/// The members that the parameter \p iParameter of \p Function is declared to be
+/// kept in (`DMibKeepsArgumentIn`), as they are named; none where it isn't.
+void keptInNames(const FunctionDecl *Function, unsigned iParameter,
+                 llvm::SmallVectorImpl<llvm::StringRef> &Names);
+/// The member that \p Name names of \p Class or of a base of it; else null.
+const FieldDecl *memberNamed(const CXXRecordDecl *Class, llvm::StringRef Name);
 /// The same of `DMibSharesStateWithArgument`, asked of the copy constructor and
 /// assignment of a class the holder has in it.
 bool sharesStateWithArgument(const FunctionDecl *Function, unsigned iParameter);

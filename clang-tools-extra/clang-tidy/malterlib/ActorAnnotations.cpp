@@ -586,9 +586,22 @@ const AnnotateAttr *bodilessMisuse(const FunctionDecl *Function,
   return nullptr;
 }
 
+/// (With \p All every one, where it is stated more than once.)
+static const AnnotateAttr *
+statedAnnotations(const FunctionDecl *Function,
+                  std::optional<unsigned> iParameter, StringRef Kind,
+                  llvm::SmallVectorImpl<const AnnotateAttr *> *All);
+
 const AnnotateAttr *statedAnnotation(const FunctionDecl *Function,
                                      std::optional<unsigned> iParameter,
                                      StringRef Kind) {
+  return statedAnnotations(Function, iParameter, Kind, nullptr);
+}
+
+static const AnnotateAttr *
+statedAnnotations(const FunctionDecl *Function,
+                  std::optional<unsigned> iParameter, StringRef Kind,
+                  llvm::SmallVectorImpl<const AnnotateAttr *> *All) {
   // A verified annotation of a function with no body of its own to verify,
   // defaulted or deleted, is a misuse credited nowhere (round 334).
   if (bodilessFunction(Function) &&
@@ -653,11 +666,16 @@ const AnnotateAttr *statedAnnotation(const FunctionDecl *Function,
                    : First;
     if (!Of)
       return nullptr;
+    const AnnotateAttr *Stated = nullptr;
     for (const auto *Attribute : Of->specific_attrs<AnnotateAttr>())
       if (Attribute->getAnnotation() == Kind && !Attribute->isInherited() &&
-          !llvm::is_contained(Inherited, Attribute->getLocation()))
-        return Attribute;
-    return nullptr;
+          !llvm::is_contained(Inherited, Attribute->getLocation())) {
+        if (!All)
+          return Attribute;
+        All->push_back(Attribute);
+        Stated = Stated ? Stated : Attribute;
+      }
+    return Stated;
   }
   return nullptr;
 }
@@ -1146,6 +1164,39 @@ bool keepsCopyOfArgument(const FunctionDecl *Function, unsigned iParameter) {
   return Function && !isLambdaFunction(Function) &&
          firstDeclarationParameterFact(Function, iParameter,
                                        AnnotationKeepsCopyOfArgument);
+}
+
+void keptInNames(const FunctionDecl *Function, unsigned iParameter,
+                 llvm::SmallVectorImpl<StringRef> &Names) {
+  if (!Function || isLambdaFunction(Function) ||
+      iParameter >= Function->getNumParams())
+    return;
+  llvm::SmallVector<const AnnotateAttr *, 2> Stated;
+  statedAnnotations(Function, iParameter, AnnotationKeepsArgumentIn, &Stated);
+  for (const AnnotateAttr *Each : Stated)
+    for (const Expr *Argument : Each->args())
+      if (const std::optional<StringRef> Text = literalTextOf(Argument))
+        Names.push_back(Text->trim());
+}
+
+const FieldDecl *memberNamed(const CXXRecordDecl *Class, StringRef Name) {
+  llvm::SmallVector<const CXXRecordDecl *, 4> Open{Class};
+  llvm::SmallPtrSet<const CXXRecordDecl *, 4> Asked;
+  for (size_t i = 0; i < Open.size(); ++i) {
+    const CXXRecordDecl *Of = Open[i] ? Open[i]->getDefinition() : nullptr;
+    if (!Of || !Asked.insert(Of).second)
+      continue;
+    for (const Decl *Each : Of->decls())
+      if (const auto *Field = dyn_cast<FieldDecl>(Each)) {
+        if (Field->getIdentifier() && Field->getName() == Name)
+          return Field;
+        if (Field->isAnonymousStructOrUnion())
+          Open.push_back(Field->getType()->getAsCXXRecordDecl());
+      }
+    for (const CXXBaseSpecifier &Base : Of->bases())
+      Open.push_back(Base.getType()->getAsCXXRecordDecl());
+  }
+  return nullptr;
 }
 
 bool keepsValueOf(const FunctionDecl *Function, unsigned iParameter) {

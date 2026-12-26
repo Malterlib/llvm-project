@@ -1,8 +1,9 @@
 // RUN: %check_clang_tidy -std=c++23-or-later -check-suffixes=S %s malterlib-actor-phase %t -- -config="{CheckOptions: {malterlib.OptionsFile: '%S/Inputs/ClangTidyOptions.yaml', malterlib-actor-phase.KeptConstParameters: true}}" -- -DSEEN -I %S/Inputs
 // RUN: %check_clang_tidy -std=c++23-or-later -check-suffixes=D %s malterlib-actor-phase %t -- -config="{CheckOptions: {malterlib.OptionsFile: '%S/Inputs/ClangTidyOptions.yaml', malterlib-actor-phase.KeptConstParameters: true}}" -- -I %S/Inputs
 
-// Which member keeps what a class is given to keep (DMibKeepsArgument on a constructor or a setter): told by the bodies in sight (S); with
-// only declarations (D) every member that can lead to it counts (R373 (a)). W: a defect, C: right.
+// Which member keeps what a class is given to keep (DMibKeepsArgument on a constructor or a setter): the parameters name none
+// (DMibKeepsArgumentIn), so every member that can lead to it counts (R373 (a)), the same with the bodies in sight (S) and only declared (D).
+// W: a defect, C: right; a C line that is reported is answered by naming the member.
 #include "malterlib-actor-phase.h"
 #include "malterlib-runs-in-place.h"
 #include "malterlib-not-given-back.h"
@@ -26,11 +27,13 @@ struct K01 { CV *m_p; K01(KA CV &_r) I(m_p(&_r))
 struct K02 { CV *m_p; CV m_O; K02(KA CV &_r) I(m_p(&_r))
 	void o() { g_V = m_O; } }; // C another member of the type
 // CHECK-MESSAGES-D: :[[@LINE-1]]:19: warning: 'm_O' can refer to what 'K02' is given to keep only as long as the object lives (DMibKeepsArgument), but here it, a part of it, or what it ho{{.*}}
+// CHECK-MESSAGES-S: :[[@LINE-2]]:19: warning: 'm_O' can refer to what 'K02' is given to keep only as long as the object lives (DMibKeepsArgument), but here it, a part of it, or what it ho{{.*}}
 struct K03 { CV *m_p; int m_n; CNum m_N; K03(KA CV &_r) I(m_p(&_r))
 	void o() { g_n = m_n; g_N = m_N; } }; // C numbers
 struct K04 { CV *m_p; CFo m_f; K04(KA CV &_r) I(m_p(&_r))
 	void o() { g_f = m_f; } }; // C another type that can hold anything
 // CHECK-MESSAGES-D: :[[@LINE-1]]:19: warning: 'm_f' can refer to what 'K04' is given to keep only as long as the object lives (DMibKeepsArgument), but here it, a part of it, or what it ho{{.*}}
+// CHECK-MESSAGES-S: :[[@LINE-2]]:19: warning: 'm_f' can refer to what 'K04' is given to keep only as long as the object lives (DMibKeepsArgument), but here it, a part of it, or what it ho{{.*}}
 struct K05 { CV m_v; void s(KA CV const &_r) B({ m_v = _r; })
 	void o() { g_V = m_v; } }; // W kept by value, a setter
 // CHECK-MESSAGES-S: :[[@LINE-1]]:19: warning: 'm_v' can refer to what 'K05' is given to keep only as long as the object lives (DMibKeepsArgument), but here it, a part of it, or what it ho{{.*}}
@@ -38,6 +41,7 @@ struct K05 { CV m_v; void s(KA CV const &_r) B({ m_v = _r; })
 struct K06b { CV *m_p; K06b(KA CV &_r) I(m_p(&_r)) }; struct K06 : K06b { CV m_O; K06(KA CV &_r) I(K06b(_r))
 	void o() { g_V = m_O; } }; // C the base keeps it
 // CHECK-MESSAGES-D: :[[@LINE-1]]:19: warning: 'm_O' can refer to what 'K06' is given to keep only as long as the object lives (DMibKeepsArgument), but here it, a part of it, or what it ho{{.*}}
+// CHECK-MESSAGES-S: :[[@LINE-2]]:19: warning: 'm_O' can refer to what 'K06' is given to keep only as long as the object lives (DMibKeepsArgument), but here it, a part of it, or what it ho{{.*}}
 struct K07 : K06b { CV m_O; using K06b::K06b;
 	void o() { g_V = m_O; } }; // C its own member, the base keeps
 struct K08 : K06b { using K06b::K06b;
@@ -47,9 +51,11 @@ struct K08 : K06b { using K06b::K06b;
 struct K09 { CF2 m_f; template <typename F> void s(KA F const &_f) B({ m_f = CF2(new CHi<F>(_f)); })
 	void o() { g_f2 = m_f; } }; inline void K09_u() { int L = 0; K09 k; k.s([&] { ++L; }); k.o(); } // W erased by a base pointer
 // CHECK-MESSAGES-S: :[[@LINE-1]]:20: warning: 'm_f' can refer to what 'K09' is given to keep only as long as the object lives (DMibKeepsArgument), but here it, a part of it, or what it ho{{.*}}
+// CHECK-MESSAGES-D: :[[@LINE-2]]:20: warning: 'm_f' can refer to what 'K09' is given to keep only as long as the object lives (DMibKeepsArgument), but here it, a part of it, or what it ho{{.*}}
 struct K10 { CBy m_f; template <typename F> void s(KA F const &_f) B({ new ((void *)m_f.m_a) F(_f); })
 	void o() { g_By = m_f; } }; inline void *operator new(__SIZE_TYPE__, void *p) noexcept { return p; } inline void K10_u() { int L = 0; K10 k; k.s([&] { ++L; }); k.o(); } // W erased in bytes
 // CHECK-MESSAGES-S: :[[@LINE-1]]:20: warning: 'm_f' can refer to what 'K10' is given to keep only as long as the object lives (DMibKeepsArgument), but here it, a part of it, or what it ho{{.*}}
+// CHECK-MESSAGES-D: :[[@LINE-2]]:20: warning: 'm_f' can refer to what 'K10' is given to keep only as long as the object lives (DMibKeepsArgument), but here it, a part of it, or what it ho{{.*}}
 struct K11 { CPv m_f; void s(KA CV &_f) B({ m_f.m_p = &_f; })
 	void o() { g_Pv = m_f; } }; // W a void pointer
 // CHECK-MESSAGES-S: :[[@LINE-1]]:20: warning: 'm_f' can refer to what 'K11' is given to keep only as long as the object lives (DMibKeepsArgument), but here it, a part of it, or what it ho{{.*}}
@@ -63,14 +69,19 @@ struct K13 { CO m_o; void s(KA CV &_f) B({ m_o.m_f = _f.m_f; })
 struct K14 { CV *m_p; CV *m_q; CV *m_r; CV m_a, m_b, m_c; K14(KA CV &_r) I(m_p(&_r))
 	void o1() { g_pV = m_q; }  // C
 // CHECK-MESSAGES-D: :[[@LINE-1]]:21: warning: 'm_q' can refer to what 'K14' is given to keep only as long as the object lives (DMibKeepsArgument), but here it, a part of it, or what it ho{{.*}}
+// CHECK-MESSAGES-S: :[[@LINE-2]]:21: warning: 'm_q' can refer to what 'K14' is given to keep only as long as the object lives (DMibKeepsArgument), but here it, a part of it, or what it ho{{.*}}
 	void o2() { g_pV = m_r; }  // C
 // CHECK-MESSAGES-D: :[[@LINE-1]]:21: warning: 'm_r' can refer to what 'K14' is given to keep only as long as the object lives (DMibKeepsArgument), but here it, a part of it, or what it ho{{.*}}
+// CHECK-MESSAGES-S: :[[@LINE-2]]:21: warning: 'm_r' can refer to what 'K14' is given to keep only as long as the object lives (DMibKeepsArgument), but here it, a part of it, or what it ho{{.*}}
 	void o3() { g_V = m_a; }   // C
 // CHECK-MESSAGES-D: :[[@LINE-1]]:20: warning: 'm_a' can refer to what 'K14' is given to keep only as long as the object lives (DMibKeepsArgument), but here it, a part of it, or what it ho{{.*}}
+// CHECK-MESSAGES-S: :[[@LINE-2]]:20: warning: 'm_a' can refer to what 'K14' is given to keep only as long as the object lives (DMibKeepsArgument), but here it, a part of it, or what it ho{{.*}}
 	void o4() { g_V = m_b; }   // C
 // CHECK-MESSAGES-D: :[[@LINE-1]]:20: warning: 'm_b' can refer to what 'K14' is given to keep only as long as the object lives (DMibKeepsArgument), but here it, a part of it, or what it ho{{.*}}
+// CHECK-MESSAGES-S: :[[@LINE-2]]:20: warning: 'm_b' can refer to what 'K14' is given to keep only as long as the object lives (DMibKeepsArgument), but here it, a part of it, or what it ho{{.*}}
 	void o5() { g_V = m_c; }   // C
 // CHECK-MESSAGES-D: :[[@LINE-1]]:20: warning: 'm_c' can refer to what 'K14' is given to keep only as long as the object lives (DMibKeepsArgument), but here it, a part of it, or what it ho{{.*}}
+// CHECK-MESSAGES-S: :[[@LINE-2]]:20: warning: 'm_c' can refer to what 'K14' is given to keep only as long as the object lives (DMibKeepsArgument), but here it, a part of it, or what it ho{{.*}}
 	void o6() { g_pV = m_p; } }; // W
 // CHECK-MESSAGES-S: :[[@LINE-1]]:21: warning: 'm_p' can refer to what 'K14' is given to keep only as long as the object lives (DMibKeepsArgument), but here it, a part of it, or what it ho{{.*}}
 // CHECK-MESSAGES-D: :[[@LINE-2]]:21: warning: 'm_p' can refer to what 'K14' is given to keep only as long as the object lives (DMibKeepsArgument), but here it, a part of it, or what it ho{{.*}}
@@ -89,3 +100,4 @@ struct K20 { K20 *m_pNext; CV *m_p; K20(KA CV &_r) I(m_p(&_r))
 struct K21 { struct CIn { CV *m_q; } m_In; CV *m_p; K21(KA CV &_r) I(m_p(&_r))
 	void o() { g_pV = m_In.m_q; } }; // C a member of a member
 // CHECK-MESSAGES-D: :[[@LINE-1]]:20: warning: 'm_In' can refer to what 'K21' is given to keep only as long as the object lives (DMibKeepsArgument), but here it, a part of it, or what it h{{.*}}
+// CHECK-MESSAGES-S: :[[@LINE-2]]:20: warning: 'm_In' can refer to what 'K21' is given to keep only as long as the object lives (DMibKeepsArgument), but here it, a part of it, or what it ho{{.*}}

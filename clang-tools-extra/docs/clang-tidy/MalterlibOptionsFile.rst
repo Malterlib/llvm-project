@@ -469,6 +469,28 @@ then rely on it.
   given to it as an argument that isn't shown to be an entry of ``Member`` or
   null, and where it is changed or given away so that what is put in it can't
   be told, and a name that isn't a member of the class.
+- ``DMibKeepsArgumentIn(Member)`` (``malterlib-keeps-argument-in``, beside
+  ``malterlib-keeps-argument``, which its macro writes too), on a parameter of a
+  constructor or a member function that is declared to be kept: it is kept in
+  ``Member``, a member of the object or of a base of it, and in each other one
+  that is named so, ``DMibKeepsArgumentIn(mp_pSchemaVersions)
+  DMibKeepsArgumentIn(mp_Schema) ICSqlSchemaVersions const *_pSchemaVersions``.
+  Without a name every member whose type can hold it is taken to have it, also one
+  that can hold anything: what can be called, an interface behind a pointer or a
+  reference, a class with an array of ``unsigned char`` or ``std::byte``, or a class,
+  other than a listed container, with a function that is declared to keep what it is
+  given of any type. An array of ``char``, or of other numbers, tells nothing alone:
+  it is taken for a text or for numbers. ``malterlib-actor-phase`` (with
+  ``KeptConstParameters``) reports a name that isn't a member of the class, and where
+  the function itself puts the parameter, or a plain copy of it in a local, directly
+  into another member, or into an element of an array that is one: by a member
+  initializer, an assignment, also one of two values or a chain of them, or a call on
+  that member whose parameter is declared to keep it. It doesn't tell yet of any
+  other way: from the named member, through a pointer or a reference to the other, in
+  a closure, by a call that declares nothing, by another function of the object, by a
+  local that is assigned later, or a part of the argument. That these aren't reported
+  doesn't say that they are right. The name of another parameter, for what is kept in
+  the object that this one designates, is not read yet.
 - ``DMibKeepsThis`` (``malterlib-keeps-this``), on an owner parameter of a
   member function, or a parameter that holds owners by value: it owns the
   object the function runs on. Without it, an owner parameter, also as what

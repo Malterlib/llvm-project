@@ -84,9 +84,11 @@ struct T32 { CFn m_f; int m_i; T32(); T32(T32 const &); ~T32() { fg_May(); } tem
 struct T33 { CFn m_f; T33(); T33(T33 const &); ~T33() { g_f = m_f; } template <typename F> void f_In(K F &&_f) { m_f = _f; } };
 // CHECK-MESSAGES: :[[@LINE-1]]:63: warning: 'm_f' can refer to what 'T33' is given to keep only as long as the object lives (DMibKeepsArgument),{{.*}}
 struct T34 { CFn m_f; T34(); T34(T34 const &); ~T34() { g_f = m_f; } template <typename F> void f_In(K F &&_f) {  } };
+// CHECK-MESSAGES: :[[@LINE-1]]:63: warning: 'm_f' can refer to what 'T34' is given to keep only as long as the object lives (DMibKeepsArgument), but here it, a part of it, or what it holds is st{{.*}}
 struct T35 { CFn m_f; int m_i; T35(); T35(T35 const &); ~T35() { g_f = m_f; } template <typename F> void f_In(K F &&_f) { m_f = _f; } };
 // CHECK-MESSAGES: :[[@LINE-1]]:72: warning: 'm_f' can refer to what 'T35' is given to keep only as long as the object lives (DMibKeepsArgument),{{.*}}
 struct T36 { CFn m_f; int m_i; T36(); T36(T36 const &); ~T36() { g_f = m_f; } template <typename F> void f_In(K F &&_f) {  } };
+// CHECK-MESSAGES: :[[@LINE-1]]:72: warning: 'm_f' can refer to what 'T36' is given to keep only as long as the object lives (DMibKeepsArgument), but here it, a part of it, or what it holds is st{{.*}}
 struct T37 { CFo m_f; T37(); T37(T37 const &);  template <typename F> void f_In(K F const &_f) { m_f = _f; } };
 struct T38 { CFo m_f; T38(); T38(T38 const &);  template <typename F> void f_In(K F const &_f) {  } };
 struct T39 { CFn m_f; T39(); T39(T39 const &);  template <typename F> void f_In(K F const &_f) { m_f = _f; } };
@@ -122,9 +124,11 @@ struct T68 { CFn m_f; int m_i; T68(); T68(T68 const &); ~T68() { fg_May(); } tem
 struct T69 { CFn m_f; T69(); T69(T69 const &); ~T69() { g_f = m_f; } template <typename F> void f_In(K F const &_f) { m_f = _f; } };
 // CHECK-MESSAGES: :[[@LINE-1]]:63: warning: 'm_f' can refer to what 'T69' is given to keep only as long as the object lives (DMibKeepsArgument),{{.*}}
 struct T70 { CFn m_f; T70(); T70(T70 const &); ~T70() { g_f = m_f; } template <typename F> void f_In(K F const &_f) {  } };
+// CHECK-MESSAGES: :[[@LINE-1]]:63: warning: 'm_f' can refer to what 'T70' is given to keep only as long as the object lives (DMibKeepsArgument), but here it, a part of it, or what it holds is st{{.*}}
 struct T71 { CFn m_f; int m_i; T71(); T71(T71 const &); ~T71() { g_f = m_f; } template <typename F> void f_In(K F const &_f) { m_f = _f; } };
 // CHECK-MESSAGES: :[[@LINE-1]]:72: warning: 'm_f' can refer to what 'T71' is given to keep only as long as the object lives (DMibKeepsArgument),{{.*}}
 struct T72 { CFn m_f; int m_i; T72(); T72(T72 const &); ~T72() { g_f = m_f; } template <typename F> void f_In(K F const &_f) {  } };
+// CHECK-MESSAGES: :[[@LINE-1]]:72: warning: 'm_f' can refer to what 'T72' is given to keep only as long as the object lives (DMibKeepsArgument), but here it, a part of it, or what it holds is st{{.*}}
 struct T73 { CFo m_f; T73(); T73(T73 const &);  template <typename F> void f_In(K F _f) { m_f = _f; } };
 struct T74 { CFo m_f; T74(); T74(T74 const &);  template <typename F> void f_In(K F _f) {  } };
 struct T75 { CFn m_f; T75(); T75(T75 const &);  template <typename F> void f_In(K F _f) { m_f = _f; } };
@@ -160,9 +164,11 @@ struct T104 { CFn m_f; int m_i; T104(); T104(T104 const &); ~T104() { fg_May(); 
 struct T105 { CFn m_f; T105(); T105(T105 const &); ~T105() { g_f = m_f; } template <typename F> void f_In(K F _f) { m_f = _f; } };
 // CHECK-MESSAGES: :[[@LINE-1]]:68: warning: 'm_f' can refer to what 'T105' is given to keep only as long as the object lives (DMibKeepsArgument),{{.*}}
 struct T106 { CFn m_f; T106(); T106(T106 const &); ~T106() { g_f = m_f; } template <typename F> void f_In(K F _f) {  } };
+// CHECK-MESSAGES: :[[@LINE-1]]:68: warning: 'm_f' can refer to what 'T106' is given to keep only as long as the object lives (DMibKeepsArgument), but here it, a part of it, or what it holds is s{{.*}}
 struct T107 { CFn m_f; int m_i; T107(); T107(T107 const &); ~T107() { g_f = m_f; } template <typename F> void f_In(K F _f) { m_f = _f; } };
 // CHECK-MESSAGES: :[[@LINE-1]]:77: warning: 'm_f' can refer to what 'T107' is given to keep only as long as the object lives (DMibKeepsArgument),{{.*}}
 struct T108 { CFn m_f; int m_i; T108(); T108(T108 const &); ~T108() { g_f = m_f; } template <typename F> void f_In(K F _f) {  } };
+// CHECK-MESSAGES: :[[@LINE-1]]:77: warning: 'm_f' can refer to what 'T108' is given to keep only as long as the object lives (DMibKeepsArgument), but here it, a part of it, or what it holds is s{{.*}}
 struct T109 { CFo m_f; T109(); T109(T109 const &);  void f_In(K CFo &&_f); };
 struct T110 { CFn m_f; T110(); T110(T110 const &);  void f_In(K CFo &&_f); };
 struct T111 { void *m_p; T111(); T111(T111 const &);  void f_In(K CFo &&_f); };
@@ -258,9 +264,11 @@ struct T194 { CFn m_f; int m_i; T194(); T194(T194 const &); ~T194() { fg_May(); 
 struct T195 { CFn m_f; T195(); T195(T195 const &); ~T195() { g_f = m_f; } template <typename F> void f_In(DMibKeepsCopyOfArgument F const &_f) { m_f = _f; } };
 // CHECK-MESSAGES: :[[@LINE-1]]:68: warning: 'm_f' can refer to what 'T195' is given to keep only as long as the object lives (DMibKeepsArgument),{{.*}}
 struct T196 { CFn m_f; T196(); T196(T196 const &); ~T196() { g_f = m_f; } template <typename F> void f_In(DMibKeepsCopyOfArgument F const &_f) {  } };
+// CHECK-MESSAGES: :[[@LINE-1]]:68: warning: 'm_f' can refer to what 'T196' is given to keep only as long as the object lives (DMibKeepsArgument), but here it, a part of it, or what it holds is s{{.*}}
 struct T197 { CFn m_f; int m_i; T197(); T197(T197 const &); ~T197() { g_f = m_f; } template <typename F> void f_In(DMibKeepsCopyOfArgument F const &_f) { m_f = _f; } };
 // CHECK-MESSAGES: :[[@LINE-1]]:77: warning: 'm_f' can refer to what 'T197' is given to keep only as long as the object lives (DMibKeepsArgument),{{.*}}
 struct T198 { CFn m_f; int m_i; T198(); T198(T198 const &); ~T198() { g_f = m_f; } template <typename F> void f_In(DMibKeepsCopyOfArgument F const &_f) {  } };
+// CHECK-MESSAGES: :[[@LINE-1]]:77: warning: 'm_f' can refer to what 'T198' is given to keep only as long as the object lives (DMibKeepsArgument), but here it, a part of it, or what it holds is s{{.*}}
 void t1() { CLock L; T1 B; B.f_In(USE); } // ? tr none fo body
 void t2() { CLock L; T2 B; B.f_In(USE); } // ? tr none fo nobody
 void t3() { CLock L; T3 B; B.f_In(USE); } // ? tr none fn body

@@ -168,14 +168,27 @@ bool usedBeforeGiven(const Expr *Use, ASTContext &Context);
 /// Where the member function \p Method of a class that keeps what it is given
 /// puts what it keeps into static storage: each expression that is stored.
 /// What a constructor or a member function of it, or of a base, is given by a
-/// parameter declared to keep it is followed to the members that get it; where
-/// a body isn't seen, every member that can refer to it or hold it counts. The
-/// callers trust the declaration not to let it go beyond the object (R121), so
-/// the body is asked here (R123, R126).
+/// parameter declared to keep it is in the members that the parameter names
+/// (DMibKeepsArgumentIn), else in every member that can refer to it or hold it: no
+/// body of another function is read. The callers trust the declaration not to let
+/// it go beyond the object (R121), so the body is asked here (R123, R126).
 /// \p Out gets the member with each.
 void keptMemberStores(
     const CXXMethodDecl *Method, ASTContext &Context,
     llvm::SmallVectorImpl<std::pair<const FieldDecl *, const Expr *>> &Out);
+
+/// A parameter that is declared to be kept in the member Named, put into Member,
+/// which it doesn't name.
+struct CStoredBeside {
+  const ParmVarDecl *Parameter;
+  const FieldDecl *Named, *Member;
+  const Expr *Value;
+};
+/// Each such store that the body of \p Method writes directly: the parameter, or a
+/// plain copy of it in a local, by a member initializer, an assignment or a call on
+/// the member whose parameter is declared to keep it. Any other way isn't judged.
+void storesBesideNamed(const CXXMethodDecl *Method, ASTContext &Context,
+                       llvm::SmallVectorImpl<CStoredBeside> &Out);
 
 /// Whether the local owner \p Owner owns one object all its life: it is only
 /// accessed (`*`, `->`, a const member function, a test), by its own name; any

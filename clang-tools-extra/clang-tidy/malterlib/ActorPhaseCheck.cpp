@@ -1610,6 +1610,14 @@ void ActorPhaseCheck::check(const MatchFinder::MatchResult &Result) {
            "holds is stored in a variable that outlives the object; keep it "
            "only in the object and in local variables")
           << Member << Method->getParent();
+    llvm::SmallVector<CStoredBeside, 2> Beside;
+    storesBesideNamed(Method, Context, Beside);
+    for (const CStoredBeside &Each : Beside)
+      diag(Each.Value->getExprLoc(),
+           "%0 is declared to be kept in %1 (DMibKeepsArgumentIn), but here it is "
+           "put into %2, a member that it doesn't name, so what gives %2 out isn't "
+           "asked about it; name each member that it is kept in")
+          << Each.Parameter << Each.Named << Each.Member;
     return;
   }
   if (const auto *Function =
@@ -2705,6 +2713,45 @@ void ActorPhaseCheck::check(const MatchFinder::MatchResult &Result) {
                "the annotation is for: it credits nothing")
               << WrittenParameter << Parameter->getType();
       }
+    }
+  // DMibKeepsArgumentIn on a parameter: each name is a member of the class of the
+  // function or of a base of it, beside a word that says that it is kept.
+  if (const auto *Parameter =
+          Result.Nodes.getNodeAs<ParmVarDecl>("annotatedParameter");
+      Parameter && writtenAnnotation(Parameter, AnnotationKeepsArgumentIn))
+    if (const auto *Function =
+            dyn_cast<FunctionDecl>(Parameter->getDeclContext());
+        Function && !Function->isImplicit()) {
+      const auto *Method = dyn_cast<CXXMethodDecl>(Function);
+      const unsigned Index = Parameter->getFunctionScopeIndex();
+      const FunctionDecl *Written = Function->getTemplateInstantiationPattern();
+      const ParmVarDecl *At = Written && Index < Written->getNumParams()
+                                  ? Written->getParamDecl(Index)
+                                  : Parameter;
+      llvm::SmallVector<StringRef, 2> Names;
+      keptInNames(Function, Index, Names);
+      if (!Method || Method->isStatic() || Method->getParent()->isLambda() ||
+          Names.empty() || !keepsValueOf(Function, Index)) {
+        if (Once(At, 24))
+          diag(At->getLocation(),
+               "%0 is declared to be kept in a member (DMibKeepsArgumentIn), "
+               "but that is only for a parameter of a constructor or a member "
+               "function, stated where it is first declared, that is declared "
+               "to be kept: it credits nothing; the name of another parameter "
+               "is not read yet")
+              << At;
+      } else if (!Method->getParent()->isDependentContext())
+        for (const StringRef Name : Names)
+          if (!memberNamed(Method->getParent(), Name) && Once(At, 25))
+            diag(At->getLocation(),
+                 "%0 is declared to be kept in '%1' (DMibKeepsArgumentIn), "
+                 "which isn't a member of %2: it credits nothing"
+                 "%select{|; the name of another parameter is not read yet}3")
+                << At << Name << Method->getParent()
+                << llvm::any_of(Method->parameters(),
+                                [&](const ParmVarDecl *Each) {
+                                  return Each->getName() == Name;
+                                });
     }
   for (const char *Bound : {"annotatedField", "annotatedParameter"})
     if (const auto *Declared = Result.Nodes.getNodeAs<DeclaratorDecl>(Bound);

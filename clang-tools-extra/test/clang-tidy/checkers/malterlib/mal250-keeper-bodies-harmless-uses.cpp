@@ -21,35 +21,67 @@ namespace std { template <typename T> T &&move(T &_v) { return static_cast<T &&>
 void fg_Two(CV &_a, CV const &_b); void fg_PP(CV *&_p, CV &_r); void fg_Und2(CV &_r, int &_n);
 template <typename Fn> void fg_InP(DMibRunsGivenFunctionInPlace Fn const &_f) { _f(); }
 #define INP
-struct W01 { CV *m_p; CV m_Other; void f_Set(KA CV &_r) { if (&_r == g_pV) return; } ~W01() { g_V = m_Other; } }; // C if (&_r == g_pV) return;
-struct W02 { CV *m_p; CV m_Other; void f_Set(KA CV &_r) { g_n = _r.m_n; } ~W02() { g_V = m_Other; } }; // C g_n = _r.m_n;
-struct W03 { CV *m_p; CV m_Other; void f_Set(KA CV &_r) { (void)_r; } ~W03() { g_V = m_Other; } }; // C (void)_r;
-struct W04 { CV *m_p; CV m_Other; void f_Set(KA CV &_r) { _r.f_Run(); } ~W04() { g_V = m_Other; } }; // C _r.f_Run();
-struct W05 { CV *m_p; CV m_Other; void f_Set(KA CV &_r) { g_b = _r == g_V; } ~W05() { g_V = m_Other; } }; // C g_b = _r == g_V;
-struct W06 { CV *m_p; CV m_Other; void f_Set(KA CV &_r) { if (_r.m_n > 2) ++g_n; } ~W06() { g_V = m_Other; } }; // C if (_r.m_n > 2) ++g_n;
-struct W07 { CV *m_p; CV m_Other; void f_Set(KA CV &_r) { _r.f_Get()(); } ~W07() { g_V = m_Other; } }; // C _r.f_Get()();
-struct W08 { CV *m_p; CV m_Other; void f_Set(KA CV &_r) { for (int i = 0; i < _r.m_n; ++i) ++g_n; } ~W08() { g_V = m_Other; } }; // C for (int i = 0; i < _r.m_n; ++i) ++g_n;
-struct W09 { CV *m_p; CV m_Other; void f_Set(KA CV &_r) { CV c = _r; c.f_Run(); } ~W09() { g_V = m_Other; } }; // C CV c = _r; c.f_Run();
-struct W10 { CV *m_p; CV m_Other; void f_Set(KA CV &_r) { g_V.f_Run(); _r.m_n = 3; } ~W10() { g_V = m_Other; } }; // C g_V.f_Run(); _r.m_n = 3;
-struct W11 { CV *m_p; CV m_Other; void f_Set(KA CV &_r) { _r = CV(); } ~W11() { g_V = m_Other; } }; // C _r = CV();
-struct W12 { CV *m_p; CV m_Other; void f_Set(KA CV &_r) { fg_NGBm(_r); } ~W12() { g_V = m_Other; } }; // C fg_NGBm(_r);
-struct W13 { CV *m_p; CV m_Other; void f_Set(KA CV &_r) { g_b = fg_NGB(_r) > 1; } ~W13() { g_V = m_Other; } }; // C g_b = fg_NGB(_r) > 1;
-struct W14 { CV *m_p; CV m_Other; void f_Set(KA CV &_r) { auto l = [&] { _r.f_Run(); }; l(); } ~W14() { g_V = m_Other; } }; // C auto l = [&] { _r.f_Run(); }; l();
-struct W15 { CV *m_p; CV m_Other; void f_Set(KA CV &_r) { CV *p = &_r; p->f_Run(); } ~W15() { g_V = m_Other; } }; // C CV *p = &_r; p->f_Run();
-struct W16 { CV *m_p; CV m_Other; void f_Set(KA CV &_r) { _r.f_Insert(CFo()); } ~W16() { g_V = m_Other; } }; // C _r.f_Insert(CFo());
-struct W17 { CV *m_p; CV m_Other; void f_Set(KA CV &_r) { _r.f_ForEach([](CFo &f) { f(); }); } ~W17() { g_V = m_Other; } }; // C _r.f_ForEach([](CFo &f) { f(); });
-struct W18 { CV *m_p; CV m_Other; void f_Set(KA CV &_r) { m_p = &_r; if (m_p == &_r) ++g_n; } ~W18() { g_V = m_Other; } }; // C m_p = &_r; if (m_p == &_r) ++g_n;
-struct W19 { CV *m_p; CV m_Other; void f_Set(KA CV &_r) { CV *p = &_r; if (!p || g_b) return; m_p = p; } ~W19() { g_V = m_Other; } }; // C tested by a pointer
-struct W20 { CV *m_p; CV m_Other; void f_Set(KA CV &_r) { switch (_r.m_n) { default: break; } } ~W20() { g_V = m_Other; } }; // C switch (_r.m_n) { default: break; }
-struct W21 { CV *m_p; CV m_Other; void f_Set(KA CV &_r) { return (void)(g_n = _r.m_n); } ~W21() { g_V = m_Other; } }; // C return (void)(g_n = _r.m_n);
-struct W22 { CV *m_p; CV m_Other; void f_Set(KA CV &_r) { CV const &c = _r; g_n = c.m_n; } ~W22() { g_V = m_Other; } }; // C CV const &c = _r; g_n = c.m_n;
-struct W23 { CV *m_p; CV m_Other; void f_Set(KA CV &_r) { (void)sizeof(_r); } ~W23() { g_V = m_Other; } }; // C (void)sizeof(_r);
-struct W24 { CV *m_p; CV m_Other; void f_Set(KA CV &_r) { fg_InP([&] { _r.f_Run(); }); } ~W24() { g_V = m_Other; } }; // C fg_InP([&] { _r.f_Run(); });
-struct W25 { CV *m_p; CV m_Other; void f_Set(KA CV &_r) { m_p = &_r; g_Lg.f_Log(*m_p); } ~W25() { g_V = m_Other; } }; // C m_p = &_r; g_Lg.f_Log(*m_p);
-struct W26 { CV *m_p; CV m_Other; void f_Set(KA CV &_r) { static_assert(sizeof(_r) > 0); } ~W26() { g_V = m_Other; } }; // C static_assert(sizeof(_r) > 0);
-struct W27 { CV *m_p; CV m_Other; void f_Set(KA CV &_r) { CFo f = _r.m_f; f(); } ~W27() { g_V = m_Other; } }; // C CFo f = _r.m_f; f();
-struct W28 { CV *m_p; CV m_Other; void f_Set(KA CV &_r) { g_b = _r.m_n == g_V.m_n; } ~W28() { g_V = m_Other; } }; // C g_b = _r.m_n == g_V.m_n;
-struct W29 { CV *m_p; CV m_Other; void f_Set(KA CV &_r) { if (_r == g_V) ++g_n; } ~W29() { g_V = m_Other; } }; // C compared with a global in a condition
-struct W30 { CV *m_p; CV m_Other; void f_Set(KA CV &_r) { if (g_V == _r) ++g_n; } ~W30() { g_V = m_Other; } }; // C the global on the left
-struct W31 { CV *m_p; CV m_Other; void f_Set(KA CV &_r) { CV c; g_b = _r == c; } ~W31() { g_V = m_Other; } }; // C with a local
-struct W32 { CV *m_p; CV m_Other; void f_Set(KA CV &_r) { bool b = _r == g_V; (void)b; } ~W32() { g_V = m_Other; } }; // C into a local
+struct W01 { CV *m_p; CV m_Other; void f_Set(KA CV &_r) { if (&_r == g_pV) return; } ~W01() { g_V = m_Other; } }; // W known false, by the type: if (&_r == g_pV) return;
+// CHECK-MESSAGES: :[[@LINE-1]]:101: warning: 'm_Other' can refer to what 'W01' is given to keep only as long as the object lives (DMibKeepsArgument), but here it, a part of it, or what it holds i{{.*}}
+struct W02 { CV *m_p; CV m_Other; void f_Set(KA CV &_r) { g_n = _r.m_n; } ~W02() { g_V = m_Other; } }; // W known false, by the type: g_n = _r.m_n;
+// CHECK-MESSAGES: :[[@LINE-1]]:90: warning: 'm_Other' can refer to what 'W02' is given to keep only as long as the object lives (DMibKeepsArgument), but here it, a part of it, or what it holds i{{.*}}
+struct W03 { CV *m_p; CV m_Other; void f_Set(KA CV &_r) { (void)_r; } ~W03() { g_V = m_Other; } }; // W known false, by the type: (void)_r;
+// CHECK-MESSAGES: :[[@LINE-1]]:86: warning: 'm_Other' can refer to what 'W03' is given to keep only as long as the object lives (DMibKeepsArgument), but here it, a part of it, or what it holds i{{.*}}
+struct W04 { CV *m_p; CV m_Other; void f_Set(KA CV &_r) { _r.f_Run(); } ~W04() { g_V = m_Other; } }; // W known false, by the type: _r.f_Run();
+// CHECK-MESSAGES: :[[@LINE-1]]:88: warning: 'm_Other' can refer to what 'W04' is given to keep only as long as the object lives (DMibKeepsArgument), but here it, a part of it, or what it holds i{{.*}}
+struct W05 { CV *m_p; CV m_Other; void f_Set(KA CV &_r) { g_b = _r == g_V; } ~W05() { g_V = m_Other; } }; // W known false, by the type: g_b = _r == g_V;
+// CHECK-MESSAGES: :[[@LINE-1]]:93: warning: 'm_Other' can refer to what 'W05' is given to keep only as long as the object lives (DMibKeepsArgument), but here it, a part of it, or what it holds i{{.*}}
+struct W06 { CV *m_p; CV m_Other; void f_Set(KA CV &_r) { if (_r.m_n > 2) ++g_n; } ~W06() { g_V = m_Other; } }; // W known false, by the type: if (_r.m_n > 2) ++g_n;
+// CHECK-MESSAGES: :[[@LINE-1]]:99: warning: 'm_Other' can refer to what 'W06' is given to keep only as long as the object lives (DMibKeepsArgument), but here it, a part of it, or what it holds i{{.*}}
+struct W07 { CV *m_p; CV m_Other; void f_Set(KA CV &_r) { _r.f_Get()(); } ~W07() { g_V = m_Other; } }; // W known false, by the type: _r.f_Get()();
+// CHECK-MESSAGES: :[[@LINE-1]]:90: warning: 'm_Other' can refer to what 'W07' is given to keep only as long as the object lives (DMibKeepsArgument), but here it, a part of it, or what it holds i{{.*}}
+struct W08 { CV *m_p; CV m_Other; void f_Set(KA CV &_r) { for (int i = 0; i < _r.m_n; ++i) ++g_n; } ~W08() { g_V = m_Other; } }; // W known false, by the type: for (int i = 0; i < _r.m_n; ++i) ++g_n;
+// CHECK-MESSAGES: :[[@LINE-1]]:116: warning: 'm_Other' can refer to what 'W08' is given to keep only as long as the object lives (DMibKeepsArgument), but here it, a part of it, or what it holds i{{.*}}
+struct W09 { CV *m_p; CV m_Other; void f_Set(KA CV &_r) { CV c = _r; c.f_Run(); } ~W09() { g_V = m_Other; } }; // W known false, by the type: CV c = _r; c.f_Run();
+// CHECK-MESSAGES: :[[@LINE-1]]:98: warning: 'm_Other' can refer to what 'W09' is given to keep only as long as the object lives (DMibKeepsArgument), but here it, a part of it, or what it holds i{{.*}}
+struct W10 { CV *m_p; CV m_Other; void f_Set(KA CV &_r) { g_V.f_Run(); _r.m_n = 3; } ~W10() { g_V = m_Other; } }; // W known false, by the type: g_V.f_Run(); _r.m_n = 3;
+// CHECK-MESSAGES: :[[@LINE-1]]:101: warning: 'm_Other' can refer to what 'W10' is given to keep only as long as the object lives (DMibKeepsArgument), but here it, a part of it, or what it holds i{{.*}}
+struct W11 { CV *m_p; CV m_Other; void f_Set(KA CV &_r) { _r = CV(); } ~W11() { g_V = m_Other; } }; // W known false, by the type: _r = CV();
+// CHECK-MESSAGES: :[[@LINE-1]]:87: warning: 'm_Other' can refer to what 'W11' is given to keep only as long as the object lives (DMibKeepsArgument), but here it, a part of it, or what it holds i{{.*}}
+struct W12 { CV *m_p; CV m_Other; void f_Set(KA CV &_r) { fg_NGBm(_r); } ~W12() { g_V = m_Other; } }; // W known false, by the type: fg_NGBm(_r);
+// CHECK-MESSAGES: :[[@LINE-1]]:89: warning: 'm_Other' can refer to what 'W12' is given to keep only as long as the object lives (DMibKeepsArgument), but here it, a part of it, or what it holds i{{.*}}
+struct W13 { CV *m_p; CV m_Other; void f_Set(KA CV &_r) { g_b = fg_NGB(_r) > 1; } ~W13() { g_V = m_Other; } }; // W known false, by the type: g_b = fg_NGB(_r) > 1;
+// CHECK-MESSAGES: :[[@LINE-1]]:98: warning: 'm_Other' can refer to what 'W13' is given to keep only as long as the object lives (DMibKeepsArgument), but here it, a part of it, or what it holds i{{.*}}
+struct W14 { CV *m_p; CV m_Other; void f_Set(KA CV &_r) { auto l = [&] { _r.f_Run(); }; l(); } ~W14() { g_V = m_Other; } }; // W known false, by the type: auto l = [&] { _r.f_Run(); }; l();
+// CHECK-MESSAGES: :[[@LINE-1]]:111: warning: 'm_Other' can refer to what 'W14' is given to keep only as long as the object lives (DMibKeepsArgument), but here it, a part of it, or what it holds i{{.*}}
+struct W15 { CV *m_p; CV m_Other; void f_Set(KA CV &_r) { CV *p = &_r; p->f_Run(); } ~W15() { g_V = m_Other; } }; // W known false, by the type: CV *p = &_r; p->f_Run();
+// CHECK-MESSAGES: :[[@LINE-1]]:101: warning: 'm_Other' can refer to what 'W15' is given to keep only as long as the object lives (DMibKeepsArgument), but here it, a part of it, or what it holds i{{.*}}
+struct W16 { CV *m_p; CV m_Other; void f_Set(KA CV &_r) { _r.f_Insert(CFo()); } ~W16() { g_V = m_Other; } }; // W known false, by the type: _r.f_Insert(CFo());
+// CHECK-MESSAGES: :[[@LINE-1]]:96: warning: 'm_Other' can refer to what 'W16' is given to keep only as long as the object lives (DMibKeepsArgument), but here it, a part of it, or what it holds i{{.*}}
+struct W17 { CV *m_p; CV m_Other; void f_Set(KA CV &_r) { _r.f_ForEach([](CFo &f) { f(); }); } ~W17() { g_V = m_Other; } }; // W known false, by the type: _r.f_ForEach([](CFo &f) { f(); });
+// CHECK-MESSAGES: :[[@LINE-1]]:111: warning: 'm_Other' can refer to what 'W17' is given to keep only as long as the object lives (DMibKeepsArgument), but here it, a part of it, or what it holds i{{.*}}
+struct W18 { CV *m_p; CV m_Other; void f_Set(KA CV &_r) { m_p = &_r; if (m_p == &_r) ++g_n; } ~W18() { g_V = m_Other; } }; // W known false, by the type: m_p = &_r; if (m_p == &_r) ++g_n;
+// CHECK-MESSAGES: :[[@LINE-1]]:110: warning: 'm_Other' can refer to what 'W18' is given to keep only as long as the object lives (DMibKeepsArgument), but here it, a part of it, or what it holds i{{.*}}
+struct W19 { CV *m_p; CV m_Other; void f_Set(KA CV &_r) { CV *p = &_r; if (!p || g_b) return; m_p = p; } ~W19() { g_V = m_Other; } }; // W known false, by the type: tested by a pointer
+// CHECK-MESSAGES: :[[@LINE-1]]:121: warning: 'm_Other' can refer to what 'W19' is given to keep only as long as the object lives (DMibKeepsArgument), but here it, a part of it, or what it holds i{{.*}}
+struct W20 { CV *m_p; CV m_Other; void f_Set(KA CV &_r) { switch (_r.m_n) { default: break; } } ~W20() { g_V = m_Other; } }; // W known false, by the type: switch (_r.m_n) { default: break; }
+// CHECK-MESSAGES: :[[@LINE-1]]:112: warning: 'm_Other' can refer to what 'W20' is given to keep only as long as the object lives (DMibKeepsArgument), but here it, a part of it, or what it holds i{{.*}}
+struct W21 { CV *m_p; CV m_Other; void f_Set(KA CV &_r) { return (void)(g_n = _r.m_n); } ~W21() { g_V = m_Other; } }; // W known false, by the type: return (void)(g_n = _r.m_n);
+// CHECK-MESSAGES: :[[@LINE-1]]:105: warning: 'm_Other' can refer to what 'W21' is given to keep only as long as the object lives (DMibKeepsArgument), but here it, a part of it, or what it holds i{{.*}}
+struct W22 { CV *m_p; CV m_Other; void f_Set(KA CV &_r) { CV const &c = _r; g_n = c.m_n; } ~W22() { g_V = m_Other; } }; // W known false, by the type: CV const &c = _r; g_n = c.m_n;
+// CHECK-MESSAGES: :[[@LINE-1]]:107: warning: 'm_Other' can refer to what 'W22' is given to keep only as long as the object lives (DMibKeepsArgument), but here it, a part of it, or what it holds i{{.*}}
+struct W23 { CV *m_p; CV m_Other; void f_Set(KA CV &_r) { (void)sizeof(_r); } ~W23() { g_V = m_Other; } }; // W known false, by the type: (void)sizeof(_r);
+// CHECK-MESSAGES: :[[@LINE-1]]:94: warning: 'm_Other' can refer to what 'W23' is given to keep only as long as the object lives (DMibKeepsArgument), but here it, a part of it, or what it holds i{{.*}}
+struct W24 { CV *m_p; CV m_Other; void f_Set(KA CV &_r) { fg_InP([&] { _r.f_Run(); }); } ~W24() { g_V = m_Other; } }; // W known false, by the type: fg_InP([&] { _r.f_Run(); });
+// CHECK-MESSAGES: :[[@LINE-1]]:105: warning: 'm_Other' can refer to what 'W24' is given to keep only as long as the object lives (DMibKeepsArgument), but here it, a part of it, or what it holds i{{.*}}
+struct W25 { CV *m_p; CV m_Other; void f_Set(KA CV &_r) { m_p = &_r; g_Lg.f_Log(*m_p); } ~W25() { g_V = m_Other; } }; // W known false, by the type: m_p = &_r; g_Lg.f_Log(*m_p);
+// CHECK-MESSAGES: :[[@LINE-1]]:105: warning: 'm_Other' can refer to what 'W25' is given to keep only as long as the object lives (DMibKeepsArgument), but here it, a part of it, or what it holds i{{.*}}
+struct W26 { CV *m_p; CV m_Other; void f_Set(KA CV &_r) { static_assert(sizeof(_r) > 0); } ~W26() { g_V = m_Other; } }; // W known false, by the type: static_assert(sizeof(_r) > 0);
+// CHECK-MESSAGES: :[[@LINE-1]]:107: warning: 'm_Other' can refer to what 'W26' is given to keep only as long as the object lives (DMibKeepsArgument), but here it, a part of it, or what it holds i{{.*}}
+struct W27 { CV *m_p; CV m_Other; void f_Set(KA CV &_r) { CFo f = _r.m_f; f(); } ~W27() { g_V = m_Other; } }; // W known false, by the type: CFo f = _r.m_f; f();
+// CHECK-MESSAGES: :[[@LINE-1]]:97: warning: 'm_Other' can refer to what 'W27' is given to keep only as long as the object lives (DMibKeepsArgument), but here it, a part of it, or what it holds i{{.*}}
+struct W28 { CV *m_p; CV m_Other; void f_Set(KA CV &_r) { g_b = _r.m_n == g_V.m_n; } ~W28() { g_V = m_Other; } }; // W known false, by the type: g_b = _r.m_n == g_V.m_n;
+// CHECK-MESSAGES: :[[@LINE-1]]:101: warning: 'm_Other' can refer to what 'W28' is given to keep only as long as the object lives (DMibKeepsArgument), but here it, a part of it, or what it holds i{{.*}}
+struct W29 { CV *m_p; CV m_Other; void f_Set(KA CV &_r) { if (_r == g_V) ++g_n; } ~W29() { g_V = m_Other; } }; // W known false, by the type: compared with a global in a condition
+// CHECK-MESSAGES: :[[@LINE-1]]:98: warning: 'm_Other' can refer to what 'W29' is given to keep only as long as the object lives (DMibKeepsArgument), but here it, a part of it, or what it holds i{{.*}}
+struct W30 { CV *m_p; CV m_Other; void f_Set(KA CV &_r) { if (g_V == _r) ++g_n; } ~W30() { g_V = m_Other; } }; // W known false, by the type: the global on the left
+// CHECK-MESSAGES: :[[@LINE-1]]:98: warning: 'm_Other' can refer to what 'W30' is given to keep only as long as the object lives (DMibKeepsArgument), but here it, a part of it, or what it holds i{{.*}}
+struct W31 { CV *m_p; CV m_Other; void f_Set(KA CV &_r) { CV c; g_b = _r == c; } ~W31() { g_V = m_Other; } }; // W known false, by the type: with a local
+// CHECK-MESSAGES: :[[@LINE-1]]:97: warning: 'm_Other' can refer to what 'W31' is given to keep only as long as the object lives (DMibKeepsArgument), but here it, a part of it, or what it holds i{{.*}}
+struct W32 { CV *m_p; CV m_Other; void f_Set(KA CV &_r) { bool b = _r == g_V; (void)b; } ~W32() { g_V = m_Other; } }; // W known false, by the type: into a local
+// CHECK-MESSAGES: :[[@LINE-1]]:105: warning: 'm_Other' can refer to what 'W32' is given to keep only as long as the object lives (DMibKeepsArgument), but here it, a part of it, or what it holds i{{.*}}

@@ -65,4 +65,5 @@ struct K35 { K35 KR(void f_Go() { g_Has.m_V = m_r; }) }; // W a part of a global
 // CHECK-MESSAGES: :[[@LINE-1]]:47: warning: 'm_r' can refer to what 'K35' is given to keep only as long as the object lives (DMibKeepsArgument), but here it, a part {{.*}}
 struct K36 { K36 KR(void f_Go() { g_aHas[1].m_p = &m_r; }) }; // W an element of one
 // CHECK-MESSAGES: :[[@LINE-1]]:51: warning: 'm_r' can refer to what 'K36' is given to keep only as long as the object lives (DMibKeepsArgument), but here it, a part {{.*}}
-struct K37 { CV m_Own; K37 KR(void f_Go() { g_V = m_Own; }) }; // C its own member: nothing kept gets there
+struct K37 { CV m_Own; K37 KR(void f_Go() { g_V = m_Own; }) }; // W known false, by the type: its own member
+// CHECK-MESSAGES: :[[@LINE-1]]:51: warning: 'm_Own' can refer to what 'K37' is given to keep only as long as the object lives (DMibKeepsArgument), but here it, a part of it, or what it holds is {{.*}}

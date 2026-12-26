@@ -20,6 +20,7 @@ struct M01 { CV *m_p; CV m_O; M01(KA CV &_r) I(m_p(&_r))
 struct M02 { CV *m_p; DMibOwnedPart CV *m_O; M02(KA CV &_r) I(m_p(&_r))
 	void o() { g_V = *m_O; } }; // C an owned part?
 // CHECK-MESSAGES-D: :[[@LINE-1]]:19: warning: 'm_O' can refer to what 'M02' is given to keep only as long as the object lives (DMibKeepsArgument), but here it, a part of it, or what it ho{{.*}}
+// CHECK-MESSAGES-S: :[[@LINE-2]]:19: warning: 'm_O' can refer to what 'M02' is given to keep only as long as the object lives (DMibKeepsArgument), but here it, a part of it, or what it ho{{.*}}
 struct M03 { CV *m_p; DMibStaticStorage CV *m_O; M03(KA CV &_r) I(m_p(&_r))
 // CHECK-MESSAGES-S: :[[@LINE-1]]:45: warning: 'm_O' is declared to point to what has static storage duration (DMibStaticStorage), but has no default member initializer, so it can hold an {{.*}}
 // CHECK-MESSAGES-D: :[[@LINE-2]]:45: warning: 'm_O' is declared to point to what has static storage duration (DMibStaticStorage), but has no default member initializer, so it can hold an {{.*}}
@@ -31,3 +32,4 @@ struct M05 { CV *m_p; CV m_O; M05(KA CV &_r) I(m_p(&_r))
 struct M06 { CV const *m_p; CV m_O; M06(KA CV const &_r) I(m_p(&_r)) void s(CV const &_r) B({ m_O = _r; })
 	void o() { g_V = m_O; } }; // C the member set by an undeclared setter
 // CHECK-MESSAGES-D: :[[@LINE-1]]:19: warning: 'm_O' can refer to what 'M06' is given to keep only as long as the object lives (DMibKeepsArgument), but here it, a part of it, or what it ho{{.*}}
+// CHECK-MESSAGES-S: :[[@LINE-2]]:19: warning: 'm_O' can refer to what 'M06' is given to keep only as long as the object lives (DMibKeepsArgument), but here it, a part of it, or what it ho{{.*}}

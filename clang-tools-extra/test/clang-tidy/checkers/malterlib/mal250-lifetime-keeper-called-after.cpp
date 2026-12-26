@@ -101,6 +101,7 @@ void a15() { CLock L; M1 B; [&] { CLock N; M1 C; C.f_InC([&] { N.f_Use(); }); C.
 struct R1 { void *m_p; template <typename F> void f_InC(KC F &&_f) { fg_CF(&m_p, sizeof(_f)); g_f = CFn(_f); } CFn m_f; void f_Put(KC CFn const &_f) { m_f = _f; } void f_Num(K int const &_n) { g_f = m_f; } };
 // CHECK-MESSAGES: :[[@LINE-1]]:200: warning: 'm_f' can refer to what 'R1' is given to keep only as long as the object lives (DMibKeepsArgument),{{.*}}
 struct R2 { void *m_p; template <typename F> void f_InC(KC F &&_f) { fg_CF(&m_p, sizeof(_f)); } void f_Num(K int const &_n) { g_p = m_p; } static inline void *g_p; };
+// CHECK-MESSAGES: :[[@LINE-1]]:133: warning: 'm_p' can refer to what 'R2' is given to keep only as long as the object lives (DMibKeepsArgument), but here it, a part of it, or what it holds is sto{{.*}}
 void b01() { CLock L; R2 B; B.f_InC(USE); B.f_Num(1); } // W its body gives it out (the temporary it is given is kept too, by the declaration)
 // CHECK-MESSAGES: :[[@LINE-1]]:37: warning: 'L' ends with its scope, but a view of it (its address, a re{{.*}}
 // CHECK-MESSAGES: :[[@LINE-2]]:51: warning: a temporary made in this function ends with its full expression, but a view of it is kept here in 'B', which c{{.*}}

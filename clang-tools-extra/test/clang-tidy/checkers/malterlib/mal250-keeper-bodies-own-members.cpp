@@ -1,6 +1,6 @@
 // RUN: %check_clang_tidy -std=c++23-or-later %s malterlib-actor-phase %t -- -config="{CheckOptions: {malterlib.OptionsFile: '%S/Inputs/ClangTidyOptions.yaml', malterlib-actor-phase.KeptConstParameters: true}}" -- -I %S/Inputs
 
-// Only the members that get what a class is given to keep are asked: followed through its bodies, by type where one isn't seen. W: reported, C: clean.
+// The members that can hold what a class is given to keep are asked: by their types. W: reported, C: clean.
 #include "malterlib-actor-phase.h"
 #include "malterlib-runs-in-place.h"
 #include "malterlib-not-given-back.h"
@@ -20,14 +20,17 @@ inline thread_local CV t_V; inline CV g_aV[2]; struct CGl { CV m_v; CV *m_p; CFo
 #define PT(N) CV *m_p; N(KA CV &_r) : m_p(&_r) {}
 struct F01 { CV m_Conf; F01(KA CFo &&_f); void f_Def() { g_V = m_Conf; } }; // W the constructor isn't seen: a member that can hold it
 // CHECK-MESSAGES: :[[@LINE-1]]:64: warning: 'm_Conf' can refer to what 'F01' is given to keep only as long as the object lives (DMibKeepsArgument), but here it, a pa{{.*}}
-struct F02 { CFo m_f; CV m_Conf; void f_On(KA CFo &&_f) { m_f = static_cast<CFo &&>(_f); } void f_Def() { g_V = m_Conf; } }; // C a keeping setter for another member
+struct F02 { CFo m_f; CV m_Conf; void f_On(KA CFo &&_f) { m_f = static_cast<CFo &&>(_f); } void f_Def() { g_V = m_Conf; } }; // W known false, by the type: a keeping setter for another member
+// CHECK-MESSAGES: :[[@LINE-1]]:113: warning: 'm_Conf' can refer to what 'F02' is given to keep only as long as the object lives (DMibKeepsArgument), but here it, a part of it, or what it holds is{{.*}}
 struct F03 { CFo m_f; CConf m_Conf; void f_On(KA CFo &&_f) { m_f = static_cast<CFo &&>(_f); } void f_Def() { g_Conf = m_Conf; } }; // C a configuration of strings and numbers
 struct F04 { CFo m_f; CStr2 m_s; void f_On(KA CFo &&_f) { m_f = static_cast<CFo &&>(_f); } void f_Def() { g_Str = m_s; } }; // C a string class
 struct F05 { CFo m_f; int m_n; void f_On(KA CFo &&_f) { m_f = static_cast<CFo &&>(_f); } void f_Def() { g_n = m_n; } }; // C a number
-struct F06 { CV *m_pParent; CFo m_f; void f_On(KA CFo &&_f) { m_f = static_cast<CFo &&>(_f); } void f_Act() { g_pV = m_pParent; } }; // C an unrelated pointer made active
+struct F06 { CV *m_pParent; CFo m_f; void f_On(KA CFo &&_f) { m_f = static_cast<CFo &&>(_f); } void f_Act() { g_pV = m_pParent; } }; // W known false, by the type: an unrelated pointer made active
+// CHECK-MESSAGES: :[[@LINE-1]]:118: warning: 'm_pParent' can refer to what 'F06' is given to keep only as long as the object lives (DMibKeepsArgument), but here it, a part of it, or what it holds{{.*}}
 struct F07 { CFo m_f; void f_On(KA CFo &&_f) { m_f = static_cast<CFo &&>(_f); } void f_Def() { g_f = m_f; } }; // W what it was given itself
 // CHECK-MESSAGES: :[[@LINE-1]]:102: warning: 'm_f' can refer to what 'F07' is given to keep only as long as the object lives (DMibKeepsArgument), but here it, a part {{.*}}
-struct F08 { CV *m_pNext = nullptr; CFo m_f; void f_On(KA CFo &&_f) { m_f = static_cast<CFo &&>(_f); } void f_Pop() { g_apV[0] = m_pNext; } }; // C a list of its own
+struct F08 { CV *m_pNext = nullptr; CFo m_f; void f_On(KA CFo &&_f) { m_f = static_cast<CFo &&>(_f); } void f_Pop() { g_apV[0] = m_pNext; } }; // W known false, by the type: a list of its own
+// CHECK-MESSAGES: :[[@LINE-1]]:130: warning: 'm_pNext' can refer to what 'F08' is given to keep only as long as the object lives (DMibKeepsArgument), but here it, a part of it, or what it holds i{{.*}}
 struct F09 { CV m_v; F09(KA CV const &_v) : m_v(_v) {} void f_Def() { g_V = m_v; } }; // W a copy it was made with
 // CHECK-MESSAGES: :[[@LINE-1]]:77: warning: 'm_v' can refer to what 'F09' is given to keep only as long as the object lives (DMibKeepsArgument), but here it, a part {{.*}}
 struct F10 { CV &m_r; int m_n; F10(KA CV &_r) : m_r(_r), m_n(1) {} void f_Log() { g_Gl.m_v.m_n = m_n; } }; // C a number of it into a global
@@ -45,7 +48,7 @@ struct F19 { static CV ms_Def; CV m_c; void f_On(KA CFo &&_f); void f_R() { m_c 
 struct F20 { static F20 *ms_pInst; CV m_c; void f_On(KA CFo &&_f); void f_R() { ms_pInst = this; } }; // C itself made the instance
 struct F21 { CV m_c; void f_On(KA CFo &&_f); void f_R() { static CV const *s_pLast = nullptr; s_pLast = &m_c; (void)s_pLast; } }; // W the function isn't seen: a member that can hold it
 // CHECK-MESSAGES: :[[@LINE-1]]:105: warning: 'm_c' can refer to what 'F21' is given to keep only as long as the object lives (DMibKeepsArgument), but here it, a part {{.*}}
-struct F22 { DMibStaticStorage CV *m_pS; CFo m_f; void f_On(KA CFo &&_f); void f_R() { g_pV = m_pS; } }; // C the store: declared static storage (what is reported: it has no initializer)
+struct F22 { DMibStaticStorage CV *m_pS; CFo m_f; void f_On(KA CFo &&_f); void f_R() { g_pV = m_pS; } }; // W known false, by the type: the store: declared static storage (what is reported: it has no initializer)
 // CHECK-MESSAGES: :[[@LINE-1]]:36: warning: 'm_pS' is declared to point to what has static storage duration (DMibStaticStorage), but has no default member initialize{{.*}}
 struct F23 { CConf *m_pC; CFo m_f; void f_On(KA CFo &&_f); void f_R() { static CConf *s_p; s_p = m_pC; (void)s_p; } }; // C a pointer to a configuration
 struct G01b { CFo m_f; void f_On(KA CFo &&_f); }; struct G01 : G01b { CV m_Conf; void f_Def() { g_V = m_Conf; } }; // C the base keeps, the derived one's own member

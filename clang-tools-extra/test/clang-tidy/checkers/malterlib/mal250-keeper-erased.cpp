@@ -2,8 +2,8 @@
 // RUN: %check_clang_tidy -std=c++23-or-later -check-suffixes=D %s malterlib-actor-phase %t -- -config="{CheckOptions: {malterlib.OptionsFile: '%S/Inputs/ClangTidyOptions.yaml', malterlib-actor-phase.KeptConstParameters: true}}" -- -I %S/Inputs
 
 // A member that holds what is kept erased: by a base pointer (L03), in bytes (L06), by an interface (L02), a void pointer (L07), the
-// framework's function (L05). Told by the bodies in sight (S); which member it is, no declaration says yet (D): whatever answers it by
-// the declarations has to count each member whose type can hold anything (R373 (a)).
+// framework's function (L05). The parameters name no member (DMibKeepsArgumentIn), so each member whose type can hold anything counts
+// (R373 (a)): the same with the bodies in sight (S) and only declared (D).
 #include "malterlib-actor-phase.h"
 #include "malterlib-not-given-back.h"
 #ifdef SEEN
@@ -34,12 +34,17 @@ struct CFo { CFo(); template <typename F> CFo(KA F const &_f); CFo(CFo const &);
 struct CVis { virtual void f_On() = 0; CV *f_Get(); }; struct CVisI : CVis { CV *m_p; CVisI(CV &_v) : m_p(&_v) {} void f_On() override; }; inline CVis *g_pVis; extern CV *g_pV;
 struct L01 { CVis *m_p; void s(KA CVisI &_v) B({ m_p = &_v; })
 	void o() { g_pVis = m_p; } }; // W its base
+// CHECK-MESSAGES-S: :[[@LINE-1]]:22: warning: 'm_p' can refer to what 'L01' is given to keep only as long as the object lives (DMibKeepsArgument), but here it, a part of it, or what it ho{{.*}}
+// CHECK-MESSAGES-D: :[[@LINE-2]]:22: warning: 'm_p' can refer to what 'L01' is given to keep only as long as the object lives (DMibKeepsArgument), but here it, a part of it, or what it ho{{.*}}
 struct L02 { CVis *m_p; void s(KA CV &_v) B({ m_p = new CVisI(_v); })
 	void o() { g_pVis = m_p; } }; // W put in an object made here, by its interface
+// CHECK-MESSAGES-S: :[[@LINE-1]]:22: warning: 'm_p' can refer to what 'L02' is given to keep only as long as the object lives (DMibKeepsArgument), but here it, a part of it, or what it ho{{.*}}
+// CHECK-MESSAGES-D: :[[@LINE-2]]:22: warning: 'm_p' can refer to what 'L02' is given to keep only as long as the object lives (DMibKeepsArgument), but here it, a part of it, or what it ho{{.*}}
 struct CHb { virtual ~CHb(); }; template <typename F> struct CHi : CHb { F m_f; CHi(F const &_f) : m_f(_f) {} }; template <typename R> struct TCF3; template <typename R, typename... P> struct TCF3<R (P...)> { CHb *m_p; TCF3(); template <typename F> TCF3(KA F const &_f) B(: m_p(new CHi<F>(_f)) {}) TCF3(TCF3 const &); TCF3 &operator = (TCF3 const &); R operator () (P...) const; }; inline TCF3<void ()> g_f3;
 struct L03 { TCF3<void ()> m_f; template <typename F> void s(KA F const &_f) B({ m_f = _f; })
 	void o() { g_f3 = m_f; } }; inline void L03_u() { int L = 0; L03 k; k.s([&] { ++L; }); k.o(); } // W a function object that owns by a base pointer
 // CHECK-MESSAGES-S: :[[@LINE-1]]:20: warning: 'm_f' can refer to what 'L03' is given to keep only as long as the object lives (DMibKeepsArgument), but here it, a part of it, or what it ho{{.*}}
+// CHECK-MESSAGES-D: :[[@LINE-2]]:20: warning: 'm_f' can refer to what 'L03' is given to keep only as long as the object lives (DMibKeepsArgument), but here it, a part of it, or what it ho{{.*}}
 struct L04 { TCF3<void ()> m_f; void s(KA TCF3<void ()> const &_f) B({ m_f = _f; })
 	void o() { g_f3 = m_f; } }; // W the same type given
 // CHECK-MESSAGES-S: :[[@LINE-1]]:20: warning: 'm_f' can refer to what 'L04' is given to keep only as long as the object lives (DMibKeepsArgument), but here it, a part of it, or what it ho{{.*}}
@@ -53,6 +58,7 @@ struct CBf { char m_a[64]; template <typename T> void f_Put(T const &_t) { new (
 struct L06 { CBf m_f; template <typename F> void s(KA F const &_f) B({ m_f.f_Put(_f); })
 	void o() { g_Bf = m_f; } }; inline void L06_u() { int L = 0; L06 k; k.s([&] { ++L; }); k.o(); } // W bytes, by its own function
 // CHECK-MESSAGES-S: :[[@LINE-1]]:20: warning: 'm_f' can refer to what 'L06' is given to keep only as long as the object lives (DMibKeepsArgument), but here it, a part of it, or what it ho{{.*}}
+// CHECK-MESSAGES-D: :[[@LINE-2]]:20: warning: 'm_f' can refer to what 'L06' is given to keep only as long as the object lives (DMibKeepsArgument), but here it, a part of it, or what it ho{{.*}}
 struct CFp { void (*m_pf)(void *); void *m_p; }; inline CFp g_Fp;
 struct L07 { CFp m_f; void s(KA CV &_f) B({ m_f.m_p = &_f; })
 	void o() { g_Fp = m_f; } }; // W
