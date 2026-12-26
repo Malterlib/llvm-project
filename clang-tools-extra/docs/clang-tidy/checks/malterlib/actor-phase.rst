@@ -1173,7 +1173,13 @@ credits nothing. Also reached: what a member function that declares nowhere
 what its result comes from gives, called on the source (an external
 library's ``FirstChild()``: the rule reads such a result as designating its
 object); a pointer the source holds, reached through a forwarding reference
-(``*(*_pToRet)``); a result written through ``TCRemoveReference<T> *`` of a
+(``*(*_pToRet)``); what a function gives of a local pointer declared const that it is given
+by reference to const to a parameter declared so (``T *const p``, ``T *const &_p``), by
+what the pointer holds, where it is of a type that the pointer leads to (the result of
+such a call is never taken for the pointer itself, which ends here: its address, its
+bytes, a reference to it are reported, and in the function that is given it reading its
+bytes as another type is; one that isn't const can be pointed elsewhere by the call);
+a result written through ``TCRemoveReference<T> *`` of a
 parameter an instantiation binds to a reference, which is what the stored
 reference refers to (the one ``DMibReturnsPart()`` declaration, read as
 reachable there; also where the result type is an alias of the class that

@@ -1532,6 +1532,15 @@ private:
   /// (closureOnlyReads): whenever they run, they read what this root stores
   /// into it, so the all-stores rule proves it here and there.
   bool readByClosures(unsigned Place) const;
+  /// Whether \p Of is the address of what a parameter by reference to a pointer
+  /// refers to, the pointer itself: what is read there as another type is the
+  /// pointer's own bytes, not what it leads to (R431 (a)).
+  bool partOwnSlot(const COperand &Of, llvm::DenseSet<unsigned> &Seen);
+  /// Of DMibReturnsReachable(): whether what \p Call gives of \p Given, a local
+  /// pointer declared const that is given to its parameter of type \p Parameter by
+  /// reference, is reached through what the pointer holds.
+  bool partThroughSlot(const CInstruction &Call, const COperand &Given,
+                       QualType Parameter);
   /// Of a by-reference capture of a closure in place, by the closure class and
   /// what the capture refers to (referredByCapture): whether every root that
   /// made it proved it by the static rule (CCaptureCredits::ReferentProven).
@@ -17029,6 +17038,74 @@ bool CVerification::byteBuffer(const COperand &Of,
   return true;
 }
 
+/// Whether \p Written, a cast, gives a pointer to `void` or to a character type,
+/// or a reference to one of those.
+static bool toPlainBytes(const Stmt *Written) {
+  const auto *Cast = dyn_cast_or_null<CastExpr>(Written);
+  if (!Cast)
+    return false;
+  const QualType Type = Cast->isGLValue() ? Cast->getType()
+                                          : Cast->getType()->getPointeeType();
+  return !Type.isNull() && (Type->isVoidType() || Type->isAnyCharacterType() ||
+                            Type->isStdByteType());
+}
+
+bool CVerification::partOwnSlot(const COperand &Of,
+                                llvm::DenseSet<unsigned> &Seen) {
+  switch (Of.Kind) {
+  case EOperand::Place:
+  case EOperand::Address:
+  case EOperand::Object: {
+    const CPlace &Slot = Solver.place(Of.Id);
+    const auto *Parameter =
+        Slot.Root == ERoot::ParamReferent && Slot.Path.empty()
+            ? dyn_cast_or_null<ParmVarDecl>(rootDeclaration(Slot))
+            : nullptr;
+    return Parameter && Parameter->getType()->isReferenceType() &&
+           Parameter->getType().getNonReferenceType()->isPointerType();
+  }
+  case EOperand::Register:
+    break;
+  case EOperand::None:
+  case EOperand::Null:
+  case EOperand::Function:
+  case EOperand::Number:
+  case EOperand::Unknown:
+    return false;
+  }
+  if (!Seen.insert(Of.Id).second)
+    return false;
+  const auto It = Definitions.find(Of.Id);
+  if (It == Definitions.end())
+    return false;
+  storesByPlace();
+  auto Is = [&](const COperand &Each) { return partOwnSlot(Each, Seen); };
+  return llvm::any_of(It->second, [&](const auto &At) {
+    const CInstruction &Made = IR.Blocks[At.first].Instructions[At.second];
+    switch (Made.Op) {
+    // (What names it, or a part of its bytes; `*p` where `p` is its address.)
+    case EOp::Addr:
+    case EOp::Deref:
+    case EOp::Field:
+    case EOp::Base:
+    case EOp::Element:
+      return Is(Made.Target);
+    case EOp::Pointer:
+      return Is(Made.Operands.empty() ? Made.Target : Made.Operands[0]);
+    case EOp::Move:
+    case EOp::PtrAdd:
+      return llvm::any_of(Made.Operands, Is);
+    case EOp::Load:
+      // (Its address, held by a local.)
+      return Made.Target.Kind == EOperand::Place &&
+             (llvm::any_of(StoresInto.lookup(Made.Target.Id), Is) ||
+              llvm::any_of(Initializers.lookup(Made.Target.Id), Is));
+    default:
+      return false;
+    }
+  });
+}
+
 bool CVerification::readsByteBuffer(const CInstruction &Made) {
   llvm::DenseSet<unsigned> Seen;
   return static_cast<EPointer>(Made.Kind) == EPointer::Bits &&
@@ -17460,6 +17537,16 @@ bool CVerification::partProven(const COperand &Operand, CProofs &Seen) {
           static_cast<EPointer>(Made.Kind) == EPointer::Unconst &&
           !(Credits && Credits->bConstCheckEnabled) && partSourceConst())
         break;
+      // (To `void` or a character, it is its address or its bytes, which no
+      // caller takes for what the pointer leads to.)
+      if (bReachableMode &&
+          static_cast<EPointer>(Made.Kind) == EPointer::Bits &&
+          !toPlainBytes(Made.Source)) {
+        llvm::DenseSet<unsigned> SlotSeen;
+        if (partOwnSlot(Made.Operands.empty() ? Made.Target : Made.Operands[0],
+                        SlotSeen))
+          break;
+      }
       if (castKeepsObject(Made, Context, bReachableMode) ||
           readsByteBuffer(Made))
         bProven = partProven(
@@ -18058,6 +18145,70 @@ bool CVerification::partSlotLoaded(const CInstruction &Load,
   return true;
 }
 
+/// Whether an object of type \p Given can be what \p Pointer, the type of a
+/// pointer, leads to: what it points to, what a pointer to a pointer leads to in
+/// turn, or a base of the class at its end. Never bytes or `void`, which any
+/// address can be read as, the pointer's own included.
+static bool leadsToType(QualType Pointer, QualType Given,
+                        const ASTContext &Context) {
+  if (Given.isNull() || Given->isVoidType() || Given->isAnyCharacterType() ||
+      Given->isStdByteType() ||
+      Context.hasSimilarType(Given.getUnqualifiedType(),
+                             Pointer.getUnqualifiedType()))
+    return false;
+  for (QualType At = Pointer; At->isPointerType();) {
+    At = At->getPointeeType();
+    if (Context.hasSimilarType(Given.getUnqualifiedType(),
+                               At.getUnqualifiedType()))
+      return true;
+    const CXXRecordDecl *Class = At->getAsCXXRecordDecl();
+    const CXXRecordDecl *Base = Given->getAsCXXRecordDecl();
+    if (Class && Base && Class->hasDefinition() && Base->hasDefinition() &&
+        Class->isDerivedFrom(Base))
+      return true;
+  }
+  return false;
+}
+
+bool CVerification::partThroughSlot(const CInstruction &Call,
+                                    const COperand &Given,
+                                    QualType Parameter) {
+  const auto *Callee = dyn_cast_or_null<FunctionDecl>(Call.Declaration);
+  if (!bReachableMode || !Callee ||
+      (Given.Kind != EOperand::Place && Given.Kind != EOperand::Address) ||
+      !Parameter->isReferenceType() ||
+      !Parameter.getNonReferenceType()->isPointerType() ||
+      // (One that isn't const can be pointed elsewhere by the call: what it
+      // gives is reached through the pointer then, not through its value here.)
+      !Parameter.getNonReferenceType().isConstQualified())
+    return false;
+  // Never the pointer itself, which ends with this function: only what refers to
+  // an object of a type that the pointer leads to.
+  const QualType Gives = Callee->getReturnType();
+  if ((!Gives->isReferenceType() && !Gives->isPointerType()) ||
+      !leadsToType(Parameter.getNonReferenceType(), Gives->getPointeeType(),
+                   Context))
+    return false;
+  const CPlace &Slot = Solver.place(Given.Id);
+  const auto *Variable = dyn_cast_or_null<VarDecl>(Slot.anchorDecl());
+  storesByPlace();
+  // (A local declared const: nothing can point it elsewhere, the call neither.)
+  if (Slot.Root != ERoot::Local || !Slot.Path.empty() || !Variable ||
+      isa<ParmVarDecl>(Variable) || Variable->isExceptionVariable() ||
+      !Variable->getType().isConstQualified() ||
+      !Initialized.contains(Given.Id) || Solver.readWithoutValue(Given.Id) ||
+      AddressTakes.lookup(Given.Id) != 1)
+    return false;
+  // (What a pointer to an object with static storage leads to can end.)
+  llvm::SaveAndRestore<bool> NoStatic(bNoStatic, true);
+  CProofs Own;
+  auto Proven = [&](const COperand &Stored) { return partProven(Stored, Own); };
+  const auto Stored = StoresInto.find(Given.Id);
+  return Stored != StoresInto.end() && !Stored->second.empty() &&
+         llvm::all_of(Stored->second, Proven) &&
+         llvm::all_of(Initializers.lookup(Given.Id), Proven);
+}
+
 bool CVerification::partLocal(unsigned Place) {
   if (AssumedPartLocals && AssumedPartMode == partMode())
     return Place != InitializedNow && AssumedPartLocals->contains(Place);
@@ -18497,8 +18648,19 @@ bool CVerification::partCall(const CInstruction &Made, const COperand &Operand,
           !resultReachableFromParameter(Callee, iParameter) &&
           !returnsPartOrStaticOfParameter(Callee, iParameter))
         continue;
+      // (Given the address of the pointer that this function is given by
+      // reference, by a pointer to it: what comes back can be the pointer's own
+      // bytes.)
+      if (llvm::DenseSet<unsigned> SlotSeen;
+          iParameter + Offset < Made.Operands.size() &&
+          Callee->getParamDecl(iParameter)->getType()->isPointerType() &&
+          partOwnSlot(Made.Operands[iParameter + Offset], SlotSeen))
+        return false;
       if (iParameter + Offset >= Made.Operands.size() ||
-          !partProven(Made.Operands[iParameter + Offset], Seen))
+          (!partProven(Made.Operands[iParameter + Offset], Seen) &&
+           !(resultReachableFromParameter(Callee, iParameter) &&
+             partThroughSlot(Made, Made.Operands[iParameter + Offset],
+                             Callee->getParamDecl(iParameter)->getType()))))
         return false;
       bAny = true;
     }
