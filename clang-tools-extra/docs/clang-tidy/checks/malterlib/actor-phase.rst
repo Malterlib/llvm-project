@@ -1732,7 +1732,7 @@ followed. An entry given changeably to a function that declares nothing, or an
 entry's own function that isn't const and declares nothing, can hand it on. A closure that is dispatched stays when it is awaited
 in its full expression, or by a guard, in a function that runs to completion; a
 join by another way can't be told, and needs ``DMibUnverified`` with the reason
-beside it. A member function declared so isn't held to it yet.
+beside it. What a member function declared so is held to is told below.
 
 .. example-before
    using CKey = int;
@@ -1766,7 +1766,22 @@ iterator or a view, isn't followed there (``f_GetIterator().f_Remove()`` isn't r
 the body, but is from outside). Where the object only goes out of sight, given to a
 constructor or another function or stored elsewhere, it isn't reported there. A function
 that gives its object away (``return {fg_Move(*this)};``) keeps no entries, also one called
-on an rvalue: it is declared ``DMibRemovesEntries``.
+on an rvalue: it is declared ``DMibRemovesEntries``. One that does either, by what it is
+called on, an operator with an explicit object parameter that takes the entries out of an
+rvalue only, is declared ``DMibKeepsEntriesIf(Condition)``: in each instantiation where the
+constant condition is true it is as one declared ``DMibKeepsEntries``, held to it in its own
+body too, and where it is false as one that declares nothing, which is reported at a call on
+an object that is kept. (Of an actor's collection, an operator that declares nothing isn't
+reported, ``mp_Set | x``, and so not one whose condition is false.) The conditional word on
+a later declaration only, or there with another condition, is reported where it is written,
+and credits nothing; a condition that isn't constant doesn't compile.
+Two words that can't both be true are reported on the declaration that has them, and neither
+is credited: ``DMibRemovesEntries`` with ``DMibKeepsEntries``, ``DMibKeepsEntriesIf`` or
+``DMibAddsEntry``, ``DMibAddsEntry`` with either word that keeps, and
+``DMibKeepsEntriesIf`` twice. A call is then judged as one that can remove, or as one of a
+function that declares nothing. ``DMibGivesEntry`` with ``DMibRemovesEntries`` is no misuse:
+the call removes.
+``fg_Forward<tf_CThis>(_This)`` and ``static_cast<tf_CThis &&>(_This)`` are the object.
 
 The options' lists name the functions of a container's own class, and are a declaration of
 it: such a function without a word is held to it in its own body too. ``f_GetIterator`` of

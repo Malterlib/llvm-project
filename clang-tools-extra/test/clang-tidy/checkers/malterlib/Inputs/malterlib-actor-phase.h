@@ -9,6 +9,7 @@
 #define DMibGivesView [[clang::annotate("malterlib-gives-view")]]
 #define DMibAddsEntry [[clang::annotate("malterlib-adds-entry")]]
 #define DMibKeepsEntries [[clang::annotate("malterlib-keeps-entries")]]
+#define DMibKeepsEntriesIf(...) [[clang::annotate("malterlib-keeps-entries-if", bool(__VA_ARGS__))]]
 #define DMibUnlinksEntry [[clang::annotate("malterlib-unlinks-entry")]]
 #define DMibEntryContainer(d_Parameter) [[clang::annotate("malterlib-entry-container", #d_Parameter)]]
 #define DMibEntryIterator [[clang::annotate("malterlib-entry-iterator")]]

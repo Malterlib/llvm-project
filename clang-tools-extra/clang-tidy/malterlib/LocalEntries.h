@@ -50,8 +50,35 @@ struct CLocalDeclared {
   llvm::StringRef Macro;
 };
 
+/// `DMibKeepsEntriesIf(Condition)` on a member function of a container: it keeps
+/// the entries when the condition, one constant expression that can depend on
+/// template parameters, is true for the instantiation at hand, and is as one
+/// nobody declares when it isn't (an operator with an explicit object
+/// parameter, which takes the entries out of an rvalue).
+inline constexpr llvm::StringLiteral AnnotationKeepsEntriesIf =
+    "malterlib-keeps-entries-if";
+
+/// Whether \p Attribute, a `DMibKeepsEntriesIf`, has its one condition.
+bool localHasOneCondition(const AnnotateAttr *Attribute);
+
+/// Where the `DMibKeepsEntriesIf` of a function, of an instantiation that of what it is
+/// made from, is written: on its first declaration, with no other condition on a later
+/// one. Anything else credits nothing.
+enum class EKeepsIfPlace : uint8_t { First, NotFirst, OtherCondition };
+EKeepsIfPlace localKeepsIfPlace(const FunctionDecl *Function);
+
+/// The two words on this one declaration that can't both be true (removes with keeps or
+/// adds, adds with keeps, two conditions), a misuse that credits neither; empty when
+/// there are none.
+std::pair<llvm::StringRef, llvm::StringRef>
+localContradictingWords(const FunctionDecl *Declaration);
+
+/// Whether the declarations of \p Function have two such words.
+bool localContradictsItself(const FunctionDecl *Function);
+
 /// The entries declaration of \p Function, of its declarations, the pattern
-/// it is instantiated from, or its template.
+/// it is instantiated from, or its template. DMibRemovesEntries wins over any other word;
+/// else none of a function whose words contradict each other.
 std::optional<CLocalDeclared> localDeclaredEntries(const FunctionDecl *Function);
 
 /// The index of an iterator class's (or an unnamed) element.

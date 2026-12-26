@@ -120,16 +120,160 @@ static std::optional<CLocalDeclared> declarationOf(llvm::StringRef Name) {
   return std::nullopt;
 }
 
-std::optional<CLocalDeclared>
-localDeclaredEntries(const FunctionDecl *Function) {
+bool localHasOneCondition(const AnnotateAttr *Attribute) {
+  return Attribute->args_size() + Attribute->delayedArgs_size() == 1;
+}
+
+/// Whether \p Attribute is a `DMibKeepsEntriesIf` whose condition holds. One that still
+/// depends on a template's parameters says nothing. (One that isn't constant doesn't
+/// compile, in an instantiation either.)
+static bool localKeepsIf(const AnnotateAttr *Attribute,
+                         const ASTContext &Context) {
+  if (Attribute->getAnnotation() != AnnotationKeepsEntriesIf ||
+      Attribute->args_size() != 1)
+    return false;
+  const Expr *Condition = *Attribute->args_begin();
+  bool bHolds = false;
+  return Condition && !Condition->isValueDependent() &&
+         !Condition->isTypeDependent() &&
+         Condition->EvaluateAsBooleanCondition(bHolds, Context,
+                                               /*InConstantContext=*/true) &&
+         bHolds;
+}
+
+/// The declaration that \p Function is made from, when it is an instantiation.
+static const FunctionDecl *writtenFunction(const FunctionDecl *Function) {
+  while (const FunctionDecl *Pattern =
+             Function->getTemplateInstantiationPattern()) {
+    if (Pattern == Function)
+      break;
+    Function = Pattern;
+  }
+  return Function;
+}
+
+/// The one condition of the first `DMibKeepsEntriesIf` of \p Function's own
+/// declaration, by its canonical profile; \p bWritten: not one that it only has from an
+/// earlier declaration. None where there is no such word, or none with a condition.
+static std::optional<llvm::FoldingSetNodeID>
+localConditionOf(const FunctionDecl *Function, bool bWritten) {
+  for (const auto *Attribute : Function->specific_attrs<AnnotateAttr>()) {
+    if (Attribute->getAnnotation() != AnnotationKeepsEntriesIf ||
+        (bWritten && Attribute->isInherited()) || Attribute->args_size() != 1)
+      continue;
+    const Expr *Condition = *Attribute->args_begin();
+    if (const auto *Constant = dyn_cast<ConstantExpr>(Condition))
+      Condition = Constant->getSubExpr();
+    llvm::FoldingSetNodeID Id;
+    Condition->Profile(Id, Function->getASTContext(), /*Canonical=*/true);
+    return Id;
+  }
+  return std::nullopt;
+}
+
+EKeepsIfPlace localKeepsIfPlace(const FunctionDecl *Function) {
+  Function = writtenFunction(Function);
+  const FunctionDecl *First = Function->getFirstDecl();
+  const std::optional<llvm::FoldingSetNodeID> Condition =
+      localConditionOf(First, false);
+  if (!Condition)
+    return EKeepsIfPlace::NotFirst;
+  // (In an instantiation only one of them is left, the definition's when it was seen:
+  // they are compared as they are written.)
+  for (const FunctionDecl *Each : First->redecls())
+    if (Each != First)
+      if (const auto Other = localConditionOf(Each, true);
+          Other && *Other != *Condition)
+        return EKeepsIfPlace::OtherCondition;
+  return EKeepsIfPlace::First;
+}
+
+namespace {
+/// What the words on declarations of a function say of its object's entries.
+struct CEntriesWords {
+  bool bRemoves = false;
+  bool bAdds = false;
+  bool bKeeps = false;
+  /// Of one declaration, the most `DMibKeepsEntriesIf` it has; whether one holds.
+  unsigned nIf = 0;
+  bool bHolds = false;
+  /// The first word but `DMibRemovesEntries` and `DMibKeepsEntriesIf`.
+  std::optional<CLocalDeclared> First;
+
+  void add(const FunctionDecl *Function) {
+    unsigned nIfHere = 0;
+    for (const auto *Annotation : Function->specific_attrs<AnnotateAttr>()) {
+      if (Annotation->getAnnotation() == AnnotationKeepsEntriesIf) {
+        ++nIfHere;
+        bHolds |= localKeepsIf(Annotation, Function->getASTContext());
+        continue;
+      }
+      const std::optional<CLocalDeclared> Declared =
+          declarationOf(Annotation->getAnnotation());
+      if (!Declared)
+        continue;
+      bRemoves |= Declared->Kind == "removes";
+      bAdds |= Declared->Kind == "adds";
+      bKeeps |= Declared->Kind == "keeps";
+      if (!First && Declared->Kind != "removes")
+        First = Declared;
+    }
+    nIf = std::max(nIf, nIfHere);
+  }
+
+  /// The two that can't both be true; empty when there are none.
+  std::pair<llvm::StringRef, llvm::StringRef> contradiction() const {
+    const llvm::StringRef Keeps = bKeeps ? "DMibKeepsEntries"
+                                  : nIf  ? "DMibKeepsEntriesIf"
+                                         : "";
+    if (bRemoves && (!Keeps.empty() || bAdds))
+      return {"DMibRemovesEntries", Keeps.empty() ? "DMibAddsEntry" : Keeps};
+    if (bAdds && !Keeps.empty())
+      return {"DMibAddsEntry", Keeps};
+    if (nIf > 1)
+      return {"DMibKeepsEntriesIf", "DMibKeepsEntriesIf"};
+    return {};
+  }
+};
+} // namespace
+
+/// The words of \p Function: of all its declarations, and of those of what it is
+/// instantiated from.
+static CEntriesWords entriesWords(const FunctionDecl *Function) {
+  CEntriesWords Words;
   for (int Steps = 0; Function && Steps < 4; ++Steps) {
     for (const FunctionDecl *Each : Function->redecls())
-      for (const auto *Annotation : Each->specific_attrs<AnnotateAttr>())
-        if (const std::optional<CLocalDeclared> Declared =
-                declarationOf(Annotation->getAnnotation()))
-          return Declared;
+      Words.add(Each);
     Function = Function->getTemplateInstantiationPattern();
   }
+  return Words;
+}
+
+std::pair<llvm::StringRef, llvm::StringRef>
+localContradictingWords(const FunctionDecl *Declaration) {
+  CEntriesWords Words;
+  Words.add(Declaration);
+  return Words.contradiction();
+}
+
+bool localContradictsItself(const FunctionDecl *Function) {
+  return !entriesWords(Function).contradiction().first.empty();
+}
+
+std::optional<CLocalDeclared>
+localDeclaredEntries(const FunctionDecl *Function) {
+  if (!Function)
+    return std::nullopt;
+  const CEntriesWords Words = entriesWords(Function);
+  // (Whatever is written beside it, a call can remove: the answer nothing is lost by.)
+  if (Words.bRemoves)
+    return declarationOf("malterlib-removes-entries");
+  if (!Words.contradiction().first.empty())
+    return std::nullopt;
+  if (Words.First)
+    return Words.First;
+  if (Words.bHolds && localKeepsIfPlace(Function) == EKeepsIfPlace::First)
+    return CLocalDeclared{"keeps", "", "DMibKeepsEntriesIf"};
   return std::nullopt;
 }
 
@@ -766,6 +910,12 @@ CListEffect localEffectOf(const CListUse &Use, const CLocalEntriesConfig &Config
                           std::string *ConflictText) {
   const auto *Method = dyn_cast_or_null<CXXMethodDecl>(Use.Callee);
   const bool bObject = Method && Use.Operand == EListOperand::Object;
+  // (Neither of two words that can't both be true is credited, nor its name.)
+  if (bObject && !localDeclaredEntries(Method) && localContradictsItself(Method)) {
+    CListEffect Effect;
+    Effect.Effect = EListEffect::NotListed;
+    return Effect;
+  }
   const std::optional<CLocalDeclared> Declared =
       bObject ? localDeclaredEntries(Method) : std::nullopt;
   // (A constructor, the destructor and an assignment are what the class's

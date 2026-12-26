@@ -18,16 +18,6 @@ void fg_EndsConstructs(DMibEndsArgument DMibConstructsInPlace CD *_pD); // W [1.
 void fg_MovesConstructs(DMibMovesFromArgument DMibConstructsInPlace CD &_D); // W [1.5.2]
 // CHECK-MESSAGES-OFF: :[[@LINE-1]]:{{[0-9]+}}: warning: {{.*}}
 // CHECK-MESSAGES-KEPT: :[[@LINE-2]]:{{[0-9]+}}: warning: {{.*}}
-template <typename t_CData> struct DMibEntryContainer(t_CData) TCOdd
-{
-	DMibRemovesEntries DMibKeepsEntries void f_RemovesKeeps(); // W [1.5.2]
-// CHECK-MESSAGES-OFF: :[[@LINE-1]]:{{[0-9]+}}: warning: {{.*}}
-// CHECK-MESSAGES-KEPT: :[[@LINE-2]]:{{[0-9]+}}: warning: {{.*}}
-	DMibRemovesEntries DMibAddsEntry void f_RemovesAdds(); // W [1.5.2]
-// CHECK-MESSAGES-OFF: :[[@LINE-1]]:{{[0-9]+}}: warning: {{.*}}
-// CHECK-MESSAGES-KEPT: :[[@LINE-2]]:{{[0-9]+}}: warning: {{.*}}
-};
-inline TCOdd<int> g_Odd;
 struct CPool : NMib::NConcurrency::CPhaseActor
 {
 	DMibActorEntries(Destroy) NMib::NContainer::TCMap<int, CD> mp_M;

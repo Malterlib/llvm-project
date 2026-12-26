@@ -529,7 +529,8 @@ then rely on it.
   :doc:`malterlib-actor-phase <checks/malterlib/actor-phase>`, sections 7 and
   8): ``DMibEntryContainer(Parameter)`` and ``DMibEntryIterator`` on a class;
   ``DMibRemovesEntries``, ``DMibGivesEntry``, ``DMibGivesEntryKey``,
-  ``DMibGivesView``, ``DMibAddsEntry``, ``DMibKeepsEntries`` on a member
+  ``DMibGivesView``, ``DMibAddsEntry``, ``DMibKeepsEntries`` and
+  ``DMibKeepsEntriesIf(Condition)`` (``malterlib-keeps-entries-if``) on a member
   function; ``DMibUnlinksEntry`` and ``DMibRemovesEntries`` on a parameter,
   ``DMibKeepsEntries`` on a reference parameter;
   ``DMibEndsArgument``, ``DMibMovesFromArgument``, ``DMibConstructsInPlace``

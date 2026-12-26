@@ -106,7 +106,7 @@ struct CSt { KEEPS static void fs(CM &_m); void f_D(); KEEPS CSt(int) { f_D(); }
 // CHECK-MESSAGES: :[[@LINE-1]]:73: warning: 'CSt' is declared DMibKeepsEntries, which its callers take to keep the entries of its object, but 'f_D', which it calls on it here, isn't de{{.*}}
 template <typename T> struct TCI : TCMap<int, T> { void f_H(); template <typename U> KEEPS void f_T(U) { f_H(); } }; template void TCI<CE>::f_T<int>(int); // W a member template
 // CHECK-MESSAGES: :[[@LINE-1]]:106: warning: 'f_T' is declared DMibKeepsEntries, which its callers take to keep the entries of its object, but 'f_H', which it calls on it here, isn't de{{.*}}
-struct CD : CM { CE *begin() { f_Clear(); return nullptr; } CE *end(); 
+struct CD : CM { CE *begin() { f_Clear(); return nullptr; } CE *end();
 	KEEPS void in1() { for (auto &e : *this) e.m_V = 1; } // W
 // CHECK-MESSAGES: :[[@LINE-1]]:34: warning: 'in1' is declared DMibKeepsEntries, which its callers take to keep the entries of its object, but 'begin', which it calls on it here, isn't {{.*}}
 	KEEPS void in2() { begin(); } // W
@@ -135,7 +135,7 @@ struct CNd : TCMap<int, CNd> { GIVES CNd *f_Fst(); CNd *f_Any(); void f_D();
 	KEEPS void e2() { f_Any()->f_D(); } // W by the type
 // CHECK-MESSAGES: :[[@LINE-1]]:20: warning: 'e2' is declared DMibKeepsEntries, which its callers take to keep the entries of its object, but 'f_Any', which it calls on it here, isn't d{{.*}}
 };
-struct COth { int m_q; }; struct CY : CM { void f_D(); CY &f_Me(); CY f_Copy(); KEEPS CY f_CopyK(); KEEPS CY &f_MeK(); int f_Fn(void (*_f)()); COth &f_Oth(); CM &f_Base(); CY *f_It(int = 0) const; CY const &f_C(); 
+struct COth { int m_q; }; struct CY : CM { void f_D(); CY &f_Me(); CY f_Copy(); KEEPS CY f_CopyK(); KEEPS CY &f_MeK(); int f_Fn(void (*_f)()); COth &f_Oth(); CM &f_Base(); CY *f_It(int = 0) const; CY const &f_C();
 	KEEPS void in4() { f_Copy().f_Clear(); } // W only by f_Copy itself, which declares nothing
 // CHECK-MESSAGES: :[[@LINE-1]]:21: warning: 'in4' is declared DMibKeepsEntries, which its callers take to keep the entries of its object, but 'f_Copy', which it calls on it here, isn't{{.*}}
 	KEEPS void inD() { f_CopyK().f_Clear(); } // C a copy
@@ -186,13 +186,15 @@ void c4(KEEPS CO2 &_d) { _d.CO1::f_Clear(); } // W a base that is no container: 
 // CHECK-MESSAGES: :[[@LINE-1]]:26: warning: '_d' is declared to keep its entries where they are (DMibKeepsEntries), but 'f_Clear' isn't declared to keep entries (DMibAddsEntry, DMibGiv{{.*}}
 void c5(KEEPS CO2 &_d) { _d.CM::f_Clear(); } // W the container's
 // CHECK-MESSAGES: :[[@LINE-1]]:26: warning: '_d' is declared to keep its entries where they are (DMibKeepsEntries), but it loses or moves entries by 'f_Clear' here (names rule N1a) [ma{{.*}}
-// An explicit object: what a function without a word does, and what removes by its name; what another declares waits (R362).
+// An explicit object: what a function without a word does, what removes by its name, and what another declares.
 struct CEx : CM { void f_D(); REM void f_Lose(); ADDS void f_Add();
 	KEEPS void x1(this CEx &_s) { _s.f_D(); } // W
 // CHECK-MESSAGES: :[[@LINE-1]]:32: warning: 'x1' is declared DMibKeepsEntries, which its callers take to keep the entries of its object, but 'f_D', which it calls on it here, isn't dec{{.*}}
 	KEEPS void x2(this CEx &_s) { _s.f_Clear(); } // W by its name
 // CHECK-MESSAGES: :[[@LINE-1]]:32: warning: 'x2' is declared DMibKeepsEntries, but its object loses entries by 'f_Clear' here, which is declared DMibRemovesEntries; one of the two decl{{.*}}
-	KEEPS void x3(this CEx &_s) { _s.f_Lose(); _s.f_Add(); } // C row: by its word
+	KEEPS void x3(this CEx &_s) { _s.f_Lose(); _s.f_Add(); } // W by its word
+// CHECK-MESSAGES: :[[@LINE-1]]:32: warning: 'x3' is declared DMibKeepsEntries, but its object loses entries by 'f_Lose' here, which is declared DMibRemovesEntries; one of the two decla{{.*}}
+// CHECK-MESSAGES: :[[@LINE-2]]:45: warning: 'x3' is declared DMibKeepsEntries, but its object can get one more entry by 'f_Add' here; declare it DMibAddsEntry (names rule N1a) [malterl{{.*}}
 	KEEPS void x4(this CEx _s) { _s.f_Clear(); _s.f_D(); } // C a copy
 	KEEPS void x5(this CEx &_s) { auto *p = &_s; [&] { _s.f_D(); }(); } // W in a closure
 // CHECK-MESSAGES: :[[@LINE-1]]:53: warning: 'x5' is declared DMibKeepsEntries, which its callers take to keep the entries of its object, but 'f_D', which it calls on it here, isn't dec{{.*}}

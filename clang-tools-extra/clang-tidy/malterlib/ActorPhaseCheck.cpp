@@ -1699,6 +1699,65 @@ void ActorPhaseCheck::check(const MatchFinder::MatchResult &Result) {
   if (const auto *Field = Result.Nodes.getNodeAs<FieldDecl>("annotatedField");
       Field && (entriesOfDeclaration(Field) || creditedEntryCleared(Field)))
     checkEntriesOfClass(dyn_cast_or_null<CXXRecordDecl>(namedClassOf(Field)));
+  // (An explicit specialization is written, also a member's of an instantiated class.)
+  const auto IsWritten = [](const FunctionDecl *Function) {
+    return Function->getTemplateSpecializationKind() == TSK_ExplicitSpecialization ||
+           !instantiatedDeclaration(Function);
+  };
+  // Two words of the entries that can't both be true: reported on each declaration that
+  // writes one of them and has the other.
+  bool bContradicts = false;
+  if (const auto *Function =
+          Result.Nodes.getNodeAs<FunctionDecl>("annotatedFunction");
+      Function && IsWritten(Function) &&
+      llvm::any_of(std::array<StringRef, 4>{
+                       "malterlib-removes-entries", "malterlib-adds-entry",
+                       "malterlib-keeps-entries", flow::AnnotationKeepsEntriesIf},
+                   [&](StringRef Kind) { return writtenAnnotation(Function, Kind); })) {
+    const auto [One, Other] = flow::localContradictingWords(Function);
+    bContradicts = !One.empty();
+    if (bContradicts && One == Other)
+      diag(Function->getLocation(),
+           "%0 is declared DMibKeepsEntriesIf with two conditions, which is a misuse: "
+           "it credits nothing; give it one")
+          << Function;
+    else if (bContradicts)
+      diag(Function->getLocation(),
+           "%0 is declared both %1 and %2, which can't both be true, so neither is "
+           "credited; keep the one that is true")
+          << Function << One << Other;
+  }
+  // DMibKeepsEntriesIf: one condition, on the first declaration.
+  if (const auto *Function =
+          Result.Nodes.getNodeAs<FunctionDecl>("annotatedFunction");
+      Function && !bContradicts &&
+      writtenAnnotation(Function, flow::AnnotationKeepsEntriesIf) &&
+      IsWritten(Function)) {
+    const flow::EKeepsIfPlace Place = flow::localKeepsIfPlace(Function);
+    if (llvm::any_of(Function->specific_attrs<AnnotateAttr>(),
+                     [](const AnnotateAttr *Attribute) {
+                       return Attribute->getAnnotation() ==
+                                  flow::AnnotationKeepsEntriesIf &&
+                              !flow::localHasOneCondition(Attribute);
+                     }))
+      diag(Function->getLocation(),
+           "%0 is declared DMibKeepsEntriesIf without one condition, which is a "
+           "misuse: it credits nothing; give it one constant condition, or "
+           "declare the function DMibKeepsEntries")
+          << Function;
+    else if (Place == flow::EKeepsIfPlace::OtherCondition) {
+      // (Where it is first declared it is right: said of the later one.)
+      if (Function != Function->getFirstDecl())
+        diag(Function->getLocation(),
+             "%0 is declared DMibKeepsEntriesIf here with another condition than where "
+             "it is first declared, so nothing is credited; give it one condition, there")
+            << Function;
+    } else if (Place == flow::EKeepsIfPlace::NotFirst)
+      diag(Function->getLocation(),
+           "%0 is declared DMibKeepsEntriesIf here, but not where it is first "
+           "declared, so nothing is credited; declare it so there")
+          << Function;
+  }
   // DMibActorEntries on a static data member: the phases are an object's,
   // and a static member belongs to none.
   if (const auto *Static = Result.Nodes.getNodeAs<VarDecl>("annotatedVariable");

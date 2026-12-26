@@ -27758,10 +27758,11 @@ const char *CVerification::localOwnedKey(unsigned Block, unsigned Index,
       const std::optional<CLocalDeclared> Declared =
           localDeclaredEntries(Adder);
       const bool bAdds =
-          Declared ? Declared->Kind == "adds"
+          localContradictsItself(Adder) ||
+          (Declared ? Declared->Kind == "adds"
                    : Effect == EListEffect::Adds ||
                          (Effect == EListEffect::Lookup &&
-                          isLookupOperator(Adder->getOverloadedOperator()));
+                          isLookupOperator(Adder->getOverloadedOperator())));
       if (!bAdds && !Inserted)
         continue;
       int AddKey = -1;
@@ -32694,12 +32695,6 @@ void CVerification::localUsesDecided() {
         Use.bOwnObject = View.bSelf;
         const CEntriesCall Of = localCallOnObject(Use, Config, Context);
         if (View.bSelf) {
-          // (An explicit object: what another function declares waits for the word that
-          // tells an lvalue from an rvalue, R362.)
-          if (SelfWord->Method->isExplicitObjectMemberFunction() &&
-              localDeclaredEntries(Method) &&
-              !(Config.Lists && isRemovingName(Method, Config.Lists->RemovingMethods)))
-            break;
           if (SelfWord->Method->isExplicitObjectMemberFunction() && SelfWord->bListed &&
               Of.Does != EEntriesCall::Removes)
             break;
