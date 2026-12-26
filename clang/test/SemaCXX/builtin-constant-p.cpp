@@ -61,6 +61,14 @@ static_assert(bcp(int_to_ptr(123)));      // GCC rejects these due to not recogn
 static_assert(bcp_fold(int_to_ptr(123))); // the bcp conditional in 'int_to_ptr' ...
 static_assert(__builtin_constant_p((int*)123)); // ... but GCC accepts this
 
+// A conditional on __builtin_constant_p is a constant expression if it can be
+// folded, also where only the answer matters and no notes are collected.
+char folded{__builtin_constant_p(1) ? (intptr_t)(int*)123 : 0};
+// That covers only the conditional itself.
+char cast_before{(intptr_t)(int*)1 + (__builtin_constant_p(1) ? (intptr_t)(int*)2 : 0)}; // expected-error {{non-constant-expression cannot be narrowed}} expected-note {{silence}}
+char cast_after{(__builtin_constant_p(1) ? (intptr_t)(int*)1 : 0) + (intptr_t)(int*)2}; // expected-error {{non-constant-expression cannot be narrowed}} expected-note {{silence}}
+char not_folded{__builtin_constant_p(1) ? (intptr_t)&x : 0}; // expected-error {{non-constant-expression cannot be narrowed}} expected-note {{silence}}
+
 // State mutations in the operand are not permitted.
 //
 // The rule GCC uses for this is not entirely understood, but seems to depend

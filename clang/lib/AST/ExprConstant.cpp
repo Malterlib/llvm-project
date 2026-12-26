@@ -1168,11 +1168,16 @@ namespace {
     bool HadNoPriorDiags;
     EvaluationMode OldMode;
 
+    /// Whether the evaluation has produced a diagnostic so far. Without a list
+    /// to collect the notes in, only DiagEmitted tells.
+    static bool hasDiags(const Expr::EvalStatus &Status) {
+      return Status.Diag ? !Status.Diag->empty() : Status.DiagEmitted;
+    }
+
     explicit FoldConstant(EvalInfo &Info, bool Enabled)
       : Info(Info),
         Enabled(Enabled),
-        HadNoPriorDiags(Info.EvalStatus.Diag &&
-                        Info.EvalStatus.Diag->empty() &&
+        HadNoPriorDiags(!hasDiags(Info.EvalStatus) &&
                         !Info.EvalStatus.HasSideEffects),
         OldMode(Info.EvalMode) {
       if (Enabled)
@@ -1180,9 +1185,10 @@ namespace {
     }
     void keepDiagnostics() { Enabled = false; }
     ~FoldConstant() {
-      if (Enabled && HadNoPriorDiags && !Info.EvalStatus.Diag->empty() &&
+      if (Enabled && HadNoPriorDiags && hasDiags(Info.EvalStatus) &&
           !Info.EvalStatus.HasSideEffects) {
-        Info.EvalStatus.Diag->clear();
+        if (Info.EvalStatus.Diag)
+          Info.EvalStatus.Diag->clear();
         Info.EvalStatus.DiagEmitted = false;
       }
       Info.EvalMode = OldMode;
