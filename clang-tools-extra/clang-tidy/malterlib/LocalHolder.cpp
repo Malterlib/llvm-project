@@ -97,6 +97,8 @@ struct CLocalHolders {
   /// The names of each holder whose use stays whatever the holder is given and
   /// when: asked once, not for each closure a holder is given (by EHolds).
   llvm::DenseSet<const DeclRefExpr *> Harmless[HoldsCount];
+  /// The holders all of whose names are remembered so.
+  llvm::DenseSet<const VarDecl *> AllHarmless[HoldsCount];
   /// Those whose use is a way out that is over when it returns, whatever else is
   /// asked: only the order counts (CHolderWalk::over).
   llvm::DenseSet<const DeclRefExpr *> OverOnly[HoldsCount];
@@ -1005,6 +1007,13 @@ struct CHolderWalk {
         return true;
       }
     }
+    // (Each name would be found in Harmless, below.)
+    const bool bOwnNames = Variable == Holder && !bReferred;
+    if (bOwnNames && !KeepsOf && bodyCache<CLocalHolders>(Context)
+                                     .AllHarmless[static_cast<unsigned>(Holds)]
+                                     .contains(Holder))
+      return true;
+    size_t nHarmless = 0;
     size_t nRemembered = 0;
     llvm::SmallVector<const VarDecl *, 2> Remembered;
     size_t iFirst = 0;
@@ -1053,6 +1062,7 @@ struct CHolderWalk {
       const unsigned iHolds = static_cast<unsigned>(Holds);
       if (bOwnName && !KeepsOf &&
           bodyCache<CLocalHolders>(Context).Harmless[iHolds].contains(Name)) {
+        ++nHarmless;
         ++nRemembered;
         return true;
       }
@@ -1127,6 +1137,10 @@ struct CHolderWalk {
         nRemembered == Names.size())
       bodyCache<CLocalHolders>(Context)
           .CopiesOfHolder[static_cast<unsigned>(Holds)][OfHolder] = Remembered;
+    if (nHarmless == Names.size())
+      bodyCache<CLocalHolders>(Context)
+          .AllHarmless[static_cast<unsigned>(Holds)]
+          .insert(Holder);
     return bStays;
   }
 
