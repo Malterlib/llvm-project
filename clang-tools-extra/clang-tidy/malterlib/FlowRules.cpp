@@ -3575,6 +3575,32 @@ public:
   bool leftBeforeTaken(
       llvm::ArrayRef<CPosition> Left, bool bEnds,
       llvm::function_ref<std::optional<CDoneAt>(const CPosition &)> Next);
+  /// What leftBeforeTaken finds from the start of each block, for all the places
+  /// that the code puts the address of a local in at once, each with the local:
+  /// by the code alone, whatever the state is.
+  struct CPairs {
+    static constexpr unsigned AtOnce = 1024;
+    /// (Until the walks have cost so many of the whole function.)
+    static constexpr unsigned Walks = 64;
+    llvm::DenseMap<std::pair<unsigned, unsigned>, unsigned> Of;
+    std::vector<std::pair<unsigned, unsigned>> Pairs;
+    /// Of so many pairs at a time, once one of them is asked for.
+    std::map<unsigned, std::vector<llvm::BitVector>> Parts;
+  };
+  std::optional<CPairs> Pairs;
+  /// The blocks that leftBeforeTaken went to.
+  uint64_t nWalked = 0;
+  void findPairs();
+  const std::vector<llvm::BitVector> &solvePairs(unsigned Part);
+  /// Of so many questions, for one block from its start:
+  struct CHeldRow {
+    /// Held until the end or let go on in it; still held past its end; and
+    /// only on the way of an exception out of its last call.
+    llvm::BitVector Held, Past, Thrown;
+  };
+  /// For each block what is held from its start, by \p Rows.
+  std::vector<llvm::BitVector> heldFromStart(std::vector<CHeldRow> &Rows,
+                                             unsigned nAsked);
   void solveSetAgain(CSetAgain &Again);
   std::map<unsigned, CSetAgain> SetAgain;
   /// Of KeptConstParameters' local lifetime: where what is stored into (or
@@ -13220,6 +13246,48 @@ static bool leavesAtEnd(const CBlock &Block) {
   return true;
 }
 
+std::vector<llvm::BitVector>
+CVerification::heldFromStart(std::vector<CHeldRow> &Rows, unsigned nAsked) {
+  std::vector<llvm::BitVector> Held(IR.Blocks.size());
+  for (unsigned Block = 0; Block < IR.Blocks.size(); ++Block)
+    Held[Block] = std::move(Rows[Block].Held);
+  // Back from what follows each block, until nothing is added.
+  std::vector<llvm::SmallVector<unsigned, 2>> Before(IR.Blocks.size());
+  for (unsigned Block = 0; Block < IR.Blocks.size(); ++Block)
+    for (const CEdge &Edge : IR.Blocks[Block].Successors)
+      if (Edge.Block < IR.Blocks.size())
+        Before[Edge.Block].push_back(Block);
+  std::deque<unsigned> Work;
+  llvm::BitVector Waits(IR.Blocks.size(), true);
+  for (unsigned Block = IR.Blocks.size(); Block-- > 0;)
+    Work.push_back(Block);
+  while (!Work.empty()) {
+    const unsigned Block = Work.front();
+    Work.pop_front();
+    Waits.reset(Block);
+    llvm::BitVector After(nAsked);
+    llvm::BitVector Thrown(nAsked);
+    for (const CEdge &Edge : IR.Blocks[Block].Successors)
+      if (Edge.Block < IR.Blocks.size()) {
+        After |= Held[Edge.Block];
+        if (Edge.Kind == EEdge::Exception)
+          Thrown |= Held[Edge.Block];
+      }
+    After &= Rows[Block].Past;
+    Thrown &= Rows[Block].Thrown;
+    After |= Thrown;
+    if (!After.test(Held[Block]))
+      continue;
+    Held[Block] |= After;
+    for (const unsigned Each : Before[Block])
+      if (!Waits.test(Each)) {
+        Waits.set(Each);
+        Work.push_back(Each);
+      }
+  }
+  return Held;
+}
+
 void CVerification::solveSetAgain(CSetAgain &Again) {
   using EDone = CSetAgain::EDone;
   const unsigned First =
@@ -13240,15 +13308,10 @@ void CVerification::solveSetAgain(CSetAgain &Again) {
   std::map<std::tuple<unsigned, CSetAgain::EUse, const CXXRecordDecl *, bool>,
            std::pair<llvm::BitVector, llvm::BitVector>>
       Many;
-  struct CRow {
-    /// From its start: held until the end or let go on in it; past its end; and
-    /// only on the way of an exception out of its last call.
-    llvm::BitVector Held, Past, Thrown;
-  };
-  std::vector<CRow> Rows(IR.Blocks.size());
+  std::vector<CHeldRow> Rows(IR.Blocks.size());
   for (unsigned Block = 0; Block < IR.Blocks.size(); ++Block) {
     const CBlock &Made = IR.Blocks[Block];
-    CRow &Row = Rows[Block];
+    CHeldRow &Row = Rows[Block];
     Row.Held.resize(nPlaces);
     Row.Thrown.resize(nPlaces);
     Row.Past.resize(nPlaces, true);
@@ -13315,43 +13378,7 @@ void CVerification::solveSetAgain(CSetAgain &Again) {
       Row.Past.reset();
     }
   }
-  Part.Held.resize(IR.Blocks.size());
-  for (unsigned Block = 0; Block < IR.Blocks.size(); ++Block)
-    Part.Held[Block] = Rows[Block].Held;
-  // Back from what follows each block, until nothing is added.
-  std::vector<llvm::SmallVector<unsigned, 2>> Before(IR.Blocks.size());
-  for (unsigned Block = 0; Block < IR.Blocks.size(); ++Block)
-    for (const CEdge &Edge : IR.Blocks[Block].Successors)
-      if (Edge.Block < IR.Blocks.size())
-        Before[Edge.Block].push_back(Block);
-  std::deque<unsigned> Work;
-  llvm::BitVector Waits(IR.Blocks.size(), true);
-  for (unsigned Block = IR.Blocks.size(); Block-- > 0;)
-    Work.push_back(Block);
-  while (!Work.empty()) {
-    const unsigned Block = Work.front();
-    Work.pop_front();
-    Waits.reset(Block);
-    llvm::BitVector After(nPlaces);
-    llvm::BitVector Thrown(nPlaces);
-    for (const CEdge &Edge : IR.Blocks[Block].Successors)
-      if (Edge.Block < IR.Blocks.size()) {
-        After |= Part.Held[Edge.Block];
-        if (Edge.Kind == EEdge::Exception)
-          Thrown |= Part.Held[Edge.Block];
-      }
-    After &= Rows[Block].Past;
-    Thrown &= Rows[Block].Thrown;
-    After |= Thrown;
-    if (!After.test(Part.Held[Block]))
-      continue;
-    Part.Held[Block] |= After;
-    for (const unsigned Each : Before[Block])
-      if (!Waits.test(Each)) {
-        Waits.set(Each);
-        Work.push_back(Each);
-      }
-  }
+  Part.Held = heldFromStart(Rows, nPlaces);
 }
 
 const llvm::SmallVector<CVerification::CDoneAt, 4> &
@@ -13395,6 +13422,7 @@ bool CVerification::leftBeforeTaken(
   llvm::SmallDenseSet<unsigned, 16> Seen;
   llvm::SmallVector<CPosition, 16> Work{{CurrentBlock, CurrentIndex + 1}};
   while (!Work.empty()) {
+    ++nWalked;
     const CPosition From = Work.pop_back_val();
     const CBlock &Made = IR.Blocks[From.first];
     const std::optional<CDoneAt> Used = Next(From);
@@ -13419,6 +13447,96 @@ bool CVerification::leftBeforeTaken(
   return false;
 }
 
+void CVerification::findPairs() {
+  Pairs.emplace();
+  auto Add = [&](const COperand &Into, llvm::ArrayRef<COperand> Given) {
+    if (Into.Kind != EOperand::Place && Into.Kind != EOperand::Address)
+      return;
+    for (COperand Of : Given) {
+      while (const CInstruction *Made = definition(Of)) {
+        if (Made->Op != EOp::Pointer || Made->Operands.size() != 1)
+          break;
+        Of = Made->Operands[0];
+      }
+      if (Of.Kind != EOperand::Address)
+        continue;
+      unsigned Viewed = Of.Id;
+      while (Solver.parentOf(Viewed) >= 0)
+        Viewed = static_cast<unsigned>(Solver.parentOf(Viewed));
+      if (LeftAt.contains(Viewed) &&
+          Pairs->Of.try_emplace({Into.Id, Viewed}, Pairs->Pairs.size()).second)
+        Pairs->Pairs.push_back({Into.Id, Viewed});
+    }
+  };
+  // (One that isn't found here is walked: only the cost depends on it.)
+  for (const CBlock &Block : IR.Blocks)
+    for (const CInstruction &Each : Block.Instructions)
+      if (Each.Op == EOp::Store || Each.Op == EOp::Construct)
+        Add(Each.Target, Each.Operands);
+      else if (Each.Op == EOp::Call && !Each.Operands.empty())
+        Add(Each.Operands[0], llvm::ArrayRef(Each.Operands).drop_front());
+}
+
+const std::vector<llvm::BitVector> &CVerification::solvePairs(unsigned Part) {
+  if (const auto Known = Pairs->Parts.find(Part); Known != Pairs->Parts.end())
+    return Known->second;
+  const unsigned First = Part * CPairs::AtOnce;
+  const unsigned nPairs = std::min<unsigned>(
+      CPairs::AtOnce, static_cast<unsigned>(Pairs->Pairs.size()) - First);
+  std::vector<CHeldRow> Rows(IR.Blocks.size());
+  for (CHeldRow &Row : Rows) {
+    Row.Held.resize(nPairs);
+    Row.Thrown.resize(nPairs);
+    Row.Past.resize(nPairs, true);
+  }
+  llvm::MapVector<unsigned, llvm::BitVector> Of;
+  for (unsigned i = 0; i < nPairs; ++i) {
+    llvm::BitVector &In = Of[Pairs->Pairs[First + i].first];
+    In.resize(nPairs);
+    In.set(i);
+  }
+  for (const auto &[Held, In] : Of) {
+    const llvm::SmallVector<CDoneAt, 4> &Uses = doneWith(Held);
+    // By the first thing in each block that is done with what is held.
+    unsigned Before = ~0u;
+    for (const auto &[At, Done] : Uses) {
+      if (At.first == Before)
+        continue;
+      Before = At.first;
+      CHeldRow &Row = Rows[Before];
+      const CBlock &Made = IR.Blocks[Before];
+      Row.Past.reset(In);
+      if (Done == CSetAgain::EDone::GoesOn)
+        Row.Held |= In;
+      // (One that can throw may leave before it does.)
+      else if (At.second + 1 == Made.Instructions.size() &&
+               Made.Instructions.back().Op == EOp::Call)
+        Row.Thrown |= In;
+    }
+    // Or where the local is left, unless that is done before it.
+    for (const unsigned i : In.set_bits())
+      for (const CPosition &Left :
+           LeftAt.find(Pairs->Pairs[First + i].second)->second) {
+        const auto Next = llvm::lower_bound(
+            Uses, CPosition{Left.first, 0u},
+            [](const CDoneAt &Each, const CPosition &Position) {
+              return Each.first < Position;
+            });
+        // (It is in the same block, from whose start it was looked for.)
+        if (Next != Uses.end() && Next->first < Left)
+          continue;
+        CHeldRow &Row = Rows[Left.first];
+        Row.Past.reset(i);
+        Row.Thrown.reset(i);
+        Row.Held.set(i);
+      }
+  }
+  // (Of a very large function not all are kept.)
+  if (Pairs->Parts.size() * IR.Blocks.size() > (1u << 19))
+    Pairs->Parts.clear();
+  return Pairs->Parts[Part] = heldFromStart(Rows, nPairs);
+}
+
 bool CVerification::heldUntilLeft(unsigned Held, unsigned Viewed) {
   const auto Found = LeftAt.find(Viewed);
   if (Found == LeftAt.end())
@@ -13427,17 +13545,43 @@ bool CVerification::heldUntilLeft(unsigned Held, unsigned Viewed) {
                                        Found->second.end());
   llvm::sort(Left);
   const llvm::SmallVector<CDoneAt, 4> &Uses = doneWith(Held);
-  return leftBeforeTaken(
-      Left, /*bEnds=*/false,
-      [&](const CPosition &From) -> std::optional<CDoneAt> {
-        const auto Next = llvm::lower_bound(
-            Uses, From, [](const CDoneAt &Each, const CPosition &Position) {
-              return Each.first < Position;
-            });
-        if (Next == Uses.end() || Next->first.first != From.first)
-          return std::nullopt;
-        return *Next;
-      });
+  auto Next = [&](const CPosition &From) -> std::optional<CDoneAt> {
+    const auto Found = llvm::lower_bound(
+        Uses, From, [](const CDoneAt &Each, const CPosition &Position) {
+          return Each.first < Position;
+        });
+    if (Found == Uses.end() || Found->first.first != From.first)
+      return std::nullopt;
+    return *Found;
+  };
+  if (nWalked < uint64_t(CPairs::Walks) * IR.Blocks.size())
+    return leftBeforeTaken(Left, /*bEnds=*/false, Next);
+  if (!Pairs)
+    findPairs();
+  const auto Known = Pairs->Of.find({Held, Viewed});
+  if (Known == Pairs->Of.end())
+    return leftBeforeTaken(Left, /*bEnds=*/false, Next);
+  // The rest of this block, as leftBeforeTaken looks at it, then what is known
+  // from the start of those that follow.
+  const CPosition From{CurrentBlock, CurrentIndex + 1};
+  const CBlock &Made = IR.Blocks[CurrentBlock];
+  const std::optional<CDoneAt> Used = Next(From);
+  if (const auto Out = llvm::lower_bound(Left, From);
+      Out != Left.end() && Out->first == CurrentBlock &&
+      (!Used || *Out <= Used->first))
+    return true;
+  if (Used && Used->second == CSetAgain::EDone::GoesOn)
+    return true;
+  if (Used && (Used->first.second + 1 != Made.Instructions.size() ||
+               Made.Instructions.back().Op != EOp::Call))
+    return false;
+  const std::vector<llvm::BitVector> &Solved =
+      solvePairs(Known->second / CPairs::AtOnce);
+  return llvm::any_of(Made.Successors, [&](const CEdge &Edge) {
+    return Edge.Block < IR.Blocks.size() &&
+           (!Used || Edge.Kind == EEdge::Exception) &&
+           Solved[Edge.Block].test(Known->second % CPairs::AtOnce);
+  });
 }
 
 bool CVerification::heldUntilEnd(const CValue &Into, unsigned Viewed) {
