@@ -741,6 +741,7 @@ public:
                    bool &bNonNull) const;
   bool joinState(CState &Into, const CState &From,
                  const llvm::BitVector *Live);
+  static void onlyLive(CState &S, const llvm::BitVector &Live);
 
   void prepare();
   void solve();
@@ -3547,20 +3548,24 @@ void CFlowSolver::CImpl::transfer(CState &S, unsigned Block, unsigned Index) {
   }
 }
 
+void CFlowSolver::CImpl::onlyLive(CState &S, const llvm::BitVector &Live) {
+  // The registers not live there are dropped by remove_if: the map closes
+  // the gap an erase leaves by moving a later entry into it, so erasing
+  // while iterating skips entries and erases buckets that hold none (the
+  // count wrapped below zero, and each insertion then doubled the table).
+  S.Registers.remove_if([&](const auto &Entry) {
+    return Entry.first >= Live.size() || !Live.test(Entry.first);
+  });
+}
+
 bool CFlowSolver::CImpl::joinState(CState &Into, const CState &From,
                                    const llvm::BitVector *Live) {
   if (!From.bReached)
     return false;
   if (!Into.bReached) {
     Into = From;
-    // The registers not live there are dropped by remove_if: the map closes
-    // the gap an erase leaves by moving a later entry into it, so erasing
-    // while iterating skips entries and erases buckets that hold none (the
-    // count wrapped below zero, and each insertion then doubled the table).
     if (Live)
-      Into.Registers.remove_if([&](const auto &Entry) {
-        return Entry.first >= Live->size() || !Live->test(Entry.first);
-      });
+      onlyLive(Into, *Live);
     return true;
   }
   bool bChanged = false;
@@ -3893,13 +3898,18 @@ void CFlowSolver::CImpl::run(unsigned Block, CState S,
     if (!Work && At == IR.Exit)
       Exit = State;
     CurrentSite = FirstSite[At] + nInstructions;
+    unsigned nThrown = 0;
+    if (bThrowing)
+      nThrown = llvm::count_if(Made.Successors, [](const CEdge &Edge) {
+        return Edge.Kind == EEdge::Exception;
+      });
+    // The place in the chain of the block that the state itself goes on to, not
+    // a copy of it, once every edge has what it needs of it.
+    size_t iGoesOn = ~size_t(0);
     for (unsigned iEdge = 0; iEdge < Made.Successors.size(); ++iEdge) {
       const CEdge &Edge = Made.Successors[iEdge];
-      // The way out of a throwing instruction: it may have thrown before
-      // or after what it did.
-      CState Out;
-      const CState *From = &State;
-      if (Edge.Kind == EEdge::Exception && bThrowing && Way != ~0u) {
+      const bool bThrown = Edge.Kind == EEdge::Exception && bThrowing;
+      if (bThrown && Way != ~0u) {
         // (Of several that the instruction gave an entry, in the map's order.)
         if (InitialsPending.size() > 1)
           for (const auto &[Cell, Value] : State.Cells)
@@ -3909,26 +3919,45 @@ void CFlowSolver::CImpl::run(unsigned Block, CState S,
         Chain.push_back({Way, std::move(Before), /*bLeaves=*/true});
         continue;
       }
-      if (Edge.Kind == EEdge::Exception && bThrowing) {
-        Out = Before;
-        joinState(Out, State, nullptr);
-        From = &Out;
-      }
-      CState Refined;
-      if (Made.Terminator == ETerminator::Branch && iEdge < 2) {
-        Refined = *From;
-        if (!refine(Refined, At, iEdge == 0))
-          continue;
-        From = &Refined;
-      }
-      if (!Kept[Edge.Block]) {
-        CState Next;
-        joinState(Next, *From, &LiveIn[Edge.Block]);
-        Chain.push_back({Edge.Block, std::move(Next)});
+      const bool bRefined =
+          Made.Terminator == ETerminator::Branch && iEdge < 2;
+      if (!bThrown && !bRefined) {
+        if (Kept[Edge.Block]) {
+          if (Work &&
+              joinState(In[Edge.Block], State, &LiveIn[Edge.Block]))
+            Work->insert(Edge.Block);
+        } else if (iGoesOn == ~size_t(0)) {
+          iGoesOn = Chain.size();
+          Chain.push_back({Edge.Block, CState()});
+        } else {
+          CState Next;
+          joinState(Next, State, &LiveIn[Edge.Block]);
+          Chain.push_back({Edge.Block, std::move(Next)});
+        }
         continue;
       }
-      if (Work && joinState(In[Edge.Block], *From, &LiveIn[Edge.Block]))
+      CState Out;
+      if (bThrown) {
+        // The way out of a throwing instruction: it may have thrown before
+        // or after what it did.
+        if (--nThrown)
+          Out = Before;
+        else
+          Out = std::move(Before);
+        joinState(Out, State, nullptr);
+      } else
+        Out = State;
+      if (bRefined && !refine(Out, At, iEdge == 0))
+        continue;
+      if (!Kept[Edge.Block]) {
+        onlyLive(Out, LiveIn[Edge.Block]);
+        Chain.push_back({Edge.Block, std::move(Out)});
+      } else if (Work && joinState(In[Edge.Block], Out, &LiveIn[Edge.Block]))
         Work->insert(Edge.Block);
+    }
+    if (iGoesOn != ~size_t(0)) {
+      onlyLive(State, LiveIn[Chain[iGoesOn].Block]);
+      Chain[iGoesOn].State = std::move(State);
     }
   }
 }
