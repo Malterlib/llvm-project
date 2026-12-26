@@ -569,13 +569,15 @@ static void calledBy(const Expr *E, const CCastTo *Cast, ASTContext &Context,
       CCalled Given;
       for (unsigned i = 0; i < Callee->getNumParams() && i < Call->getNumArgs();
            ++i)
-        if ((resultDesignatesParameter(Callee, i) &&
-             !returnsPartOrStatic(Callee)) ||
+        if (resultDesignatesParameter(Callee, i) ||
             (Call->getNumArgs() == 1 &&
              isMoveOrForwardFunction(identifierTextOf(Callee))))
           calledBy(Call->getArg(i), Cast, Context, Given);
       Into.add(Given);
-      if (Given.declares() && !Given.bUndeclared)
+      // (One that can be another function with static storage says what is given
+      // may be kept, never that it isn't.)
+      if (Given.declares() && !Given.bUndeclared &&
+          !returnsPartOrStatic(Callee))
         return;
     }
     const FunctionTypeLoc Written =

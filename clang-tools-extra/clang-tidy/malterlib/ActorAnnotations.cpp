@@ -1368,6 +1368,21 @@ bool returnsPartOrStaticOfParameter(const FunctionDecl *Function,
          !mayBeCoroutine(Function);
 }
 
+bool givesPartOrStatic(const Expr *E) {
+  const auto *Call = dyn_cast_or_null<CallExpr>(E);
+  return Call && returnsPartOrStatic(Call->getDirectCallee());
+}
+
+bool canReturnPartOfObject(const FunctionDecl *Function) {
+  return returnsPartOfObject(Function) || returnsPartOrStaticOfObject(Function);
+}
+
+bool canReturnPartOfParameter(const FunctionDecl *Function,
+                              unsigned iParameter) {
+  return returnsPartOfParameter(Function, iParameter) ||
+         returnsPartOrStaticOfParameter(Function, iParameter);
+}
+
 bool returnsPartOrStatic(const FunctionDecl *Function) {
   if (!Function)
     return false;

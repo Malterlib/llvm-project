@@ -10645,7 +10645,7 @@ static void useOfHolding(const DeclRefExpr *Name, const VarDecl *Local,
       const CXXMethodDecl *Method = Call ? Call->getMethodDecl() : nullptr;
       if (!Method)
         return Untold();
-      if (returnsPartOfObject(Method)) {
+      if (canReturnPartOfObject(Method)) {
         Each = Call;
         continue;
       }
@@ -10705,7 +10705,7 @@ static void useOfHolding(const DeclRefExpr *Name, const VarDecl *Local,
     if (const auto *Call = dyn_cast<CXXOperatorCallExpr>(Above);
         Call && Call->getNumArgs() > 0 && Call->getArg(0) == Each) {
       const FunctionDecl *Callee = Call->getDirectCallee();
-      if (returnsPartOfObject(Callee)) {
+      if (canReturnPartOfObject(Callee)) {
         Each = Above;
         continue;
       }
@@ -10966,11 +10966,11 @@ static bool partGivenBy(const CallExpr *Call, const Expr *Of) {
                               ? 1
                               : 0;
   if (Offset ? Of == Call->getArg(0) : Of == Call->getCallee())
-    return returnsPartOfObject(Callee);
+    return canReturnPartOfObject(Callee);
   for (unsigned i = Offset; i < Call->getNumArgs(); ++i)
     if (Call->getArg(i) == Of)
       return i - Offset < Callee->getNumParams() &&
-             returnsPartOfParameter(Callee, i - Offset);
+             canReturnPartOfParameter(Callee, i - Offset);
   return false;
 }
 
@@ -10979,10 +10979,10 @@ static bool saysPart(const CallExpr *Call) {
   const FunctionDecl *Callee = Call->getDirectCallee();
   if (!Callee)
     return false;
-  if (returnsPartOfObject(Callee))
+  if (canReturnPartOfObject(Callee))
     return true;
   for (unsigned i = 0; i < Callee->getNumParams(); ++i)
-    if (returnsPartOfParameter(Callee, i))
+    if (canReturnPartOfParameter(Callee, i))
       return true;
   return false;
 }

@@ -134,9 +134,9 @@ inline constexpr llvm::StringLiteral AnnotationReturnsReachable =
     "malterlib-returns-reachable";
 /// On a parameter, or on a member function for the object it is called on:
 /// what the function returns is that argument, a part of it by containment, or
-/// an object with static storage (`DMibReturnsPartOrStatic()`): for lifetime
-/// only, as it can be an object that isn't the argument's (no rule's part reads
-/// it).
+/// an object with static storage (`DMibReturnsPartOrStatic()`): a part for what
+/// ends or changes one (canReturnPartOfObject, canReturnPartOfParameter), never
+/// for what being one permits, as it can be an object that isn't the argument's.
 inline constexpr llvm::StringLiteral AnnotationReturnsPartOrStatic =
     "malterlib-returns-part-or-static";
 /// On a parameter: the function gives back what that argument designates
@@ -725,12 +725,22 @@ bool returnsReachable(const FunctionDecl *Function);
 /// `DMibReturnsPart()` beside it (which is read as declared so too: the result can
 /// be none of that source either), or has static storage. Never returnsPart.
 bool returnsPartOrStatic(const FunctionDecl *Function);
+/// Whether \p E is a call of one.
+bool givesPartOrStatic(const Expr *E);
 /// Whether the object that \p Function, a non-static member function, is called
 /// on is such a source.
 bool returnsPartOrStaticOfObject(const FunctionDecl *Function);
 /// Whether the parameter \p iParameter of \p Function is such a source.
 bool returnsPartOrStaticOfParameter(const FunctionDecl *Function,
                                     unsigned iParameter);
+/// Whether what \p Function returns can be a part of the object it is called on,
+/// or of its parameter \p iParameter: declared `DMibReturnsPart()` or
+/// `DMibReturnsPartOrStatic()`. For what ends, changes or makes invalid a part
+/// (R410 (b)); never for what being one permits: returnsPartOfObject,
+/// returnsPartOfParameter.
+bool canReturnPartOfObject(const FunctionDecl *Function);
+bool canReturnPartOfParameter(const FunctionDecl *Function,
+                              unsigned iParameter);
 /// The kept rule's result designation (KeptConstParameters), for lifetime:
 /// whether what \p Function returns designates the argument of its
 /// parameter \p iParameter (resultRefersToParameter,

@@ -14362,10 +14362,12 @@ llvm::SmallVector<const Expr *, 2> returnedParts(const CallExpr *Call) {
   return Parts;
 }
 
-llvm::SmallVector<CReturnedPart, 2> returnedPartsOf(const CallExpr *Call) {
+llvm::SmallVector<CReturnedPart, 2> returnedPartsOf(const CallExpr *Call,
+                                                    bool bCanBe) {
   llvm::SmallVector<CReturnedPart, 2> Parts;
   const FunctionDecl *Callee = Call ? Call->getDirectCallee() : nullptr;
-  if (!Callee || !returnsPart(Callee))
+  if (!Callee ||
+      (!returnsPart(Callee) && !(bCanBe && returnsPartOrStatic(Callee))))
     return Parts;
   const Expr *Object = nullptr;
   llvm::SmallVector<const Expr *, 4> Bound;
@@ -14380,7 +14382,8 @@ llvm::SmallVector<CReturnedPart, 2> returnedPartsOf(const CallExpr *Call) {
     return Address && Address->getOpcode() == UO_AddrOf ? Address->getSubExpr()
                                                         : nullptr;
   };
-  if (returnsPartOfObject(Callee)) {
+  if (returnsPartOfObject(Callee) ||
+      (bCanBe && returnsPartOrStaticOfObject(Callee))) {
     if (!Object)
       return {};
     const EPartResult Kind = partResultKind(Callee, std::nullopt);
@@ -14394,7 +14397,8 @@ llvm::SmallVector<CReturnedPart, 2> returnedPartsOf(const CallExpr *Call) {
   }
   for (unsigned iParameter = 0; iParameter < Callee->getNumParams();
        ++iParameter)
-    if (returnsPartOfParameter(Callee, iParameter)) {
+    if (returnsPartOfParameter(Callee, iParameter) ||
+        (bCanBe && returnsPartOrStaticOfParameter(Callee, iParameter))) {
       if (iParameter >= Bound.size() || !Bound[iParameter])
         return {};
       const EPartResult Kind = partResultKind(Callee, iParameter);
@@ -14936,7 +14940,7 @@ bool canGiveItsArgument(const CallExpr *Call) {
 bool mayGiveUnseen(const CallExpr *Call) {
   return !givesItsArgument(Call) && canGiveItsArgument(Call) &&
          !Call->getDirectCallee()->hasBody() &&
-         !returnsPartOfParameter(Call->getDirectCallee(), 0);
+         !canReturnPartOfParameter(Call->getDirectCallee(), 0);
 }
 
 bool resultMayBeArgument(const CallExpr *Call, const FunctionDecl *Callee,

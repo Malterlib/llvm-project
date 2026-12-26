@@ -11738,7 +11738,8 @@ llvm::SmallVector<CSlot, 2> designatedSlots(const Expr *Target,
 
 llvm::SmallVector<CReturnedPart, 2> walkParts(const CallExpr *Call,
                                               ASTContext &Context) {
-  llvm::SmallVector<CReturnedPart, 2> Parts = returnedPartsOf(Call);
+  llvm::SmallVector<CReturnedPart, 2> Parts =
+      returnedPartsOf(Call, /*bCanBe=*/true);
   if (Parts.empty() || listedThreadLocalKey() == 0)
     return Parts;
   // By the bodies being visible, not by their summaries, one still being

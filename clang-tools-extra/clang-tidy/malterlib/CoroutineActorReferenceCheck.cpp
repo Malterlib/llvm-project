@@ -1229,9 +1229,9 @@ lookupCollection(const Expr *Init, const Expr *&Key, const Expr *&Owner,
     // the declaration stands for. Else by its body only of an entry not
     // credited by a DMibActorEntriesOf declaration, whose credit never reads
     // a body (round 325).
-    if (Method && (returnsPartOfObject(Method) ||
+    if (Method && (canReturnPartOfObject(Method) ||
                    (Method->isExplicitObjectMemberFunction() &&
-                    returnsPartOfParameter(Method, 0))))
+                    canReturnPartOfParameter(Method, 0))))
       return nullptr;
     if (Definition && Definition->getBody() && Object &&
         (Call->isGLValue() || Call->getType()->isPointerType())) {

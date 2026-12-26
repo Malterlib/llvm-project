@@ -2450,6 +2450,10 @@ void CFlowSolver::CImpl::call(CState &S, const FunctionDecl *Callee,
     if (bDeclaredSources) {
       if (!Callee->getReturnType()->isReferenceType())
         Result.add(CTarget::make(ETarget::Null, 0, false));
+      // (Or an object with static storage, which nothing names: what is put
+      // there is kept.)
+      if (returnsPartOrStatic(Callee))
+        Result.add(unknownTarget(CurrentSite));
     } else
       Result.add(unknownTarget(CurrentSite));
     if (IR.bLentByDeclaration && Form == ECallForm::Call)

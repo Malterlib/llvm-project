@@ -457,7 +457,7 @@ void CWalk::into(const CDestination &Into, const Stmt *Parent,
     bool PartsFollowed = false;
     if (const auto *Call = dyn_cast_or_null<CallExpr>(Parent);
         Call && Into.Callee &&
-        returnsPartOfParameter(Into.Callee, Into.Index) &&
+        canReturnPartOfParameter(Into.Callee, Into.Index) &&
         !walkParts(Call, Context).empty()) {
       endsUp(Parent, Index, Whole, Out, Seen);
       PartsFollowed = true;
@@ -701,6 +701,12 @@ void CWalk::designated(const Expr *Target, CWheres &Out) const {
   const bool Complete =
       Data.reach(Target, 0, [&](const Expr *At, unsigned Level, bool Part) {
         const EStatement Kind = effectsOf(At, Context).Statement;
+        // (What can be an object with static storage instead keeps it, whatever
+        // else it can be: R410 (b).)
+        if (givesPartOrStatic(At)) {
+          Kept.Always = true;
+          Other = true;
+        }
         // Thread-local storage, of the same thread; what a value stored in
         // it points to can be anywhere.
         if (isThreadLocalData(Context, At, Data.functions())) {

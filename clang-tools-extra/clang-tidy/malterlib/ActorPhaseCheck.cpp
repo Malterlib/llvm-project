@@ -762,16 +762,16 @@ void ActorPhaseCheck::registerMatchers(MatchFinder *Finder) {
                      this);
 }
 
-/// Whether \p Call gives a part of the object it is called on, or of an
+/// Whether \p Call can give a part of the object it is called on, or of an
 /// argument, by the declaration of its callee.
 static bool declaredToGivePart(const CallExpr *Call) {
   const FunctionDecl *Callee = Call->getDirectCallee();
   if (!Callee)
     return false;
-  if (returnsPartOfObject(Callee))
+  if (canReturnPartOfObject(Callee))
     return true;
   for (unsigned i = 0; i < Callee->getNumParams(); ++i)
-    if (returnsPartOfParameter(Callee, i))
+    if (canReturnPartOfParameter(Callee, i))
       return true;
   return false;
 }
@@ -875,7 +875,7 @@ static const ValueDecl *flagInPartGiven(const CallExpr *Call,
   if (Named)
     return In(Named->getType());
   if (const CMemberCall Member = memberCallOf(Call);
-      Member && returnsPartOfObject(Callee)) {
+      Member && canReturnPartOfObject(Callee)) {
     const Expr *Object = Member->getImplicitObjectArgument();
     if (const ValueDecl *Flag =
             In(Object ? Object->IgnoreParenImpCasts()->getType() : QualType()))
@@ -891,7 +891,7 @@ static const ValueDecl *flagInPartGiven(const CallExpr *Call,
           : 0;
   for (unsigned i = 0;
        i < Callee->getNumParams() && i + Offset < Call->getNumArgs(); ++i) {
-    if (!returnsPartOfParameter(Callee, i))
+    if (!canReturnPartOfParameter(Callee, i))
       continue;
     const Expr *Argument = Call->getArg(i + Offset)->IgnoreParenImpCasts();
     // The flag itself, given by its address.
@@ -5954,6 +5954,7 @@ void ActorPhaseCheck::checkFlagUse(const Expr *Use, const ValueDecl *Flag,
       // m_bStopping)) = false`.
       else if (keptPointerArgument(Call) != Child &&
                !resultRefersToParameter(Callee, iArgument - Offset) &&
+               !returnsPartOrStaticOfParameter(Callee, iArgument - Offset) &&
                !llvm::is_contained(
                    returnedArguments(Call, /*Addressed=*/!Call->isGLValue()),
                    Child))

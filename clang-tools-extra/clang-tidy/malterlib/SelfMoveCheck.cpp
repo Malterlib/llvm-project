@@ -317,11 +317,12 @@ private:
   std::optional<bool> partOfArgument(const CallExpr *Call, CPlace &Place,
                                      unsigned Depth) const {
     const FunctionDecl *Callee = Call->getDirectCallee();
-    if (!Callee || returnsPartOfObject(Callee))
+    if (!Callee || canReturnPartOfObject(Callee))
       return std::nullopt;
     std::optional<unsigned> Of;
     for (unsigned i = 0; i < Callee->getNumParams(); ++i)
-      if (resultRefersToParameter(Callee, i)) {
+      if (resultRefersToParameter(Callee, i) ||
+          returnsPartOrStaticOfParameter(Callee, i)) {
         if (Of)
           return std::nullopt;
         Of = i;
@@ -383,12 +384,13 @@ private:
   }
 
   /// Whether what \p Method gives is declared to be a part of its object, and
-  /// of nothing else.
+  /// of nothing else (but what has static storage).
   static bool returnsPart(const CXXMethodDecl *Method) {
-    if (!returnsPartOfObject(Method))
+    if (!canReturnPartOfObject(Method))
       return false;
     for (unsigned i = 0; i < Method->getNumParams(); ++i)
-      if (resultRefersToParameter(Method, i))
+      if (resultRefersToParameter(Method, i) ||
+          returnsPartOrStaticOfParameter(Method, i))
         return false;
     return true;
   }

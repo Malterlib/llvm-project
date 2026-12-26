@@ -12610,7 +12610,6 @@ static const CallExpr *resultGivenInto(const LambdaExpr *Lambda,
             *pOnlyCopied = k - Offset < Callee->getNumParams() &&
                            !resultDesignatesParameter(Callee, k - Offset);
           return k - Offset < Callee->getNumParams() &&
-                         !returnsPartOrStatic(Callee) &&
                          (resultDesignatesParameter(Callee, k - Offset) ||
                           resultHoldsCopyOfParameter(Callee, k - Offset)) &&
                          !Callee->getReturnType()->isReferenceType() &&

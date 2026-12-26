@@ -2034,7 +2034,10 @@ struct CReturnedPart {
 
 /// returnedParts with the one classification of each (returnsLoadedPart):
 /// the form every consumer judges a DMibReturnsPart result by.
-llvm::SmallVector<CReturnedPart, 2> returnedPartsOf(const CallExpr *Call);
+/// With \p bCanBe also of one declared DMibReturnsPartOrStatic(), whose result
+/// can be such a part, or an object with static storage (not a thread's).
+llvm::SmallVector<CReturnedPart, 2> returnedPartsOf(const CallExpr *Call,
+                                                    bool bCanBe = false);
 
 /// What the walks of the thread-local checks take of a call declared
 /// DMibReturnsPart (round 348, the ONE place this is decided): EITHER the

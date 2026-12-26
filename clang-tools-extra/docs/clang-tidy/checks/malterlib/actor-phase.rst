@@ -1077,16 +1077,67 @@ Not an entry of a container with static storage, which ends when that changes, n
 pointer or a reference with static storage leads to. What a function declared
 ``DMibReturnsPartOrStatic()`` gives of such a source is one or the other too.
 
-For who calls it the word says ONLY how long the result lives: no longer than what the
-source is given has to be taken to. With :option:`KeptConstParameters` the result
-designates that as a ``DMibReturnsPart()`` result does; returned it needs the caller's own
-declaration, ``DMibReturnsPartOrStatic()`` or ``DMibReturnsReachable()``. It is no part of
-the source for any other rule, as it can be an object of nobody's or one that is const: a
-phase function gets no authority over its entries, a ``DMibReturnsPart()`` function that
-returns it is reported, :doc:`malterlib-cast-away-const <cast-away-const>` judges a const
-taken away from it as from a function that declares nothing, an owner's accessor declared
-so gives no element of it, and awaiting it says nothing of a future that the function was
-given. On a function with one source declared so, every source declared
+For who calls it the result CAN be a part of the source, and can be an object that is
+nobody's. So it is taken for a part wherever a part ends, changes or becomes invalid, and
+for nothing of the source wherever being a part permits something; what is put into it is
+put where it can stay. The two words side by side with ``DMibReturnsReachable()``:
+
+.. list-table::
+   :header-rows: 1
+   :widths: 40 20 20 20
+
+   * - The result, for who calls
+     - ``DMibReturnsPart()``
+     - ``DMibReturnsPartOrStatic()``
+     - ``DMibReturnsReachable()``
+   * - kept beyond the source, which ends or is a temporary (:option:`KeptConstParameters`)
+     - reported
+     - reported
+     - reported
+   * - of a thread's data: kept, or used after a suspension
+     - reported
+     - reported
+     - only as its body tells
+   * - changed, with a flag of a phase in the source
+     - reported
+     - reported
+     - not told
+   * - moved from, into an object whose assignment ends the source first
+     - reported
+     - reported
+     - not told
+   * - entries of a collection removed through it, outside of the collection's phase
+     - reported
+     - reported
+     - reported
+   * - the same in the phase, of the actor's own collection
+     - permitted
+     - reported
+     - reported
+   * - an address of a local, or of a thread's data, put into it
+     - as put into the source
+     - reported
+     - as put into the source
+   * - its const taken away (:doc:`malterlib-cast-away-const <cast-away-const>`)
+     - judged by the source
+     - reported
+     - reported
+   * - an element of an owner, given by its accessor
+     - yes
+     - no
+     - no
+   * - awaited, for a future that the function was given
+     - that one
+     - none
+     - of the object form that one
+
+None of the three makes a reference to an entry invalid where the entry is removed: such a
+use in one function isn't told of any part (known). With :option:`KeptConstParameters` a
+result that is returned needs the caller's own declaration,
+``DMibReturnsPartOrStatic()`` or ``DMibReturnsReachable()``; a ``DMibReturnsPart()``
+function that returns it is reported.
+
+On a function with one source declared so, every source declared
 ``DMibReturnsPart()`` is read as declared so too: each result can be none of it. The
 misuses are those of ``DMibReturnsPart()``: on a variable, a member, a function called on no
 object, a closure's call operator, a parameter by value that can't refer to anything, a

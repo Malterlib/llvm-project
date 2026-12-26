@@ -3982,7 +3982,7 @@ static void designatedVariables(const Expr *Value, bool bPlace,
                                 Method &&
                                 Method->isImplicitObjectMemberFunction();
       bool bDeclared = false;
-      if (returnsPartOfObject(Callee)) {
+      if (canReturnPartOfObject(Callee)) {
         const Expr *Object = Named ? Named->getImplicitObjectArgument()
                              : bObjectFirst && Call->getNumArgs() > 0
                                  ? Call->getArg(0)
@@ -3995,7 +3995,8 @@ static void designatedVariables(const Expr *Value, bool bPlace,
       for (unsigned i = 0; i < Callee->getNumParams(); ++i) {
         const unsigned iArgument = i + (bObjectFirst ? 1 : 0);
         if (iArgument >= Call->getNumArgs() ||
-            !resultRefersToParameter(Callee, i))
+            (!resultRefersToParameter(Callee, i) &&
+             !returnsPartOrStaticOfParameter(Callee, i)))
           continue;
         const QualType Type = Callee->getParamDecl(i)->getType();
         bDeclared = true;

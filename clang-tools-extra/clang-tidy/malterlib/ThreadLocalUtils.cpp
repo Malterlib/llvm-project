@@ -1273,15 +1273,18 @@ bool CThreadLocalData::isStorage(const Expr *Target) const {
     return false;
   bool Found = false;
   bool Ended = false;
+  bool bOther = false;
   reach(
       Target, 0,
       [&](const Expr *At, unsigned Level, bool) {
         const EReach Reach = rootAt(At, Level);
         Found |= Reach == EReach::Root;
+        // (Nor what can be an object with static storage instead.)
+        bOther |= givesPartOrStatic(At);
         return Reach;
       },
       &Ended);
-  return Found && !Ended;
+  return Found && !Ended && !bOther;
 }
 
 bool CThreadLocalData::isData(const Expr *E) const { return isDataAt(E, 0); }
