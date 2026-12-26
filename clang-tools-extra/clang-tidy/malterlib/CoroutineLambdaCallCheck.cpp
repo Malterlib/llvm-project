@@ -18,6 +18,7 @@
 #include "RunsToCompletion.h"
 #include "StorageModel.h"
 #include "clang/AST/ASTLambda.h"
+#include "clang/AST/DeclObjC.h"
 #include "clang/AST/ExprCXX.h"
 #include "clang/ASTMatchers/ASTMatchFinder.h"
 
@@ -781,6 +782,9 @@ void CoroutineLambdaCallCheck::runNewEngine(ASTContext &Context) {
       {}, nullptr, &Keeps);
   // Of a parameter, the function that keeps it.
   auto FunctionOf = [](const NamedDecl *Parameter) -> const NamedDecl * {
+    if (const auto *Method =
+            dyn_cast_or_null<ObjCMethodDecl>(Parameter->getDeclContext()))
+      return Method;
     const auto *Function =
         dyn_cast_or_null<FunctionDecl>(Parameter->getDeclContext());
     return Function ? diagnosticDecl(Function) : Parameter;

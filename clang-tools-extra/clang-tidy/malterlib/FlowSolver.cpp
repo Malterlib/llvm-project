@@ -17,6 +17,8 @@
 #include "StorageModel.h"
 #include "TypeSummary.h"
 #include "clang/AST/DeclCXX.h"
+#include "clang/AST/DeclObjC.h"
+#include "clang/AST/ExprObjC.h"
 #include "clang/Basic/SourceManager.h"
 #include "llvm/ADT/BitVector.h"
 #include "llvm/ADT/STLExtras.h"
@@ -475,20 +477,62 @@ public:
   /// returns, designates by the bindings: a local, what a reference parameter
   /// refers to. (Not one the closure has its own copy of; a pointer is what the
   /// rules ask the bindings for.)
-  CValue givenByClosure(const CallExpr *Call) {
+  CValue givenByClosure(CState &S, const CallExpr *Call) {
     CValue Given;
     CClosureCall Through;
     const CXXMethodDecl *Operator = resultOfClosure(Call, Context, Through);
-    if (!Operator)
+    // (Or one that a block which is called where it is written returns.)
+    const BlockExpr *Block = Operator ? nullptr : blockCalledBy(Call);
+    if (!Operator && !Block)
       return Given;
+    // Whether the closure has a copy of its own of a variable.
+    auto OwnCopy = [&](const VarDecl *Variable) {
+      if (Block)
+        return blockHasCopy(Block->getBlockDecl(), Variable);
+      return llvm::any_of(Operator->getParent()->captures(),
+                          [&](const LambdaCapture &Each) {
+                            return Each.capturesVariable() &&
+                                   Each.getCapturedVar() == Variable &&
+                                   Each.getCaptureKind() == LCK_ByCopy;
+                          });
+    };
     llvm::SmallVector<const VarDecl *, 2> Variables;
-    const QualType Type = Operator->getReturnType();
-    if (Type->isReferenceType() || Type->isPointerType())
+    const QualType Type = Operator ? Operator->getReturnType()
+                                   : Block->getFunctionType()->getReturnType();
+    if (Type->isReferenceType() || Type->isPointerType()) {
       designatedVariables(Call, Type->isReferenceType(), Context, Variables);
-    else {
+      // (A pointer that a block captured, or reads out of an object that it
+      // did: what that holds here.)
+      llvm::SmallVector<const Expr *, 2> Returned;
+      if (Block && Type->isPointerType())
+        returnedValues(Block->getBody(), Returned);
+      for (const Expr *Each : Returned) {
+        llvm::SmallVector<const FieldDecl *, 2> Members;
+        const VarDecl *Object = objectReadFrom(Each, Members);
+        if (const auto *Name = dyn_cast<DeclRefExpr>(withoutKeeping(Each));
+            !Object && Name)
+          if (const auto *Pointer = dyn_cast<VarDecl>(Name->getDecl());
+              Pointer && Pointer->hasLocalStorage() &&
+              Pointer->getType()->isPointerType())
+            Object = Pointer;
+        if (!Object || dyn_cast<Decl>(Object->getDeclContext()) != IR.Owner)
+          continue;
+        CPlace Place;
+        Place.Root = ERoot::Local;
+        Place.setAnchor(Object);
+        for (const FieldDecl *Member : Members)
+          Place.Path.push_back({EStep::Field, Member, -1});
+        CValue Read;
+        Read.add(CTarget::make(ETarget::Place, intern(Place), true));
+        Given.join(load(S, Read));
+      }
+    } else {
       llvm::SmallVector<const Expr *, 2> Returned;
       llvm::SmallVector<CView, 2> Views;
-      returnedValues(Operator, Returned);
+      if (Operator)
+        returnedValues(Operator, Returned);
+      else
+        returnedValues(Block->getBody(), Returned);
       for (const Expr *Each : Returned)
         viewsMadeIn(Each, Views);
       for (const CView &Each : Views)
@@ -498,12 +542,7 @@ public:
       const QualType Of = Variable->getType();
       if (dyn_cast<Decl>(Variable->getDeclContext()) != IR.Owner ||
           Of->isPointerType() || !Variable->hasLocalStorage() ||
-          llvm::any_of(Operator->getParent()->captures(),
-                       [&](const LambdaCapture &Each) {
-                         return Each.capturesVariable() &&
-                                Each.getCapturedVar() == Variable &&
-                                Each.getCaptureKind() == LCK_ByCopy;
-                       }))
+          OwnCopy(Variable))
         continue;
       if (Of->isReferenceType() && !isa<ParmVarDecl>(Variable))
         continue;
@@ -2165,6 +2204,31 @@ static bool wholeLocalPlace(const CPlace &Place) {
   return false;
 }
 
+/// Whether what a method declares nothing of its parameter of the type \p Given
+/// returns by \p Result can refer to the argument, as it can of a function: a
+/// reference or pointer that isn't to const, where the types allow it. Of a
+/// number given by reference, only a pointer or reference to its own type.
+static bool changeableGivenBack(QualType Result, QualType Given,
+                                const ASTContext &Context,
+                                CTypeSummary *Types) {
+  if (!Given->isReferenceType() && !Given->isPointerType())
+    return false;
+  const QualType Object = Given->isPointerType() ? Given->getPointeeType()
+                                                 : Given.getNonReferenceType();
+  if (Object.isConstQualified() || Object->isFunctionType())
+    return false;
+  const bool bRefers = Result->isReferenceType() || Result->isPointerType();
+  if (!bRefers && !Result->isRecordType())
+    return false;
+  if (Object->isArithmeticType() || Object->isEnumeralType())
+    return bRefers &&
+           (Given->isPointerType()
+                ? mayBeOrCarry(Result->getPointeeType(), Object, Context)
+                : Context.hasSameUnqualifiedType(Result->getPointeeType(),
+                                                 Object));
+  return Types && Types->canHold(Result, Object);
+}
+
 void CFlowSolver::CImpl::call(CState &S, const FunctionDecl *Callee,
                               ECallForm Form,
                               llvm::ArrayRef<CValue> Arguments,
@@ -2298,6 +2362,28 @@ void CFlowSolver::CImpl::call(CState &S, const FunctionDecl *Callee,
     // given is judged where it is given (given away); what it returns is what
     // can't be told, no view of what it was given.
     Result.add(unknownTarget(CurrentSite));
+    // (KeptConstParameters: but for what the method declares to give back, or
+    // can by its types.)
+    for (unsigned i = 0; IR.bLentByDeclaration && i < Arguments.size(); ++i) {
+      const ParmVarDecl *Given = messageParameter(Instruction, i);
+      if (resultDesignatesParameter(Given)) {
+        for (const CTarget Target : Arguments[i].Targets)
+          if (Target.kind() == ETarget::Place &&
+              Places[Target.id()].Place.Root == ERoot::Local)
+            if (const Decl *Local = Places[Target.id()].Place.anchorDecl())
+              GivenBackLocals.insert(Local);
+        if (ResultObject)
+          for (const CTarget Target : ResultObject->Targets)
+            if (Target.kind() == ETarget::Place)
+              KeptBy[Target.id()].join(Arguments[i]);
+      } else if (!Given ||
+                 !changeableGivenBack(cast<ObjCMessageExpr>(Instruction.Source)
+                                          ->getMethodDecl()
+                                          ->getReturnType(),
+                                      Given->getType(), Context, Types))
+        continue;
+      Result.join(Arguments[i]);
+    }
   } else if (Contract.bResolved && Contract.Result == EResult::Argument &&
       Contract.ResultArgument < Arguments.size()) {
     Result = Arguments[Contract.ResultArgument];
@@ -2331,7 +2417,7 @@ void CFlowSolver::CImpl::call(CState &S, const FunctionDecl *Callee,
       Result.add(unknownTarget(CurrentSite));
     if (IR.bLentByDeclaration && Form == ECallForm::Call)
       Result.join(
-          givenByClosure(dyn_cast_or_null<CallExpr>(Instruction.Source)));
+          givenByClosure(S, dyn_cast_or_null<CallExpr>(Instruction.Source)));
     // (A pointer or reference to new storage that holds what an argument
     // holds, DMibResultHoldsCopyOfArgument: a view of that, which is what it
     // must not outlive.)

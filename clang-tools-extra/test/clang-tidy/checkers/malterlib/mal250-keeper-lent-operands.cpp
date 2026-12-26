@@ -133,12 +133,15 @@ struct K027 : CActor { DE CMap mp_M; K027() { CG G(F); fg_KeepB(^{ fg_Obs(G); })
 struct K028 : CActor { DE CMap mp_M; K028() { CG G(F); auto &r = G; fg_KeepB(^{ fg_Obs(r); }); } }; // W|W block-reference ctor
 // CHECK-MESSAGES-OFF: :[[@LINE-1]]:52: warning: 'mp_M' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without th{{.*}}
 // CHECK-MESSAGES-ON: :[[@LINE-2]]:52: warning: 'mp_M' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without th{{.*}}
+// CHECK-MESSAGES-ON: :[[@LINE-3]]:78: warning: 'G' ends with its scope, but what is kept here refers to it (given to a parameter declared DMibKeepsArgument, or an object that keeps it); keep there {{.*}}
 struct K029 : CActor { DE CMap mp_M; K029() { CG G(F); CG *q = &G; fg_KeepB(^{ fg_ObsP(q); }); } }; // W|W block-pointer ctor
 // CHECK-MESSAGES-OFF: :[[@LINE-1]]:52: warning: 'mp_M' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without th{{.*}}
 // CHECK-MESSAGES-ON: :[[@LINE-2]]:52: warning: 'mp_M' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without th{{.*}}
+// CHECK-MESSAGES-ON: :[[@LINE-3]]:77: warning: 'G' ends with its scope, but what is kept here refers to it (given to a parameter declared DMibKeepsArgument, or an object that keeps it); keep there {{.*}}
 struct K030 : CActor { DE CMap mp_M; K030() { CG G(F); auto l = [&] { fg_KeepB(^{ fg_Obs(G); }); }; l(); } }; // W|W block-in-closure ctor
 // CHECK-MESSAGES-OFF: :[[@LINE-1]]:52: warning: 'mp_M' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without th{{.*}}
 // CHECK-MESSAGES-ON: :[[@LINE-2]]:52: warning: 'mp_M' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without th{{.*}}
+// CHECK-MESSAGES-ON: :[[@LINE-3]]:80: warning: 'G' ends with its scope, but what is kept here refers to it (given to a parameter declared DMibKeepsArgument, or an object that keeps it); keep there {{.*}}
 struct K031 : CActor { DE CMap mp_M; K031() { CG G(F); CPt L{nullptr}; CG H(TCFunction<void ()>{}); L.m_p = &H; fg_OutPt(G, L); } }; // W|W known (right: C|W) by-value-local-holder ctor
 // CHECK-MESSAGES-OFF: :[[@LINE-1]]:52: warning: 'mp_M' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without th{{.*}}
 // CHECK-MESSAGES-ON: :[[@LINE-2]]:52: warning: 'mp_M' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without th{{.*}}
@@ -237,12 +240,15 @@ struct K062 : CActor { DE CMap mp_M; K062() { CG G(TCFunction<void ()>{}); G.f_A
 struct K063 : CActor { DE CMap mp_M; K063() { CG G(TCFunction<void ()>{}); G.f_Add(F); auto &r = G; fg_KeepB(^{ fg_Obs(r); }); } }; // W|W block-reference add
 // CHECK-MESSAGES-OFF: :[[@LINE-1]]:84: warning: 'mp_M' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without th{{.*}}
 // CHECK-MESSAGES-ON: :[[@LINE-2]]:84: warning: 'mp_M' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without th{{.*}}
+// CHECK-MESSAGES-ON: :[[@LINE-3]]:110: warning: 'G' ends with its scope, but what is kept here refers to it (given to a parameter declared DMibKeepsArgument, or an object that keeps it); keep there {{.*}}
 struct K064 : CActor { DE CMap mp_M; K064() { CG G(TCFunction<void ()>{}); G.f_Add(F); CG *q = &G; fg_KeepB(^{ fg_ObsP(q); }); } }; // W|W block-pointer add
 // CHECK-MESSAGES-OFF: :[[@LINE-1]]:84: warning: 'mp_M' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without th{{.*}}
 // CHECK-MESSAGES-ON: :[[@LINE-2]]:84: warning: 'mp_M' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without th{{.*}}
+// CHECK-MESSAGES-ON: :[[@LINE-3]]:109: warning: 'G' ends with its scope, but what is kept here refers to it (given to a parameter declared DMibKeepsArgument, or an object that keeps it); keep there {{.*}}
 struct K065 : CActor { DE CMap mp_M; K065() { CG G(TCFunction<void ()>{}); G.f_Add(F); auto l = [&] { fg_KeepB(^{ fg_Obs(G); }); }; l(); } }; // W|W block-in-closure add
 // CHECK-MESSAGES-OFF: :[[@LINE-1]]:84: warning: 'mp_M' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without th{{.*}}
 // CHECK-MESSAGES-ON: :[[@LINE-2]]:84: warning: 'mp_M' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without th{{.*}}
+// CHECK-MESSAGES-ON: :[[@LINE-3]]:112: warning: 'G' ends with its scope, but what is kept here refers to it (given to a parameter declared DMibKeepsArgument, or an object that keeps it); keep there {{.*}}
 struct K066 : CActor { DE CMap mp_M; K066() { CG G(TCFunction<void ()>{}); G.f_Add(F); CPt L{nullptr}; CG H(TCFunction<void ()>{}); L.m_p = &H; fg_OutPt(G, L); } }; // W|W known (right: C|W) by-value-local-holder add
 // CHECK-MESSAGES-OFF: :[[@LINE-1]]:84: warning: 'mp_M' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without th{{.*}}
 // CHECK-MESSAGES-ON: :[[@LINE-2]]:84: warning: 'mp_M' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without th{{.*}}

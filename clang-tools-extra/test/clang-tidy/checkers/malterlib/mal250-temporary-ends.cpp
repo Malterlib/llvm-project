@@ -135,7 +135,8 @@ void f04() { std::initializer_list<int> l = {1, 2}; g_List = l; } // C (limit)
 // Kept by an object
 struct CReg { void f_Add(DMibKeepsArgument CD const &_D); void f_AddP(DMibKeepsArgument CD const *_p); void f_Move(DMibKeepsArgument CD &&_D); void f_Value(DMibKeepsArgument CD _D); void f_Look(CD const &_D); };
 struct CTextView { CTextView(DMibKeepsArgument CText const &_s); CTextView(CTextView const &) = default; int f_Len() const; char const *m_p; };
-void fg_Len(CTextView); inline CReg g_Reg; inline CTextView g_TextView{CText()}; // C (limit) no function
+void fg_Len(CTextView); inline CReg g_Reg; inline CTextView g_TextView{CText()}; // W in the initializer of a variable
+// CHECK-MESSAGES: :[[@LINE-1]]:72: warning: a temporary made in this function ends with its full expression, but a view of it is kept here (stored where it can be read after that); keep it only {{.*}}
 void h01() { g_Reg.f_Add(fg_MkD()); } // W
 // CHECK-MESSAGES: :[[@LINE-1]]:26: warning: a temporary made in this function ends with its full expression, but a view of it is kept here (stored where it can be read after that); keep it only {{.*}}
 void h02() { g_Reg.f_Look(fg_MkD()); } // C

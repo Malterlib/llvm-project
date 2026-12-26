@@ -15,6 +15,7 @@
 #include "FlowLowering.h"
 #include "NamingUtils.h"
 #include "clang/AST/ASTContext.h"
+#include "clang/AST/DeclObjC.h"
 #include "clang/AST/DeclTemplate.h"
 #include "clang/AST/Expr.h"
 #include "llvm/Support/raw_ostream.h"
@@ -178,6 +179,19 @@ definitionsOf(ASTContext &Context) {
   return *Unit.Found;
 }
 
+/// The Objective-C methods that are defined in \p Within, for the body rules.
+static void methodsDefinedIn(const DeclContext *Within,
+                             llvm::SmallVectorImpl<const Decl *> &Out) {
+  for (const Decl *Each : Within->decls()) {
+    if (const auto *Implementation = dyn_cast<ObjCImplDecl>(Each)) {
+      for (const ObjCMethodDecl *Method : Implementation->methods())
+        if (Method->hasBody())
+          Out.push_back(Method);
+    } else if (const auto *Linkage = dyn_cast<LinkageSpecDecl>(Each))
+      methodsDefinedIn(Linkage, Out);
+  }
+}
+
 /// `exclusion <layer> <count> <reason>: justified | NOT JUSTIFIED`, then,
 /// listed, `exclusion-at <layer> <location> <reason>` (LOWERING.md §14); the
 /// refused roots (each warned when the translation unit declares anything
@@ -330,6 +344,19 @@ static CEngineRun runEngineOnce(
     for (const FunctionDecl *Each : *Definitions)
       if (!Each->isInvalidDecl() && !Each->isTemplated() &&
           !SM.isInSystemHeader(Each->getLocation()) &&
+          llvm::any_of(flow::ruleAnnotations(Rules[i].front().Annotation),
+                       [&](flow::EAnnotation Annotation) {
+                         return flow::carries(Each, Annotation);
+                       })) {
+        DeclaredOf[i] = true;
+        if (!llvm::is_contained(BodyDefinitions, Each))
+          BodyDefinitions.push_back(Each);
+      }
+    llvm::SmallVector<const Decl *, 8> Methods;
+    if (Context.getLangOpts().ObjC)
+      methodsDefinedIn(Context.getTranslationUnitDecl(), Methods);
+    for (const Decl *Each : Methods)
+      if (!Each->isInvalidDecl() && !SM.isInSystemHeader(Each->getLocation()) &&
           llvm::any_of(flow::ruleAnnotations(Rules[i].front().Annotation),
                        [&](flow::EAnnotation Annotation) {
                          return flow::carries(Each, Annotation);

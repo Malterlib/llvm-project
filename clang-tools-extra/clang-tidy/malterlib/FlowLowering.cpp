@@ -4861,15 +4861,15 @@ COperand CLowering::variablePlace(unsigned Ctx, const ValueDecl *Declared,
     if (At == 0)
       break;
   }
-  // In a block, what it captures: by reference (`__block`) what it refers
-  // to, by copy the block's member of it.
+  // In a block, what it captures: the variable itself (`__block`, or one that a
+  // closure around the block captured by reference), or the block's member of
+  // it, its copy or a reference's.
   if (Root.Kind == ERootKind::Block && Root.Block)
     if (const auto *Variable = dyn_cast<VarDecl>(Declared);
         Variable && Root.Block->getBlockDecl()->capturesVariable(Variable)) {
-      for (const BlockDecl::Capture &Capture :
-           Root.Block->getBlockDecl()->captures())
-        if (Capture.getVariable() == Variable && Capture.isByRef())
-          return rootPlace(ERoot::Captured, Variable);
+      if (!Variable->getType()->isReferenceType() &&
+          !blockHasCopy(Root.Block->getBlockDecl(), Variable))
+        return rootPlace(ERoot::Captured, Variable);
       COperand Place = step(0, Ref, rootPlace(ERoot::This, nullptr),
                             {EStep::Field, Variable, -1});
       if (Variable->getType()->isReferenceType())
@@ -8398,11 +8398,10 @@ COperand CLowering::of(unsigned Ctx, const BlockExpr *S) {
     const COperand Place = variablePlace(Ctx, Variable, nullptr);
     const COperand Member =
         step(Ctx, S, Made, {EStep::Field, Variable, -1});
-    // A copy of a reference refers to what the reference does.
-    if (Capture.isByRef() || Variable->getType()->isReferenceType())
-      store(Ctx, S, Member, addressOf(Ctx, S, Place), EStore::Bind);
-    else
+    if (blockHasCopy(S->getBlockDecl(), Variable))
       store(Ctx, S, Member, load(Ctx, S, Place), EStore::Init);
+    else
+      store(Ctx, S, Member, addressOf(Ctx, S, Place), EStore::Bind);
   }
   CInstruction &Closure = emit(EOp::MkClosure, Ctx, S);
   Closure.Target = Made;
@@ -9390,6 +9389,7 @@ bool CLowering::run() {
     IR.Owner = Function;
     if (!Function || !Function->getBody())
       return false;
+    IR.Result = Function->getReturnType();
     initializerEnds();
     if (const auto *Method = dyn_cast<CXXMethodDecl>(Function);
         Method &&
@@ -9415,6 +9415,8 @@ bool CLowering::run() {
                           : static_cast<const Decl *>(Root.Parameter);
     if (!Root.Default)
       return false;
+    if (!Root.Field && Root.Parameter)
+      IR.Result = Root.Parameter->getType();
     Built = lowerDefault();
     break;
   case ERootKind::Block:
@@ -9423,6 +9425,7 @@ bool CLowering::run() {
     if (!Root.Block || !Root.Block->getBody())
       return false;
     IR.Owner = Root.Block->getBlockDecl();
+    IR.Result = Root.Block->getFunctionType()->getReturnType();
     Contexts[0].This = {EOperand::Address,
                         IR.place(rootOnly(ERoot::This))};
     Built = lowerBody(IR.Owner, Root.Block->getBody(), rootParameters());
@@ -9431,6 +9434,7 @@ bool CLowering::run() {
     if (!Root.Method || !Root.Method->getBody())
       return false;
     IR.Owner = Root.Method;
+    IR.Result = Root.Method->getReturnType();
     Built = lowerBody(Root.Method, Root.Method->getBody(), rootParameters());
     break;
   }
@@ -12961,8 +12965,7 @@ awaitedWhereMade(const LambdaExpr *Lambda, ASTContext &Context) {
   if (!Local || !Local->isLocalVarDecl() || Local->isStaticLocal() ||
       Local->getType()->isReferenceType())
     return {false, nullptr};
-  const auto *Function = dyn_cast<FunctionDecl>(Local->getDeclContext());
-  if (!Function || !Function->getBody())
+  if (!cast<Decl>(Local->getDeclContext())->getBody())
     return {false, nullptr};
   return {false, Local};
 }
@@ -13540,10 +13543,10 @@ bool madeInBodyOf(const Expr *Made, const VarDecl *Local, ASTContext &Context) {
       const auto *Of = dyn_cast<CXXMethodDecl>(Local->getDeclContext());
       return Of && Of->getParent() == Lambda->getLambdaClass();
     }
-    if (const auto *Function = At.get<FunctionDecl>()) {
-      const auto *Of = dyn_cast<FunctionDecl>(Local->getDeclContext());
-      return Of && Of->getCanonicalDecl() == Function->getCanonicalDecl();
-    }
+    if (const auto *Body = At.get<Decl>();
+        isa_and_nonnull<FunctionDecl, ObjCMethodDecl, BlockDecl>(Body))
+      return cast<Decl>(Local->getDeclContext())->getCanonicalDecl() ==
+             Body->getCanonicalDecl();
   }
 }
 
@@ -15678,13 +15681,14 @@ const Stmt *writtenBody(const FunctionDecl *Operator) {
 }
 
 bool evaluatedCalls(const FunctionDecl *Function, const Stmt *Initializer,
-                    ASTContext &Context,
-                    llvm::DenseSet<const CallExpr *> &Out) {
+                    ASTContext &Context, llvm::DenseSet<const CallExpr *> &Out,
+                    const Decl *Owner) {
   // (A body with an `@finally` has no graph of clang's own: graphOf.)
   Stmt *Body =
       const_cast<Stmt *>(Function ? writtenBody(Function) : Initializer);
   const std::unique_ptr<CFG> Graph =
-      Body ? CFG::buildCFG(Function, Body, &Context, graphOptions(true))
+      Body ? CFG::buildCFG(Function ? Function : Owner, Body, &Context,
+                           graphOptions(true))
            : nullptr;
   if (!Graph)
     return false;

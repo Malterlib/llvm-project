@@ -13,7 +13,10 @@
 #include "CoroutineUtils.h"
 #include "FlowCells.h"
 #include "ListEffects.h"
+#include "LocalHolder.h"
 #include "TypeSummary.h"
+#include "clang/AST/DeclObjC.h"
+#include "clang/AST/ExprObjC.h"
 #include "clang/AST/ParentMapContext.h"
 #include "clang/Basic/SourceManager.h"
 #include "llvm/ADT/ScopeExit.h"
@@ -59,14 +62,14 @@ bool inCarryingBody(const Decl *Owner, EAnnotation Rule) {
   if (!Owner)
     return false;
   auto Carrying = [&](const DeclContext *In) {
-    const auto *Function = dyn_cast<FunctionDecl>(In);
-    return Function && llvm::any_of(ruleAnnotations(Rule), [&](EAnnotation Each) {
-             return carries(Function, Each);
+    return isa<FunctionDecl, ObjCMethodDecl>(In) &&
+           llvm::any_of(ruleAnnotations(Rule), [&](EAnnotation Each) {
+             return carries(cast<Decl>(In), Each);
            });
   };
   const DeclContext *In = Owner->getDeclContext();
-  if (const auto *Function = dyn_cast<FunctionDecl>(Owner)) {
-    if (Carrying(Function))
+  if (isa<FunctionDecl, ObjCMethodDecl>(Owner)) {
+    if (Carrying(cast<DeclContext>(Owner)))
       return true;
   } else if (isa<ParmVarDecl>(Owner) && In && isa<FunctionDecl>(In))
     In = In->getParent();
@@ -208,10 +211,14 @@ CFlowEngine::CFlowEngine(ASTContext &Context, llvm::ArrayRef<CRow> Rows,
 
 CFlowEngine::~CFlowEngine() = default;
 
-/// Whether \p Function is the call operator of a closure that runs in place and
-/// is bound to something of the body it is made in: a capture, a parameter.
-static bool partOfAnotherBody(const FunctionDecl *Function) {
-  const auto *Operator = dyn_cast_or_null<CXXMethodDecl>(Function);
+/// Whether \p Owner is the call operator of a closure that runs in place, or
+/// a block that does (blockStays), and is bound to something of the body it is
+/// made in: a capture, a parameter.
+static bool partOfAnotherBody(const Decl *Owner) {
+  if (const auto *Block = dyn_cast_or_null<BlockDecl>(Owner))
+    return (Block->getNumParams() || Block->hasCaptures()) &&
+           blockStays(Block, Block->getASTContext());
+  const auto *Operator = dyn_cast_or_null<CXXMethodDecl>(Owner);
   return Operator && Operator->getParent()->isLambda() &&
          (Operator->getNumParams() ||
           !Operator->getParent()->captures().empty()) &&
@@ -250,33 +257,69 @@ static bool namesLaterMember(const Stmt *Written) {
   return false;
 }
 
+/// The parameters of the function, the method or the block \p Owner; none of
+/// what an initializer is of.
+static llvm::ArrayRef<ParmVarDecl *> parametersOf(const Decl *Owner) {
+  if (const auto *Function = dyn_cast_or_null<FunctionDecl>(Owner))
+    return Function->parameters();
+  if (const auto *Method = dyn_cast_or_null<ObjCMethodDecl>(Owner))
+    return Method->parameters();
+  if (const auto *Block = dyn_cast_or_null<BlockDecl>(Owner))
+    return Block->parameters();
+  return {};
+}
+
+/// Whether the method that \p Message calls declares that it keeps what it is
+/// given, or gives it back.
+static bool keepsOrGivesBack(const ObjCMessageExpr *Message) {
+  const ObjCMethodDecl *Method = Message->getMethodDecl();
+  return Method &&
+         llvm::any_of(Method->parameters(), [](const ParmVarDecl *Parameter) {
+           return keepsArgument(Parameter) ||
+                  resultDesignatesParameter(Parameter);
+         });
+}
+static bool keepsOrGivesBack(const CInstruction &Made) {
+  const auto *Message =
+      Made.Op == EOp::Call && static_cast<ECall>(Made.Kind) == ECall::Message
+          ? dyn_cast_or_null<ObjCMessageExpr>(Made.Source)
+          : nullptr;
+  return Message && keepsOrGivesBack(Message);
+}
+
 /// Whether the axiom of RULES §0 (EAnnotation::KeepsArgument) has \p Root:
-/// a function (or a lambda's call operator) with a parameter it is checked
-/// on, or one that ends with its scope (a parameter by value, a local of its
-/// body: local lifetime), or whose body calls a function that gives back
-/// what it is given (givesArgumentBack), through which a local it lends can
-/// be kept. Anything else (a variable's initializer, a default argument)
-/// holds nothing the rule judges: it isn't taken for the rule, nor refused
-/// for it.
-static bool keptArgumentScoped(const CRoot &Root) {
-  // (A default member initializer an aggregate's braces use: only what puts a
+/// one with a parameter it is checked on, or one that ends with its scope (a
+/// parameter by value, a local of its body: local lifetime), or whose code
+/// calls a function that gives back what it is given (givesArgumentBack),
+/// through which a local it lends can be kept. An initializer or a default
+/// holds something the rule judges only in a closure that is called there, a
+/// statement expression or a temporary: any other isn't taken for the rule, nor
+/// refused for it.
+static bool keptArgumentScoped(const CRoot &Root, ASTContext &Context) {
+  // (A default member initializer an aggregate's braces use: also what puts a
   // member in one that ends after it.)
-  if (Root.Kind == ERootKind::DefaultInitializer)
-    return Root.Default && namesLaterMember(Root.Default);
-  if ((Root.Kind != ERootKind::Function && Root.Kind != ERootKind::Lambda) ||
-      !Root.Function || Root.Default)
-    return false;
-  if (llvm::any_of(Root.Function->parameters(),
-                   [](const ParmVarDecl *Parameter) {
-                     return carries(Parameter, EAnnotation::KeepsArgument) ||
-                            shortLivedLocal(Parameter);
-                   }))
+  if (Root.Kind == ERootKind::DefaultInitializer && Root.Default &&
+      namesLaterMember(Root.Default))
+    return true;
+  const Decl *Owner = ownerOf(Root);
+  const auto *Function =
+      Root.Default ? nullptr : dyn_cast_or_null<FunctionDecl>(Owner);
+  if (llvm::any_of(parametersOf(Owner), [](const ParmVarDecl *Parameter) {
+        return carries(Parameter, EAnnotation::KeepsArgument) ||
+               shortLivedLocal(Parameter);
+      }))
     return true;
   // A closure that runs in place is a part of the body it is made in: what it
   // captures and is given is that body's.
-  if (partOfAnotherBody(Root.Function))
+  if (partOfAnotherBody(Owner))
     return true;
-  const Stmt *Body = Root.Function->getBody();
+  const Stmt *Body = nullptr;
+  if (Root.Default)
+    Body = Root.Default;
+  else if (Root.Kind == ERootKind::VariableInitializer)
+    Body = Root.Variable ? Root.Variable->getInit() : nullptr;
+  else if (Owner)
+    Body = Owner->getBody();
   llvm::SmallVector<const Stmt *, 32> Work;
   // (Each statement once: a `co_await`'s operand is a child of each of the
   // expressions it makes, so nested ones would be walked exponentially.)
@@ -284,7 +327,7 @@ static bool keptArgumentScoped(const CRoot &Root) {
   if (Body)
     Work.push_back(Body);
   // (A constructor also runs its initializers, the default ones too.)
-  if (const auto *Constructor = dyn_cast<CXXConstructorDecl>(Root.Function))
+  if (const auto *Constructor = dyn_cast_or_null<CXXConstructorDecl>(Function))
     for (const CXXCtorInitializer *Initializer : Constructor->inits())
       Work.push_back(Initializer->getInit());
   while (!Work.empty()) {
@@ -299,10 +342,11 @@ static bool keptArgumentScoped(const CRoot &Root) {
       Work.push_back(Default->getExpr());
     // (A closure lowered here: its parameters, also those nothing binds.)
     if (const auto *Lambda = dyn_cast<LambdaExpr>(At);
-        Lambda &&
-        splicedWhereCalled(Lambda->getLambdaClass(),
-                           Root.Function->getASTContext()) &&
-        !Lambda->getCallOperator()->parameters().empty())
+        Lambda && !Lambda->getCallOperator()->parameters().empty() &&
+        isCalledInPlace(Lambda, Context))
+      return true;
+    if (const auto *Message = dyn_cast<ObjCMessageExpr>(At);
+        Message && keepsOrGivesBack(Message))
       return true;
     const FunctionDecl *Callee = nullptr;
     if (const auto *Call = dyn_cast<CallExpr>(At))
@@ -372,7 +416,8 @@ CFlowEngine::rowsOf(const CRoot &Root,
       continue;
     // The axiom of RULES §0: only a root that holds what it judges (in the
     // debug mode every root).
-    if (Keys[i] == EAnnotation::KeepsArgument && !keptArgumentScoped(Root)) {
+    if (Keys[i] == EAnnotation::KeepsArgument &&
+        !keptArgumentScoped(Root, Context)) {
       if (Exclusions)
         Set |= 1u << i;
       continue;
@@ -712,6 +757,8 @@ static bool givenBackLocalCanBeKept(const CFunctionIR &IR, bool bGivesView,
       // Given to a parameter declared DMibKeepsArgument: kept there.
       case EOp::Construct:
       case EOp::Call: {
+        if (keepsOrGivesBack(Made))
+          return true;
         const auto *Callee = dyn_cast_or_null<FunctionDecl>(Made.Declaration);
         if (Callee)
           for (unsigned i = 0; i < Callee->getNumParams(); ++i)
@@ -765,29 +812,31 @@ static bool givenBackLocalCanBeKept(const CFunctionIR &IR, bool bGivesView,
   return false;
 }
 
-/// Whether the function of \p IR has a parameter the axiom of RULES §0 is
+/// Whether the body of \p IR has a parameter the axiom of RULES §0 is
 /// checked on (EAnnotation::KeepsArgument), and an instruction through which
 /// what it designates could be kept: a store not named a local's, a return,
 /// a closure that leaves, a call or construction (a parameter declared
 /// DMibKeepsArgument, of the callee or of the pointer called through), what
 /// can't be told; or, without such a parameter, a
 /// local given back by a call that can be kept (givenBackLocalCanBeKept).
-static bool constParameterCanBeKept(const CFunctionIR &IR) {
-  const auto *Function = dyn_cast_or_null<FunctionDecl>(IR.Owner);
-  if (!Function)
+static bool constParameterCanBeKept(const CFunctionIR &IR,
+                                    ASTContext &Context) {
+  if (!IR.Owner)
     return false;
-  const QualType Result = Function->getReturnType();
-  const bool bGivesView = Result->isReferenceType() || Result->isPointerType();
+  const QualType Result = IR.Result;
+  const bool bGivesView = !Result.isNull() && (Result->isReferenceType() ||
+                                               Result->isPointerType());
   // What a call through a pointer keeps, of a parameter or a local alike.
-  if (calledPointerParameter(IR, Function->getASTContext(), pointerParameterKeeps))
+  if (calledPointerParameter(IR, Context, pointerParameterKeeps))
     return true;
   // (A class by value can hold a view of a local: of a call whose result holds
   // what it is given.)
   auto LocalCanBeKept = [&] {
     return givenBackLocalCanBeKept(
-        IR, bGivesView || (Result->isRecordType() &&
-                           canReferBack(Result, Function->getASTContext())),
-        Function->getASTContext());
+        IR,
+        bGivesView || (!Result.isNull() && Result->isRecordType() &&
+                       canReferBack(Result, Context)),
+        Context);
   };
   bool bClosureResult = false;
   for (const CBlock &Block : IR.Blocks)
@@ -802,13 +851,13 @@ static bool constParameterCanBeKept(const CFunctionIR &IR) {
                           return carries(Parameter, EAnnotation::KeepsArgument);
                         });
   });
-  if (llvm::none_of(Function->parameters(), [](const ParmVarDecl *Parameter) {
+  if (llvm::none_of(parametersOf(IR.Owner), [](const ParmVarDecl *Parameter) {
         return carries(Parameter, EAnnotation::KeepsArgument);
       })) {
     if (LocalCanBeKept())
       return true;
     // (What a closure gives, and what crosses into one in place, beside that.)
-    if (!bClosureResult && !bUnbound && !partOfAnotherBody(Function))
+    if (!bClosureResult && !bUnbound && !partOfAnotherBody(IR.Owner))
       return false;
   }
   for (const CBlock &Block : IR.Blocks)
@@ -823,6 +872,8 @@ static bool constParameterCanBeKept(const CFunctionIR &IR) {
         return true;
       case EOp::Call:
       case EOp::Construct:
+        if (keepsOrGivesBack(Made))
+          return true;
         if (const auto *Callee =
                 dyn_cast_or_null<FunctionDecl>(Made.Declaration)) {
           for (unsigned i = 0; i < Callee->getNumParams(); ++i)
@@ -941,7 +992,7 @@ bool CFlowEngine::solveNeeded(const CRoot &Root, const CFunctionIR &IR,
     // A parameter the axiom is checked on (by reference or pointer to const)
     // and a way out of the frame its referent could take.
     case ESite::ConstParameterKept:
-      if (constParameterCanBeKept(IR) || laterMemberCanBeHeld(IR))
+      if (constParameterCanBeKept(IR, Context) || laterMemberCanBeHeld(IR))
         return true;
       continue;
     // A store into what the IR names carrying the annotation; a whole copy

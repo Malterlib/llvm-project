@@ -104,6 +104,7 @@ struct C_direct_blockreference : NMib::NConcurrency::CActor
 	C_direct_blockreference() { CKeeper K([this] { mp_M.f_Clear(); }); auto &rK = K; fg_Block(^{ rK.f_Compare(rK); }); } // W, W
 // CHECK-MESSAGES-OFF: :[[@LINE-1]]:49: warning: 'mp_M' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the authorit{{.*}}
 // CHECK-MESSAGES-ON: :[[@LINE-2]]:49: warning: 'mp_M' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the authorit{{.*}}
+// CHECK-MESSAGES-ON: :[[@LINE-3]]:92: warning: 'K' ends with its scope, but what is kept here refers to it (given to a parameter declared DMibKeepsArgument, or an object that keeps it); keep there {{.*}}
 };
 struct C_direct_blockpointer : NMib::NConcurrency::CActor
 {
@@ -111,6 +112,7 @@ struct C_direct_blockpointer : NMib::NConcurrency::CActor
 	C_direct_blockpointer() { CKeeper K([this] { mp_M.f_Clear(); }); auto *pK = &K; fg_Block(^{ pK->f_Compare(*pK); }); } // W, W
 // CHECK-MESSAGES-OFF: :[[@LINE-1]]:47: warning: 'mp_M' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the authorit{{.*}}
 // CHECK-MESSAGES-ON: :[[@LINE-2]]:47: warning: 'mp_M' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the authorit{{.*}}
+// CHECK-MESSAGES-ON: :[[@LINE-3]]:91: warning: 'K' ends with its scope, but what is kept here refers to it (given to a parameter declared DMibKeepsArgument, or an object that keeps it); keep there {{.*}}
 };
 struct C_direct_outkept : NMib::NConcurrency::CActor
 {
@@ -346,6 +348,7 @@ struct C_one_blockreference : NMib::NConcurrency::CActor
 	C_one_blockreference() { CKeeper K([this] { auto f = [&](CMap &_r) { _r.f_Clear(); }; f(mp_M); }); auto &rK = K; fg_Block(^{ rK.f_Compare(rK); }); } // W, W
 // CHECK-MESSAGES-OFF: :[[@LINE-1]]:71: warning: 'mp_M' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the authorit{{.*}}
 // CHECK-MESSAGES-ON: :[[@LINE-2]]:71: warning: 'mp_M' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the authorit{{.*}}
+// CHECK-MESSAGES-ON: :[[@LINE-3]]:124: warning: 'K' ends with its scope, but what is kept here refers to it (given to a parameter declared DMibKeepsArgument, or an object that keeps it); keep there {{.*}}
 };
 struct C_one_blockpointer : NMib::NConcurrency::CActor
 {
@@ -353,6 +356,7 @@ struct C_one_blockpointer : NMib::NConcurrency::CActor
 	C_one_blockpointer() { CKeeper K([this] { auto f = [&](CMap &_r) { _r.f_Clear(); }; f(mp_M); }); auto *pK = &K; fg_Block(^{ pK->f_Compare(*pK); }); } // W, W
 // CHECK-MESSAGES-OFF: :[[@LINE-1]]:69: warning: 'mp_M' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the authorit{{.*}}
 // CHECK-MESSAGES-ON: :[[@LINE-2]]:69: warning: 'mp_M' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the authorit{{.*}}
+// CHECK-MESSAGES-ON: :[[@LINE-3]]:123: warning: 'K' ends with its scope, but what is kept here refers to it (given to a parameter declared DMibKeepsArgument, or an object that keeps it); keep there {{.*}}
 };
 struct C_one_outkept : NMib::NConcurrency::CActor
 {
@@ -588,6 +592,7 @@ struct C_two_blockreference : NMib::NConcurrency::CActor
 	C_two_blockreference() { CKeeper K([this] { auto f = [&](CMap &_r) { _r.f_Clear(); }; f(mp_M); f(mp_Other); }); auto &rK = K; fg_Block(^{ rK.f_Compare(rK); }); } // W, W
 // CHECK-MESSAGES-OFF: :[[@LINE-1]]:71: warning: 'mp_M' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the authorit{{.*}}
 // CHECK-MESSAGES-ON: :[[@LINE-2]]:71: warning: 'mp_M' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the authorit{{.*}}
+// CHECK-MESSAGES-ON: :[[@LINE-3]]:137: warning: 'K' ends with its scope, but what is kept here refers to it (given to a parameter declared DMibKeepsArgument, or an object that keeps it); keep there {{.*}}
 };
 struct C_two_blockpointer : NMib::NConcurrency::CActor
 {
@@ -595,6 +600,7 @@ struct C_two_blockpointer : NMib::NConcurrency::CActor
 	C_two_blockpointer() { CKeeper K([this] { auto f = [&](CMap &_r) { _r.f_Clear(); }; f(mp_M); f(mp_Other); }); auto *pK = &K; fg_Block(^{ pK->f_Compare(*pK); }); } // W, W
 // CHECK-MESSAGES-OFF: :[[@LINE-1]]:69: warning: 'mp_M' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the authorit{{.*}}
 // CHECK-MESSAGES-ON: :[[@LINE-2]]:69: warning: 'mp_M' is declared to lose entries only in Destroy, but it loses or moves entries by 'f_Clear' here without the authorit{{.*}}
+// CHECK-MESSAGES-ON: :[[@LINE-3]]:136: warning: 'K' ends with its scope, but what is kept here refers to it (given to a parameter declared DMibKeepsArgument, or an object that keeps it); keep there {{.*}}
 };
 struct C_two_outkept : NMib::NConcurrency::CActor
 {

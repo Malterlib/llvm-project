@@ -13958,7 +13958,8 @@ llvm::ArrayRef<const FieldDecl *> entryClearedPointers(const FieldDecl *Member) 
   if (bNew)
     // A pointer names a member of its own class (entryClearedDeclaration),
     // also one in an anonymous struct or union of it (NY9).
-    if (const auto *Class = dyn_cast<CXXRecordDecl>(Member->getParent())) {
+    if (const auto *Class =
+            dyn_cast_or_null<CXXRecordDecl>(Member->getParent())) {
       llvm::SmallVector<const RecordDecl *, 2> Records{Class};
       while (!Records.empty())
         for (const FieldDecl *Field : Records.pop_back_val()->fields()) {

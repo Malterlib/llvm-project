@@ -108,7 +108,8 @@ void b17(ONLY CE *_k) { static void *s_p = &&m; goto *s_p; m: g_pX = _k; } // W 
 // CHECK-MESSAGES: :[[@LINE-1]]:19: warning: '_k' of 'b17' is declared to be only compared (DMibOnlyCompared), but the body isn't analysed: the address of a label; nothing holds it to that
 // CHECK-MESSAGES-ON: :[[@LINE-2]]:44: warning: 'b17' is not analysed by the malterlib checks because it uses the address of a label; nothing in it is verified or credited (DMibKeepsArgument)
 // Not told yet: a block, a class of the body, a number by an array, storage that is shared, bytes.
-void e01(ONLY CE *_k) { ^{ g_pX = _k; }(); } // C ?
+void e01(ONLY CE *_k) { ^{ g_pX = _k; }(); } // W in a block that is called there
+// CHECK-MESSAGES: :[[@LINE-1]]:35: warning: '_k' of 'e01' is declared to be only compared (DMibOnlyCompared), but its address is kept here in 'g_pX', which never ends; compare it, or give it onl{{.*}}
 void e02(ONLY CE *_k) { struct CL { CE *m_q; void f() { g_pX = m_q; } }; CL l{_k}; l.f(); } // C ?
 void e03(ONLY CE *_k) { unsigned long n = (unsigned long)_k; static unsigned long s_a[2]; s_a[1] = n; } // C ?
 void e04(ONLY CE *_k) { union { CE *m_q; unsigned long m_n; } u; u.m_q = _k; static unsigned long s_n; s_n = u.m_n; } // C ?

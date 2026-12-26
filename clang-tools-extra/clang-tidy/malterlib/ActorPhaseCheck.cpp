@@ -3114,12 +3114,17 @@ void ActorPhaseCheck::onEndOfTranslationUnit() {
     } else {
       runNewEngine(*Unit);
       checkBodyWords(*Unit);
-      for (const FunctionDecl *Function : tooLargeForHolders(*Unit))
-        diag(Function->getLocation(),
-             "%0 is too large to verify: what the results that it is given hold "
-             "(DMibResultHoldsCopyOfArgument) is followed only to a limit, and "
-             "what leaves beyond that isn't reported; divide it")
-            << Function;
+      for (const Decl *Body : tooLargeForHolders(*Unit)) {
+        auto Report = diag(
+            Body->getLocation(),
+            "%0 is too large to verify: what the results that it is given hold "
+            "(DMibResultHoldsCopyOfArgument) is followed only to a limit, and "
+            "what leaves beyond that isn't reported; divide it");
+        if (const auto *Named = dyn_cast<NamedDecl>(Body))
+          Report << Named;
+        else
+          Report << "this block";
+      }
     }
   }
   // The lowering of each root of the main file (DebugPhaseRows: dump).

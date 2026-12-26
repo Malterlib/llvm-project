@@ -13,6 +13,7 @@
 #include "clang/AST/DeclTemplate.h"
 #include "clang/AST/Expr.h"
 #include "clang/AST/ExprCXX.h"
+#include "clang/AST/ExprObjC.h"
 #include "clang/AST/ParentMapContext.h"
 #include "clang/Basic/SourceManager.h"
 #include "llvm/ADT/Twine.h"
@@ -240,6 +241,21 @@ EConversion conversionOf(const CInstruction &Made) {
     return EConversion::None;
   }
   return EConversion::None;
+}
+
+const ParmVarDecl *messageParameter(const CInstruction &Made,
+                                    unsigned iOperand) {
+  if (Made.Op != EOp::Call || static_cast<ECall>(Made.Kind) != ECall::Message)
+    return nullptr;
+  // (A literal is given to a method of the runtime's too, its elements not one
+  // for each parameter.)
+  const auto *Message = dyn_cast_or_null<ObjCMessageExpr>(Made.Source);
+  const ObjCMethodDecl *Method = Message ? Message->getMethodDecl() : nullptr;
+  const unsigned Offset = Message && Message->getInstanceReceiver() ? 1 : 0;
+  return Method && iOperand >= Offset &&
+                 iOperand - Offset < Method->param_size()
+             ? Method->parameters()[iOperand - Offset]
+             : nullptr;
 }
 
 bool isCaptureMember(const CPlace &Place) {

@@ -733,9 +733,11 @@ const Stmt *writtenBody(const FunctionDecl *Operator);
 
 /// Adds to \p Out the calls that the body of \p Function evaluates on some way
 /// through its flow graph (not those in code the graph leaves out). False when
-/// it has none.
+/// it has none. (Without a function \p Initializer: an initializer, or the body
+/// of \p Owner, an Objective-C method or a block.)
 bool evaluatedCalls(const FunctionDecl *Function, const Stmt *Initializer,
-                    ASTContext &Context, llvm::DenseSet<const CallExpr *> &Out);
+                    ASTContext &Context, llvm::DenseSet<const CallExpr *> &Out,
+                    const Decl *Owner = nullptr);
 
 /// Whether \p Owner is a member function of a class declared to be a view of an
 /// entry (DMibEntryView): its own members aren't what it views (6.5.6a).

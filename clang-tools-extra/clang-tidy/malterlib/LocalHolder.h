@@ -98,6 +98,27 @@ bool ownedStaysLocal(const VarDecl *Owner, ASTContext &Context);
 bool eachName(const VarDecl *Local, ASTContext &Context,
               llvm::function_ref<bool(const DeclRefExpr *)> Ask);
 
+/// How an Objective-C block is held (3.4.5).
+struct CBlockHeld {
+  /// Whether it stays in the body that it is written in: it is called where it
+  /// is written, given to a parameter that is declared to run it in place, or
+  /// held by locals whose every use is one of these, a test, or in a closure or
+  /// a block that stays itself. Of a parameter of a system header `noescape`
+  /// says so.
+  bool bStays = false;
+  /// Whether something runs it, or a name of what holds it.
+  bool bRuns = false;
+  /// The locals that hold it, or a block that captured one of them, but for
+  /// those that another one of them outlives, in the order that they are
+  /// declared in.
+  llvm::SmallVector<const VarDecl *, 2> Holders;
+};
+const CBlockHeld &blockHeld(const BlockExpr *Block, ASTContext &Context);
+/// The expression that makes the block of the body \p Block, or null.
+const BlockExpr *writtenBlock(const BlockDecl *Block, ASTContext &Context);
+/// Whether the block of the body \p Block stays (blockHeld); no of null.
+bool blockStays(const BlockDecl *Block, ASTContext &Context);
+
 /// Whether the local \p Local ends no later than everything that \p Given, a
 /// closure or a name of what holds one, refers to, so that a copy of it kept
 /// there refers to nothing that has ended (7.5.2). What a local holds is told
@@ -113,7 +134,7 @@ bool endsBeforeOfResult(const VarDecl *Holder, const ValueDecl *Name,
 
 /// The functions in which what a local keeps was followed to a limit only: it
 /// counts as staying there, and each is reported once as too large.
-llvm::ArrayRef<const FunctionDecl *> tooLargeForHolders(ASTContext &Context);
+llvm::ArrayRef<const Decl *> tooLargeForHolders(ASTContext &Context);
 
 /// The same of what the result of \p Call holds, which no local is made of: by
 /// what is done with the expression, and with each local that gets some of it,

@@ -17,6 +17,7 @@
 #include "StorageModel.h"
 #include "ValueFlow.h"
 #include "clang/AST/Attr.h"
+#include "clang/AST/DeclObjC.h"
 #include "clang/AST/ParentMapContext.h"
 #include "clang/AST/RecursiveASTVisitor.h"
 #include "clang/AST/StmtCXX.h"
@@ -281,8 +282,10 @@ static const AnnotateAttr *ownOrPatternAnnotation(const Decl *D,
       Pattern = Function->getTemplateInstantiationPattern();
     else if (const auto *Field = dyn_cast<FieldDecl>(D)) {
       // The field at the same place of the pattern, which has its fields in
-      // the same order, each pattern's fields listed once.
-      if (const auto *Record = dyn_cast<CXXRecordDecl>(Field->getParent());
+      // the same order, each pattern's fields listed once. (An instance variable
+      // of Objective-C is in no record.)
+      if (const auto *Record =
+              dyn_cast_or_null<CXXRecordDecl>(Field->getParent());
           Record && Record->getTemplateInstantiationPattern()) {
         struct CPatternFields {
           llvm::DenseMap<const RecordDecl *,
@@ -1585,6 +1588,84 @@ bool forwardsStaticStorage(const Decl *D) {
 bool keepsArgument(const FunctionDecl *Function, unsigned iParameter) {
   return parameterFact(Function, iParameter, AnnotationKeepsArgument) ||
          forwardedKeeping(Function, iParameter, 0) != 0;
+}
+
+/// Whether \p Parameter, of an Objective-C method or a block, is declared with
+/// \p Kind: a method's on its first declaration or on that of a method it
+/// overrides, which is what who sends the message sees.
+static bool parameterFactOutsideFunctions(const ParmVarDecl *Parameter,
+                                          StringRef Kind) {
+  const DeclContext *Of = Parameter->getDeclContext();
+  if (isa<BlockDecl>(Of))
+    return ownAnnotation(Parameter, Kind) != nullptr;
+  const auto *Method = dyn_cast<ObjCMethodDecl>(Of);
+  if (!Method)
+    return false;
+  const llvm::ArrayRef<ParmVarDecl *> Parameters = Method->parameters();
+  const unsigned iParameter =
+      llvm::find(Parameters, Parameter) - Parameters.begin();
+  if (iParameter == Parameters.size())
+    return false;
+  llvm::DenseMap<std::tuple<const Decl *, const char *, unsigned>, bool>
+      &Annotated = astCache<CStatedFacts>(Method->getASTContext()).Annotated;
+  const auto *First = cast<ObjCMethodDecl>(Method->getCanonicalDecl());
+  const auto Key = std::make_tuple(static_cast<const Decl *>(First),
+                                   Kind.data(), iParameter + 1);
+  if (const auto It = Annotated.find(Key); It != Annotated.end())
+    return It->second;
+  llvm::SmallVector<const ObjCMethodDecl *, 4> Declarations;
+  First->getOverriddenMethods(Declarations);
+  Declarations.push_back(First);
+  const bool bFound =
+      llvm::any_of(Declarations, [&](const ObjCMethodDecl *Each) {
+        return iParameter < Each->param_size() &&
+               ownAnnotation(Each->parameters()[iParameter], Kind);
+      });
+  Annotated[Key] = bFound;
+  return bFound;
+}
+
+bool keepsArgument(const ParmVarDecl *Parameter) {
+  if (!Parameter)
+    return false;
+  if (const auto *Function =
+          dyn_cast<FunctionDecl>(Parameter->getDeclContext()))
+    return keepsArgument(Function, Parameter->getFunctionScopeIndex());
+  // (A property keeps what it is set to.)
+  const auto *Method = dyn_cast<ObjCMethodDecl>(Parameter->getDeclContext());
+  return (Method && cast<ObjCMethodDecl>(Method->getCanonicalDecl())
+                        ->isPropertyAccessor()) ||
+         parameterFactOutsideFunctions(Parameter, AnnotationKeepsArgument);
+}
+
+bool resultDesignatesParameter(const ParmVarDecl *Parameter) {
+  if (!Parameter)
+    return false;
+  if (const auto *Function =
+          dyn_cast<FunctionDecl>(Parameter->getDeclContext()))
+    return resultDesignatesParameter(Function,
+                                     Parameter->getFunctionScopeIndex());
+  auto Declared = [&](StringRef Kind) {
+    return parameterFactOutsideFunctions(Parameter, Kind);
+  };
+  return (Declared(AnnotationReturnsPart) ||
+          Declared(AnnotationReturnsReachable) ||
+          Declared(AnnotationForwardsArgument)) &&
+         !Declared(AnnotationNotGivenBack);
+}
+
+bool runsInPlaceParameter(const ParmVarDecl *Parameter) {
+  if (!Parameter)
+    return false;
+  if (const auto *Function =
+          dyn_cast<FunctionDecl>(Parameter->getDeclContext()))
+    return runsInPlaceParameter(Function, Parameter->getFunctionScopeIndex()) ||
+           runsToCompletionParameter(Function,
+                                     Parameter->getFunctionScopeIndex());
+  return parameterFactOutsideFunctions(Parameter,
+                                       AnnotationRunsGivenFunctionInPlace) ||
+         parameterFactOutsideFunctions(Parameter,
+                                       AnnotationRunsGivenFunctionToCompletion);
 }
 
 bool keepsArgumentItself(const FunctionDecl *Callee, unsigned iParameter) {

@@ -701,6 +701,10 @@ private:
 struct CFunctionIR {
   ERootKind Kind = ERootKind::Function;
   const Decl *Owner = nullptr;
+  /// What its body returns: the result type of the function, the method or the
+  /// block; of a default argument, which gives its value to a parameter, that
+  /// parameter's type. Null of an initializer, which stores what it makes.
+  QualType Result;
   std::vector<CBlock> Blocks;
   unsigned Entry = 0;
   unsigned Exit = 0;
@@ -790,6 +794,12 @@ bool uniqueBase(const CXXRecordDecl *Object, const CXXRecordDecl *Base);
 /// The array of pointers declared `DMibStaticStorage` (staticStorageArray) that
 /// \p Place is, or is an element of; null of any other place.
 const Decl *staticArrayOf(const CPlace &Place);
+
+/// Of a message send, the parameter of the method, as it is declared, that the
+/// operand \p iOperand is given to; null of the receiver, of what is given past
+/// the parameters, and of any other instruction.
+const ParmVarDecl *messageParameter(const CInstruction &Made,
+                                    unsigned iOperand);
 
 /// The text of \p Place.
 std::string placeText(const CFunctionIR &IR, unsigned Place);

@@ -303,6 +303,10 @@ bool assignedInAnotherBody(const VarDecl *Variable, const Decl *Owner,
 /// The values the returns of \p Function give.
 void returnedValues(const FunctionDecl *Function,
                     llvm::SmallVectorImpl<const Expr *> &Out);
+/// The same of the body \p Body.
+void returnedValues(const Stmt *Body, llvm::SmallVectorImpl<const Expr *> &Out);
+/// The block that \p Call calls where it is written, or null.
+const BlockExpr *blockCalledBy(const CallExpr *Call);
 
 /// The call operator of a closure in place whose result \p Call gives: the one
 /// it calls, or the one given to a function of InPlaceCallees that gives back
@@ -377,6 +381,26 @@ struct CView {
 /// and references its aggregate initializer sets, what a constructor declared
 /// DMibKeepsArgument is given.
 void viewsMadeIn(const Expr *Value, llvm::SmallVectorImpl<CView> &Out);
+
+/// Whether \p Block, which captures \p Variable, has a copy of its own of it:
+/// not of a `__block` variable, nor of one that is a reference, nor where a
+/// closure between the block and the variable captured it by reference; then it
+/// has the same object. THE answer for everything that asks what a block has.
+bool blockHasCopy(const BlockDecl *Block, const VarDecl *Variable);
+
+/// The local variable of class type that \p Value reads a member of, held by
+/// value in it on the whole way (`v.m_View.m_p`), and those members from the
+/// outside in; null when it reads none.
+const VarDecl *
+objectReadFrom(const Expr *Value,
+               llvm::SmallVectorImpl<const FieldDecl *> &Members);
+
+/// The views that the local \p Object, of class type, can hold where \p At is
+/// evaluated: those it was made with, and those that are assigned to a member
+/// of it or given to it to keep anywhere in the function; of an object it is
+/// copied from, that one's.
+void viewsHeldBy(const VarDecl *Object, const Stmt *At, ASTContext &Context,
+                 llvm::SmallVectorImpl<CView> &Out);
 
 /// Whether \p Owner is the call operator of a closure that runs in place within
 /// the function \p Variable is declared in (through the closures between).

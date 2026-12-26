@@ -354,6 +354,11 @@ bool runsGivenFunction(const FunctionDecl *Function);
 /// keeps the pointer, reference or view it is given beyond the call, the
 /// object a constructor makes keeps it. Read once for each declaration.
 bool keepsArgument(const FunctionDecl *Function, unsigned iParameter);
+/// The same of \p Parameter itself, of a function, an Objective-C method or a
+/// block. A method's is declared where its first declaration, in the interface
+/// or a protocol, is, or that of a method it overrides; a block's where the
+/// block is written.
+bool keepsArgument(const ParmVarDecl *Parameter);
 /// Of the parameter \p iParameter of \p Callee declared `DMibKeepsArgument`:
 /// whether it keeps the object its argument designates itself, as written: a
 /// parameter whose type in the template it is instantiated from doesn't name
@@ -606,6 +611,9 @@ bool notGivenBackParameter(const FunctionDecl *Function, unsigned iParameter);
 /// coroutine, of a function declared `DMibKeepsGivenFunction` or
 /// `DMibRunsGivenFunction`).
 bool runsInPlaceParameter(const FunctionDecl *Function, unsigned iParameter);
+/// The same of \p Parameter itself (keepsArgument), and of one declared to run
+/// it to completion before it returns.
+bool runsInPlaceParameter(const ParmVarDecl *Parameter);
 /// The annotation of \p Kind on the parameter \p iParameter of \p Function
 /// as the declaration rules count it (statedAnnotation).
 bool firstDeclarationParameterFact(const FunctionDecl *Function,
@@ -700,6 +708,8 @@ bool returnsReachable(const FunctionDecl *Function);
 /// resultReachableFromParameter).
 bool resultDesignatesParameter(const FunctionDecl *Function,
                                unsigned iParameter);
+/// The same of \p Parameter itself (keepsArgument).
+bool resultDesignatesParameter(const ParmVarDecl *Parameter);
 /// The same of the object it is called on (returnsPartOfObject, or
 /// returnsReachableOfObject).
 bool resultDesignatesObject(const FunctionDecl *Function);

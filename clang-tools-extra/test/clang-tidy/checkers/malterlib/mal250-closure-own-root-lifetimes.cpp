@@ -23,6 +23,7 @@ void a09() { static CD const *s_p = nullptr; auto l = [&] { CD L; if (s_p) g_n =
 // CHECK-MESSAGES: :[[@LINE-1]]:98: warning: 'L' ends with its scope, but a view of it (its address, a reference to it or to a part of it, a closure that c{{.*}}
 void a10() { CD const *p = nullptr; auto l = [&] { CD L; p = &L; }; l(); auto b = ^{ g_n = p->m_V; }; b(); } // W in a block
 // CHECK-MESSAGES: :[[@LINE-1]]:62: warning: 'L' ends with its scope, but what refers to it is kept here in 'p', which is declared in a scope enclosing 'L'{{.*}}
+// CHECK-MESSAGES: :[[@LINE-2]]:83: warning: 'L' ends with its scope, but what refers to it is kept here in 'b', which is declared in a scope enclosing 'L''s and can be read after 'L' ends; keep {{.*}}
 void a11() { CD const *p = nullptr; for (int i = 0; i < 2; ++i) { auto l = [&] { CD L; if (p) g_n = p->m_V; p = &L; }; l(); } } // W in the next round
 // CHECK-MESSAGES: :[[@LINE-1]]:113: warning: 'L' ends with its scope, but what refers to it is kept here in 'p', which is declared in a scope enclosing 'L'{{.*}}
 void a12() { CD const *p = nullptr; auto l = [&] { CD L; p = &L; goto End; End: ; }; l(); g_n = p->m_V; } // W

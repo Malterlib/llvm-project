@@ -7,29 +7,29 @@
 //===----------------------------------------------------------------------===//
 
 #include "LocalHolder.h"
-#include "LocalEntries.h"
-#include "ClosureBindings.h"
 #include "ASTSnapshot.h"
 #include "ActorAnnotations.h"
 #include "AnnotationVerifier.h"
+#include "ClosureBindings.h"
 #include "CoroutineUtils.h"
 #include "FlowLowering.h"
 #include "FlowRules.h"
+#include "LocalEntries.h"
 #include "NamingUtils.h"
 #include "OncePerTypeVisitor.h"
-#include "StorageModel.h"
 #include "RunsToCompletion.h"
+#include "StorageModel.h"
 #include "clang/AST/DeclObjC.h"
+#include "clang/AST/ExprCXX.h"
 #include "clang/AST/ExprObjC.h"
 #include "clang/AST/ParentMap.h"
-#include "clang/AST/ExprCXX.h"
 #include "clang/AST/ParentMapContext.h"
 #include "clang/AST/StmtCXX.h"
 #include "clang/Analysis/CFG.h"
 #include "clang/Basic/Builtins.h"
-#include "llvm/ADT/SetVector.h"
 #include "llvm/ADT/DenseSet.h"
 #include "llvm/ADT/ScopeExit.h"
+#include "llvm/ADT/SetVector.h"
 #include <deque>
 #include <map>
 
@@ -60,7 +60,7 @@ struct CKeptBy {
 /// The functions in which the walk of what a result holds was given up
 /// (CHolderWalk::gaveUp).
 struct CTooLarge {
-  llvm::SetVector<const FunctionDecl *> Functions;
+  llvm::SetVector<const Decl *> Functions;
 };
 
 /// Of the types and locals asked about, what was told.
@@ -77,11 +77,11 @@ struct CLocalHolders {
   /// Those of them whose block is in a closure that is made where the variable is.
   llvm::DenseSet<const DeclRefExpr *> InBlocksOfClosures;
   /// What each function ends by hand (endedByHand).
-  llvm::DenseMap<const FunctionDecl *, std::vector<const Expr *>> Ended;
+  llvm::DenseMap<const Decl *, std::vector<const Expr *>> Ended;
   /// The flow graph of the last body asked (givenReaches), with where each
   /// statement is in it.
   struct CFlowOfBody {
-    const FunctionDecl *Of = nullptr;
+    const Decl *Of = nullptr;
     std::unique_ptr<CFG> pGraph;
     /// Whether it calls a function that can return twice (setjmp): the graph
     /// has no way back to that call.
@@ -386,22 +386,9 @@ struct CNamesVisitor : TCVisitOnce<CNamesVisitor> {
   }
 };
 
-/// The function \p Around is in that is no lambda's call operator, or the
-/// outermost lambda's.
-const FunctionDecl *functionAround(const DeclContext *Around) {
-  const FunctionDecl *Outermost = nullptr;
-  for (; Around; Around = Around->getParent())
-    if (const auto *Function = dyn_cast<FunctionDecl>(Around)) {
-      Outermost = Function;
-      const auto *Method = dyn_cast<CXXMethodDecl>(Function);
-      if (!Method || !Method->getParent()->isLambda())
-        break;
-    }
-  return Outermost;
-}
-
-/// The body \p Around is in: functionAround's, or that of an Objective-C method
-/// or of a block that is in neither.
+/// The body \p Around is in: of the function that is no lambda's call operator,
+/// or the outermost lambda's; or that of an Objective-C method, or of a block
+/// that is in neither.
 const Decl *bodyAround(const DeclContext *Around) {
   const Decl *Outermost = nullptr;
   for (; Around; Around = Around->getParent()) {
@@ -554,10 +541,9 @@ const VarDecl *objectNamedBy(const Expr *Object, ASTContext &Context) {
   return nullptr;
 }
 
-/// The body \p At is written in: the innermost closure's call operator, or
-/// the function \p Function.
-const FunctionDecl *bodyOf(const Expr *At, const FunctionDecl *Function,
-                           ASTContext &Context) {
+/// The body \p At is written in: the innermost closure's call operator or
+/// block, or \p Outermost.
+const Decl *bodyOf(const Expr *At, const Decl *Outermost, ASTContext &Context) {
   DynTypedNode Node = DynTypedNode::create(*At);
   for (int Depth = 0; Depth < 1024; ++Depth) {
     const auto Parents = parentsOf(Context, Node);
@@ -566,10 +552,12 @@ const FunctionDecl *bodyOf(const Expr *At, const FunctionDecl *Function,
     Node = Parents[0];
     if (const auto *Lambda = Node.get<LambdaExpr>())
       return Lambda->getCallOperator();
-    if (const auto *Written = Node.get<FunctionDecl>())
-      return Written->getCanonicalDecl() == Function->getCanonicalDecl()
-                 ? Function
-                 : nullptr;
+    const auto *Written = Node.get<Decl>();
+    if (!isa_and_nonnull<FunctionDecl, ObjCMethodDecl, BlockDecl>(Written))
+      continue;
+    if (Written->getCanonicalDecl() == Outermost->getCanonicalDecl())
+      return Outermost;
+    return isa<BlockDecl>(Written) ? Written : nullptr;
   }
   return nullptr;
 }
@@ -595,12 +583,12 @@ bool returnsTwice(const CallExpr *Call, const ASTContext &Context) {
 /// function that can return twice.
 bool givenReaches(const Expr *Given, const Expr *Use, const VarDecl *Holder,
                   ASTContext &Context) {
-  const FunctionDecl *Function = functionAround(Holder->getDeclContext());
-  if (!Function)
+  const Decl *Outermost = bodyAround(Holder->getDeclContext());
+  if (!Outermost)
     return true;
-  const FunctionDecl *Body = bodyOf(Given, Function, Context);
-  if (!Body || bodyOf(Use, Function, Context) != Body ||
-      dyn_cast<FunctionDecl>(Holder->getDeclContext()) != Body)
+  const Decl *Body = bodyOf(Given, Outermost, Context);
+  if (!Body || bodyOf(Use, Outermost, Context) != Body ||
+      dyn_cast<Decl>(Holder->getDeclContext()) != Body)
     return true;
   auto &Flow = bodyCache<CLocalHolders>(Context).Flow;
   if (Flow.Of != Body) {
@@ -733,7 +721,7 @@ struct CHolderWalk {
   const EHolds Holds;
   std::shared_ptr<CNames> pNames;
   /// The function that is walked.
-  const FunctionDecl *Function;
+  const Decl *Function;
   /// The other locals it is assigned to, whatever their scope (null: one that
   /// ends later is a way out).
   llvm::SmallVectorImpl<const VarDecl *> *CopiedInto = nullptr;
@@ -1185,8 +1173,7 @@ struct CHolderWalk {
 
   /// What the walk of a result may take in \p Function: a use is some steps from
   /// the end of its statement, by each of the kinds it can be of.
-  static unsigned allowedSteps(const FunctionDecl *Function,
-                               ASTContext &Context) {
+  static unsigned allowedSteps(const Decl *Function, ASTContext &Context) {
     // (For the tests: a limit that a small function reaches.)
     static const char *const Given = getenv("MALTERLIB_HOLDER_STEPS");
     if (unsigned Steps; Given && !llvm::StringRef(Given).getAsInteger(10, Steps))
@@ -1214,7 +1201,7 @@ struct CHolderWalk {
   /// Whether the closure whose call operator \p Operator is is written in the
   /// function that is walked.
   bool writtenHere(const CXXMethodDecl *Operator) const {
-    return functionAround(Operator->getParent()->getDeclContext()) == Function;
+    return bodyAround(Operator->getParent()->getDeclContext()) == Function;
   }
 
   /// Whether every object \p Into names (with \p bPointer: points to) can be
@@ -4839,7 +4826,7 @@ bool onlyReachedThrough(const VarDecl *Owner, const CXXRecordDecl *Class,
   if (const auto It = Known.find(Key); It != Known.end())
     return It->second;
   const auto pNames = namesAround(Owner, Context);
-  const FunctionDecl *Function = functionAround(Owner->getDeclContext());
+  const Decl *Function = bodyAround(Owner->getDeclContext());
   bool bOnly = pNames && Function && Function->getBody();
   TraversalKindScope AsIs(Context, TK_AsIs);
   if (bOnly)
@@ -4878,7 +4865,7 @@ bool onlyReachedThrough(const VarDecl *Owner, const CXXRecordDecl *Class,
 
 /// What the body of \p Function ends by hand: deleted, its destructor called,
 /// given to a parameter declared to end it. Collected once for each function.
-static const std::vector<const Expr *> &endedByHand(const FunctionDecl *Function,
+static const std::vector<const Expr *> &endedByHand(const Decl *Function,
                                                     ASTContext &Context) {
   auto &Known = bodyCache<CLocalHolders>(Context).Ended;
   if (const auto It = Known.find(Function); It != Known.end())
@@ -4935,7 +4922,7 @@ bool ownsOneObject(const VarDecl *Owner, ASTContext &Context) {
       bOne = llvm::all_of(It->second, [&](const DeclRefExpr *Name) {
         return onlyAccessed(Name, Context);
       });
-  if (const FunctionDecl *Function = functionAround(Owner->getDeclContext());
+  if (const Decl *Function = bodyAround(Owner->getDeclContext());
       bOne && Function && Function->getBody()) {
     // (What it owns ended by hand.)
     bOne = llvm::none_of(endedByHand(Function, Context), [&](const Expr *Each) {
@@ -4966,7 +4953,7 @@ void usesThatLeave(const ParmVarDecl *Parameter, ASTContext &Context,
   TraversalKindScope AsIs(Context, TK_AsIs);
   for (const DeclRefExpr *Name : It->second) {
     CHolderWalk Walk{Context, Parameter, EHolds::Kept, pNames,
-                     functionAround(Parameter->getDeclContext())};
+                     bodyAround(Parameter->getDeclContext())};
     Walk.bPartsToo = true;
     if (!Walk.stays(Name, Parameter->getType()->isPointerType()
                               ? CHolderWalk::EWhat::Address
@@ -4988,7 +4975,7 @@ void usesThatGiveOut(
   CHolderWalk::CSettled Settled;
   for (const DeclRefExpr *Name : It->second) {
     CHolderWalk Walk{Context, Parameter, EHolds::Parts, pNames,
-                     functionAround(Parameter->getDeclContext())};
+                     bodyAround(Parameter->getDeclContext())};
     Walk.pSettled = &Settled;
     Walk.KeepsOf = dyn_cast<FunctionDecl>(Parameter->getDeclContext());
     if (!Walk.stays(Name, Parameter->getType()->isPointerType()
@@ -6277,8 +6264,7 @@ bool holderEndsBefore(const VarDecl *Holder, const ValueDecl *Name,
     // (An init capture and a parameter: before the whole body.)
     if (const auto *Own = dyn_cast<VarDecl>(Variable);
         Own && (Own->isInitCapture() || isa<ParmVarDecl>(Own))) {
-      const auto *Of = dyn_cast<FunctionDecl>(Own->getDeclContext());
-      return Of ? Of->getBody() : nullptr;
+      return cast<Decl>(Own->getDeclContext())->getBody();
     }
     auto Parents = parentsOf(Context, *Variable);
     if (Parents.size() != 1)
@@ -6312,7 +6298,7 @@ bool holderEndsBefore(const VarDecl *Holder, const ValueDecl *Name,
   for (int Depth = 0; Depth < 256; ++Depth) {
     if (Node.get<Stmt>() == NameScope)
       return true;
-    if (Node.get<FunctionDecl>())
+    if (Node.get<FunctionDecl>() || Node.get<ObjCMethodDecl>())
       return false;
     const auto Parents = parentsOf(Context, Node);
     // (The operand of a `co_await`, which the calls that await it are given too.)
@@ -6585,6 +6571,360 @@ bool eachName(const VarDecl *Local, ASTContext &Context,
 }
 
 namespace {
+/// Of each block and each local that was asked for: every one that is met on
+/// the way is answered with the first.
+struct CBlocksHeld {
+  llvm::DenseMap<const void *, std::unique_ptr<CBlockHeld>> Of;
+};
+
+/// Of blockHeld: the blocks and the locals that a block is given on to, each
+/// once, with what each leads to. One stays when nothing that it leads to
+/// leaves, so that those that lead to each other stay together or not at all.
+struct CBlockWalk {
+  ASTContext &Context;
+  struct CNode {
+    const BlockExpr *Block = nullptr;
+    const VarDecl *Local = nullptr;
+    CBlockHeld Held;
+    /// Those that lead to it.
+    llvm::SmallVector<unsigned, 2> From;
+  };
+  std::deque<CNode> Nodes;
+  llvm::DenseMap<const void *, unsigned> Index;
+  llvm::SmallVector<unsigned, 8> Work;
+  /// The closures whose calls are asked, by what they return.
+  llvm::SmallPtrSet<const LambdaExpr *, 4> Returning;
+
+  explicit CBlockWalk(ASTContext &Context) : Context(Context) {}
+
+  /// \p Of, a block or a local; one that was answered before as it was.
+  template <typename t_CNamed> unsigned node(const t_CNamed *Of) {
+    const auto [It, bNew] = Index.try_emplace(Of, Nodes.size());
+    if (!bNew)
+      return It->second;
+    CNode &Made = Nodes.emplace_back();
+    if constexpr (std::is_same_v<t_CNamed, BlockExpr>)
+      Made.Block = Of;
+    else
+      Made.Local = Of;
+    const auto &Known = bodyCache<CBlocksHeld>(Context).Of;
+    if (const auto Found = Known.find(Of); Found != Known.end())
+      Made.Held = *Found->second;
+    else {
+      Made.Held.bStays = true;
+      Work.push_back(It->second);
+    }
+    return It->second;
+  }
+  bool leadsTo(unsigned iNode, unsigned iTo) {
+    Nodes[iTo].From.push_back(iNode);
+    return true;
+  }
+
+  /// Whether a parameter only runs the block that it is given.
+  bool runs(unsigned iNode, const ParmVarDecl *Parameter) {
+    const bool bRuns =
+        runsInPlaceParameter(Parameter) ||
+        (Parameter->hasAttr<NoEscapeAttr>() &&
+         Context.getSourceManager().isInSystemHeader(Parameter->getLocation()));
+    Nodes[iNode].Held.bRuns |= bRuns;
+    return bRuns;
+  }
+
+  /// Whether \p Name of \p Local is in closures that stay themselves; to the
+  /// blocks that it is in it leads.
+  bool within(unsigned iNode, const DeclRefExpr *Name, const VarDecl *Local) {
+    const auto *Body = dyn_cast<Decl>(Local->getDeclContext());
+    DynTypedNode Node = DynTypedNode::create(*Name);
+    for (int Depth = 0; Depth < 4096; ++Depth) {
+      const auto Parents = parentsOf(Context, Node);
+      if (Parents.empty())
+        return false;
+      Node = Parents[0];
+      const auto *Around = Node.get<Decl>();
+      if (Around == Body)
+        return true;
+      // (Of a closure's body its operator is a parent, its expression can be.)
+      const auto *Lambda = Node.get<LambdaExpr>();
+      if (const auto *Operator = dyn_cast_or_null<CXXMethodDecl>(Around);
+          Operator && Operator->getParent()->isLambda())
+        Lambda = lambdaOfClosure(Operator->getParent(), Context);
+      if (Lambda) {
+        if (const auto *Operator = dyn_cast_or_null<CXXMethodDecl>(Body);
+            Operator && Operator->getParent() == Lambda->getLambdaClass())
+          return true;
+        if (!calledOnlyInPlace(Lambda, Context) &&
+            !awaitedWhereCalled(Lambda, Context))
+          return false;
+        Node = DynTypedNode::create(*Lambda);
+        continue;
+      }
+      if (isa_and_nonnull<FunctionDecl, ObjCMethodDecl>(Around))
+        return false;
+      if (const auto *Block = Node.get<BlockExpr>())
+        leadsTo(iNode, node(Block));
+    }
+    return false;
+  }
+
+  void local(unsigned iNode) {
+    const VarDecl *Local = Nodes[iNode].Local;
+    Nodes[iNode].Held.Holders.push_back(Local);
+    bool bStays = Local->hasLocalStorage() && !isa<ParmVarDecl>(Local) &&
+                  !Local->isInitCapture() &&
+                  Local->getType()->isBlockPointerType();
+    // (Of all its names, not only up to one that leaves: the others are
+    // answered by them too.)
+    if (bStays && !eachName(Local, Context, [&](const DeclRefExpr *Name) {
+          bStays &= within(iNode, Name, Local) && given(iNode, Name);
+          return true;
+        }))
+      bStays = false;
+    Nodes[iNode].Held.bStays = bStays;
+  }
+
+  /// The statement expression whose value the statement \p Of is, its last one
+  /// through labels and attributes; null when it is none's.
+  const StmtExpr *valueOf(const Stmt *Of) const {
+    while (true) {
+      const auto Parents = parentsOf(Context, *Of);
+      const auto *Around =
+          Parents.size() == 1 ? Parents[0].get<Stmt>() : nullptr;
+      if (isa_and_nonnull<LabelStmt, AttributedStmt>(Around)) {
+        Of = Around;
+        continue;
+      }
+      const auto *Body = dyn_cast_or_null<CompoundStmt>(Around);
+      if (!Body || Body->body_empty() || Body->body_back() != Of)
+        return nullptr;
+      const auto Above = parentsOf(Context, *Body);
+      return Above.size() == 1 ? Above[0].get<StmtExpr>() : nullptr;
+    }
+  }
+
+  /// Whether the block of \p iNode, which \p Given returns, is returned by a
+  /// closure in place whose every call gives it on to nothing that keeps it. It
+  /// is called after the run of that closure: only one that captures nothing of
+  /// the closure's own.
+  bool returned(unsigned iNode, const Expr *Given) {
+    const BlockExpr *Block = Nodes[iNode].Block;
+    DynTypedNode Node = DynTypedNode::create(*Given);
+    const LambdaExpr *Closure = nullptr;
+    while (!Closure) {
+      const auto Parents = parentsOf(Context, Node);
+      if (Parents.empty())
+        return false;
+      Node = Parents[0];
+      const auto *Around = Node.get<Decl>();
+      Closure = Node.get<LambdaExpr>();
+      if (const auto *Operator = dyn_cast_or_null<CXXMethodDecl>(Around);
+          Operator && Operator->getParent()->isLambda())
+        Closure = lambdaOfClosure(Operator->getParent(), Context);
+      if (!Closure &&
+          isa_and_nonnull<FunctionDecl, ObjCMethodDecl, BlockDecl>(Around))
+        return false;
+    }
+    const CXXRecordDecl *Class = Closure->getLambdaClass();
+    if (!Block || !calledOnlyInPlace(Closure, Context) ||
+        llvm::any_of(Block->getBlockDecl()->captures(),
+                     [&](const BlockDecl::Capture &Each) {
+                       return Class->Encloses(
+                           Each.getVariable()->getDeclContext());
+                     }) ||
+        !Returning.insert(Closure).second)
+      return false;
+    const llvm::ArrayRef<CClosureCall> Calls = closureCalls(Class, Context);
+    const bool bStays =
+        !Calls.empty() && llvm::all_of(Calls, [&](const CClosureCall &Each) {
+          return Each.Site && !Each.bLater && Each.iGiven < 0 &&
+                 !Each.bErased && given(iNode, Each.Site);
+        });
+    Returning.erase(Closure);
+    return bStays;
+  }
+
+  /// Whether \p Given, the block or a name of what holds it, is given to
+  /// nothing that keeps it but a local, which is asked in turn.
+  bool given(unsigned iNode, const Expr *Given) {
+    for (int Depth = 0; Depth < 64; ++Depth) {
+      const auto Parents = parentsOf(Context, *Given);
+      if (Parents.size() != 1)
+        return false;
+      if (const auto *Local = Parents[0].get<VarDecl>())
+        return leadsTo(iNode, node(Local));
+      const auto *Above = Parents[0].get<Expr>();
+      if (!Above) {
+        if (const StmtExpr *Value = valueOf(Given)) {
+          Given = Value;
+          continue;
+        }
+        if (Parents[0].get<ReturnStmt>())
+          return returned(iNode, Given);
+        // (A statement of its own.)
+        return isa_and_nonnull<CompoundStmt, IfStmt, ForStmt, WhileStmt, DoStmt,
+                               CXXForRangeStmt, LabelStmt, CaseStmt,
+                               DefaultStmt, AttributedStmt>(
+            Parents[0].get<Stmt>());
+      }
+      if (isa<ImplicitCastExpr, ParenExpr, ExprWithCleanups,
+              MaterializeTemporaryExpr, CXXBindTemporaryExpr>(Above) ||
+          (isa<ExplicitCastExpr>(Above) &&
+           Above->getType()->isBlockPointerType())) {
+        // (Tested.)
+        if (Above->getType()->isArithmeticType())
+          return true;
+        Given = Above;
+        continue;
+      }
+      // (Discarded.)
+      if (isa<CastExpr>(Above) && Above->getType()->isVoidType())
+        return true;
+      if (const auto *Either = dyn_cast<ConditionalOperator>(Above)) {
+        if (Either->getCond() == Given)
+          return true;
+        Given = Above;
+        continue;
+      }
+      if (const auto *Operator = dyn_cast<BinaryOperator>(Above)) {
+        if (Operator->isComparisonOp())
+          return true;
+        if (Operator->getOpcode() == BO_Comma) {
+          if (Operator->getLHS() == Given)
+            return true;
+        } else if (Operator->getOpcode() != BO_Assign)
+          return false;
+        else if (Operator->getRHS() == Given) {
+          const auto *Into =
+              dyn_cast<DeclRefExpr>(Operator->getLHS()->IgnoreParens());
+          const auto *Local =
+              Into ? dyn_cast<VarDecl>(Into->getDecl()) : nullptr;
+          if (!Local)
+            return false;
+          leadsTo(iNode, node(Local));
+        }
+        // (What it held is replaced; the result names it.)
+        Given = Above;
+        continue;
+      }
+      if (const auto *Call = dyn_cast<CallExpr>(Above)) {
+        if (Call->getCallee() == Given) {
+          Nodes[iNode].Held.bRuns = true;
+          return true;
+        }
+        const FunctionDecl *Callee = Call->getDirectCallee();
+        const auto *Method = dyn_cast_or_null<CXXMethodDecl>(Callee);
+        const unsigned Offset = isa<CXXOperatorCallExpr>(Call) && Method &&
+                                        Method->isImplicitObjectMemberFunction()
+                                    ? 1
+                                    : 0;
+        for (unsigned k = Offset; Callee && k < Call->getNumArgs(); ++k)
+          if (Call->getArg(k) == Given)
+            return k - Offset < Callee->getNumParams() &&
+                   runs(iNode, Callee->getParamDecl(k - Offset));
+        return false;
+      }
+      if (const auto *Construct = dyn_cast<CXXConstructExpr>(Above)) {
+        for (unsigned k = 0; k < Construct->getNumArgs(); ++k)
+          if (Construct->getArg(k) == Given)
+            return k < Construct->getConstructor()->getNumParams() &&
+                   runs(iNode, Construct->getConstructor()->getParamDecl(k));
+        return false;
+      }
+      if (const auto *Message = dyn_cast<ObjCMessageExpr>(Above)) {
+        const ObjCMethodDecl *Method = Message->getMethodDecl();
+        for (unsigned k = 0; Method && k < Message->getNumArgs(); ++k)
+          if (Message->getArg(k) == Given)
+            return k < Method->param_size() &&
+                   runs(iNode, Method->parameters()[k]);
+        return false;
+      }
+      // (Captured: the closure that it is captured by was asked, within.)
+      return isa<LambdaExpr>(Above);
+    }
+    return false;
+  }
+
+  /// Adds \p Local to \p Holders, of which only those are kept that no other
+  /// one outlives. Whether that changed them.
+  bool hold(llvm::SmallVectorImpl<const VarDecl *> &Holders,
+            const VarDecl *Local) {
+    if (llvm::any_of(Holders, [&](const VarDecl *Each) {
+          return Each == Local || holderEndsBefore(Local, Each, Context);
+        }))
+      return false;
+    llvm::erase_if(Holders, [&](const VarDecl *Each) {
+      return holderEndsBefore(Each, Local, Context);
+    });
+    Holders.push_back(Local);
+    return true;
+  }
+
+  void walk() {
+    while (!Work.empty()) {
+      const unsigned iNode = Work.pop_back_val();
+      if (Nodes[iNode].Local)
+        local(iNode);
+      else if (!given(iNode, Nodes[iNode].Block))
+        Nodes[iNode].Held.bStays = false;
+    }
+    // What each is told of what it leads to.
+    for (unsigned iNode = 0; iNode < Nodes.size(); ++iNode)
+      Work.push_back(iNode);
+    while (!Work.empty()) {
+      const CNode &To = Nodes[Work.pop_back_val()];
+      for (const unsigned iFrom : To.From) {
+        CBlockHeld &From = Nodes[iFrom].Held;
+        bool bChanged =
+            (From.bStays && !To.Held.bStays) || (!From.bRuns && To.Held.bRuns);
+        From.bStays &= To.Held.bStays;
+        From.bRuns |= To.Held.bRuns;
+        if (&From != &To.Held)
+          for (const VarDecl *Local : To.Held.Holders)
+            bChanged |= hold(From.Holders, Local);
+        if (bChanged)
+          Work.push_back(iFrom);
+      }
+    }
+    auto &Known = bodyCache<CBlocksHeld>(Context).Of;
+    for (CNode &Each : Nodes) {
+      auto &pKnown = Known[Each.Block ? static_cast<const void *>(Each.Block)
+                                      : static_cast<const void *>(Each.Local)];
+      if (pKnown)
+        continue;
+      declaredFirst(Each.Held.Holders, Context);
+      pKnown = std::make_unique<CBlockHeld>(std::move(Each.Held));
+    }
+  }
+};
+} // namespace
+
+const CBlockHeld &blockHeld(const BlockExpr *Block, ASTContext &Context) {
+  const auto &Known = bodyCache<CBlocksHeld>(Context).Of;
+  if (const auto Found = Known.find(Block); Found != Known.end())
+    return *Found->second;
+  TraversalKindScope AsIs(Context, TK_AsIs);
+  CBlockWalk Walk(Context);
+  Walk.node(Block);
+  Walk.walk();
+  return *bodyCache<CBlocksHeld>(Context).Of.find(Block)->second;
+}
+
+const BlockExpr *writtenBlock(const BlockDecl *Block, ASTContext &Context) {
+  if (!Block)
+    return nullptr;
+  TraversalKindScope AsIs(Context, TK_AsIs);
+  for (const DynTypedNode &Each : parentsOf(Context, *Block))
+    if (const auto *Written = Each.get<BlockExpr>())
+      return Written;
+  return nullptr;
+}
+
+bool blockStays(const BlockDecl *Block, ASTContext &Context) {
+  const BlockExpr *Written = writtenBlock(Block, Context);
+  return Written && blockHeld(Written, Context).bStays;
+}
+
+namespace {
 /// Of endsBeforeReferents.
 struct CEndsFirst {
   const VarDecl *Local;
@@ -6794,7 +7134,7 @@ bool endsBeforeReferents(const VarDecl *Local, const Expr *Given,
   return Told && *Told;
 }
 
-llvm::ArrayRef<const FunctionDecl *> tooLargeForHolders(ASTContext &Context) {
+llvm::ArrayRef<const Decl *> tooLargeForHolders(ASTContext &Context) {
   return astCache<CTooLarge>(Context).Functions.getArrayRef();
 }
 
@@ -6806,8 +7146,12 @@ bool resultContentStays(const CallExpr *Call, const VarDecl *Referred,
   TraversalKindScope AsIs(Context, TK_AsIs);
   // (The local it refers to stands for the holder: what gets the content is
   // asked against when that ends.)
-  CHolderWalk Walk{Context, Referred, EHolds::OfResult, pNames,
-                   functionAround(Referred->getDeclContext()), nullptr};
+  CHolderWalk Walk{Context,
+                   Referred,
+                   EHolds::OfResult,
+                   pNames,
+                   bodyAround(Referred->getDeclContext()),
+                   nullptr};
   Walk.bReferred = true;
   Walk.nBudget = CHolderWalk::allowedSteps(Walk.Function, Context);
   return Walk.stays(Call, CHolderWalk::EWhat::Content) || Walk.gaveUp();
@@ -6864,8 +7208,9 @@ bool holderStaysLocal(const VarDecl *Holder, ASTContext &Context,
   if (!pNames)
     return false;
   TraversalKindScope AsIs(Context, TK_AsIs);
-  CHolderWalk Walk{Context, Holder, Holds, pNames,
-                   functionAround(Holder->getDeclContext()), CopiedInto};
+  CHolderWalk Walk{
+      Context,   Holder, Holds, pNames, bodyAround(Holder->getDeclContext()),
+      CopiedInto};
   Walk.Since = Since;
   if (Holds == EHolds::OfResult)
     Walk.nBudget = CHolderWalk::allowedSteps(Walk.Function, Context);
@@ -6904,8 +7249,12 @@ containerAlone(const VarDecl *Holder, const LambdaExpr *Copy, bool bMadeOf,
   CContainersAlone::CAlone Alone;
   if (const auto pNames = namesAround(Holder, Context)) {
     TraversalKindScope AsIs(Context, TK_AsIs);
-    CHolderWalk Walk{Context, Holder, EHolds::Kept, pNames,
-                     functionAround(Holder->getDeclContext()), nullptr};
+    CHolderWalk Walk{Context,
+                     Holder,
+                     EHolds::Kept,
+                     pNames,
+                     bodyAround(Holder->getDeclContext()),
+                     nullptr};
     Walk.CopyOf = Copy;
     Walk.bUntoldLeaves = bUntoldLeaves;
     Walk.Linked = &Alone.Linked;
@@ -6968,8 +7317,9 @@ bool ownedStaysLocal(const VarDecl *Owner, ASTContext &Context) {
   if (!pNames)
     return false;
   TraversalKindScope AsIs(Context, TK_AsIs);
-  CHolderWalk Walk{Context, Owner, EHolds::Kept, pNames,
-                   functionAround(Owner->getDeclContext()), nullptr};
+  CHolderWalk Walk{
+      Context, Owner, EHolds::Kept, pNames, bodyAround(Owner->getDeclContext()),
+      nullptr};
   if (const auto *Class = dyn_cast_or_null<ClassTemplateSpecializationDecl>(
           Owner->getType()->getAsCXXRecordDecl());
       Class && Class->getTemplateArgs().size() > 0 &&

@@ -2398,8 +2398,31 @@ rules of the checks analyse such a function as they do without this rule.
    nothing (no destructor that does anything, no virtual function, no call
    operator, no storage, no pointer to a string or to what isn't seen), made of
    what is known to live on. The array behind a ``std::initializer_list`` that
-   is copied, a temporary used in a closure that is run by its name, and the
-   initializer of a variable outside functions aren't followed.
+   is copied, and a temporary used in a closure that is run by its name, aren't
+   followed.
+
+   The initializer of a variable, a default argument and a default member
+   initializer are judged as a function's body is: ``int const *g_p = [] { int
+   Local = 1; return &Local; }();`` is reported. A temporary that a default
+   argument gives its parameter a view of ends with the call.
+
+   An Objective-C method and a block are judged as a function and a closure
+   are, their parameters to const and their locals. A message send is a call of
+   the method that it names: an argument is kept or given back as that method's
+   declaration says, in the interface, a category, a protocol or a method that
+   it overrides (``- (void)keep:(int const &) DMibKeepsArgument _r;``), and a
+   property keeps what it is set to. What a block captures leaves with it, a
+   view of a local that it has a copy of too, unless the block is called where
+   it is written, given to a parameter that is declared to run it in place (of a
+   system header ``noescape`` says so), or held by locals of which nothing else
+   is done. A block has a copy of its own of each variable that it captures, as
+   a closure that captures it by value: the variable isn't kept, and of a shared
+   owner the copy holds a share. Of a variable that is a reference it has the
+   reference, and of one that a closure around the block captured by reference
+   the variable itself. What a ``__block`` variable holds leaves with the block,
+   the variable itself and what it owns is the block's. A block that is the value
+   of a statement expression, or that a closure in place returns, is given on
+   where that is.
 
    With the option on, what a function RETURNS of such a parameter (a
    reference or pointer to it or to a part of it, through any chain the body
