@@ -9920,8 +9920,8 @@ void CLowering::foldReferences() {
   // A local reference (automatic storage) bound once, by its declaration, to
   // a static place P (`store bind Local(r) [&P]`, LOWERING.md §2): every load
   // of its slot is &P, every `deref` of that load is P; its slot, its `decl`
-  // and its ends go. Again, until none is left: a reference bound to a
-  // folded one becomes bound to a static place.
+  // and its ends go. A reference bound to a folded one becomes bound to a
+  // static place, and folds with it. Again, until none is left.
   for (bool bChanged = true; bChanged;) {
     bChanged = false;
     // Of each local reference: its binds, and whether anything but its
@@ -9984,32 +9984,66 @@ void CLowering::foldReferences() {
     if (Folded.empty())
       break;
     bChanged = true;
-    // The loads of a folded slot give &P, their `deref`s P.
-    llvm::DenseMap<unsigned, COperand> Replaced;
+    // What a register that is replaced leads to: the loads of a slot, by it;
+    // the steps from a register, and the slots bound to it.
+    llvm::DenseMap<unsigned, llvm::SmallVector<unsigned, 2>> LoadsOf;
+    llvm::DenseMap<unsigned, llvm::SmallVector<const CInstruction *, 1>>
+        StepsFrom;
+    llvm::DenseMap<unsigned, llvm::SmallVector<unsigned, 1>> BoundTo;
+    auto CanFold = [](const CSlot &Slot) {
+      return Slot.nBinds == 1 && !Slot.bOther;
+    };
+    for (const auto &[Slot, Each] : Slots)
+      if (CanFold(Each) && Each.Bound.Kind == EOperand::Register)
+        BoundTo[Each.Bound.Id].push_back(Slot);
     for (const CBlock &Block : IR.Blocks)
-      for (const CInstruction &Made : Block.Instructions)
-        if (Made.Op == EOp::Load && Made.Target.Kind == EOperand::Place &&
-            Folded.count(Made.Target.Id) && Made.Result)
-          Replaced[Made.Result] = {EOperand::Address,
-                                   Folded.lookup(Made.Target.Id)};
-    for (bool bMore = true; bMore;) {
-      bMore = false;
-      for (const CBlock &Block : IR.Blocks)
-        for (const CInstruction &Made : Block.Instructions)
-          if ((Made.Op == EOp::Deref || Made.Op == EOp::Addr) &&
-              Made.Target.Kind == EOperand::Register && Made.Result &&
-              !Replaced.count(Made.Result))
-            if (const auto It = Replaced.find(Made.Target.Id);
-                It != Replaced.end() &&
-                It->second.Kind == (Made.Op == EOp::Deref ? EOperand::Address
-                                                          : EOperand::Place)) {
-              // `deref &P` is P, `addr P` is &P.
-              Replaced[Made.Result] = {
-                  Made.Op == EOp::Deref ? EOperand::Place : EOperand::Address,
-                  It->second.Id};
-              bMore = true;
-            }
+      for (const CInstruction &Made : Block.Instructions) {
+        if (!Made.Result)
+          continue;
+        if (Made.Op == EOp::Load && Made.Target.Kind == EOperand::Place) {
+          if (const auto It = Slots.find(Made.Target.Id);
+              It != Slots.end() && CanFold(It->second))
+            LoadsOf[Made.Target.Id].push_back(Made.Result);
+        } else if ((Made.Op == EOp::Deref || Made.Op == EOp::Addr) &&
+                   Made.Target.Kind == EOperand::Register)
+          StepsFrom[Made.Target.Id].push_back(&Made);
+      }
+    // The loads of a folded slot give &P, their `deref`s P. How many slots a
+    // slot is folded after, each bound to the one before, is its depth: the
+    // bindings are recorded by it.
+    llvm::DenseMap<unsigned, COperand> Replaced;
+    llvm::DenseMap<unsigned, unsigned> Depths;
+    llvm::SmallVector<std::pair<unsigned, unsigned>, 16> Slotted;
+    for (const auto &[Slot, To] : Folded)
+      Slotted.push_back({Slot, 0});
+    while (!Slotted.empty()) {
+      const auto [Slot, Depth] = Slotted.pop_back_val();
+      Depths[Slot] = Depth;
+      llvm::SmallVector<unsigned, 8> Registers;
+      auto Give = [&](unsigned Register, EOperand Kind, unsigned Id) {
+        Replaced[Register] = {Kind, Id};
+        Registers.push_back(Register);
+      };
+      for (const unsigned Load : LoadsOf.lookup(Slot))
+        Give(Load, EOperand::Address, Folded.lookup(Slot));
+      while (!Registers.empty()) {
+        const unsigned Register = Registers.pop_back_val();
+        const COperand By = Replaced.lookup(Register);
+        // `deref &P` is P, `addr P` is &P.
+        for (const CInstruction *Step : StepsFrom.lookup(Register))
+          if (!Replaced.count(Step->Result) &&
+              By.Kind == (Step->Op == EOp::Deref ? EOperand::Address
+                                                 : EOperand::Place))
+            Give(Step->Result,
+                 Step->Op == EOp::Deref ? EOperand::Place : EOperand::Address,
+                 By.Id);
+        if (By.Kind == EOperand::Address)
+          for (const unsigned Bound : BoundTo.lookup(Register))
+            if (By.Id != Bound && Folded.try_emplace(Bound, By.Id).second)
+              Slotted.push_back({Bound, Depth + 1});
+      }
     }
+    llvm::SmallVector<std::pair<unsigned, CDiscard>, 8> Bindings;
     auto Rewrite = [&](COperand &Operand) {
       if (Operand.Kind == EOperand::Register)
         if (const auto It = Replaced.find(Operand.Id); It != Replaced.end())
@@ -10029,14 +10063,15 @@ void CLowering::foldReferences() {
           if (Made.Op == EOp::Store && !Made.Operands.empty()) {
             COperand Bound = Made.Operands[0];
             Rewrite(Bound);
-            IR.Bindings.push_back(
-                {Bound,
-                 !Made.OperandSources.empty() && Made.OperandSources[0]
-                     ? Made.OperandSources[0]
-                     : Made.Source,
-                 false,
-                 dyn_cast_or_null<ValueDecl>(
-                     declarationNamed(IR.Places[Made.Target.Id]))});
+            Bindings.push_back(
+                {Depths.lookup(Made.Target.Id),
+                 {Bound,
+                  !Made.OperandSources.empty() && Made.OperandSources[0]
+                      ? Made.OperandSources[0]
+                      : Made.Source,
+                  false,
+                  dyn_cast_or_null<ValueDecl>(
+                      declarationNamed(IR.Places[Made.Target.Id]))}});
           }
           continue;
         }
@@ -10072,6 +10107,9 @@ void CLowering::foldReferences() {
       if (Block.bLanding && Block.Instructions.empty())
         Block.bLanding = false;
     }
+    llvm::stable_sort(Bindings, llvm::less_first());
+    for (auto &[Depth, Binding] : Bindings)
+      IR.Bindings.push_back(Binding);
   }
 }
 
