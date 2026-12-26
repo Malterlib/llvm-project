@@ -328,6 +328,63 @@ static bool namesMemberFunction(const FunctionDecl *Method, StringRef Entry) {
   return hasQualifiedName(Named->getParent(), Class);
 }
 
+namespace {
+/// The entries of one of the lists by the name of the function that each can name
+/// (namesMemberFunction), in the list's order.
+///
+/// An index, not an answer: whether an entry names a function is still asked of each
+/// that is found. Built when the list is first asked for. The lists are read before the
+/// checks run, and nothing changes them after that.
+class CEntriesByName {
+public:
+  explicit CEntriesByName(ArrayRef<StringRef> Entries) {
+    for (StringRef Entry : Entries) {
+      // `Class::Name[/Arity][=...]`: more than one arity names nothing, which the
+      // question itself says.
+      StringRef Name = Entry.split('=').first.trim();
+      while (true) {
+        const auto [Written, Arity] = Name.rsplit('/');
+        if (Arity.empty() || !llvm::all_of(Arity, llvm::isDigit))
+          break;
+        Name = Written.trim();
+      }
+      const auto [Class, Last] = Name.rsplit("::");
+      if (!Last.empty())
+        Of[keyOf(Last)].push_back(Entry);
+    }
+  }
+
+  /// Those that can name \p Method.
+  ArrayRef<StringRef> of(const FunctionDecl *Method) const {
+    const auto *Named = dyn_cast_or_null<CXXMethodDecl>(Method);
+    if (!Named)
+      return {};
+    if (const auto *Pattern = dyn_cast_or_null<CXXMethodDecl>(
+            Named->getTemplateInstantiationPattern()))
+      Named = Pattern;
+    std::string Key;
+    if (Named->getIdentifier())
+      Key = keyOf(identifierTextOf(Named));
+    else if (Named->getOverloadedOperator() != OO_None)
+      Key = "operator" +
+            std::string(getOperatorSpelling(Named->getOverloadedOperator()));
+    const auto It = Of.find(Key);
+    return It == Of.end() ? ArrayRef<StringRef>() : ArrayRef<StringRef>(It->second);
+  }
+
+private:
+  /// (`operator []` is `operator[]`.)
+  static std::string keyOf(StringRef Name) {
+    Name = Name.trim();
+    if (Name.consume_front("operator"))
+      return ("operator" + Name.trim()).str();
+    return Name.str();
+  }
+
+  llvm::StringMap<llvm::SmallVector<StringRef, 2>> Of;
+};
+} // namespace
+
 /// The parameter of \p Method that EntryUnlinkingMethods says is given the
 /// entry it unlinks from whatever list holds it (`Class::Name=Index,kind`),
 /// of the entry's kind: a pointer, or a non-const lvalue reference; none of a
@@ -340,7 +397,16 @@ namespace {
 struct CListingsAsked {
   llvm::DenseMap<std::pair<const FunctionDecl *, unsigned>, CEntryListing> Entries;
   llvm::DenseMap<const CXXMethodDecl *, const ParmVarDecl *> Unlinked;
+  std::optional<CEntriesByName> Unlinking, Giving, Adding;
 };
+
+/// \p Index, one of the above, of the list \p Entries.
+const CEntriesByName &entriesByName(std::optional<CEntriesByName> &Index,
+                                    ArrayRef<StringRef> Entries) {
+  if (!Index)
+    Index.emplace(Entries);
+  return *Index;
+}
 /// Of each vocabulary (each check's: the checks run in turn), its answers
 /// (kept, not cleared when another check's is current).
 struct CListingsByVocabulary {
@@ -366,7 +432,10 @@ const ParmVarDecl *unlinkedParameterOf(const CXXMethodDecl *Method) {
 }
 
 static const ParmVarDecl *unlinkedParameterOfUncached(const CXXMethodDecl *Method) {
-  for (StringRef Entry : vocabulary().EntryUnlinkingMethods.names()) {
+  for (StringRef Entry :
+       entriesByName(listingsAsked(Method->getASTContext()).Unlinking,
+                     vocabulary().EntryUnlinkingMethods.names())
+           .of(Method)) {
     const auto [Name, Rest] = Entry.split('=');
     const auto [IndexText, Kind] = Rest.split(',');
     unsigned Index = 0;
@@ -427,7 +496,10 @@ static CEntryListing entryListingOfUncached(const FunctionDecl *Method,
                                                .count("::")));
   };
   std::optional<std::pair<int, int>> Best;
-  for (StringRef Entry : vocabulary().EntryGivingMethods.names()) {
+  CListingsAsked &Asked = listingsAsked(Method->getASTContext());
+  for (StringRef Entry :
+       entriesByName(Asked.Giving, vocabulary().EntryGivingMethods.names())
+           .of(Method)) {
     const auto [Name, Kind] = Entry.split('=');
     if (!Names(Name))
       continue;
@@ -446,7 +518,9 @@ static CEntryListing entryListingOfUncached(const FunctionDecl *Method,
     return Listing;
   std::optional<std::pair<int, int>> BestAdding;
   bool bAddsEntry = false;
-  for (StringRef Entry : vocabulary().EntryAddingMethods.names()) {
+  for (StringRef Entry :
+       entriesByName(Asked.Adding, vocabulary().EntryAddingMethods.names())
+           .of(Method)) {
     const auto [Name, Rest] = Entry.split('=');
     if (!Names(Name))
       continue;
