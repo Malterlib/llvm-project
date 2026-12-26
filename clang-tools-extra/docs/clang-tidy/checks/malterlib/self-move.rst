@@ -61,6 +61,19 @@ What can't be told isn't reported:
 - a source behind a plain pointer or another shared owner in the old value;
 - a class that holds an owner as a member and is assigned as a whole.
 
+One wrong form is a known miss: code that sets the pointer to the target in what
+is assigned, ``*pValue = fg_Move((pValue = &Value, Value))``. The pointer is set
+before the assignment, so it can be of another object by then, and which one it
+is set to isn't asked. An explicit ``(*pValue).operator = (...)`` names its
+target first, and is silent there too.
+
+A target written with a comma operator is reported like any other target: what
+stands before the comma is not followed. That holds also where it makes the move
+right, ``(pKept = pValue, pValue) = fg_Move(pValue->m_pNext)``. Write what
+stands before the comma as its own statement. (With ``=`` it runs after the
+source is named: where it changes what the source names, move the source to a
+local first.)
+
 Options
 -------
 

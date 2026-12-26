@@ -218,3 +218,154 @@ void u16(CUp _p) { _p = fg_Move(fg_GetP(_p->m_pRaw)->m_pNext); _p = fg_Move(fg_G
 // CHECK-MESSAGES: :[[@LINE-1]]:69: warning: the source of this move is in what '_p' owns
 void u17(CSp _p) { _p = fg_Move(fg_GetS(_p).m_pShared); } // not told: it is given to a function, which can keep it
 void u18(TCAsyncResult<CO &> &_r) { _r = fg_Move((*_r).m_r); } // C the object is outside
+
+// The check's KNOWN MISS: the pointer to the target is set in what is assigned. Both are wrong, and silent.
+void v01() { CS a; CS *q = &a; *q = fg_Move((q = &a, a)); } // W, known miss: it is set to the same object
+void v02() { CS a; CS b; CS *q = &a; (*q).operator = (fg_Move((q = &b, a))); } // W, known miss: an explicit call names the target first
+
+// A target with a comma is reported like any other one: what stands before the comma is not followed (R429). Three
+// attempts to tell what of it changes the answer each lost wrong code. RIGHT code is reported here on purpose: write what
+// stands before the comma as its own statement. All of these are pins of that.
+void fg_OC(CS const &);
+void v03(CSp _p) { (g_sp = _p, _p) = fg_Move(_p->m_pShared); } // right, reported on purpose: g_sp keeps the old object
+// CHECK-MESSAGES: :[[@LINE-1]]:38: warning: the source of this move is in what the target owns
+void v04(CUp _p, CUp _q) { auto &Next = _p->m_pNext; (_q = fg_Move(_p), _p) = fg_Move(Next); } // right, reported on purpose: the node is _q's
+// CHECK-MESSAGES: :[[@LINE-1]]:79: warning: the source of this move is in what the target owns
+void v05(CSp _p) { g_sp = _p; _p = fg_Move(_p->m_pShared); } void v06(CUp _p, CUp _q) { auto &Next = _p->m_pNext; _q = fg_Move(_p); _p = fg_Move(Next); } // C C the same two, as statements
+void v07(CS _a, CSp _p) { (fg_Any(), _a) = fg_Move(_a); (fg_Any(), _p) = fg_Move(_p->m_pShared); } // W W
+// CHECK-MESSAGES: :[[@LINE-1]]:44: warning: the target is moved into itself
+// CHECK-MESSAGES: :[[@LINE-2]]:74: warning: the source of this move is in what the target owns
+void v08(CS _a) { (fg_OC(_a), _a) = fg_Move(_a); _a = (fg_Any(), fg_Move(_a)); _a = fg_Move((fg_Any(), _a)); } // W W W the last two have it in the source
+// CHECK-MESSAGES: :[[@LINE-1]]:37: warning: the target is moved into itself
+// CHECK-MESSAGES: :[[@LINE-2]]:55: warning: '_a' is moved into itself
+// CHECK-MESSAGES: :[[@LINE-3]]:85: warning: '_a' is moved into itself
+void v09() { CS a; CS b; CS *q = &b; (q = &a, *q) = fg_Move(*q); int i = 0; CS x[2]; (++i, x[i]) = fg_Move(x[i]); } // right, reported on purpose: another object by then
+// CHECK-MESSAGES: :[[@LINE-1]]:53: warning: the target is moved into itself
+// CHECK-MESSAGES: :[[@LINE-2]]:100: warning: the target is moved into itself
+void v10() { CS a; CS &r = (fg_Any(), a); r = fg_Move(a); } // W no comma in the target
+// CHECK-MESSAGES: :[[@LINE-1]]:47: warning: 'r' is moved into itself
+
+// A number, a look, a check, another owner, another index first.
+bool fg_Check(bool); void fg_OUp(CUp const &); void fg_OSp(CSp const &); void fg_SetP(CS *&); void fg_Take(CUp &);
+#define DCheckedAt(d_p) (fg_Check((d_p) != nullptr), *(d_p))
+void w01(CS *_p, int _n) { (++_n, *_p) = fg_Move(*_p); DCheckedAt(_p) = fg_Move(*_p); } // W W
+// CHECK-MESSAGES: :[[@LINE-1]]:42: warning: the target is moved into itself
+// CHECK-MESSAGES: :[[@LINE-2]]:73: warning: the target is moved into itself
+void w02(CUp _p, int _n) { (++_n, _p) = fg_Move(_p->m_pNext); (fg_Check(bool(_p)), _p) = fg_Move(_p->m_pNext); (fg_OUp(_p), _p) = fg_Move(_p->m_pNext); } // W W W
+// CHECK-MESSAGES: :[[@LINE-1]]:41: warning: the source of this move is in what the target owns
+// CHECK-MESSAGES: :[[@LINE-2]]:90: warning: the source of this move is in what the target owns
+// CHECK-MESSAGES: :[[@LINE-3]]:131: warning: the source of this move is in what the target owns
+void w03(CSp _p, int _n) { ((void)_n, _p) = fg_Move(_p->m_pShared); } void w15(CSp _p, CSp _q) { (g_sp = _q, _p) = fg_Move(_p->m_pShared); } // W W
+// CHECK-MESSAGES: :[[@LINE-1]]:45: warning: the source of this move is in what the target owns
+// CHECK-MESSAGES: :[[@LINE-2]]:116: warning: the source of this move is in what the target owns
+void w04(CSp _p) { (fg_OSp(_p), _p) = fg_Move(_p->m_pShared); } // W where the function keeps no copy
+// CHECK-MESSAGES: :[[@LINE-1]]:39: warning: the source of this move is in what the target owns
+void w05(int _i, int _k) { CS x[4]; (++_k, x[_i]) = fg_Move(x[_i]); (fg_Check(_i < 4), x[_i]) = fg_Move(x[_i]); } // W W
+// CHECK-MESSAGES: :[[@LINE-1]]:53: warning: the target is moved into itself
+// CHECK-MESSAGES: :[[@LINE-2]]:97: warning: the target is moved into itself
+struct CW { CS *m_p; CUp m_pUp; int m_n; void f_Next(); void w06() { (++m_n, *m_p) = fg_Move(*m_p); (++m_n, m_pUp) = fg_Move(m_pUp->m_pNext); (f_Next(), *m_p) = fg_Move(*m_p); } }; // W W, W where it doesn't set it
+// CHECK-MESSAGES: :[[@LINE-1]]:86: warning: the target is moved into itself
+// CHECK-MESSAGES: :[[@LINE-2]]:118: warning: the source of this move is in what the target owns
+// CHECK-MESSAGES: :[[@LINE-3]]:162: warning: the target is moved into itself
+
+// Pointers and indexes that are set and stepped.
+void w07(CS a) { CS *p = &a; (p = &a, *p) = fg_Move(a); } void w16(CS a, CS b) { CS *p = &a; (p = &b, *p) = fg_Move(a); } // W, and right, reported on purpose
+// CHECK-MESSAGES: :[[@LINE-1]]:45: warning: the target is moved into itself
+// CHECK-MESSAGES: :[[@LINE-2]]:109: warning: the target is moved into itself
+void w08(CS *_p, CS *_q) { (_p = _p, *_p) = fg_Move(*_p); (_p = _q, *_p) = fg_Move(*_p); } // W, W where the two are equal
+// CHECK-MESSAGES: :[[@LINE-1]]:45: warning: the target is moved into itself
+// CHECK-MESSAGES: :[[@LINE-2]]:76: warning: the target is moved into itself
+void w09(CS *_p) { (++_p, *_p) = fg_Move(*_p); (_p = _p + 1, *_p) = fg_Move(*_p); (fg_SetP(_p), *_p) = fg_Move(*_p); } // right twice, reported on purpose, W where it doesn't set it
+// CHECK-MESSAGES: :[[@LINE-1]]:34: warning: the target is moved into itself
+// CHECK-MESSAGES: :[[@LINE-2]]:69: warning: the target is moved into itself
+// CHECK-MESSAGES: :[[@LINE-3]]:104: warning: the target is moved into itself
+void w10(CS *_p) { auto fNext = [&] { ++_p; }; auto fOwn = [=]() mutable { ++_p; }; (fNext(), *_p) = fg_Move(*_p); (fOwn(), *_p) = fg_Move(*_p); } // right, reported on purpose, W the second has a copy
+// CHECK-MESSAGES: :[[@LINE-1]]:102: warning: the target is moved into itself
+// CHECK-MESSAGES: :[[@LINE-2]]:132: warning: the target is moved into itself
+void w11(int _i) { CS x[4]; (++_i, x[_i]) = fg_Move(x[_i]); (++_i, x[_i]).operator = (fg_Move(x[_i])); } // right, reported on purpose, W a call by name names both after it
+// CHECK-MESSAGES: :[[@LINE-1]]:45: warning: the target is moved into itself
+// CHECK-MESSAGES: :[[@LINE-2]]:87: warning: the target is moved into itself
+void w12(CS a, CS b) { CS *p = &a; (p = &b, *p).operator = (fg_Move(a)); } void w41(CS a, CS b) { CS *p = &a; (p = &b, *p).operator = (fg_Move(*p)); } // right, reported on purpose, and W
+// CHECK-MESSAGES: :[[@LINE-1]]:61: warning: the target is moved into itself
+// CHECK-MESSAGES: :[[@LINE-2]]:136: warning: the target is moved into itself
+void w13(CSp _p) { (g_sp = _p, _p).operator = (fg_Move(_p->m_pShared)); } // right, reported on purpose
+// CHECK-MESSAGES: :[[@LINE-1]]:48: warning: the source of this move is in what the target owns
+void w14(TCVector<CN> _v, TCVector<CN> _w) { (_w = _v, _v) = fg_Move(_v[0].m_Children); (_w = fg_Move(_v), _v) = fg_Move(_v[0].m_Children); } // W the copy has entries of its own; right, reported on purpose
+// CHECK-MESSAGES: :[[@LINE-1]]:62: warning: the source of this move is in what the target owns
+// CHECK-MESSAGES: :[[@LINE-2]]:114: warning: the source of this move is in what the target owns
+void w17(CS a, CS b) { CS *p = &a; (p = &b, p = &a, *p) = fg_Move(a); } void w18(CS a, CS b) { CS *p = &a; (p = &a, p = &b, *p) = fg_Move(a); } // W, and right, reported on purpose
+// CHECK-MESSAGES: :[[@LINE-1]]:59: warning: the target is moved into itself
+// CHECK-MESSAGES: :[[@LINE-2]]:131: warning: the target is moved into itself
+void w19(int _i, int _j) { CS x[4]; (_i = 5, _i = _j, x[_i]) = fg_Move(x[_i]); (++_i, _i = _j, x[_i]) = fg_Move(x[_i]); } // W W where the two are equal
+// CHECK-MESSAGES: :[[@LINE-1]]:64: warning: the target is moved into itself
+// CHECK-MESSAGES: :[[@LINE-2]]:105: warning: the target is moved into itself
+void w20(int _i) { CS x[4]; (++_i, --_i, x[_i]) = fg_Move(x[_i]); (++_i, ++_i, x[_i]) = fg_Move(x[_i]); } // W, and right, reported on purpose
+// CHECK-MESSAGES: :[[@LINE-1]]:51: warning: the target is moved into itself
+// CHECK-MESSAGES: :[[@LINE-2]]:89: warning: the target is moved into itself
+void w21(CS a, CS b) { CS *p = &a; (fg_SetP(p), p = &a, *p) = fg_Move(a); } void w22(CS a[2]) { CS *p = a; (p = &p[1], --p, *p) = fg_Move(*p); } // W W
+// CHECK-MESSAGES: :[[@LINE-1]]:63: warning: the target is moved into itself
+// CHECK-MESSAGES: :[[@LINE-2]]:131: warning: the target is moved into itself
+void w23(CS *_p, int _i) { (g_b && ++_p, *_p) = fg_Move(*_p); (g_b ? (void)++_p : (void)0, *_p) = fg_Move(*_p); (++_p, --_i, _p[_i]) = fg_Move(_p[_i]); } // W W W
+// CHECK-MESSAGES: :[[@LINE-1]]:49: warning: the target is moved into itself
+// CHECK-MESSAGES: :[[@LINE-2]]:99: warning: the target is moved into itself
+// CHECK-MESSAGES: :[[@LINE-3]]:136: warning: the target is moved into itself
+struct CR { CR *m_pNext; CS m_s; CS *m_pS; }; void w24(CR *_p) { (_p = _p->m_pNext, _p->m_s) = fg_Move(_p->m_s); (++_p, *_p->m_pS) = fg_Move(*_p->m_pS); } // W W a ring of one; two that point to one
+// CHECK-MESSAGES: :[[@LINE-1]]:96: warning: the target is moved into itself
+// CHECK-MESSAGES: :[[@LINE-2]]:134: warning: the target is moved into itself
+void w25(CS *_p) { auto fNext = [&] { ++_p; }; auto fBack = [&] { --_p; }; (fNext(), fBack(), *_p) = fg_Move(*_p); ([&] { ++_p; }, *_p) = fg_Move(*_p); } // W W the last isn't called
+// CHECK-MESSAGES: :[[@LINE-1]]:102: warning: the target is moved into itself
+// CHECK-MESSAGES: :[[@LINE-2]]:139: warning: the target is moved into itself
+
+// Owners that are kept, or not.
+void w26(CSp _p) { (g_sp = _p, g_sp = CSp(), _p) = fg_Move(_p->m_pShared); } void w27(CSp _p, CSp _q) { (_p = _q, g_sp = _p, _p) = fg_Move(_p->m_pShared); } // W W it isn't kept; another is
+// CHECK-MESSAGES: :[[@LINE-1]]:52: warning: the source of this move is in what the target owns
+// CHECK-MESSAGES: :[[@LINE-2]]:132: warning: the source of this move is in what the target owns
+void w28(CUp _p, CUp _q) { auto &Next = _p->m_pNext; (_q = fg_Move(_p), _p = fg_Move(_q), _p) = fg_Move(Next); } // W it is back
+// CHECK-MESSAGES: :[[@LINE-1]]:97: warning: the source of this move is in what the target owns
+void w29(CSp _p) { (g_b && (g_sp = _p, true), _p) = fg_Move(_p->m_pShared); } void w30(CSp _p) { ([&] { CSp k = _p; }(), _p) = fg_Move(_p->m_pShared); } // W W it needn't run; it ends with the closure
+// CHECK-MESSAGES: :[[@LINE-1]]:53: warning: the source of this move is in what the target owns
+// CHECK-MESSAGES: :[[@LINE-2]]:128: warning: the source of this move is in what the target owns
+void w31(CSp _p) { (CSp(_p), _p) = fg_Move(_p->m_pShared); } void w32(CSp _p) { ([&] { g_sp = _p; }(), _p) = fg_Move(_p->m_pShared); } // right, reported on purpose
+// CHECK-MESSAGES: :[[@LINE-1]]:36: warning: the source of this move is in what the target owns
+// CHECK-MESSAGES: :[[@LINE-2]]:110: warning: the source of this move is in what the target owns
+
+// Changes by another name, and in functions.
+extern CS **g_pp; extern int *g_pi; extern CSp *g_pSp; void fg_SetI(int *);
+void w33(CS *_p, CS **_pp, CS *&_r) { (++_p, --*g_pp, *_p) = fg_Move(*_p); (++_p, --*_pp, *_p) = fg_Move(*_p); (++_p, --_r, *_p) = fg_Move(*_p); } // W W W
+// CHECK-MESSAGES: :[[@LINE-1]]:62: warning: the target is moved into itself
+// CHECK-MESSAGES: :[[@LINE-2]]:98: warning: the target is moved into itself
+// CHECK-MESSAGES: :[[@LINE-3]]:132: warning: the target is moved into itself
+void w34(int _i, int &_r) { CS x[4]; (++_i, --*g_pi, x[_i]) = fg_Move(x[_i]); (++_i, --_r, x[_i]) = fg_Move(x[_i]); (++_i, fg_SetI(&_i), x[_i]) = fg_Move(x[_i]); } // W W W
+// CHECK-MESSAGES: :[[@LINE-1]]:63: warning: the target is moved into itself
+// CHECK-MESSAGES: :[[@LINE-2]]:101: warning: the target is moved into itself
+// CHECK-MESSAGES: :[[@LINE-3]]:147: warning: the target is moved into itself
+void w35(CR &_a, CR &_b) { (++_a.m_pS, --_b.m_pS, *_a.m_pS) = fg_Move(*_a.m_pS); (++_a.m_pS, --_b.m_pNext, *_a.m_pS) = fg_Move(*_a.m_pS); } // W, and right, reported on purpose
+// CHECK-MESSAGES: :[[@LINE-1]]:63: warning: the target is moved into itself
+// CHECK-MESSAGES: :[[@LINE-2]]:120: warning: the target is moved into itself
+void w36(CSp _p) { (g_sp = _p, *g_pSp = CSp(), _p) = fg_Move(_p->m_pShared); } void w37(CSp _p) { (g_sp = _p, fg_Any(), _p) = fg_Move(_p->m_pShared); } // W W what keeps it can be dropped
+// CHECK-MESSAGES: :[[@LINE-1]]:54: warning: the source of this move is in what the target owns
+// CHECK-MESSAGES: :[[@LINE-2]]:127: warning: the source of this move is in what the target owns
+void w38(CSp &_r) { (g_sp = _r, _r) = fg_Move(_r->m_pShared); } void w39(CUp _p) { (fg_Take(_p), _p) = fg_Move(_p->m_pNext); } // W W it can be g_sp itself; it needn't be taken
+// CHECK-MESSAGES: :[[@LINE-1]]:39: warning: the source of this move is in what the target owns
+// CHECK-MESSAGES: :[[@LINE-2]]:104: warning: the source of this move is in what the target owns
+void w40(int _i, int _n) { CS x[4]; (++_i, --_n, fg_Any(), x[_i]) = fg_Move(x[_i]); } // right, reported on purpose
+// CHECK-MESSAGES: :[[@LINE-1]]:69: warning: the target is moved into itself
+
+// The seven forms that the last attempt lost.
+union CPu { CS *m_p; CS *m_q; }; struct CBack { void f_Back() const; }; struct CTick { CTick(); }; struct CSink { CSink &operator = (CUp &&); }; extern CS *g_pS; extern CBack g_Back; extern CSink g_Sink;
+void x01(unsigned char _i) { CS x[256]; (_i += 256, x[_i]) = fg_Move(x[_i]); } // W the index wraps
+// CHECK-MESSAGES: :[[@LINE-1]]:62: warning: the target is moved into itself
+void x02(CPu _u) { (++_u.m_p, --_u.m_q, *_u.m_p) = fg_Move(*_u.m_p); } // W two members of a union
+// CHECK-MESSAGES: :[[@LINE-1]]:52: warning: the target is moved into itself
+void x03() { (++g_pS, g_Back.f_Back(), *g_pS) = fg_Move(*g_pS); (++g_pS, CTick(), *g_pS) = fg_Move(*g_pS); (++g_pS, new CTick, *g_pS) = fg_Move(*g_pS); } // W W W a const member function, a constructor, `new`
+// CHECK-MESSAGES: :[[@LINE-1]]:49: warning: the target is moved into itself
+// CHECK-MESSAGES: :[[@LINE-2]]:92: warning: the target is moved into itself
+// CHECK-MESSAGES: :[[@LINE-3]]:137: warning: the target is moved into itself
+void x04(CS *_p) { (++_p, __atomic_fetch_sub(&_p, sizeof(CS), 5), *_p) = fg_Move(*_p); } // W an atomic builtin
+// CHECK-MESSAGES: :[[@LINE-1]]:74: warning: the target is moved into itself
+void x05(int _i, unsigned *_pu) { CS x[4]; (++_i, --*_pu, x[_i]) = fg_Move(x[_i]); } // W by a pointer to another type
+// CHECK-MESSAGES: :[[@LINE-1]]:68: warning: the target is moved into itself
+void x06(CS *_p) { auto fBack = [&] { --_p; }; auto f = [&] { (++_p, fBack(), *_p) = fg_Move(*_p); }; f(); } // W a closure in a closure
+// CHECK-MESSAGES: :[[@LINE-1]]:86: warning: the target is moved into itself
+void x07(CUp _p) { (g_Sink = fg_Move(_p), _p) = fg_Move(_p->m_pNext); } // W where what takes it is no owner
+// CHECK-MESSAGES: :[[@LINE-1]]:49: warning: the source of this move is in what the target owns
