@@ -569,7 +569,8 @@ static void calledBy(const Expr *E, const CCastTo *Cast, ASTContext &Context,
       CCalled Given;
       for (unsigned i = 0; i < Callee->getNumParams() && i < Call->getNumArgs();
            ++i)
-        if (resultDesignatesParameter(Callee, i) ||
+        if ((resultDesignatesParameter(Callee, i) &&
+             !returnsPartOrStatic(Callee)) ||
             (Call->getNumArgs() == 1 &&
              isMoveOrForwardFunction(identifierTextOf(Callee))))
           calledBy(Call->getArg(i), Cast, Context, Given);

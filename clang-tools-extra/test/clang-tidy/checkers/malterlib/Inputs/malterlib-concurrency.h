@@ -58,11 +58,14 @@
 #if defined(MAL_UNANNOTATED) || defined(MAL250_ANNOTATIONS_OFF)
 #define DMibReturnsPart(...)
 #define DMibReturnsReachable()
+#define DMibReturnsPartOrStatic()
 #else
 #define DMibReturnsPart(...) [[clang::annotate("malterlib-returns-part", #__VA_ARGS__)]]
 // What the function returns is reachable from what was given (through any members, raw pointers and references
 // included): for lifetime only, never a part.
 #define DMibReturnsReachable() [[clang::annotate("malterlib-returns-reachable")]]
+// What the function returns is what was given, a part of it, or an object with static storage: for lifetime only.
+#define DMibReturnsPartOrStatic() [[clang::annotate("malterlib-returns-part-or-static")]]
 #endif
 #define DMibKeepsThis [[clang::annotate("malterlib-keeps-this")]]
 #define DMibDistinct [[clang::annotate("malterlib-distinct")]]

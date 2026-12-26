@@ -54,8 +54,7 @@ template <typename T> T *fg_Generic(DMibReturnsPart() T *_p) { return _p; } // C
 // Otherwise: reported at the return.
 int *fg_Global(DMibReturnsPart() CPart *_pPart) { return &g_Shared; } // W
 // CHECK-MESSAGES: :[[@LINE-1]]:58: warning: 'fg_Global' is declared to return a part of what it is given (D{{.*}}
-int *fg_Mutable(DMibReturnsPart() CPart const *_pPart) { return &_pPart->m_Cache; } // W a mutable member isn't part of it
-// CHECK-MESSAGES: :[[@LINE-1]]:65: warning: 'fg_Mutable' is declared to return a part of what it is given ({{.*}}
+int *fg_Mutable(DMibReturnsPart() CPart const *_pPart) { return &_pPart->m_Cache; } // C (R407 (e)) a mutable member ends with it
 int *fg_ThroughReference(DMibReturnsPart() CPart *_pPart) { return &_pPart->m_rOther; } // W what a reference member refers to
 // CHECK-MESSAGES: :[[@LINE-1]]:68: warning: 'fg_ThroughReference' is declared to return a part of what it i{{.*}}
 int *fg_ThroughPointer(DMibReturnsPart() CPart *_pPart) { return _pPart->m_pOther; } // W what a pointer member points to

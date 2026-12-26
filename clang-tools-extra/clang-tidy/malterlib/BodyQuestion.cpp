@@ -55,7 +55,7 @@ CBodyQuestion constParameterQuestion(const FunctionDecl *Function,
                              EBodyWay::ThisObject, EBodyWay::OtherObject,
                              EBodyWay::Static,     EBodyWay::Thrown};
   else if (returnedAsDeclared(Function, Parameter))
-    Question.Allowed.Ways = {EBodyWay::Result};
+    Question.Allowed.Ways = {EBodyWay::Result, EBodyWay::ResultObject};
   return Question;
 }
 

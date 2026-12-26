@@ -361,7 +361,7 @@ private:
   bool givesValue(const CXXMethodDecl *Method, const Expr *On) const {
     const auto *Of =
         dyn_cast<ClassTemplateSpecializationDecl>(Method->getParent());
-    if (returnsReachable(Method) ||
+    if (returnsReachable(Method) || returnsPartOrStatic(Method) ||
         (Of && llvm::any_of(Of->getTemplateArgs().asArray(),
                             [](const TemplateArgument &Each) {
                               return Each.getKind() == TemplateArgument::Type &&

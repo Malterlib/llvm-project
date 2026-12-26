@@ -2286,7 +2286,8 @@ bool ownerAccessorGivesElement(const CallExpr *Call,
        !Method->getParent()->hasAttr<FinalAttr>()))
     return false;
   const QualType Result = Method->getReturnType();
-  if (!isEntryOfOwnerType(Result, Owner, Context))
+  // (One that can give an object with static storage instead gives no element.)
+  if (!isEntryOfOwnerType(Result, Owner, Context) || returnsPartOrStatic(Method))
     return false;
   if (!CheckArguments)
     return true;

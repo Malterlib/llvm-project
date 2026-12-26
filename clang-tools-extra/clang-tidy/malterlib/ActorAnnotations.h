@@ -132,6 +132,13 @@ inline constexpr llvm::StringLiteral AnnotationReturnsPart =
 /// (no rule's part reads it).
 inline constexpr llvm::StringLiteral AnnotationReturnsReachable =
     "malterlib-returns-reachable";
+/// On a parameter, or on a member function for the object it is called on:
+/// what the function returns is that argument, a part of it by containment, or
+/// an object with static storage (`DMibReturnsPartOrStatic()`): for lifetime
+/// only, as it can be an object that isn't the argument's (no rule's part reads
+/// it).
+inline constexpr llvm::StringLiteral AnnotationReturnsPartOrStatic =
+    "malterlib-returns-part-or-static";
 /// On a parameter: the function gives back what that argument designates
 /// (`DMibForwardsArgument`).
 inline constexpr llvm::StringLiteral AnnotationForwardsArgument =
@@ -713,16 +720,27 @@ bool resultReachableFromParameter(const FunctionDecl *Function,
                                   unsigned iParameter);
 /// Whether \p Function is `DMibReturnsReachable()` on itself or a parameter.
 bool returnsReachable(const FunctionDecl *Function);
+/// Whether \p Function is declared `DMibReturnsPartOrStatic()`, on itself or on
+/// a parameter: each result is a part of a source declared so, or of one declared
+/// `DMibReturnsPart()` beside it (which is read as declared so too: the result can
+/// be none of that source either), or has static storage. Never returnsPart.
+bool returnsPartOrStatic(const FunctionDecl *Function);
+/// Whether the object that \p Function, a non-static member function, is called
+/// on is such a source.
+bool returnsPartOrStaticOfObject(const FunctionDecl *Function);
+/// Whether the parameter \p iParameter of \p Function is such a source.
+bool returnsPartOrStaticOfParameter(const FunctionDecl *Function,
+                                    unsigned iParameter);
 /// The kept rule's result designation (KeptConstParameters), for lifetime:
 /// whether what \p Function returns designates the argument of its
-/// parameter \p iParameter (resultRefersToParameter, or
-/// resultReachableFromParameter).
+/// parameter \p iParameter (resultRefersToParameter,
+/// resultReachableFromParameter or returnsPartOrStaticOfParameter).
 bool resultDesignatesParameter(const FunctionDecl *Function,
                                unsigned iParameter);
 /// The same of \p Parameter itself (keepsArgument).
 bool resultDesignatesParameter(const ParmVarDecl *Parameter);
-/// The same of the object it is called on (returnsPartOfObject, or
-/// returnsReachableOfObject).
+/// The same of the object it is called on (returnsPartOfObject,
+/// returnsReachableOfObject or returnsPartOrStaticOfObject).
 bool resultDesignatesObject(const FunctionDecl *Function);
 
 /// The function whose code runs for \p Function (round 347): of a

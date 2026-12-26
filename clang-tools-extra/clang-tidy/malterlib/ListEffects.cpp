@@ -865,6 +865,10 @@ static bool namedOwnerAccess(const CXXMethodDecl *Method) {
                       return namesMemberFunction(Method, Entry);
                     }))
     return false;
+  // (Not one that can give an object with static storage instead of what it
+  // owns.)
+  if (returnsPartOrStatic(Method))
+    return false;
   const QualType Result = Method->getReturnType();
   return Result->isReferenceType() || Result->isPointerType();
 }

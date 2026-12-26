@@ -78,8 +78,7 @@ CPart *fg_P_Root11(DMibReturnsPart() CPart *_p, CPart *_q) { return _p ? _p : _q
 // a part by containment: a member
 int *fg_P_Member1(DMibReturnsPart() CPart *_p) { return &_p->m_Value; } // T:C
 int &fg_P_Member2(DMibReturnsPart() CPart &_r) { return _r.m_Inner.m_Value; } // T:C nested
-int *fg_P_Member3(DMibReturnsPart() CPart *_p) { return &_p->m_Cache; } // T:W mutable
-// CHECK-MESSAGES-NEW: :[[@LINE-1]]:57: warning: 'fg_P_Member3' is declared to return a part of what it is given (DMibReturnsPart), but what it retur{{.*}}
+int *fg_P_Member3(DMibReturnsPart() CPart *_p) { return &_p->m_Cache; } // T:C (R407 (e)) mutable: it ends with the object
 int *fg_P_Member4(DMibReturnsPart() CPart *_p) { return &_p->m_rOther; } // T:W a reference member's referent
 // CHECK-MESSAGES-NEW: :[[@LINE-1]]:57: warning: 'fg_P_Member4' is declared to return a part of what it is given (DMibReturnsPart), but what it retur{{.*}}
 int *fg_P_Member5(DMibReturnsPart() CPart *_p) { return _p->m_pOther; } // T:W a pointer member's value (what a slot points to)
@@ -230,8 +229,7 @@ struct CObj
 // CHECK-MESSAGES-NEW: :[[@LINE-1]]:42: warning: 'f_O7' is declared to return a part of what it is given (DMibReturnsPart), but what it returns here {{.*}}
 	DMibReturnsPart() int *f_O8() { return m_pOther; } // T:W a pointer member's value
 // CHECK-MESSAGES-NEW: :[[@LINE-1]]:41: warning: 'f_O8' is declared to return a part of what it is given (DMibReturnsPart), but what it returns here {{.*}}
-	DMibReturnsPart() int *f_O9() { return &m_Cache; } // T:W mutable
-// CHECK-MESSAGES-NEW: :[[@LINE-1]]:41: warning: 'f_O9' is declared to return a part of what it is given (DMibReturnsPart), but what it returns here {{.*}}
+	DMibReturnsPart() int *f_O9() { return &m_Cache; } // T:C (R407 (e)) mutable
 	DMibReturnsPart() int *f_O10(int _i) { return &m_Array[_i]; } // T:C
 	DMibReturnsPart() int &f_O11() { return m_Values[0]; } // T:C an owned element
 	DMibReturnsPart() int *f_O12() { CObj *p = this; return &p->m_Value; } // T:C a local made from this

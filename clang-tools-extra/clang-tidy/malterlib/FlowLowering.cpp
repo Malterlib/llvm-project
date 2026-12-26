@@ -12535,6 +12535,10 @@ static bool awaitGivesBack(const Expr *Made, ASTContext &Context) {
         Call ? dyn_cast_or_null<FunctionDecl>(Call->getCalleeDecl()) : nullptr;
     if (!Callee)
       break;
+    // (What can be an object with static storage instead says of none that it is
+    // awaited.)
+    if (returnsPartOrStatic(Callee))
+      return false;
     const auto *Method = dyn_cast<CXXMethodDecl>(Callee);
     if (Method && Method->getOverloadedOperator() == OO_Coawait &&
         Method->isImplicitObjectMemberFunction()) {
@@ -12569,7 +12573,8 @@ static bool awaitGivesBack(const Expr *Made, ASTContext &Context) {
   const auto *Call = dyn_cast_or_null<CXXMemberCallExpr>(Resume);
   const CXXMethodDecl *Method = Call ? Call->getMethodDecl() : nullptr;
   return Method && (Method->getReturnType()->isVoidType() ||
-                    resultDesignatesObject(Method));
+                    (resultDesignatesObject(Method) &&
+                     !returnsPartOrStatic(Method)));
 }
 
 /// The call whose result \p Lambda is given into (givenIntoResult), or null:
@@ -12605,6 +12610,7 @@ static const CallExpr *resultGivenInto(const LambdaExpr *Lambda,
             *pOnlyCopied = k - Offset < Callee->getNumParams() &&
                            !resultDesignatesParameter(Callee, k - Offset);
           return k - Offset < Callee->getNumParams() &&
+                         !returnsPartOrStatic(Callee) &&
                          (resultDesignatesParameter(Callee, k - Offset) ||
                           resultHoldsCopyOfParameter(Callee, k - Offset)) &&
                          !Callee->getReturnType()->isReferenceType() &&
@@ -12757,7 +12763,9 @@ bool givenIntoResult(const LambdaExpr *Lambda, ASTContext &Context) {
 static bool handsAwaitOn(const CallExpr *Call, const Expr *Given,
                          const ASTContext &Context) {
   const FunctionDecl *Callee = Call->getDirectCallee();
-  if (!Callee)
+  // (Awaiting what can be an object with static storage instead says nothing of
+  // what the call is given.)
+  if (!Callee || returnsPartOrStatic(Callee))
     return false;
   const auto *Method = dyn_cast<CXXMethodDecl>(Callee);
   const bool bObject = Method && Method->isImplicitObjectMemberFunction();
@@ -12845,7 +12853,8 @@ static bool awaitedResult(const Expr *Made, ASTContext &Context) {
         Access && Below && Access->getBase()->IgnoreImplicit() ==
                                Below->IgnoreImplicit() &&
         isa<CXXMethodDecl>(Access->getMemberDecl()) &&
-        resultDesignatesObject(cast<CXXMethodDecl>(Access->getMemberDecl())))
+        resultDesignatesObject(cast<CXXMethodDecl>(Access->getMemberDecl())) &&
+        !returnsPartOrStatic(cast<CXXMethodDecl>(Access->getMemberDecl())))
       continue;
     if (const auto *Member = dyn_cast_or_null<CXXMemberCallExpr>(Holder);
         Member && Below && Member->getMethodDecl() &&
@@ -14041,8 +14050,8 @@ static const VarDecl *elementOfLocal(const Expr *Element) {
     }
     if (const auto *Call = dyn_cast<CXXMemberCallExpr>(Element)) {
       const CXXMethodDecl *Method = Call->getMethodDecl();
-      if (!Method ||
-          !(resultDesignatesObject(Method) || returnsReachableOfObject(Method)))
+      if (!Method || !resultDesignatesObject(Method) ||
+          returnsPartOrStatic(Method))
         return nullptr;
       Element = Call->getImplicitObjectArgument();
       bElement = true;

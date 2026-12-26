@@ -463,7 +463,8 @@ one a specialization of ``std::coroutine_traits`` is declared for, partial ones
 included, as Malterlib's ``TCAsyncGenerator`` and ``TCWrapped``; not a
 reference to one) may be a coroutine, and nothing is credited of it that says
 what its result is or what it does with an argument before it returns: the
-result annotations above, ``DMibReturnsReachable``, ``DMibFreshStorage``,
+result annotations above, ``DMibReturnsReachable``, ``DMibReturnsPartOrStatic``,
+``DMibFreshStorage``,
 ``DMibNotGivenBack``, ``DMibAdvancesWithin``, ``DMibResultHoldsCopyOfArgument``,
 ``DMibRunsGivenFunctionInPlace`` and ``DMibRunsHeldFunctionsInPlace``. Each of
 them on such a function is reported where it is written, by the check that
@@ -971,8 +972,10 @@ part of it. Each ``return`` of a function
 declared so must give, by these lines only: null;
 the parameter declared so (a pointer one never pointed elsewhere in the body),
 ``*this`` (also the explicit object parameter), or of the member form
-``this->Member``; a part of one by containment: a by-value member that isn't
-``mutable`` or a reference, an element of a built-in array, ``_p[i]`` of a
+``this->Member``; a part of one by containment: a by-value member that isn't a
+reference (a ``mutable`` one too, which ends with the object as any other; not what
+a pointer in it points to, nor what a function of a class that holds a pointer gives
+of it: that can be another's), an element of a built-in array, ``_p[i]`` of a
 pointer as ``*(_p + i)``, an entry an accessor of a declared owner gives
 (recognised by its declared result, given nothing it can give back, by the
 credit side's test as in B), the loop variable of a range-for over
@@ -982,7 +985,11 @@ buffer kind of OwnerTypes laid out on the heap, NodeStableContainers and
 FixedArrayTypes), what a callee declared ``DMibReturnsPart`` gives given such
 parts, a pointer stepped by a number; a tracked local each of whose reaching
 values is one of those, also stepped by ``++``, ``--`` or ``+=``, both arms of
-a conditional, the conversions above; a copy or a move is looked through only
+a conditional, the conversions above, and the object that is made in a buffer of
+bytes: a pointer or reference to an array of ``unsigned char`` or ``std::byte``, to
+what a pointer declared to point to those points to, or to what an owner of them owns,
+converted to one to another type, not after a step by a number nor before one; no other
+object is read as one of an unrelated type; a copy or a move is looked through only
 of an iterator or a handle, never of an owner, a new object; the root
 parameter itself, an iterator or a handle by value or by reference to const
 that the body neither changes nor gives where it can be, returned as it is or
@@ -991,7 +998,15 @@ result (the result object itself, or a temporary copied or moved into it)
 whose constructor keeps, by its parameters declared ``DMibKeepsArgument``,
 only such parts or views, what has static storage, or the parameter declared
 so taken by value (unchanged in the body, copied or moved into it), at least
-one; or a copy or move of that by-value parameter itself (a new node that
+one; an aggregate whose members are such, beside the name of a function or a member
+(what a call holds beside its object, its arguments, needs the word on those
+parameters too, which are taken by reference: one by value ends with the call), where a
+member that is made by a written constructor is such by what that is declared to keep, one
+of the standard library by what it is given, and an aggregate with a member that has a
+written copy or move constructor isn't followed through a copy; a
+closure given to a parameter declared so of a function that puts it into its result,
+whose captures are such, whatever an aggregate made in a capture holds too; or a copy or
+move of that by-value parameter itself (a new node that
 refers to ``*this``: ``return TCOp<...>(*this, _Other);`` with ``_Other``
 declared so too). Several roots may be declared (parameters and the object):
 each ``return`` gives a part or view of one of them, and the caller's result
@@ -1037,6 +1052,47 @@ that isn't a pointer, a reference, a view or an iterator, on a function whose
 result can't refer to anything or is a declared owner by value, or, for the object, on what isn't a
 non-static member function, is reported at the declaration, and an override
 must be declared as what it overrides.
+
+What has static storage is no part of anything (a default where the object has none,
+``return m_pValue ? *m_pValue : gc_Empty;``): the function is declared
+``DMibReturnsPartOrStatic()``.
+
+Reported though the word is true (known): what a function of a ``mutable`` member gives,
+where its class holds a pointer or a reference (an entry of a ``mutable`` container, a
+cached value of a ``mutable`` helper that refers to something else); a result made by a
+constructor that keeps nothing (``return CAwaiter();``) beside others; one element after
+another of objects made in a buffer of bytes (``((T *)m_Bytes)[i]``); a closure captured by
+another; a class captured by value that holds a pointer.
+
+**DMibReturnsPartOrStatic()**
+(``[[clang::annotate("malterlib-returns-part-or-static")]]``; on a parameter, or on a
+non-static member function for the object it is called on): what the function returns is
+that argument or object, a part of it by containment, or an object with static storage.
+Each ``return`` is held to it: null, a part by the rules of ``DMibReturnsPart()``, or
+what has static storage: a variable that isn't a thread's, a static local, a string
+literal, a member, base or element that is in one by value, what is declared
+``DMibStaticStorage``, and what a function declared to give a part gives of one that
+holds everything it has by value, or of one it gives itself (``m_Value.f_Get(s_Default)``).
+Not an entry of a container with static storage, which ends when that changes, nor what a
+pointer or a reference with static storage leads to. What a function declared
+``DMibReturnsPartOrStatic()`` gives of such a source is one or the other too.
+
+For who calls it the word says ONLY how long the result lives: no longer than what the
+source is given has to be taken to. With :option:`KeptConstParameters` the result
+designates that as a ``DMibReturnsPart()`` result does; returned it needs the caller's own
+declaration, ``DMibReturnsPartOrStatic()`` or ``DMibReturnsReachable()``. It is no part of
+the source for any other rule, as it can be an object of nobody's or one that is const: a
+phase function gets no authority over its entries, a ``DMibReturnsPart()`` function that
+returns it is reported, :doc:`malterlib-cast-away-const <cast-away-const>` judges a const
+taken away from it as from a function that declares nothing, an owner's accessor declared
+so gives no element of it, and awaiting it says nothing of a future that the function was
+given. On a function with one source declared so, every source declared
+``DMibReturnsPart()`` is read as declared so too: each result can be none of it. The
+misuses are those of ``DMibReturnsPart()``: on a variable, a member, a function called on no
+object, a closure's call operator, a parameter by value that can't refer to anything, a
+result that can't, a function with no body of its own, only on a later declaration, beside
+``DMibNotGivenBack``, on a function that may be a coroutine, and an override declared
+otherwise than what it overrides.
 
 **DMibReturnsReachable()** (``[[clang::annotate("malterlib-returns-reachable")]]``;
 on a parameter, or on a non-static member function for the object it is
@@ -1155,7 +1211,8 @@ a local a closure only reads is its own.
 ``const`` on a member function says of the object it is called on what a parameter to
 const says of its argument (:option:`KeptConstParameters`), and the function's own body
 is held to it: neither the object's address nor that of a part of it is kept beyond the
-call, or given back but by a result that is declared so, ``DMibReturnsPart()``, or
+call, or given back but by a result that is declared so, ``DMibReturnsPart()``,
+``DMibReturnsPartOrStatic()`` where it can have static storage instead, or
 ``DMibReturnsReachable()`` where it is of what the object leads to. The object can hold
 its own address by a store into a member that is written as one, by value all the way
 (``m_Holder.m_pOwner = this``). Given to a member that keeps it
@@ -2547,8 +2604,8 @@ rules of the checks analyse such a function as they do without this rule.
    or a block, names no function, and a type carries no such declaration: its
    result designates nothing it was given. So a function whose declaration
    carries what its callers rely on (``DMibReturnsPart()``,
-   ``DMibReturnsReachable()``, ``DMibForwardsArgument``, ``DMibKeepsArgument``,
-   ``DMibKeepsGivenFunction`` and the ``DMibRunsGivenFunction`` family, on it or
+   ``DMibReturnsReachable()``, ``DMibReturnsPartOrStatic()``,
+   ``DMibForwardsArgument``, ``DMibKeepsArgument``, ``DMibKeepsGivenFunction`` and the ``DMibRunsGivenFunction`` family, on it or
    on a parameter) loses it when converted to a plain function pointer or a
    pointer to member function, or bound to a type-erased callable, and that is
    reported at the conversion as every lost annotation is, unless the

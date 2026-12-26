@@ -139,7 +139,8 @@ static bool misplacedKind(const Decl *D, StringRef Kind) {
   if (Kind == AnnotationSetInConstructor)
     return Parameter || Variable || Function;
   if (Kind == AnnotationReturnsPart || Kind == AnnotationKeepsGivenFunction ||
-      Kind == AnnotationReturnsReachable)
+      Kind == AnnotationReturnsReachable ||
+      Kind == AnnotationReturnsPartOrStatic)
     return Variable || Field;
   if (Kind == AnnotationNotGivenBack || Kind == AnnotationAdvancesWithin ||
       Kind == AnnotationResultHoldsCopyOfArgument ||
@@ -250,7 +251,8 @@ AST_MATCHER(Expr, parenInitializesOwnActorMember) {
 namespace {
 /// The annotations of \p Function, on it or on a parameter, that its callers
 /// rely on (D26): what a call gives back of what it is given (DMibReturnsPart,
-/// DMibReturnsReachable, DMibForwardsArgument), what it keeps
+/// DMibReturnsReachable, DMibReturnsPartOrStatic, DMibForwardsArgument), what it
+/// keeps
 /// (DMibKeepsArgument, DMibKeepsGivenFunction) and what it does with a callable
 /// it is given (the DMibRunsGivenFunction family;
 /// DMibGivenFunctionRunsArgumentInPlace, which a call verifies its argument
@@ -263,6 +265,7 @@ struct CReliedOn {
 constexpr CReliedOn ReliedOn[] = {
     {AnnotationReturnsPart, "DMibReturnsPart"},
     {AnnotationReturnsReachable, "DMibReturnsReachable"},
+    {AnnotationReturnsPartOrStatic, "DMibReturnsPartOrStatic"},
     {AnnotationForwardsArgument, "DMibForwardsArgument"},
     {AnnotationResultHoldsCopyOfArgument, "DMibResultHoldsCopyOfArgument"},
     {AnnotationKeepsArgument, "DMibKeepsArgument"},
@@ -1653,6 +1656,14 @@ void ActorPhaseCheck::check(const MatchFinder::MatchResult &Result) {
            "misuse: its object is the closure, which its callers don't give, "
            "so nothing is credited; declare the parameter it is reached from "
            "instead");
+    if (const CXXMethodDecl *Operator = Lambda->getCallOperator();
+        Operator && declaresAnnotation(Operator, AnnotationReturnsPartOrStatic))
+      diag(Lambda->getBeginLoc(),
+           "a lambda is declared to return a part of the object it is called on, "
+           "or an object with static storage (DMibReturnsPartOrStatic), which on "
+           "a lambda is a misuse: its object is the closure, which its callers "
+           "don't give, so nothing is credited; declare the parameter whose part "
+           "it returns instead");
     if (annotatedLambda(Lambda, AnnotationAdvancesWithin))
       diag(Lambda->getBeginLoc(),
            "a parameter of a lambda is declared DMibAdvancesWithin, which on "
@@ -1894,6 +1905,7 @@ void ActorPhaseCheck::check(const MatchFinder::MatchResult &Result) {
       Function && Function->isTemplated())
     for (const auto &[Kind, Name] :
          {std::pair{AnnotationReturnsPart, "DMibReturnsPart"},
+          std::pair{AnnotationReturnsPartOrStatic, "DMibReturnsPartOrStatic"},
           std::pair{AnnotationStaticStorage, "DMibStaticStorage"},
           std::pair{AnnotationActorEntriesOf, "DMibActorEntriesOf"}})
       if (bodilessMisuse(Function, Kind))
@@ -1960,6 +1972,20 @@ void ActorPhaseCheck::check(const MatchFinder::MatchResult &Result) {
              "%0 isn't declared to return a part of what it is given "
              "(DMibReturnsPart) as %1, which it overrides, is; declare them "
              "the same")
+            << Override << Overridden;
+      Same = returnsPartOrStaticOfObject(Override) ==
+             returnsPartOrStaticOfObject(Overridden);
+      for (unsigned iParameter = 0;
+           Same && iParameter < Override->getNumParams() &&
+           iParameter < Overridden->getNumParams();
+           ++iParameter)
+        Same = returnsPartOrStaticOfParameter(Override, iParameter) ==
+               returnsPartOrStaticOfParameter(Overridden, iParameter);
+      if (!Same)
+        diag(Override->getLocation(),
+             "%0 isn't declared to return a part of what it is given, or an "
+             "object with static storage (DMibReturnsPartOrStatic), as %1, which "
+             "it overrides, is; declare them the same")
             << Override << Overridden;
     }
     // DMibNotCoroutine too, as a virtual call is credited by the function it
@@ -2100,6 +2126,7 @@ void ActorPhaseCheck::check(const MatchFinder::MatchResult &Result) {
   auto ReportBodiless = [&](const FunctionDecl *Function) {
     for (const auto &[Kind, Name] :
          {std::pair{AnnotationReturnsPart, "DMibReturnsPart"},
+          std::pair{AnnotationReturnsPartOrStatic, "DMibReturnsPartOrStatic"},
           std::pair{AnnotationStaticStorage, "DMibStaticStorage"},
           std::pair{AnnotationActorEntriesOf, "DMibActorEntriesOf"}})
       if (bodilessMisuse(Function, Kind))
@@ -2217,6 +2244,7 @@ void ActorPhaseCheck::check(const MatchFinder::MatchResult &Result) {
       const bool Ours = llvm::is_contained(
           {AnnotationSetInConstructor, AnnotationActorEntriesOf,
            AnnotationStaticStorage, AnnotationReturnsPart,
+           AnnotationReturnsPartOrStatic,
            AnnotationReturnsThreadLocal, AnnotationReturnsGivenThreadLocal,
            AnnotationKeepsGivenFunction, AnnotationIntrusiveLink,
            AnnotationIntrusiveCollection},
@@ -2299,9 +2327,13 @@ void ActorPhaseCheck::check(const MatchFinder::MatchResult &Result) {
            {std::tuple{AnnotationReturnsPart, "DMibReturnsPart", 46},
             std::tuple{AnnotationActorEntriesOf, "DMibActorEntriesOf", 47},
             std::tuple{AnnotationReturnsReachable, "DMibReturnsReachable", 48},
+            std::tuple{AnnotationReturnsPartOrStatic, "DMibReturnsPartOrStatic",
+                       70},
             std::tuple{AnnotationFreshStorage, "DMibFreshStorage", 49}})
         if (const NamedDecl *At = writtenAt(Function, std::nullopt, Kind);
-            At && !(NoPart && Kind == AnnotationReturnsPart) &&
+            At &&
+            !(NoPart && (Kind == AnnotationReturnsPart ||
+                         Kind == AnnotationReturnsPartOrStatic)) &&
             Once(Written, Number))
           diag(At->getLocation(),
                "%0 is declared %1, but what it returns is a type with a "
@@ -2359,6 +2391,34 @@ void ActorPhaseCheck::check(const MatchFinder::MatchResult &Result) {
            "declared, so the calls that see only that declaration don't know "
            "it; declare it so there")
           << Function;
+    // DMibReturnsPartOrStatic(), by the same rules.
+    if (statedOnlyLater(Function, AnnotationReturnsPartOrStatic) ||
+        parameterStatedOnlyLater(Function, AnnotationReturnsPartOrStatic))
+      diag(Function->getLocation(),
+           "%0 or one of its parameters is declared to return a part of what it "
+           "is given, or an object with static storage "
+           "(DMibReturnsPartOrStatic), here, but not where %0 is first declared, "
+           "so the calls that see only that declaration don't know it; declare "
+           "it so there")
+          << Function;
+    if (!isLambdaFunction(Function) && (!Coroutine || NoPart) &&
+        writtenAnnotation(Written, AnnotationReturnsPartOrStatic)) {
+      if (!Method || Method->isStatic()) {
+        if (Once(Written, 71))
+          diag(Written->getLocation(),
+               "%0 is declared to return a part of the object it is called on, or "
+               "an object with static storage (DMibReturnsPartOrStatic), but it "
+               "is called on no object; declare the parameter whose part it "
+               "returns so instead")
+              << Written;
+      } else if (!resultCanBePart(Function) && Once(Written, 72))
+        diag(Written->getLocation(),
+             "%0 is declared to return a part of what it is given, or an object "
+             "with static storage (DMibReturnsPartOrStatic), but it returns %1, "
+             "%select{which can't refer to anything|an owner by value, a new "
+             "object and neither}2")
+            << Written << Function->getReturnType() << ownerResult(Function);
+    }
     // DMibReturnsReachable() on a function names the object it is called
     // on: only of a non-static member function.
     if (!isLambdaFunction(Function) &&
@@ -2541,6 +2601,8 @@ void ActorPhaseCheck::check(const MatchFinder::MatchResult &Result) {
            {std::tuple{AnnotationReturnsPart, "DMibReturnsPart", 50},
             std::tuple{AnnotationNotGivenBack, "DMibNotGivenBack", 51},
             std::tuple{AnnotationReturnsReachable, "DMibReturnsReachable", 52},
+            std::tuple{AnnotationReturnsPartOrStatic, "DMibReturnsPartOrStatic",
+                       73},
             std::tuple{AnnotationAdvancesWithin, "DMibAdvancesWithin", 53},
             std::tuple{AnnotationResultHoldsCopyOfArgument,
                        "DMibResultHoldsCopyOfArgument", 54}})
@@ -2548,8 +2610,11 @@ void ActorPhaseCheck::check(const MatchFinder::MatchResult &Result) {
         // the result can't be or hold is that misuse, below.)
         if (const NamedDecl *At = writtenAt(Function, Index, Kind);
             At &&
-            (!isLambdaFunction(Function) || Kind == AnnotationReturnsPart) &&
-            !(Kind == AnnotationReturnsPart && !resultCanBePart(Function)) &&
+            (!isLambdaFunction(Function) || Kind == AnnotationReturnsPart ||
+             Kind == AnnotationReturnsPartOrStatic) &&
+            !((Kind == AnnotationReturnsPart ||
+               Kind == AnnotationReturnsPartOrStatic) &&
+              !resultCanBePart(Function)) &&
             !(Kind == AnnotationResultHoldsCopyOfArgument &&
               !canReferBack(Function->getReturnType(), Context)) &&
             Once(WrittenParameter, Number))
@@ -2661,6 +2726,55 @@ void ActorPhaseCheck::check(const MatchFinder::MatchResult &Result) {
               << ownerResult(Function);
       }
     }
+  // DMibReturnsPartOrStatic() on a parameter, by the same rules.
+  if (const auto *Parameter =
+          Result.Nodes.getNodeAs<ParmVarDecl>("annotatedParameter");
+      Parameter && writtenAnnotation(Parameter, AnnotationReturnsPartOrStatic))
+    if (const auto *Function =
+            dyn_cast<FunctionDecl>(Parameter->getDeclContext());
+        Function && !(uncreditedAsCoroutine(Function) &&
+                      resultCanBePart(Function))) {
+      const FunctionDecl *Written = Function->getTemplateInstantiationPattern();
+      const unsigned Index = Parameter->getFunctionScopeIndex();
+      const ParmVarDecl *WrittenParameter =
+          Written && Index < Written->getNumParams()
+              ? Written->getParamDecl(Index)
+              : Parameter;
+      const QualType Type = Parameter->getType();
+      const QualType WrittenType = WrittenParameter->getType();
+      const bool bReferable = Type->isPointerType() || Type->isReferenceType();
+      // (Of a parameter by value of a template's own type nothing is told, in no
+      // instantiation, as above.)
+      if (Written && WrittenType->isDependentType() &&
+          !WrittenType->isPointerType() && !WrittenType->isReferenceType())
+        return;
+      const FunctionDecl *Named = Written ? Written : Function;
+      if (!Written &&
+          parameterStatedOnlyLater(Function, AnnotationReturnsPartOrStatic))
+        diag(Function->getLocation(),
+             "%0 or one of its parameters is declared to return a part of what it "
+             "is given, or an object with static storage "
+             "(DMibReturnsPartOrStatic), here, but not where %0 is first "
+             "declared, so the calls that see only that declaration don't know "
+             "it; declare it so there")
+            << Function;
+      if (!bReferable && !Type->isDependentType() && !canReferBack(Type, Context)) {
+        if (Once(WrittenParameter, 74))
+          diag(WrittenParameter->getLocation(),
+               "%0 is declared to be what %1 returns a part of, or an object with "
+               "static storage (DMibReturnsPartOrStatic), but it is %2 by value, "
+               "which what is returned can't be part of; take it by pointer or "
+               "reference")
+              << WrittenParameter << Named << Type;
+      } else if (!resultCanBePart(Function) && Once(WrittenParameter, 75))
+        diag(WrittenParameter->getLocation(),
+             "%0 is declared to be what %1 returns a part of, or an object with "
+             "static storage (DMibReturnsPartOrStatic), but %1 returns %2, "
+             "%select{which can't refer to anything|an owner by value, a new "
+             "object and neither}3")
+            << WrittenParameter << Named << Function->getReturnType()
+            << ownerResult(Function);
+    }
   // DMibNotGivenBack on a parameter (CONTRACTS.md §4, §2.3 "Usability on
   // real actors"): of a coroutine; together with DMibReturnsPart; stated on
   // a later declaration alone. Decided on what clang made, reported once at
@@ -2691,6 +2805,13 @@ void ActorPhaseCheck::check(const MatchFinder::MatchResult &Result) {
              "%0 is declared both to be what %1 returns a part of "
              "(DMibReturnsPart) and not to be given back (DMibNotGivenBack), "
              "which is a misuse: neither is credited")
+            << WrittenParameter << (Written ? Written : Function);
+      if (writtenAnnotation(Parameter, AnnotationReturnsPartOrStatic) &&
+          Once(WrittenParameter, 76))
+        diag(WrittenParameter->getLocation(),
+             "%0 is declared both to be what %1 returns a part of, or an object "
+             "with static storage (DMibReturnsPartOrStatic), and not to be given "
+             "back (DMibNotGivenBack), which is a misuse: neither is credited")
             << WrittenParameter << (Written ? Written : Function);
       if (!Written && parameterStatedOnlyLater(Function, AnnotationNotGivenBack))
         diag(Function->getLocation(),
@@ -3347,19 +3468,34 @@ void ActorPhaseCheck::reportVerificationAt(const CVerifyFinding &Finding,
   }
   case EVerifyFinding::NotPart: {
     const auto *Function = cast<FunctionDecl>(Declared);
-    // (Of DMibReturnsReachable(), alone or beside DMibReturnsPart().)
+    // (Of DMibReturnsReachable(), alone or beside DMibReturnsPart() or
+    // DMibReturnsPartOrStatic().)
     if (returnsReachable(Function)) {
       diag(Loc,
            "%0 is declared to return %select{what is reachable from|a "
-           "part of, or what is reachable from,}1 what it is given "
-           "(%select{|DMibReturnsPart, }1DMibReturnsReachable), but what "
+           "part of, or what is reachable from,|a part of, or what is reachable "
+           "from,}1 what it is given (%select{|DMibReturnsPart, "
+           "|DMibReturnsPartOrStatic, }1DMibReturnsReachable), but what "
            "it returns here may not be; "
            "return only null, %select{|a part by containment of a source "
-           "declared DMibReturnsPart(), }1what has static storage, or what "
-           "is reached through members and pointers from a source "
+           "declared DMibReturnsPart(), |a part by containment of a source "
+           "declared DMibReturnsPartOrStatic(), }1what has static storage, or "
+           "what is reached through members and pointers from a source "
            "declared DMibReturnsReachable() (a parameter, or the object "
            "it is called on)")
-          << diagnosticDecl(Function) << returnsPart(Function);
+          << diagnosticDecl(Function)
+          << (returnsPart(Function) ? 1 : returnsPartOrStatic(Function) ? 2 : 0);
+      return;
+    }
+    if (returnsPartOrStatic(Function)) {
+      diag(Loc, "%0 is declared to return a part of what it is given, or an "
+                "object with static storage (DMibReturnsPartOrStatic), but what "
+                "it returns here may be neither; return only null, what it names "
+                "(the parameter declared so, or the object it is called on), a "
+                "part of that by containment, or what has static storage: not a "
+                "thread's, an entry of a container that has it, or what a "
+                "pointer that has it points to")
+          << diagnosticDecl(Function);
       return;
     }
     diag(Loc, "%0 is declared to return a part of what it is given "

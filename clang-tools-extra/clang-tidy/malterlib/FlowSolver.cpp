@@ -2619,8 +2619,7 @@ void CFlowSolver::CImpl::call(CState &S, const FunctionDecl *Callee,
           Result.join(*Held);
         } else if (IR.bLentByDeclaration && Form == ECallForm::Call &&
                    iArgument == 0 && Offset == 1 &&
-                   (returnsPartOfObject(Callee) ||
-                    returnsReachableOfObject(Callee) || bIteratorAccess) &&
+                   (resultDesignatesObject(Callee) || bIteratorAccess) &&
                    (isDefaultViewType(
                         Context.getCanonicalTagType(Method->getParent()),
                         Context) ||

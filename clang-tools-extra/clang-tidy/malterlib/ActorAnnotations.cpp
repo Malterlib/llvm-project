@@ -555,7 +555,9 @@ bool bodilessFunction(const FunctionDecl *Function) {
 }
 
 bool verifiedOnBody(StringRef Kind, bool OnParameter) {
-  if (Kind == AnnotationReturnsPart || Kind == AnnotationKeepsGivenFunction ||
+  if (Kind == AnnotationReturnsPart ||
+      Kind == AnnotationReturnsPartOrStatic ||
+      Kind == AnnotationKeepsGivenFunction ||
       Kind == AnnotationReturnsAsyncDestroy ||
       Kind == AnnotationReadAtScopeEnd || Kind == AnnotationRunsAtScopeEnd)
     return true;
@@ -1056,6 +1058,18 @@ bool returnsPartOfObjectSlotMisuse(const FunctionDecl *Function) {
       Function);
 }
 
+/// Whether \p Function or a parameter of it is declared
+/// `DMibReturnsPartOrStatic()`, as the declaration rules count it.
+static bool statesPartOrStatic(const FunctionDecl *Function) {
+  if (statedAnnotation(Function, std::nullopt, AnnotationReturnsPartOrStatic))
+    return true;
+  for (unsigned iParameter = 0; iParameter < Function->getNumParams();
+       ++iParameter)
+    if (statedAnnotation(Function, iParameter, AnnotationReturnsPartOrStatic))
+      return true;
+  return false;
+}
+
 bool returnsPartOfParameter(const FunctionDecl *Function, unsigned iParameter) {
   // The stated fact first: whether the result is a coroutine's is the
   // costly question. Declared DMibNotGivenBack too: a misuse, neither is
@@ -1067,7 +1081,7 @@ bool returnsPartOfParameter(const FunctionDecl *Function, unsigned iParameter) {
                                        AnnotationReturnsPart) &&
          !firstDeclarationParameterFact(Function, iParameter,
                                         AnnotationNotGivenBack) &&
-         !mayBeCoroutine(Function);
+         !statesPartOrStatic(Function) && !mayBeCoroutine(Function);
 }
 
 bool replacesHeldValueDeclared(const CXXMethodDecl *Method) {
@@ -1216,6 +1230,8 @@ bool notGivenBackParameter(const FunctionDecl *Function, unsigned iParameter) {
                                        AnnotationNotGivenBack) &&
          !firstDeclarationParameterFact(Function, iParameter,
                                         AnnotationReturnsPart) &&
+         !firstDeclarationParameterFact(Function, iParameter,
+                                        AnnotationReturnsPartOrStatic) &&
          !mayBeCoroutine(Function);
 }
 
@@ -1286,7 +1302,9 @@ static const AnnotateAttr *returnsPartAnnotation(const FunctionDecl *Function) {
   // costly question.
   const AnnotateAttr *Stated =
       statedAnnotation(Function, std::nullopt, AnnotationReturnsPart);
-  return Stated && !mayBeCoroutine(Function) ? Stated : nullptr;
+  return Stated && !statesPartOrStatic(Function) && !mayBeCoroutine(Function)
+             ? Stated
+             : nullptr;
 }
 
 std::optional<StringRef> returnsPartName(const FunctionDecl *Function) {
@@ -1325,13 +1343,59 @@ const FieldDecl *returnsPartMember(const FunctionDecl *Function) {
   return Field->getCanonicalDecl();
 }
 
+bool returnsPartOrStaticOfObject(const FunctionDecl *Function) {
+  const auto *Method = dyn_cast_or_null<CXXMethodDecl>(Function);
+  if (!Method || Method->isStatic() || isLambdaFunction(Function))
+    return false;
+  return (statedAnnotation(Function, std::nullopt,
+                           AnnotationReturnsPartOrStatic) ||
+          (statedAnnotation(Function, std::nullopt, AnnotationReturnsPart) &&
+           statesPartOrStatic(Function))) &&
+         !resultThroughReferenceArgument(Function) && !mayBeCoroutine(Function);
+}
+
+bool returnsPartOrStaticOfParameter(const FunctionDecl *Function,
+                                    unsigned iParameter) {
+  // (Of a lambda's parameter too, as returnsPartOfParameter.)
+  return Function &&
+         (firstDeclarationParameterFact(Function, iParameter,
+                                        AnnotationReturnsPartOrStatic) ||
+          (firstDeclarationParameterFact(Function, iParameter,
+                                         AnnotationReturnsPart) &&
+           statesPartOrStatic(Function))) &&
+         !firstDeclarationParameterFact(Function, iParameter,
+                                        AnnotationNotGivenBack) &&
+         !mayBeCoroutine(Function);
+}
+
+bool returnsPartOrStatic(const FunctionDecl *Function) {
+  if (!Function)
+    return false;
+  if (returnsPartOrStaticOfObject(Function))
+    return true;
+  for (unsigned iParameter = 0; iParameter < Function->getNumParams();
+       ++iParameter)
+    if (returnsPartOrStaticOfParameter(Function, iParameter))
+      return true;
+  return false;
+}
+
+/// Whether \p Function itself is declared DMibReturnsPart(), or
+/// DMibReturnsPartOrStatic(), and what it returns is by its instantiation what a
+/// reference member refers to (resultThroughReferenceArgument).
+static bool partThroughReference(const FunctionDecl *Function) {
+  return (statedAnnotation(Function, std::nullopt, AnnotationReturnsPart) ||
+          statedAnnotation(Function, std::nullopt,
+                           AnnotationReturnsPartOrStatic)) &&
+         resultThroughReferenceArgument(Function);
+}
+
 bool returnsReachableOfObject(const FunctionDecl *Function) {
   const auto *Method = dyn_cast_or_null<CXXMethodDecl>(Function);
   return Method && !Method->isStatic() && !isLambdaFunction(Function) &&
          (statedAnnotation(Function, std::nullopt,
                            AnnotationReturnsReachable) ||
-          (returnsPartAnnotation(Function) &&
-           resultThroughReferenceArgument(Function))) &&
+          partThroughReference(Function)) &&
          !mayBeCoroutine(Function);
 }
 
@@ -1360,11 +1424,13 @@ bool returnsReachable(const FunctionDecl *Function) {
 bool resultDesignatesParameter(const FunctionDecl *Function,
                                unsigned iParameter) {
   return resultRefersToParameter(Function, iParameter) ||
-         resultReachableFromParameter(Function, iParameter);
+         resultReachableFromParameter(Function, iParameter) ||
+         returnsPartOrStaticOfParameter(Function, iParameter);
 }
 
 bool resultDesignatesObject(const FunctionDecl *Function) {
-  return returnsPartOfObject(Function) || returnsReachableOfObject(Function);
+  return returnsPartOfObject(Function) || returnsReachableOfObject(Function) ||
+         returnsPartOrStaticOfObject(Function);
 }
 
 bool returnsPart(const FunctionDecl *Function) {
@@ -1701,6 +1767,7 @@ bool resultDesignatesParameter(const ParmVarDecl *Parameter) {
   };
   return (Declared(AnnotationReturnsPart) ||
           Declared(AnnotationReturnsReachable) ||
+          Declared(AnnotationReturnsPartOrStatic) ||
           Declared(AnnotationForwardsArgument)) &&
          !Declared(AnnotationNotGivenBack);
 }

@@ -67,9 +67,7 @@ struct CItem
 struct CVariant
 {
 	DMibUnverified DMibReturnsPart() int &f_GetAs() { return *(int *)m_Storage; } // C
-	DMibReturnsPart() int &f_GetAsVerified() { return *(int *)m_Storage; } // W
-// CHECK-MESSAGES-KEPT: :[[@LINE-1]]:52: warning: 'f_GetAsVerified' is declared to return a part of what it is given (DMibReturnsPart), but what it returns here may not be{{.*}}
-// CHECK-MESSAGES-OFF: :[[@LINE-2]]:52: warning: 'f_GetAsVerified' is declared to return a part of what it is given (DMibReturnsPart), but what it returns here may not be{{.*}}
+	DMibReturnsPart() int &f_GetAsVerified() { return *(int *)m_Storage; } // C (R407 (c)): an object in a buffer of bytes
 	DMibReturnsPart() int &f_Value() { return f_GetAs(); } // C
 	alignas(int) unsigned char m_Storage[sizeof(int)];
 };

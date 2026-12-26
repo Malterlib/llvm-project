@@ -1837,8 +1837,8 @@ struct CHolderWalk {
     if (Entries && Entries->Kind == "adds")
       return true;
     if (i == 0 &&
-        ((Entries && Entries->Kind == "gives") || returnsPartOfObject(Method) ||
-         returnsReachableOfObject(Method)))
+        ((Entries && Entries->Kind == "gives") ||
+         resultDesignatesObject(Method)))
       return true;
     const TemplateArgument &Argument = Special->getTemplateArgs()[*Key];
     if (Argument.getKind() != TemplateArgument::Type)
@@ -2172,7 +2172,7 @@ struct CHolderWalk {
       if (const FunctionDecl *Callee = Call->getDirectCallee();
           !Operator && Callee && !Call->isGLValue() &&
           !returnsPartOfObject(Callee) && !returnsReachable(Callee) &&
-          !isa<CXXOperatorCallExpr>(Call)) {
+          !returnsPartOrStatic(Callee) && !isa<CXXOperatorCallExpr>(Call)) {
         bool bDeclared = false;
         for (unsigned i = 0; i < Callee->getNumParams(); ++i) {
           if (!resultRefersToParameter(Callee, i))
@@ -4643,7 +4643,8 @@ const VarDecl *ownerNamedBy(
     if (const auto *Call = dyn_cast<CXXMemberCallExpr>(Value)) {
       const CXXMethodDecl *Method = Call->getMethodDecl();
       const auto *Access = dyn_cast<MemberExpr>(Call->getCallee()->IgnoreParens());
-      if (!Method || !Access || !resultDesignatesObject(Method))
+      if (!Method || !Access || !resultDesignatesObject(Method) ||
+          returnsPartOrStatic(Method))
         return nullptr;
       bPlace = !Access->isArrow();
       if (!returnsPartOfObject(Method)) {
