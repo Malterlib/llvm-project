@@ -28,6 +28,7 @@
 #include "clang/Analysis/CFG.h"
 #include "clang/Basic/Builtins.h"
 #include "llvm/ADT/DenseSet.h"
+#include "llvm/ADT/PointerIntPair.h"
 #include "llvm/ADT/ScopeExit.h"
 #include "llvm/ADT/SetVector.h"
 #include <deque>
@@ -51,12 +52,15 @@ namespace {
 /// some of it or can hold anything.
 struct CHolding {
   /// The classes that it leads to, but for those that are only met as a base of
-  /// one, and these with all their bases.
-  llvm::DenseSet<const CXXRecordDecl *> Classes, WithBases;
+  /// one, and these with all their bases; of WithBases those whose parts were
+  /// followed.
+  llvm::DenseSet<const CXXRecordDecl *> Classes, WithBases, Followed;
   /// Something of it isn't told.
   bool bAny = false;
-  /// Of the classes asked by leadsTo.
-  mutable llvm::DenseMap<const CXXRecordDecl *, bool> Leads;
+  /// What leadsTo asks of a class: as an object of its own, or as a base of one,
+  /// with its members where that one can hold something.
+  enum EAsked { Itself, AsBase, AsBaseWithMembers };
+  mutable TCClassQuestion<llvm::PointerIntPair<const CXXRecordDecl *, 2>> Leads;
 };
 
 /// What a class says itself of what its objects hold (heldByOwnWords).
@@ -114,6 +118,8 @@ struct CLocalHolders {
         Declares;
   } Flow;
   llvm::DenseMap<const void *, bool> CanHoldKept;
+  /// And of each class on the way.
+  CClassQuestion HoldsKept;
   llvm::DenseMap<const void *, bool> CanHoldOfResult;
   /// The names of each holder whose use stays whatever the holder is given and
   /// when: asked once, not for each closure a holder is given (by EHolds).
@@ -197,12 +203,11 @@ using CNames =
 /// can be called, one with a borrowed part, or with a member, a base, an
 /// element or an owned object that can. Not a number, a string, or another
 /// value all its own.
-bool canHoldKept(QualType Type, const ASTContext &Context,
-                 llvm::SmallPtrSetImpl<const CXXRecordDecl *> &Seen) {
+bool canHoldKeptOf(QualType Type, const ASTContext &Context) {
   if (Type.isNull())
     return true;
   if (stackNearlyExhausted())
-    return withStack([&] { return canHoldKept(Type, Context, Seen); });
+    return withStack([&] { return canHoldKeptOf(Type, Context); });
   Type = Type.getNonReferenceType().getCanonicalType();
   while (const ArrayType *Array = Type->getAsArrayTypeUnsafe())
     Type = Array->getElementType().getCanonicalType();
@@ -222,40 +227,40 @@ bool canHoldKept(QualType Type, const ASTContext &Context,
   if (!Record->hasDefinition() || Record->isLambda())
     return true;
   Record = Record->getDefinition();
-  if (!Seen.insert(Record).second)
-    return false;
-  if (llvm::any_of(Record->methods(), [](const CXXMethodDecl *Method) {
-        return Method->getOverloadedOperator() == OO_Call;
-      }))
-    return true;
-  if (canReferBack(Type, Context) && !isIndependentType(Type, Context))
-    return true;
-  auto Argument = [&](const TemplateArgument &Each) {
-    return Each.getKind() == TemplateArgument::Type &&
-           (Each.getAsType()->isRecordType() ||
-            Each.getAsType()->isPointerType()) &&
-           canHoldKept(Each.getAsType(), Context, Seen);
-  };
-  if (const auto *Specialization =
-          dyn_cast<ClassTemplateSpecializationDecl>(Record))
-    for (const TemplateArgument &Each :
-         Specialization->getTemplateArgs().asArray()) {
-      if (Argument(Each))
-        return true;
-      if (Each.getKind() == TemplateArgument::Pack &&
-          llvm::any_of(Each.pack_elements(), Argument))
+  return bodyCache<CLocalHolders>(Context).HoldsKept.ask(Record, [&] {
+    if (llvm::any_of(Record->methods(), [](const CXXMethodDecl *Method) {
+          return Method->getOverloadedOperator() == OO_Call;
+        }))
+      return true;
+    if (canReferBack(Type, Context) && !isIndependentType(Type, Context))
+      return true;
+    auto Argument = [&](const TemplateArgument &Each) {
+      return Each.getKind() == TemplateArgument::Type &&
+             (Each.getAsType()->isRecordType() ||
+              Each.getAsType()->isPointerType()) &&
+             canHoldKeptOf(Each.getAsType(), Context);
+    };
+    if (const auto *Specialization =
+            dyn_cast<ClassTemplateSpecializationDecl>(Record))
+      for (const TemplateArgument &Each :
+           Specialization->getTemplateArgs().asArray()) {
+        if (Argument(Each))
+          return true;
+        if (Each.getKind() == TemplateArgument::Pack &&
+            llvm::any_of(Each.pack_elements(), Argument))
+          return true;
+      }
+    for (const FieldDecl *Field : Record->fields()) {
+      // (What it owns: by what it points to.)
+      const QualType Held = Field->getType();
+      if (Held->isPointerType() && Held->getPointeeType()->isRecordType()
+              ? canHoldKeptOf(Held->getPointeeType(), Context)
+              : !Held->isPointerType() && canHoldKeptOf(Held, Context))
         return true;
     }
-  for (const FieldDecl *Field : Record->fields()) {
-    // (What it owns: by what it points to.)
-    const QualType Held = Field->getType();
-    if (Held->isPointerType() && Held->getPointeeType()->isRecordType()
-            ? canHoldKept(Held->getPointeeType(), Context, Seen)
-            : !Held->isPointerType() && canHoldKept(Held, Context, Seen))
-      return true;
-  }
-  return llvm::any_of(Record->bases(), [&](const CXXBaseSpecifier &Base) {
-    return canHoldKept(Base.getType(), Context, Seen);
+    return llvm::any_of(Record->bases(), [&](const CXXBaseSpecifier &Base) {
+      return canHoldKeptOf(Base.getType(), Context);
+    });
   });
 }
 
@@ -348,8 +353,7 @@ bool canHoldKept(QualType Type, const ASTContext &Context) {
   auto &Known = bodyCache<CLocalHolders>(Context).CanHoldKept;
   if (const auto It = Known.find(Key); It != Known.end())
     return It->second;
-  llvm::SmallPtrSet<const CXXRecordDecl *, 8> Seen;
-  const bool bCan = canHoldKept(Type, Context, Seen);
+  const bool bCan = canHoldKeptOf(Type, Context);
   bodyCache<CLocalHolders>(Context).CanHoldKept[Key] = bCan;
   return bCan;
 }
@@ -5110,13 +5114,12 @@ static void withBases(const CXXRecordDecl *Class,
   }
 }
 
-/// The types in an object of \p Class, or in a base of it: of its members and its
+/// The types in an object of \p Class, its bases' apart: of its members and its
 /// template arguments, of a collection the class whose link it is made with, and of
-/// a class written in another, an iterator, that one's. None of the handle of an
-/// actor (every actor leads to an actor and to its queue).
+/// a class written in another, an iterator, that one's.
 static void partsIn(const CXXRecordDecl *Class, const ASTContext &Context,
                     llvm::SmallVectorImpl<QualType> &Parts) {
-  if (flow::isActorHandle(Class))
+  if (!Class->hasDefinition())
     return;
   auto Argument = [&](const TemplateArgument &Each) {
     if (Each.getKind() == TemplateArgument::Type)
@@ -5125,23 +5128,20 @@ static void partsIn(const CXXRecordDecl *Class, const ASTContext &Context,
       if (const auto *Link = dyn_cast<FieldDecl>(Each.getAsDecl()))
         Parts.push_back(Context.getCanonicalTagType(Link->getParent()));
   };
-  withBases(Class, [&](const CXXRecordDecl *Of) {
-    if (!Of->hasDefinition())
-      return;
-    for (const FieldDecl *Field : Of->getDefinition()->fields())
-      Parts.push_back(Field->getType());
-    for (const DeclContext *Around = Of; isa<CXXRecordDecl>(Around);
-         Around = Around->getParent())
-      if (const auto *Made = dyn_cast<ClassTemplateSpecializationDecl>(Around))
-        for (const TemplateArgument &Each : Made->getTemplateArgs().asArray())
-          if (Each.getKind() == TemplateArgument::Pack)
-            llvm::for_each(Each.pack_elements(), Argument);
-          else
-            Argument(Each);
-  });
+  for (const FieldDecl *Field : Class->getDefinition()->fields())
+    Parts.push_back(Field->getType());
+  for (const DeclContext *Around = Class; isa<CXXRecordDecl>(Around);
+       Around = Around->getParent())
+    if (const auto *Made = dyn_cast<ClassTemplateSpecializationDecl>(Around))
+      for (const TemplateArgument &Each : Made->getTemplateArgs().asArray())
+        if (Each.getKind() == TemplateArgument::Pack)
+          llvm::for_each(Each.pack_elements(), Argument);
+        else
+          Argument(Each);
 }
 
-/// Adds the classes that \p Kept leads to, through every pointer, to \p To.
+/// Adds the classes that \p Kept leads to, through every pointer, to \p To. None
+/// by the handle of an actor (every actor leads to an actor and to its queue).
 static void addHolding(QualType Kept, CHolding &To, const ASTContext &Context) {
   llvm::SmallVector<QualType, 16> Open{Kept};
   while (!Open.empty()) {
@@ -5151,11 +5151,62 @@ static void addHolding(QualType Kept, CHolding &To, const ASTContext &Context) {
     if (!Class || !canHoldKept(Type, Context) ||
         !To.Classes.insert(Class->getCanonicalDecl()).second)
       continue;
-    withBases(Class, [&](const CXXRecordDecl *Each) {
-      To.WithBases.insert(Each->getCanonicalDecl());
-    });
-    partsIn(Class, Context, Open);
+    const bool bHandle = flow::isActorHandle(Class);
+    // (One that is in already is with all its bases.)
+    llvm::SmallVector<const CXXRecordDecl *, 4> Bases{Class};
+    while (!Bases.empty()) {
+      const CXXRecordDecl *Each = Bases.pop_back_val();
+      if (!Each)
+        continue;
+      const bool bNew = To.WithBases.insert(Each->getCanonicalDecl()).second;
+      if (!bHandle && To.Followed.insert(Each->getCanonicalDecl()).second)
+        partsIn(Each, Context, Open);
+      else if (!bNew)
+        continue;
+      if (Each->hasDefinition())
+        for (const CXXBaseSpecifier &Base : Each->getDefinition()->bases())
+          Bases.push_back(Base.getType()->getAsCXXRecordDecl());
+    }
   }
+}
+
+static bool leadsTo(QualType Type, const CHolding &Kept,
+                    const ASTContext &Context);
+
+/// leadsTo of what an object has by \p Class, its class or a base: of the members
+/// too with \p bMembers.
+static bool leadsToByBase(const CXXRecordDecl *Class, const CHolding &Kept,
+                          bool bMembers, const ASTContext &Context) {
+  if (!Class)
+    return false;
+  if (stackNearlyExhausted())
+    return withStack(
+        [&] { return leadsToByBase(Class, Kept, bMembers, Context); });
+  Class = Class->getCanonicalDecl();
+  const auto Asked =
+      bMembers ? CHolding::AsBaseWithMembers : CHolding::AsBase;
+  return Kept.Leads.ask({Class, Asked}, [&] {
+    if (Kept.Classes.contains(Class))
+      return true;
+    if (!Class->hasDefinition())
+      return false;
+    const CHeldByWords &Held = heldByOwnWords(Class, Context);
+    if (Held.bAny)
+      return true;
+    llvm::SmallVector<QualType, 8> Parts(Held.Kept.begin(), Held.Kept.end());
+    if (bMembers)
+      partsIn(Class, Context, Parts);
+    return llvm::any_of(Parts,
+                        [&](QualType Each) {
+                          return leadsTo(Each, Kept, Context);
+                        }) ||
+           llvm::any_of(Class->getDefinition()->bases(),
+                        [&](const CXXBaseSpecifier &Base) {
+                          return leadsToByBase(
+                              Base.getType()->getAsCXXRecordDecl(), Kept,
+                              bMembers, Context);
+                        });
+  });
 }
 
 /// Whether an object of \p Type can refer to or hold some of what is \p Kept, by a
@@ -5165,67 +5216,29 @@ static void addHolding(QualType Kept, CHolding &To, const ASTContext &Context) {
 /// behind a pointer or a reference, or one that says so itself (heldByOwnWords).
 static bool leadsTo(QualType Type, const CHolding &Kept,
                     const ASTContext &Context) {
-  struct CFrame {
-    const CXXRecordDecl *Class;
-    llvm::SmallVector<QualType, 8> Parts;
-  };
-  std::vector<CFrame> Within;
-  llvm::SmallVector<const CXXRecordDecl *, 16> Left;
-  // (Each class is entered once, whatever asks: the answer is told of those on the
-  // way to it, and of those left without one where nothing was found.)
-  auto Found = [&](QualType At) {
-    bool bPointed = false;
-    At = innermost(At, bPointed);
-    if (At->isVoidType() || At->isDependentType())
-      return true;
-    const CXXRecordDecl *Class = At->getAsCXXRecordDecl();
-    if (!Class)
-      return false;
-    Class = Class->getCanonicalDecl();
-    const CXXRecordDecl *Defined = Class->getDefinition();
-    if (bPointed && isInterface(At))
-      return true;
-    const auto [It, bNew] = Kept.Leads.try_emplace(Class, false);
-    if (!bNew)
-      return It->second;
-    const bool bHandle = flow::isActorHandle(Class);
-    bool bLeads = !Defined && !bHandle;
-    llvm::SmallVector<QualType, 8> Parts;
-    withBases(Class, [&](const CXXRecordDecl *Each) {
-      bLeads |= Kept.Classes.contains(Each->getCanonicalDecl());
-      if (bHandle || !Each->hasDefinition())
-        return;
-      const CHeldByWords &Held = heldByOwnWords(Each, Context);
-      bLeads |= Held.bAny;
-      Parts.append(Held.Kept.begin(), Held.Kept.end());
-    });
-    bLeads |= Kept.WithBases.contains(Class);
-    if (bLeads) {
-      Kept.Leads[Class] = true;
-      return true;
-    }
-    if (canHoldKept(At, Context))
-      partsIn(Class, Context, Parts);
-    if (!Parts.empty())
-      Within.push_back({Class, std::move(Parts)});
+  bool bPointed = false;
+  Type = innermost(Type, bPointed);
+  if (Type->isVoidType() || Type->isDependentType())
+    return true;
+  const CXXRecordDecl *Class = Type->getAsCXXRecordDecl();
+  if (!Class)
     return false;
-  };
-  bool bFound = Found(Type);
-  while (!bFound && !Within.empty()) {
-    if (Within.back().Parts.empty()) {
-      Left.push_back(Within.back().Class);
-      Within.pop_back();
-    } else
-      bFound = Found(Within.back().Parts.pop_back_val());
-  }
-  if (bFound && !Within.empty()) {
-    // (One that was left can lead back to one that does.)
-    for (const CXXRecordDecl *Each : Left)
-      Kept.Leads.erase(Each);
-    for (const CFrame &Each : Within)
-      Kept.Leads[Each.Class] = true;
-  }
-  return bFound;
+  if (bPointed && isInterface(Type))
+    return true;
+  Class = Class->getCanonicalDecl();
+  return Kept.Leads.ask({Class, CHolding::Itself}, [&] {
+    if (Kept.WithBases.contains(Class))
+      return true;
+    if (flow::isActorHandle(Class)) {
+      bool bLeads = false;
+      withBases(Class, [&](const CXXRecordDecl *Each) {
+        bLeads |= Kept.Classes.contains(Each->getCanonicalDecl());
+      });
+      return bLeads;
+    }
+    return !Class->hasDefinition() ||
+           leadsToByBase(Class, Kept, canHoldKept(Type, Context), Context);
+  });
 }
 
 /// Whether an object of \p Type can hold anything whatever its type tells.

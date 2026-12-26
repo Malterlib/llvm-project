@@ -6687,6 +6687,9 @@ struct CTypeFacts {
   llvm::DenseMap<const void *, bool> OwnLevel;
   llvm::DenseMap<const void *, bool> OnlyRefers;
   llvm::DenseMap<const void *, bool> CopyShares;
+  /// Of canReferBack, hasBorrowedParts, storesBytes and storageBorrows, each
+  /// class on the way.
+  CClassQuestion RefersBack, Borrows, Bytes, StorageBorrows;
 };
 
 /// The fact of \p Type in \p Facts of the AST of \p Context, told by \p
@@ -6708,10 +6711,9 @@ t_CValue typeFact(llvm::DenseMap<const void *, t_CValue> CTypeFacts::*Facts,
 /// ViewTypes, an iterator, or a class with a pointer, reference, view or
 /// iterator member, also of a base, or of a member it holds by value, or one
 /// that isn't defined. Not one that is all its own, a copy.
-static bool canReferBack(QualType Type, const ASTContext &Context,
-                         llvm::SmallPtrSetImpl<const CXXRecordDecl *> &Seen) {
+static bool canReferBackOf(QualType Type, const ASTContext &Context) {
   if (stackNearlyExhausted())
-    return withStack([&] { return canReferBack(Type, Context, Seen); });
+    return withStack([&] { return canReferBackOf(Type, Context); });
   // A reference refers back, also a reference member, which stripping the
   // reference would hide.
   // (A pointer or reference to a function is code, never a view of an object.)
@@ -6731,20 +6733,18 @@ static bool canReferBack(QualType Type, const ASTContext &Context,
   if (!Record->hasDefinition())
     return true;
   Record = Record->getDefinition();
-  if (!Seen.insert(Record).second)
-    return false;
-  // Also one that is like a pointer, with `operator->` or `operator*`, which
-  // can keep where it points in any way, like the bits of a
-  // `TCBitStorePointer`.
-  if (hasOverloadedOperator(Record, {OO_Arrow, OO_Star}) != false)
-    return true;
-  for (const FieldDecl *Field : Record->fields())
-    if (canReferBack(Field->getType(), Context, Seen))
-      return true;
-  for (const CXXBaseSpecifier &Base : Record->bases())
-    if (canReferBack(Base.getType(), Context, Seen))
-      return true;
-  return false;
+  return astCache<CTypeFacts>(Context).RefersBack.ask(Record, [&] {
+    for (const FieldDecl *Field : Record->fields())
+      if (canReferBackOf(Field->getType(), Context))
+        return true;
+    for (const CXXBaseSpecifier &Base : Record->bases())
+      if (canReferBackOf(Base.getType(), Context))
+        return true;
+    // Also one that is like a pointer, with `operator->` or `operator*`, which
+    // can keep where it points in any way, like the bits of a
+    // `TCBitStorePointer`. (Last: it asks every base, however deep.)
+    return hasOverloadedOperator(Record, {OO_Arrow, OO_Star}) != false;
+  });
 }
 
 /// Whether \p E names \p Local, also through local references to it,
@@ -6908,10 +6908,8 @@ bool copySharesPointees(QualType Type, const ASTContext &Context) {
 bool canReferBack(QualType Type, const ASTContext &Context) {
   if (stackNearlyExhausted())
     return withStack([&] { return canReferBack(Type, Context); });
-  return typeFact(&CTypeFacts::ReferBack, Type, Context, [&] {
-    llvm::SmallPtrSet<const CXXRecordDecl *, 8> Seen;
-    return canReferBack(Type, Context, Seen);
-  });
+  return typeFact(&CTypeFacts::ReferBack, Type, Context,
+                  [&] { return canReferBackOf(Type, Context); });
 }
 
 static bool holdsValueInlineOf(QualType Type);
@@ -7086,16 +7084,15 @@ bool targetToldByOwnClass(const FieldDecl *Field) {
 
 /// Whether \p Record holds bytes that something is made in, an array of
 /// characters or `std::byte`, also in a member or a base it holds by value.
-static bool storesBytes(const CXXRecordDecl *Record) {
-  llvm::SmallVector<const CXXRecordDecl *, 8> Work{Record};
-  llvm::SmallPtrSet<const CXXRecordDecl *, 8> Seen;
-  while (!Work.empty()) {
-    const CXXRecordDecl *Current = Work.pop_back_val();
-    if (!Current || !Current->hasDefinition() ||
-        !Seen.insert(Current->getDefinition()).second)
-      continue;
-    Current = Current->getDefinition();
-    for (const FieldDecl *Field : Current->fields()) {
+static bool storesBytes(const CXXRecordDecl *Record,
+                        const ASTContext &Context) {
+  if (!Record || !Record->hasDefinition())
+    return false;
+  if (stackNearlyExhausted())
+    return withStack([&] { return storesBytes(Record, Context); });
+  Record = Record->getDefinition();
+  return astCache<CTypeFacts>(Context).Bytes.ask(Record, [&] {
+    for (const FieldDecl *Field : Record->fields()) {
       QualType Type = Field->getType();
       if (Type->isReferenceType() || Type->isPointerType())
         continue;
@@ -7106,23 +7103,53 @@ static bool storesBytes(const CXXRecordDecl *Record) {
           return true;
         Type = Element;
       }
-      Work.push_back(Type->getAsCXXRecordDecl());
+      if (storesBytes(Type->getAsCXXRecordDecl(), Context))
+        return true;
     }
-    for (const CXXBaseSpecifier &Base : Current->bases())
-      Work.push_back(Base.getType()->getAsCXXRecordDecl());
-  }
-  return false;
+    return llvm::any_of(Record->bases(), [&](const CXXBaseSpecifier &Base) {
+      return storesBytes(Base.getType()->getAsCXXRecordDecl(), Context);
+    });
+  });
 }
 
-/// hasBorrowedParts, with the classes \p Seen on the way, which a class that
-/// holds itself, through a unique owner or its storage, is taken not to.
-static bool
-hasBorrowedParts(QualType Type, const ASTContext &Context,
-                 llvm::SmallPtrSetImpl<const CXXRecordDecl *> &Seen) {
+/// Whether what \p Part holds by value, the storage of a collection, has a
+/// reference, or what has borrowed parts whatever is in it: not a pointer,
+/// which a copy makes its own.
+static bool storageBorrows(QualType Part, const ASTContext &Context) {
+  if (stackNearlyExhausted())
+    return withStack([&] { return storageBorrows(Part, Context); });
+  Part = Part.getCanonicalType();
+  while (const ArrayType *Array = Part->getAsArrayTypeUnsafe())
+    Part = Array->getElementType().getCanonicalType();
+  if (Part->isReferenceType() || Part->isMemberPointerType())
+    return true;
+  if (Part->isPointerType())
+    return false;
+  const CXXRecordDecl *Held = Part->getAsCXXRecordDecl();
+  if (!Held)
+    return false;
+  if (!Held->hasDefinition() || Held->isLambda() || isIteratorType(Part) ||
+      isDefaultViewType(Part, Context) || isSharedPointerType(Part, Context))
+    return true;
+  Held = Held->getDefinition();
+  return astCache<CTypeFacts>(Context).StorageBorrows.ask(Held, [&] {
+    return llvm::any_of(Held->fields(),
+                        [&](const FieldDecl *Field) {
+                          return storageBorrows(Field->getType(), Context);
+                        }) ||
+           llvm::any_of(Held->bases(), [&](const CXXBaseSpecifier &Base) {
+             return storageBorrows(Base.getType(), Context);
+           });
+  });
+}
+
+/// hasBorrowedParts of a type that isn't a reference; a class that holds
+/// itself, through a unique owner or its storage, has none by that.
+static bool hasBorrowedPartsOf(QualType Type, const ASTContext &Context) {
   if (Type.isNull())
     return true;
   if (stackNearlyExhausted())
-    return withStack([&] { return hasBorrowedParts(Type, Context, Seen); });
+    return withStack([&] { return hasBorrowedPartsOf(Type, Context); });
   Type = Type.getCanonicalType();
   while (const ArrayType *Array = Type->getAsArrayTypeUnsafe())
     Type = Array->getElementType().getCanonicalType();
@@ -7138,95 +7165,67 @@ hasBorrowedParts(QualType Type, const ASTContext &Context,
       isDefaultViewType(Type, Context) || isSharedPointerType(Type, Context))
     return true;
   Record = Record->getDefinition();
-  if (!Seen.insert(Record).second)
-    return false;
-  // A unique owner, one that can't be copied, owns what it points to, which
-  // can have borrowed parts itself; another one that holds its value in it,
-  // like an optional, by its members.
-  if (const QualType Pointee = ownedPointee(Type);
-      !Pointee.isNull() && !holdsValueInline(Type))
-    return !isUniqueOwner(Type) || hasBorrowedParts(Pointee, Context, Seen);
-  // What holds a value as bytes, an optional or a variant, `TCOptional<CView>`
-  // or `TCVariant<CView, int>`, by the types its template is given, also
-  // besides its members; what can't be told has borrowed parts.
-  if (storesBytes(Record)) {
-    const auto *Specialization =
-        dyn_cast<ClassTemplateSpecializationDecl>(Record);
-    if (!Specialization)
-      return true;
-    for (const TemplateArgument &Argument :
-         Specialization->getTemplateArgs().asArray()) {
-      if (Argument.getKind() == TemplateArgument::Type &&
-          hasBorrowedParts(Argument.getAsType(), Context, Seen))
-        return true;
-      if (Argument.getKind() == TemplateArgument::Pack)
-        for (const TemplateArgument &Packed : Argument.pack_elements())
-          if (Packed.getKind() == TemplateArgument::Type &&
-              hasBorrowedParts(Packed.getAsType(), Context, Seen))
-            return true;
-    }
-  }
-  // The elements of a collection, the type arguments of its template, and
-  // the references its members hold, not the storage it owns, the pointers in
-  // what it holds by value, to its nodes and the links between them, `TCMap`
-  // of an intrusive tree, which a copy makes its own.
-  if (const auto *Specialization =
+  return astCache<CTypeFacts>(Context).Borrows.ask(Record, [&] {
+    // A unique owner, one that can't be copied, owns what it points to, which
+    // can have borrowed parts itself; another one that holds its value in it,
+    // like an optional, by its members.
+    if (const QualType Pointee = ownedPointee(Type);
+        !Pointee.isNull() && !holdsValueInline(Type))
+      return !isUniqueOwner(Type) || hasBorrowedPartsOf(Pointee, Context);
+    // What holds a value as bytes, an optional or a variant,
+    // `TCOptional<CView>` or `TCVariant<CView, int>`, by the types its template
+    // is given, also besides its members; what can't be told has borrowed
+    // parts.
+    if (storesBytes(Record, Context)) {
+      const auto *Specialization =
           dyn_cast<ClassTemplateSpecializationDecl>(Record);
-      Specialization && isCollectionType(Type)) {
-    llvm::SmallPtrSet<const CXXRecordDecl *, 8> Storage;
-    TCRecursive<bool(QualType)> StorageBorrows = [&](QualType Part) {
-      Part = Part.getCanonicalType();
-      while (const ArrayType *Array = Part->getAsArrayTypeUnsafe())
-        Part = Array->getElementType().getCanonicalType();
-      if (Part->isReferenceType() || Part->isMemberPointerType())
+      if (!Specialization)
         return true;
-      if (Part->isPointerType())
-        return false;
-      const CXXRecordDecl *Held = Part->getAsCXXRecordDecl();
-      if (!Held)
-        return false;
-      if (!Held->hasDefinition() || Held->isLambda() || isIteratorType(Part) ||
-          isDefaultViewType(Part, Context) ||
-          isSharedPointerType(Part, Context))
-        return true;
-      Held = Held->getDefinition();
-      if (!Storage.insert(Held).second)
-        return false;
-      return llvm::any_of(Held->fields(),
-                          [&](const FieldDecl *Field) {
-                            return StorageBorrows(Field->getType());
-                          }) ||
-             llvm::any_of(Held->bases(), [&](const CXXBaseSpecifier &Base) {
-               return StorageBorrows(Base.getType());
-             });
-    };
-    return llvm::any_of(
-               Specialization->getTemplateArgs().asArray(),
-               [&](const TemplateArgument &Argument) {
-                 if (Argument.getKind() == TemplateArgument::Pack)
-                   return llvm::any_of(
-                       Argument.pack_elements(),
-                       [&](const TemplateArgument &Packed) {
-                         return Packed.getKind() == TemplateArgument::Type &&
-                                hasBorrowedParts(Packed.getAsType(), Context,
-                                                 Seen);
-                       });
-                 return Argument.getKind() == TemplateArgument::Type &&
-                        hasBorrowedParts(Argument.getAsType(), Context, Seen);
-               }) ||
-           StorageBorrows(Type);
-  }
-  return llvm::any_of(Record->fields(),
-                      [&](const FieldDecl *Field) {
-                        if (isOwnedStoragePointer(Field))
-                          return false;
-                        return isBorrowedField(Field) ||
-                               hasBorrowedParts(Field->getType(), Context,
-                                                Seen);
-                      }) ||
-         llvm::any_of(Record->bases(), [&](const CXXBaseSpecifier &Base) {
-           return hasBorrowedParts(Base.getType(), Context, Seen);
-         });
+      for (const TemplateArgument &Argument :
+           Specialization->getTemplateArgs().asArray()) {
+        if (Argument.getKind() == TemplateArgument::Type &&
+            hasBorrowedPartsOf(Argument.getAsType(), Context))
+          return true;
+        if (Argument.getKind() == TemplateArgument::Pack)
+          for (const TemplateArgument &Packed : Argument.pack_elements())
+            if (Packed.getKind() == TemplateArgument::Type &&
+                hasBorrowedPartsOf(Packed.getAsType(), Context))
+              return true;
+      }
+    }
+    // The elements of a collection, the type arguments of its template, and
+    // the references its members hold, not the storage it owns, the pointers in
+    // what it holds by value, to its nodes and the links between them, `TCMap`
+    // of an intrusive tree, which a copy makes its own.
+    if (const auto *Specialization =
+            dyn_cast<ClassTemplateSpecializationDecl>(Record);
+        Specialization && isCollectionType(Type))
+      return llvm::any_of(
+                 Specialization->getTemplateArgs().asArray(),
+                 [&](const TemplateArgument &Argument) {
+                   if (Argument.getKind() == TemplateArgument::Pack)
+                     return llvm::any_of(
+                         Argument.pack_elements(),
+                         [&](const TemplateArgument &Packed) {
+                           return Packed.getKind() == TemplateArgument::Type &&
+                                  hasBorrowedPartsOf(Packed.getAsType(),
+                                                     Context);
+                         });
+                   return Argument.getKind() == TemplateArgument::Type &&
+                          hasBorrowedPartsOf(Argument.getAsType(), Context);
+                 }) ||
+             storageBorrows(Type, Context);
+    return llvm::any_of(Record->fields(),
+                        [&](const FieldDecl *Field) {
+                          if (isOwnedStoragePointer(Field))
+                            return false;
+                          return isBorrowedField(Field) ||
+                                 hasBorrowedPartsOf(Field->getType(), Context);
+                        }) ||
+           llvm::any_of(Record->bases(), [&](const CXXBaseSpecifier &Base) {
+             return hasBorrowedPartsOf(Base.getType(), Context);
+           });
+  });
 }
 
 bool hasBorrowedParts(QualType Type, const ASTContext &Context) {
@@ -7235,10 +7234,8 @@ bool hasBorrowedParts(QualType Type, const ASTContext &Context) {
   if (Type.isNull())
     return true;
   return typeFact(
-      &CTypeFacts::BorrowedParts, Type.getNonReferenceType(), Context, [&] {
-        llvm::SmallPtrSet<const CXXRecordDecl *, 8> Seen;
-        return hasBorrowedParts(Type.getNonReferenceType(), Context, Seen);
-      });
+      &CTypeFacts::BorrowedParts, Type.getNonReferenceType(), Context,
+      [&] { return hasBorrowedPartsOf(Type.getNonReferenceType(), Context); });
 }
 
 bool isIndependentType(QualType Type, const ASTContext &Context) {

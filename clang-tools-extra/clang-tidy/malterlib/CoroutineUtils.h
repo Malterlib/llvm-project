@@ -28,6 +28,7 @@
 #include <map>
 #include <optional>
 #include <string>
+#include <utility>
 
 namespace clang {
 class CFG;
@@ -47,6 +48,49 @@ inline bool depthCutOff() {
   ++g_DepthCutOffs;
   return true;
 }
+
+/// A question about classes that is true of one where something in it says so,
+/// or where it is true of a class that this one leads to: each class is asked
+/// once, whatever asks. The key is the class, with what is asked of it where
+/// that differs. An answer that rests on a class that is still being asked isn't
+/// remembered until that one is answered; then it is that one's, as each of the
+/// two leads to the other.
+template <typename t_CKey> class TCClassQuestion {
+public:
+  /// \p Ask asks the class itself, and by this function those that it leads to.
+  template <typename t_FAsk> bool ask(t_CKey Class, t_FAsk &&Ask) {
+    if (const auto It = Answers.find(Class); It != Answers.end())
+      return It->second;
+    const unsigned iClass = Open.size();
+    if (const auto [It, bNew] = Order.try_emplace(Class, iClass); !bNew) {
+      iLowest = std::min(iLowest, It->second);
+      return false;
+    }
+    Open.push_back(Class);
+    const unsigned iOuter = std::exchange(iLowest, iClass);
+    const bool bAnswer = Ask();
+    // (Where it is true all since are true: they lead back to it, or to one
+    // that it is asked for, which is then true as well.)
+    if (bAnswer || iLowest == iClass) {
+      while (Open.size() > iClass) {
+        Answers[Open.back()] = bAnswer;
+        Order.erase(Open.pop_back_val());
+      }
+      iLowest = iOuter;
+    } else
+      iLowest = std::min(iOuter, iLowest);
+    return bAnswer;
+  }
+
+private:
+  llvm::DenseMap<t_CKey, bool> Answers;
+  /// Those without an answer, in the order they were met, and where each is.
+  llvm::SmallVector<t_CKey, 8> Open;
+  llvm::DenseMap<t_CKey, unsigned> Order;
+  /// The first of them that what is asked now leads back to.
+  unsigned iLowest = ~0u;
+};
+using CClassQuestion = TCClassQuestion<const CXXRecordDecl *>;
 
 /// The values of what is decided by following the values of locals, a
 /// memo per key, typically a (local, use) pair, bounded by the number of
