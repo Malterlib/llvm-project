@@ -8090,15 +8090,22 @@ CodeGenModule::GetAddrOfConstantStringFromLiteral(const StringLiteral *S,
       getContext().getAlignOfGlobalVarInChars(S->getType(), /*VD=*/nullptr);
 
   llvm::Constant *C = GetConstantArrayFromStringLiteral(S);
-  llvm::GlobalVariable **Entry = nullptr;
-  if (!LangOpts.WritableStrings) {
-    Entry = &ConstantStringMap[C];
-    if (auto GV = *Entry) {
-      if (uint64_t(Alignment.getQuantity()) > GV->getAlignment())
-        GV->setAlignment(Alignment.getAsAlign());
-      return ConstantAddress(castStringLiteralToDefaultAddressSpace(*this, GV),
-                             GV->getValueType(), Alignment);
-    }
+
+  // Writable literals are not merged with equal ones, but every use of one
+  // literal has to name the same object: a use of a constexpr pointer or of a
+  // reference that is bound to the literal, such as the __range of a
+  // range-based for, is emitted as a constant and comes here again. The
+  // exception is a literal that initializes arrays of several sizes in the
+  // instantiations of a template: it needs a global for each size. Constants
+  // are uniqued, so C is the same pointer for the same type and contents.
+  llvm::GlobalVariable **Entry = LangOpts.WritableStrings
+                                     ? &WritableStringMap[{S, C}]
+                                     : &ConstantStringMap[C];
+  if (auto GV = *Entry) {
+    if (uint64_t(Alignment.getQuantity()) > GV->getAlignment())
+      GV->setAlignment(Alignment.getAsAlign());
+    return ConstantAddress(castStringLiteralToDefaultAddressSpace(*this, GV),
+                           GV->getValueType(), Alignment);
   }
 
   SmallString<256> MangledNameBuffer;
@@ -8125,8 +8132,7 @@ CodeGenModule::GetAddrOfConstantStringFromLiteral(const StringLiteral *S,
   if (DI && getCodeGenOpts().hasReducedDebugInfo())
     DI->AddStringLiteralDebugInfo(GV, S);
 
-  if (Entry)
-    *Entry = GV;
+  *Entry = GV;
 
   SanitizerMD->reportGlobal(GV, S->getStrTokenLoc(0), "<string literal>");
 

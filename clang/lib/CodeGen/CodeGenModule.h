@@ -554,6 +554,15 @@ private:
   llvm::StringMap<llvm::GlobalVariable *> CFConstantStringMap;
 
   llvm::DenseMap<llvm::Constant *, llvm::GlobalVariable *> ConstantStringMap;
+
+  /// The globals of the string literals with -fwritable-strings. Equal literals
+  /// are not merged there, so the key has the literal, not only its contents.
+  /// The contents are needed too: the instantiations of a template share a
+  /// literal, which has the size of the array it initializes in each of them.
+  llvm::DenseMap<std::pair<const StringLiteral *, llvm::Constant *>,
+                 llvm::GlobalVariable *>
+      WritableStringMap;
+
   llvm::DenseMap<const UnnamedGlobalConstantDecl *, llvm::GlobalVariable *>
       UnnamedGlobalConstantDeclMap;
   llvm::DenseMap<const Decl*, llvm::Constant *> StaticLocalDeclMap;
