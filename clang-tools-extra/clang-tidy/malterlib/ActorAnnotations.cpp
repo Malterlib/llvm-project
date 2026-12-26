@@ -1470,6 +1470,35 @@ bool resultDesignatesParameter(const FunctionDecl *Function,
          returnsPartOrStaticOfParameter(Function, iParameter);
 }
 
+bool everySourceIsPart(const FunctionDecl *Function) {
+  if (!returnsPart(Function) || returnsReachableOfObject(Function))
+    return false;
+  for (unsigned i = 0; i < Function->getNumParams(); ++i)
+    if (!returnsPartOfParameter(Function, i) &&
+        resultDesignatesParameter(Function, i))
+      return false;
+  return true;
+}
+
+bool resultOfSeveral(const FunctionDecl *Function) {
+  if (!Function)
+    return false;
+  unsigned nSources = resultDesignatesObject(Function) ? 1 : 0;
+  for (unsigned i = 0; i < Function->getNumParams() && nSources < 2; ++i)
+    nSources += resultDesignatesParameter(Function, i) ? 1 : 0;
+  return nSources > 1;
+}
+
+bool resultOnlyOfObject(const FunctionDecl *Function) {
+  if (!Function || !resultDesignatesObject(Function) ||
+      returnsPartOrStatic(Function))
+    return false;
+  for (unsigned i = 0; i < Function->getNumParams(); ++i)
+    if (resultDesignatesParameter(Function, i))
+      return false;
+  return true;
+}
+
 bool resultDesignatesObject(const FunctionDecl *Function) {
   return returnsPartOfObject(Function) || returnsReachableOfObject(Function) ||
          returnsPartOrStaticOfObject(Function);

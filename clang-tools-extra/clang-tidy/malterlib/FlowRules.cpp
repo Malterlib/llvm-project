@@ -16311,7 +16311,7 @@ bool CVerification::threadLocalCall(const CInstruction &Made,
   // class the part itself, of the VALUE class what the slot given holds (a
   // value given, or a temporary made for the call; a local or any other
   // place given by reference is not), of both readings both.
-  if (Made.Op != EOp::Call || bIndirect || !returnsPart(Callee))
+  if (Made.Op != EOp::Call || bIndirect || !everySourceIsPart(Callee))
     return false;
   auto Part = [&](const COperand &Given, EPartResult Kind, bool bSlotByValue,
                   bool bNamesMember) {
@@ -17978,7 +17978,7 @@ bool CVerification::partLoaded(const COperand &Designated, CProofs &Seen) {
             const auto *Callee =
                 dyn_cast_or_null<FunctionDecl>(Made.Declaration);
             if (!Callee || callNotNamed(static_cast<ECall>(Made.Kind)) ||
-                !returnsPart(Callee) ||
+                !everySourceIsPart(Callee) ||
                 Callee->getReturnType()->isReferenceType() ||
                 Callee->getReturnType()->isPointerType())
               continue;
@@ -18991,6 +18991,10 @@ bool CVerification::partCall(const CInstruction &Made, const COperand &Operand,
   // by its declared result either.)
   const bool bStaticCallee = returnsPartOrStatic(Callee);
   if (bStaticCallee && (!bStaticToo || bReachableMode || bNoStatic))
+    return false;
+  // (Of a callee that declares another source of its result too, reachable or
+  // forwarded, it can be that.)
+  if (returnsPart(Callee) && !everySourceIsPart(Callee))
     return false;
   if (bStaticCallee || returnsPart(Callee)) {
     auto Part = [&](const COperand &Given, EPartResult Kind, bool bNamesMember,
@@ -20101,6 +20105,8 @@ bool CVerification::advancedProven(const COperand &Operand,
       // value within (composition by declaration).
       const auto *Callee = dyn_cast_or_null<FunctionDecl>(Made.Declaration);
       if (!Callee || callNotNamed(static_cast<ECall>(Made.Kind)))
+        break;
+      if (returnsPart(Callee) && !everySourceIsPart(Callee))
         break;
       if (const COperand *Moved = movedArgument(Operand)) {
         bProven = advancedProven(*Moved, Slot, Seen, Locals);
@@ -30721,7 +30727,12 @@ CVerification::localRootOf(const COperand &Operand, const ValueDecl *&Through,
       break;
     case EOp::Call: {
       // A recognised move or forward gives back its argument.
-      if (const COperand *Moved = localMovedArgument({EOperand::Register, Operand.Id})) {
+      // (One that declares several sources of its result: below.)
+      const auto *Sourced = dyn_cast_or_null<FunctionDecl>(Made.Declaration);
+      const bool bSeveral = resultOfSeveral(Sourced);
+      if (const COperand *Moved =
+              bSeveral ? nullptr
+                       : localMovedArgument({EOperand::Register, Operand.Id})) {
         Root = localRootOf(*Moved, Through, Seen);
         break;
       }
@@ -30757,12 +30768,44 @@ CVerification::localRootOf(const COperand &Operand, const ValueDecl *&Through,
         const auto *Method = dyn_cast<CXXMethodDecl>(Part);
         const unsigned Offset =
             Method && Method->isImplicitObjectMemberFunction() ? 1 : 0;
-        if (Offset && !Made.Operands.empty() &&
-            (returnsPartOfObject(Part) || localOwnsLinkedAccessor(Made))) {
+        if (Offset && !Made.Operands.empty() && !returnsPart(Part) &&
+            localOwnsLinkedAccessor(Made)) {
           Root = localRootOf(Made.Operands[0], Through, Seen);
           break;
         }
+        // (Of several sources, what each of them grants, R410 (a): what is only
+        // reachable is any object; the own object beside one that a parameter
+        // refers to is as that one, which a phase function may act on as on its
+        // own.)
         std::optional<ELocalRoot> Of;
+        auto Source = [&](const COperand &Given) {
+          const ELocalRoot Each = localRootOf(Given, Through, Seen);
+          if (Of && *Of != Each &&
+              (*Of == ELocalRoot::This || *Of == ELocalRoot::Received) &&
+              (Each == ELocalRoot::This || Each == ELocalRoot::Received))
+            Of = ELocalRoot::Received;
+          else
+            Of = localJoinRoots(Of, Each);
+        };
+        if (bSeveral) {
+          if (returnsReachable(Part) || returnsPartOrStatic(Part)) {
+            Root = ELocalRoot::Other;
+            break;
+          }
+          if (Offset && !Made.Operands.empty() && returnsPartOfObject(Part))
+            Source(Made.Operands[0]);
+          for (unsigned i = 0; i < Part->getNumParams() &&
+                               i + Offset < Made.Operands.size();
+               ++i)
+            if (resultRefersToParameter(Part, i))
+              Source(Made.Operands[i + Offset]);
+          Root = Of.value_or(ELocalRoot::Other);
+          break;
+        }
+        if (Offset && !Made.Operands.empty() && returnsPartOfObject(Part)) {
+          Root = localRootOf(Made.Operands[0], Through, Seen);
+          break;
+        }
         for (unsigned i = 0; i < Part->getNumParams() &&
                              i + Offset < Made.Operands.size();
              ++i)
@@ -33039,7 +33082,8 @@ void CVerification::localUsesDecided() {
           if (const auto *Method = dyn_cast<CXXMethodDecl>(Callee);
               Method && Method->isImplicitObjectMemberFunction() &&
               !Made.Operands.empty() &&
-              (returnsPartOfObject(Method) || localOwnsLinkedAccessor(Made))) {
+              ((returnsPartOfObject(Method) && !resultOfSeveral(Method)) ||
+               (!returnsPart(Method) && localOwnsLinkedAccessor(Made)))) {
             llvm::DenseSet<unsigned> Seen;
             View.Root = localRootOf(Made.Operands[0], View.Through, Seen);
           }

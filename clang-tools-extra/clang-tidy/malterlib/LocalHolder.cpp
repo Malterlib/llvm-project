@@ -4643,8 +4643,7 @@ const VarDecl *ownerNamedBy(
     if (const auto *Call = dyn_cast<CXXMemberCallExpr>(Value)) {
       const CXXMethodDecl *Method = Call->getMethodDecl();
       const auto *Access = dyn_cast<MemberExpr>(Call->getCallee()->IgnoreParens());
-      if (!Method || !Access || !resultDesignatesObject(Method) ||
-          returnsPartOrStatic(Method))
+      if (!Access || !resultOnlyOfObject(Method))
         return nullptr;
       bPlace = !Access->isArrow();
       if (!returnsPartOfObject(Method)) {

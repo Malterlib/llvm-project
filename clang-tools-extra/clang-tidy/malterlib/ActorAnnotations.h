@@ -771,6 +771,18 @@ bool returnsPartOrStaticOfParameter(const FunctionDecl *Function,
 /// (R410 (b)); never for what being one permits: returnsPartOfObject,
 /// returnsPartOfParameter.
 bool canReturnPartOfObject(const FunctionDecl *Function);
+/// Whether every source that \p Function declares of its result is declared
+/// `DMibReturnsPart()`, and there is one. What it returns can be of any of them,
+/// so who calls it credits what each grants (R410 (a)): nothing by a part where
+/// another is declared `DMibReturnsReachable()` or `DMibForwardsArgument`, and
+/// of several parts what all of them have.
+bool everySourceIsPart(const FunctionDecl *Function);
+/// Whether \p Function declares more than one source of its result, the object it
+/// is called on or a parameter, by any of these words.
+bool resultOfSeveral(const FunctionDecl *Function);
+/// Whether the object that \p Function is called on is the only source that is
+/// declared of its result, a part of it or what is reachable from it.
+bool resultOnlyOfObject(const FunctionDecl *Function);
 bool canReturnPartOfParameter(const FunctionDecl *Function,
                               unsigned iParameter);
 /// The kept rule's result designation (KeptConstParameters), for lifetime:

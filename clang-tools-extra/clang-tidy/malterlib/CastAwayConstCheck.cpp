@@ -2623,6 +2623,10 @@ bool CCastAwayConstAnalysis::partRoots(const CallExpr *Call, CRoots &Roots,
       pointerRoots(Argument, Roots, Depth + 1);
     return true;
   }
+  // (What can be of another source too is judged as what nothing is declared
+  // of.)
+  if (returnsPart(Callee) && !everySourceIsPart(Callee))
+    return false;
   const bool PartOfObject =
       returnsPartOfObject(Callee) || returnsPartMember(Callee);
   bool Parameters = false;

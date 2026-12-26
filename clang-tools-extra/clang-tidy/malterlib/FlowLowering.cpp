@@ -12627,7 +12627,7 @@ static bool awaitGivesBack(const Expr *Made, ASTContext &Context) {
     const auto *Method = dyn_cast<CXXMethodDecl>(Callee);
     if (Method && Method->getOverloadedOperator() == OO_Coawait &&
         Method->isImplicitObjectMemberFunction()) {
-      if (!resultDesignatesObject(Method))
+      if (!resultOnlyOfObject(Method))
         return false;
       const auto *Member = dyn_cast<CXXMemberCallExpr>(Call);
       Each = Member               ? Member->getImplicitObjectArgument()
@@ -12639,7 +12639,7 @@ static bool awaitGivesBack(const Expr *Made, ASTContext &Context) {
     // (`.f_Wrap()`): what it is called on.
     if (Method && !isa<CXXOperatorCallExpr>(Call) &&
         Method->isImplicitObjectMemberFunction() &&
-        resultDesignatesObject(Method)) {
+        resultOnlyOfObject(Method)) {
       const auto *Member = dyn_cast<CXXMemberCallExpr>(Call);
       Each = Member ? Member->getImplicitObjectArgument() : nullptr;
       continue;
@@ -12658,8 +12658,7 @@ static bool awaitGivesBack(const Expr *Made, ASTContext &Context) {
   const auto *Call = dyn_cast_or_null<CXXMemberCallExpr>(Resume);
   const CXXMethodDecl *Method = Call ? Call->getMethodDecl() : nullptr;
   return Method && (Method->getReturnType()->isVoidType() ||
-                    (resultDesignatesObject(Method) &&
-                     !returnsPartOrStatic(Method)));
+                    resultOnlyOfObject(Method));
 }
 
 /// The call whose result \p Lambda is given into (givenIntoResult), or null:
@@ -12937,8 +12936,7 @@ static bool awaitedResult(const Expr *Made, ASTContext &Context) {
         Access && Below && Access->getBase()->IgnoreImplicit() ==
                                Below->IgnoreImplicit() &&
         isa<CXXMethodDecl>(Access->getMemberDecl()) &&
-        resultDesignatesObject(cast<CXXMethodDecl>(Access->getMemberDecl())) &&
-        !returnsPartOrStatic(cast<CXXMethodDecl>(Access->getMemberDecl())))
+        resultOnlyOfObject(cast<CXXMethodDecl>(Access->getMemberDecl())))
       continue;
     if (const auto *Member = dyn_cast_or_null<CXXMemberCallExpr>(Holder);
         Member && Below && Member->getMethodDecl() &&
@@ -14134,8 +14132,7 @@ static const VarDecl *elementOfLocal(const Expr *Element) {
     }
     if (const auto *Call = dyn_cast<CXXMemberCallExpr>(Element)) {
       const CXXMethodDecl *Method = Call->getMethodDecl();
-      if (!Method || !resultDesignatesObject(Method) ||
-          returnsPartOrStatic(Method))
+      if (!resultOnlyOfObject(Method))
         return nullptr;
       Element = Call->getImplicitObjectArgument();
       bElement = true;

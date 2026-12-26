@@ -1131,6 +1131,16 @@ put where it can stay. The two words side by side with ``DMibReturnsReachable()`
      - none
      - of the object form that one
 
+A function that declares more than one source of its result, on itself and on
+parameters, can return either: who calls it is permitted what EACH source permits, and
+no more. Of several ``DMibReturnsPart()`` sources a phase has authority over the result's
+entries where it has over those of each, and of a forwarded source where what is given
+is the phase's own too; beside one that is declared ``DMibReturnsReachable()`` a part
+permits no authority. Beside either of the two it permits neither another
+``DMibReturnsPart()`` function to return the result, nor what
+:doc:`malterlib-cast-away-const <cast-away-const>` credits (known: reported though right
+where the forwarded argument is a part of the same object).
+
 None of the three makes a reference to an entry invalid where the entry is removed: such a
 use in one function isn't told of any part (known). With :option:`KeptConstParameters` a
 result that is returned needs the caller's own declaration,

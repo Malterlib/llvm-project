@@ -9159,6 +9159,8 @@ public:
     // them have (round 323).
     llvm::SmallVector<EStable, 2> Of;
     const FieldDecl *Member = returnsPartMember(Callee);
+    if (Member && !everySourceIsPart(Callee))
+      return EStable::None;
     if (Member) {
       // Of the value the member holds, what that is at, which the member
       // form can't name: nothing (returnsLoadedPart, round 344).

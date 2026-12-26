@@ -14370,7 +14370,7 @@ bool givesFirstArgumentProven(const CallExpr *Call) {
 llvm::SmallVector<const Expr *, 2> returnedParts(const CallExpr *Call) {
   llvm::SmallVector<const Expr *, 2> Parts;
   const FunctionDecl *Callee = Call ? Call->getDirectCallee() : nullptr;
-  if (!Callee || !returnsPart(Callee))
+  if (!Callee || !everySourceIsPart(Callee))
     return Parts;
   const Expr *Object = nullptr;
   llvm::SmallVector<const Expr *, 4> Bound;
@@ -14395,7 +14395,8 @@ llvm::SmallVector<CReturnedPart, 2> returnedPartsOf(const CallExpr *Call,
   llvm::SmallVector<CReturnedPart, 2> Parts;
   const FunctionDecl *Callee = Call ? Call->getDirectCallee() : nullptr;
   if (!Callee ||
-      (!returnsPart(Callee) && !(bCanBe && returnsPartOrStatic(Callee))))
+      (bCanBe ? !returnsPart(Callee) && !returnsPartOrStatic(Callee)
+              : !everySourceIsPart(Callee)))
     return Parts;
   const Expr *Object = nullptr;
   llvm::SmallVector<const Expr *, 4> Bound;
