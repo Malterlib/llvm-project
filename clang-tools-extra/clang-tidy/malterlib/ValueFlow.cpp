@@ -3881,6 +3881,9 @@ private:
   // What openOperandOf tells of each statement asked of and those it is in, of
   // the effect index alone.
   mutable llvm::DenseMap<const Stmt *, COpenOperand> OpenOperands;
+  // Of each statement these are operands of, whether it leaves any order open:
+  // a block has as many operands as statements.
+  mutable llvm::DenseMap<const Stmt *, bool> LeavesOpen;
   llvm::DenseMap<const VarDecl *, std::pair<unsigned, unsigned>> Declarations;
   std::vector<CWrite> Writes;
   // Of each write, the first that designates the same (targetsOf): a closure
@@ -6193,17 +6196,24 @@ CLocalFlow::COpenOperand CLocalFlow::openOperandOf(const Stmt *S) const {
   }
   for (const Stmt *Each : llvm::reverse(Path)) {
     const CEffectIndex::CUse &Use = Index->usesOf(Each).front();
+    const CEffects *Of = Index->effectsOf(Use.Parent);
+    const auto [Any, bNew] = LeavesOpen.try_emplace(Use.Parent, false);
     // Not the operands of what a condition decides, each on a path of its
     // own, the values of a conditional.
-    if (const CEffects *Of = Index->effectsOf(Use.Parent);
-        Of &&
-        llvm::any_of(Of->Operands,
-                     [&](const COperandEffect &Effect) {
-                       return Effect.Operand != Each &&
-                              Effect.Sequence == Use.Effect->Sequence;
-                     }) &&
+    if (bNew && Of &&
         llvm::none_of(Of->Operands, [](const COperandEffect &Effect) {
           return Effect.Use == EUse::Condition;
+        })) {
+      llvm::SmallDenseSet<unsigned, 8> Sequences;
+      Any->second =
+          llvm::any_of(Of->Operands, [&](const COperandEffect &Effect) {
+            return !Sequences.insert(Effect.Sequence).second;
+          });
+    }
+    if (Any->second &&
+        llvm::any_of(Of->Operands, [&](const COperandEffect &Effect) {
+          return Effect.Operand != Each &&
+                 Effect.Sequence == Use.Effect->Sequence;
         }))
       Open = {Use.Parent, Each, Use.Effect->Sequence, Open.nOutward + 1};
     OpenOperands[Each] = Open;
