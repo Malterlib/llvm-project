@@ -3792,6 +3792,16 @@ private:
   bool soleReaches(const CFacts &Facts,
                    std::pair<unsigned, unsigned> Position) const;
   std::optional<std::pair<unsigned, unsigned>> positionOf(const Stmt *At) const;
+  /// The nearest statement that a statement is in and that leaves the order of
+  /// the operand it is in to another open: Parent, null where there is none,
+  /// that operand, and how many of these there are from here outward.
+  struct COpenOperand {
+    const Stmt *Parent = nullptr;
+    const Stmt *Operand = nullptr;
+    unsigned Sequence = 0;
+    unsigned nOutward = 0;
+  };
+  COpenOperand openOperandOf(const Stmt *S) const;
   bool unordered(const Stmt *Left, const Stmt *Right) const;
   const Stmt *expressionOf(const Stmt *S) const;
   llvm::BitVector reachingAt(const CFacts &Facts, unsigned Block,
@@ -3862,6 +3872,9 @@ private:
   llvm::DenseMap<const Stmt *, std::pair<unsigned, unsigned>> Positions;
   // The outermost expression each statement asked of is in (expressionOf).
   mutable llvm::DenseMap<const Stmt *, const Stmt *> Expressions;
+  // What openOperandOf tells of each statement asked of and those it is in, of
+  // the effect index alone.
+  mutable llvm::DenseMap<const Stmt *, COpenOperand> OpenOperands;
   llvm::DenseMap<const VarDecl *, std::pair<unsigned, unsigned>> Declarations;
   std::vector<CWrite> Writes;
   // The writes by the local variables they name, once what they designate is
@@ -6139,6 +6152,39 @@ void CLocalFlow::findEscapes() {
   EscapedReferents = std::move(Of.EscapedReferents);
 }
 
+CLocalFlow::COpenOperand CLocalFlow::openOperandOf(const Stmt *S) const {
+  // Out to one that is known or in no operand, then back.
+  llvm::SmallVector<const Stmt *, 16> Path;
+  COpenOperand Open;
+  for (; isa<Expr>(S); S = Index->usesOf(S).front().Parent) {
+    if (const auto It = OpenOperands.find(S); It != OpenOperands.end()) {
+      Open = It->second;
+      break;
+    }
+    if (Index->usesOf(S).empty())
+      break;
+    Path.push_back(S);
+  }
+  for (const Stmt *Each : llvm::reverse(Path)) {
+    const CEffectIndex::CUse &Use = Index->usesOf(Each).front();
+    // Not the operands of what a condition decides, each on a path of its
+    // own, the values of a conditional.
+    if (const CEffects *Of = Index->effectsOf(Use.Parent);
+        Of &&
+        llvm::any_of(Of->Operands,
+                     [&](const COperandEffect &Effect) {
+                       return Effect.Operand != Each &&
+                              Effect.Sequence == Use.Effect->Sequence;
+                     }) &&
+        llvm::none_of(Of->Operands, [](const COperandEffect &Effect) {
+          return Effect.Use == EUse::Condition;
+        }))
+      Open = {Use.Parent, Each, Use.Effect->Sequence, Open.nOutward + 1};
+    OpenOperands[Each] = Open;
+  }
+  return Open;
+}
+
 // Whether \p At is in the body of a closure the function makes, not in what
 // it is made with: what positionOf finds first is the closure.
 // Whether \p Left and \p Right are in operands of an expression whose
@@ -6148,33 +6194,19 @@ void CLocalFlow::findEscapes() {
 bool CLocalFlow::unordered(const Stmt *Left, const Stmt *Right) const {
   if (!Left || !Right || !Index)
     return false;
-  // The expressions Left is in, with the operand of each it is in.
-  llvm::SmallDenseMap<const Stmt *, std::pair<const Stmt *, unsigned>, 8>
-      Around;
-  for (const Stmt *S = Left; isa<Expr>(S);) {
-    const llvm::ArrayRef<CEffectIndex::CUse> Uses = Index->usesOf(S);
-    if (Uses.empty())
-      break;
-    Around.try_emplace(Uses.front().Parent, S, Uses.front().Effect->Sequence);
-    S = Uses.front().Parent;
+  COpenOperand OfLeft = openOperandOf(Left);
+  COpenOperand OfRight = openOperandOf(Right);
+  // Out to the first that both are in: the innermost statement both are in,
+  // where they are in different operands of it.
+  while (OfLeft.Parent != OfRight.Parent) {
+    const unsigned nLeft = OfLeft.nOutward;
+    if (nLeft >= OfRight.nOutward)
+      OfLeft = openOperandOf(OfLeft.Parent);
+    if (OfRight.nOutward >= nLeft)
+      OfRight = openOperandOf(OfRight.Parent);
   }
-  for (const Stmt *S = Right; isa<Expr>(S);) {
-    const llvm::ArrayRef<CEffectIndex::CUse> Uses = Index->usesOf(S);
-    if (Uses.empty())
-      return false;
-    // Not the operands of what a condition decides, each on a path of its
-    // own, the values of a conditional.
-    if (const auto It = Around.find(Uses.front().Parent); It != Around.end()) {
-      const CEffects *Of = Index->effectsOf(It->first);
-      return It->second.first != S &&
-             It->second.second == Uses.front().Effect->Sequence && Of &&
-             llvm::none_of(Of->Operands, [](const COperandEffect &Effect) {
-               return Effect.Use == EUse::Condition;
-             });
-    }
-    S = Uses.front().Parent;
-  }
-  return false;
+  return OfLeft.Parent && OfLeft.Operand != OfRight.Operand &&
+         OfLeft.Sequence == OfRight.Sequence;
 }
 
 // The outermost expression \p S is in, by the effect index, \p S itself
@@ -8076,6 +8108,8 @@ CLocalFlow::reachingRead(const CFacts &Facts, const Stmt *At) const {
   // (unordered), in any block of the expression, `fg_Both((g_pValue =
   // pValue), bChoose ? (pValue = &t_Value) : nullptr)`: it, which can run
   // before the read, and what reaches it, before which the read can run.
+  if (!Index || !openOperandOf(At).Parent)
+    return Reaching;
   indexFacts(Facts);
   const Stmt *Root = expressionOf(At);
   const auto [First, Last] = std::equal_range(
