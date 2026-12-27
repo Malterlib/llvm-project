@@ -1350,7 +1350,23 @@ over the row kinds, unverifiedSkips):
 - kept, everything else: the sources read; what it stores into annotated
   members and gives to the parameters of what it calls; the collection, phase
   and never-changing member rows; the views and function pointers that leave;
-  KeptConstParameters' findings about its locals.
+  KeptConstParameters' findings about its locals. With one exception: an object
+  with a collection or a phase flag that a placement ``new`` in it makes isn't
+  reported as made again (names rule N2). Whether the storage holds such an
+  object already is a contract with the caller, which the body can't show, and no
+  rule judges the callers against it yet: say in the function's comment what the
+  storage must be. What else it does to that object, or to the pointer it is
+  given, is judged as any.
+
+The word is read where the function is first declared; an explicit specialization
+has only its own. On a later declaration alone it credits nothing and is reported
+there. A constructor's initializers, and a member's default one, are not its body:
+an object made again there is reported.
+
+A closure that runs in place in it is part of its body; one that is kept or
+leaves is a body of its own, judged as any. (An object made again in a closure
+that is called by its name, or given to what is declared to run it in place, is
+still reported: only one that is called where it is written is excepted.)
 
 And :doc:`malterlib-cast-away-const <cast-away-const>` reports no site in its
 body (a constructor's initializers are not its body). Naming, the

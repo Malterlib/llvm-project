@@ -392,8 +392,9 @@ bool releasesOwned(const FunctionDecl *Function);
 /// `DMibWaitsForCompletion` (on any declaration of it or of what it was
 /// instantiated from): it returns only after its object has completed.
 bool waitsForCompletion(const CXXMethodDecl *Method);
-/// Whether \p Function, or the template it is made from, is declared
-/// `DMibUnverified`: its body is not verified against its own declarations
+/// Whether \p Function, or the template it is instantiated from, is declared
+/// `DMibUnverified` where it is first declared (an explicit specialization only
+/// by its own first declaration): its body is not verified against its own declarations
 /// (the rows unverifiedSkips names, and malterlib-cast-away-const's sites in
 /// it); its callers are checked against them.
 bool unverifiedFunction(const FunctionDecl *Function);

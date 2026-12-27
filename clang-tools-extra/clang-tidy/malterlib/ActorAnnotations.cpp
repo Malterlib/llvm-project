@@ -1839,8 +1839,7 @@ bool waitsForCompletion(const CXXMethodDecl *Method) {
 }
 
 bool unverifiedFunction(const FunctionDecl *Function) {
-  return Function &&
-         statedFact(Function->getCanonicalDecl(), AnnotationUnverified);
+  return Function && firstDeclarationFact(Function, AnnotationUnverified);
 }
 
 bool uncheckedAddressParameter(const ParmVarDecl *Parameter) {

@@ -34244,6 +34244,36 @@ void CVerification::localUsesDecided() {
              NullOnEveryWay(Each->Operands[0], Depth + 1);
     });
   };
+  // Whether \p New is in the body of this function and that is declared
+  // DMibUnverified, closures that run where they are called included. (Not in a
+  // constructor's initializers nor a member's default one: 10.2.1.)
+  std::optional<llvm::DenseSet<const CXXNewExpr *>> UnverifiedNews;
+  auto InUnverifiedBody = [&](const CXXNewExpr *New) {
+    const auto *In = dyn_cast_or_null<FunctionDecl>(IR.Owner);
+    if (!unverifiedFunction(In))
+      return false;
+    if (!UnverifiedNews) {
+      UnverifiedNews.emplace();
+      llvm::DenseSet<const Stmt *> Visited;
+      llvm::SmallVector<const Stmt *, 32> Work{In->getBody()};
+      while (!Work.empty()) {
+        const Stmt *Each = Work.pop_back_val();
+        if (!Each || !Visited.insert(Each).second)
+          continue;
+        if (const auto *One = dyn_cast<CXXNewExpr>(Each))
+          UnverifiedNews->insert(One);
+        if (const auto *Lambda = dyn_cast<LambdaExpr>(Each)) {
+          Work.push_back(Lambda->getBody());
+          for (const CXXMethodDecl *Operator :
+               operatorsCalledInPlace(Lambda, Context))
+            Work.push_back(Operator->getBody());
+        }
+        for (const Stmt *Child : childrenOnce(Each))
+          Work.push_back(Child);
+      }
+    }
+    return UnverifiedNews->contains(New);
+  };
   auto HolderEvent = [&](unsigned Block, unsigned Index, const Stmt *At,
                          const COperand &Object, QualType Type,
                          bool bPointee, llvm::StringRef How,
@@ -34661,9 +34691,15 @@ void CVerification::localUsesDecided() {
                 Converted && Converted->getType()->isPointerType() &&
                 Converted->getType()->getPointeeType()->isVoidType())
               Where = Cast->Operands[0];
-          HolderEvent(Block, Index, New, Where,
-                      Context.getPointerType(New->getAllocatedType()), true,
-                      "made again by a placement new");
+          // (Not in the body of a function declared DMibUnverified: whether the
+          // storage holds an object that is made again is a contract with the
+          // caller, which the body can't show. 10.2.2, R435.)
+          if (InUnverifiedBody(New))
+            Trace(New, "N2 allowed placement-in-an-unverified-function");
+          else
+            HolderEvent(Block, Index, New, Where,
+                        Context.getPointerType(New->getAllocatedType()), true,
+                        "made again by a placement new");
         }
         const auto *Callee = dyn_cast_or_null<FunctionDecl>(Made.Declaration);
         if (!Callee || (Made.Op == EOp::Call &&

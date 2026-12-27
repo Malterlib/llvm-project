@@ -2536,6 +2536,12 @@ void ActorPhaseCheck::check(const MatchFinder::MatchResult &Result) {
            "misuse: it credits nothing; declare it DMibActorPhase to run in "
            "the phase")
           << Written;
+    if (statedOnlyLater(Function, AnnotationUnverified))
+      diag(Function->getLocation(),
+           "%0 is declared so that its body isn't verified (DMibUnverified) "
+           "here, but not where it is first declared, so it credits nothing "
+           "and the body is verified; declare it so there")
+          << Function;
     if (statedOnlyLater(Function, AnnotationStaticStorage))
       diag(Function->getLocation(),
            "%0 is declared to give what has static storage duration "
