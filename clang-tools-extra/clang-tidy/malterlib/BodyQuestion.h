@@ -183,11 +183,13 @@ void contentLeaves(const CFunctionIR &IR, const CBodyQuestion &Question,
                    ASTContext &Context, CTypeSummary *Types,
                    llvm::SmallVectorImpl<CLeaving> &Out);
 
-/// Whether all that an object of \p Class holds and that can refer to something
-/// is an object of a class for which \p OfContent is true, or of one that is
-/// declared both `DMibKeepsContentWithin` and `DMibEndRunsContent` and of which
-/// the same is true: its members and its bases. What any other class does with
-/// what is put into an object of it is declared nowhere.
+/// Whether every base and every member of an object of \p Class is of a class
+/// for which \p OfContent is true, or of one that is declared both
+/// `DMibKeepsContentWithin` and `DMibEndRunsContent`, or of one without any
+/// function or friend function written in it, and of the latter two the same is
+/// true; or is of no class and can refer to nothing. What any other class does
+/// with what is put into an object of it is declared nowhere, and a function of
+/// a base or of a member has the object around it by a cast.
 bool holdsOnlyWithin(const CXXRecordDecl *Class,
                      llvm::function_ref<bool(const CXXRecordDecl *)> OfContent,
                      ASTContext &Context);

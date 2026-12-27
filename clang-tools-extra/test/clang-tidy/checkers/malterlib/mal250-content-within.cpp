@@ -159,6 +159,17 @@ struct WITHIN A6 { CF m_f; CTakes m_Takes; void (*m_pf)(CF &);
 	void f_Y() const { if (f_Is()) g_n = f_N(1); } // C from a const one
 	void f_Z() { f_T(m_f); } }; // W what the object holds
 // CHECK-MESSAGES: :[[@LINE-1]]:19: warning: 'A6' is declared to keep what its objects hold within them (DMibKeepsContentWithin), but in 'f_Z' that, or an address of the object, is given here to parameter 1 of 'f_T', which doesn't declare so; ke{{.*}}
+// What a function of a base is called on is the object, whatever its name is.
+struct CRuns { void operator () (); [[clang::annotate("malterlib-replaces-held-value")]] void f_Reset(); void f_Run(); }; struct WITHIN RUNS CRunsHeld { ~CRunsHeld() { m_f(); } void operator () () { m_f(); } CF m_f; };
+struct WITHIN A9 : CRuns { CF m_f; CRuns m_Member;
+	void f1() { CRuns::operator () (); } // W
+// CHECK-MESSAGES: :[[@LINE-1]]:21: warning: 'A9' is declared to keep what its objects hold within them (DMibKeepsContentWithin), but in 'f1' that, or an address of the object, is given here as the object of 'operator()', which doesn't declare w{{.*}}
+	void f2() { f_Reset(); } // W
+// CHECK-MESSAGES: :[[@LINE-1]]:14: warning: 'A9' is declared to keep what its objects hold within them (DMibKeepsContentWithin), but in 'f2' that, or an address of the object, is given here as the object of 'f_Reset', which doesn't declare what{{.*}}
+	void f3() { f_Run(); } // W
+// CHECK-MESSAGES: :[[@LINE-1]]:14: warning: 'A9' is declared to keep what its objects hold within them (DMibKeepsContentWithin), but in 'f3' that, or an address of the object, is given here as the object of 'f_Run', which doesn't declare what i{{.*}}
+	void f4() { m_Member(); m_Member.f_Reset(); m_f(); } }; // C of a member
+struct WITHIN AA : CRunsHeld { void f1() { CRunsHeld::operator () (); } }; // C of a base that is declared so
 // A copy by a class that says nothing of it.
 struct CCopies { CCopies(); CCopies(CCopies const &_o); CCopies &operator = (CCopies const &_o); CF *m_p; }; struct CPlain { CF *m_p; };
 struct WITHIN A7 { CF m_f;

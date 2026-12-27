@@ -169,22 +169,56 @@ static bool putsWhatItIsGiven(const CXXMethodDecl *Method) {
          Method->getOverloadedOperator() == OO_Equal;
 }
 
+/// Whether no code that is written in the class \p Class, a definition, runs
+/// for an object of it or is given one: it has no function but those that the
+/// compiler makes, whether it is only declared or defined here, and no friend
+/// function, and its members' initializers are constants. Not of its members'
+/// and its bases' classes.
+static bool noWrittenCode(const CXXRecordDecl *Class, ASTContext &Context) {
+  if (Class->isLambda())
+    return false;
+  for (const Decl *Each : Class->decls()) {
+    if (const auto *Friend = dyn_cast<FriendDecl>(Each))
+      Each = Friend->getFriendDecl();
+    if (!Each)
+      continue;
+    if (const FunctionDecl *Function = Each->getAsFunction()) {
+      if (!Function->isImplicit() && !Function->isDefaulted() &&
+          !Function->isDeleted())
+        return false;
+    } else if (const auto *Field = dyn_cast<FieldDecl>(Each);
+               Field && Field->hasInClassInitializer()) {
+      const Expr *Given = Field->getInClassInitializer();
+      if (!Given || Given->isValueDependent() || !Given->isEvaluatable(Context))
+        return false;
+    }
+  }
+  return true;
+}
+
 bool holdsOnlyWithin(const CXXRecordDecl *Class,
                      llvm::function_ref<bool(const CXXRecordDecl *)> OfContent,
                      ASTContext &Context) {
   llvm::SmallVector<const CXXRecordDecl *, 4> Work{Class};
   llvm::SmallPtrSet<const CXXRecordDecl *, 4> Seen;
   auto Holds = [&](QualType Type) {
-    if (!canReferBack(Type, Context))
-      return true;
-    const CXXRecordDecl *Of =
-        Context.getBaseElementType(Type)->getAsCXXRecordDecl();
-    if (!Of || !Of->hasDefinition())
+    Type = Context.getBaseElementType(Type);
+    if (const auto *Atomic = Type->getAs<AtomicType>())
+      Type = Atomic->getValueType();
+    const CXXRecordDecl *Of = Type->getAsCXXRecordDecl();
+    if (!Of)
+      return !canReferBack(Type, Context);
+    if (!Of->hasDefinition())
       return false;
     if (OfContent(Of))
       return true;
+    // (What its type can refer to says only what it holds: a function of a base
+    // or of a member has the object around it by a cast of its own address.)
+    Of = Of->getDefinition();
     Work.push_back(Of);
-    return keepsContentWithin(Of) && endRunsContent(Of);
+    return (keepsContentWithin(Of) && endRunsContent(Of)) ||
+           (noWrittenCode(Of, Context) &&
+            (!Of->isUnion() || !canReferBack(Type, Context)));
   };
   while (!Work.empty()) {
     const CXXRecordDecl *At = Work.pop_back_val()->getDefinition();
@@ -412,7 +446,9 @@ private:
     case EOp::Move:
       // (Of each arm of a conditional: the register is the conditional's.)
       if (const auto *Whole =
-              dyn_cast_or_null<Expr>(IR.RegisterSources[Made.Result]))
+              Made.Result < IR.RegisterSources.size()
+                  ? dyn_cast_or_null<Expr>(IR.RegisterSources[Made.Result])
+                  : nullptr)
         return Whole->getType();
       return {};
     // What these give is what the expression gives.
@@ -833,11 +869,19 @@ private:
       const auto *Own = cast<CXXMethodDecl>(Question.Subject.Of);
       const bool bOwn =
           bWhole && declaresSameEntity(Method->getParent(), Own->getParent());
-      if (!bOwn &&
-          !(ownMember(Object) && (Method->getOverloadedOperator() == OO_Call ||
-                                  (replacesHeldValueDeclared(Method) &&
-                                   (Method->getReturnType()->isVoidType() ||
-                                    isNumber(Method->getReturnType()))))))
+      // (A function of a base is called on the object, not on what that holds,
+      // but where the base is a closure: that is held as it is.)
+      const bool bHeld =
+          ownMember(Object) &&
+          (keepsContentWithin(Method->getParent()) ||
+           Method->getParent()->isLambda() ||
+           llvm::any_of(IR.Places[Object.Id].Path, [](const CStep &Step) {
+             return Step.Kind == EStep::Field;
+           }));
+      if (!bOwn && !(bHeld && (Method->getOverloadedOperator() == OO_Call ||
+                               (replacesHeldValueDeclared(Method) &&
+                                (Method->getReturnType()->isVoidType() ||
+                                 isNumber(Method->getReturnType()))))))
         return false;
       if (bOwn && putsWhatItIsGiven(Method))
         return true;

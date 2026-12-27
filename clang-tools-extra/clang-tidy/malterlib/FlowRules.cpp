@@ -1546,10 +1546,10 @@ private:
   /// given to one call, for a parameter declared
   /// `DMibResultHoldsCopyOfArgument`; the call gives the local, by value, and
   /// its class is declared `DMibKeepsContentWithin` and `DMibEndRunsContent`,
-  /// and holds what can refer only as the closure itself or in classes declared
-  /// so (holdsOnlyWithin). Anything but the member functions of that class that
-  /// is done with the local (it is moved, captured, given on, its address
-  /// taken) makes it none.
+  /// and its members and bases are the closure itself, numbers, and of classes
+  /// declared so or without functions (holdsOnlyWithin). Anything but the
+  /// member functions of that class that is done with the local (it is moved,
+  /// captured, given on, its address taken) makes it none.
   struct CGuards {
     /// By the place of a closure, the guard that holds it.
     llvm::DenseMap<unsigned, unsigned> Of;

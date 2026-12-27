@@ -1473,16 +1473,19 @@ written where it is given to a parameter declared
 ``DMibResultHoldsCopyOfArgument``; the call gives a local variable, by value, of a
 class declared ``DMibKeepsContentWithin`` and ``DMibEndRunsContent`` (below);
 nothing is done with that variable but to call member functions of its class that
-give nothing, or a number; and every member and base of the class that can refer
-to something is of the closure's own type, or of a class that is declared both and
-of which the same is true. (What a member of any other class does with a closure
-that is put into it, in its call operator, its copies or its end, is declared
-nowhere: a class that holds a function wrapper, or a pointer beside the closure,
-is no such guard.) A guard that is moved, assigned to another one, given to a
-function, captured, or whose address or public member is taken, is none; nor is
-one that is a static variable, on the heap, or a temporary that a reference
-extends, one of a class that is derived from such a class, or one whose closure
-has a name.
+give nothing, or a number; and every member and every base of the class is a
+number, or is of the closure's own type, of a class that is declared both, or of a
+class without any function written in it (declared or defined, a constructor or a
+friend too; ``= default`` is none), and of the last two the same is true. (What
+any other class does with a closure that is put into it, in its call operator, its
+copies or its end, is declared nowhere, and a function of a base, or of a member
+that holds a number alone, can get at the object around it by a cast of ``this``.
+So a class that holds a function wrapper, a pointer beside the closure or a helper
+object, or that has a base with a function, is no such guard.) A guard that is
+moved, assigned to another one, given to a function, captured, or whose address or
+public member is taken, is none; nor is one that is a static variable, on the
+heap, or a temporary that a reference extends, one of a class that is derived from
+such a class, or one whose closure has a name.
 
 - *The closure's body* hands nothing on that can refer to anything, whether it is
   made of the pointer or not: it may read, step, compare and test pointers, keep
@@ -1533,15 +1536,16 @@ that is reported, also a call of the member through a pointer to it,
 object by its constructor makes another holder: who does that has to follow it.
 
 The word is of the one class. What the class of a member does with what is put
-into it isn't asked here: who relies on the word asks that every member and base
-is of a class that is declared so, or is what is held itself. A base that isn't
-declared so has to be, where it is given something or a function of it is called:
-that call is reported as any other function's. A class derived from a declared one
-isn't covered: its own functions can reach what the base protects, so an object of
-it is no holder until it is declared so itself. A friend, or a static member
-function, is no member function of an object: it can hand on what it is given an
-object of, and a call that gives it the object is a way out, reported in a member
-function and not credited anywhere else.
+into it isn't asked here: who relies on the word asks for every member and base
+that it is of a class that is declared so or that has no function, or is what is
+held itself. A base that isn't declared so has to be, where it is given something
+or a function of it, its call operator too, is called: that call is reported as
+any other function's. A class derived from a declared one isn't covered: its own
+functions can reach what the base protects, so an object of it is no holder until
+it is declared so itself. A friend, or a static member function, is no member
+function of an object: it can hand on what it is given an object of, and a call
+that gives it the object is a way out, reported in a member function and not
+credited anywhere else.
 
 **DMibEndRunsContent** (``[[clang::annotate("malterlib-end-runs-content")]]``; on
 a class): the end of an object runs what the object still holds, and is done with
