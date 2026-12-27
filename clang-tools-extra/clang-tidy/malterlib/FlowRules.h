@@ -36,6 +36,18 @@ namespace clang::tidy::malterlib::flow {
 
 struct CBodyQuestions;
 
+/// Whether \p Declared is a local reference that is declared so
+/// (DMibCastsAwayConst) and excuses by it: where const is taken away from what it
+/// refers to, the site says it itself, that this is meant and that the reason is
+/// outside of the body. THE reading of the word on a local reference, the names
+/// rule's and malterlib-cast-away-const's. Not one to a pointer, which can point
+/// elsewhere, nor, in any body, one whose initializer may name a collection
+/// declared DMibActorEntries (localMayNameCollection).
+bool localUnconstReference(const Decl *Declared);
+/// The local reference declared so that \p E names, by itself or by its
+/// address (`&Key`, where a pointer is asked for), null of anything else.
+const VarDecl *localDeclaredUnconst(const Expr *E);
+
 /// An annotation the contract table has rows of.
 enum class EAnnotation : uint8_t {
   /// `DMibStaticStorage` (CONTRACTS.md §2.5).

@@ -99,7 +99,15 @@ across a closure. The root is justified when it is a place the function holds
 without const (level 1 only), a declaration declared ``DMibCastsAwayConst``
 whose type covers the level, or ``this`` of a const member function declared
 so. An object declared const, a string literal or a temporary made const is
-reported whatever is annotated. A site whose result is only loaded, compared,
+reported whatever is annotated. A local reference declared ``DMibCastsAwayConst`` is the
+explicit opt-out: this cast is meant, and its reason is outside of the body. It is
+read as the names rule of :doc:`malterlib-actor-phase <actor-phase>` reads it, so one
+word answers both: what the reference is bound to isn't judged, and a site that names
+the reference itself, or gives its address, is clean. It says so of itself only: what
+is reached through it (a part of it, what a pointer in it or a function called on it
+gives), or another reference or pointer that is bound to it, is judged by what the
+reference is bound to. Not one to a pointer, a static one, or one that can name a
+collection declared ``DMibActorEntries``, where both checks report. A site whose result is only loaded, compared,
 made const again, discarded, offset and then one of these, or converted to an
 integer in the same expression takes nothing away.
 

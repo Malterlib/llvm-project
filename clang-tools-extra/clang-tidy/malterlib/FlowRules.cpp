@@ -31360,12 +31360,7 @@ static bool localMayNameCollection(const Expr *Initializer, QualType Referent,
   return false;
 }
 
-/// Whether \p Declared is a local reference that is declared so
-/// (DMibCastsAwayConst) and excuses by it: where const is taken away from what it
-/// refers to, the site says it itself. Not one to a pointer, which can point
-/// elsewhere, nor, in any body, one whose initializer may name a collection
-/// declared DMibActorEntries (localMayNameCollection).
-static bool localUnconstReference(const Decl *Declared) {
+bool localUnconstReference(const Decl *Declared) {
   const auto *Variable = dyn_cast_or_null<VarDecl>(Declared);
   if (!Variable || isa<ParmVarDecl>(Variable) ||
       !Variable->hasLocalStorage() || Variable->isInitCapture() ||
@@ -31427,9 +31422,7 @@ static bool localNamesCopy(const DeclRefExpr *Name, ASTContext &Context) {
   return true;
 }
 
-/// The local reference declared so that \p E names, by itself or by its
-/// address (`&Key`, where a pointer is asked for), null of anything else.
-static const VarDecl *localDeclaredUnconst(const Expr *E) {
+const VarDecl *localDeclaredUnconst(const Expr *E) {
   if (E)
     E = E->IgnoreParenImpCasts();
   if (const auto *Address = dyn_cast_or_null<UnaryOperator>(E);

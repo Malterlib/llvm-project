@@ -13,6 +13,7 @@
 #include "AnnotationVerifier.h"
 #include "CheckedAccess.h"
 #include "CoroutineUtils.h"
+#include "FlowRules.h"
 #include "NamingUtils.h"
 #include "clang/AST/ASTContext.h"
 #include "clang/AST/Attr.h"
@@ -22,6 +23,7 @@
 #include "clang/ASTMatchers/ASTMatchFinder.h"
 #include "clang/Basic/Builtins.h"
 #include "llvm/ADT/ScopeExit.h"
+#include "llvm/Support/SaveAndRestore.h"
 #include "llvm/Support/raw_ostream.h"
 
 #include "CastAwayConstClassifier.h"
@@ -771,6 +773,9 @@ public:
     bool AddressSpaceLoad = false;
     /// Whether it is a declaration reached across a closure boundary.
     bool Captured = false;
+    /// Whether it is a local reference declared DMibCastsAwayConst that the
+    /// operand doesn't name itself.
+    bool SaysNothing = false;
     /// Of an integer: computed from more than one pointer (decision 3b).
     bool SeveralPointers = false;
     /// Reached through an integer: its levels are those its own type has
@@ -789,6 +794,8 @@ public:
   /// The roots of the operand \p Operand of a cast that takes const away:
   /// of the object it designates (\p Glvalue), else of what it points to.
   void castOperandRoots(const Expr *Operand, bool Glvalue, CRoots &Roots) {
+    const llvm::SaveAndRestore<const VarDecl *> Named(
+        SaysItself, flow::localDeclaredUnconst(Operand));
     if (Glvalue)
       objectRoots(Operand, Roots);
     else
@@ -1282,6 +1289,9 @@ private:
   bool Designating = false;
   /// The pointer locals peeled in the current root walk (cycles).
   llvm::SmallPtrSet<const VarDecl *, 8> Peeling;
+  /// The local reference declared DMibCastsAwayConst that the operand of the site
+  /// whose roots are asked names itself (localDeclaredUnconst), or null.
+  const VarDecl *SaysItself = nullptr;
   friend class CastAwayConstCheck;
   friend CCastAwayConstTrace castAwayConstTrace(const Expr *, const Decl *,
                                                 CCastAwayConstFacts &,
@@ -2768,8 +2778,14 @@ void CCastAwayConstAnalysis::objectRoots(const Expr *E, CRoots &Roots,
                            Variable->getParentFunctionOrMethod() !=
                                dyn_cast<DeclContext>(Body));
     // A reference variable of the same body, bound once: its initializer.
+    // (One declared DMibCastsAwayConst says so of itself only: of what is reached
+    // through it, or bound to it, the initializer is asked, which nothing has
+    // judged. flow::localUnconstReference.)
+    const bool bSaysNothing = Variable && Variable != SaysItself &&
+                              flow::localUnconstReference(Variable);
     if (Variable && !Captured && Variable->getType()->isReferenceType() &&
-        peeledLocal(Variable) && Peeling.insert(Variable).second) {
+        (peeledLocal(Variable) || (bSaysNothing && Variable->getInit())) &&
+        Peeling.insert(Variable).second) {
       objectRoots(Variable->getInit(), Roots, Depth + 1);
       Peeling.erase(Variable);
       return;
@@ -2780,6 +2796,7 @@ void CCastAwayConstAnalysis::objectRoots(const Expr *E, CRoots &Roots,
     Root.E = E;
     Root.Captured = Captured;
     Root.Level = Declared->getType()->isReferenceType() ? 1 : 0;
+    Root.SaysNothing = bSaysNothing;
     // As the body sees it: a copy captured by a lambda that isn't mutable
     // is const there.
     Root.ObjectType = E->getType();
@@ -4365,6 +4382,13 @@ bool CCastAwayConstAnalysis::justified(const CRoot &Root, unsigned Level,
     Reason = "narrower-than-a-pointer";
     return true;
   }
+  // What a local reference declared so is bound to: the explicit opt-out, read
+  // as the names rule of malterlib-actor-phase reads it (R443).
+  if (Site.Kind == ESite::Store && Level == 1 && Root.Kind != ERoot::Integer &&
+      flow::localUnconstReference(Site.Stored)) {
+    Reason = "declared";
+    return true;
+  }
   // The cast helper's own removal, handed to its caller (2.3.5): returned
   // from a function whose result is declared a part of that very parameter.
   if (Root.Kind == ERoot::Declaration && Use.ReturnedFrom &&
@@ -4378,7 +4402,8 @@ bool CCastAwayConstAnalysis::justified(const CRoot &Root, unsigned Level,
         return true;
       }
   // Declared so, at a level its type covers.
-  if (Root.Kind == ERoot::Declaration && Root.Decl && credited(Root.Decl)) {
+  if (Root.Kind == ERoot::Declaration && Root.Decl && !Root.SaysNothing &&
+      credited(Root.Decl)) {
     const QualType Type = Root.Decl->getType();
     if (isIntegerType(Type) ||
         (At >= 1 && At <= levelCount(Type, Context))) {
@@ -4902,6 +4927,8 @@ void CCastAwayConstAnalysis::judgeImplicit(const ImplicitCastExpr *Cast) {
 
 void CCastAwayConstAnalysis::argumentRoots(const Expr *Argument,
                                            QualType Type, CRoots &Roots) {
+  const llvm::SaveAndRestore<const VarDecl *> Named(
+      SaysItself, flow::localDeclaredUnconst(Argument));
   if (Type->isReferenceType())
     objectRoots(Argument, Roots);
   else if (isPointerLike(Type, Context))
