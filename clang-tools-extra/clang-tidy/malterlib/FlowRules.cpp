@@ -1541,6 +1541,42 @@ private:
   /// reference, is reached through what the pointer holds.
   bool partThroughSlot(const CInstruction &Call, const COperand &Given,
                        QualType Parameter);
+  /// THE GUARDS OF THIS BODY: the locals that hold a closure until they end, and
+  /// run it then, by what is declared. The closure is a temporary that is given
+  /// to one call, for a parameter declared `DMibResultHoldsCopyOfArgument`; the
+  /// call gives the local, by value, and its class is declared
+  /// `DMibKeepsContentWithin` and `DMibEndRunsContent`. Anything but the member
+  /// functions of that class that is done with the local (it is moved, captured,
+  /// given on, its address taken) makes it none.
+  struct CGuards {
+    /// By the place of a closure, the guard that holds it.
+    llvm::DenseMap<unsigned, unsigned> Of;
+    /// The guards that a way out of the function passes without ending them.
+    llvm::BitVector NeverEnds;
+    /// By a local that closures refer to, the guards that are there after it has
+    /// ended on some way.
+    llvm::DenseMap<unsigned, llvm::BitVector> After;
+  };
+  std::optional<CGuards> Guards;
+  const CGuards &guards();
+  /// Whether a guard can be there after a local that its closure refers to: of the
+  /// guards \p Holders, by the ends that the lowering states on every way.
+  void guardsAlive(llvm::ArrayRef<unsigned> Holders, CGuards &Found) const;
+  /// Whether the local pointer \p Place is changed only where this body names it,
+  /// and what it holds goes nowhere else, though closures refer to it: each is
+  /// held by a guard of this body that ends before the pointer does
+  /// (CGuards), and hands nothing on (CCaptureCredits::CapturesStay).
+  bool heldByGuards(unsigned Place);
+  llvm::DenseMap<unsigned, bool> HeldByGuards;
+  /// Whether \p Bind binds a variable into a closure of such a guard.
+  bool boundByGuard(const CInstruction &Bind);
+  /// The cells of this body where those bindings take nothing.
+  std::optional<CCellPlan> GuardedCells;
+  /// Whether \p Place is a local that all its stores tell of, for the proof of a
+  /// part.
+  bool partCandidate(unsigned Place) {
+    return localCandidate(Place) || heldByGuards(Place);
+  }
   /// Of a by-reference capture of a closure in place, by the closure class and
   /// what the capture refers to (referredByCapture): whether every root that
   /// made it proved it by the static rule (CCaptureCredits::ReferentProven).
@@ -14982,6 +15018,231 @@ bool CVerification::readByClosures(unsigned Place) const {
          });
 }
 
+const CVerification::CGuards &CVerification::guards() {
+  if (Guards)
+    return *Guards;
+  Guards.emplace();
+  auto RootOf = [&](const COperand &Operand) -> std::optional<unsigned> {
+    if (Operand.Kind != EOperand::Place && Operand.Kind != EOperand::Address &&
+        Operand.Kind != EOperand::Object)
+      return std::nullopt;
+    int At = static_cast<int>(Operand.Id);
+    while (Solver.parentOf(static_cast<unsigned>(At)) >= 0)
+      At = Solver.parentOf(static_cast<unsigned>(At));
+    return static_cast<unsigned>(At);
+  };
+  // The calls that give a guard, and the closure of each.
+  llvm::DenseMap<unsigned, unsigned> Holders;
+  llvm::DenseMap<unsigned, std::pair<const CInstruction *, unsigned>> Closures;
+  llvm::SmallVector<unsigned, 4> Places;
+  for (const CBlock &Block : IR.Blocks)
+    for (const CInstruction &Each : Block.Instructions) {
+      const auto *Callee = dyn_cast_or_null<FunctionDecl>(Each.Declaration);
+      if (Each.Op != EOp::Call || !Callee ||
+          Each.Target.Kind != EOperand::Place ||
+          static_cast<ECall>(Each.Kind) != ECall::Direct)
+        continue;
+      const CPlace &Made = Solver.place(Each.Target.Id);
+      const auto *Variable = dyn_cast_or_null<VarDecl>(Made.anchorDecl());
+      const CXXRecordDecl *Class = Callee->getReturnType()->getAsCXXRecordDecl();
+      if (Made.Root != ERoot::Local || !Made.Path.empty() ||
+          !shortLivedLocal(Variable) || isa<ParmVarDecl>(Variable) || !Class ||
+          !keepsContentWithin(Class) || !endRunsContent(Class))
+        continue;
+      const auto *Method = dyn_cast<CXXMethodDecl>(Callee);
+      const unsigned Offset =
+          Method && Method->isImplicitObjectMemberFunction() ? 1 : 0;
+      for (unsigned i = Offset; i < Each.Operands.size(); ++i) {
+        const std::optional<unsigned> Given = RootOf(Each.Operands[i]);
+        if (!Given || *Given != Each.Operands[i].Id ||
+            Solver.place(*Given).Root != ERoot::Temporary ||
+            !ClosurePlaces.contains(*Given) ||
+            !resultHoldsCopyOfParameter(Callee, i - Offset) ||
+            keepsArgument(Callee, i - Offset))
+          continue;
+        if (Holders.try_emplace(Each.Target.Id, Places.size()).second)
+          Places.push_back(Each.Target.Id);
+        // (One that is given twice is held twice.)
+        if (!Closures.try_emplace(*Given, &Each, Each.Target.Id).second)
+          Closures[*Given].first = nullptr;
+      }
+    }
+  if (Places.empty())
+    return *Guards;
+  // Everything else that names one of them.
+  llvm::DenseSet<unsigned> Lost;
+  auto OnGuard = [&](const CInstruction &Each, unsigned Guard) {
+    const auto *Method = dyn_cast_or_null<CXXMethodDecl>(Each.Declaration);
+    const auto Named = llvm::count_if(Each.Operands, [&](const COperand &Of) {
+      return RootOf(Of) == Guard;
+    });
+    // (What it gives can't be the object, or refer to what is in it.)
+    return Each.Op == EOp::Call && Method && Named == 1 &&
+           static_cast<ECall>(Each.Kind) == ECall::Direct &&
+           Method->isImplicitObjectMemberFunction() &&
+           !isa<CXXDestructorDecl>(Method) && !Each.Operands.empty() &&
+           Each.Operands[0].Id == Guard && RootOf(Each.Operands[0]) == Guard &&
+           RootOf(Each.Target) != Guard && RootOf(Each.Callee) != Guard &&
+           (Method->getReturnType()->isVoidType() ||
+            Method->getReturnType()->isArithmeticType() ||
+            Method->getReturnType()->isEnumeralType()) &&
+           declaresSameEntity(
+               Method->getParent(),
+               Solver.placeType(Guard)->getAsCXXRecordDecl());
+  };
+  for (const CBlock &Block : IR.Blocks)
+    for (const CInstruction &Each : Block.Instructions) {
+      if (Each.Op == EOp::Decl || Each.Op == EOp::InitDone ||
+          Each.Op == EOp::Ends || Each.Op == EOp::Unwound)
+        continue;
+      auto Ask = [&](const COperand &Operand, bool bTarget) {
+        const std::optional<unsigned> Root = RootOf(Operand);
+        if (!Root)
+          return;
+        if (Holders.contains(*Root)) {
+          if (!(bTarget && Each.Op == EOp::Call && Operand.Id == *Root) &&
+              !OnGuard(Each, *Root))
+            Lost.insert(*Root);
+        } else if (const auto Closure = Closures.find(*Root);
+                   Closure != Closures.end())
+          // (Made: its captures are stored into it.)
+          if (!(bTarget && (Each.Op == EOp::MkClosure || capturedBy(Each) ||
+                            (Each.Op == EOp::Store && Operand.Id != *Root))) &&
+              Closure->second.first != &Each)
+            Lost.insert(*Root);
+      };
+      Ask(Each.Target, true);
+      Ask(Each.Callee, false);
+      for (const COperand &Operand : Each.Operands)
+        Ask(Operand, false);
+    }
+  for (const auto &[Closure, By] : Closures)
+    if (By.first && !Lost.contains(Closure) && !Lost.contains(By.second))
+      Guards->Of[Closure] = Holders.lookup(By.second);
+  guardsAlive(Places, *Guards);
+  return *Guards;
+}
+
+void CVerification::guardsAlive(llvm::ArrayRef<unsigned> Holders,
+                                CGuards &Found) const {
+  const unsigned nGuards = Holders.size();
+  Found.NeverEnds.resize(nGuards);
+  llvm::DenseMap<unsigned, unsigned> Index;
+  for (unsigned i = 0; i < nGuards; ++i)
+    Index[Holders[i]] = i;
+  auto GuardAt = [&](const COperand &Operand) -> std::optional<unsigned> {
+    if (Operand.Kind != EOperand::Place)
+      return std::nullopt;
+    const auto At = Index.find(Operand.Id);
+    if (At == Index.end())
+      return std::nullopt;
+    return At->second;
+  };
+  std::vector<llvm::BitVector> In(IR.Blocks.size());
+  std::vector<bool> Queued(IR.Blocks.size());
+  std::vector<unsigned> Work{IR.Entry};
+  In[IR.Entry].resize(nGuards);
+  Queued[IR.Entry] = true;
+  while (!Work.empty()) {
+    const unsigned At = Work.back();
+    Work.pop_back();
+    Queued[At] = false;
+    const CBlock &Block = IR.Blocks[At];
+    llvm::BitVector Alive = In[At];
+    // What an instruction ends: the guards first, then what else ends with them.
+    // One states a set without an order. A guard that ends together with a local
+    // that its closure refers to was made while that local was there, and
+    // automatic variables end in the reverse order of that: it has ended.
+    auto End = [&](llvm::ArrayRef<COperand> Ended) {
+      for (const COperand &Each : Ended)
+        if (const auto Guard = GuardAt(Each))
+          Alive.reset(*Guard);
+      if (Alive.none())
+        return;
+      for (const COperand &Each : Ended)
+        if (Each.Kind == EOperand::Place && CaptureBinds.contains(Each.Id)) {
+          llvm::BitVector &After = Found.After[Each.Id];
+          After.resize(nGuards);
+          After |= Alive;
+        }
+    };
+    // (A guard isn't made on the way that its making throws.)
+    std::optional<llvm::BitVector> Thrown;
+    for (const CInstruction &Each : Block.Instructions) {
+      Thrown.reset();
+      if (Each.Op == EOp::Ends) {
+        llvm::SmallVector<COperand, 4> Ended;
+        for (const CEnd &Of : Each.Ends)
+          Ended.push_back(Of.Object);
+        End(Ended);
+      } else if (Each.Op == EOp::Unwound)
+        End(Each.Operands);
+      else if (Each.Op == EOp::Call)
+        if (const auto Guard = GuardAt(Each.Target)) {
+          Thrown = Alive;
+          Alive.set(*Guard);
+        }
+    }
+    if (Block.Successors.empty() && Block.Terminator != ETerminator::Terminate)
+      Found.NeverEnds |= Alive;
+    for (const CEdge &Edge : Block.Successors) {
+      const llvm::BitVector &Out =
+          Edge.Kind == EEdge::Exception && Thrown ? *Thrown : Alive;
+      llvm::BitVector &To = In[Edge.Block];
+      const bool bFirst = To.empty();
+      if (bFirst)
+        To.resize(nGuards);
+      else if (!Out.test(To))
+        continue;
+      To |= Out;
+      if (!Queued[Edge.Block]) {
+        Queued[Edge.Block] = true;
+        Work.push_back(Edge.Block);
+      }
+    }
+  }
+}
+
+bool CVerification::boundByGuard(const CInstruction &Bind) {
+  if (!capturedBy(Bind))
+    return false;
+  const CGuards &Found = guards();
+  const int Closure = Solver.parentOf(Bind.Target.Id);
+  if (Closure < 0)
+    return false;
+  const auto Guard = Found.Of.find(static_cast<unsigned>(Closure));
+  if (Guard == Found.Of.end() || Found.NeverEnds[Guard->second])
+    return false;
+  const auto After = Found.After.find(Bind.Operands[0].Id);
+  return (After == Found.After.end() || !After->second[Guard->second]) &&
+         Credits->CapturesStay(ClosurePlaces.lookup(Guard->first));
+}
+
+bool CVerification::heldByGuards(unsigned Place) {
+  if (!Credits || !Credits->CapturesStay || !CaptureBinds.contains(Place))
+    return false;
+  const auto [It, bNew] = HeldByGuards.try_emplace(Place, false);
+  if (!bNew)
+    return It->second;
+  const CPlace &Made = Solver.place(Place);
+  const auto *Variable = dyn_cast_or_null<VarDecl>(Made.anchorDecl());
+  if (Made.Root != ERoot::Local || !Made.Path.empty() ||
+      !shortLivedLocal(Variable) || isa<ParmVarDecl>(Variable) ||
+      Variable->isExceptionVariable() ||
+      !Variable->getType()->isPointerType() || !Initialized.contains(Place) ||
+      Solver.readWithoutValue(Place) || guards().Of.empty())
+    return false;
+  // Nothing but those bindings takes it, by the same pass that says so of any
+  // local (isExact).
+  if (!GuardedCells)
+    GuardedCells = planCells(
+        IR, Context, CDefaultContracts(Types), Types, nullptr,
+        [this](const CInstruction &Bind) { return boundByGuard(Bind); });
+  const int Object = GuardedCells->objectOf(Made);
+  return HeldByGuards[Place] =
+             Object >= 0 && !GuardedCells->Objects[Object].bTaken;
+}
+
 bool CVerification::valueCandidate(unsigned Place) const {
   if (localCandidate(Place))
     return true;
@@ -17842,7 +18103,7 @@ bool CVerification::partLoaded(const COperand &Designated, CProofs &Seen) {
   formPlaces(Designated, Places, FormSeen);
   if (!Places.empty() &&
       llvm::all_of(Places,
-                   [&](unsigned Place) { return localCandidate(Place); }) &&
+                   [&](unsigned Place) { return partCandidate(Place); }) &&
       llvm::all_of(Places, [&](unsigned Place) { return partLocal(Place); }))
     return true;
   // A local pointer whose value became a part before the return.
@@ -18225,7 +18486,7 @@ bool CVerification::partLocal(unsigned Place) {
     // proven under the assumption dropped, until nothing changes.
     llvm::DenseSet<unsigned> Assumed;
     for (const auto &[Each, Stored] : StoresInto)
-      if (localCandidate(Each))
+      if (partCandidate(Each))
         Assumed.insert(Each);
     for (bool bChanged = true; bChanged;) {
       bChanged = false;
@@ -18396,7 +18657,7 @@ bool CVerification::partWhole(const COperand &Operand,
                                      (Loaded.Root != ERoot::Local ||
                                       !Variable || givenByCaller(Variable))))
           continue;
-        if (!localCandidate(Place))
+        if (!partCandidate(Place))
           return true;
         for (const COperand &Stored : StoresInto.lookup(Place))
           if (partWhole(Stored, Seen))
@@ -18483,7 +18744,7 @@ bool CVerification::partNullStepped(const COperand &Operand,
             (Loaded.Root != ERoot::Temporary &&
              (Loaded.Root != ERoot::Local || !Variable ||
               givenByCaller(Variable))) ||
-            !localCandidate(Place))
+            !partCandidate(Place))
           continue;
         auto Stored = [&](const COperand &Value) {
           return partNullStepped(Value, Seen);

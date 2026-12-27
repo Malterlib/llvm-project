@@ -572,6 +572,8 @@ public:
   /// Of planCells: whether a closure's roots only read a variable it
   /// captures by reference (null: not asked).
   std::function<bool(const CXXRecordDecl *, const VarDecl *)> ClosureReads;
+  /// Of planCells: the bindings that take nothing (null: none).
+  std::function<bool(const CInstruction &)> Held;
   /// Of row 3: a binding ClosureReads says only reads.
   bool capturedRead(const CInstruction &Made) const;
 
@@ -1240,7 +1242,7 @@ void CCellPass::classify(unsigned Block, unsigned Index) {
     // whose roots only read it (ClosureReads, the phase rows): a
     // read, as a reference to const is; the closure's root sees the
     // variable through its seed.)
-    if (capturedRead(Made))
+    if (capturedRead(Made) || (Held && Held(Made)))
       return;
     if (!Made.Operands.empty())
       takeAll(Made.Operands[0],
@@ -1512,9 +1514,11 @@ CCellPlan CCellPass::run() {
 CCellPlan planCells(
     const CFunctionIR &IR, ASTContext &Context,
     const CContractResolver &Contracts, CTypeSummary *Types,
-    std::function<bool(const CXXRecordDecl *, const VarDecl *)> ClosureReads) {
+    std::function<bool(const CXXRecordDecl *, const VarDecl *)> ClosureReads,
+    std::function<bool(const CInstruction &)> Held) {
   CCellPass Pass(IR, Context, Contracts, Types);
   Pass.ClosureReads = std::move(ClosureReads);
+  Pass.Held = std::move(Held);
   return Pass.run();
 }
 

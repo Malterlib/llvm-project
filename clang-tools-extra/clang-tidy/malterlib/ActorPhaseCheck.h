@@ -141,6 +141,16 @@ private:
   /// The parameters declared to be given what a function compares by
   /// (DMibGivenEntryComparer), in the order met.
   llvm::SetVector<const ParmVarDecl *> GivenComparers;
+  /// The bodies of the classes that are declared `DMibKeepsContentWithin`,
+  /// `DMibEndRunsContent` or have a member declared `DMibTellsContentHeld`, and
+  /// of the functions whose result is one that holds what they are given: each is
+  /// held to those words, whatever the options are.
+  void checkContentWords(ASTContext &Context);
+  /// The classes that carry one of the two, as they are defined and instantiated.
+  llvm::SetVector<const CXXRecordDecl *> ContentClasses;
+  /// The parameters declared `DMibResultHoldsCopyOfArgument` of functions that
+  /// give an object of a class declared `DMibKeepsContentWithin`.
+  llvm::SetVector<const ParmVarDecl *> IntoContent;
   ASTContext *Unit = nullptr;
   /// `DMibOwnActor` (AnnotationOwnActor): what is given to a parameter or
   /// stored into a member declared so is the own object of the code that

@@ -179,11 +179,15 @@ struct CCellPlan {
 /// \p ClosureReads (the phase rows): whether a closure's
 /// roots only read a variable it captures by reference (D1b's closureWrites
 /// false); its binding then takes nothing.
+/// \p Held: whether the binding of a variable into a closure is of one that a
+/// guard of this body holds and that does nothing to the variable
+/// (CVerification::heldByGuards); it takes nothing either.
 CCellPlan planCells(
     const CFunctionIR &IR, ASTContext &Context,
     const CContractResolver &Contracts, CTypeSummary *Types,
     std::function<bool(const CXXRecordDecl *, const VarDecl *)> ClosureReads =
-        nullptr);
+        nullptr,
+    std::function<bool(const CInstruction &)> Held = nullptr);
 
 /// THE answer to "is a local only LENT to a call" (DEFINITION-2 2.1.7): whether
 /// operand \p iOperand of the call or construct \p Made, by \p Callee made as

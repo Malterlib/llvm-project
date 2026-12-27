@@ -155,7 +155,12 @@ static bool misplacedKind(const Decl *D, StringRef Kind) {
   if (Kind == AnnotationReturnsThreadLocal ||
       Kind == AnnotationReturnsGivenThreadLocal)
     return Parameter || Variable || Field;
-  if (Kind == AnnotationIntrusiveLink || Kind == AnnotationIntrusiveCollection)
+  if (Kind == AnnotationTellsContentHeld)
+    return Parameter || Variable || Function ||
+           !cast<FieldDecl>(D)->getType()->isBooleanType();
+  if (Kind == AnnotationIntrusiveLink ||
+      Kind == AnnotationIntrusiveCollection ||
+      Kind == AnnotationKeepsContentWithin || Kind == AnnotationEndRunsContent)
     return Parameter || Variable || Field || Function;
   // A collection of the actor, a non-static data member: not a static
   // member, a variable or a local, which aren't the actor's.
@@ -2227,6 +2232,11 @@ void ActorPhaseCheck::check(const MatchFinder::MatchResult &Result) {
   // reported at the binding and credited nowhere (round 340).
   if (const auto *Declared =
           Result.Nodes.getNodeAs<NamedDecl>("annotatedKind")) {
+    if (const auto *Class = dyn_cast<CXXRecordDecl>(Declared);
+        Class && Class->isThisDeclarationADefinition() &&
+        !Class->isDependentContext() &&
+        (keepsContentWithin(Class) || endRunsContent(Class)))
+      ContentClasses.insert(Class);
     // Of an instantiation the written declaration is reported.
     if (const auto *Record = dyn_cast<CXXRecordDecl>(Declared);
         Record &&
@@ -2247,11 +2257,14 @@ void ActorPhaseCheck::check(const MatchFinder::MatchResult &Result) {
            AnnotationReturnsPartOrStatic,
            AnnotationReturnsThreadLocal, AnnotationReturnsGivenThreadLocal,
            AnnotationKeepsGivenFunction, AnnotationIntrusiveLink,
-           AnnotationIntrusiveCollection},
+           AnnotationIntrusiveCollection, AnnotationKeepsContentWithin,
+           AnnotationEndRunsContent, AnnotationTellsContentHeld},
           Name);
       const bool ClassForm = llvm::is_contained({AnnotationKeepsGivenFunction,
                                                  AnnotationIntrusiveLink,
-                                                 AnnotationIntrusiveCollection},
+                                                 AnnotationIntrusiveCollection,
+                                                 AnnotationKeepsContentWithin,
+                                                 AnnotationEndRunsContent},
                                                 Name);
       if (!Ours || (Class && ClassForm))
         continue;
@@ -2572,6 +2585,15 @@ void ActorPhaseCheck::check(const MatchFinder::MatchResult &Result) {
           Result.Nodes.getNodeAs<ParmVarDecl>("annotatedParameter");
       Parameter && writtenAnnotation(Parameter, AnnotationEntryComparer))
     GivenComparers.insert(Parameter);
+  if (const auto *Parameter =
+          Result.Nodes.getNodeAs<ParmVarDecl>("annotatedParameter");
+      Parameter &&
+      writtenAnnotation(Parameter, AnnotationResultHoldsCopyOfArgument))
+    if (const auto *Function =
+            dyn_cast<FunctionDecl>(Parameter->getDeclContext());
+        Function && !Function->isTemplated() &&
+        keepsContentWithin(Function->getReturnType()->getAsCXXRecordDecl()))
+      IntoContent.insert(Parameter);
   // DMibKeepsEntries where no body can be held to it: it credits nothing. (In a
   // template it is for the containers that this is instantiated with.)
   if (const auto *Parameter =
@@ -3605,6 +3627,7 @@ void ActorPhaseCheck::onEndOfTranslationUnit() {
     } else {
       runNewEngine(*Unit);
       checkBodyWords(*Unit);
+      checkContentWords(*Unit);
       for (const Decl *Body : tooLargeForHolders(*Unit)) {
         auto Report = diag(
             Body->getLocation(),
@@ -3645,6 +3668,8 @@ void ActorPhaseCheck::onEndOfTranslationUnit() {
           << OwnActorMacro;
   OwnActorUnknownConstructs.clear();
   GivenComparers.clear();
+  ContentClasses.clear();
+  IntoContent.clear();
   bOwnActorConstructors = false;
   Unit = nullptr;
 }
@@ -3726,6 +3751,9 @@ static std::string leavingText(const flow::CLeaving &Leaving,
                     ? ", which keeps it"
                     : ", which doesn't declare so");
     }
+    if (const auto *Function = dyn_cast_or_null<FunctionDecl>(Leaving.To))
+      return "given here as the object of " + writtenName(Function, Context) +
+             ", which doesn't declare what it does with it";
     return "given here to what isn't told";
   case flow::EBodyWay::ThisObject:
     return To.empty() ? "kept here in the object the function is called on"
@@ -3857,6 +3885,199 @@ void ActorPhaseCheck::checkBodyWords(ASTContext &Context) {
              "%3; nothing holds it to that")
             << Of << Function << Word << Refused.Reason;
     }
+  }
+}
+
+void ActorPhaseCheck::checkContentWords(ASTContext &Context) {
+  if (ContentClasses.empty() && IntoContent.empty())
+    return;
+  const SourceManager &SM = Context.getSourceManager();
+  // An engine of its own: checkBodyWords.
+  flow::CFlowEngine Engine(Context, flow::keptArgumentRows(), {});
+  Engine.CastAwayConst = &CastAwayConst;
+  // (One place, one report, whatever a template is instantiated for.)
+  std::set<std::pair<unsigned, unsigned>> Said;
+  auto Says = [&](SourceLocation Loc, unsigned Text) {
+    return Loc.isValid() &&
+           Said.insert({SM.getExpansionLoc(Loc).getRawEncoding(), Text}).second;
+  };
+  auto Verified = [&](const FunctionDecl *Function) {
+    return !Function->isInvalidDecl() && !Function->isTemplated() &&
+           !SM.isInSystemHeader(Function->getLocation()) &&
+           !unverifiedFunction(Function);
+  };
+  auto Placed = [&](const flow::CLeaving &Each) {
+    const SourceLocation Loc =
+        Each.At ? findingLocation(Each.At, Context) : SourceLocation();
+    return Loc.isInvalid() ? reportLocation(Each.Anchor, SM) : Loc;
+  };
+  auto NotAnalysed = [&](const FunctionDecl *Function, StringRef Words,
+                         StringRef Reason) {
+    if (Says(Function->getLocation(), 0))
+      diag(Function->getLocation(),
+           "the body of %0 isn't analysed: %1; nothing holds it to %2")
+          << Function << Reason << Words;
+  };
+  for (const CXXRecordDecl *Class : ContentClasses) {
+    // The definitions of its member functions, as they are instantiated.
+    llvm::SmallVector<const CXXMethodDecl *, 8> Methods;
+    auto Add = [&](const FunctionDecl *Each) {
+      const FunctionDecl *Defined = nullptr;
+      const auto *Method = dyn_cast<CXXMethodDecl>(Each);
+      if (Method && !Method->isStatic() && Method->isUserProvided() &&
+          Method->hasBody(Defined) && Verified(Defined))
+        Methods.push_back(cast<CXXMethodDecl>(Defined));
+    };
+    llvm::SmallVector<const FieldDecl *, 1> Flags;
+    for (const Decl *Each : Class->decls())
+      if (const auto *Template = dyn_cast<FunctionTemplateDecl>(Each)) {
+        for (const FunctionDecl *Made : Template->specializations())
+          Add(Made);
+      } else if (const auto *Function = dyn_cast<FunctionDecl>(Each))
+        Add(Function);
+      else if (const auto *Field = dyn_cast<FieldDecl>(Each);
+               Field && tellsContentHeld(Field))
+        Flags.push_back(Field);
+    const bool bWithin = keepsContentWithin(Class);
+    const bool bRuns = endRunsContent(Class);
+    // The members that the destructor has to run.
+    llvm::SmallVector<const FieldDecl *, 2> ToRun, Skipped;
+    const CXXDestructorDecl *Destructor = Class->getDestructor();
+    if (bRuns && Destructor && Destructor->isUserProvided())
+      for (const FieldDecl *Field : Class->fields())
+        if (flow::runAtEnd(Field, Context).value_or(false))
+          ToRun.push_back(Field);
+    for (const CXXMethodDecl *Method : Methods) {
+      const bool bEnds = isa<CXXDestructorDecl>(Method);
+      if (!bWithin && (bEnds ? ToRun.empty() : Flags.empty()))
+        continue;
+      // (The body is lowered once for all that is asked of it.)
+      llvm::SmallVector<flow::CLeaving, 4> Out;
+      llvm::SmallVector<flow::CTelling, 1> Tellings;
+      flow::CRefusedRoot Refused;
+      const bool bAnalysed = Engine.lowered(
+          Method,
+          [&](const flow::CFunctionIR &IR) {
+            if (bWithin)
+              flow::contentLeaves(IR, flow::contentWithinQuestion(Method),
+                                  Context, /*Types=*/nullptr, Out);
+            // What tells that something is held is set by what puts it there.
+            if (!bEnds)
+              for (const FieldDecl *Flag : Flags)
+                Tellings.push_back(flow::tellingOf(IR, Flag, Context,
+                                                   /*Types=*/nullptr));
+            else
+              for (const FieldDecl *Field : ToRun)
+                if (flow::endsWithoutRunning(IR, Field, Context))
+                  Skipped.push_back(Field);
+          },
+          Refused);
+      if (!bAnalysed) {
+        NotAnalysed(Method,
+                    bWithin ? "DMibKeepsContentWithin" : "DMibEndRunsContent",
+                    Refused.Reason);
+        continue;
+      }
+      for (const flow::CLeaving &Each : Out)
+        if (const SourceLocation Loc = Placed(Each); Says(Loc, 1))
+          diag(Loc,
+               "%0 is declared to keep what its objects hold within them "
+               "(DMibKeepsContentWithin), but in %1 that, or an address of the "
+               "object, is %2; keep it in the object, or only run it there")
+              << Class << Method << leavingText(Each, Context);
+      for (const auto &[Flag, Telling] : llvm::zip(Flags, Tellings))
+        if ((Telling.bPutUntold || Telling.bToldEmpty) &&
+            Says(Method->getLocation(), 2))
+          diag(Method->getLocation(),
+               "%0 is declared to tell whether its object holds what its end "
+               "has to run (DMibTellsContentHeld), but %1 can "
+               "%select{set it without putting anything into the object; set "
+               "it only where something is put there|put something into the "
+               "object without setting it; set it there, or take it from the "
+               "object that it is moved out of}2")
+              << Flag << Method << Telling.bPutUntold;
+    }
+    if (!bRuns || SM.isInSystemHeader(Class->getLocation()))
+      continue;
+    // Its end runs what it holds: the destructor's own body, or the ends of
+    // members and bases that are declared so.
+    const bool bWritten = Destructor && Destructor->isUserProvided();
+    const FunctionDecl *Defined = nullptr;
+    if (bWritten && (!Destructor->hasBody(Defined) || !Verified(Defined)))
+      continue;
+    bool bAny = false;
+    for (const CXXBaseSpecifier &Base : Class->bases()) {
+      const CXXRecordDecl *Of = Base.getType()->getAsCXXRecordDecl();
+      if (endRunsContent(Of))
+        bAny = true;
+      else if (canReferBack(Base.getType(), Context) &&
+               Says(Base.getBeginLoc(), 3))
+        diag(Base.getBeginLoc(),
+             "%0 is declared to run at its end what it still holds "
+             "(DMibEndRunsContent), but its base %1 isn't declared so; declare it "
+             "there too, if its end does")
+            << Class << Base.getType();
+    }
+    for (const FieldDecl *Field : Class->fields()) {
+      const std::optional<bool> Runs = flow::runAtEnd(Field, Context);
+      const CXXRecordDecl *Of = Context.getBaseElementType(Field->getType())
+                                    ->getAsCXXRecordDecl();
+      bAny = bAny || (Of && endRunsContent(Of)) || Runs.value_or(true);
+      if (!Runs) {
+        if (Says(Field->getLocation(), 3))
+          diag(Field->getLocation(),
+               "%0 is declared to run at its end what it still holds "
+               "(DMibEndRunsContent), but whether that is so of what %1 holds "
+               "can't be told; hold it in a member that can be called, or in one "
+               "whose class is declared so")
+              << Class << Field;
+        continue;
+      }
+      if (!*Runs)
+        continue;
+      if (!Defined) {
+        if (Says(Field->getLocation(), 3))
+          diag(Field->getLocation(),
+               "%0 is declared to run at its end what it still holds "
+               "(DMibEndRunsContent), but no destructor of it is written that "
+               "runs %1, and the class of %1 isn't declared so")
+              << Class << Field;
+        continue;
+      }
+      if (llvm::is_contained(Skipped, Field) &&
+          Says(Defined->getLocation(), 3))
+        diag(Defined->getLocation(),
+             "%0 is declared to run at its end what it still holds "
+             "(DMibEndRunsContent), but %1 can return without having run %2; run "
+             "it on every way, but where %2 is null, or where a member declared "
+             "DMibTellsContentHeld says that nothing is held any more")
+            << Class << Defined << Field;
+    }
+    if (!bAny && Says(Class->getLocation(), 3))
+      diag(Class->getLocation(),
+           "%0 is declared to run at its end what it still holds "
+           "(DMibEndRunsContent), but it has no member that can be called")
+          << Class;
+  }
+  for (const ParmVarDecl *Parameter : IntoContent) {
+    const FunctionDecl *Defined = nullptr;
+    const auto *Function = cast<FunctionDecl>(Parameter->getDeclContext());
+    if (!Function->hasBody(Defined) || !Verified(Defined))
+      continue;
+    const flow::CBodyQuestion Question = flow::contentIntoResultQuestion(
+        Defined, Parameter->getFunctionScopeIndex());
+    llvm::SmallVector<flow::CLeaving, 4> Out;
+    flow::CBodyQuestions Questions{Question, Out};
+    flow::CRefusedRoot Refused;
+    if (!Engine.leavesBody(Defined, Questions, Refused))
+      NotAnalysed(Defined, "DMibResultHoldsCopyOfArgument", Refused.Reason);
+    for (const flow::CLeaving &Each : Out)
+      if (const SourceLocation Loc = Placed(Each); Says(Loc, 4))
+        diag(Loc,
+             "%0 of %1 is declared to be copied into the result "
+             "(DMibResultHoldsCopyOfArgument), which keeps it within itself, but "
+             "it is %2; put it only into the result")
+            << Parameter << Defined << leavingText(Each, Context);
   }
 }
 

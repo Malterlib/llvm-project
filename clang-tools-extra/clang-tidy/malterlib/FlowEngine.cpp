@@ -548,9 +548,7 @@ bool CFlowEngine::holdsCarrying(QualType Type, EAnnotation Annotation) {
   return bHolds;
 }
 
-/// The type of the object \p Place of \p IR designates, null when it can't
-/// be told.
-static QualType placeTypeOf(const CPlace &Place, const CFunctionIR &IR,
+QualType placeTypeOf(const CPlace &Place, const CFunctionIR &IR,
                             ASTContext &Context) {
   QualType Type;
   switch (Place.Root) {
@@ -1215,8 +1213,57 @@ void CFlowEngine::prepareLowering() {
   });
 }
 
+bool CFlowEngine::lowered(const FunctionDecl *Function,
+                          llvm::function_ref<void(const CFunctionIR &)> Read,
+                          CRefusedRoot &Refused) {
+  if (!ConstFacts) {
+    prepareLowering();
+    Lowering.bAnnotated = true;
+  }
+  const SourceManager &SM = Context.getSourceManager();
+  const Decl *Within = Function;
+  for (const CRoot &Root : rootsOf(Context, nullptr, false, nullptr, Within)) {
+    if (Root.Default || !ownerOf(Root) ||
+        ownerOf(Root)->getCanonicalDecl() != Function->getCanonicalDecl())
+      continue;
+    if (notVerified(Root, SM)) {
+      Refused.Reason = "it isn't code that is verified";
+      return false;
+    }
+    if (const std::unique_ptr<CFunctionIR> IR =
+            lowerRoot(Root, Context, Lowering)) {
+      Read(*IR);
+      return true;
+    }
+    if (!Lowering.RefusedAt.empty())
+      Refused = {ownerOf(Root), Lowering.RefusedAt.back().At,
+                 Lowering.RefusedAt.back().Use,
+                 Lowering.RefusedAt.back().Reason,
+                 {}};
+    return false;
+  }
+  Refused.Reason = "it has no body here";
+  return false;
+}
+
 bool CFlowEngine::leavesBody(const FunctionDecl *Function,
                              CBodyQuestions &Asked, CRefusedRoot &Refused) {
+  // What is asked of a content is answered over the instructions alone.
+  llvm::SmallVector<const CBodyQuestion *, 2> Contents;
+  for (const CBodyQuestion &Each : Asked.Questions)
+    if (Each.Subject.bContent)
+      Contents.push_back(&Each);
+  if (!Contents.empty() &&
+      !lowered(
+          Function,
+          [&](const CFunctionIR &IR) {
+            for (const CBodyQuestion *Each : Contents)
+              contentLeaves(IR, *Each, Context, Types, Asked.Out);
+          },
+          Refused))
+    return false;
+  if (Contents.size() == Asked.Questions.size())
+    return true;
   if (!ConstFacts) {
     prepareLowering();
     Lowering.bAnnotated = true;
@@ -1436,6 +1483,33 @@ void CFlowEngine::run(std::function<void(const CRowFinding &)> Report,
   Credits.RemovesFrom = RemovesFrom;
   Credits.Keeps = Keeps;
   Credits.bConstCheckEnabled = CastAwayConst && CastAwayConst->bEnabled;
+  // By an engine of its own, as each body question; the answer of a closure is of
+  // its own body and what that calls declares.
+  std::unique_ptr<CFlowEngine> Asking;
+  llvm::DenseMap<const Decl *, bool> Stays;
+  Credits.CapturesStay = [&](const CXXRecordDecl *Closure) {
+    const CXXMethodDecl *Operator =
+        Closure->isLambda() && !Closure->isGenericLambda()
+            ? Closure->getLambdaCallOperator()
+            : nullptr;
+    if (!Operator || !Operator->getBody())
+      return false;
+    const auto [It, bNew] = Stays.try_emplace(Closure->getCanonicalDecl(), false);
+    if (!bNew)
+      return It->second;
+    if (!Asking) {
+      Asking = std::make_unique<CFlowEngine>(
+          Context, keptArgumentRows(), llvm::ArrayRef<llvm::StringRef>());
+      Asking->CastAwayConst = CastAwayConst;
+    }
+    const CBodyQuestion Question = capturesQuestion(Operator);
+    llvm::SmallVector<CLeaving, 4> Out;
+    CBodyQuestions Questions{Question, Out};
+    CRefusedRoot Refused;
+    const bool bStays =
+        Asking->leavesBody(Operator, Questions, Refused) && Out.empty();
+    return Stays[Closure->getCanonicalDecl()] = bStays;
+  };
   // Also those the traversal scope leaves out, a precompiled header's (an
   // annotated declaration is a fact wherever it is declared), read when
   // first asked.

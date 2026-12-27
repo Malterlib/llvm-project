@@ -776,6 +776,10 @@ struct CCaptureCredits {
   /// consumed there; the closure's root follows the capture as each of them.
   llvm::DenseMap<const Decl *, llvm::SmallVector<const Decl *, 1>>
       InPlaceCallableOf;
+  /// Whether the body of the closure of the lambda class \p Closure hands nothing
+  /// on that can refer to anything, and gives no capture that can refer another
+  /// value (capturesQuestion, asked of its own body once); unset: not told.
+  std::function<bool(const CXXRecordDecl *Closure)> CapturesStay;
   /// The same of a capture BY COPY (an init capture too) of a closure kept in
   /// a local that is only called (or given to a parameter that runs it): the
   /// copy of the callable lives in the closure, and the closure's root judges

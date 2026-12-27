@@ -75,6 +75,12 @@ public:
   /// analysed: why, in \p Refused.
   bool leavesBody(const FunctionDecl *Function, CBodyQuestions &Asked,
                   CRefusedRoot &Refused);
+  /// Of such an engine: \p Read is given the lowered body of \p Function, a
+  /// definition, without the closures written in it. False, and why in
+  /// \p Refused, where there is none.
+  bool lowered(const FunctionDecl *Function,
+               llvm::function_ref<void(const CFunctionIR &)> Read,
+               CRefusedRoot &Refused);
 
   /// Where the run records what it leaves out, with why (the check's debug
   /// mode, LOWERING.md §14); none when null.
@@ -205,6 +211,11 @@ private:
   llvm::DenseSet<const Decl *> Refusals;
   bool bRun = false;
 };
+
+/// The type of the object \p Place of \p IR designates, null when it can't
+/// be told.
+QualType placeTypeOf(const CPlace &Place, const CFunctionIR &IR,
+                     ASTContext &Context);
 
 /// The declaration a root is of: its function, variable, member or
 /// parameter.

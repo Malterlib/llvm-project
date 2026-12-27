@@ -20,8 +20,11 @@
 #include "llvm/ADT/ArrayRef.h"
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/ADT/StringRef.h"
+#include <optional>
 
 namespace clang::tidy::malterlib::flow {
+struct CFunctionIR;
+class CTypeSummary;
 
 /// A way by which something leaves a body.
 enum class EBodyWay : uint8_t {
@@ -42,7 +45,8 @@ enum class EBodyWay : uint8_t {
   Thrown,
   /// Held by a local of the body that can be read after the subject ends.
   Frame,
-  /// It went somewhere that isn't followed. Not produced yet: that is silent.
+  /// It went somewhere that isn't followed. Only what is asked of a content
+  /// (CBodySubject::bContent) says so; else that is silent.
   Untold,
 };
 
@@ -62,15 +66,20 @@ struct CBodySubject {
     Member,
     /// What its members point to.
     BehindMembers,
+    /// What a closure captures: each capture and what it refers to.
+    Captures,
   };
-  /// Only Parameter and Object are answered yet.
+  /// Parameter and Object are answered, and Captures as content.
   EWhat What = EWhat::Parameter;
   /// The parameter or the member; of Object, the member function.
   const ValueDecl *Of = nullptr;
   /// Whether it is about the subject itself, or a part it holds by value: its
   /// address.
   bool bAddress = true;
-  /// Whether it is about what the subject holds. Not answered yet.
+  /// Whether it is about what the subject holds too, wherever that is put. This
+  /// is answered the other way round (contentLeaves): each instruction of the
+  /// body is shown to hand nothing of it on, or it leaves there. Of Captures, of
+  /// Object and of a Parameter that is copied into the result.
   bool bContent = false;
 };
 
@@ -96,8 +105,8 @@ struct CBodyQuestion {
 /// One place where a subject leaves by a way that isn't allowed.
 struct CLeaving {
   EBodyWay Way = EBodyWay::Untold;
-  /// What it is given to, or stored in: a parameter, a variable, a member. Null
-  /// where no declaration names it.
+  /// What it is given to, or stored in: a parameter, the member function that is
+  /// called on it, a variable, a member. Null where no declaration names it.
   const NamedDecl *To = nullptr;
   /// The local that holds it (Frame).
   const VarDecl *Through = nullptr;
@@ -149,6 +158,51 @@ CBodyQuestion comparerQuestion(const FunctionDecl *Function,
 /// `DMibOnlyCompared`, or to const.
 CBodyQuestion linkedBesideQuestion(const FunctionDecl *Function,
                                    unsigned iParameter);
+
+/// The question of what a closure captures, asked of its call operator
+/// \p Operator: nothing that can refer to anything goes out of the body, whether
+/// it is made of a capture or not, and no capture that can refer is given another
+/// value.
+CBodyQuestion capturesQuestion(const CXXMethodDecl *Operator);
+/// The question of a member function \p Method of a class that is declared
+/// `DMibKeepsContentWithin`: what the object holds, and an address of it or of a
+/// part of it, is put only into the object; of a constructor or an assignment
+/// also what it is given.
+CBodyQuestion contentWithinQuestion(const CXXMethodDecl *Method);
+/// The question of the parameter \p iParameter of \p Function that is declared
+/// `DMibResultHoldsCopyOfArgument` where the result keeps its content within
+/// itself: the argument is put only into the result.
+CBodyQuestion contentIntoResultQuestion(const FunctionDecl *Function,
+                                        unsigned iParameter);
+/// THE answer to such a \p Question (CBodySubject::bContent) of the body \p IR:
+/// every instruction by which something of the content leaves, or isn't shown to
+/// stay. Each kind of instruction is named; what isn't harmless by its kind and its
+/// operands leaves.
+void contentLeaves(const CFunctionIR &IR, const CBodyQuestion &Question,
+                   ASTContext &Context, CTypeSummary *Types,
+                   llvm::SmallVectorImpl<CLeaving> &Out);
+
+/// Of a class that is declared `DMibEndRunsContent`: whether the member \p Field
+/// has to be run by its destructor. None where that can't be told: it can hold
+/// something else than a callable.
+std::optional<bool> runAtEnd(const FieldDecl *Field, ASTContext &Context);
+/// Whether a way through the body \p IR of a destructor leaves it without running
+/// the member \p Field of its object, other than one on which the member tells
+/// that it is null, or a member declared `DMibTellsContentHeld` that the object
+/// holds nothing any more, as they were when the destructor began.
+bool endsWithoutRunning(const CFunctionIR &IR, const FieldDecl *Field,
+                        ASTContext &Context);
+/// What a member function does with a member declared `DMibTellsContentHeld`.
+struct CTelling {
+  /// A way through it puts what it is given into the object and leaves without the
+  /// member saying so.
+  bool bPutUntold = false;
+  /// A way through it lets the member say so and puts nothing into the object.
+  bool bToldEmpty = false;
+};
+/// That of \p Flag in the body \p IR of a member function.
+CTelling tellingOf(const CFunctionIR &IR, const FieldDecl *Flag,
+                   ASTContext &Context, CTypeSummary *Types);
 
 } // namespace clang::tidy::malterlib::flow
 

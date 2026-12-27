@@ -154,6 +154,24 @@ inline constexpr llvm::StringLiteral AnnotationReplacesHeldValue =
 /// bases.
 inline constexpr llvm::StringLiteral AnnotationEndReadsNothing =
     "malterlib-end-reads-nothing";
+/// On a class: what an object of it holds stays in it
+/// (`DMibKeepsContentWithin`). No member function of it gives that, or an
+/// address of the object or of a part of it, to anything outside but by a copy
+/// or a move into another object of the class; each is held to it in its own
+/// body, by any instantiation. Not of a class derived from it, and not of its
+/// bases.
+inline constexpr llvm::StringLiteral AnnotationKeepsContentWithin =
+    "malterlib-keeps-content-within";
+/// On a class: the end of an object of it runs what the object still holds and
+/// is done with it when it returns (`DMibEndRunsContent`). Its destructor's own
+/// body is held to it.
+inline constexpr llvm::StringLiteral AnnotationEndRunsContent =
+    "malterlib-end-runs-content";
+/// On a `bool` data member: it is true as long as its object holds what the end
+/// of the object has to run (`DMibTellsContentHeld`). What puts something into the
+/// object sets it, and the destructor may go by it.
+inline constexpr llvm::StringLiteral AnnotationTellsContentHeld =
+    "malterlib-tells-content-held";
 inline constexpr llvm::StringLiteral AnnotationNotGivenBack =
     "malterlib-not-given-back";
 /// On a function: what it is given loses every annotation of what it names,
@@ -596,6 +614,13 @@ bool endReadsNothingOnlyItself(const CXXDestructorDecl *Destructor);
 /// nothing.
 bool resultHoldsCopyOfParameter(const FunctionDecl *Function,
                                 unsigned iParameter);
+/// Whether the class \p Record is declared `DMibKeepsContentWithin`,
+/// `DMibEndRunsContent`: itself, not a base of it.
+bool keepsContentWithin(const CXXRecordDecl *Record);
+bool endRunsContent(const CXXRecordDecl *Record);
+/// Whether \p Field, a `bool`, is declared `DMibTellsContentHeld`.
+bool tellsContentHeld(const FieldDecl *Field);
+
 
 /// Whether the parameter \p iParameter of \p Function is
 /// `DMibKeepsCopyOfArgument`. Asked for two questions: whether a copy or move

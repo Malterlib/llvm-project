@@ -19,6 +19,9 @@
 #define DMibReplacesHeldValue [[clang::annotate("malterlib-replaces-held-value")]]
 // A destructor that reads nothing through the pointers, references and views of its object.
 #define DMibEndReadsNothing [[clang::annotate("malterlib-end-reads-nothing")]]
+#define DMibKeepsContentWithin [[clang::annotate("malterlib-keeps-content-within")]]
+#define DMibEndRunsContent [[clang::annotate("malterlib-end-runs-content")]]
+#define DMibTellsContentHeld [[clang::annotate("malterlib-tells-content-held")]]
 // What a helper does to what a parameter (or, on a member function, its object) designates: ends it, moves from it,
 // makes an object in that storage; and a function whose result is storage that holds no object yet.
 #define DMibEndsArgument [[clang::annotate("malterlib-ends-argument")]]

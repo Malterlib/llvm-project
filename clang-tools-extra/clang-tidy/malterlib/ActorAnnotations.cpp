@@ -1166,6 +1166,19 @@ bool declaresNoKeeping(const FunctionDecl *Function, unsigned iParameter) {
   return true;
 }
 
+bool keepsContentWithin(const CXXRecordDecl *Record) {
+  return classFact(Record, AnnotationKeepsContentWithin);
+}
+
+bool endRunsContent(const CXXRecordDecl *Record) {
+  return classFact(Record, AnnotationEndRunsContent);
+}
+
+bool tellsContentHeld(const FieldDecl *Field) {
+  return Field && Field->getType()->isBooleanType() &&
+         statedFact(Field, AnnotationTellsContentHeld);
+}
+
 bool resultHoldsCopyOfParameter(const FunctionDecl *Function,
                                 unsigned iParameter) {
   return Function && !isLambdaFunction(Function) &&

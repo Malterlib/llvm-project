@@ -1465,6 +1465,120 @@ callers get that, never a part. On a template member whose result is ``void``
 in an instantiation either declaration means nothing there and is no misuse;
 written ``void``, it is one.
 
+A local pointer whose address a closure has is proven by the stores that this
+body makes only where the closure can do nothing to it. One held by a SCOPE GUARD
+can't: the guard's end is in this body, and what the closure does with the pointer
+is judged as a part of it. That is told by declarations alone. The closure is
+written where it is given to a parameter declared
+``DMibResultHoldsCopyOfArgument``; the call gives a local variable, by value, of a
+class declared ``DMibKeepsContentWithin`` and ``DMibEndRunsContent`` (below); and
+nothing is done with that variable but to call member functions of its class that
+give nothing, or a number. A guard that is moved, assigned to another one, given to
+a function, captured, or whose address or public member is taken, is none; nor is
+one that is a static variable, on the heap, or a temporary that a reference
+extends, one of a class that is derived from such a class, or one whose closure has
+a name.
+
+- *The closure's body* hands nothing on that can refer to anything, whether it is
+  made of the pointer or not: it may read, step, compare and test pointers, keep
+  them in variables of its own whose end does nothing, store NUMBERS anywhere
+  (not through a cast or into a member of a union), end an object, and call
+  functions that it gives numbers, by value. A pointer that is stored, returned,
+  thrown, made a number, or given to any other call, a member function of what it
+  points to too, is reported, whatever that call declares: a parameter to const
+  can be kept. So is a closure that is made in it. The pointer itself can't be
+  given another value: a value that is returned is read before the guard ends, so
+  ``return p;`` gives what ``p`` held then, but a closure that steps ``p`` can have
+  run before that.
+- *What ends first.* The guard has to have ended, on every way out of the
+  function, before the pointer does. Where both end together (they are variables
+  of one scope, or a jump leaves the scopes of both), the guard ends first: its
+  closure refers to the pointer, so the guard was made while the pointer was
+  there, and automatic variables end in the reverse order of that. The other
+  order, a guard that is declared before the pointer or around the loop that
+  declares it, needs the closure to be put into a guard that is there already, by
+  an assignment, which isn't followed: it is reported.
+
+The pointer is then judged by each value that the function itself stores in it.
+Not of a reference, a parameter, a structured binding or a static variable.
+
+**DMibKeepsContentWithin**
+(``[[clang::annotate("malterlib-keeps-content-within")]]``; on a class): what an
+object of the class holds stays in it. No member function hands that on, or an
+address of the object or of a part of it: by its result, a store, a throw, a
+closure, or an argument. Each member function that isn't static is held to it in
+its own body, whatever the options are, its constructors, operators and destructor
+too, as each is instantiated. It may put things into the object, run what a member
+holds (a call of the member, with nothing of the object as an argument), call other
+member functions of the class on the object, replace what a member holds by one
+declared ``DMibReplacesHeldValue``, copy or move into another member, and return
+the object itself by reference. A constructor and an assignment are held to it for
+what they are given too: it goes into the object and nowhere else. Everything that
+isn't shown to do that is reported. A copy or move of the object by its constructor
+makes another holder: who does that has to follow it.
+
+The word is of the one class. A base that isn't declared so has to be, where it is
+given something or a function of it is called: that call is reported as any other
+function's. A class derived from a declared one isn't covered: its own functions
+can reach what the base protects, so an object of it is no holder until it is
+declared so itself. A friend, or a static member function, is no member function of
+an object: it can hand on what it is given an object of, and a call that gives it
+the object is a way out, reported in a member function and not credited anywhere
+else.
+
+**DMibEndRunsContent** (``[[clang::annotate("malterlib-end-runs-content")]]``; on
+a class): the end of an object runs what the object still holds, and is done with
+it when it returns. What that refers to has to be there until then, and not longer.
+It is held to in the destructor's own body: each member that can be called (a
+callable, a pointer to a function) is called there on every way, but where the
+member itself was null, or where a member declared ``DMibTellsContentHeld`` said
+that nothing is held any more, as they were when the destructor began. A member or
+a base whose class is declared so needs no call: its own end does it. A member that
+can hold a callable without being one (a container) is reported, and so is a class
+without a written destructor that a member would need, or with nothing that can be
+called. Handing the member to something else isn't running it. A class whose end
+lets go of what it runs, a thread that is detached, isn't declared so.
+
+**DMibTellsContentHeld** (``[[clang::annotate("malterlib-tells-content-held")]]``;
+on a ``bool`` data member of such a class): it is true while the object holds what
+its end has to run. The destructor may go by it. Each function that puts what it is
+given into the object is held to it: on every way on which it does, it sets the
+member to true, or to what the same member of the object it is moved out of was;
+and one that does so puts something into the object. Setting it to false anywhere
+else gives up what is held: the end doesn't run that, whether it is still in the
+object or not, so nothing it refers to is read any more. The member speaks of the
+whole object: of two such members each is set, and either gives up.
+
+A function whose parameter is declared ``DMibResultHoldsCopyOfArgument`` and whose
+result is an object of a class declared ``DMibKeepsContentWithin`` is held to that
+in its own body, whatever the options are: the argument goes into the result, by a
+constructor of the class, and nowhere else.
+
+.. code-block:: c++
+
+  template <typename t_FFunction>
+  struct DMibKeepsContentWithin DMibEndRunsContent TCOnScopeExit
+  {
+    TCOnScopeExit(t_FFunction &&_fFunction)
+      : mp_fFunction(fg_Move(_fFunction)), mp_bIsValid(true) {}
+    ~TCOnScopeExit() { if (mp_bIsValid) mp_fFunction(); }
+    void f_Clear() { mp_bIsValid = false; }
+    t_FFunction *f_Get() { return &mp_fFunction; } // Reported: it gives it out
+  private:
+    t_FFunction mp_fFunction;
+    DMibTellsContentHeld bool mp_bIsValid;
+  };
+
+  DMibReturnsPart() CKey *f_Insert(int _iSlot)
+  {
+    CKey *pKeys = mp_pKeys;
+    auto Cleanup = g_OnScopeExit / [&] { pKeys[_iSlot].~CKey(); };
+    auto Logged = g_OnScopeExit / [&] { fg_Log(pKeys); }; // Not this: pKeys is given on
+    f_Construct(_iSlot);
+    Cleanup.f_Clear();
+    return pKeys + _iSlot;
+  }
+
 **DMibAdvancesWithin** (``[[clang::annotate("malterlib-advances-within")]]``;
 on a parameter that is a reference, or a pointer, to a pointer that isn't
 const, of a function that isn't a coroutine or a lambda): what the function
