@@ -15,6 +15,7 @@
 #include "clang/AST/ASTContext.h"
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/DenseSet.h"
+#include "llvm/ADT/IntrusiveRefCntPtr.h"
 #include "llvm/ADT/SmallPtrSet.h"
 #include "llvm/ADT/SmallVector.h"
 #include <functional>
@@ -77,12 +78,71 @@ struct CValue {
   }
 };
 
+/// What a cell holds in a state: a value that never changes, which the states
+/// that hold it share. A state is copied at each block and joined at each place
+/// where paths meet, with every cell in it, and most of them hold what they
+/// did.
+class CHeldValue {
+public:
+  /// None yet: of an entry that is made and then given its value.
+  CHeldValue() = default;
+  CHeldValue(CValue Value);
+  const CValue &operator*() const { return Node->Value; }
+  const CValue *operator->() const { return &Node->Value; }
+  bool sameAs(const CHeldValue &Other) const { return Node == Other.Node; }
+  /// How many of its targets are places (CSolverOptions::TargetCap).
+  unsigned places() const { return Node->nPlaces; }
+
+  /// The last join of each cell. The states along a loop hold the same values,
+  /// so the next is most often the same join again.
+  struct CJoin;
+  using CLastJoins = llvm::DenseMap<unsigned, CJoin>;
+  /// Joins \p Other, of the cell \p Cell too, into this; whether it changed.
+  bool join(const CHeldValue &Other, unsigned Cell, CLastJoins &Last);
+
+private:
+  struct CNode : llvm::RefCountedBase<CNode> {
+    CValue Value;
+    unsigned nPlaces = 0;
+  };
+  llvm::IntrusiveRefCntPtr<const CNode> Node;
+};
+struct CHeldValue::CJoin {
+  CHeldValue Into, From, Result;
+  bool bChanged = false;
+};
+
+/// The cells of a state with what each holds, which copies of the state share
+/// until one of them changes: most blocks change few cells, or none.
+class CHeldCells {
+public:
+  using CMap = llvm::DenseMap<unsigned, CHeldValue>;
+  const CMap &operator*() const { return Node ? Node->Map : none(); }
+  const CMap *operator->() const { return &**this; }
+  /// The cells, to be changed. (What was found in them before isn't in these.)
+  CMap &change() {
+    if (!Node)
+      Node = llvm::makeIntrusiveRefCnt<CNode>();
+    else if (Node->UseCount() > 1)
+      Node = llvm::makeIntrusiveRefCnt<CNode>(*Node);
+    return Node->Map;
+  }
+  bool sameAs(const CHeldCells &Other) const { return Node == Other.Node; }
+
+private:
+  struct CNode : llvm::RefCountedBase<CNode> {
+    CMap Map;
+  };
+  static const CMap &none();
+  llvm::IntrusiveRefCntPtr<CNode> Node;
+};
+
 /// The state at a point (SOLVER.md §2, CONTRACTS.md §1.C).
 struct CState {
   bool bReached = false;
   /// Of the EXACT cells, what each holds; a cell without an entry holds its
   /// initial content. OPEN cells are the root's, not the state's.
-  llvm::DenseMap<unsigned, CValue> Cells;
+  CHeldCells Cells;
   llvm::DenseMap<unsigned, CValue> Registers;
   /// The places whose initialization has run on every path (sorted): set
   /// by a `decl`, an `initdone` and an initializing store. What the one

@@ -139,6 +139,61 @@ bool CValue::join(const CValue &Other) {
   return bChanged;
 }
 
+CHeldValue::CHeldValue(CValue Value) {
+  auto Made = llvm::makeIntrusiveRefCnt<CNode>();
+  Made->nPlaces = llvm::count_if(Value.Targets, [](CTarget Target) {
+    return Target.kind() == ETarget::Place;
+  });
+  Made->Value = std::move(Value);
+  Node = std::move(Made);
+}
+
+bool CHeldValue::join(const CHeldValue &Other, unsigned Cell,
+                      CLastJoins &Last) {
+  if (Node == Other.Node)
+    return false;
+  const CValue &Into = **this, &From = *Other;
+  // (Of a few targets, asking for the last join costs as much as another.)
+  CJoin *Known = nullptr;
+  if (Into.Targets.size() + From.Targets.size() > 16) {
+    Known = &Last[Cell];
+    if (Known->Into.Node == Node && Known->From.Node == Other.Node) {
+      const bool bChanged = Known->bChanged;
+      *this = Known->Result;
+      return bChanged;
+    }
+    Known->Into = *this;
+    Known->From = Other;
+  }
+  // Most often one has all that the other does: that one is the result.
+  const bool bSameKept = Into.Kept == From.Kept && Into.Holds == From.Holds;
+  bool bChanged = false;
+  if (bSameKept && (Into.bStale || !From.bStale) &&
+      hasTargets(Into.Targets, From.Targets)) {
+    // Nothing is added.
+  } else if (bSameKept && (From.bStale || !Into.bStale) &&
+             hasTargets(From.Targets, Into.Targets)) {
+    *this = Other;
+    bChanged = true;
+  } else {
+    CValue Joined = Into;
+    if (Joined.join(From)) {
+      *this = CHeldValue(std::move(Joined));
+      bChanged = true;
+    }
+  }
+  if (Known) {
+    Known->Result = *this;
+    Known->bChanged = bChanged;
+  }
+  return bChanged;
+}
+
+const CHeldCells::CMap &CHeldCells::none() {
+  static const CMap None;
+  return None;
+}
+
 void CSolverStats::merge(const CSolverStats &Other) {
   Roots += Other.Roots;
   Blocks += Other.Blocks;
@@ -503,6 +558,21 @@ public:
                  std::vector<llvm::SmallVector<CStep, 4>> &Out);
   CValue memoryValue(unsigned Id);
   CValue initial(unsigned Cell);
+  /// `uninit`, what most cells hold before they are given something and once
+  /// they have ended: one for all of them.
+  const CHeldValue Nothing{[] {
+    CValue Value;
+    Value.add(CTarget::make(ETarget::Uninit, 0, false));
+    return Value;
+  }()};
+  bool startsWithNothing(unsigned Cell) const {
+    return Places[Cell].Object < 0 ||
+           !Plan.Objects[Places[Cell].Object].bParameter ||
+           Places[Places[Cell].Root].Place.Context;
+  }
+  CHeldValue initialHeld(unsigned Cell) {
+    return startsWithNothing(Cell) ? Nothing : CHeldValue(initial(Cell));
+  }
   CValue &openContents(unsigned Cell);
   CValue cellValue(const CState &S, unsigned Cell);
   bool hasItsValue(const CState &S, unsigned Id) const;
@@ -749,6 +819,13 @@ public:
   /// The target cap; with \p bCapped every place is cut, of a value stored
   /// into an OPEN cell the cap cut before. Whether it cut any.
   bool settle(CValue &Value, unsigned Register = 0, bool bCapped = false);
+  void settle(CHeldValue &Value) {
+    if (Value.places() <= Options.TargetCap)
+      return;
+    CValue Settled = *Value;
+    if (settle(Settled))
+      Value = std::move(Settled);
+  }
   /// Whether a value made from \p From is Stale.
   bool derivedStale(llvm::ArrayRef<const CValue *> From) const;
   void setRegister(CState &S, unsigned Register, CValue Value);
@@ -764,6 +841,13 @@ public:
   bool bOpenCellsKnown = false;
   bool copyCells(CState &S, const CValue &Destination, const CValue &Source);
   void end(CState &S, const CValue &Ended, bool bBegins);
+  /// Of an `unwound`, the cells of what it leaves, when each of those objects
+  /// has one: they hold nothing then, whatever they did. None when end has more
+  /// to tell.
+  const std::optional<llvm::SmallVector<unsigned, 0>> &
+  cellsLeft(unsigned Block, unsigned Index);
+  llvm::DenseMap<unsigned, std::optional<llvm::SmallVector<unsigned, 0>>>
+      CellsLeft;
   bool targetsExact(const CValue &Value) const;
   void checkExact(const CValue &Value);
 
@@ -788,6 +872,8 @@ public:
                    bool &bNonNull) const;
   bool joinState(CState &Into, const CState &From,
                  const llvm::BitVector *Live);
+  /// Of each cell (CHeldValue::join).
+  CHeldValue::CLastJoins LastJoins;
   static void onlyLive(CState &S, const llvm::BitVector &Live);
 
   void prepare();
@@ -1325,16 +1411,11 @@ CValue CFlowSolver::CImpl::initial(unsigned Cell) {
   // Before the root stores into it: what a by-value parameter was given
   // (its declaration's, as of memory); `uninit` of anything else, also of a
   // parameter of a closure's body lowered where it runs, which each run gives.
-  if (Places[Cell].Object >= 0 &&
-      Plan.Objects[Places[Cell].Object].bParameter &&
-      !Places[Places[Cell].Root].Place.Context) {
-    if (InitialsAsked.insert(Cell).second)
-      InitialsPending.remove(Cell);
-    return memoryValue(Cell);
-  }
-  CValue Value;
-  Value.add(CTarget::make(ETarget::Uninit, 0, false));
-  return Value;
+  if (startsWithNothing(Cell))
+    return *Nothing;
+  if (InitialsAsked.insert(Cell).second)
+    InitialsPending.remove(Cell);
+  return memoryValue(Cell);
 }
 
 CValue &CFlowSolver::CImpl::openContents(unsigned Cell) {
@@ -1351,8 +1432,8 @@ CValue &CFlowSolver::CImpl::openContents(unsigned Cell) {
 }
 
 CValue CFlowSolver::CImpl::cellValue(const CState &S, unsigned Cell) {
-  if (const auto It = S.Cells.find(Cell); It != S.Cells.end())
-    return It->second;
+  if (const auto It = S.Cells->find(Cell); It != S.Cells->end())
+    return *It->second;
   return initial(Cell);
 }
 
@@ -1478,9 +1559,12 @@ CValue CFlowSolver::CImpl::loadPlace(CState &S, unsigned Id, bool &bStale) {
   CValue Value;
   if (isExactObject(Object)) {
     for (const unsigned Cell : Named.Cells) {
-      const CValue Held = cellValue(S, Cell);
+      CValue Held = cellValue(S, Cell);
       bStale |= Held.bStale;
-      Value.join(Held);
+      if (Named.Cells.size() == 1)
+        Value = std::move(Held);
+      else
+        Value.join(Held);
     }
     // States only grow while solving: a read without a value on a solved
     // state is seen on the way there.
@@ -2010,7 +2094,7 @@ EStoreEffect CFlowSolver::CImpl::storeEffect(const CState &S,
       if (static_cast<unsigned>(At) == Id)
         return EStoreEffect::Replace;
   }
-  if ((bFilling || bInitializing) && bOnePlace && !S.Cells.count(Cell))
+  if ((bFilling || bInitializing) && bOnePlace && !S.Cells->count(Cell))
     return EStoreEffect::Fill;
   return EStoreEffect::Join;
 }
@@ -2033,18 +2117,19 @@ void CFlowSolver::CImpl::storePlace(CState &S, const CValue &Destination,
   const int Object = Places[Id].Object;
   settle(Settled);
   if (isExactObject(Object)) {
+    const CHeldValue Held(std::move(Settled));
     for (const unsigned Cell : Named.Cells) {
       // (The budget's work: each target stored into a cell; past it, the
       // solve stops.)
       if (!bForeign &&
           storeEffect(S, Destination, Id, Cell, Stored) != EStoreEffect::Join) {
-        S.Cells[Cell] = Settled;
+        S.Cells.change()[Cell] = Held;
         continue;
       }
-      auto [It, bNew] = S.Cells.try_emplace(Cell);
+      auto [It, bNew] = S.Cells.change().try_emplace(Cell);
       if (bNew)
         It->second = initial(Cell);
-      It->second.join(Settled);
+      It->second.join(Held, Cell, LastJoins);
       settle(It->second);
     }
     return;
@@ -2178,12 +2263,36 @@ void CFlowSolver::CImpl::end(CState &S, const CValue &Ended, bool bBegins) {
       const llvm::SmallVector<unsigned, 4> Cells(
           cellsOf(Target.id()).Cells.begin(), cellsOf(Target.id()).Cells.end());
       for (const unsigned Cell : Cells)
-        if (const auto It = S.Cells.find(Cell);
-            It != S.Cells.end() && It->second == initial(Cell)) {
-          S.Cells.erase(It);
+        if (const auto It = S.Cells->find(Cell);
+            It != S.Cells->end() && *It->second == initial(Cell)) {
+          S.Cells.change().erase(Cell);
           bAnyDropped |= !Places[Places[Target.id()].Root].Place.Context;
         }
     }
+}
+
+const std::optional<llvm::SmallVector<unsigned, 0>> &
+CFlowSolver::CImpl::cellsLeft(unsigned Block, unsigned Index) {
+  const auto [It, bNew] = CellsLeft.try_emplace(FirstSite[Block] + Index);
+  if (!bNew)
+    return It->second;
+  llvm::SmallVector<unsigned, 0> Cells;
+  for (const COperand &Place : IR.Blocks[Block].Instructions[Index].Operands) {
+    if (Place.Kind != EOperand::Place && Place.Kind != EOperand::Object)
+      return It->second;
+    if (!isExactCell(Place.Id))
+      continue;
+    // (Of one cell, whose content a store replaces, storeEffect, and which
+    // stays, end.)
+    if (!Places[Place.Id].bConcrete ||
+        Places[Places[Place.Id].Root].Place.Context ||
+        (bEndedDropped && dropsEnded(Places[Place.Id].Object)) ||
+        cellsOf(Place.Id).Cells != llvm::ArrayRef(Place.Id))
+      return It->second;
+    Cells.push_back(Place.Id);
+  }
+  It->second = std::move(Cells);
+  return It->second;
 }
 
 bool CFlowSolver::CImpl::targetsExact(const CValue &Value) const {
@@ -3019,7 +3128,7 @@ bool CFlowSolver::CImpl::refine(CState &S, unsigned Block, bool bTrue) {
         CValue Held = cellValue(S, Cell);
         Held.bStale = Before.bStale;
         if (Held == Before)
-          S.Cells[Cell] = After;
+          S.Cells.change()[Cell] = After;
       }
     }
   }
@@ -3582,8 +3691,12 @@ void CFlowSolver::CImpl::transfer(CState &S, unsigned Block, unsigned Index) {
     // Every value was made before the suspension; an EXACT cell keeps its
     // contents (nothing else can name it); an OPEN cell's loads are stale
     // from here.
-    for (auto &[Cell, Value] : S.Cells)
-      Value.bStale = true;
+    for (auto &[Cell, Value] : S.Cells.change())
+      if (!Value->bStale) {
+        CValue Stale = *Value;
+        Stale.bStale = true;
+        Value = std::move(Stale);
+      }
     for (auto &[Register, Value] : S.Registers)
       Value.bStale = true;
     S.bSuspended = true;
@@ -3604,7 +3717,7 @@ void CFlowSolver::CImpl::transfer(CState &S, unsigned Block, unsigned Index) {
     if (Instruction.Context && Instruction.Target.Kind == EOperand::Place &&
         inCell(Instruction.Target.Id))
       for (const unsigned Cell : cellsOf(Instruction.Target.Id).Cells)
-        S.Cells[Cell] = memoryValue(Cell);
+        S.Cells.change()[Cell] = memoryValue(Cell);
     break;
   case EOp::Coret:
   case EOp::Throw:
@@ -3629,6 +3742,12 @@ void CFlowSolver::CImpl::transfer(CState &S, unsigned Block, unsigned Index) {
   case EOp::Unwound:
     // On an exception's way, the frame places it leaves hold no object any
     // more; no destructor is applied (SOLVER.md §3).
+    if (const auto &Cells = cellsLeft(Block, Index)) {
+      auto &Held = S.Cells.change();
+      for (const unsigned Cell : *Cells)
+        Held[Cell] = Nothing;
+      break;
+    }
     for (const COperand &Place : Instruction.Operands)
       end(S, valueOf(S, Place), false);
     break;
@@ -3679,18 +3798,35 @@ bool CFlowSolver::CImpl::joinState(CState &Into, const CState &From,
   bool bChanged = false;
   // Cell by cell: a cell one side has no entry for holds its initial
   // content there.
-  for (auto &[Cell, Value] : Into.Cells)
-    if (!From.Cells.count(Cell))
-      bChanged |= Value.join(initial(Cell));
-  for (const auto &[Cell, Value] : From.Cells) {
-    auto [It, bNew] = Into.Cells.try_emplace(Cell);
-    if (bNew) {
-      It->second = initial(Cell);
-      It->second.join(Value);
-      bChanged = true;
-      continue;
+  bool bPastCap = false;
+  if (!Into.Cells.sameAs(From.Cells)) {
+    auto &Cells = Into.Cells.change();
+    auto Join = [&](CHeldValue &Held, unsigned Cell, const CHeldValue &Value) {
+      if (!Held.join(Value, Cell, LastJoins))
+        return false;
+      bPastCap |= Held.places() > Options.TargetCap;
+      return true;
+    };
+    unsigned nBoth = 0;
+    for (auto &[Cell, Value] : Cells) {
+      const auto It = From.Cells->find(Cell);
+      if (It == From.Cells->end()) {
+        bChanged |= Join(Value, Cell, initialHeld(Cell));
+        continue;
+      }
+      ++nBoth;
+      if (!Value.sameAs(It->second))
+        bChanged |= Join(Value, Cell, It->second);
     }
-    bChanged |= It->second.join(Value);
+    if (nBoth != From.Cells->size())
+      for (const auto &[Cell, Value] : *From.Cells) {
+        auto [It, bNew] = Cells.try_emplace(Cell);
+        if (!bNew)
+          continue;
+        It->second = initialHeld(Cell);
+        Join(It->second, Cell, Value);
+        bChanged = true;
+      }
   }
   for (const auto &[Register, Value] : From.Registers) {
     if (Live && (Register >= Live->size() || !Live->test(Register)))
@@ -3707,18 +3843,21 @@ bool CFlowSolver::CImpl::joinState(CState &Into, const CState &From,
     bChanged = true;
   }
   // Given its value on every path.
-  llvm::SmallVector<unsigned, 4> Both;
-  std::set_intersection(Into.Given.begin(), Into.Given.end(),
-                        From.Given.begin(), From.Given.end(),
-                        std::back_inserter(Both));
-  if (Both.size() != Into.Given.size()) {
+  if (Into.Given != From.Given &&
+      !std::includes(From.Given.begin(), From.Given.end(), Into.Given.begin(),
+                     Into.Given.end())) {
+    llvm::SmallVector<unsigned, 4> Both;
+    std::set_intersection(Into.Given.begin(), Into.Given.end(),
+                          From.Given.begin(), From.Given.end(),
+                          std::back_inserter(Both));
     Into.Given = std::move(Both);
     bChanged = true;
   }
   // The cap on what the joins made.
   if (bChanged) {
-    for (auto &[Cell, Value] : Into.Cells)
-      settle(Value);
+    if (bPastCap)
+      for (auto &[Cell, Value] : Into.Cells.change())
+        settle(Value);
     for (auto &[Register, Value] : Into.Registers)
       settle(Value, Register);
   }
@@ -3890,9 +4029,9 @@ void CFlowSolver::CImpl::findWaysOut() {
 bool CFlowSolver::CImpl::fewPending(const CState &S, unsigned Way) const {
   unsigned nPending = 0;
   for (const unsigned Cell : InitialsPending)
-    if (S.Cells.count(Cell) ||
+    if (S.Cells->count(Cell) ||
         llvm::any_of(IR.Blocks[Way].Successors, [&](const CEdge &Edge) {
-          return In[Edge.Block].Cells.count(Cell);
+          return In[Edge.Block].Cells->count(Cell);
         }))
       ++nPending;
   return nPending <= 1;
@@ -3917,10 +4056,10 @@ CState CFlowSolver::CImpl::goesOut(const CState &S, unsigned Way) {
         (!Plan.Objects[Places[Place.Id].Object].bParameter ||
          Places[Place.Id].Place.Context))
       Ended.set(Place.Id);
-  for (const auto &[Cell, Value] : S.Cells) {
+  for (const auto &[Cell, Value] : *S.Cells) {
     const unsigned Root = Places[Cell].Root;
     if (Root >= Ended.size() || !Ended.test(Root))
-      Out.Cells.try_emplace(Cell, Value);
+      Out.Cells.change().try_emplace(Cell, Value);
   }
   for (const auto &[Register, Value] : S.Registers)
     if (Register < LiveIn[Way].size() && LiveIn[Way].test(Register))
@@ -3965,8 +4104,8 @@ void CFlowSolver::CImpl::run(unsigned Block, CState S,
     }
     if (!Work) {
       // The assertion on the state the block starts with.
-      for (const auto &[Cell, Value] : State.Cells)
-        checkExact(Value);
+      for (const auto &[Cell, Value] : *State.Cells)
+        checkExact(*Value);
     }
     CState Before;
     const CBlock &Made = IR.Blocks[At];
@@ -4021,8 +4160,8 @@ void CFlowSolver::CImpl::run(unsigned Block, CState S,
       if (bThrown && Way != ~0u) {
         // (Of several that the instruction gave an entry, in the map's order.)
         if (InitialsPending.size() > 1)
-          for (const auto &[Cell, Value] : State.Cells)
-            if (InitialsPending.contains(Cell) && !Before.Cells.count(Cell))
+          for (const auto &[Cell, Value] : *State.Cells)
+            if (InitialsPending.contains(Cell) && !Before.Cells->count(Cell))
               initial(Cell);
         joinState(Before, goesOut(State, Way), nullptr);
         Chain.push_back({Way, std::move(Before), /*bLeaves=*/true});
@@ -4113,7 +4252,7 @@ bool CFlowSolver::CImpl::solve() {
   for (unsigned Block = 0; Block < nBlocks; ++Block) {
     Stats.Instructions += IR.Blocks[Block].Instructions.size();
     Stats.MaxEntries =
-        std::max<unsigned>(Stats.MaxEntries, In[Block].Cells.size());
+        std::max<unsigned>(Stats.MaxEntries, In[Block].Cells->size());
     Stats.MaxRegisters =
         std::max<unsigned>(Stats.MaxRegisters, In[Block].Registers.size());
     if (Passes[Block] > Stats.MaxPasses) {
@@ -4130,6 +4269,7 @@ bool CFlowSolver::CImpl::solve() {
     checkExact(Value);
   checkExact(Returned);
   bReplaying = false;
+  LastJoins.clear();
   for (const unsigned Object : AfterSuspension) {
     ++Stats.PointersAfterSuspension;
     const CCellObject &Each = Plan.Objects[Object];
@@ -4427,11 +4567,11 @@ void CFlowSolver::dumpState(const CState &State, llvm::raw_ostream &Out,
   // root stored into, by its contents; of the temporaries only with
   // bTemporaries.
   std::vector<std::pair<std::string, std::string>> Lines;
-  for (const auto &[Cell, Value] : State.Cells) {
+  for (const auto &[Cell, Value] : *State.Cells) {
     if (I.Places[I.Places[Cell].Root].Place.Root == ERoot::Temporary &&
         !bTemporaries)
       continue;
-    Lines.push_back({placeText(Cell), I.valueText(Value, SM)});
+    Lines.push_back({placeText(Cell), I.valueText(*Value, SM)});
   }
   for (const auto &[Cell, Value] : I.Open) {
     if (I.Places[I.Places[Cell].Root].Place.Root == ERoot::Temporary &&
