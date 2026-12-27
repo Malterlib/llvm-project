@@ -52,7 +52,7 @@ struct CObj { int m_V; mutable CS mp_G; CS m_S; CObj *m_pNext; COpt m_Opt; CS &m
 // CHECK-MESSAGES: :[[@LINE-1]]:38: warning: 'c01' is declared to return a part of what it is given, or an object with static storage (DMibReturnsPartOrStatic), but what it returns here may be ne{{.*}}
 	WORD CS const &c02() const { return fg_First(g_Vec); } // W the same by a function
 // CHECK-MESSAGES: :[[@LINE-1]]:38: warning: 'c02' is declared to return a part of what it is given, or an object with static storage (DMibReturnsPartOrStatic), but what it returns here may be ne{{.*}}
-	WORD CNd const &c03() const { return fg_Next(g_Node); } // W what a global node leads to
+	WORD CNd const &c03() const { return fg_Next(g_Node); } // W right (known): the declaration gives a part of the node, not what that leads to
 // CHECK-MESSAGES: :[[@LINE-1]]:39: warning: 'c03' is declared to return a part of what it is given, or an object with static storage (DMibReturnsPartOrStatic), but what it returns here may be ne{{.*}}
 	WORD CS const &c04() const { return *g_pS; } // W what a global pointer leads to
 // CHECK-MESSAGES: :[[@LINE-1]]:38: warning: 'c04' is declared to return a part of what it is given, or an object with static storage (DMibReturnsPartOrStatic), but what it returns here may be ne{{.*}}

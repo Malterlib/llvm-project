@@ -1076,6 +1076,10 @@ holds everything it has by value, or of one it gives itself (``m_Value.f_Get(s_D
 Not an entry of a container with static storage, which ends when that changes, nor what a
 pointer or a reference with static storage leads to. What a function declared
 ``DMibReturnsPartOrStatic()`` gives of such a source is one or the other too.
+Reported although right (known): what a function declared so, or declared
+``DMibReturnsPart()``, gives of an object with static storage whose class holds a pointer
+that could lead to its own type (``return fg_Self(g_Node);``): what the pointer leads to
+is no part, but that nothing of the class says otherwise isn't told.
 
 For who calls it the result CAN be a part of the source, and can be an object that is
 nobody's. So it is taken for a part wherever a part ends, changes or becomes invalid, and
@@ -1498,7 +1502,8 @@ heap, or a temporary that a reference extends, one of a class that is derived fr
 such a class, or one whose closure has a name.
 
 - *The closure's body* hands nothing on that can refer to anything, whether it is
-  made of the pointer or not: it may read, step, compare and test pointers, keep
+  made of the pointer or not: it may read, step, compare and test pointers, also as
+  ``void *``, keep
   them in variables of its own whose end does nothing, store NUMBERS anywhere (not
   through a cast or into a member of a union), end an object, and call functions
   that it gives numbers, by value. A pointer that is stored, returned, thrown,
@@ -1540,7 +1545,8 @@ function whose result keeps it within itself (below), but to no other function o
 the class or of a member: that is held to the word for its object alone. A copy or
 move into a local variable of a class that says nothing of it is allowed only
 where the compiler makes that copy. An address made a number is handed on, by a
-cast, by ``__builtin_bit_cast`` or by an atomic. Everything that isn't shown to do
+cast, by ``__builtin_bit_cast`` or by an atomic. One that is converted to ``void *``, or to
+another pointer, only to be compared or tested, ``mp_pOwner == this``, isn't. Everything that isn't shown to do
 that is reported, also a call of the member through a pointer to it,
 ``CFunction *pFunction = &mp_fFunction; (*pFunction)();``. A copy or move of the
 object by its constructor makes another holder: who does that has to follow it.

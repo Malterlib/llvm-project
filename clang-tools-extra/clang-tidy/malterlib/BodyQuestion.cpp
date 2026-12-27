@@ -361,6 +361,9 @@ private:
   CBodySubject::EWhat What;
   /// Whether what the parameters are given is content too.
   bool bGiven;
+  /// Of each register, whether something else is done with it than to compare it
+  /// (onlyCompared); worked out when it is first asked.
+  mutable std::optional<llvm::BitVector> UsedElsewhere;
 
   bool ofCaptures() const { return What == CBodySubject::EWhat::Captures; }
 
@@ -799,6 +802,72 @@ private:
                 : nullptr};
   }
 
+  /// Whether the pointer that \p Made gives, one conversion of another, is only
+  /// compared: every use of it is an operand of a comparison or of a test, or of a
+  /// conversion that is, to a base, to a derived class, to const or to other bytes.
+  /// Nothing is read or written through it, and it isn't put anywhere.
+  bool onlyCompared(const CInstruction &Made) const {
+    if (!UsedElsewhere) {
+      UsedElsewhere.emplace(IR.RegisterPlaces.size());
+      std::vector<llvm::SmallVector<unsigned, 1>> From(
+          IR.RegisterPlaces.size());
+      llvm::SmallVector<unsigned, 16> Work;
+      auto Use = [&](const COperand &Operand) {
+        if (Operand.Kind == EOperand::Register &&
+            Operand.Id < UsedElsewhere->size() && !(*UsedElsewhere)[Operand.Id]) {
+          UsedElsewhere->set(Operand.Id);
+          Work.push_back(Operand.Id);
+        }
+      };
+      for (const CBlock &Block : IR.Blocks) {
+        Use(Block.Condition);
+        for (const CInstruction &Each : Block.Instructions) {
+          Use(Each.Target);
+          Use(Each.Callee);
+          if (Each.Op == EOp::Compute &&
+              static_cast<ECompute>(Each.Kind) != ECompute::Other)
+            continue;
+          if (convertsPointer(Each)) {
+            if (Each.Operands[0].Kind == EOperand::Register &&
+                Each.Result < From.size())
+              From[Each.Result].push_back(Each.Operands[0].Id);
+            continue;
+          }
+          llvm::for_each(Each.Operands, Use);
+        }
+      }
+      for (const CDiscard &Binding : IR.Bindings)
+        Use(Binding.Value);
+      while (!Work.empty())
+        for (const unsigned Id : From[Work.pop_back_val()])
+          Use({EOperand::Register, Id});
+    }
+    return convertsPointer(Made) && Made.Result < UsedElsewhere->size() &&
+           !(*UsedElsewhere)[Made.Result];
+  }
+
+  /// Whether \p Made gives the value of a pointer as one of another type, by a
+  /// conversion that changes no const and makes no number of it.
+  bool convertsPointer(const CInstruction &Made) const {
+    if (Made.Op != EOp::Pointer || Made.Operands.size() != 1 || !Made.Result ||
+        Made.Result >= IR.RegisterPlaces.size() || IR.RegisterPlaces[Made.Result])
+      return false;
+    switch (static_cast<EPointer>(Made.Kind)) {
+    case EPointer::Base:
+    case EPointer::Derived:
+    case EPointer::Const:
+    case EPointer::Bits:
+      return true;
+    case EPointer::Unconst:
+    case EPointer::FromInt:
+    case EPointer::ToInt:
+    case EPointer::Dynamic:
+    case EPointer::OrNull:
+      return false;
+    }
+    llvm_unreachable("a conversion");
+  }
+
   /// The first operand of \p Instruction from \p First on that is content.
   std::optional<unsigned> firstContent(const CInstruction &Instruction,
                                        unsigned First = 0) const {
@@ -1025,8 +1094,8 @@ private:
     case EOp::Construct:
       return construction(Instruction, iOperand);
     case EOp::Pointer:
-      // (Not to other bytes, through a number, or without const: a store there
-      // is one into something else.)
+      // (Not to other bytes, but where that is only compared, through a number,
+      // or without const: a store there is one into something else.)
       switch (static_cast<EPointer>(Instruction.Kind)) {
       case EPointer::Base:
       case EPointer::Derived:
@@ -1042,6 +1111,9 @@ private:
       }
       if (!ofCaptures() && !firstContent(Instruction) &&
           !content(Instruction.Target))
+        return std::nullopt;
+      // (An address made one to `void` to compare it.)
+      if (onlyCompared(Instruction))
         return std::nullopt;
       return CLeaving{EBodyWay::Untold};
     case EOp::Compute:
