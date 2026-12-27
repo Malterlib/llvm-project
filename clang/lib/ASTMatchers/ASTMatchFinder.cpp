@@ -1956,6 +1956,12 @@ bool MatchASTVisitor::TraverseDecl(Decl *DeclNode) {
       ScopedChildren = true;
     if (FD->isTemplateInstantiation())
       ScopedTraversal = true;
+  } else if (AtTraversalScope && isa<FieldDecl>(DeclNode)) {
+    // A member of an instantiated class that the traversal scope names itself:
+    // what traversing the class template tells of its instantiations.
+    if (const auto *Class = dyn_cast<CXXRecordDecl>(DeclNode->getDeclContext());
+        Class && isTemplateInstantiation(Class->getTemplateSpecializationKind()))
+      ScopedTraversal = true;
   } else if (isa<BindingDecl>(DeclNode)) {
     ScopedChildren = true;
   }

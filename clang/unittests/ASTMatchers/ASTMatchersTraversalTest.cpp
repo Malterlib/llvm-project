@@ -972,6 +972,24 @@ TEST(Matcher, TraversesBodyOfCallOperatorInTraversalScope) {
   EXPECT_EQ(1u, Count(TK_AsIs));
 }
 
+TEST(Matcher, FieldOfInstantiationInTraversalScopeIsNotSpelledInSource) {
+  // A field of an instantiated class is as the template instantiates it, also
+  // when the traversal scope names it itself, not the class.
+  std::unique_ptr<ASTUnit> AST = tooling::buildASTFromCode(
+      "template <class T> struct TCBox { T m_Value; };\n"
+      "TCBox<int> Box;\n");
+  ASTContext &Context = AST->getASTContext();
+  const auto *Field = selectFirst<FieldDecl>(
+      "f", match(fieldDecl(hasType(asString("int"))).bind("f"), Context));
+  ASSERT_TRUE(Field);
+  Context.setTraversalScope({const_cast<FieldDecl *>(Field)});
+  auto Count = [&](TraversalKind Kind) {
+    return match(traverse(Kind, fieldDecl().bind("f")), Context).size();
+  };
+  EXPECT_EQ(0u, Count(TK_IgnoreUnlessSpelledInSource));
+  EXPECT_EQ(1u, Count(TK_AsIs));
+}
+
 TEST(Matcher, SharedTypesKeepEachParent) {
   // What is right in a type traversed once, like the expression of the
   // `noexcept` of the function type of two captures of a lambda, has each of
