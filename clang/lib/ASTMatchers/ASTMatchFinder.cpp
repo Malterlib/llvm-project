@@ -1089,8 +1089,9 @@ public:
   bool shouldVisitImplicitCode() const { return true; }
 
   // We visit the lambda body explicitly, so instruct the RAV
-  // to not visit it on our behalf too.
-  bool shouldVisitLambdaBody() const { return false; }
+  // to not visit it on our behalf too. But the body of a call operator that
+  // the traversal scope names itself, whose lambda expression isn't visited.
+  bool shouldVisitLambdaBody() const { return InScopedCallOperator; }
 
   bool IsMatchingInASTNodeNotSpelledInSource() const override {
     return TraversingASTNodeNotSpelledInSource;
@@ -1169,6 +1170,10 @@ private:
   bool TraversingASTNodeNotSpelledInSource = false;
   bool TraversingASTNodeNotAsIs = false;
   bool TraversingASTChildrenNotSpelledInSource = false;
+  // Whether what is traversed next is what the traversal scope names, and
+  // whether the declaration traversed is a call operator of a lambda it names.
+  bool AtTraversalScope = false;
+  bool InScopedCallOperator = false;
   // The function whose own parameters are the only ones traversed, when set.
   const FunctionDecl *ParametersOf = nullptr;
   // Whether a type of ParametersOf is traversed.
@@ -1957,6 +1962,13 @@ bool MatchASTVisitor::TraverseDecl(Decl *DeclNode) {
 
   ASTNodeNotSpelledInSourceScope RAII1(this, ScopedTraversal);
   ASTChildrenNotSpelledInSourceScope RAII2(this, ScopedChildren);
+
+  const auto *Method = dyn_cast<CXXMethodDecl>(DeclNode);
+  llvm::SaveAndRestore RestoreCallOperator(
+      InScopedCallOperator,
+      AtTraversalScope && Method && Method->getParent()->isLambda());
+  llvm::SaveAndRestore RestoreScope(AtTraversalScope,
+                                    isa<TranslationUnitDecl>(DeclNode));
 
   // Its default argument or default member initializer is traversed here,
   // and not again where a use has it in the same traversal.

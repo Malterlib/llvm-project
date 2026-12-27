@@ -940,6 +940,38 @@ TEST(Matcher, MatchesSharedTypesOnce) {
                       langCxx20OrLater()));
 }
 
+TEST(Matcher, TraversesBodyOfCallOperatorInTraversalScope) {
+  // The body of a lambda is traversed with its lambda expression, but that of
+  // a call operator that the traversal scope names itself with the operator,
+  // whose lambda expression can be one that isn't in the scope.
+  std::unique_ptr<ASTUnit> AST = tooling::buildASTFromCodeWithArgs(
+      "auto Generic = [](auto Value) { int Local = 0; };\n"
+      "void test() { Generic(1); }\n",
+      {"-std=c++14"});
+  ASTContext &Context = AST->getASTContext();
+  const auto *Lambda =
+      selectFirst<LambdaExpr>("l", match(lambdaExpr().bind("l"), Context));
+  ASSERT_TRUE(Lambda);
+  const FunctionTemplateDecl *Template =
+      Lambda->getLambdaClass()->getDependentLambdaCallOperator();
+  ASSERT_TRUE(Template);
+  CXXMethodDecl *Pattern = Lambda->getCallOperator();
+  FunctionDecl *Instance = *Template->spec_begin();
+  auto Count = [&](TraversalKind Kind) {
+    return match(traverse(Kind, varDecl(hasName("Local")).bind("v")), Context)
+        .size();
+  };
+  // The whole translation unit: once as it is written, and with the instance.
+  EXPECT_EQ(1u, Count(TK_IgnoreUnlessSpelledInSource));
+  EXPECT_EQ(2u, Count(TK_AsIs));
+  Context.setTraversalScope({Pattern});
+  EXPECT_EQ(1u, Count(TK_IgnoreUnlessSpelledInSource));
+  EXPECT_EQ(1u, Count(TK_AsIs));
+  Context.setTraversalScope({Instance});
+  EXPECT_EQ(0u, Count(TK_IgnoreUnlessSpelledInSource));
+  EXPECT_EQ(1u, Count(TK_AsIs));
+}
+
 TEST(Matcher, SharedTypesKeepEachParent) {
   // What is right in a type traversed once, like the expression of the
   // `noexcept` of the function type of two captures of a lambda, has each of
