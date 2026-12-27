@@ -48,6 +48,10 @@ namespace NPlaces
 	template <typename t_CValue> int fg_ArgumentOf(t_CValue, int _Value = [] { DWrong; return 0; }()) { return _Value; }
 	template <typename t_CValue> void fg_LocalClass(t_CValue) { struct CIn { void f_Run() { DWrong; } }; CIn().f_Run(); }
 	template <typename t_CValue> inline auto g_fVariableOf = [] { DWrong; };
+	template <typename t_CValue> struct TCInitializer { t_CValue m_Value = [] { DWrong; return 0; }(); };
+	template <typename t_CValue> struct TCInitializerOfCompleted { t_CValue m_Value = [] { DWrong; return 0; }(); };
+	inline int fg_CompletesInitializer() { return sizeof(TCInitializerOfCompleted<int>); }
+	template <typename t_CValue> struct TCHeld { t_CValue m_Value; TCFunction<void ()> m_fHeld = [] { DWrong; }; };
 	template <typename t_CValue> struct TCStatic { static inline int ms_Value = [] { DWrong; return 0; }(); };
 	template <typename t_CValue> struct TCVirtual { virtual ~TCVirtual() = default; virtual void f_Run() { DWrong; } };
 	template <typename t_CValue> struct TCDestroyed { ~TCDestroyed() { DWrong; } };
@@ -57,6 +61,10 @@ namespace NPlaces
 	template <typename t_CValue> using TFAlias = decltype([](t_CValue *_pValue = nullptr) { DWrong; });
 	inline auto g_fGeneric = [](auto) { DWrong; };
 	inline auto g_fGenericNested = [](auto) { auto fIn = [] { DWrong; }; fIn(); };
+	// Of a generic closure, also the checks that look at what is written.
+	TCFuture<int> fg_Suspend();
+	inline auto g_fGenericCapture = [](auto) { int Value = 0; (void)[&Value]() -> TCFuture<int> { co_await fg_Suspend(); co_return Value; }(); };
+
 	// (Right: a closure that the header and a unit both make.)
 	template <typename t_CValue> concept cRequires = requires (t_CValue _Value) { [] { struct CIn { void f_Run() { } }; CIn().f_Run(); }; };
 	inline constexpr bool gc_bRequires = cRequires<int>;
@@ -66,6 +74,29 @@ namespace NPlaces
 	template <typename t_CValue> struct TCSpecialized;
 	template <typename t_CValue> struct TCOutOfLine { void f_Run(); };
 	struct COutOfLine { void f_Run(); struct CInner; };
+	template <typename t_CValue> struct TCOutOfLineInner { struct CInner; template <typename t_CInner> struct TCInner; };
+	template <typename t_CValue> struct TCOutOfLinePartial { template <typename t_CInner> struct TCInner; template <typename t_CInner> struct TCInner<t_CInner *> { void f_Run(); }; };
+
+	// Declarations that are judged as a unit instantiates them: no default member initializer, a word that names nothing, an override
+	// that loses the word of what it overrides.
+	template <typename t_CValue> struct TCUninitialized { DMibStaticStorage t_CValue const *m_pStatic; };
+	template <typename t_CValue> struct TCUninitialized<t_CValue *> { DMibStaticStorage t_CValue const *m_pStatic; };
+	template <typename t_CValue> struct TCUninitializedPlain { DMibStaticStorage char const *m_pStatic; };
+	template <typename t_CValue> struct TCUninitializedInner { struct CInner { DMibStaticStorage t_CValue const *m_pStatic; }; };
+	template <typename t_CValue> struct TCWord { t_CValue m_Value; DMibReturnsPart(m_Nothing) t_CValue *f_Get(); };
+	template <typename t_CValue> struct TCWordTemplate
+	{
+		t_CValue m_Value;
+		template <typename tf_CValue> DMibReturnsPart(m_Nothing) t_CValue *f_Used(tf_CValue) { return &m_Value; }
+		template <typename tf_CValue> DMibReturnsPart(m_Nothing) t_CValue *f_Unused(tf_CValue) { return &m_Value; }
+	};
+	template <typename t_CValue> struct DMibKeepsContentWithin TCWithin { t_CValue m_Value; t_CValue *f_Give() { return &m_Value; } };
+	template <typename t_CValue> struct DMibKeepsContentWithin TCWithinExplicit { t_CValue m_Value; t_CValue *f_Give() { return &m_Value; } };
+	extern template struct TCWithinExplicit<int>;
+	template <typename t_CValue> struct DMibKeepsContentWithin TCWithinExtern { t_CValue m_Value; t_CValue *f_Give() { return &m_Value; } };
+	struct DMibKeepsContentWithin CWithin { int m_Value = 0; int *f_InHeader() { return &m_Value; } int *f_InUnit(); };
+	struct CWordBase { int m_Value = 0; virtual ~CWordBase(); DMibReturnsPart() virtual int *f_Get(); };
+	template <typename t_CValue> struct TCOverride : CWordBase { t_CValue m_Own; int *f_Get() override; };
 
 	// Classes derived from a base, wherever they are written.
 	DBase(Named); DHolder(Named);

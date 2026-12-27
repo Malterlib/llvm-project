@@ -455,6 +455,12 @@ class MalterlibPluginAction : public PluginASTAction {
       void VariableDefinitionInstantiated(const VarDecl *D) override {
         Definitions.push_back(D);
       }
+      /// And the default member initializers of class templates it
+      /// instantiates, where a constructor or braces use them.
+      std::vector<const FieldDecl *> Initializers;
+      void DefaultMemberInitializerInstantiated(const FieldDecl *D) override {
+        Initializers.push_back(D);
+      }
       // And the specializations of class templates it makes, whose members,
       // like `typename t_CTraits::CPointer m_Value`, their types tell.
       void AddedCXXTemplateSpecialization(
@@ -657,6 +663,17 @@ class MalterlibPluginAction : public PluginASTAction {
                                                    ->isDependentType();
         return false;
       };
+      // The first declaration of a class template as it is written, of the
+      // member template that an instantiation of a class has, `TCInner` of
+      // `template <typename t_CType> struct TCOuter<int>::TCInner<t_CType *>`,
+      // that of the class template.
+      auto WrittenTemplate = [](const ClassTemplateDecl *Template) {
+        Template = Template->getCanonicalDecl();
+        while (const ClassTemplateDecl *From =
+                   Template->getInstantiatedFromMemberTemplate())
+          Template = From->getCanonicalDecl();
+        return Template;
+      };
       // The instantiations of a template written in this compile, which the
       // traversal visits only with the template's first declaration.
       auto AddInstances = [&](Decl *D) {
@@ -696,15 +713,21 @@ class MalterlibPluginAction : public PluginASTAction {
             if (!Instance->isExplicitSpecialization())
               Scope.push_back(
                   const_cast<ClassTemplateSpecializationDecl *>(Instance));
+          // Also of a member template of a class template defined outside of
+          // it, as of a member class below.
+          if (const CXXRecordDecl *Pattern = Class->getTemplatedDecl();
+              Pattern->isOutOfLine() &&
+              Class->getDeclContext()->isDependentContext())
+            for (const CXXRecordDecl *Instance : instancesOf(Pattern))
+              if (!Instance->isDependentContext())
+                Scope.push_back(const_cast<CXXRecordDecl *>(Instance));
         } else if (const auto *Partial =
                        dyn_cast<ClassTemplatePartialSpecializationDecl>(D);
                    Partial &&
-                   (Partial->getSpecializedTemplate()
-                        ->getCanonicalDecl()
+                   (WrittenTemplate(Partial->getSpecializedTemplate())
                         ->isFromASTFile() ||
                     !IsReported(SM.getExpansionLoc(
-                        Partial->getSpecializedTemplate()
-                            ->getCanonicalDecl()
+                        WrittenTemplate(Partial->getSpecializedTemplate())
                             ->getLocation())))) {
           // And of a partial specialization, which are traversed with
           // the template it specializes, when that is declared in a
@@ -718,6 +741,13 @@ class MalterlibPluginAction : public PluginASTAction {
                     Partial)
               Scope.push_back(
                   const_cast<ClassTemplateSpecializationDecl *>(Instance));
+          // Also of one of a member template of a class template, `struct
+          // TCOuter<t_CType>::TCInner<t_CInner *> {...}`, as of a member
+          // class below.
+          if (Partial->getDeclContext()->isDependentContext())
+            for (const CXXRecordDecl *Instance : instancesOf(Partial))
+              if (!Instance->isDependentContext())
+                Scope.push_back(const_cast<CXXRecordDecl *>(Instance));
         } else if (const auto *Method = dyn_cast<CXXMethodDecl>(D);
                    Method && Method->isOutOfLine()) {
           // And of a member of a class template defined outside of it,
@@ -734,6 +764,8 @@ class MalterlibPluginAction : public PluginASTAction {
             for (const ClassTemplateSpecializationDecl *Instance : snapshotOf(
                      Partial->getSpecializedTemplate()->specializations()))
               Instances.push_back(Instance);
+            if (Partial->getDeclContext()->isDependentContext())
+              llvm::append_range(Instances, instancesOf(Partial));
           } else if (const auto *Pattern =
                          dyn_cast<CXXRecordDecl>(Method->getDeclContext()))
             Instances = instancesOf(Pattern);
@@ -745,6 +777,16 @@ class MalterlibPluginAction : public PluginASTAction {
                   From &&
                   From->getCanonicalDecl() == Method->getCanonicalDecl())
                 Scope.push_back(Member);
+        } else if (const auto *Inner = dyn_cast<CXXRecordDecl>(D);
+                   Inner && Inner->isOutOfLine() &&
+                   Inner->isThisDeclarationADefinition() &&
+                   Inner->getDeclContext()->isDependentContext()) {
+          // And of a member class of a class template defined outside of it,
+          // `struct TCOuter<t_CType>::CInner {...}`, which are members of the
+          // instantiations of the class.
+          for (const CXXRecordDecl *Instance : instancesOf(Inner))
+            if (!Instance->isDependentContext())
+              Scope.push_back(const_cast<CXXRecordDecl *>(Instance));
         }
       };
       TCRecursive<void(const DeclContext *)> Collect;
@@ -911,6 +953,9 @@ class MalterlibPluginAction : public PluginASTAction {
         if (const auto *Method = dyn_cast<CXXMethodDecl>(D);
             Method && Method->isOutOfLine())
           return OfClass(Method->getDeclContext());
+        if (const auto *Inner = dyn_cast<CXXRecordDecl>(D);
+            Inner && Inner->isOutOfLine())
+          return OfClass(Inner->getDeclContext());
         return nullptr;
       };
       TCRecursive<void(const DeclContext *)> Nested;
@@ -1091,6 +1136,27 @@ class MalterlibPluginAction : public PluginASTAction {
                              }) &&
                 Added.insert(Method).second)
               Scope.push_back(Method);
+          // And the members of this one that the rules of the annotations look
+          // at as they are instantiated, which no other compile makes: the
+          // annotated ones, `DMibStaticStorage t_CType const *m_pValue;`, and
+          // the functions that override another, are pure, or have an
+          // annotated parameter. (What a member class has is of its own
+          // instantiation, and a member template is judged as it is
+          // instantiated.)
+          for (Decl *Member : Record->decls()) {
+            const auto *Method = dyn_cast<CXXMethodDecl>(Member);
+            if (!Member->isImplicit() && !isa<CXXRecordDecl>(Member) &&
+                (Member->hasAttr<AnnotateAttr>() ||
+                 (Method && (Method->size_overridden_methods() ||
+                             Method->isPureVirtual() ||
+                             llvm::any_of(Method->parameters(),
+                                          [](const ParmVarDecl *Parameter) {
+                                            return Parameter
+                                                ->hasAttr<AnnotateAttr>();
+                                          })))) &&
+                Added.insert(Member).second)
+              Scope.push_back(Member);
+          }
           const TemplateParameterList *Parameters =
               isa<ClassTemplatePartialSpecializationDecl>(From)
                   ? cast<ClassTemplatePartialSpecializationDecl>(From)
@@ -1128,6 +1194,26 @@ class MalterlibPluginAction : public PluginASTAction {
           for (NamedDecl *Parameter : *Parameters)
             if (DependsOnOthers(Parameter) && Added.insert(Parameter).second)
               Scope.push_back(Parameter);
+      }
+      // And the default member initializers instantiated here of a class
+      // template of the header, `int m_Value = [] {...}();`, as their members
+      // have them, nothing else of the class is made with them, and as the
+      // template has them, where the checks look that match what is written.
+      for (const FieldDecl *Field : Instantiations.Initializers) {
+        const auto *Class = dyn_cast<CXXRecordDecl>(Field->getParent());
+        const CXXRecordDecl *Pattern =
+            Class ? Class->getTemplateInstantiationPattern() : nullptr;
+        if (!Pattern || !Pattern->isFromASTFile())
+          continue;
+        const SourceLocation Loc = SM.getExpansionLoc(Field->getLocation());
+        if (Loc.isInvalid() || !IsReported(Loc))
+          continue;
+        if (Added.insert(Field).second)
+          Scope.push_back(const_cast<FieldDecl *>(Field));
+        for (FieldDecl *From : Pattern->fields())
+          if (From->getLocation() == Field->getLocation() &&
+              Added.insert(From).second)
+            Scope.push_back(From);
       }
       return Scope;
     }
@@ -1222,6 +1308,23 @@ public:
           std::string(Options.SystemHeaders.value_or(false) ? "1" : "0"),
           RulesText})
       JudgedWith += "\n" + Selecting;
+    // And the options: those of the checks in the configuration, and those of
+    // the options file, by what it says, not by its name.
+    std::vector<std::string> Judging;
+    for (const auto &Option : Options.CheckOptions)
+      if (Option.getKey().starts_with("malterlib") &&
+          Option.getKey() != OptionsFileOption)
+        Judging.push_back((Option.getKey() + "=" + Option.getValue().Value).str());
+    if (const auto File = Options.CheckOptions.find(OptionsFileOption);
+        File != Options.CheckOptions.end()) {
+      std::string Error;
+      if (const auto Read = loadOptionsFile(File->second.Value, Error,
+                                            Context->getFileSystem()))
+        for (const auto &Option : *Read)
+          Judging.push_back((Option.getKey() + ":" + Option.getValue()).str());
+    }
+    llvm::sort(Judging);
+    JudgedWith += "\n" + llvm::join(Judging, "\n");
     return std::make_unique<WrapConsumer>(
         std::move(Context), std::move(DiagEngine), std::move(End),
         std::move(Consumers), std::move(Idle), std::move(JudgedWith));

@@ -18139,9 +18139,9 @@ enum EOverridesRecord : unsigned {
   /// The IDs of the const data members (which carry the language's
   /// annotation, CONTRACTS.md §2.1).
   OverridesRecord_ConstMembers,
-  /// Three numbers: what the header was judged with (judgedWith), the rules
-  /// that something annotated is declared with (headerRules), and those that a
-  /// const data member is. Only of a header that was judged.
+  /// Three numbers: one of what the header was judged with (setJudged), the
+  /// rules that something annotated is declared with (headerRules), and those
+  /// that a const data member is. Only of a header that was judged.
   OverridesRecord_Rules,
   /// Pairs of the IDs of the first declaration of a class that `begin`, `end`
   /// or `f_GetIterator...` of a class gives, and of that class.
@@ -18161,20 +18161,6 @@ bool comparesHeaderFacts() {
   static const bool s_bCompares =
       std::getenv("MALTERLIB_TIDY_CHECK_HEADER_FACTS") != nullptr;
   return s_bCompares;
-}
-
-/// A number of \p Checks and the vocabulary of this thread, by what is in its
-/// lists, the same in every compile that judges the same with the same options.
-uint64_t judgedKey(StringRef Checks) {
-  std::string Text = Checks.str();
-  Text += vocabulary().KeptConstParameters ? "\n1" : "\n0";
-  vocabulary().forEachList([&](StringRef Name, const CNameList &List) {
-    Text += "\n";
-    Text += Name;
-    Text += "=";
-    Text += List.joined();
-  });
-  return llvm::xxh3_64bits(Text);
 }
 
 /// The rules \p D is declared with, a bit each (headerRules).
@@ -18249,8 +18235,8 @@ void eachAnnotatedOrConst(const ASTContext &Context,
 
 class COverridesReader;
 
-/// The ASTs whose declarations this compile judged, with what (judgedKey),
-/// until they are written (setJudged).
+/// The ASTs whose declarations this compile judged, with a number of what it
+/// judged them with, until they are written (setJudged).
 llvm::DenseMap<const ASTContext *, uint64_t> &judgedHeaders() {
   static llvm::DenseMap<const ASTContext *, uint64_t> s_Judged;
   return s_Judged;
@@ -18322,6 +18308,7 @@ public:
         bPolymorphic = true;
       } else if (*Code == OverridesRecord_Definitions) {
         Definitions = Blob;
+        bDefinitions = true;
       }
     }
     bValid = bPairs && bContexts;
@@ -18374,8 +18361,8 @@ public:
   }
 
   /// Whether it stores what a compile that walks only its own declarations
-  /// asks of the header's, and the header was judged with what \p Judged tells
-  /// (judgedKey).
+  /// asks of the header's, and the header was judged with what \p Judged is a
+  /// number of (setJudged).
   bool storesFacts(uint64_t Judged) const {
     return bFacts && JudgedWith == Judged;
   }
@@ -18422,6 +18409,7 @@ public:
   }
   /// The function definitions, of a header made to be compared with.
   StringRef definitions() const { return Definitions; }
+  bool storesDefinitions() const { return bDefinitions; }
   StringRef iterators() const { return Iterators; }
 
   ASTReader &Reader;
@@ -18445,6 +18433,7 @@ private:
   bool bRules = false;
   bool bIterators = false;
   bool bPolymorphic = false;
+  bool bDefinitions = false;
   /// Iterators and Polymorphic by what is asked, read when first asked.
   mutable bool bGiversRead = false;
   mutable bool bDerivedRead = false;
@@ -18866,14 +18855,14 @@ void eachAnnotatedOutsideScope(const ASTContext &Context, bool bConstMembers,
 
 void setJudged(const ASTContext &Context, std::optional<StringRef> Checks) {
   if (Checks)
-    judgedHeaders()[&Context] = judgedKey(*Checks);
+    judgedHeaders()[&Context] = llvm::xxh3_64bits(*Checks);
   else
     judgedHeaders().erase(&Context);
 }
 
 namespace {
 /// What the compile of an AST makes of what a precompiled header declares
-/// (setMadeHere), and what it judges it with (judgedKey).
+/// (setMadeHere), and a number of what it judges it with.
 struct CMadeHere {
   llvm::ArrayRef<const Decl *> Made;
   uint64_t Judged = 0;
@@ -18889,7 +18878,7 @@ void setMadeHere(const ASTContext &Context,
                  std::optional<llvm::ArrayRef<const Decl *>> Made,
                  StringRef Checks) {
   if (Made)
-    madeHereOf()[&Context] = {*Made, judgedKey(Checks)};
+    madeHereOf()[&Context] = {*Made, llvm::xxh3_64bits(Checks)};
   else
     madeHereOf().erase(&Context);
 }
@@ -19018,7 +19007,7 @@ void checkHeaderFacts(ASTContext &Context) {
     Known.insert(
         Header->Reader.GetDecl(Header->storedID(Header->definitions(), i)));
   size_t nWalked = 0;
-  if (Header->definitions().empty())
+  if (!Header->storesDefinitions())
     Stop("definitions", nullptr,
          "not stored: build the header with the switch too");
   const CWholeUnit Whole = walkWholeUnit(Context);
@@ -19026,7 +19015,12 @@ void checkHeaderFacts(ASTContext &Context) {
   for (const FunctionDecl *Definition : Whole.Definitions) {
     Walked.insert(Definition);
     ++nWalked;
-    if (!Known.contains(Definition) && !InSharedClosure(Definition))
+    // (Not a closure of a template, whose instantiations are what is judged: in
+    // the initializer of a static member that the compile defines, it is
+    // declared in the header's class.)
+    if (!Known.contains(Definition) && !InSharedClosure(Definition) &&
+        !(isLambdaCallOperator(Definition) && !Definition->isFromASTFile() &&
+          Definition->isDependentContext()))
       Stop("definitions", Definition,
            "is neither the header's nor made by the compile");
   }

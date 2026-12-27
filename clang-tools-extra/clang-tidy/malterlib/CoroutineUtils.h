@@ -2587,7 +2587,8 @@ void eachAnnotatedOutsideScope(const ASTContext &Context, bool bConstMembers,
 /// precompiled header, and, of what one declares, \p Made: the definitions it
 /// instantiates or defines itself (the plugin, which knows them); none when
 /// the compile is done. \p Checks is what the compile judges with: the names of
-/// its checks and what selects the files whose declarations are judged.
+/// its checks, their options, and what selects the files whose declarations are
+/// judged.
 void setMadeHere(const ASTContext &Context,
                  std::optional<llvm::ArrayRef<const Decl *>> Made,
                  StringRef Checks = {});

@@ -688,6 +688,10 @@ void ActorPhaseCheck::registerMatchers(MatchFinder *Finder) {
       cxxRecordDecl(hasAttr(attr::Annotate), unless(isImplicit()))
           .bind("annotatedKind"),
       this);
+  // `template struct TCGuard<CType>;` of a class that is instantiated already.
+  Finder->addMatcher(classTemplateSpecializationDecl(unless(isDefinition()))
+                         .bind("instantiatedAgain"),
+                     this);
   // DMibReturnsPart on a lambda or its parameter: a misuse.
   Finder->addMatcher(lambdaExpr().bind("annotatedLambda"), this);
   // Swapping objects, `std::swap(mp_State, Other)`, assigns each of them, and
@@ -1602,6 +1606,12 @@ void ActorPhaseCheck::checkListedCast(const FunctionDecl *Function,
       << Instantiated;
 }
 
+/// Whether \p Class says something of what its objects hold
+/// (checkContentWords).
+static bool hasContentWords(const CXXRecordDecl *Class) {
+  return keepsContentWithin(Class) || endRunsContent(Class);
+}
+
 void ActorPhaseCheck::check(const MatchFinder::MatchResult &Result) {
   // The translation unit, for the flow engine at its end.
   if (Result.Nodes.getNodeAs<TranslationUnitDecl>("unit")) {
@@ -2241,12 +2251,33 @@ void ActorPhaseCheck::check(const MatchFinder::MatchResult &Result) {
   };
   // An annotation of this work written on a structured binding is a misuse
   // reported at the binding and credited nowhere (round 340).
+  // What a precompiled header says another file instantiates, `extern
+  // template`, was left out there: the compile that instantiates it judges it
+  // all, also its member classes.
+  if (const auto *Again =
+          Result.Nodes.getNodeAs<ClassTemplateSpecializationDecl>(
+              "instantiatedAgain");
+      Again && Again->getTemplateSpecializationKind() ==
+                   TSK_ExplicitInstantiationDefinition)
+    if (const CXXRecordDecl *Defined = Again->getDefinition();
+        Defined && Defined->isFromASTFile()) {
+      llvm::SmallVector<const CXXRecordDecl *, 4> Classes{Defined};
+      while (!Classes.empty()) {
+        const CXXRecordDecl *Class = Classes.pop_back_val();
+        if (hasContentWords(Class))
+          ContentClasses.insert(Class);
+        for (const Decl *Each : Class->decls())
+          if (const auto *Inner = dyn_cast<CXXRecordDecl>(Each);
+              Inner && Inner->isThisDeclarationADefinition() &&
+              !Inner->isDependentContext())
+            Classes.push_back(Inner);
+      }
+    }
   if (const auto *Declared =
           Result.Nodes.getNodeAs<NamedDecl>("annotatedKind")) {
     if (const auto *Class = dyn_cast<CXXRecordDecl>(Declared);
         Class && Class->isThisDeclarationADefinition() &&
-        !Class->isDependentContext() &&
-        (keepsContentWithin(Class) || endRunsContent(Class)))
+        !Class->isDependentContext() && hasContentWords(Class))
       ContentClasses.insert(Class);
     // Of an instantiation the written declaration is reported.
     if (const auto *Record = dyn_cast<CXXRecordDecl>(Declared);
@@ -3900,7 +3931,33 @@ void ActorPhaseCheck::checkBodyWords(ASTContext &Context) {
 }
 
 void ActorPhaseCheck::checkContentWords(ASTContext &Context) {
-  if (ContentClasses.empty() && IntoContent.empty())
+  // Also the instantiations that a compile makes of a precompiled header's
+  // templates, of which its traversal reaches only the members, but not those
+  // that another file makes, which checks them.
+  // And the classes that the header has, of which only the member functions
+  // that this compile defines are judged: the rest was with the header.
+  llvm::SetVector<const CXXRecordDecl *> HeaderClasses;
+  llvm::DenseSet<const FunctionDecl *> DefinedHere;
+  if (const auto Made = madeHere(Context)) {
+    for (const Decl *Each : *Made)
+      if (const auto *Class = dyn_cast<CXXRecordDecl>(Each);
+          Class && Class->isThisDeclarationADefinition() &&
+          !Class->isDependentContext() && hasContentWords(Class) &&
+          !isExternInstantiation(Class))
+        ContentClasses.insert(Class);
+    for (const FunctionDecl *Each : definitionsOf(Context)) {
+      const auto *Method = dyn_cast<CXXMethodDecl>(Each);
+      const CXXRecordDecl *Class =
+          Method ? Method->getParent()->getDefinition() : nullptr;
+      if (Class && Class->isFromASTFile() && hasContentWords(Class) &&
+          !Class->isDependentContext() && !ContentClasses.contains(Class) &&
+          !isExternInstantiation(Method)) {
+        HeaderClasses.insert(Class);
+        DefinedHere.insert(Method);
+      }
+    }
+  }
+  if (ContentClasses.empty() && HeaderClasses.empty() && IntoContent.empty())
     return;
   const SourceManager &SM = Context.getSourceManager();
   // An engine of its own: checkBodyWords.
@@ -3929,14 +3986,18 @@ void ActorPhaseCheck::checkContentWords(ASTContext &Context) {
            "the body of %0 isn't analysed: %1; nothing holds it to %2")
           << Function << Reason << Words;
   };
-  for (const CXXRecordDecl *Class : ContentClasses) {
+  for (const CXXRecordDecl *Class :
+       llvm::concat<const CXXRecordDecl *const>(ContentClasses,
+                                                HeaderClasses)) {
+    const bool bOfHeader = HeaderClasses.contains(Class);
     // The definitions of its member functions, as they are instantiated.
     llvm::SmallVector<const CXXMethodDecl *, 8> Methods;
     auto Add = [&](const FunctionDecl *Each) {
       const FunctionDecl *Defined = nullptr;
       const auto *Method = dyn_cast<CXXMethodDecl>(Each);
       if (Method && !Method->isStatic() && Method->isUserProvided() &&
-          Method->hasBody(Defined) && Verified(Defined))
+          Method->hasBody(Defined) && Verified(Defined) &&
+          (!bOfHeader || DefinedHere.contains(Defined)))
         Methods.push_back(cast<CXXMethodDecl>(Defined));
     };
     llvm::SmallVector<const FieldDecl *, 1> Flags;
@@ -4015,6 +4076,9 @@ void ActorPhaseCheck::checkContentWords(ASTContext &Context) {
     const bool bWritten = Destructor && Destructor->isUserProvided();
     const FunctionDecl *Defined = nullptr;
     if (bWritten && (!Destructor->hasBody(Defined) || !Verified(Defined)))
+      continue;
+    // (Judged with the header, but where it hadn't the destructor's body.)
+    if (bOfHeader && !(bWritten && DefinedHere.contains(Defined)))
       continue;
     bool bAny = false;
     for (const CXXBaseSpecifier &Base : Class->bases()) {
