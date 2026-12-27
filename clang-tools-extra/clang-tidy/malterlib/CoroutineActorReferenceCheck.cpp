@@ -3006,7 +3006,7 @@ static bool removesOwnEntry(const VarDecl *Variable, const Expr *Key,
 /// function it is in, `pEntry = nullptr`, which the flow of the function
 /// follows, not through its address, a reference to it, a lambda or a step,
 /// `++pEntry`: each use reads it or is assigned.
-static bool changedOnlyByAssignments(const VarDecl *Variable) {
+static bool changedOnlyByAssignmentsOf(const VarDecl *Variable) {
   const auto *Function =
       dyn_cast_or_null<FunctionDecl>(Variable->getParentFunctionOrMethod());
   if (!Function || !Function->getBody() || !Variable->hasLocalStorage() ||
@@ -3038,6 +3038,19 @@ static bool changedOnlyByAssignments(const VarDecl *Variable) {
   };
   Visit(Function->getBody());
   return nUses == nReadOrAssigned;
+}
+
+/// (Told once for each local: it goes over the whole body, and is asked at each
+/// use of it.)
+static bool changedOnlyByAssignments(const VarDecl *Variable) {
+  struct CChanged {
+    llvm::DenseMap<const VarDecl *, bool> OnlyByAssignments;
+  };
+  const auto [It, bNew] = astCache<CChanged>(Variable->getASTContext())
+                              .OnlyByAssignments.try_emplace(Variable);
+  if (bNew)
+    It->second = changedOnlyByAssignmentsOf(Variable);
+  return It->second;
 }
 
 bool CoroutineActorReferenceCheck::keepsLookups(const VarDecl *Variable,
