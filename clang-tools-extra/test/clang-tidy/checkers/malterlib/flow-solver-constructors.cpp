@@ -31,8 +31,6 @@ struct CMembers : CBase {
         m_pSixth(nullptr) {
     "flow-point: body";
 // CHECK-LABEL: {{^}}point body @
-// CHECK-NEXT: Local(pAfter) = {uninit}
-// CHECK-NEXT: Local(pBefore) = {uninit}
 // CHECK-NEXT: has-value: This.Base(CBase) This.Field(m_pFifth) This.Field(m_pFirst) This.Field(m_pFourth) This.Field(m_pSecond) This.Field(m_pSixth) This.Field(m_pThird)
 // CHECK-NOT: {{^  [^ ]}}
   }

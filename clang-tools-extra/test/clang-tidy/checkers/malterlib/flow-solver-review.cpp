@@ -162,7 +162,6 @@ void fg_S5(CTree *root, int *x, int n) {
   int *r = root->v;
   "flow-point: s5";
 // CHECK-LABEL: {{^}}point s5 @
-// CHECK-NEXT: Local(i) = {uninit}
 // CHECK-NEXT: Local(r) = {Local(root).Deref.Field(v).Deref, null}
 // CHECK-NEXT: Local(t) = {Local(root).Deref, Local(root).Deref.Field(a).Deref, Local(root).Deref.Field(a).Deref.Field(a).Deref, Local(root).Deref.Field(a).Deref.Field(b).Deref, Local(root).Deref.Field(a).Deref.Field(c).Deref, Local(root).Deref.Field(a).Deref.Field(d).Deref, Local(root).Deref.Field(a).Deref.Field(e).Deref, Local(root).Deref.Field(b).Deref, Local(root).Deref.Field(b).Deref.Field(a).Deref, Local(root).Deref.Field(b).Deref.Field(b).Deref, Local(root).Deref.Field(b).Deref.Field(c).Deref, Local(root).Deref.Field(b).Deref.Field(d).Deref, Local(root).Deref.Field(b).Deref.Field(e).Deref, Local(root).Deref.Field(c).Deref, Local(root).Deref.Field(c).Deref.Field(a).Deref, Local(root).Deref.Field(c).Deref.Field(b).Deref, Local(root).Deref.Field(c).Deref.Field(c).Deref, Local(root).Deref.Field(c).Deref.Field(d).Deref, Local(root).Deref.Field(c).Deref.Field(e).Deref, Local(root).Deref.Field(d).Deref, Local(root).Deref.Field(d).Deref.Field(a).Deref, Local(root).Deref.Field(d).Deref.Field(b).Deref, Local(root).Deref.Field(d).Deref.Field(c).Deref, Local(root).Deref.Field(d).Deref.Field(d).Deref, Local(root).Deref.Field(d).Deref.Field(e).Deref, Local(root).Deref.Field(e).Deref, Local(root).Deref.Field(e).Deref.Field(a).Deref, Local(root).Deref.Field(e).Deref.Field(b).Deref, Local(root).Deref.Field(e).Deref.Field(c).Deref, Local(root).Deref.Field(e).Deref.Field(d).Deref, Local(root).Deref.Field(e).Deref.Field(e).Deref, null, unknown(any), unknown@{{[0-9]+:[0-9]+}}}
 // CHECK-NOT: {{^  [^ ]}}
@@ -339,7 +338,6 @@ void fg_S13(int **q, int **r) {
 // CHECK-NEXT: Local(q) open = {Local(q).Deref, Local(r).Deref, null, unknown(any)}
 // CHECK-NEXT: Local(s) = {Local(q).Deref, Local(r).Deref, null, unknown(any)}
 // CHECK-NEXT: Local(v1) = {Local(q).Deref.Deref, Local(r).Deref.Deref, null, unknown@{{[0-9]+:[0-9]+}}}
-// CHECK-NEXT: Local(v2) = {uninit}
 // CHECK-NEXT: Local(v3) = {Local(q).Deref.Deref, Local(r).Deref.Deref, null, unknown@{{[0-9]+:[0-9]+}}}
 // CHECK-NOT: {{^  [^ ]}}
 }
@@ -380,7 +378,8 @@ void fg_S15(int *x) {
 }
 
 // A may-be-alive destruction: a destructor changes nothing the solver
-// remembers (an event for the rules); the cells of what ends hold `uninit`.
+// remembers (an event for the rules); the cells of what ends hold `uninit`,
+// and one of a local of one cell has no line (flow-solver-ended.cpp).
 struct CGuard {
   ~CGuard();
   int **m_pp;

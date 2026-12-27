@@ -95,7 +95,6 @@ int *fg_Leave(void (*_pUnknown)(int **)) {
 // CHECK-NEXT: Local(c) open = {unknown(any)}
 // CHECK-NEXT: Local(d) open = {unknown(any)}
 // CHECK-NEXT: Local(pA) open = {Local(a), unknown(any)}
-// CHECK-NEXT: Local(pCaught) = {uninit}
 // CHECK-NOT: {{^  [^ ]}}
   }
   "flow-point: exit";

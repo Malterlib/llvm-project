@@ -769,6 +769,16 @@ public:
   /// to: of more, the order the joins make their places in is the maps'.
   bool fewPending(const CState &S, unsigned Way) const;
   void pendInitials(const CCellObject &Object, const CCells &Named);
+  /// Whether nothing in the root tells a cell that has ended from one without
+  /// an entry (endedDropped), for the objects that dropsEnded tells.
+  bool bEndedDropped = false;
+  bool endedDropped() const;
+  /// Of an object of one cell, which each store of it replaces (EStoreEffect),
+  /// also the first after it ended, and which isn't given by the caller.
+  bool dropsEnded(int Object) const {
+    return Object >= 0 && Plan.Objects[Object].Kind == ECellKind::Scalar &&
+           !Plan.Objects[Object].bParameter;
+  }
 
   std::string targetText(CTarget Target, const SourceManager &SM) const;
   std::string valueText(const CValue &Value, const SourceManager &SM) const;
@@ -1066,6 +1076,45 @@ void CFlowSolver::CImpl::pendInitials(const CCellObject &Object,
       if (!Places[Places[Cell].Root].Place.Context &&
           !InitialsAsked.contains(Cell))
         InitialsPending.insert(Cell);
+}
+
+bool CFlowSolver::CImpl::endedDropped() const {
+  // Not across a suspension, which makes what has an entry stale. Not where a
+  // join can ask for the first values of several cells of parameters (initial),
+  // which it does in the order of the map: only a cell that is given something
+  // here has an entry on one side of it alone.
+  llvm::SmallDenseSet<int, 4> Given;
+  bool bSeveral = false;
+  auto Mentioned = [&](const COperand &Operand) {
+    if (Operand.Kind != EOperand::Place && Operand.Kind != EOperand::Object &&
+        Operand.Kind != EOperand::Address)
+      return;
+    const int Object = Places[Operand.Id].Object;
+    if (Object < 0 || !Plan.Objects[Object].bParameter ||
+        Plan.Objects[Object].bTaken)
+      return;
+    Given.insert(Object);
+    bSeveral |= Plan.Objects[Object].Kind != ECellKind::Scalar &&
+                Plan.Objects[Object].Kind != ECellKind::Handle;
+  };
+  for (const CBlock &Block : IR.Blocks)
+    for (const CInstruction &Each : Block.Instructions)
+      switch (Each.Op) {
+      case EOp::Suspend:
+        return false;
+      case EOp::Load:
+      case EOp::Param:
+      case EOp::Decl:
+      case EOp::Ends:
+      case EOp::Unwound:
+        break;
+      default:
+        Mentioned(Each.Target);
+        for (const COperand &Operand : Each.Operands)
+          Mentioned(Operand);
+        break;
+      }
+  return !bSeveral && Given.size() <= 1;
 }
 
 const CCells &CFlowSolver::CImpl::cellsOf(unsigned Id) {
@@ -2060,8 +2109,8 @@ bool CFlowSolver::CImpl::copyCells(CState &S, const CValue &Destination,
 
 void CFlowSolver::CImpl::end(CState &S, const CValue &Ended, bool bBegins) {
   // An object ends (or a catch parameter begins): an EXACT cell holds
-  // `uninit` (or what can't be told) from then; an OPEN one and memory are
-  // as they are.
+  // `uninit` (or what can't be told) from then, as one without an entry does;
+  // an OPEN one and memory are as they are.
   CValue Value;
   Value.add(bBegins ? unknownTarget(CurrentSite)
                     : CTarget::make(ETarget::Uninit, 0, false));
@@ -2071,8 +2120,8 @@ void CFlowSolver::CImpl::end(CState &S, const CValue &Ended, bool bBegins) {
       // (A cell without an entry holds its initial content: what has ended
       // costs the joins after it nothing. A closure's body lowered at each of
       // its runs has places of its own in each.)
-      // (Of those runs' places only.)
-      if (!Places[Places[Target.id()].Root].Place.Context)
+      if (!Places[Places[Target.id()].Root].Place.Context &&
+          !(bEndedDropped && dropsEnded(Places[Target.id()].Object)))
         continue;
       const llvm::SmallVector<unsigned, 4> Cells(
           cellsOf(Target.id()).Cells.begin(), cellsOf(Target.id()).Cells.end());
@@ -3709,6 +3758,7 @@ void CFlowSolver::CImpl::prepare() {
   });
   for (const unsigned Id : Order)
     finish(Id);
+  bEndedDropped = endedDropped();
   // (D1a) What the closure's makers gave its captures, as this solve's
   // values (never of a callee's body, never without the lists).
   const unsigned nBlocks = IR.Blocks.size();

@@ -33,7 +33,6 @@ void fg_Loop(int _n) {
 // CHECK-NEXT: Local(a) open = {unknown(any)}
 // CHECK-NEXT: Local(b) open = {unknown(any)}
 // CHECK-NEXT: Local(c) open = {unknown(any)}
-// CHECK-NEXT: Local(i) = {uninit}
 // CHECK-NEXT: Local(p) = {Local(a)}
 // CHECK-NEXT: Local(q) = {Local(a), Local(b)}
 // CHECK-NEXT: Local(r) = {Local(a), Local(b), Local(c)}
@@ -110,7 +109,6 @@ void fg_Try() {
 // CHECK-NEXT: Local(b) open = {unknown(any)}
 // CHECK-NEXT: Local(c) open = {unknown(any)}
 // CHECK-NEXT: Local(p) = {Local(a), Local(b), Local(c)}
-// CHECK-NEXT: Local(q) = {uninit}
 // CHECK-NOT: {{^  [^ ]}}
 }
 
