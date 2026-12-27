@@ -823,6 +823,15 @@ public:
   /// A declaration may only be omitted in reduced BMI.
   bool wasDeclEmitted(const Decl *D) const;
 
+  /// Whether the declaration is in the AST file being written, or in one it
+  /// uses. Unlike wasDeclEmitted, this may be asked of a declaration that
+  /// nothing in the file refers to, like a class in the body of a lambda in a
+  /// requires-expression, which is in no declaration context that is written.
+  ///
+  /// This may only be called after we've done the job to write the
+  /// declarations (marked by DoneWritingDeclsAndTypes).
+  bool isDeclWritten(const Decl *D) const;
+
   unsigned getAnonymousDeclarationNumber(const NamedDecl *D);
 
   /// Add a string to the given record.

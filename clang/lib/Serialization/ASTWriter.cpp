@@ -7143,6 +7143,13 @@ bool ASTWriter::wasDeclEmitted(const Decl *D) const {
   return Emitted;
 }
 
+bool ASTWriter::isDeclWritten(const Decl *D) const {
+  assert(D);
+  assert(DoneWritingDeclsAndTypes &&
+         "isDeclWritten should only be called after writing declarations");
+  return D->isFromASTFile() || DeclIDs.contains(D);
+}
+
 void ASTWriter::getLazyUpdates(const Decl *D) {
   if (!GeneratingReducedBMI)
     return;
