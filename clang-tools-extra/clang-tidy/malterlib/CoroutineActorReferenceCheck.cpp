@@ -3571,6 +3571,8 @@ public:
   bool addLookup(const VarDecl *Variable) {
     if (!LookupSet.insert(Variable).second)
       return false;
+    if (LookupsMissed.contains(Variable))
+      renewLookups();
     Lookups.push_back(Variable);
     return true;
   }
@@ -9612,11 +9614,11 @@ public:
   bool isRawLookupIntoActor(const Expr *Init) const {
     if (LookupDeciding)
       return LookupDecided.get({Init, LookupQuestion});
-    if (const std::array<size_t, 3> With{LookupSet.size(), OwnedRanges.size(),
+    if (const std::array<size_t, 2> With{OwnedRanges.size(),
                                          ActorObjects.size() * 2 + ThisIsActor};
         LookupsWith != With) {
       LookupsWith = With;
-      ++LookupQuestion;
+      renewLookups();
     }
     LookupDeciding = true;
     const llvm::scope_exit Leave([&] { LookupDeciding = false; });
@@ -9625,10 +9627,17 @@ public:
 
 private:
   /// Whether a question of isRawLookupIntoActor is answered, its number, and
-  /// what of the collector it was asked with, which is only added to.
+  /// what of the collector it was asked with, which is only added to: how many
+  /// ranges and actors, and the locals that were no lookups when it was asked.
+  /// (Another lookup changes no answer.)
   mutable bool LookupDeciding = false;
   mutable unsigned LookupQuestion = 0;
-  mutable std::array<size_t, 3> LookupsWith{};
+  mutable std::array<size_t, 2> LookupsWith{};
+  mutable llvm::DenseSet<const VarDecl *> LookupsMissed;
+  void renewLookups() const {
+    LookupsMissed.clear();
+    ++LookupQuestion;
+  }
   /// Whether each expression looks up data of the actor in each question
   /// (isRawLookupIntoActor); one that reaches itself doesn't, while it is
   /// decided, and one whose recursion doesn't settle does.
@@ -10594,6 +10603,8 @@ private:
         return false;
       if (Variable && LookupSet.contains(Variable))
         return true;
+      if (Variable)
+        LookupsMissed.insert(Variable);
       // What it holds where it is read, `p = mp_Items.f_FindEqual(0); return
       // p;` in a getter, when that can be told, and else what it is made with.
       if (!Variable || isa<ParmVarDecl>(Variable) ||
