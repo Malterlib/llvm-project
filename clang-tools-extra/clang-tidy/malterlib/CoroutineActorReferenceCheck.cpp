@@ -11956,9 +11956,10 @@ void CoroutineActorReferenceCheck::checkFunction(const FunctionDecl *Function,
       Unkept &= Into;
       Unkept |= OtherUnkept;
       for (unsigned iVariable = 0; iVariable < Needs.size(); ++iVariable)
-        Needs[iVariable] =
-            (Into.test(iVariable) ? Needs[iVariable] : 0) |
-            (Other.Into.test(iVariable) ? Other.Needs[iVariable] : 0);
+        if (Needs[iVariable] | Other.Needs[iVariable])
+          Needs[iVariable] =
+              (Into.test(iVariable) ? Needs[iVariable] : 0) |
+              (Other.Into.test(iVariable) ? Other.Needs[iVariable] : 0);
       llvm::BitVector OtherOwner = Other.OwnerKept;
       OtherOwner &= Other.Into;
       OwnerKept &= Into;
@@ -11984,7 +11985,7 @@ void CoroutineActorReferenceCheck::checkFunction(const FunctionDecl *Function,
              .value_or(0) &
          ActorPhase_Owner);
   };
-  auto EmptyState = [&] {
+  const CState Empty = [&] {
     CState State{llvm::BitVector(nVariables),
                  llvm::BitVector(nHolders),
                  llvm::BitVector(nVariables),
@@ -11998,7 +11999,8 @@ void CoroutineActorReferenceCheck::checkFunction(const FunctionDecl *Function,
     for (unsigned iVariable = 0; iVariable < nVariables; ++iVariable)
       MadeNeeds(State, iVariable);
     return State;
-  };
+  }();
+  auto EmptyState = [&]() -> const CState & { return Empty; };
   // The guards the lookups a variable may hold need: of each value that can
   // reach here, none when one isn't kept.
   auto RequiredAt = [&](const CState &State,
@@ -14503,7 +14505,6 @@ void CoroutineActorReferenceCheck::checkFunction(const FunctionDecl *Function,
                                       : (AtEndIt != StateAtEnd.end()
                                              ? &AtEndIt->second
                                              : nullptr)) {
-          CState From = *Found;
           // Past a flag check that leaves otherwise, its false edge, or of
           // a negated one, its true edge, also in a `try`, whose handlers
           // come after them (addExceptionEdges).
@@ -14517,14 +14518,16 @@ void CoroutineActorReferenceCheck::checkFunction(const FunctionDecl *Function,
                                      }) ==
                   2 &&
               *(Pred->succ_begin() + (Check->second.second ? 0 : 1)) == Block) {
+            CState From = *Found;
             llvm::BitVector Keep = Check->second.first;
             Keep.flip();
             llvm::BitVector Validated = From.Stale;
             Validated &= Check->second.first;
             From.Stale &= Keep;
             From.FlagValidated |= Validated;
-          }
-          State.merge(From);
+            State.merge(From);
+          } else
+            State.merge(*Found);
         }
       }
     }
