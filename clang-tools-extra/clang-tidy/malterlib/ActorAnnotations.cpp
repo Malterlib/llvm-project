@@ -347,6 +347,11 @@ namespace {
 struct CStatedFacts {
   llvm::DenseMap<std::tuple<const Decl *, const char *, unsigned>, bool>
       Annotated;
+  /// Of each function, annotation and parameter index (0: the function
+  /// itself), what counts of it (statedAnnotation).
+  llvm::DenseMap<std::tuple<const Decl *, const char *, unsigned>,
+                 const AnnotateAttr *>
+      Stated;
 };
 } // namespace
 
@@ -597,7 +602,16 @@ statedAnnotations(const FunctionDecl *Function,
 const AnnotateAttr *statedAnnotation(const FunctionDecl *Function,
                                      std::optional<unsigned> iParameter,
                                      StringRef Kind) {
-  return statedAnnotations(Function, iParameter, Kind, nullptr);
+  if (!Function)
+    return nullptr;
+  // Told once: a call's callee is asked for every word, again at each call.
+  const auto [It, Inserted] =
+      astCache<CStatedFacts>(Function->getASTContext())
+          .Stated.try_emplace(
+              {Function, Kind.data(), iParameter ? *iParameter + 1 : 0});
+  if (Inserted)
+    It->second = statedAnnotations(Function, iParameter, Kind, nullptr);
+  return It->second;
 }
 
 static const AnnotateAttr *
