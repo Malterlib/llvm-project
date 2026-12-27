@@ -1474,37 +1474,94 @@ void CLowering::reorderOperands(std::vector<CFGElement> &Elements,
   }
 }
 
-/// The parent of a node: of one a template's instantiation shares with its
-/// pattern (clang keeps a subexpression that doesn't depend on the
-/// arguments), the instantiation's, the last that isn't dependent.
 /// The declarations whose code the root being lowered on this thread is
 /// made of (its owner, the call operators of the lambdas it inlines): which
 /// of the parents of a shared node is the root's (set by CLowering::run).
 static thread_local const llvm::DenseSet<const Decl *> *RootDecls = nullptr;
 
-static DynTypedNode parentOf(const DynTypedNodeList &Parents,
+/// Calls \p Each with the declarations \p Node is in, itself included, from the
+/// inside, up to and including the first function, while it returns true.
+static void eachDeclAround(DynTypedNode Node, ASTContext &Context,
+                           llvm::function_ref<bool(const Decl *)> Each) {
+  while (true) {
+    if (const auto *D = Node.get<Decl>();
+        D && (!Each(D) || isa<FunctionDecl, BlockDecl, ObjCMethodDecl>(D)))
+      return;
+    const auto Up = parentsOf(Context, Node);
+    if (Up.empty())
+      return;
+    Node = Up[0];
+  }
+}
+
+namespace {
+/// Of each node that many instantiations of a template share, by the node and
+/// the traversal its parents are asked in, the first of its parents that is in
+/// each declaration (eachDeclAround). Made of the parents it had, all of them:
+/// \p Parents and \p nParents tell that they are the same still.
+struct CSharedNodes {
+  struct CShared {
+    const DynTypedNode *Parents = nullptr;
+    size_t nParents = 0;
+    llvm::DenseMap<const Decl *, unsigned> In;
+  };
+  llvm::DenseMap<std::pair<const void *, unsigned>, CShared> Of;
+};
+} // namespace
+
+/// The first of \p Parents, those of \p Node, that is in the root's own code:
+/// the first declaration its parents reach is one the root is made of.
+static const DynTypedNode *rootParent(const DynTypedNode &Node,
+                                      const DynTypedNodeList &Parents,
+                                      ASTContext &Context) {
+  // One of many instantiations is found by its declarations: each of them is a
+  // root that asks for its own.
+  constexpr size_t nMany = 8;
+  if (Parents.size() < nMany || Parents.size() < RootDecls->size() ||
+      !Node.getMemoizationData()) {
+    for (const DynTypedNode &Each : Parents) {
+      bool bRoot = false;
+      eachDeclAround(Each, Context, [&](const Decl *D) {
+        bRoot = RootDecls->contains(D);
+        return !bRoot;
+      });
+      if (bRoot)
+        return &Each;
+    }
+    return nullptr;
+  }
+  CSharedNodes::CShared &Shared =
+      astCache<CSharedNodes>(Context)
+          .Of[{Node.getMemoizationData(),
+               Context.getParentMapContext().getTraversalKind()}];
+  if (Shared.Parents != Parents.begin() || Shared.nParents != Parents.size()) {
+    Shared.Parents = Parents.begin();
+    Shared.nParents = Parents.size();
+    Shared.In.clear();
+    for (unsigned i = 0; i < Parents.size(); ++i)
+      eachDeclAround(Parents[i], Context, [&](const Decl *D) {
+        Shared.In.try_emplace(D, i);
+        return true;
+      });
+  }
+  unsigned First = Parents.size();
+  for (const Decl *D : *RootDecls)
+    if (const auto Found = Shared.In.find(D); Found != Shared.In.end())
+      First = std::min(First, Found->second);
+  return First < Parents.size() ? &Parents[First] : nullptr;
+}
+
+/// The parent of \p Node, of its \p Parents: of one a template's instantiation
+/// shares with its pattern (clang keeps a subexpression that doesn't depend on
+/// the arguments), the instantiation's, the last that isn't dependent.
+static DynTypedNode parentOf(const DynTypedNode &Node,
+                             const DynTypedNodeList &Parents,
                              ASTContext &Context) {
   if (Parents.size() == 1)
     return Parents[0];
-  // The one in the root's own code: the first declaration its parents reach
-  // is one the root is made of.
   if (RootDecls)
-    for (const DynTypedNode &Each : Parents) {
-      DynTypedNode Node = Each;
-      while (true) {
-        if (const auto *D = Node.get<Decl>();
-            D && (isa<FunctionDecl, BlockDecl, ObjCMethodDecl>(D) ||
-                  RootDecls->contains(D))) {
-          if (RootDecls->contains(D))
-            return Each;
-          break;
-        }
-        const auto Up = parentsOf(Context, Node);
-        if (Up.empty())
-          break;
-        Node = Up[0];
-      }
-    }
+    if (const DynTypedNode *Own = rootParent(Node, Parents, Context))
+      return *Own;
   for (unsigned i = Parents.size(); i-- > 0;) {
     const auto *E = Parents[i].get<Expr>();
     if (!E || !E->isInstantiationDependent())
@@ -1519,7 +1576,7 @@ static DynTypedNode formationParent(const DynTypedNode &Node,
   const auto Parents = parentsOf(Context, Node);
   if (Parents.empty())
     return DynTypedNode();
-  return parentOf(Parents, Context);
+  return parentOf(Node, Parents, Context);
 }
 
 /// Whether the number \p Number is a constant zero (a `ptradd` by it is no
@@ -2039,7 +2096,7 @@ llvm::ArrayRef<const Stmt *> CLowering::triesOf(const Stmt *S) const {
     const auto Parents = parentsOf(Context, Node);
     if (Parents.empty())
       break;
-    Node = parentOf(Parents, Context);
+    Node = parentOf(Node, Parents, Context);
     const auto *Parent = Node.get<Stmt>();
     if (!Parent) {
       if (Node.get<Decl>() && !Node.get<VarDecl>())
@@ -2140,7 +2197,8 @@ static CFullExpressionEnd fullExpressionEnd(const Stmt *Made,
     const auto Parents = parentsOf(Context, *At);
     if (Parents.empty())
       break;
-    const auto *Parent = parentOf(Parents, Context).get<Expr>();
+    const auto *Parent =
+        parentOf(DynTypedNode::create(*At), Parents, Context).get<Expr>();
     if (!Parent)
       break;
     const auto *Cast = dyn_cast<CastExpr>(Parent);
@@ -2170,7 +2228,7 @@ static CFullExpressionEnd fullExpressionEnd(const Stmt *Made,
       End.At = Child;
       return End;
     }
-    Node = parentOf(Parents, Context);
+    Node = parentOf(Node, Parents, Context);
     if (const auto *Parent = Node.get<Expr>()) {
       if (const auto *Conditional = dyn_cast<ConditionalOperator>(Parent))
         End.bMaybe |= Child != Conditional->getCond();
@@ -3601,7 +3659,7 @@ const Stmt *CLowering::conditionKey(unsigned Ctx, const CFGBlock &Block) {
     const auto Parents = parentsOf(Context, Node);
     if (Parents.empty())
       return nullptr;
-    Node = parentOf(Parents, Context);
+    Node = parentOf(Node, Parents, Context);
     if (!Node.get<FullExpr>() && !Node.get<ParenExpr>())
       break;
   }
@@ -3641,7 +3699,7 @@ bool CLowering::continuesIn(const CFGBlock &To, const Stmt *Key) {
     const auto Parents = parentsOf(Context, Node);
     if (Parents.empty())
       return false;
-    Node = parentOf(Parents, Context);
+    Node = parentOf(Node, Parents, Context);
   }
 }
 
@@ -3676,7 +3734,7 @@ void CLowering::endJumpedBack(unsigned Ctx, const GotoStmt *Goto) {
       const auto Parents = parentsOf(Context, Node);
       if (Parents.empty())
         break;
-      Node = parentOf(Parents, Context);
+      Node = parentOf(Node, Parents, Context);
       if (const auto *Compound = Node.get<CompoundStmt>()) {
         Scope = Compound;
         break;
@@ -3969,7 +4027,8 @@ bool CLowering::madeHere(const Stmt *S, const Stmt *Anchor) {
     const auto Parents = parentsOf(Context, *At);
     if (Parents.empty())
       return false;
-    const auto *Parent = parentOf(Parents, Context).get<Stmt>();
+    const auto *Parent =
+        parentOf(DynTypedNode::create(*At), Parents, Context).get<Stmt>();
     if (!Parent || isa<AbstractConditionalOperator>(Parent))
       return false;
     At = Parent;
@@ -5241,7 +5300,7 @@ void CLowering::partsBefore(const CoroutineSuspendExpr *Suspension) {
     const auto Parents = parentsOf(Context, Node);
     if (!Child || Parents.empty())
       break;
-    Node = parentOf(Parents, Context);
+    Node = parentOf(Node, Parents, Context);
     // An init-capture's initializer is its variable's, of the closure's.
     if (const auto *Variable = Node.get<VarDecl>();
         Variable && Variable->isInitCapture())
@@ -6560,7 +6619,7 @@ COperand CLowering::castOf(unsigned Ctx, const CastExpr *E) {
       const auto Parents = parentsOf(Context, Node);
       if (Parents.empty())
         break;
-      Node = parentOf(Parents, Context);
+      Node = parentOf(Node, Parents, Context);
       if (Node.get<ParenExpr>())
         continue;
       if (const auto *Subscript = Node.get<ArraySubscriptExpr>();
@@ -10990,6 +11049,8 @@ std::vector<CRoot> rootsOf(ASTContext &Context, CExclusions *Exclusions,
           Outermost = Enclosing;
       Context.getParentMapContext().addUnreachedDecl(
           const_cast<FunctionDecl *>(Outermost));
+      // (What is in it can have more parents now, or some for the first time.)
+      astCache<CSharedNodes>(Context).Of.clear();
     }
     /// Whether the traversal takes only some declarations of the translation
     /// unit (the plugin's scope: those it reports, not a precompiled
