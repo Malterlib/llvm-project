@@ -12833,7 +12833,7 @@ void CoroutineActorReferenceCheck::checkFunction(const FunctionDecl *Function,
   // Neither does asking a handle something else than what it refers to, like
   // `Mapping.f_WasCreated()`, nor naming a static member through it,
   // `Entry.ms_Count` or `pEntry->f_Count()` of a static function.
-  auto isPointerTest = [&](const DeclRefExpr *Ref) {
+  auto PointerTestOf = [&](const DeclRefExpr *Ref) {
     {
       auto Parents = instantiatedParents(*Ref, Context);
       while (!Parents.empty() && (Parents[0].get<ImplicitCastExpr>() ||
@@ -12874,6 +12874,14 @@ void CoroutineActorReferenceCheck::checkFunction(const FunctionDecl *Function,
     // of a reference what it refers to, its address compared, `&Job ==
     // mp_Jobs.f_FindEqual(_Key)`.
     return storageUsesOf(Ref, Pointer ? 1 : 0, Context).none();
+  };
+  // (Told once for each use: it is asked each time the block of it is gone
+  // through, and follows the pointer through the body.)
+  llvm::DenseMap<const DeclRefExpr *, bool> PointerTests;
+  auto isPointerTest = [&](const DeclRefExpr *Ref) {
+    if (const auto It = PointerTests.find(Ref); It != PointerTests.end())
+      return It->second;
+    return PointerTests[Ref] = PointerTestOf(Ref);
   };
 
   llvm::DenseMap<const CFGBlock *, CState> StateAtEnd;
