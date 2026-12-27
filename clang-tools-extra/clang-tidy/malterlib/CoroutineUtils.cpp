@@ -6691,6 +6691,9 @@ struct CTypeFacts {
   /// Of canReferBack, hasBorrowedParts, storesBytes and storageBorrows, each
   /// class on the way.
   CClassQuestion RefersBack, Borrows, Bytes, StorageBorrows;
+  /// Of isCollectionType and ownedPointee, each class and its bases.
+  CClassQuestion Collections;
+  llvm::DenseMap<const CXXRecordDecl *, QualType> OwnedByClass;
 };
 
 /// The fact of \p Type in \p Facts of the AST of \p Context, told by \p
@@ -6766,6 +6769,30 @@ static bool namesLocalThroughAliases(const Expr *E, const VarDecl *Local) {
   return false;
 }
 
+/// Whether the class \p Class, a definition, has a member function of
+/// RemovingMethods, also of a base.
+static bool isCollectionClass(const CXXRecordDecl *Class) {
+  if (stackNearlyExhausted())
+    return withStack([&] { return isCollectionClass(Class); });
+  return astCache<CTypeFacts>(Class->getASTContext())
+      .Collections.ask(Class, [&] {
+        for (const Decl *Member : Class->decls()) {
+          const auto *Method = dyn_cast<CXXMethodDecl>(Member);
+          if (const auto *Template = dyn_cast<FunctionTemplateDecl>(Member))
+            Method = dyn_cast<CXXMethodDecl>(Template->getTemplatedDecl());
+          if (Method && Method->getIdentifier() &&
+              matchesNamePattern(identifierTextOf(Method),
+                                 vocabulary().RemovingMethods.names()))
+            return true;
+        }
+        return llvm::any_of(Class->bases(), [](const CXXBaseSpecifier &Each) {
+          const CXXRecordDecl *Base = Each.getType()->getAsCXXRecordDecl();
+          return Base && Base->hasDefinition() &&
+                 isCollectionClass(Base->getDefinition());
+        });
+      });
+}
+
 /// Whether \p Type, also of what a pointer or reference to it is, is a
 /// collection: a class, not an iterator, with a member function of
 /// RemovingMethods, also of a base.
@@ -6774,29 +6801,8 @@ static bool isCollectionTypeOf(QualType Type) {
   if (Type->isPointerType())
     Type = Type->getPointeeType();
   const CXXRecordDecl *Record = Type->getAsCXXRecordDecl();
-  if (!Record || !Record->hasDefinition() || isIteratorType(Type))
-    return false;
-  llvm::SmallVector<const CXXRecordDecl *, 4> Work{Record->getDefinition()};
-  llvm::SmallPtrSet<const CXXRecordDecl *, 8> Visited;
-  while (!Work.empty()) {
-    const CXXRecordDecl *Current = Work.pop_back_val();
-    if (!Current || !Current->hasDefinition() ||
-        !Visited.insert(Current->getDefinition()).second)
-      continue;
-    Current = Current->getDefinition();
-    for (const Decl *Member : Current->decls()) {
-      const auto *Method = dyn_cast<CXXMethodDecl>(Member);
-      if (const auto *Template = dyn_cast<FunctionTemplateDecl>(Member))
-        Method = dyn_cast<CXXMethodDecl>(Template->getTemplatedDecl());
-      if (Method && Method->getIdentifier() &&
-          matchesNamePattern(identifierTextOf(Method),
-                             vocabulary().RemovingMethods.names()))
-        return true;
-    }
-    for (const CXXBaseSpecifier &Base : Current->bases())
-      Work.push_back(Base.getType()->getAsCXXRecordDecl());
-  }
-  return false;
+  return Record && Record->hasDefinition() && !isIteratorType(Type) &&
+         isCollectionClass(Record->getDefinition());
 }
 
 bool isCollectionType(QualType Type) {
@@ -6810,28 +6816,28 @@ bool isCollectionType(QualType Type) {
                   [&] { return isCollectionTypeOf(Type); });
 }
 
-/// What an owning pointer, \p Type, points to: a class like one, not an
-/// iterator, with `operator->` giving a pointer or `operator*` giving a
-/// reference, also inherited, also an instantiation of a member template,
-/// like a `TCUniquePointer<CItems>`. Null for another type.
-static QualType ownedPointeeOf(QualType Type) {
-  Type = Type.getNonReferenceType();
-  const CXXRecordDecl *Record = Type->getAsCXXRecordDecl();
-  if (!Record || isIteratorType(Type))
+/// What the class \p Class, a definition, or the last of its bases that is like
+/// an owning pointer, points to (ownedPointeeOf); null when none is.
+/// \p Dependent are the classes of templates that were asked.
+static QualType
+ownedByClass(const CXXRecordDecl *Class,
+             llvm::SmallPtrSetImpl<const CXXRecordDecl *> &Dependent) {
+  if (stackNearlyExhausted())
+    return withStack([&] { return ownedByClass(Class, Dependent); });
+  auto &Known = astCache<CTypeFacts>(Class->getASTContext()).OwnedByClass;
+  if (const auto It = Known.find(Class); It != Known.end())
+    return It->second;
+  // In a template the bases can lead back to the class, `CA : CB` and `CB :
+  // CA`: there each is asked once, and what it tells, which can rest on one
+  // that is still being asked, isn't remembered.
+  const bool bDependent = Class->isDependentContext();
+  if (bDependent && !Dependent.insert(Class).second)
     return QualType();
-  llvm::SmallVector<const CXXRecordDecl *, 4> Work{Record};
-  llvm::SmallPtrSet<const CXXRecordDecl *, 8> Seen;
-  while (!Work.empty()) {
-    const CXXRecordDecl *Current = Work.pop_back_val();
-    if (!Current || !Current->hasDefinition())
-      continue;
-    Current = Current->getDefinition();
-    if (!Seen.insert(Current).second)
-      continue;
+  const QualType Owned = [&] {
     // Also the instantiations of a member template, `template <typename
     // t_CSelf> auto operator->(this t_CSelf &&)`, as instantiated.
-    llvm::SmallVector<const CXXMethodDecl *, 8> Methods(Current->methods());
-    for (const Decl *Member : Current->decls())
+    llvm::SmallVector<const CXXMethodDecl *, 8> Methods(Class->methods());
+    for (const Decl *Member : Class->decls())
       if (const auto *Template = dyn_cast<FunctionTemplateDecl>(Member))
         for (const FunctionDecl *Instance :
              snapshotOf(Template->specializations()))
@@ -6848,10 +6854,31 @@ static QualType ownedPointeeOf(QualType Type) {
           Returned->isReferenceType())
         return Returned.getNonReferenceType();
     }
-    for (const CXXBaseSpecifier &Base : Current->bases())
-      Work.push_back(Base.getType()->getAsCXXRecordDecl());
-  }
-  return QualType();
+    for (const CXXBaseSpecifier &Each : llvm::reverse(
+             llvm::make_range(Class->bases_begin(), Class->bases_end())))
+      if (const CXXRecordDecl *Base = Each.getType()->getAsCXXRecordDecl();
+          Base && Base->hasDefinition())
+        if (const QualType Of = ownedByClass(Base->getDefinition(), Dependent);
+            !Of.isNull())
+          return Of;
+    return QualType();
+  }();
+  if (!bDependent)
+    Known[Class] = Owned;
+  return Owned;
+}
+
+/// What an owning pointer, \p Type, points to: a class like one, not an
+/// iterator, with `operator->` giving a pointer or `operator*` giving a
+/// reference, also inherited, also an instantiation of a member template,
+/// like a `TCUniquePointer<CItems>`. Null for another type.
+static QualType ownedPointeeOf(QualType Type) {
+  Type = Type.getNonReferenceType();
+  const CXXRecordDecl *Record = Type->getAsCXXRecordDecl();
+  llvm::SmallPtrSet<const CXXRecordDecl *, 8> Dependent;
+  return Record && Record->hasDefinition() && !isIteratorType(Type)
+             ? ownedByClass(Record->getDefinition(), Dependent)
+             : QualType();
 }
 
 QualType ownedPointee(QualType Type) {

@@ -9,6 +9,7 @@
 #include "FlowCells.h"
 #include "ActorAnnotations.h"
 #include "CheckedAccess.h"
+#include "CoroutineUtils.h"
 #include "FlowLowering.h"
 #include "FlowSolver.h"
 #include "NamingUtils.h"
@@ -276,22 +277,42 @@ static bool holdsTrustedHandle(QualType Type, CTypeSummary *Types) {
   return holdsTrustedHandle(Type, Types, Explored);
 }
 
-/// Whether \p Record is an actor handle, or a class derived from one.
+/// Whether \p Record itself is an actor handle.
+static bool isHandleItself(const CXXRecordDecl *Record) {
+  const auto *Specialization =
+      dyn_cast_or_null<ClassTemplateSpecializationDecl>(Record);
+  return Specialization && Specialization->getIdentifier() &&
+         (Specialization->getName() == "TCActor" ||
+          Specialization->getName() == "TCWeakActor" ||
+          Specialization->getName() == "TCDistributedActor");
+}
+
+namespace {
+struct CActorHandles {
+  CClassQuestion Of;
+};
+} // namespace
+
+/// Whether \p Record is an actor handle, or a class derived from one, or one
+/// with a base that can't be told.
 bool isActorHandle(const CXXRecordDecl *Record) {
   if (!Record || !Record->hasDefinition())
     return false;
-  auto IsHandle = [](const CXXRecordDecl *Each) {
-    const auto *Specialization =
-        dyn_cast_or_null<ClassTemplateSpecializationDecl>(Each);
-    return Specialization && Specialization->getIdentifier() &&
-           (Specialization->getName() == "TCActor" ||
-            Specialization->getName() == "TCWeakActor" ||
-            Specialization->getName() == "TCDistributedActor");
-  };
-  if (IsHandle(Record))
-    return true;
-  return !Record->forallBases(
-      [&](const CXXRecordDecl *Base) { return !IsHandle(Base); });
+  // (Of a template, a base that is the template itself isn't untold.)
+  if (Record->isDependentContext())
+    return isHandleItself(Record) ||
+           !Record->forallBases(
+               [](const CXXRecordDecl *Base) { return !isHandleItself(Base); });
+  if (stackNearlyExhausted())
+    return withStack([&] { return isActorHandle(Record); });
+  return astCache<CActorHandles>(Record->getASTContext()).Of.ask(Record, [&] {
+    return isHandleItself(Record) ||
+           llvm::any_of(Record->bases(), [](const CXXBaseSpecifier &Each) {
+             const CXXRecordDecl *Base = Each.getType()->getAsCXXRecordDecl();
+             Base = Base ? Base->getDefinition() : nullptr;
+             return !Base || Base->isDependentContext() || isActorHandle(Base);
+           });
+  });
 }
 
 std::optional<CBoundCall> boundCallOf(const CInstruction &Instruction) {
