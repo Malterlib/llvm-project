@@ -32,6 +32,7 @@
 #include "llvm/ADT/ScopeExit.h"
 #include "llvm/ADT/Sequence.h"
 #include "llvm/ADT/SmallPtrSet.h"
+#include <array>
 #include <deque>
 #include <functional>
 #include <memory>
@@ -3823,7 +3824,7 @@ public:
     // actor lives, like those of a const member that is a declared owner,
     // `for (auto const &Migration : mp_Migrations)` (stableLoop); not those of
     // a view, which are at what it refers to.
-    if (stableLoop(For, 0))
+    if (stableLoop(For, 0) == EStable::Stable)
       return true;
     // A copy of the collection, like `mp_Values.f_Copy()`, which the loop
     // owns, isn't the data of the actor.
@@ -8552,8 +8553,22 @@ public:
   /// (the actor itself, a member it holds by value, an element of an array of
   /// one), or what never changes, a member const itself or declared
   /// `DMibSetInConstructor` of a placed object and what is reached from that
-  /// by the steps stabilityIn lists.
-  enum class EStable { None, Null, Placed, Stable };
+  /// by the steps stabilityIn lists. While it is worked out also what isn't
+  /// told yet (TCCycleMemo).
+  enum class EStable { None, Null, Placed, Stable, Open };
+
+  /// What a step gives of what is \p Of, \p fStep of what is told: of what is
+  /// null, and of what isn't told yet, that, but where the step gives nothing
+  /// whatever it is of.
+  template <typename t_FStep>
+  static EStable stepOf(EStable Of, t_FStep &&fStep) {
+    if (Of != EStable::Null && Of != EStable::Open)
+      return fStep(Of);
+    if (fStep(EStable::Stable) != EStable::None ||
+        (Of == EStable::Open && fStep(EStable::Placed) != EStable::None))
+      return Of;
+    return EStable::None;
+  }
 
   /// Whether a value of \p Type, a class, owns the entries a lookup into it
   /// gives as its own, as a collection declared to: of the buffer kind of
@@ -8568,11 +8583,13 @@ public:
 
   /// Whether \p Call, of a member function \p Method of what never changes,
   /// is given nothing that can change that it could give back as \p
-  /// Referent (canGiveBack): each such argument, but the receiver, is what
-  /// never changes or null; of a parameter by reference to a pointer, an
-  /// iterator or a view, which can give back what the slot holds, only null.
-  bool givenOnlyStable(const CallExpr *Call, const CXXMethodDecl *Method,
-                       QualType Referent, int Depth) const {
+  /// Referent (canGiveBack), Stable, or else nothing: each such argument, but
+  /// the receiver, is what never changes or null; of a parameter by reference
+  /// to a pointer, an iterator or a view, which can give back what the slot
+  /// holds, only null. Open where one isn't told yet.
+  EStable givenOnlyStable(const CallExpr *Call, const CXXMethodDecl *Method,
+                          QualType Referent, int Depth) const {
+    EStable Given = EStable::Stable;
     const Expr *Object = nullptr;
     llvm::SmallVector<const Expr *, 4> Bound;
     bindCallArguments(Call, Method, Object, Bound);
@@ -8609,9 +8626,12 @@ public:
                       (Record->hasDefinition() &&
                        Record->getDefinition()->hasMutableFields()));
             })) {
-          if (stabilityIn(Argument, Depth + 1) == EStable::Null)
-            continue;
-          return false;
+          const EStable Of = stabilityIn(Argument, Depth + 1);
+          if (Of != EStable::Null && Of != EStable::Open)
+            return EStable::None;
+          if (Of == EStable::Open)
+            Given = Of;
+          continue;
         }
       }
       // What has static storage duration isn't data of the actor
@@ -8649,6 +8669,10 @@ public:
       const EStable Of = stabilityIn(Argument, Depth + 1);
       if (Of == EStable::Null)
         continue;
+      if (Of == EStable::Open) {
+        Given = Of;
+        continue;
+      }
       // Given by reference, of the parameter's referent and the argument's
       // own type (argumentOwnType, round 354).
       const QualType Referred = Type.getNonReferenceType();
@@ -8659,11 +8683,13 @@ public:
       if (Type->isReferenceType() &&
           (Refers(Referred) ||
            llvm::any_of(argumentOwnTypes(Argument), Refers)))
-        return false;
+        return EStable::None;
       if (Of != EStable::Stable)
-        return false;
+        return EStable::None;
     }
-    return Call->getNumArgs() <= argumentShift(Call, Method) + Bound.size();
+    return Call->getNumArgs() <= argumentShift(Call, Method) + Bound.size()
+               ? Given
+               : EStable::None;
   }
 
 
@@ -8728,13 +8754,11 @@ public:
   /// its address taken.
 
 
-  /// Of a local, the loop whose hidden iterator or end it is (a range-for's
-  /// begin or end variable), when the `begin` and the `end` the loop selects
-  /// each give what never changes (stabilityIn), or null.
-  const CXXForRangeStmt *stableLoopOf(const VarDecl *Local,
-                                      int Depth) const {
+  /// Of a local that is the hidden iterator or end of a loop (a range-for's
+  /// begin or end variable) stableLoop of that; else nothing.
+  EStable stableLoopOf(const VarDecl *Local, int Depth) const {
     if (!Context || !Local->isImplicit())
-      return nullptr;
+      return EStable::None;
     for (const DynTypedNode &Parent :
          instantiatedParents(DynTypedNode::create(*Local),
                              const_cast<ASTContext &>(*Context)))
@@ -8744,16 +8768,21 @@ public:
                                  const_cast<ASTContext &>(*Context)))
           if (const auto *For = Above.get<CXXForRangeStmt>();
               For && (For->getBeginStmt() == Declaration ||
-                      For->getEndStmt() == Declaration) &&
-              stableLoop(For, Depth))
-            return For;
-    return nullptr;
+                      For->getEndStmt() == Declaration))
+            if (const EStable Of = stableLoop(For, Depth); Of != EStable::None)
+              return Of;
+    return EStable::None;
   }
 
   /// Whether the `begin` and the `end` that \p For selects each give what
   /// never changes, as accessors of a declared owner or by bodies that can be
-  /// seen (stabilityIn).
-  bool stableLoop(const CXXForRangeStmt *For, int Depth) const {
+  /// seen (stabilityIn): Stable, or nothing.
+  EStable stableLoop(const CXXForRangeStmt *For, int Depth) const {
+    auto Only = [](EStable Of) {
+      return stepOf(Of, [](EStable Told) {
+        return Told == EStable::Stable ? Told : EStable::None;
+      });
+    };
     const VarDecl *Begin = For->getBeginStmt()
                                ? dyn_cast_or_null<VarDecl>(
                                      For->getBeginStmt()->getSingleDecl())
@@ -8763,7 +8792,7 @@ public:
                                    For->getEndStmt()->getSingleDecl())
                              : nullptr;
     if (!Begin || !End || !Begin->getInit() || !End->getInit())
-      return false;
+      return EStable::None;
     // Over a built-in array, its begin and end are the array decayed and
     // stepped by its length, pointers into what the range designates.
     if (const VarDecl *Range =
@@ -8772,13 +8801,16 @@ public:
                 : nullptr;
         Range && Range->getInit() &&
         Range->getType().getNonReferenceType()->isConstantArrayType())
-      return stabilityIn(Range->getInit(), Depth + 1) ==
-             EStable::Stable;
+      return Only(stabilityIn(Range->getInit(), Depth + 1));
     // Each an accessor of the owner (selectsOwnerAccessors), the rule B and
     // E use too, and at what never changes.
-    return Context && selectsOwnerAccessors(For, *Context) &&
-           iteratorAt(Begin->getInit(), Depth + 1) == EStable::Stable &&
-           iteratorAt(End->getInit(), Depth + 1) == EStable::Stable;
+    if (!Context || !selectsOwnerAccessors(For, *Context))
+      return EStable::None;
+    const EStable First = Only(iteratorAt(Begin->getInit(), Depth + 1));
+    if (First == EStable::None)
+      return First;
+    const EStable Last = Only(iteratorAt(End->getInit(), Depth + 1));
+    return Last == EStable::None || First != EStable::Open ? Last : First;
   }
 
   /// What an iterator \p E is at, as a value (stabilityIn): of one a call
@@ -8805,8 +8837,7 @@ public:
     if (!E)
       return EStable::None;
     if (const auto *Ref = dyn_cast<DeclRefExpr>(E))
-      return heldByValue(Ref) ? loadedValue(Ref, Depth + 1)
-                              : EStable::None;
+      return heldByValue(Ref) ? loadedValue(Ref) : EStable::None;
     // What a call gives by value; one it gives by reference is loaded from a
     // slot, which is apart from what it points to, `fg_Const(Slot)`.
     if (!isa<CallExpr>(E) || !E->isPRValue())
@@ -8826,20 +8857,9 @@ public:
     if (Slot->isPRValue())
       return stabilityIn(Slot, Depth);
     const auto *Ref = dyn_cast<DeclRefExpr>(Slot->IgnoreParens());
-    return Ref && heldByValue(Ref) ? loadedValue(Ref, Depth) : EStable::None;
+    return Ref && heldByValue(Ref) ? loadedValue(Ref) : EStable::None;
   }
 
-  /// What the value \p Ref holds is at, \p Ref naming a variable that holds a
-  /// pointer or an iterator by value (heldByValue), where it is read: of a
-  /// local, each value the flow tells reaches the use, also the hidden
-  /// iterator of a loop over what never changes; of a capture, what it is
-  /// made with, unless its lambda can make it hold something else
-  /// (changedAnywhere); none of a parameter, whose argument isn't followed.
-  /// loadedValue memoized per (local, use), bounded by the number of pairs
-  /// (round 330): a pair met again while it is decided contributes nothing
-  /// (Null, which the join and a step pass by); the pairs of a cycle are
-  /// decided when its first pair is, each as the join of its own value and
-  /// that of the first.
   /// What a load of the glvalue \p Slot gives is at (round 358): of a local
   /// by the shared routine (loadedValue, also a local reference to a
   /// pointer local, which it follows), of a conditional each arm, of a comma
@@ -8852,7 +8872,7 @@ public:
         Cast && Cast->getCastKind() == CK_NoOp)
       return loadStability(Cast->getSubExpr(), Depth + 1);
     if (const auto *Ref = dyn_cast<DeclRefExpr>(Slot))
-      return loadedValue(Ref, Depth);
+      return loadedValue(Ref);
     if (const auto *Binary = dyn_cast<BinaryOperator>(Slot);
         Binary && Binary->isCommaOp())
       return loadStability(Binary->getRHS(), Depth + 1);
@@ -8868,22 +8888,43 @@ public:
     return EStable::None;
   }
 
-  EStable loadedValue(const DeclRefExpr *Ref, int Depth) const {
-    return Loaded.get(
-        std::make_pair(Ref->getDecl(), Ref), EStable::Null,
-        [&] { return loadedValueUncached(Ref, Depth); },
-        [](EStable A, EStable B) {
-          const EStable Both[] = {A, B};
-          return mergeStable(Both);
-        });
+  /// What the value \p Ref holds is at, \p Ref naming a variable that holds a
+  /// pointer or an iterator by value (heldByValue), where it is read: of a
+  /// local, each value the flow tells reaches the use, also the hidden
+  /// iterator of a loop over what never changes; of a capture, what it is
+  /// made with, unless its lambda can make it hold something else
+  /// (changedAnywhere); none of a parameter, whose argument isn't followed.
+  /// Once for each use (round 330). Locals that are given each other's values in
+  /// a loop, and references to what they point to (referenceStability), ask
+  /// each other: one asked while it is worked out adds nothing to what else
+  /// reaches it (EStable::Open).
+  EStable loadedValue(const DeclRefExpr *Ref) const {
+    return Stable.get({nullptr, Ref});
   }
-  mutable TCCycleMemo<std::pair<const ValueDecl *, const DeclRefExpr *>,
-                      EStable>
-      Loaded;
-  /// Of each local reference, what it designates (stabilityIn, round 361).
-  mutable TCCycleMemo<const VarDecl *, EStable> ReferenceStability;
+  /// What the local reference \p Local designates, once (stabilityIn, round
+  /// 361): a chain of references each bound to a conditional over the one
+  /// before was walked once per path.
+  EStable referenceStability(const VarDecl *Local) const {
+    return Local->getInit() ? Stable.get({Local, nullptr}) : EStable::None;
+  }
+  /// Of a local reference, by the variable, and of a use of a local.
+  using CStableKey = std::pair<const VarDecl *, const DeclRefExpr *>;
+  mutable TCCycleMemo<CStableKey, EStable> Stable{
+      [this](const CStableKey &Key) {
+        const auto &[Local, Ref] = Key;
+        if (Ref)
+          return loadedValueUncached(Ref);
+        return boundToItself(Local, Local->getASTContext())
+                   ? EStable::None
+                   : stabilityIn(Local->getInit(), 0);
+      },
+      [](EStable A, EStable B) {
+        const EStable Both[] = {A, B};
+        return mergeStable(Both);
+      },
+      EStable::Open, EStable::Null};
 
-  EStable loadedValueUncached(const DeclRefExpr *Ref, int Depth) const {
+  EStable loadedValueUncached(const DeclRefExpr *Ref) const {
     // What the name stands for, by the one function (round 333).
     const ValueDecl *Named = Ref->getDecl();
     if (!Context || standsFor(Ref, const_cast<ASTContext &>(*Context)) != Named)
@@ -8907,9 +8948,9 @@ public:
     // 1), stepped by the loop alone, which nothing else names: asked before
     // the one routine's "stepped, so it proves nothing" (round 337), of a
     // class iterator as of a pointer.
-    // Its depth anew, as the memo's contract says (TCCycleMemo, round 340).
-    if (!Local->isInitCapture() && stableLoopOf(Local, 0))
-      return EStable::Stable;
+    if (!Local->isInitCapture())
+      if (const EStable Of = stableLoopOf(Local, 0); Of != EStable::None)
+        return Of;
     // Its values at the use by the one routine of the lists
     // (trackedValuesAt, round 331); a local it doesn't track is unresolved.
     const CTrackedValues Reaching = trackedValuesAt(Local, Ref);
@@ -8922,13 +8963,10 @@ public:
       // keeps in the same array.
       if (Stepped) {
         const auto *At = dyn_cast<DeclRefExpr>(Value->IgnoreParenImpCasts());
-        const EStable Held = At ? loadedValue(At, 0) : EStable::None;
-        Of.push_back(Held == EStable::Stable || Held == EStable::Null
-                         ? Held
-                         : EStable::None);
+        const EStable Held = At ? loadedValue(At) : EStable::None;
+        Of.push_back(Held != EStable::Placed ? Held : EStable::None);
         continue;
       }
-      // Its depth anew (TCCycleMemo, round 331).
       Of.push_back(isIteratorType(Type) ? iteratorAt(Value, 0)
                                         : stabilityIn(Value, 0));
     }
@@ -8965,15 +9003,16 @@ public:
 
   /// What any of \p Values is: what all are, null ones aside.
   static EStable mergeStable(llvm::ArrayRef<EStable> Values) {
-    std::optional<EStable> Result;
+    EStable Result = EStable::Open;
     for (const EStable Each : Values) {
-      if (Each == EStable::Null)
+      if (Each == EStable::Open || Each == Result)
         continue;
-      if (Result && *Result != Each)
+      if (Result == EStable::Open || Result == EStable::Null)
+        Result = Each;
+      else if (Each != EStable::Null)
         return EStable::None;
-      Result = Each;
     }
-    return Result.value_or(EStable::Null);
+    return Result;
   }
 
   /// Whether \p Type is a future of FutureTypes.
@@ -9090,13 +9129,15 @@ public:
       // The one test of a creditable step (creditableMemberStep, round 336).
       if (!creditableMemberStep(Member))
         return EStable::None;
-      if (Of == EStable::Stable ||
-          (Of == EStable::Placed &&
-           (Member->getType().isConstQualified() ||
-            (setInConstructorOfDeclaration(Member) && OfActor &&
-             fixedThroughBases(*OwnClass, Member->getParent())))))
-        return EStable::Stable;
-      return EStable::None;
+      return stepOf(Of, [&](EStable Told) {
+        return Told == EStable::Stable ||
+                       (Told == EStable::Placed &&
+                        (Member->getType().isConstQualified() ||
+                         (setInConstructorOfDeclaration(Member) && OfActor &&
+                          fixedThroughBases(*OwnClass, Member->getParent()))))
+                   ? EStable::Stable
+                   : EStable::None;
+      });
     };
     // DMibReturnsPart(Member): as a lookup into that member of the object
     // written at the call; with parameters declared so too, only what all of
@@ -9109,8 +9150,8 @@ public:
       if (!Object || returnsLoadedPart(Callee, std::nullopt))
         return EStable::None;
       const EStable OfMember = MemberOf(Member, stabilityIn(Object, Depth + 1));
-      if (OfMember != EStable::Stable)
-        return EStable::None;
+      if (OfMember == EStable::None)
+        return OfMember;
       Of.push_back(OfMember);
     }
     if (const llvm::SmallVector<CReturnedPart, 2> Parts = returnedPartsOf(Call);
@@ -9129,10 +9170,13 @@ public:
         EStable Each = !Part.Loaded ? stabilityIn(Part.Argument, Depth + 1)
                        : Part.Slot  ? valueHeldBy(Part.Slot, Depth + 1)
                                     : EStable::None;
-        if (Part.Both && Each == EStable::Stable &&
-            stabilityIn(Part.Argument, Depth + 1) != EStable::Stable)
-          Each = EStable::None;
-        if (Each != EStable::Stable && Each != EStable::Null)
+        if (Part.Both && Each == EStable::Stable)
+          if (const EStable Of = stabilityIn(Part.Argument, Depth + 1);
+              Of != EStable::Stable)
+            Each = Of == EStable::Open   ? Of
+                   : Of == EStable::Null ? Each
+                                         : EStable::None;
+        if (Each == EStable::None || Each == EStable::Placed)
           return EStable::None;
         Of.push_back(Each);
       }
@@ -9162,9 +9206,13 @@ public:
     // function was inherited from (round 332).
     const QualType Own = objectBeforeBase(Object)->getType();
     if (!isDeclaredOwner(Own) ||
-        !(Of == EStable::Stable ||
-          (Of == EStable::Placed &&
-           isFixedArrayType(Own.getNonReferenceType(), *Context))))
+        stepOf(Of, [&](EStable Told) {
+          return Told == EStable::Stable ||
+                         (Told == EStable::Placed &&
+                          isFixedArrayType(Own.getNonReferenceType(), *Context))
+                     ? Told
+                     : EStable::None;
+        }) == EStable::None)
       return EStable::None;
     // The one test of an accessor of a declared owner that gives one of its
     // elements (ownerAccessorGivesElement, round 347): not C-variadic, not
@@ -9193,7 +9241,8 @@ public:
     const QualType Referent = Result->isPointerType()
                                   ? Result->getPointeeType()
                                   : Result.getNonReferenceType();
-    if (!givenOnlyStable(Call, Method, Referent, Depth))
+    EStable Given = givenOnlyStable(Call, Method, Referent, Depth);
+    if (Given == EStable::None)
       return EStable::None;
     // Of an iterator, also what it designates, what its `operator *` gives,
     // which an argument can be made the entry of, `{&_Fallback}`.
@@ -9211,14 +9260,17 @@ public:
             const QualType Element = Gives->isPointerType()
                                          ? Gives->getPointeeType()
                                          : Gives.getNonReferenceType();
-            if (!givenOnlyStable(Call, Method, Element, Depth))
+            const EStable Each = givenOnlyStable(Call, Method, Element, Depth);
+            if (Each == EStable::None)
               return EStable::None;
+            if (Each == EStable::Open)
+              Given = Each;
             Any = true;
           }
         if (!Any)
           return EStable::None;
       }
-    return Of;
+    return Given == EStable::Open ? Given : Of;
   }
 
   /// What \p E designates (EStable), in the body of the coroutine, never in
@@ -9247,7 +9299,7 @@ public:
   ///   loaded from a slot that never changes, through a reference, is a
   ///   value apart from it.
   EStable stabilityIn(const Expr *E, int Depth) const {
-    if (!E || (Depth > 64 && depthCutOff()) || !Context)
+    if (!E || Depth > 64 || !Context)
       return EStable::None;
     if (stackNearlyExhausted())
       return withStack(
@@ -9331,8 +9383,7 @@ public:
             Pointer == Binary->getLHS() ? Binary->getRHS() : Binary->getLHS();
         if (Number->getType()->isIntegralOrEnumerationType()) {
           const EStable Stepped = stabilityIn(Pointer, Depth + 1);
-          // Of a value met again while it is decided, nothing (loadedValue).
-          if (Stepped == EStable::Stable || Stepped == EStable::Null)
+          if (Stepped != EStable::Placed)
             return Stepped;
         }
       }
@@ -9359,9 +9410,9 @@ public:
             Fields.push_back(Field);
       if (Fields.empty())
         return EStable::None;
-      const EStable Base = stabilityIn(Member->getBase(), Depth + 1);
-      if (Base != EStable::Placed && Base != EStable::Stable)
-        return EStable::None;
+      const EStable Of = stabilityIn(Member->getBase(), Depth + 1);
+      if (Of == EStable::None)
+        return Of;
       // A member declared DMibSetInConstructor only on a fixed path: of the
       // actor itself, or of what never changes, each by-value member on the
       // way const or DMibSetInConstructor; a const one through any holder
@@ -9369,27 +9420,29 @@ public:
       const std::optional<QualType> OwnClass =
           actorObjectClass(Member->getBase());
       const bool OfActor = OwnClass.has_value();
-      bool NeverChanges = false;
-      for (const FieldDecl *Field : Fields) {
-        // The one test of a creditable step (creditableMemberStep, round
-        // 336); a mutable member of a placed object is placed, never what
-        // never changes.
-        if (!creditableMemberStep(Field)) {
-          if (Field->getType()->isReferenceType() ||
-              Field->getParent()->isUnion() || Base == EStable::Stable)
-            return EStable::None;
-          continue;
+      return stepOf(Of, [&](EStable Base) {
+        bool NeverChanges = false;
+        for (const FieldDecl *Field : Fields) {
+          // The one test of a creditable step (creditableMemberStep, round
+          // 336); a mutable member of a placed object is placed, never what
+          // never changes.
+          if (!creditableMemberStep(Field)) {
+            if (Field->getType()->isReferenceType() ||
+                Field->getParent()->isUnion() || Base == EStable::Stable)
+              return EStable::None;
+            continue;
+          }
+          // A base it is inherited from is on the path like a by-value member
+          // (round 326).
+          if ((Field->getType().isConstQualified() ||
+               (setInConstructorStep(Member, Field) &&
+                (Base == EStable::Stable ||
+                 (OfActor && fixedThroughBases(*OwnClass, Field->getParent()))))))
+            NeverChanges = true;
         }
-        // A base it is inherited from is on the path like a by-value member
-        // (round 326).
-        if ((Field->getType().isConstQualified() ||
-             (setInConstructorStep(Member, Field) &&
-              (Base == EStable::Stable ||
-               (OfActor && fixedThroughBases(*OwnClass, Field->getParent()))))))
-          NeverChanges = true;
-      }
-      return Base == EStable::Stable || NeverChanges ? EStable::Stable
-                                                     : EStable::Placed;
+        return Base == EStable::Stable || NeverChanges ? EStable::Stable
+                                                       : EStable::Placed;
+      });
     }
     if (const auto *Element = dyn_cast<ArraySubscriptExpr>(E)) {
       const Expr *Array = Element->getBase()->IgnoreParenImpCasts();
@@ -9397,9 +9450,8 @@ public:
       // into, which a step by a number keeps (the value of the pointer).
       if (Element->getBase()->getType()->isPointerType() &&
           !Array->getType()->isConstantArrayType()) {
-        const EStable Pointer =
-            stabilityIn(Element->getBase(), Depth + 1);
-        return Pointer == EStable::Stable ? EStable::Stable : EStable::None;
+        const EStable Pointer = stabilityIn(Element->getBase(), Depth + 1);
+        return Pointer != EStable::Placed ? Pointer : EStable::None;
       }
       if (!Array->getType()->isConstantArrayType())
         return EStable::None;
@@ -9443,19 +9495,8 @@ public:
       // A reference, also a capture by reference, designates what it is
       // bound to; a variable held by value is a slot of the frame, never
       // placed, whose value is what it holds (loadedValue).
-      // Once per reference, at depth 0 of the reference alone (round 361):
-      // a chain of references each bound to a conditional over the one
-      // before was walked once per path. A cycle designates nothing.
       if (Local->getType()->isReferenceType())
-        return Local->getInit()
-                   ? ReferenceStability.get(
-                         Local, EStable::None,
-                         [&] { return stabilityIn(Local->getInit(), 0); },
-                         [](EStable A, EStable B) {
-                           const EStable Both[] = {A, B};
-                           return mergeStable(Both);
-                         })
-                   : EStable::None;
+        return referenceStability(Local);
       return EStable::None;
     }
     // A copy of an iterator is at the same entry; any other object made
@@ -9494,16 +9535,23 @@ public:
         // the entry, a value judged by where it points, not the entry.
         if (Designates &&
             isIteratorType(Object->getType().getNonReferenceType()) &&
-            iteratorAt(Object, Depth + 1) == EStable::Stable &&
             ((Method->getOverloadedOperator() == OO_Star && Call->isGLValue()) ||
              Method->getOverloadedOperator() == OO_Arrow ||
              (Method->getOverloadedOperator() == OO_Subscript &&
-              Call->isGLValue())) &&
-            givenOnlyStable(Call, Method,
-                            Method->getReturnType()->isPointerType()
-                                ? Method->getReturnType()->getPointeeType()
-                                : Method->getReturnType().getNonReferenceType(), Depth))
-          return EStable::Stable;
+              Call->isGLValue()))) {
+          const EStable At = iteratorAt(Object, Depth + 1);
+          const EStable Given =
+              At == EStable::None || At == EStable::Placed
+                  ? EStable::None
+                  : givenOnlyStable(
+                        Call, Method,
+                        Method->getReturnType()->isPointerType()
+                            ? Method->getReturnType()->getPointeeType()
+                            : Method->getReturnType().getNonReferenceType(),
+                        Depth);
+          if (Given != EStable::None)
+            return Given == EStable::Open ? Given : At;
+        }
         // An override can run instead, but one declared DMibReturnsPart
         // holds for every override by the override rule (round 326).
         if (callsOverride(Call) && !returnsPart(Callee))
@@ -9534,29 +9582,40 @@ public:
   /// through a pointer or a reference it holds,
   /// `mp_Index.f_FindEqual(1)->m_pValue`, which points apart from it, decided
   /// as if what holds it were looked up (isRawLookupIntoActor).
+  /// Nor what is only null, of which nothing is the actor's.
   bool isLookupIntoActor(const Expr *Init) const {
-    return isRawLookupIntoActor(Init) && stabilityOf(Init) != EStable::Stable;
+    if (!isRawLookupIntoActor(Init))
+      return false;
+    const EStable Of = stabilityOf(Init);
+    return Of != EStable::Stable && Of != EStable::Null;
   }
 
   /// Whether \p Init looks up data of the actor, also of what never changes
   /// (isLookupIntoActor).
-  /// Each expression is decided once in a question, as the collector is
-  /// then, also one that several ways lead to, like the argument a helper
-  /// returns as it is, `fg_Const(...)`, whose nesting would otherwise take
-  /// exponential time.
+  /// Each expression is decided once for what the collector has found then
+  /// that this asks (the lookups, the ranges that are owned, the actors), also
+  /// one that several ways lead to, like the argument a helper returns as it
+  /// is, `fg_Const(...)`, whose nesting would otherwise take exponential time.
   bool isRawLookupIntoActor(const Expr *Init) const {
     if (LookupDeciding)
       return LookupDecided.get({Init, LookupQuestion});
-    ++LookupQuestion;
+    if (const std::array<size_t, 3> With{LookupSet.size(), OwnedRanges.size(),
+                                         ActorObjects.size() * 2 + ThisIsActor};
+        LookupsWith != With) {
+      LookupsWith = With;
+      ++LookupQuestion;
+    }
     LookupDeciding = true;
     const llvm::scope_exit Leave([&] { LookupDeciding = false; });
     return LookupDecided.get({Init, LookupQuestion});
   }
 
 private:
-  /// Whether a question of isRawLookupIntoActor is answered, and its number.
+  /// Whether a question of isRawLookupIntoActor is answered, its number, and
+  /// what of the collector it was asked with, which is only added to.
   mutable bool LookupDeciding = false;
   mutable unsigned LookupQuestion = 0;
+  mutable std::array<size_t, 3> LookupsWith{};
   /// Whether each expression looks up data of the actor in each question
   /// (isRawLookupIntoActor); one that reaches itself doesn't, while it is
   /// decided, and one whose recursion doesn't settle does.

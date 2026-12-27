@@ -22,13 +22,17 @@
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/DenseSet.h"
 #include "llvm/ADT/STLFunctionalExtras.h"
+#include "llvm/ADT/SetVector.h"
 #include "llvm/ADT/SmallPtrSet.h"
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/ADT/StringRef.h"
+#include <functional>
 #include <map>
 #include <optional>
+#include <set>
 #include <string>
 #include <utility>
+#include <vector>
 
 namespace clang {
 class CFG;
@@ -36,18 +40,6 @@ class CFGBlock;
 } // namespace clang
 
 namespace clang::tidy::malterlib {
-
-/// How many times, in this thread, a walk was cut off by its depth limit
-/// (depthCutOff): a result decided while it grew is not memoized
-/// (TCCycleMemo), so no answer depends on the order of the uses (round 331).
-inline thread_local unsigned g_DepthCutOffs = 0;
-
-/// Notes that a walk is cut off by its depth limit; true, for the limit's
-/// test, `Depth > 32 && depthCutOff()`.
-inline bool depthCutOff() {
-  ++g_DepthCutOffs;
-  return true;
-}
 
 /// A question about classes that is true of one where something in it says so,
 /// or where it is true of a class that this one leads to: each class is asked
@@ -92,75 +84,91 @@ private:
 };
 using CClassQuestion = TCClassQuestion<const CXXRecordDecl *>;
 
-/// The values of what is decided by following the values of locals, a
-/// memo per key, typically a (local, use) pair, bounded by the number of
-/// keys, not by depth (round 330): a key met again while it is decided
-/// gives \p Pending, which joins as nothing; the keys of a cycle are decided
-/// when its first key is, each as the join (\p Join) of its own value and
-/// the first's. What \p Compute decides starts its depth limits anew, and
-/// a value decided under a depth limit's cut-off (depthCutOff) isn't kept,
-/// so no answer depends on the order of the uses (round 331).
+/// Answers that can lead back to each other: what locals hold that are given
+/// each other's values in a loop. Each is a function of its key alone, and only
+/// grows as those it asks grow: from \p Open, which nothing was told of yet,
+/// which a step hands on as it is and never takes for an answer. Those that lead
+/// to each other are worked out again until none of them grows, so what they are
+/// doesn't depend on which was asked first; one still open then is \p Nothing.
+/// Only what read a value that grew is worked out again. Questions that ask each
+/// other share one of these.
 template <typename t_CKey, typename t_CValue> class TCCycleMemo {
 public:
-  template <typename t_FCompute, typename t_FJoin>
-  t_CValue get(const t_CKey &Key, t_CValue Pending, t_FCompute &&Compute,
-               t_FJoin &&Join) {
+  using FWorkOut = std::function<t_CValue(const t_CKey &)>;
+  using FJoin = t_CValue (*)(t_CValue, t_CValue);
+  TCCycleMemo(FWorkOut fWorkOut, FJoin fJoin, t_CValue Open, t_CValue Nothing)
+      : fWorkOut(std::move(fWorkOut)), fJoin(fJoin), OpenValue(Open),
+        Nothing(Nothing) {}
+  TCCycleMemo(const TCCycleMemo &) = delete;
+  TCCycleMemo &operator=(const TCCycleMemo &) = delete;
+
+  t_CValue get(const t_CKey &Key) {
     if (const auto It = Decided.find(Key); It != Decided.end())
       return It->second;
-    if (const auto It = OnStack.find(Key); It != OnStack.end()) {
-      Lowest = std::min(Lowest, It->second);
-      return Pending;
+    const unsigned iKey = Asked.size();
+    if (const auto [It, bNew] = Order.try_emplace(Key, iKey); !bNew) {
+      iLowest = std::min(iLowest, It->second);
+      Asked[It->second].Readers.insert(iCurrent);
+      return Asked[It->second].Value;
     }
-    if (const auto It = Provisional.find(Key); It != Provisional.end()) {
-      Lowest = std::min(Lowest, It->second.second);
-      return It->second.first;
+    Asked.push_back({Key, OpenValue, {}});
+    const unsigned iOuter = std::exchange(iLowest, iKey);
+    workOut(iKey);
+    while (iLowest == iKey && !Grown.empty() && *Grown.rbegin() >= iKey) {
+      const unsigned iEach = *Grown.rbegin();
+      Grown.erase(iEach);
+      workOut(iEach);
     }
-    const unsigned Index = OnStack.size();
-    OnStack[Key] = Index;
-    const unsigned Outer = Lowest;
-    Lowest = ~0u;
-    const unsigned CutOffs = g_DepthCutOffs;
-    // On a new stack segment when needed: a key's walk starts at depth 0,
-    // its value of the key alone, not of where it is first met (round 331).
-    const t_CValue Value = withStack(Compute);
-    OnStack.erase(Key);
-    // Cut off by a depth limit: nothing decided under it is kept.
-    if (g_DepthCutOffs != CutOffs) {
-      for (auto It = Provisional.begin(); It != Provisional.end();)
-        if (It->second.second >= Index)
-          It = Provisional.erase(It);
-        else
-          ++It;
-      Lowest = std::min(Outer, Lowest);
-      return Value;
+    if (iLowest < iKey) {
+      // (It leads to one asked before it, with which it is decided.)
+      Asked[iKey].Readers.insert(iCurrent);
+      iLowest = std::min(iOuter, iLowest);
+      return Asked[iKey].Value;
     }
-    if (Lowest < Index) {
-      Provisional[Key] = {Value, Lowest};
-      Lowest = std::min(Outer, Lowest);
-      return Value;
+    const t_CValue Value = decided(Asked[iKey].Value);
+    for (; Asked.size() > iKey; Asked.pop_back()) {
+      Decided[Asked.back().Key] = decided(Asked.back().Value);
+      Order.erase(Asked.back().Key);
     }
-    for (auto It = Provisional.begin(); It != Provisional.end();)
-      if (It->second.second >= Index) {
-        Decided[It->first] = Join(It->second.first, Value);
-        It = Provisional.erase(It);
-      } else
-        ++It;
-    Decided[Key] = Value;
-    Lowest = Outer;
+    iLowest = iOuter;
     return Value;
-  }
-  void clear() {
-    Decided.clear();
-    OnStack.clear();
-    Provisional.clear();
-    Lowest = ~0u;
   }
 
 private:
-  std::map<t_CKey, t_CValue> Decided;
-  std::map<t_CKey, unsigned> OnStack;
-  std::map<t_CKey, std::pair<t_CValue, unsigned>> Provisional;
-  unsigned Lowest = ~0u;
+  struct CAsked {
+    t_CKey Key;
+    t_CValue Value;
+    /// Those that were worked out with it.
+    llvm::SmallSetVector<unsigned, 2> Readers;
+  };
+  t_CValue decided(t_CValue Value) const {
+    return Value == OpenValue ? Nothing : Value;
+  }
+  void workOut(unsigned iKey) {
+    const t_CKey Key = Asked[iKey].Key;
+    const unsigned iOuter = std::exchange(iCurrent, iKey);
+    const t_CValue Value = withStack([&] { return fWorkOut(Key); });
+    iCurrent = iOuter;
+    CAsked &Of = Asked[iKey];
+    const t_CValue Grows = fJoin(Of.Value, Value);
+    if (Grows == Of.Value)
+      return;
+    Of.Value = Grows;
+    Grown.insert(Of.Readers.begin(), Of.Readers.end());
+  }
+
+  FWorkOut fWorkOut;
+  FJoin fJoin;
+  t_CValue OpenValue, Nothing;
+  llvm::DenseMap<t_CKey, t_CValue> Decided;
+  /// Those not decided, in the order they were met, and where each is.
+  std::vector<CAsked> Asked;
+  llvm::DenseMap<t_CKey, unsigned> Order;
+  /// Those of them to work out again, as what they read grew.
+  std::set<unsigned> Grown;
+  /// The one that is worked out now, and the first that it leads back to.
+  unsigned iCurrent = 0;
+  unsigned iLowest = ~0u;
 };
 
 /// The functions that register an asynchronous cleanup for when a coroutine
@@ -2053,8 +2061,9 @@ llvm::SmallVector<CReturnedPart, 2> walkParts(const CallExpr *Call,
 
 /// What an expression designates, of a pointer value what it points to, for
 /// `DMibStaticStorage` (staticStorageOf): what can't be told, null, or what
-/// has static storage duration.
-enum class EStatic { None, Null, Static };
+/// has static storage duration. While it is worked out also what isn't told yet
+/// (TCCycleMemo).
+enum class EStatic { None, Null, Static, Open };
 
 /// What \p E designates, of a pointer value what it points to, proven step
 /// by step, every step that isn't one of these ending it: a variable of
@@ -2070,6 +2079,10 @@ enum class EStatic { None, Null, Static };
 /// so, an owner, a view, a value made of data, a call whose body can't be
 /// seen, or a helper by its name alone.
 EStatic staticStorageOf(const Expr *E, ASTContext &Context);
+/// Whether the reference \p Variable is bound to what is made of itself, `int
+/// &Chosen = _bChoose ? Local : Chosen`, which it isn't yet; not where that is
+/// only asked for its type, `sizeof(Chosen)`.
+bool boundToItself(const VarDecl *Variable, ASTContext &Context);
 
 /// staticStorageOf and staticValueOf as the verification of what flows into a
 /// declaration tells them: at a call only its declaration decides, never a

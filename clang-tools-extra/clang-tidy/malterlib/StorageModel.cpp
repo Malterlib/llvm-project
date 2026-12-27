@@ -515,9 +515,7 @@ CStorageRoots borrowedPartRoots(const Expr *Record,
   return Roots;
 }
 
-/// Whether the local reference \p Variable is bound to what is made of
-/// itself, `int &Chosen = _bChoose ? Local : Chosen`, which it isn't yet.
-static bool boundToItself(const VarDecl *Variable, ASTContext &Context) {
+bool boundToItself(const VarDecl *Variable, ASTContext &Context) {
   bool Found = false;
   TCRecursive<void(const Stmt *)> Visit = [&](const Stmt *S) {
     if (!S || Found)
@@ -528,7 +526,7 @@ static bool boundToItself(const VarDecl *Variable, ASTContext &Context) {
     for (const Stmt *Child : keptChildren(S, Context))
       Visit(Child);
   };
-  Visit(Variable->getInit());
+  Visit(Variable->getAnyInitializer());
   return Found;
 }
 

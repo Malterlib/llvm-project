@@ -14414,31 +14414,44 @@ llvm::SmallVector<CReturnedPart, 2> returnedPartsOf(const CallExpr *Call,
 
 /// What any of \p Values is: static when each is, null ones aside.
 static EStatic mergeStatic(llvm::ArrayRef<EStatic> Values) {
-  bool Any = false;
+  EStatic Result = EStatic::Open;
   for (const EStatic Each : Values) {
     if (Each == EStatic::None)
       return EStatic::None;
-    Any |= Each == EStatic::Static;
+    if (Each == EStatic::Static || Result == EStatic::Open)
+      Result = Each;
   }
-  return Any ? EStatic::Static : EStatic::Null;
+  return Result;
 }
 
 static EStatic staticIn(const Expr *E, ASTContext &Context, int Depth);
+static EStatic loadedStaticUncached(const DeclRefExpr *Ref);
+static EStatic referenceStaticUncached(const VarDecl *Variable);
+
+namespace {
+/// What each use of a local pointer loads (loadedStatic), by the use, and what
+/// each reference refers to (referenceStatic), by the variable. They ask each
+/// other: locals that are given each other's values in a loop, and references
+/// to what they point to.
+struct CStatics {
+  using CKey = std::pair<const VarDecl *, const DeclRefExpr *>;
+  TCCycleMemo<CKey, EStatic> Memo{
+      [](const CKey &Key) {
+        return Key.second ? loadedStaticUncached(Key.second)
+                          : referenceStaticUncached(Key.first);
+      },
+      [](EStatic A, EStatic B) { return mergeStatic({A, B}); }, EStatic::Open,
+      EStatic::Null};
+};
+} // namespace
 
 /// What a load of the pointer \p Loaded gives, a glvalue: what a variable
 /// held by value holds where it is read, also a parameter bound in a call,
 /// and what a declaration that is `DMibStaticStorage` holds; any other load,
 /// through a reference or from a member that isn't declared so, is apart
-/// from what holds it.
-namespace {
-/// Of each (local, use), what loadedStatic decided (TCCycleMemo).
-struct CLoadedStatics {
-  TCCycleMemo<std::pair<const VarDecl *, const Expr *>, EStatic> Memo;
-};
-} // namespace
-
+/// from what holds it. Of a local once for each use (CStatics).
 static EStatic loadedStatic(const Expr *Loaded, ASTContext &Context, int Depth) {
-  if (Depth > 64 && depthCutOff())
+  if (Depth > 64)
     return EStatic::None;
   Loaded = Loaded->IgnoreParenImpCasts();
   // Either slot of a conditional, `bFirst ? pA : pB`, and `*&pA`.
@@ -14485,84 +14498,65 @@ static EStatic loadedStatic(const Expr *Loaded, ASTContext &Context, int Depth) 
   if (!Variable || isa<ParmVarDecl>(Variable) ||
       (!Variable->hasLocalStorage() && !Variable->isInitCapture()))
     return EStatic::None;
-  // Its values at the use by the one routine of the lists (trackedValuesAt,
-  // round 331); a local it doesn't track is unresolved. Memoized per (local,
-  // use), bounded by the pairs (TCCycleMemo, round 330): a pair met again
-  // while decided contributes nothing (Null).
-  return astCache<CLoadedStatics>(Context).Memo.get(
-      std::make_pair(static_cast<const VarDecl *>(Variable),
-                     static_cast<const Expr *>(Ref)),
-      EStatic::Null,
-      [&] {
-        const CTrackedValues Reaching = trackedValuesAt(Variable, Ref);
-        // A local reference followed to no slot: what it is bound to.
-        if (Variable->getType()->isReferenceType()) {
-          if (Reaching.Kind == CTrackedValues::EKind::NotSlot)
-            return Variable->getInit()
-                       ? loadedStatic(Variable->getInit(), Context, 0)
-                       : EStatic::None;
-          // The use of the slot's name the one routine hands back
-          // (trackedValuesAt), as it stands (staticStorageAt, round 336).
-          if (Reaching.OfUse && staticStorageAt(Reaching.OfUse, Context))
-            return EStatic::Static;
-        }
-        if (Reaching.Kind != CTrackedValues::EKind::Values || Reaching.Given ||
-            Reaching.Values.empty())
-          return EStatic::None;
-        // Each value reaching, of a slot what is loaded from it, not the
-        // slot; of a step by a number what it held there.
-        llvm::SmallVector<EStatic, 4> Of;
-        for (const auto &[Value, Stepped] : Reaching.Values) {
-          // Its depth anew (TCCycleMemo, round 331).
-          if (Stepped) {
-            const EStatic Held = loadedStatic(Value, Context, 0);
-            Of.push_back(Held == EStatic::Static || Held == EStatic::Null
-                             ? Held
-                             : EStatic::None);
-            continue;
-          }
-          Of.push_back(Value->isGLValue() && Value->getType()->isPointerType()
-                           ? loadedStatic(Value, Context, 0)
-                           : staticIn(Value, Context, 0));
-        }
-        return mergeStatic(Of);
-      },
-      [](EStatic A, EStatic B) { return mergeStatic({A, B}); });
+  return astCache<CStatics>(Context).Memo.get({Variable, Ref});
+}
+
+/// What the local that \p Ref names holds there: each value that reaches the
+/// use, by the one routine of the lists (trackedValuesAt, round 331); a local it
+/// doesn't track is unresolved.
+static EStatic loadedStaticUncached(const DeclRefExpr *Ref) {
+  const auto *Variable = cast<VarDecl>(Ref->getDecl());
+  ASTContext &Context = Variable->getASTContext();
+  const CTrackedValues Reaching = trackedValuesAt(Variable, Ref);
+  // A local reference followed to no slot: what it is bound to.
+  if (Variable->getType()->isReferenceType()) {
+    if (Reaching.Kind == CTrackedValues::EKind::NotSlot)
+      return Variable->getInit() ? loadedStatic(Variable->getInit(), Context, 0)
+                                 : EStatic::None;
+    // The use of the slot's name the one routine hands back (trackedValuesAt),
+    // as it stands (staticStorageAt, round 336).
+    if (Reaching.OfUse && staticStorageAt(Reaching.OfUse, Context))
+      return EStatic::Static;
+  }
+  if (Reaching.Kind != CTrackedValues::EKind::Values || Reaching.Given ||
+      Reaching.Values.empty())
+    return EStatic::None;
+  // Each value reaching, of a slot what is loaded from it, not the slot; of a
+  // step by a number what it held there.
+  llvm::SmallVector<EStatic, 4> Of;
+  for (const auto &[Value, Stepped] : Reaching.Values) {
+    if (Stepped) {
+      Of.push_back(loadedStatic(Value, Context, 0));
+      continue;
+    }
+    Of.push_back(Value->isGLValue() && Value->getType()->isPointerType()
+                     ? loadedStatic(Value, Context, 0)
+                     : staticIn(Value, Context, 0));
+  }
+  return mergeStatic(Of);
+}
+
+/// What the reference \p Variable refers to designates (staticIn of its
+/// initializer), once per variable (round 360): a chain of references each
+/// bound to a conditional over the one before, `int &r2 = b ? r1 : r1;`,
+/// was walked once per path, exponential in its length.
+static EStatic referenceStatic(const VarDecl *Variable, ASTContext &Context) {
+  return astCache<CStatics>(Context).Memo.get({Variable, nullptr});
+}
+static EStatic referenceStaticUncached(const VarDecl *Variable) {
+  const Expr *Init = Variable->getAnyInitializer();
+  return Init && !boundToItself(Variable, Variable->getASTContext())
+             ? staticIn(Init, Variable->getASTContext(), 0)
+             : EStatic::None;
 }
 
 /// What \p E designates, of a pointer value what it points to (EStatic),
 /// proven step by step; every step that isn't one of these ends it, also
 /// what can't be told.
 /// At a call only its declaration decides, never a body (VERIFY-GRAMMAR E).
-
-namespace {
-/// Of each reference variable, what what it is bound to designates
-/// (referenceStatic, rounds 360, 361), by the cycle memo: decided at depth 0
-/// of the variable alone, never kept when a depth limit cut it off.
-struct CReferenceStatic {
-  TCCycleMemo<const VarDecl *, EStatic> Memo;
-};
-} // namespace
-
-/// What the reference \p Variable refers to designates (staticIn of its
-/// initializer), once per variable (round 360): a chain of references each
-/// bound to a conditional over the one before, `int &r2 = b ? r1 : r1;`,
-/// was walked once per path, exponential in its length. Its walk starts at
-/// depth 0, so the answer is the variable's alone, not of where it is first
-/// met (round 361: a cut-off result was kept, the answer depended on the
-/// order of the code). A cycle, a reference bound to itself, gives nothing.
-static EStatic referenceStatic(const VarDecl *Variable, ASTContext &Context) {
-  const Expr *Init = Variable->getAnyInitializer();
-  if (!Init)
-    return EStatic::None;
-  return astCache<CReferenceStatic>(Context).Memo.get(
-      Variable, EStatic::None, [&] { return staticIn(Init, Context, 0); },
-      [](EStatic A, EStatic B) { return mergeStatic({A, B}); });
-}
-
 static EStatic staticIn(const Expr *E, ASTContext &Context, int Depth) {
   // Nothing of a pattern, nor of what has no type.
-  if (!E || (Depth > 64 && depthCutOff()) || E->getType().isNull() ||
+  if (!E || Depth > 64 || E->getType().isNull() ||
       E->isInstantiationDependent())
     return EStatic::None;
   if (stackNearlyExhausted())
@@ -14637,13 +14631,8 @@ static EStatic staticIn(const Expr *E, ASTContext &Context, int Depth) {
                                 : Binary->getRHS();
       const Expr *Number =
           Pointer == Binary->getLHS() ? Binary->getRHS() : Binary->getLHS();
-      // Of a value met again while it is decided, nothing (loadedStatic).
-      if (Number->getType()->isIntegralOrEnumerationType()) {
-        const EStatic Stepped = staticIn(Pointer, Context, Depth + 1);
-        return Stepped == EStatic::Static || Stepped == EStatic::Null
-                   ? Stepped
-                   : EStatic::None;
-      }
+      if (Number->getType()->isIntegralOrEnumerationType())
+        return staticIn(Pointer, Context, Depth + 1);
     }
     return EStatic::None;
   }
@@ -14715,16 +14704,10 @@ static EStatic staticIn(const Expr *E, ASTContext &Context, int Depth) {
     if (Field->getType()->isReferenceType())
       return staticStorageAt(Member, Context) ? EStatic::Static : EStatic::None;
     // A member held by value of what is static.
-    return staticIn(Member->getBase(), Context, Depth + 1) ==
-                   EStatic::Static
-               ? EStatic::Static
-               : EStatic::None;
+    return staticIn(Member->getBase(), Context, Depth + 1);
   }
   if (const auto *Element = dyn_cast<ArraySubscriptExpr>(E))
-    return staticIn(Element->getBase(), Context, Depth + 1) ==
-                   EStatic::Static
-               ? EStatic::Static
-               : EStatic::None;
+    return staticIn(Element->getBase(), Context, Depth + 1);
   // An awaited future of a coroutine declared DMibStaticStorage on what it
   // gives: that (round 323).
   if (const auto *Await = dyn_cast<CoawaitExpr>(E)) {

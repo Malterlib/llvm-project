@@ -320,6 +320,10 @@ private:
     Entry.LowLink = Frame.LowLink;
     CFrame &Parent = Stack.back();
     Parent.LowLink = std::min(Parent.LowLink, Frame.LowLink);
+    // (In any order: the shorter to the longer, so that a long recursion isn't
+    // copied at each step of it.)
+    if (Parent.Provisionals.size() < Frame.Provisionals.size())
+      std::swap(Parent.Provisionals, Frame.Provisionals);
     Parent.Provisionals.insert(Parent.Provisionals.end(),
                                Frame.Provisionals.begin(),
                                Frame.Provisionals.end());
