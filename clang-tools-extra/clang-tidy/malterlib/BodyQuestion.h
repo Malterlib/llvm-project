@@ -18,6 +18,7 @@
 
 #include "clang/AST/DeclCXX.h"
 #include "llvm/ADT/ArrayRef.h"
+#include "llvm/ADT/STLFunctionalExtras.h"
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/ADT/StringRef.h"
 #include <optional>
@@ -181,6 +182,15 @@ CBodyQuestion contentIntoResultQuestion(const FunctionDecl *Function,
 void contentLeaves(const CFunctionIR &IR, const CBodyQuestion &Question,
                    ASTContext &Context, CTypeSummary *Types,
                    llvm::SmallVectorImpl<CLeaving> &Out);
+
+/// Whether all that an object of \p Class holds and that can refer to something
+/// is an object of a class for which \p OfContent is true, or of one that is
+/// declared both `DMibKeepsContentWithin` and `DMibEndRunsContent` and of which
+/// the same is true: its members and its bases. What any other class does with
+/// what is put into an object of it is declared nowhere.
+bool holdsOnlyWithin(const CXXRecordDecl *Class,
+                     llvm::function_ref<bool(const CXXRecordDecl *)> OfContent,
+                     ASTContext &Context);
 
 /// Of a class that is declared `DMibEndRunsContent`: whether the member \p Field
 /// has to be run by its destructor. None where that can't be told: it can hold

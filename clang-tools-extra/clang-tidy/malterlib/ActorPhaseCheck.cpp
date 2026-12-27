@@ -155,9 +155,17 @@ static bool misplacedKind(const Decl *D, StringRef Kind) {
   if (Kind == AnnotationReturnsThreadLocal ||
       Kind == AnnotationReturnsGivenThreadLocal)
     return Parameter || Variable || Field;
-  if (Kind == AnnotationTellsContentHeld)
-    return Parameter || Variable || Function ||
-           !cast<FieldDecl>(D)->getType()->isBooleanType();
+  // A `bool` member of a class that has one of the two words. (In a template
+  // the type can be one that only an instantiation tells: that is asked too.)
+  if (Kind == AnnotationTellsContentHeld) {
+    if (!Field)
+      return true;
+    const auto *Member = cast<FieldDecl>(D);
+    const auto *Class = dyn_cast<CXXRecordDecl>(Member->getParent());
+    return !(keepsContentWithin(Class) || endRunsContent(Class)) ||
+           !(Member->getType()->isBooleanType() ||
+             Member->getType()->isDependentType());
+  }
   if (Kind == AnnotationIntrusiveLink ||
       Kind == AnnotationIntrusiveCollection ||
       Kind == AnnotationKeepsContentWithin || Kind == AnnotationEndRunsContent)
@@ -1786,10 +1794,12 @@ void ActorPhaseCheck::check(const MatchFinder::MatchResult &Result) {
         << Static;
   for (const char *Id : {"annotatedParameter", "annotatedVariable",
                          "annotatedField", "annotatedFunction"})
-    if (const auto *Declared = Result.Nodes.getNodeAs<DeclaratorDecl>(Id);
-        Declared && !instantiatedDeclaration(Declared))
+    if (const auto *Declared = Result.Nodes.getNodeAs<DeclaratorDecl>(Id)) {
+      const bool bInstantiated = instantiatedDeclaration(Declared);
       for (const auto *Attribute : Declared->specific_attrs<AnnotateAttr>())
         if (!Attribute->isInherited() &&
+            (!bInstantiated ||
+             Attribute->getAnnotation() == AnnotationTellsContentHeld) &&
             misplacedKind(Declared, Attribute->getAnnotation()) &&
             // DMibActorEntries is also on the receiving declaration of a
             // boundary (a parameter, a variable, a function's result).
@@ -1801,6 +1811,7 @@ void ActorPhaseCheck::check(const MatchFinder::MatchResult &Result) {
               << Declared << Attribute->getAnnotation();
           break;
         }
+    }
   // DMibEndReadsNothing: the destructor's own body is held to it, as of each
   // instantiation.
   if (const auto *Destructor = dyn_cast_or_null<CXXDestructorDecl>(

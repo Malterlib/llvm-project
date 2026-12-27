@@ -156,10 +156,12 @@ inline constexpr llvm::StringLiteral AnnotationEndReadsNothing =
     "malterlib-end-reads-nothing";
 /// On a class: what an object of it holds stays in it
 /// (`DMibKeepsContentWithin`). No member function of it gives that, or an
-/// address of the object or of a part of it, to anything outside but by a copy
-/// or a move into another object of the class; each is held to it in its own
-/// body, by any instantiation. Not of a class derived from it, and not of its
-/// bases.
+/// address of the object or of a part of it, to anything outside, another
+/// object of the class too; a constructor and an assignment put what they are
+/// given only into the object. Each is held to it in its own body, by any
+/// instantiation. Not of a class derived from it, and not of its bases, nor of
+/// the classes of its members: who relies on it asks those too
+/// (flow::holdsOnlyWithin).
 inline constexpr llvm::StringLiteral AnnotationKeepsContentWithin =
     "malterlib-keeps-content-within";
 /// On a class: the end of an object of it runs what the object still holds and

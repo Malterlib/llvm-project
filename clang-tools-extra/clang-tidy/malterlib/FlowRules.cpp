@@ -1541,13 +1541,15 @@ private:
   /// reference, is reached through what the pointer holds.
   bool partThroughSlot(const CInstruction &Call, const COperand &Given,
                        QualType Parameter);
-  /// THE GUARDS OF THIS BODY: the locals that hold a closure until they end, and
-  /// run it then, by what is declared. The closure is a temporary that is given
-  /// to one call, for a parameter declared `DMibResultHoldsCopyOfArgument`; the
-  /// call gives the local, by value, and its class is declared
-  /// `DMibKeepsContentWithin` and `DMibEndRunsContent`. Anything but the member
-  /// functions of that class that is done with the local (it is moved, captured,
-  /// given on, its address taken) makes it none.
+  /// THE GUARDS OF THIS BODY: the locals that hold a closure until they end,
+  /// and run it then, by what is declared. The closure is a temporary that is
+  /// given to one call, for a parameter declared
+  /// `DMibResultHoldsCopyOfArgument`; the call gives the local, by value, and
+  /// its class is declared `DMibKeepsContentWithin` and `DMibEndRunsContent`,
+  /// and holds what can refer only as the closure itself or in classes declared
+  /// so (holdsOnlyWithin). Anything but the member functions of that class that
+  /// is done with the local (it is moved, captured, given on, its address
+  /// taken) makes it none.
   struct CGuards {
     /// By the place of a closure, the guard that holds it.
     llvm::DenseMap<unsigned, unsigned> Of;
@@ -15059,6 +15061,16 @@ const CVerification::CGuards &CVerification::guards() {
             !ClosurePlaces.contains(*Given) ||
             !resultHoldsCopyOfParameter(Callee, i - Offset) ||
             keepsArgument(Callee, i - Offset))
+          continue;
+        // (The words of its class say nothing of what the class of a member or
+        // of a base does with the closure.)
+        const CXXRecordDecl *Closure = ClosurePlaces.lookup(*Given);
+        if (!holdsOnlyWithin(
+                Class,
+                [&](const CXXRecordDecl *Of) {
+                  return declaresSameEntity(Of, Closure);
+                },
+                Context))
           continue;
         if (Holders.try_emplace(Each.Target.Id, Places.size()).second)
           Places.push_back(Each.Target.Id);

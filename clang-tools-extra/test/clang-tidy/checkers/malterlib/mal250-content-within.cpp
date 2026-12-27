@@ -126,6 +126,76 @@ struct A5 : CBaseYes { using CBaseYes::CBaseYes; CF *f_Take() { return &m_f; } }
 template <typename F> struct WITHIN TCA { TCA(F &&_f) : m_f(fg_Move(_f)) {} F &f_Get() { return m_f; } F m_f; }; void fg_UseT(CF &_f) { TCA<CF> t(fg_Move(_f)); t.f_Get(); } // W in its template, where it is instantiated
 // CHECK-MESSAGES: :[[@LINE-1]]:97: warning: 'TCA<CF>' is declared to keep what its objects hold within them (DMibKeepsContentWithin), but in 'f_Get' that, or an address of the object, is returned here; keep it in the object, or only run it there
 template <typename F> struct WITHIN TCNever { F &f_Get() { return m_f; } F m_f; }; // C never
+// What a constructor or an assignment is given goes on through what is called on the object: that is held to its object alone.
+extern long g_l; extern void **g_ppV; template <typename F> struct TCSaysNothing { F m_f; void operator () (); }; template <typename F> struct WITHIN RUNS TCInner { TCInner(F &&_f) : m_h{fg_Move(_f)} {} ~TCInner() { m_h(); } TCSaysNothing<F> m_h; }; template <typename F> struct WITHIN RUNS TCRight { TCRight(F &&_f) : m_f(fg_Move(_f)) {} ~TCRight() { m_f(); } F m_f; };
+struct CTakes { void operator () (CF &_f); [[clang::annotate("malterlib-replaces-held-value")]] void f_Reset(CF &_f); int m_n; };
+struct WITHIN A6 { CF m_f; CTakes m_Takes; void (*m_pf)(CF &);
+	void f_S(CF &_f) { g_pF = &_f; } void f_C(CF const &_f) const; virtual void f_V(CF &_f); template <typename T> void f_T(T &_t) { g_pV = &_t; } void operator += (CF &_f); void operator () (CF &_f); void operator = (CF &&_f) { m_f = fg_Move(_f); } bool f_Is() const { return true; } int f_N(int _n) const; // C what isn't of the object is asked where it is given
+	A6(CF &&_f, int (*)[1]) : m_f(fg_Move(_f)) { f_S(_f); } // W to a function of the class
+// CHECK-MESSAGES: :[[@LINE-1]]:51: warning: 'A6' is declared to keep what its objects hold within them (DMibKeepsContentWithin), but in 'A6' that, or an address of the object, is given here to parameter 1 of 'f_S', which doesn't declare so; kee{{.*}}
+	A6(CF &&_f, int (*)[2]) : m_f(fg_Move(_f)) { f_C(_f); } // W to a const one
+// CHECK-MESSAGES: :[[@LINE-1]]:51: warning: 'A6' is declared to keep what its objects hold within them (DMibKeepsContentWithin), but in 'A6' that, or an address of the object, is given here to parameter 1 of 'f_C', which doesn't declare so; kee{{.*}}
+	A6(CF &&_f, int (*)[3]) : m_f(fg_Move(_f)) { f_V(_f); } // W a virtual one
+// CHECK-MESSAGES: :[[@LINE-1]]:51: warning: 'A6' is declared to keep what its objects hold within them (DMibKeepsContentWithin), but in 'A6' that, or an address of the object, is given here to parameter 1 of 'f_V', which doesn't declare so; kee{{.*}}
+	A6(CF &&_f, int (*)[4]) : m_f(fg_Move(_f)) { f_T(_f); } // W a template
+// CHECK-MESSAGES: :[[@LINE-1]]:51: warning: 'A6' is declared to keep what its objects hold within them (DMibKeepsContentWithin), but in 'A6' that, or an address of the object, is given here to parameter 1 of 'f_T', which doesn't declare so; kee{{.*}}
+	A6(CF &&_f, int (*)[5]) : m_f(fg_Move(_f)) { *this += _f; } // W an operator
+// CHECK-MESSAGES: :[[@LINE-1]]:56: warning: 'A6' is declared to keep what its objects hold within them (DMibKeepsContentWithin), but in 'A6' that, or an address of the object, is given here to parameter 1 of 'operator+=', which doesn't declare {{.*}}
+	A6(CF &&_f, int (*)[6]) : m_f(fg_Move(_f)) { (*this)(_f); } // W the call operator
+// CHECK-MESSAGES: :[[@LINE-1]]:55: warning: 'A6' is declared to keep what its objects hold within them (DMibKeepsContentWithin), but in 'A6' that, or an address of the object, is given here to parameter 1 of 'operator()', which doesn't declare {{.*}}
+	A6(CF &&_f, int (*)[7]) : m_f(fg_Move(_f)) { m_Takes(_f); } // W a member that is run
+// CHECK-MESSAGES: :[[@LINE-1]]:55: warning: 'A6' is declared to keep what its objects hold within them (DMibKeepsContentWithin), but in 'A6' that, or an address of the object, is given here to parameter 1 of 'operator()', which doesn't declare {{.*}}
+	A6(CF &&_f, int (*)[8]) : m_f(fg_Move(_f)) { m_Takes.f_Reset(_f); } // W a member's function that replaces what it holds
+// CHECK-MESSAGES: :[[@LINE-1]]:63: warning: 'A6' is declared to keep what its objects hold within them (DMibKeepsContentWithin), but in 'A6' that, or an address of the object, is given here to parameter 1 of 'f_Reset', which doesn't declare so;{{.*}}
+	A6(CF &&_f, int (*)[9]) : m_f(fg_Move(_f)) { m_pf(_f); } // W a pointer to a function
+// CHECK-MESSAGES: :[[@LINE-1]]:52: warning: 'A6' is declared to keep what its objects hold within them (DMibKeepsContentWithin), but in 'A6' that, or an address of the object, is given here to what isn't told; keep it in the object, or only run it there
+	A6(CF &&_f, int (*)[10]) : m_f((f_S(_f), fg_Move(_f))) {} // W before it is moved
+// CHECK-MESSAGES: :[[@LINE-1]]:38: warning: 'A6' is declared to keep what its objects hold within them (DMibKeepsContentWithin), but in 'A6' that, or an address of the object, is given here to parameter 1 of 'f_S', which doesn't declare so; kee{{.*}}
+	A6(CF &&_f, int (*)[11]) : m_f(_f) { *this = fg_Move(_f); } // C an assignment is held to what it is given
+	A6(CF &&_f, int (*)[12]) : m_f(fg_Move(_f)) { f_N(3); if (f_Is()) m_f(5); } // C numbers
+	A6 &operator = (A6 &&_o) { f_T(_o); return *this; } // W what the assignment is given
+// CHECK-MESSAGES: :[[@LINE-1]]:33: warning: 'A6' is declared to keep what its objects hold within them (DMibKeepsContentWithin), but in 'operator=' that, or an address of the object, is given here to parameter 1 of 'f_T', which doesn't declare {{.*}}
+	void f_X() { if (f_Is() && f_N(1)) m_f(); } // C const functions of the class
+	void f_Y() const { if (f_Is()) g_n = f_N(1); } // C from a const one
+	void f_Z() { f_T(m_f); } }; // W what the object holds
+// CHECK-MESSAGES: :[[@LINE-1]]:19: warning: 'A6' is declared to keep what its objects hold within them (DMibKeepsContentWithin), but in 'f_Z' that, or an address of the object, is given here to parameter 1 of 'f_T', which doesn't declare so; ke{{.*}}
+// A copy by a class that says nothing of it.
+struct CCopies { CCopies(); CCopies(CCopies const &_o); CCopies &operator = (CCopies const &_o); CF *m_p; }; struct CPlain { CF *m_p; };
+struct WITHIN A7 { CF m_f;
+	void f1() { CCopies a; a.m_p = &m_f; CCopies b(a); } // W by its constructor
+// CHECK-MESSAGES: :[[@LINE-1]]:49: warning: 'A7' is declared to keep what its objects hold within them (DMibKeepsContentWithin), but in 'f1' that, or an address of the object, is given here to parameter 1 of 'CCopies', which doesn't declare so;{{.*}}
+	void f2() { CCopies a, b; a.m_p = &m_f; b = a; } // W by its assignment
+// CHECK-MESSAGES: :[[@LINE-1]]:42: warning: 'A7' is declared to keep what its objects hold within them (DMibKeepsContentWithin), but in 'f2' that, or an address of the object, is given here as the object of 'operator=', which doesn't declare wh{{.*}}
+	void f3() { CPlain a{&m_f}, b(a); b = a; g_b = b.m_p != nullptr; } // C by the compiler's
+	void f4() { TCInner<CF> t(fg_Move(m_f)); } // W into a local of a class with the words, a member of which has none
+// CHECK-MESSAGES: :[[@LINE-1]]:28: warning: 'A7' is declared to keep what its objects hold within them (DMibKeepsContentWithin), but in 'f4' that, or an address of the object, is put here where it isn't followed; keep it in the object, or only run it there
+	void f5() { TCRight<CF> t(fg_Move(m_f)); } }; // C into one that holds it alone
+// A number is one by what is read, not by what is made of it.
+struct WITHIN A8 { void *m_p; CF m_f; long m_n; A8 *m_pNext; struct COne { void *a; };
+	void f1() { g_l = __builtin_bit_cast(long, this); } // W the bits of an address
+// CHECK-MESSAGES: :[[@LINE-1]]:20: warning: 'A8' is declared to keep what its objects hold within them (DMibKeepsContentWithin), but in 'f1' that, or an address of the object, is put here where it isn't followed; keep it in the object, or only run it there
+	void f2() { g_l = __builtin_bit_cast(long, &m_f); } // W
+// CHECK-MESSAGES: :[[@LINE-1]]:20: warning: 'A8' is declared to keep what its objects hold within them (DMibKeepsContentWithin), but in 'f2' that, or an address of the object, is put here where it isn't followed; keep it in the object, or only run it there
+	void f3() { long n = __builtin_bit_cast(long, m_p); g_l = n; } // W of a pointer
+// CHECK-MESSAGES: :[[@LINE-1]]:23: warning: 'A8' is declared to keep what its objects hold within them (DMibKeepsContentWithin), but in 'f3' that, or an address of the object, is put here where it isn't followed; keep it in the object, or only run it there
+	void f4() { g_l = __builtin_bit_cast(long, COne{m_p}); } // W of an object
+// CHECK-MESSAGES: :[[@LINE-1]]:20: warning: 'A8' is declared to keep what its objects hold within them (DMibKeepsContentWithin), but in 'f4' that, or an address of the object, is put here where it isn't followed; keep it in the object, or only run it there
+	void f5() { fg_Num((int)__builtin_bit_cast(long, this)); } // W
+// CHECK-MESSAGES: :[[@LINE-1]]:26: warning: 'A8' is declared to keep what its objects hold within them (DMibKeepsContentWithin), but in 'f5' that, or an address of the object, is put here where it isn't followed; keep it in the object, or only run it there
+	void f6() { g_l = (long)__builtin_bit_cast(double, m_p); } // W as another number
+// CHECK-MESSAGES: :[[@LINE-1]]:26: warning: 'A8' is declared to keep what its objects hold within them (DMibKeepsContentWithin), but in 'f6' that, or an address of the object, is put here where it isn't followed; keep it in the object, or only run it there
+	void f7() { void **pp = &m_p; g_l = __builtin_bit_cast(long, pp[m_n]); } // W read by a pointer
+// CHECK-MESSAGES: :[[@LINE-1]]:38: warning: 'A8' is declared to keep what its objects hold within them (DMibKeepsContentWithin), but in 'f7' that, or an address of the object, is put here where it isn't followed; keep it in the object, or only run it there
+	void f8() { g_l = __builtin_bit_cast(long, m_pNext->m_pNext); } // W
+// CHECK-MESSAGES: :[[@LINE-1]]:20: warning: 'A8' is declared to keep what its objects hold within them (DMibKeepsContentWithin), but in 'f8' that, or an address of the object, is put here where it isn't followed; keep it in the object, or only run it there
+	void f9() { void *e = nullptr; g_b = __atomic_compare_exchange(&g_pV, &e, &m_p, false, 0, 0); } // W an atomic that gives a bool
+// CHECK-MESSAGES: :[[@LINE-1]]:39: warning: 'A8' is declared to keep what its objects hold within them (DMibKeepsContentWithin), but in 'f9' that, or an address of the object, is kept here in 'g_pV', which never ends; keep it in the object, or only run it there
+	void fA() { g_b = __atomic_compare_exchange_n(&m_p, &g_pV, nullptr, false, 0, 0); } // W what it held, where it differs
+// CHECK-MESSAGES: :[[@LINE-1]]:20: warning: 'A8' is declared to keep what its objects hold within them (DMibKeepsContentWithin), but in 'fA' that, or an address of the object, is kept here in 'g_pV', which never ends; keep it in the object, or only run it there
+	void fB() { void *e = nullptr; g_b = __atomic_compare_exchange_n(g_ppV, &e, m_p, false, 0, 0); } // W at a pointer
+// CHECK-MESSAGES: :[[@LINE-1]]:39: warning: 'A8' is declared to keep what its objects hold within them (DMibKeepsContentWithin), but in 'fB' that, or an address of the object, is kept here in another object; keep it in the object, or only run it there
+	void fC() { long n = m_n; g_l = __builtin_bit_cast(long, n); long *q = &n; g_l = q[m_n] + *q; g_l = m_pNext->m_n; } // C numbers
+	void fD() { long e = 0; g_b = __atomic_compare_exchange_n(&g_l, &e, m_n, false, 0, 0); } }; // C
 // The end.
 struct RUNS B01 { ~B01() { m_f(); } CF m_f; }; // C
 struct RUNS B02 { ~B02() { if (m_b) m_f(); } CF m_f; HELD bool m_b; }; // C unless nothing is held
@@ -181,6 +251,10 @@ struct RUNS B31 { ~B31() { m_f(); } CDerivedF m_f; }; // C by the call operator 
 struct RUNS B32 { ~B32() { if (m_b) m_f(); } CTwoF m_f; HELD bool m_b; }; // C
 struct RUNS B33 { ~B33() { static_cast<CF &>(m_f); } CDerivedF m_f; }; // W named only
 // CHECK-MESSAGES: :[[@LINE-1]]:19: warning: 'B33' is declared to run at its end what it still holds (DMibEndRunsContent), but '~B33' can return without having run 'm_f'; run it on every way, but where 'm_f' is null, or where a member declared D{{.*}}
+struct RUNS B34 { void f_Run() { m_f(); } ~B34() { f_Run(); } CF m_f; }; // W known: by a function of the class: not read
+// CHECK-MESSAGES: :[[@LINE-1]]:43: warning: 'B34' is declared to run at its end what it still holds (DMibEndRunsContent), but '~B34' can return without having run 'm_f'; run it on every way, but where 'm_f' is null, or where a member declared D{{.*}}
+struct RUNS B35 { ~B35() { for (int i = 0; i < 1; ++i) m_f(); } CF m_f; }; // W known: in a loop, which can run no round
+// CHECK-MESSAGES: :[[@LINE-1]]:19: warning: 'B35' is declared to run at its end what it still holds (DMibEndRunsContent), but '~B35' can return without having run 'm_f'; run it on every way, but where 'm_f' is null, or where a member declared D{{.*}}
 struct RUNS B30 { ~B30() { m_f(); } CF m_f; CF &m_r; CF *m_p; int m_n; }; // C what is only referred to isn't held
 // What tells that something is held.
 struct WITHIN RUNS C1 { HELD bool m_b; CF m_f; ~C1() { if (m_b) m_f(); }
@@ -216,9 +290,18 @@ struct WITHIN RUNS C3 { HELD bool m_b; HELD bool m_c; CF m_f; ~C3() { if (m_b &&
 // CHECK-MESSAGES: :[[@LINE-1]]:2: warning: 'm_c' is declared to tell whether its object holds what its end has to run (DMibTellsContentHeld), but 'C3' can put something into the object without setting it; set it there, or take it from the object that it is moved out of
 	C3(CF &&_f, char) : m_b(false), m_c(false), m_f(fg_Move(_f)) {} }; // W neither
 // CHECK-MESSAGES: :[[@LINE-1]]:2: warning: 'm_b' is declared to tell whether its object holds what its end has to run (DMibTellsContentHeld), but 'C3' can put something into the object without setting it; set it there, or take it from the object that it is moved out of
-struct C2 { HELD int m_n; HELD void f(); }; // W W not of a member that is a bool
-// CHECK-MESSAGES: :[[@LINE-1]]:22: warning: 'm_n' is declared with an annotation ('malterlib-tells-content-held') on a declaration kind it isn't for: it credits nothing; see the annotation's documentation for where it is written
-// CHECK-MESSAGES: :[[@LINE-2]]:37: warning: 'f' is declared with an annotation ('malterlib-tells-content-held') on a declaration kind it isn't for: it credits nothing; see the annotation's documentation for where it is written
+struct RUNS C2 { ~C2() { m_f(); } CF m_f; HELD int m_n; HELD void f(); }; // W W not of a member that is a bool
+// CHECK-MESSAGES: :[[@LINE-1]]:52: warning: 'm_n' is declared with an annotation ('malterlib-tells-content-held') on a declaration kind it isn't for: it credits nothing; see the annotation's documentation for where it is written
+// CHECK-MESSAGES: :[[@LINE-2]]:67: warning: 'f' is declared with an annotation ('malterlib-tells-content-held') on a declaration kind it isn't for: it credits nothing; see the annotation's documentation for where it is written
+struct C4 { HELD bool m_b; }; // W a class with neither word: it tells nothing
+// CHECK-MESSAGES: :[[@LINE-1]]:23: warning: 'm_b' is declared with an annotation ('malterlib-tells-content-held') on a declaration kind it isn't for: it credits nothing; see the annotation's documentation for where it is written
+struct RUNS C5 { ~C5() { m_f(); } CF m_f; struct { HELD bool m_b; } m_s; }; // W a member's class with neither
+// CHECK-MESSAGES: :[[@LINE-1]]:62: warning: 'm_b' is declared with an annotation ('malterlib-tells-content-held') on a declaration kind it isn't for: it credits nothing; see the annotation's documentation for where it is written
+template <typename T> struct RUNS TC6 { ~TC6() { if (m_b) m_f(); } CF m_f; HELD T m_b; }; TC6<bool> g_C6; // C a type that is a bool where it is used
+template <typename T> struct RUNS TC7 { ~TC7() { m_f(); } CF m_f; HELD T m_b; }; TC7<int> g_C7; // W and one that isn't
+// CHECK-MESSAGES: :[[@LINE-1]]:74: warning: 'm_b' is declared with an annotation ('malterlib-tells-content-held') on a declaration kind it isn't for: it credits nothing; see the annotation's documentation for where it is written
+template <typename T> struct TC8 { HELD T m_b; }; // W neither word, never used
+// CHECK-MESSAGES: :[[@LINE-1]]:43: warning: 'm_b' is declared with an annotation ('malterlib-tells-content-held') on a declaration kind it isn't for: it credits nothing; see the annotation's documentation for where it is written
 // The function that makes one.
 struct CMake {
 	A1 f1(COPY CF &&_f) { return A1(fg_Move(_f)); } // C
@@ -236,6 +319,22 @@ struct CMake {
 // CHECK-MESSAGES-ON: :[[@LINE-1]]:31: warning: '_f' is declared to be copied into the result (DMibResultHoldsCopyOfArgument), but what it designates is itself kept here, by its address or a reference to it; copy or move its value, or declare it DMibKeepsArgument
 // CHECK-MESSAGES: :[[@LINE-2]]:31: warning: '_f' of 'f9' is declared to be copied into the result (DMibResultHoldsCopyOfArgument), which keeps it within itself, but it is kept here in 'g_pF', which never ends; put it only into the result
 	COther fA(COPY CF &&_f) { g_F = _f; return COther{_f}; } // C a result without the word: as before
+	A1 fB(COPY CF &&_f) { return f7(fg_Move(_f)); } // C made by another one, that is declared so
+	A1 fC(COPY CF &&_f) { A1 a(f7(fg_Move(_f))); return a; } // C the same, by a local
+	A1 f_None(CF &&_f); A1 fD(COPY CF &&_f) { return f_None(fg_Move(_f)); } // W by one that declares nothing
+// CHECK-MESSAGES: :[[@LINE-1]]:58: warning: '_f' of 'fD' is declared to be copied into the result (DMibResultHoldsCopyOfArgument), which keeps it within itself, but it is given here to parameter 1 of 'f_None', which doesn't declare so; put it only into the result
+	A1 f_Both(COPY DMibKeepsArgument CF &&_f); A1 fE(COPY CF &&_f) { return f_Both(fg_Move(_f)); } // W by one that keeps it too
+// CHECK-MESSAGES-ON: :[[@LINE-1]]:81: warning: '_f' is declared to be copied into the result (DMibResultHoldsCopyOfArgument), but what it designates is itself returned here, by its address or a reference to it; copy or move its value, or declare it DMibKeepsArgument
+// CHECK-MESSAGES: :[[@LINE-2]]:81: warning: '_f' of 'fE' is declared to be copied into the result (DMibResultHoldsCopyOfArgument), which keeps it within itself, but it is given here to parameter 1 of 'f_Both', which keeps it; put it only into the result
+	A1 f_Two(COPY CF &&_f, CF &_g); A1 fF(COPY CF &&_f) { return f_Two(fg_Move(_f), _f); } // W and given to another parameter
+// CHECK-MESSAGES: :[[@LINE-1]]:69: warning: '_f' of 'fF' is declared to be copied into the result (DMibResultHoldsCopyOfArgument), which keeps it within itself, but it is given here to parameter 1 of 'f_Two', which doesn't declare so; put it only into the result
+	COther f_Other(COPY CF const &_f); A1 fG(COPY CF &&_f) { f_Other(_f); return A1(fg_Move(_f)); } // W into what doesn't keep it within
+// CHECK-MESSAGES: :[[@LINE-1]]:67: warning: '_f' of 'fG' is declared to be copied into the result (DMibResultHoldsCopyOfArgument), which keeps it within itself, but it is given here to parameter 1 of 'f_Other', which doesn't declare so; put it only into the result
+	A1 fH(COPY CF &&_f) { g_l = __builtin_bit_cast(long, &_f); return A1(fg_Move(_f)); } // W its address as a number
+// CHECK-MESSAGES: :[[@LINE-1]]:30: warning: '_f' of 'fH' is declared to be copied into the result (DMibResultHoldsCopyOfArgument), which keeps it within itself, but it is put here where it isn't followed; put it only into the result
+	A1 fI(COPY CF &&_f) { TCInner<CF> t(fg_Move(_f)); return A1(fg_Move(_f)); } // W into a local whose class has the words, and a member of one that has none
+// CHECK-MESSAGES: :[[@LINE-1]]:38: warning: '_f' of 'fI' is declared to be copied into the result (DMibResultHoldsCopyOfArgument), which keeps it within itself, but it is put here where it isn't followed; put it only into the result
+	A1 fJ(COPY CF &&_f) { TCRight<CF> t(fg_Move(_f)); return A1(fg_Move(_f)); } // C into one that holds it alone
 };
 WITHIN int g_Wrong1; RUNS void fg_Wrong2(); void fg_Wrong3(WITHIN int _n); enum RUNS EWrong { }; // W four
 // CHECK-MESSAGES: :[[@LINE-1]]:12: warning: 'g_Wrong1' is declared with an annotation ('malterlib-keeps-content-within') on a declaration kind it isn't for: it credits nothing; see the annotation's documentation for where it is written

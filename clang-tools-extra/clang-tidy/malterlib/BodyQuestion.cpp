@@ -154,8 +154,52 @@ CBodyQuestion contentIntoResultQuestion(const FunctionDecl *Function,
 
 /// Whether a value of \p Type is a number, which refers to nothing.
 static bool isNumber(QualType Type) {
-  return !Type.isNull() &&
-         (Type->isArithmeticType() || Type->isEnumeralType());
+  if (Type.isNull())
+    return false;
+  if (const auto *Atomic = Type->getAs<AtomicType>())
+    Type = Atomic->getValueType();
+  return Type->isArithmeticType() || Type->isEnumeralType();
+}
+
+/// Whether \p Method, of a class that keeps its content within, puts what it is
+/// given into the object, as a constructor or an assignment does: that is
+/// content too, and its own body is held to it.
+static bool putsWhatItIsGiven(const CXXMethodDecl *Method) {
+  return isa<CXXConstructorDecl>(Method) ||
+         Method->getOverloadedOperator() == OO_Equal;
+}
+
+bool holdsOnlyWithin(const CXXRecordDecl *Class,
+                     llvm::function_ref<bool(const CXXRecordDecl *)> OfContent,
+                     ASTContext &Context) {
+  llvm::SmallVector<const CXXRecordDecl *, 4> Work{Class};
+  llvm::SmallPtrSet<const CXXRecordDecl *, 4> Seen;
+  auto Holds = [&](QualType Type) {
+    if (!canReferBack(Type, Context))
+      return true;
+    const CXXRecordDecl *Of =
+        Context.getBaseElementType(Type)->getAsCXXRecordDecl();
+    if (!Of || !Of->hasDefinition())
+      return false;
+    if (OfContent(Of))
+      return true;
+    Work.push_back(Of);
+    return keepsContentWithin(Of) && endRunsContent(Of);
+  };
+  while (!Work.empty()) {
+    const CXXRecordDecl *At = Work.pop_back_val()->getDefinition();
+    if (!At)
+      return false;
+    if (!Seen.insert(At).second)
+      continue;
+    for (const CXXBaseSpecifier &Base : At->bases())
+      if (!Holds(Base.getType()))
+        return false;
+    for (const FieldDecl *Field : At->fields())
+      if (!Holds(Field->getType()))
+        return false;
+  }
+  return true;
 }
 
 /// Whether \p Place is in the object its root is, and not reached through a
@@ -232,8 +276,7 @@ public:
     if (const auto *Method =
             dyn_cast_or_null<CXXMethodDecl>(Question.Subject.Of);
         Method && What == CBodySubject::EWhat::Object)
-      this->bGiven = bGiven || isa<CXXConstructorDecl>(Method) ||
-                     Method->getOverloadedOperator() == OO_Equal;
+      this->bGiven = bGiven || putsWhatItIsGiven(Method);
   }
 
   void leaves(llvm::SmallVectorImpl<CLeaving> &Out) const {
@@ -294,13 +337,10 @@ private:
     case EOperand::Address:
     case EOperand::Object:
       return placeTypeOf(IR.Places[Operand.Id], IR, Context);
-    case EOperand::Register:
-      if (const auto *Source =
-              Operand.Id < IR.RegisterSources.size()
-                  ? dyn_cast_or_null<Expr>(IR.RegisterSources[Operand.Id])
-                  : nullptr)
-        return Source->getType();
-      return {};
+    case EOperand::Register: {
+      const auto Made = Defined.all(Operand.Id);
+      return Made.empty() ? QualType() : typeMade(*Made.front());
+    }
     case EOperand::None:
     case EOperand::Null:
     case EOperand::Function:
@@ -309,6 +349,97 @@ private:
       return {};
     }
     llvm_unreachable("an operand");
+  }
+
+  /// The type of what \p Made gives, or of the place it names: by what it reads
+  /// or steps to. The expression it was lowered from can be one that does more:
+  /// a bit cast to a number, which loads a pointer first, or an atomic that
+  /// gives a `bool`.
+  QualType typeMade(const CInstruction &Made) const {
+    const auto *Source = dyn_cast_or_null<Expr>(Made.Source);
+    const QualType Written = Source ? Source->getType() : QualType();
+    auto To = [&](QualType Pointed) {
+      return Pointed.isNull()
+                 ? Pointed
+                 : Context.getPointerType(Pointed.getNonReferenceType());
+    };
+    switch (Made.Op) {
+    case EOp::Load:
+      return typeOf(Made.Target);
+    case EOp::Deref: {
+      const QualType Type = typeOf(Made.Target);
+      return !Type.isNull() &&
+                     (Type->isPointerType() || Type->isReferenceType())
+                 ? Type->getPointeeType()
+                 : QualType();
+    }
+    case EOp::Element: {
+      const QualType Type = typeOf(Made.Target);
+      const ArrayType *Array =
+          Type.isNull() ? nullptr
+                        : Context.getAsArrayType(Type.getNonReferenceType());
+      return Array ? Array->getElementType() : QualType();
+    }
+    case EOp::Field:
+      if (const auto *Member = dyn_cast_or_null<ValueDecl>(Made.Declaration))
+        return Member->getType();
+      return {};
+    case EOp::Base:
+      if (const auto *Base = dyn_cast_or_null<CXXRecordDecl>(Made.Declaration))
+        return Context.getCanonicalTagType(Base);
+      return {};
+    case EOp::Addr:
+      return To(typeOf(Made.Target));
+    case EOp::Pointer:
+      if (static_cast<EPointer>(Made.Kind) == EPointer::ToInt)
+        return Written;
+      if (!Made.Type.isNull())
+        return To(Made.Type);
+      if (isa_and_nonnull<CastExpr>(Source) && Source->isGLValue())
+        return To(Written);
+      return !Written.isNull() && Written->isPointerType() ? Written
+                                                           : QualType();
+    case EOp::PtrAdd:
+      if (isa_and_nonnull<ArraySubscriptExpr>(Source))
+        return To(Written);
+      return !Written.isNull() && Written->isPointerType() ? Written
+                                                           : QualType();
+    case EOp::Call:
+      if (const auto *Callee = dyn_cast_or_null<FunctionDecl>(Made.Declaration);
+          Callee && !callNotNamed(static_cast<ECall>(Made.Kind)))
+        return Callee->getReturnType().getNonReferenceType();
+      return Written;
+    case EOp::Move:
+      // (Of each arm of a conditional: the register is the conditional's.)
+      if (const auto *Whole =
+              dyn_cast_or_null<Expr>(IR.RegisterSources[Made.Result]))
+        return Whole->getType();
+      return {};
+    // What these give is what the expression gives.
+    case EOp::Compute:
+    case EOp::MkClosure:
+    case EOp::Suspend:
+    case EOp::Default:
+    case EOp::Unknown:
+      return Written;
+    case EOp::Store:
+    case EOp::Construct:
+    case EOp::Ret:
+    case EOp::Coret:
+    case EOp::RampRet:
+    case EOp::Throw:
+    case EOp::InitDone:
+    case EOp::Decl:
+    case EOp::Ends:
+    case EOp::Unwound:
+    case EOp::EndLife:
+    case EOp::Param:
+    case EOp::CatchParam:
+    case EOp::FormFn:
+    case EOp::Point:
+      return {};
+    }
+    llvm_unreachable("an operation");
   }
 
   /// Whether \p Operand is the value of a number, not where one is.
@@ -341,9 +472,51 @@ private:
       return false;
     const CXXRecordDecl *Class =
         Context.getBaseElementType(Type)->getAsCXXRecordDecl();
-    return !Class || (Class->hasDefinition() && Class->hasTrivialDestructor()) ||
+    return !Class ||
+           (Class->hasDefinition() && Class->hasTrivialDestructor()) ||
            !canReferBack(Type, Context) ||
-           (!ofCaptures() && keepsContentWithin(Class));
+           (!ofCaptures() && keepsContentWithin(Class) &&
+            (ofContent(Class) ||
+             holdsOnlyWithin(
+                 Class, [&](const CXXRecordDecl *Of) { return ofContent(Of); },
+                 Context)));
+  }
+
+  /// Whether what a body of a holder does with an object of \p Class is told
+  /// without asking its members: it is the holder's class, which who relies on
+  /// it asks (holdsOnlyWithin), or what is asked about is held as such an
+  /// object.
+  bool ofContent(const CXXRecordDecl *Class) const {
+    auto Is = [&](QualType Type) {
+      return declaresSameEntity(
+          Context.getBaseElementType(Type.getNonReferenceType())
+              ->getAsCXXRecordDecl(),
+          Class);
+    };
+    const auto *Function = dyn_cast_or_null<FunctionDecl>(IR.Owner);
+    if (What == CBodySubject::EWhat::Parameter)
+      return Is(Question.Subject.Of->getType()) ||
+             (Function && Is(Function->getReturnType()));
+    const auto *Method = dyn_cast_or_null<CXXMethodDecl>(Function);
+    return Method && (declaresSameEntity(Method->getParent(), Class) ||
+                      llvm::any_of(Method->getParent()->fields(),
+                                   [&](const FieldDecl *Field) {
+                                     return Is(Field->getType());
+                                   }));
+  }
+
+  /// Whether the function \p Method, a copy or a move into an object at \p Into
+  /// where the content may be, puts it only there. Of a member of the object or
+  /// of the result, who relies on the holder asks what class it is of
+  /// (holdsOnlyWithin); any other class says nothing of its copies.
+  bool copiesOnly(const CXXMethodDecl *Method, const COperand &Into) const {
+    if (Method->isTrivial())
+      return true;
+    const CPlace &Place = IR.Places[Into.Id];
+    return !ofCaptures() &&
+           (Place.Root == ERoot::This || Place.Root == ERoot::ReturnSlot ||
+            keepsContentWithin(Method->getParent()) ||
+            ofContent(Method->getParent()));
   }
 
   /// Whether the content may be put at \p Operand.
@@ -362,7 +535,7 @@ private:
     return ownStorage(Operand.Id);
   }
 
-  bool contentPlace(const COperand &Operand, bool bObjectOnly) const {
+  bool contentPlace(const COperand &Operand) const {
     const CPlace &Place = IR.Places[Operand.Id];
     switch (Place.Root) {
     case ERoot::StaticLiteral:
@@ -373,11 +546,11 @@ private:
     case ERoot::This:
       return What != CBodySubject::EWhat::Parameter;
     case ERoot::ParamReferent:
-      return givenContent(Place, bObjectOnly);
+      return givenContent(Place);
     case ERoot::Local:
       if (const auto *Variable = dyn_cast_or_null<VarDecl>(Place.anchorDecl()))
         if (isa<ParmVarDecl>(Variable) || !Variable->hasLocalStorage())
-          return isa<ParmVarDecl>(Variable) ? givenContent(Place, bObjectOnly)
+          return isa<ParmVarDecl>(Variable) ? givenContent(Place)
                                             : ofCaptures();
       [[fallthrough]];
     case ERoot::Temporary:
@@ -396,14 +569,14 @@ private:
     llvm_unreachable("a root");
   }
 
-  bool givenContent(const CPlace &Place, bool bObjectOnly) const {
+  bool givenContent(const CPlace &Place) const {
     switch (What) {
     case CBodySubject::EWhat::Captures:
       return true;
     case CBodySubject::EWhat::Parameter:
       return Place.anchorDecl() == Question.Subject.Of;
     case CBodySubject::EWhat::Object:
-      return bGiven && !bObjectOnly;
+      return bGiven;
     case CBodySubject::EWhat::Member:
     case CBodySubject::EWhat::BehindMembers:
       return true;
@@ -411,10 +584,10 @@ private:
     llvm_unreachable("a subject");
   }
 
-  /// Whether \p Operand can be, hold or lead to something of the content. What a
-  /// closure's body names is taken for it, whatever it is, but for a number's value
-  /// and a literal. With \p bObjectOnly, not what the parameters are given.
-  bool content(const COperand &Operand, bool bObjectOnly = false) const {
+  /// Whether \p Operand can be, hold or lead to something of the content. What
+  /// a closure's body names is taken for it, whatever it is, but for a number's
+  /// value and a literal.
+  bool content(const COperand &Operand) const {
     llvm::SmallVector<COperand, 4> Work{Operand};
     llvm::DenseSet<unsigned> Seen;
     while (!Work.empty()) {
@@ -430,7 +603,7 @@ private:
       case EOperand::Place:
       case EOperand::Address:
       case EOperand::Object:
-        if (contentPlace(At, bObjectOnly))
+        if (contentPlace(At))
           return true;
         continue;
       case EOperand::Register:
@@ -592,10 +765,9 @@ private:
 
   /// The first operand of \p Instruction from \p First on that is content.
   std::optional<unsigned> firstContent(const CInstruction &Instruction,
-                                       unsigned First = 0,
-                                       bool bObjectOnly = false) const {
+                                       unsigned First = 0) const {
     for (unsigned i = First; i < Instruction.Operands.size(); ++i)
-      if (content(Instruction.Operands[i], bObjectOnly))
+      if (content(Instruction.Operands[i]))
         return i;
     return std::nullopt;
   }
@@ -609,10 +781,26 @@ private:
            heldByRoot(Place);
   }
 
+  /// The place that \p Object, the object of a call, is, also where a const
+  /// function is called on it, so that its address is made one to const first.
+  COperand objectOf(const COperand &Object) const {
+    const CInstruction *Made = Defined.one(Object);
+    if (!Made || Made->Op != EOp::Deref)
+      return Object;
+    COperand At = Made->Target;
+    while ((Made = Defined.one(At)) && Made->Op == EOp::Pointer &&
+           static_cast<EPointer>(Made->Kind) == EPointer::Const)
+      At = Made->Operands[0];
+    return At.Kind == EOperand::Address ? COperand{EOperand::Place, At.Id}
+                                        : Object;
+  }
+
   /// Whether \p Instruction, a call in a member function, runs what the object
-  /// holds, calls another member function of its class on it, which is held to the
-  /// same, or replaces what a member of it holds. What it is given besides is
-  /// nothing of the object.
+  /// holds, calls another member function of its class on it, or replaces what
+  /// a member of it holds. What is called is held to the same for its object
+  /// alone, so what it is given besides is no content: neither of the object
+  /// nor, in a constructor or an assignment, of what that was given. An
+  /// assignment of the class is held to it for what it is given too.
   bool usesWithin(const CInstruction &Instruction, unsigned &iOperand) const {
     if (What != CBodySubject::EWhat::Object)
       return false;
@@ -636,27 +824,51 @@ private:
           Instruction.Operands.empty())
         return false;
       First = 1;
-      const COperand &Object = Instruction.Operands[0];
+      const COperand Object = objectOf(Instruction.Operands[0]);
       const bool bWhole =
           (Object.Kind == EOperand::Place ||
            Object.Kind == EOperand::Address) &&
           IR.Places[Object.Id].Root == ERoot::This &&
           IR.Places[Object.Id].Path.empty();
       const auto *Own = cast<CXXMethodDecl>(Question.Subject.Of);
-      if (!(ownMember(Object) &&
-            (Method->getOverloadedOperator() == OO_Call ||
-             (replacesHeldValueDeclared(Method) &&
-              (Method->getReturnType()->isVoidType() ||
-               isNumber(Method->getReturnType()))))) &&
-          !(bWhole && declaresSameEntity(Method->getParent(),
-                                         Own->getParent())))
+      const bool bOwn =
+          bWhole && declaresSameEntity(Method->getParent(), Own->getParent());
+      if (!bOwn &&
+          !(ownMember(Object) && (Method->getOverloadedOperator() == OO_Call ||
+                                  (replacesHeldValueDeclared(Method) &&
+                                   (Method->getReturnType()->isVoidType() ||
+                                    isNumber(Method->getReturnType()))))))
         return false;
+      if (bOwn && putsWhatItIsGiven(Method))
+        return true;
     }
-    if (const auto Given = firstContent(Instruction, First,
-                                        /*bObjectOnly=*/true)) {
+    if (const auto Given = firstContent(Instruction, First)) {
       iOperand = *Given;
       return false;
     }
+    return true;
+  }
+
+  /// Whether \p Instruction calls a function whose result keeps its content
+  /// within itself, puts that result where the content may be, and gives
+  /// something of the content only to parameters declared to be copied into the
+  /// result: the function's own body is held to that.
+  bool madeHolder(const CInstruction &Instruction) const {
+    const auto *Callee =
+        dyn_cast_or_null<FunctionDecl>(Instruction.Declaration);
+    if (ofCaptures() || !Callee ||
+        static_cast<ECall>(Instruction.Kind) != ECall::Direct ||
+        !keepsContentWithin(Callee->getReturnType()->getAsCXXRecordDecl()) ||
+        !allowed(Instruction.Target))
+      return false;
+    const auto *Method = dyn_cast<CXXMethodDecl>(Callee);
+    const unsigned Offset =
+        Method && Method->isImplicitObjectMemberFunction() ? 1 : 0;
+    for (unsigned i = 0; i < Instruction.Operands.size(); ++i)
+      if (content(Instruction.Operands[i]) &&
+          (i < Offset || !resultHoldsCopyOfParameter(Callee, i - Offset) ||
+           keepsArgument(Callee, i - Offset)))
+        return false;
     return true;
   }
 
@@ -669,14 +881,14 @@ private:
     if (Instruction.BoundTarget && ofCaptures())
       return CLeaving{EBodyWay::Untold};
     iOperand = 0;
-    if (usesWithin(Instruction, iOperand))
+    if (usesWithin(Instruction, iOperand) || madeHolder(Instruction))
       return std::nullopt;
     // An assignment puts what it is given into what it is called on.
     const auto *Method =
         dyn_cast_or_null<CXXMethodDecl>(Instruction.Declaration);
     if (assigns(Method) && Method->isImplicitObjectMemberFunction() &&
         !Instruction.Operands.empty() && allowed(Instruction.Operands[0]) &&
-        (!ofCaptures() || Method->isTrivial()))
+        copiesOnly(Method, Instruction.Operands[0]))
       return std::nullopt;
     if (!iOperand) {
       if (const auto Given = firstContent(Instruction))
@@ -690,7 +902,8 @@ private:
         if (static_cast<ECall>(Instruction.Kind) == ECall::Direct &&
             Instruction.Declaration &&
             (Instruction.Target.Kind == EOperand::None ||
-             (!Gives.isNull() && !canReferBack(Gives, Context) &&
+             (Instruction.Target.Kind == EOperand::Place && !Gives.isNull() &&
+              !canReferBack(Gives, Context) &&
               ownStorage(Instruction.Target.Id))))
           return std::nullopt;
         return CLeaving{EBodyWay::Untold};
@@ -719,7 +932,7 @@ private:
       return putInto(Instruction.Target);
     if (Constructor &&
         (Constructor->isCopyOrMoveConstructor()
-             ? !ofCaptures() || Constructor->isTrivial()
+             ? copiesOnly(Constructor, Instruction.Target)
              : !ofCaptures() && keepsContentWithin(Constructor->getParent())))
       return std::nullopt;
     return givenTo(Instruction, iOperand);

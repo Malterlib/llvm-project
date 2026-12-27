@@ -22,6 +22,23 @@ template <typename F> struct DMibEndRunsContent TCOnlyRuns { F m_f; ~TCOnlyRuns(
 template <typename F> NGuard::TCOnScopeExit<F> fg_NoCopyWord(F &&_f); template <typename F> NGuard::TCOnScopeExit<F> fg_AlsoKeeps(DMibKeepsArgument DMibResultHoldsCopyOfArgument F &&_f); template <typename T> void fg_Undeclared(T &_t);
 extern void *g_pAny2; template <typename F> struct DMibKeepsContentWithin DMibEndRunsContent TCOpen { TCOpen(F &&_f); TCOpen(TCOpen &&); ~TCOpen(); TCOpen &f_Self(); F m_f; }; template <typename F> TCOpen<F> fg_Open(DMibResultHoldsCopyOfArgument F &&_f); template <typename T> void fs_Look(T &_t);
 template <typename F> struct TCDerived : NGuard::TCOnScopeExit<F> { using NGuard::TCOnScopeExit<F>::TCOnScopeExit; F *f_Take(); }; template <typename F> TCDerived<F> fg_Derived(DMibResultHoldsCopyOfArgument F &&_f);
+// Classes with both words, and what their members' and their bases' classes say.
+template <typename F> struct TCLeaks { F m_f; void operator () () { m_f(); } ~TCLeaks() { g_Any = CAnyF(m_f); } }; template <typename F> struct DMibEndRunsContent TCRunsLeaks { F m_f; ~TCRunsLeaks() { m_f(); g_Any = CAnyF(m_f); } };
+#define BOTH DMibKeepsContentWithin DMibEndRunsContent
+#define MAKER(N) template <typename F> N<F> fg_##N(DMibResultHoldsCopyOfArgument F &&_f) { return N<F>(NMib::fg_Move(_f)); }
+template <typename F> struct BOTH TCHeld { TCHeld(F &&_f) : m_f(NMib::fg_Move(_f)) {} ~TCHeld() { m_f(); } F m_f; int m_n; }; MAKER(TCHeld)
+template <typename F> struct BOTH TCMember { TCMember(F &&_f) : m_h{NMib::fg_Move(_f)} {} ~TCMember() { m_h(); } TCLeaks<F> m_h; }; MAKER(TCMember)
+template <typename F> struct BOTH TCMemberRuns { TCMemberRuns(F &&_f) : m_h{NMib::fg_Move(_f)} {} TCRunsLeaks<F> m_h; }; MAKER(TCMemberRuns)
+template <typename F> struct BOTH TCBaseRuns : TCRunsLeaks<F> { TCBaseRuns(F &&_f) : TCRunsLeaks<F>{NMib::fg_Move(_f)} {} }; MAKER(TCBaseRuns)
+template <typename F> struct BOTH TCDeep { TCDeep(F &&_f) : m_h(NMib::fg_Move(_f)) {} TCMember<F> m_h; }; MAKER(TCDeep)
+template <typename F> struct BOTH TCMemberHeld { TCMemberHeld(F &&_f) : m_h(NMib::fg_Move(_f)) {} TCHeld<F> m_h; }; MAKER(TCMemberHeld)
+template <typename F> struct BOTH TCBaseHeld : TCHeld<F> { TCBaseHeld(F &&_f) : TCHeld<F>(NMib::fg_Move(_f)) {} }; MAKER(TCBaseHeld)
+template <typename F> struct BOTH TCPointer { TCPointer(F &&_f) : m_f(NMib::fg_Move(_f)), m_p(nullptr) {} ~TCPointer() { m_f(); } F m_f; void *m_p; }; MAKER(TCPointer)
+template <typename F> TCHeld<F> fg_ByAnother(DMibResultHoldsCopyOfArgument F &&_f) { return fg_TCHeld(NMib::fg_Move(_f)); }
+template <typename F> struct BOTH TCGives { TCGives(F &&_f) : m_f(NMib::fg_Move(_f)) { f_S(_f); } ~TCGives() { m_f(); } void f_S(F &_f) { g_Any = CAnyF(_f); } F m_f; }; MAKER(TCGives) // W the constructor gives its argument to a function of the class, which keeps a copy of it
+// CHECK-MESSAGES: :[[@LINE-1]]:92: warning: 'TCGives<{{.*}}>' is declared to keep what its objects hold within them (DMibKeepsContentWithin), but in 'TCGives' that, or an address of the object, is given here to parameter 1 of 'f_S', which doesn{{.*}}
+template <typename F> struct BOTH TCBits { TCBits(F &&_f) : m_f(NMib::fg_Move(_f)) {} ~TCBits() { m_f(); } void f_X() { g_l = __builtin_bit_cast(long, &m_f); } F m_f; }; MAKER(TCBits) // W its address as a number, by its bits
+// CHECK-MESSAGES: :[[@LINE-1]]:127: warning: 'TCBits<{{.*}}>' is declared to keep what its objects hold within them (DMibKeepsContentWithin), but in 'f_X' that, or an address of the object, is put here where it isn't followed; keep it in the object, or only run it there
 struct CMap { DMibOwnedPart CK *mp_pKeys; DMibOwnedPart CK *mp_pValues; DMibOwnedPart CD *mp_pD; int mp_n; void *mp_pAny; static bool fsp_Odd(int _i); static int fsp_Slot(int _i, int _n); void fp_Grow(); void fp_Keep(CK *_p);
 	// The framework's shapes: a packed map's insert.
 	PART CTwo a01(int _i) { while (true) { auto *pD = mp_pD; if (_i > 3) return {pD->m_pKs[_i], pD->m_pKs[_i + 1], false}; int Count = pD->m_n; auto *pKeys = mp_pKeys; auto *pValues = mp_pValues; int iSlot = Count ? fsp_Slot(_i, Count) : 0; if (Count > 100) { fp_Grow(); continue; } // C
@@ -156,6 +173,13 @@ struct CMap { DMibOwnedPart CK *mp_pKeys; DMibOwnedPart CK *mp_pValues; DMibOwne
 	PART CK *b54() { CK *p = mp_pKeys; auto g = G [&](int _n = 1) { p->m_n = _n; }; return p; } // C a parameter that is a number
 	PART CK *b55() { CK *p = mp_pKeys; auto g = G [&](CK *_q = nullptr) { g_p = _q; p->m_n = 1; }; g(p); return p; } // W given to it
 // CHECK-MESSAGES: :[[@LINE-1]]:110: warning: 'b55' is declared to return a part of what it is given (DMibReturnsPart), but what it returns here may not be; return only null, what it names (the parameter declared so, or the object it is called on{{.*}}
+	PART CK *b56() { CK *p = mp_pKeys; auto g = G [&] { CK *e = nullptr; g_b = __atomic_compare_exchange_n(g_pp, &e, p, false, 0, 0); }; return p; } // W by an atomic that gives a bool, at a pointer
+// CHECK-MESSAGES: :[[@LINE-1]]:142: warning: 'b56' is declared to return a part of what it is given (DMibReturnsPart), but what it returns here may not be; return only null, what it names (the parameter declared so, or the object it is called on{{.*}}
+	PART CK *b57() { CK *p = mp_pKeys; auto g = G [&] { CK *e = nullptr; g_b = __atomic_compare_exchange(&g_p, &e, &p, false, 0, 0); }; return p; } // W
+// CHECK-MESSAGES: :[[@LINE-1]]:141: warning: 'b57' is declared to return a part of what it is given (DMibReturnsPart), but what it returns here may not be; return only null, what it names (the parameter declared so, or the object it is called on{{.*}}
+	PART CK *b58() { CK *p = mp_pKeys; auto g = G [&] { g_l = __builtin_bit_cast(long, p); }; return p; } // W by its bits
+// CHECK-MESSAGES: :[[@LINE-1]]:99: warning: 'b58' is declared to return a part of what it is given (DMibReturnsPart), but what it returns here may not be; return only null, what it names (the parameter declared so, or the object it is called on{{.*}}
+	PART CK *b59() { CK *p = mp_pKeys; int *q = &mp_n; auto g = G [&, q] { *q = p[1].m_n; g_n = q[2] + *q; int &r = mp_n; ++r; g_n = r; }; return p; } // C numbers by pointers and references
 	// The guard.
 	PART CK *d01() { CK *p = mp_pKeys; auto g = G [&] { p->m_n = 1; }; g_Any = CAnyF(NMib::fg_Move(g)); return p; } // W kept in a global
 // CHECK-MESSAGES-ON: :[[@LINE-1]]:77: warning: 'p' ends with its scope, but what is kept here refers to it (given to a parameter declared DMibKeepsArgument, or an object that keeps it); keep there only what outlives what keeps it
@@ -220,6 +244,21 @@ struct CMap { DMibOwnedPart CK *mp_pKeys; DMibOwnedPart CK *mp_pValues; DMibOwne
 // CHECK-MESSAGES: :[[@LINE-2]]:95: warning: 'd25' is declared to return a part of what it is given (DMibReturnsPart), but what it returns here may not be; return only null, what it names (the parameter declared so, or the object it is called on{{.*}}
 	PART CK *d26(bool _b) { CK *p = mp_pKeys; auto g = G [&] { p->m_n = 1; }; auto h = G [&] { p->m_n = 2; }; auto &r = _b ? g : g; (void)r; return p; } // W known: by a conditional
 // CHECK-MESSAGES: :[[@LINE-1]]:146: warning: 'd26' is declared to return a part of what it is given (DMibReturnsPart), but what it returns here may not be; return only null, what it names (the parameter declared so, or the object it is called on{{.*}}
+	PART CK *d27() { CK *p = mp_pKeys; auto g = fg_TCHeld([&] { p->m_n = 1; }); return p; } // C a class that holds the closure, and a number
+	PART CK *d28() { CK *p = mp_pKeys; auto g = fg_TCMember([&] { p->m_n = 1; }); return p; } // W in a member of a class that declares nothing
+// CHECK-MESSAGES: :[[@LINE-1]]:87: warning: 'd28' is declared to return a part of what it is given (DMibReturnsPart), but what it returns here may not be; return only null, what it names (the parameter declared so, or the object it is called on{{.*}}
+	PART CK *d29() { CK *p = mp_pKeys; auto g = fg_TCMemberRuns([&] { p->m_n = 1; }); return p; } // W of one that is only declared to run it
+// CHECK-MESSAGES: :[[@LINE-1]]:91: warning: 'd29' is declared to return a part of what it is given (DMibReturnsPart), but what it returns here may not be; return only null, what it names (the parameter declared so, or the object it is called on{{.*}}
+	PART CK *d30() { CK *p = mp_pKeys; auto g = fg_TCBaseRuns([&] { p->m_n = 1; }); return p; } // W in a base of such a class
+// CHECK-MESSAGES: :[[@LINE-1]]:89: warning: 'd30' is declared to return a part of what it is given (DMibReturnsPart), but what it returns here may not be; return only null, what it names (the parameter declared so, or the object it is called on{{.*}}
+	PART CK *d31() { CK *p = mp_pKeys; auto g = fg_TCDeep([&] { p->m_n = 1; }); return p; } // W in a member of a class with both words, a member of which declares nothing
+// CHECK-MESSAGES: :[[@LINE-1]]:85: warning: 'd31' is declared to return a part of what it is given (DMibReturnsPart), but what it returns here may not be; return only null, what it names (the parameter declared so, or the object it is called on{{.*}}
+	PART CK *d32() { CK *p = mp_pKeys; auto g = fg_TCMemberHeld([&] { p->m_n = 1; }); return p; } // C in a member of a class with both
+	PART CK *d33() { CK *p = mp_pKeys; auto g = fg_TCBaseHeld([&] { p->m_n = 1; }); return p; } // C in a base of one
+	PART CK *d34() { CK *p = mp_pKeys; auto g = fg_TCPointer([&] { p->m_n = 1; }); return p; } // W known: a member that is a pointer
+// CHECK-MESSAGES: :[[@LINE-1]]:88: warning: 'd34' is declared to return a part of what it is given (DMibReturnsPart), but what it returns here may not be; return only null, what it names (the parameter declared so, or the object it is called on{{.*}}
+	PART CK *d35() { CK *p = mp_pKeys; auto g = fg_ByAnother([&] { p->m_n = 1; }); return p; } // C made by another function that is declared so
+	PART CK *d36() { CK *p = mp_pKeys; auto g = fg_TCGives([&] { p->m_n = 1; }); auto h = fg_TCBits([&] { p->m_n = 1; }); h.f_X(); return p; } // C reported in the bodies of the classes
 	// Which ends first.
 	PART CK *e01() { CK *s = mp_pKeys; NGuard::TCOnScopeExit<CErased> g(CErased([&] { s->m_n = 1; })); for (int i = 0; i < 3; ++i) { CK *p = mp_pKeys; g = NGuard::fg_OnScopeExit(CErased([&] { p->m_n = 1; })); if (i) return p; } return s; } // W put into a guard around the loop; and the other pointer, whose guard is assigned
 // CHECK-MESSAGES: :[[@LINE-1]]:221: warning: 'e01' is declared to return a part of what it is given (DMibReturnsPart), but what it returns here may not be; return only null, what it names (the parameter declared so, or the object it is called on{{.*}}
