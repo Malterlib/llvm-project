@@ -3765,6 +3765,12 @@ private:
   CSlotValues valuesIn(const CFacts &Facts, const Stmt *At) const;
   std::optional<llvm::BitVector> reachingRead(const CFacts &Facts,
                                               const Stmt *At) const;
+  /// The key of what the write \p iWrite designates (CFlowSummaries::Targets):
+  /// that of the first write that designates the same by the same expression.
+  std::pair<const FunctionDecl *, unsigned> targetsOf(unsigned iWrite) const {
+    return {Function,
+            iWrite < SameTargets.size() ? SameTargets[iWrite] : iWrite};
+  }
   void primeTargets() const;
   CTargetsOn targetsOn(unsigned iWrite, const VarDecl *Variable,
                        EPlace Place) const;
@@ -3877,11 +3883,17 @@ private:
   mutable llvm::DenseMap<const Stmt *, COpenOperand> OpenOperands;
   llvm::DenseMap<const VarDecl *, std::pair<unsigned, unsigned>> Declarations;
   std::vector<CWrite> Writes;
+  // Of each write, the first that designates the same (targetsOf): a closure
+  // that many calls can run assigns at each of them.
+  std::vector<unsigned> SameTargets;
   // The writes by the local variables they name, once what they designate is
   // final (writesThatCanGive), and those it isn't yet of.
   mutable llvm::DenseMap<const VarDecl *, llvm::SmallVector<unsigned, 2>>
       WritesOf;
   mutable std::vector<unsigned> OpenWrites;
+  // Of the latter only the first of those that designate the same (targetsOf);
+  // by it, the others, in order.
+  mutable llvm::DenseMap<unsigned, llvm::SmallVector<unsigned, 1>> WritesLike;
   mutable bool WritesIndexed = false;
   // How many slots go by before those are looked at again, more the longer
   // none became final (in a recursion none does before its end).
@@ -4646,6 +4658,20 @@ void CLocalFlow::initialize() {
     return std::make_pair(Left.Block, Left.Index) <
            std::make_pair(Right.Block, Right.Index);
   });
+  // (What makeTargets reads of a write; one of a member it assigns is its own.)
+  llvm::DenseMap<std::pair<const Expr *, unsigned>, unsigned> First;
+  for (unsigned iWrite = 0; iWrite < Writes.size(); ++iWrite) {
+    const CWrite &Write = Writes[iWrite];
+    SameTargets.push_back(
+        !Write.Path.empty()
+            ? iWrite
+            : First
+                  .try_emplace({Write.Target,
+                                (Write.Object ? 2u : 0u) +
+                                    (Write.Kind == CWrite::EKind::Closure)},
+                               iWrite)
+                  .first->second);
+  }
   findEscapes();
   Ready = true;
 }
@@ -6327,8 +6353,9 @@ void CLocalFlow::primeTargets() const {
     const unsigned iWrite = Summaries.Primed[Function]++;
     if (iWrite >= Writes.size())
       return;
-    if (Writes[iWrite].Kind != CWrite::EKind::Declare)
-      Summaries.Targets.observe({Function, iWrite},
+    if (Writes[iWrite].Kind != CWrite::EKind::Declare &&
+        targetsOf(iWrite).second == iWrite)
+      Summaries.Targets.observe(targetsOf(iWrite),
                                 [](const CTargets &) { return true; });
   }
 }
@@ -7327,7 +7354,7 @@ CFacts CLocalFlow::makeFacts(const CSlot &Slot) const {
       const CTargets All =
           Composed ? composedTargets(iWrite, Write)
                    : sharedFlowCache().summaries(Context).Targets.get(
-                         {Function, iWrite});
+                         targetsOf(iWrite));
       // Of a member function called on what it designates, only a member it
       // can change (CWrite::Members) of the object that holds the slot.
       std::optional<CAliasAt> Alias;
@@ -7574,23 +7601,32 @@ CLocalFlow::writesThatCanGive(const CSlot &Slot) const {
     for (unsigned iWrite = 0; iWrite < Writes.size(); ++iWrite)
       if (Writes[iWrite].Kind == CWrite::EKind::Declare)
         WritesOf[Writes[iWrite].Variable].push_back(iWrite);
-      else
+      else if (const unsigned iFirst = targetsOf(iWrite).second;
+               iFirst == iWrite)
         OpenWrites.push_back(iWrite);
+      else
+        WritesLike[iFirst].push_back(iWrite);
   }
   if (!OpenWrites.empty() && WritesWaited++ >= WritesWait) {
     WritesWaited = 0;
     const auto &Targets = sharedFlowCache().summaries(Context).Targets;
     const size_t nOpen = OpenWrites.size();
-    llvm::erase_if(OpenWrites, [&](unsigned iWrite) {
-      const CTargets *Final = Targets.finished({Function, iWrite});
+    llvm::erase_if(OpenWrites, [&](unsigned iFirst) {
+      const CTargets *Final = Targets.finished({Function, iFirst});
       if (!Final)
         return false;
       for (const CSlot &Each : Final->Slots)
         if (Each.Place == EPlace::Variable) {
           llvm::SmallVector<unsigned, 2> &Of = WritesOf[Each.Variable];
-          const auto At = llvm::lower_bound(Of, iWrite);
-          if (At == Of.end() || *At != iWrite)
-            Of.insert(At, iWrite);
+          auto Add = [&](unsigned iWrite) {
+            const auto At = llvm::lower_bound(Of, iWrite);
+            if (At == Of.end() || *At != iWrite)
+              Of.insert(At, iWrite);
+          };
+          Add(iFirst);
+          if (const auto Like = WritesLike.find(iFirst);
+              Like != WritesLike.end())
+            llvm::for_each(Like->second, Add);
         }
       return true;
     });
@@ -7602,6 +7638,19 @@ CLocalFlow::writesThatCanGive(const CSlot &Slot) const {
     Own = Of->second;
   std::merge(Own.begin(), Own.end(), OpenWrites.begin(), OpenWrites.end(),
              std::back_inserter(Can));
+  if (WritesLike.empty())
+    return Can;
+  // Of many that designate the same, whether it is asked here, once, not of
+  // each: what doesn't name the variable gives it nothing. (Asking can make
+  // some final, for another slot, which changes the lists above.)
+  llvm::SmallVector<unsigned, 8> Asked;
+  for (const unsigned iFirst : OpenWrites)
+    if (WritesLike.contains(iFirst))
+      Asked.push_back(iFirst);
+  for (const unsigned iFirst : Asked)
+    if (!targetsOn(iFirst, Slot.Variable, Slot.Place).Slots.empty())
+      llvm::append_range(Can, WritesLike.find(iFirst)->second);
+  llvm::sort(Can);
   return Can;
 }
 
@@ -7610,7 +7659,7 @@ CLocalFlow::writesThatCanGive(const CSlot &Slot) const {
 CTargetsOn CLocalFlow::targetsOn(unsigned iWrite, const VarDecl *Variable,
                                  EPlace Place) const {
   return sharedFlowCache().summaries(Context).Targets.observe(
-      {Function, iWrite}, [Variable, Place](const CTargets &Of) {
+      targetsOf(iWrite), [Variable, Place](const CTargets &Of) {
         CTargetsOn On;
         for (const CSlot &Each : Of.Slots)
           if (Each.Variable == Variable && Each.Place == Place)
@@ -7736,7 +7785,7 @@ CLocalFlow::summaryWrites(const CWrite &Write, bool *Top, bool *Replaces,
 CTargets CLocalFlow::composedTargets(unsigned iWrite,
                                      const CWrite &Composed) const {
   CTargets Found =
-      sharedFlowCache().summaries(Context).Targets.get({Function, iWrite});
+      sharedFlowCache().summaries(Context).Targets.get(targetsOf(iWrite));
   for (CSlot &Slot : Found.Slots) {
     Found.Told = Found.Told && !Slot.Element;
     llvm::append_range(Slot.Path, Composed.Path);
@@ -7751,7 +7800,7 @@ CTargets CLocalFlow::composedTargets(unsigned iWrite,
 CTargetsOn CLocalFlow::composedOn(unsigned iWrite, const CWrite &Composed,
                                   const VarDecl *Variable, EPlace Place) const {
   return sharedFlowCache().summaries(Context).Targets.observe(
-      {Function, iWrite},
+      targetsOf(iWrite),
       [Variable, Place, Path = Composed.Path, Element = Composed.PathElement,
        ElementIndex = Composed.PathIndex](const CTargets &Of) {
         CTargetsOn On;
@@ -7787,10 +7836,13 @@ bool CLocalFlow::writesSlot(unsigned iWrite, const CSlot &Slot) const {
       }))
     return true;
   return Slot.Place != EPlace::Variable &&
-         llvm::any_of(
-             sharedFlowCache().summaries(Context).Targets.get({Function, iWrite})
-                 .Slots,
-             [](const CSlot &Other) { return Other.Place != EPlace::Variable; });
+         llvm::any_of(sharedFlowCache()
+                          .summaries(Context)
+                          .Targets.get(targetsOf(iWrite))
+                          .Slots,
+                      [](const CSlot &Other) {
+                        return Other.Place != EPlace::Variable;
+                      });
 }
 
 // What the write \p iWrite designates (designatedSlots), of a write through
@@ -8701,7 +8753,7 @@ CFunctionSummary CLocalFlow::summarize(std::optional<unsigned> Referent) const {
   for (unsigned iWrite = 0; iWrite < Writes.size(); ++iWrite) {
     if (Writes[iWrite].Kind == CWrite::EKind::Declare || Writes[iWrite].Object)
       continue;
-    for (const CSlot &Target : Summaries.Targets.get({Function, iWrite}).Slots)
+    for (const CSlot &Target : Summaries.Targets.get(targetsOf(iWrite)).Slots)
       if (const auto *Parameter = dyn_cast_or_null<ParmVarDecl>(Target.Variable);
           !Referent && Parameter && Target.Place == EPlace::Referent &&
           Target.Path.empty() && !Target.Element &&
@@ -8729,7 +8781,7 @@ CFunctionSummary CLocalFlow::summarize(std::optional<unsigned> Referent) const {
           Paths.push_back(std::move(Sink));
       }
     };
-    const CTargets Found = Summaries.Targets.get({Function, iWrite});
+    const CTargets Found = Summaries.Targets.get(targetsOf(iWrite));
     Add(Found);
     if (!Writes[iWrite].leavesParts() || llvm::none_of(Found.Slots, Holds))
       continue;
