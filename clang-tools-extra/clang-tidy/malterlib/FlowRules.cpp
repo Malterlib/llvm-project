@@ -1217,6 +1217,108 @@ private:
   /// Of each register asked, its answer, or false while it is being asked
   /// (a register defined through itself proves nothing).
   using CProofs = llvm::DenseMap<unsigned, bool>;
+  /// THE QUESTIONS that can come back to themselves, by a loop of the code or a
+  /// variable that is used in its own initializer, each by what it asks. Each
+  /// is asked through ask() alone, which knows those that were asked: what
+  /// answers one takes a CEntered, which only ask() makes. A new one is added
+  /// here.
+  enum class EAsked : uint8_t {
+    PartProven,
+    PartStrictly,
+    PartLoaded,
+    PartReachedPlace,
+    PartLocal,
+    PartSlotLoaded,
+    PartThroughSlot,
+    PartBecame,
+    StoredIntoReached,
+    PartOwnsLinked,
+    PartCall,
+    PartHandle,
+    PartContained,
+    PartClosure,
+    PartResultObject,
+    PartConstructed,
+    PartAggregate,
+    PartEachMade,
+    CollectionProven,
+    ConstructProven,
+    InPlaceClosure,
+    KeptInPlaceGiven,
+  };
+  /// A question: what is asked, about what (two things at most), and the mode
+  /// (partMode), which can change on the way.
+  using CAsked = std::tuple<EAsked, const void *, const void *, unsigned>;
+  /// The answers of the questions asked while nothing else changes that they
+  /// depend on: of one return (partReturned), of one set of assumed locals
+  /// (partLocal), or else of the outermost question alone.
+  class CQuestions {
+  public:
+    /// Whether a round is under way.
+    bool bInRound = false;
+    /// How many were proven.
+    unsigned nProven = 0;
+
+    void startRound() { Rounds.push_back(EEnd::None); }
+    /// Ends the round: what wasn't proven in it is refused, or is asked again.
+    void endRound(bool bRefused) {
+      Rounds.back() = bRefused ? EEnd::Refused : EEnd::AskedAgain;
+    }
+    /// What is known of \p Key: it is proven; or it isn't, being refused, or
+    /// asked in this round and not proven so far. Nothing: it is asked now.
+    std::optional<bool> asked(const CAsked &Key) {
+      const auto [It, bNew] = Known.try_emplace(Key);
+      auto &[iRound, bProven] = It->second;
+      if (!bNew && iRound >= iFirst &&
+          (bProven || Rounds[iRound] != EEnd::AskedAgain))
+        return bProven;
+      It->second = {current(), false};
+      return std::nullopt;
+    }
+    void prove(const CAsked &Key) {
+      Known[Key] = {current(), true};
+      ++nProven;
+    }
+    /// Starts again. (The memory stays, and with it the questions, which are
+    /// the same ones mostly.)
+    void forget() { iFirst = Rounds.size(); }
+
+  private:
+    enum class EEnd : uint8_t { None, AskedAgain, Refused };
+    unsigned current() const { return Rounds.size() - 1; }
+    /// By the question: the round it was asked in last, and whether it was
+    /// proven there.
+    llvm::DenseMap<CAsked, std::pair<unsigned, bool>> Known;
+    /// How each round ended.
+    llvm::SmallVector<EEnd, 0> Rounds;
+    /// The rounds before it are forgotten.
+    unsigned iFirst = 0;
+  };
+  mutable CQuestions *Questions = nullptr;
+  /// A LEAST FIXPOINT, in rounds. At first nothing is proven. A round asks
+  /// \p Answer once of each question, and it proves what follows from what is
+  /// proven so far. Rounds are repeated until one proves nothing new: only then
+  /// is all that isn't proven refused, all at once.
+  template <typename CAnswer>
+  bool ask(EAsked Asked, const void *Of, const void *For, CAnswer Answer) const;
+  /// What only ask() can make (its constructor is no default one: with that,
+  /// `{}` would make one anywhere).
+  class CEntered {
+    template <typename CAnswer>
+    friend bool CVerification::ask(EAsked, const void *, const void *,
+                                   CAnswer) const;
+    CEntered() {}
+  };
+  static_assert(!std::is_aggregate_v<CEntered> &&
+                    !std::is_default_constructible_v<CEntered>,
+                "what answers a question is called by ask() alone");
+  static const void *askedPlace(unsigned Place) {
+    return reinterpret_cast<const void *>(static_cast<uintptr_t>(Place));
+  }
+  static const void *askedOperand(const COperand &Operand) {
+    return reinterpret_cast<const void *>(
+        static_cast<uintptr_t>(Operand.Kind) << 32 | Operand.Id);
+  }
   bool proven(const COperand &Operand, CState &S, CProofs &Seen);
   bool proven(const COperand &Operand, CState &S) {
     CProofs Seen;
@@ -1499,7 +1601,13 @@ private:
   /// parameter declared so of a direct or virtual call or a construction
   /// (keptInPlaceGiven) and named nowhere else but where it is made and its
   /// captures are stored.
-  bool inPlaceClosure(unsigned Closure) const;
+  bool inPlaceClosure(unsigned Closure) const {
+    return ask(EAsked::InPlaceClosure, askedPlace(Closure), nullptr,
+               [&](CEntered Entered) {
+                 return inPlaceClosureAnswer(Entered, Closure);
+               });
+  }
+  bool inPlaceClosureAnswer(CEntered, unsigned Closure) const;
   /// At the store of a by-reference capture into such a closure: records
   /// the entry the captured local is proven to be by all its stores, when
   /// that store is the only thing that takes its address.
@@ -1572,7 +1680,15 @@ private:
   /// pointer declared const that is given to its parameter of type \p Parameter by
   /// reference, is reached through what the pointer holds.
   bool partThroughSlot(const CInstruction &Call, const COperand &Given,
-                       QualType Parameter);
+                       QualType Parameter) {
+    // (Given is the argument itself, in Call: one variable can be given to two
+    // parameters.)
+    return ask(EAsked::PartThroughSlot, &Call, &Given, [&](CEntered Entered) {
+      return partThroughSlotAnswer(Entered, Call, Given, Parameter);
+    });
+  }
+  bool partThroughSlotAnswer(CEntered, const CInstruction &Call,
+                             const COperand &Given, QualType Parameter);
   /// THE GUARDS OF THIS BODY: the locals that hold a closure until they end,
   /// and run it then, by what is declared. The closure is a temporary that is
   /// given to one call, for a parameter declared
@@ -1815,7 +1931,13 @@ private:
   std::optional<CMakingOrder> PartOrder;
   /// \p Object designates a member declared DMibOwnsLinked (through bases)
   /// that is a part of a declared source.
-  bool partOwnsLinked(const COperand &Object, CProofs &Seen);
+  bool partOwnsLinked(const COperand &Object) {
+    return ask(EAsked::PartOwnsLinked, askedOperand(Object), nullptr,
+               [&](CEntered Entered) {
+                 return partOwnsLinkedAnswer(Entered, Object);
+               });
+  }
+  bool partOwnsLinkedAnswer(CEntered, const COperand &Object);
   /// The member \p Object designates (through bases) that is declared
   /// DMibOwnsLinked, or null.
   const FieldDecl *ownsLinkedMemberOf(const COperand &Object) const;
@@ -1831,7 +1953,23 @@ private:
   /// of a function called on a member declared DMibOwnsLinked that is a
   /// part, or stored into a member whose pointee is a part
   /// (memberPointeeIsPart: DMibOwnedPart) of a part.
-  bool partBecame(unsigned Place, CProofs &Seen);
+  bool partBecame(unsigned Place) {
+    return ask(
+        EAsked::PartBecame, askedPlace(Place), nullptr,
+        [&](CEntered Entered) { return partBecameAnswer(Entered, Place); });
+  }
+  bool partBecameAnswer(CEntered, unsigned Place);
+  /// Of bReachableMode: the store \p Made is into a place reached from a
+  /// source, without what has static storage.
+  bool storedIntoReached(const CInstruction &Made) {
+    // (Not of what has static storage.)
+    const llvm::SaveAndRestore<bool> NoStatic(bNoStatic, true);
+    return ask(EAsked::StoredIntoReached, &Made, nullptr,
+               [&](CEntered Entered) {
+                 return storedIntoReachedAnswer(Entered, Made);
+               });
+  }
+  bool storedIntoReachedAnswer(CEntered, const CInstruction &Made);
   /// Of bReachableMode: \p Operand's value is the local pointer \p Place's
   /// value or an address inside what it points to (a member, a base, an
   /// element of what it points to, `&p->m_Link`).
@@ -1848,7 +1986,13 @@ private:
   /// what it points to is reachable from the slot: the incoming value, or any
   /// store into the slot that reaches the load is proven reachable too.
   bool partSlotLoaded(const CInstruction &Load,
-                      std::pair<unsigned, unsigned> At, CProofs &Seen);
+                      std::pair<unsigned, unsigned> At) {
+    return ask(EAsked::PartSlotLoaded, &Load, nullptr, [&](CEntered Entered) {
+      return partSlotLoadedAnswer(Entered, Load, At);
+    });
+  }
+  bool partSlotLoadedAnswer(CEntered, const CInstruction &Load,
+                            std::pair<unsigned, unsigned> At);
   /// What a `return` gives: the value a root slot parameter of the VALUE
   /// reading holds (partSlotValue), or a part (partProven), or of a class
   /// result by value a handle (partHandle).
@@ -1859,7 +2003,13 @@ private:
   /// DMibKeepsArgument is given a part or a view of a declared source
   /// (partContained), at least one; or a copy or move of a by-value
   /// parameter declared so (the parameter moved into the result).
-  bool partResultObject(unsigned Place, CProofs &Seen);
+  bool partResultObject(unsigned Place) {
+    return ask(EAsked::PartResultObject, askedPlace(Place), nullptr,
+               [&](CEntered Entered) {
+                 return partResultObjectAnswer(Entered, Place);
+               });
+  }
+  bool partResultObjectAnswer(CEntered, unsigned Place);
   /// The declaration of the pointer a call through a value calls (a variable,
   /// data member or parameter holding a function pointer), or null.
   /// Of partResultObject, an object that no construction writes whole, the
@@ -1870,17 +2020,27 @@ private:
   /// no construction or call writes such a member; nothing else names the
   /// object or a part of it but a load, a store, its lifetime, or a copy or
   /// move constructor taking it as its source.
-  bool partAggregate(unsigned Place, CProofs &Seen);
+  bool partAggregate(unsigned Place) {
+    return ask(
+        EAsked::PartAggregate, askedPlace(Place), nullptr,
+        [&](CEntered Entered) { return partAggregateAnswer(Entered, Place); });
+  }
+  bool partAggregateAnswer(CEntered, unsigned Place);
   /// The closure made in the temporary \p Place, given to what puts it into its
   /// result by value: every capture that can refer is a part or a view of a
   /// declared source (partHeld), at least one.
-  bool partClosure(unsigned Place, CProofs &Seen);
+  bool partClosure(unsigned Place) {
+    return ask(
+        EAsked::PartClosure, askedPlace(Place), nullptr,
+        [&](CEntered Entered) { return partClosureAnswer(Entered, Place); });
+  }
+  bool partClosureAnswer(CEntered, unsigned Place);
   /// What \p Given puts into a member of the type \p Into of an object that is
   /// judged (partAggregate, partClosure): a part or a view of a declared source;
   /// the name of a function or a member, which refers to no object; or anything
   /// else, what a parameter that isn't declared so designates too.
   enum class EPartHeld { Part, Beside, Other };
-  EPartHeld partHeld(const COperand &Given, QualType Into, CProofs &Seen);
+  EPartHeld partHeld(const COperand &Given, QualType Into);
   /// \p Root names what has static storage duration, not a thread's.
   bool partStatic(const CPlace &Root) const;
   /// \p Given is a place of what has static storage: whether that place has it
@@ -1889,11 +2049,23 @@ private:
   std::optional<bool> partStaticPlace(const COperand &Given) const;
   /// The write \p Write of the result object \p Place, a construction, makes it
   /// of a part or a view of a declared source (partResultObject).
-  bool partConstructed(const CInstruction &Write, unsigned Place, CProofs &Seen);
+  bool partConstructed(const CInstruction &Write, unsigned Place) {
+    return ask(EAsked::PartConstructed, &Write, askedPlace(Place),
+               [&](CEntered Entered) {
+                 return partConstructedAnswer(Entered, Write, Place);
+               });
+  }
+  bool partConstructedAnswer(CEntered, const CInstruction &Write,
+                             unsigned Place);
   /// The result object \p Place that several of the function's returns make, or
   /// the arms of one: each construction or call that can have made what PartReturn
   /// gives gives a part, or a view of one.
-  bool partEachMade(unsigned Place, CProofs &Seen);
+  bool partEachMade(unsigned Place) {
+    return ask(
+        EAsked::PartEachMade, askedPlace(Place), nullptr,
+        [&](CEntered Entered) { return partEachMadeAnswer(Entered, Place); });
+  }
+  bool partEachMadeAnswer(CEntered, unsigned Place);
   /// The instructions whose target is the place \p Place, one without a path, or
   /// is in it, in block and instruction order (of all places at once, made on the
   /// first question).
@@ -1907,12 +2079,12 @@ private:
   /// can't where the class holds all it has by value, or where the call gives the
   /// object itself, a default for what isn't there, of a class that leads to no
   /// other of its own.
-  bool partGiven(QualType Of, QualType Result, CProofs &Seen,
-                 llvm::function_ref<bool(CProofs &)> Asked);
+  bool partGiven(QualType Of, QualType Result,
+                 llvm::function_ref<bool()> Asked);
   /// \p Asked, of what holds a pointer whose pointee is judged as a part of it:
   /// by the part rule alone, neither what has static storage nor what is in a
   /// `mutable` member (bNoStatic).
-  bool partHolding(CProofs &Seen, llvm::function_ref<bool(CProofs &)> Asked);
+  bool partHolding(llvm::function_ref<bool()> Asked);
   /// Whether \p Of is TOLD to be the storage of a buffer of bytes (`unsigned
   /// char`, `std::byte`), in which an object of any type can be: an array of
   /// them or an element of it; what a pointer that is declared to point to them,
@@ -1927,7 +2099,12 @@ private:
   /// a view of a declared source (partProven), a by-value parameter declared
   /// so (partByValueSource), what has static storage, or a temporary copied
   /// or moved from one of these.
-  bool partContained(const COperand &Given, CProofs &Seen);
+  bool partContained(const COperand &Given) {
+    return ask(
+        EAsked::PartContained, askedOperand(Given), nullptr,
+        [&](CEntered Entered) { return partContainedAnswer(Entered, Given); });
+  }
+  bool partContainedAnswer(CEntered, const COperand &Given);
   /// \p Given is the by-value parameter declared so itself, or its value,
   /// never changed (partByValueUnchanged).
   bool partByValueSource(const COperand &Given);
@@ -1944,19 +2121,46 @@ private:
   /// (partWhole) and may not be null there (partNullStepped), a
   /// conditional's arms (not a lambda's result), a conversion to a base or
   /// adding const, a call that gives a part (partCall).
-  bool partProven(const COperand &Operand, CProofs &Seen);
+  bool partProven(const COperand &Operand) {
+    return ask(
+        EAsked::PartProven, askedOperand(Operand), nullptr,
+        [&](CEntered Entered) { return partProvenAnswer(Entered, Operand); });
+  }
+  bool partProvenAnswer(CEntered, const COperand &Operand);
   /// Of bReachableMode: \p Operand is proven a part of a source declared
   /// DMibReturnsPart(), or DMibReturnsPartOrStatic(), by that verification
   /// (partProven out of the mode).
-  bool partStrictly(const COperand &Operand);
+  bool partStrictly(const COperand &Operand) {
+    return ask(
+        EAsked::PartStrictly, askedOperand(Operand), nullptr,
+        [&](CEntered Entered) { return partStrictlyAnswer(Entered, Operand); });
+  }
+  bool partStrictlyAnswer(CEntered, const COperand &Operand);
   bool partPlace(unsigned Place) const;
-  bool partLoaded(const COperand &Designated, CProofs &Seen);
+  bool partLoaded(const COperand &Designated) {
+    return ask(EAsked::PartLoaded, askedOperand(Designated), nullptr,
+               [&](CEntered Entered) {
+                 return partLoadedAnswer(Entered, Designated);
+               });
+  }
+  bool partLoadedAnswer(CEntered, const COperand &Designated);
   /// \p Place is a part of a declared source: partPlace, or contained in a
   /// part through what a pointer it is reached by points to (a member whose
   /// pointee is a part, memberPointeeIsPart; a local proven by its stores).
-  bool partReachedPlace(unsigned Place, CProofs &Seen);
+  bool partReachedPlace(unsigned Place) {
+    return ask(EAsked::PartReachedPlace, askedPlace(Place), nullptr,
+               [&](CEntered Entered) {
+                 return partReachedPlaceAnswer(Entered, Place);
+               });
+  }
+  bool partReachedPlaceAnswer(CEntered, unsigned Place);
   /// The local \p Place is proven by all its stores, by partProven.
-  bool partLocal(unsigned Place);
+  bool partLocal(unsigned Place) {
+    return ask(
+        EAsked::PartLocal, askedPlace(Place), nullptr,
+        [&](CEntered Entered) { return partLocalAnswer(Entered, Place); });
+  }
+  bool partLocalAnswer(CEntered, unsigned Place);
   /// Of each mode (bReachableMode).
   std::optional<llvm::DenseSet<unsigned>> PartLocals[64];
   /// The mode, an index of PartLocals.
@@ -1996,15 +2200,27 @@ private:
   /// handle, BOTH both); `*` or `->` of an iterator that is a handle
   /// (partHandle); a recognised accessor of a declared owner that is a part,
   /// given nothing that can give an element back.
-  bool partCall(const CInstruction &Made, const COperand &Operand,
-                CProofs &Seen);
+  bool partCall(const CInstruction &Made, const COperand &Operand) {
+    return ask(EAsked::PartCall, &Made, askedOperand(Operand),
+               [&](CEntered Entered) {
+                 return partCallAnswer(Entered, Made, Operand);
+               });
+  }
+  bool partCallAnswer(CEntered, const CInstruction &Made,
+                      const COperand &Operand);
   /// \p Operand is the root parameter itself, an iterator or a handle by
   /// value or by reference to const that the body neither changes nor gives
   /// where it can be (partUnchanged), a copy or move of one (of an iterator
   /// or a class that can refer, not an owner), a local copy of one, or a call
   /// that gives a part.
-  bool partHandle(const COperand &Operand, CProofs &Seen,
-                  const CInstruction *Via = nullptr);
+  bool partHandle(const COperand &Operand, const CInstruction *Via = nullptr) {
+    return ask(EAsked::PartHandle, askedOperand(Operand), Via,
+               [&](CEntered Entered) {
+                 return partHandleAnswer(Entered, Operand, Via);
+               });
+  }
+  bool partHandleAnswer(CEntered, const COperand &Operand,
+                        const CInstruction *Via);
   /// The value a root slot parameter of the VALUE reading holds, `return
   /// _Slot;`, `return *_Slot;`, `return *_pSlot;`: a reference or a pointer
   /// to a pointer to const, that the body doesn't change; only as the whole
@@ -2628,7 +2844,15 @@ private:
   /// Of `DMibRunsGivenFunctionInPlace`: whether the call or construction
   /// \p Made gives Kept(f), its operand \p k, to a parameter declared the same
   /// (a direct or virtual call, not an actor call).
-  bool keptInPlaceGiven(const CInstruction &Made, unsigned k, EKept How) const;
+  bool keptInPlaceGiven(const CInstruction &Made, unsigned k, EKept How) const {
+    return ask(EAsked::KeptInPlaceGiven, &Made,
+               askedOperand({static_cast<EOperand>(How), k}),
+               [&](CEntered Entered) {
+                 return keptInPlaceGivenAnswer(Entered, Made, k, How);
+               });
+  }
+  bool keptInPlaceGivenAnswer(CEntered, const CInstruction &Made, unsigned k,
+                              EKept How) const;
   /// C2: whether \p Made, a call of Kept(f), is awaited in the same full
   /// expression in a coroutine, what is awaited of one of FutureTypes.
   bool keptAwaited(const CInstruction &Made, bool bCoroutine) const;
@@ -3151,7 +3375,7 @@ private:
   /// The locals pointerPath, partHandle and slotPointer are following the
   /// one store or maker of: a local made from itself (`T *p = p;`, which
   /// clang accepts with a warning) is followed no further.
-  llvm::DenseSet<unsigned> PathLocals, HandleLocals, SlotLocals;
+  llvm::DenseSet<unsigned> PathLocals, SlotLocals;
   /// Whether the pointer \p Pointer is the address of a slot of a collection
   /// annotated alike on the path, which a call of it gives by reference: so
   /// bound, also through a local reference bound once.
@@ -3276,12 +3500,28 @@ private:
   /// path annotated with the same member, or one made empty or from proven
   /// entries (a temporary).
   bool collectionProven(const COperand &Operand, CState &S,
-                        const CEntryOf &Expected, QualType Own);
+                        const CEntryOf &Expected, QualType Own) {
+    return ask(EAsked::CollectionProven, askedOperand(Operand),
+               Own.getAsOpaquePtr(), [&](CEntered Entered) {
+                 return collectionProvenAnswer(Entered, Operand, S, Expected,
+                                               Own);
+               });
+  }
+  bool collectionProvenAnswer(CEntered, const COperand &Operand, CState &S,
+                              const CEntryOf &Expected, QualType Own);
   /// A construction of a collection of type \p Own: nothing written and no
   /// defaulted argument, a copy or move of one proven, or arguments that are
   /// each a proven entry.
   bool constructProven(const CInstruction &Construct, CState &S,
-                       const CEntryOf &Expected, QualType Own);
+                       const CEntryOf &Expected, QualType Own) {
+    return ask(EAsked::ConstructProven, &Construct, Own.getAsOpaquePtr(),
+               [&](CEntered Entered) {
+                 return constructProvenAnswer(Entered, Construct, S, Expected,
+                                              Own);
+               });
+  }
+  bool constructProvenAnswer(CEntered, const CInstruction &Construct, CState &S,
+                             const CEntryOf &Expected, QualType Own);
   /// How an argument of a call on, or a construction of, a collection is
   /// judged (CONTRACTS.md §2.3 (2), the one routine).
   struct CArgument {
@@ -15409,7 +15649,40 @@ static bool isLambdaMember(const CPlace &Place) {
   return Closure && Closure->isLambda();
 }
 
-bool CVerification::inPlaceClosure(unsigned Closure) const {
+template <typename CAnswer>
+bool CVerification::ask(EAsked Asked, const void *Of, const void *For,
+                        CAnswer Answer) const {
+  if (!Questions) {
+    CQuestions Own;
+    const llvm::SaveAndRestore<CQuestions *> While(Questions, &Own);
+    return ask(Asked, Of, For, Answer);
+  }
+  // (As deep as a chain of variables is long, each made of the one before: on a
+  // stack with room for it.)
+  CQuestions &All = *Questions;
+  const CAsked Key{Asked, Of, For, partMode()};
+  const bool bOutermost = !All.bInRound;
+  const llvm::SaveAndRestore<bool> InRound(All.bInRound, true);
+  if (bOutermost)
+    All.startRound();
+  while (true) {
+    const std::optional<bool> Known = All.asked(Key);
+    const unsigned nProven = All.nProven;
+    const bool bProven =
+        Known ? *Known : withStack([&] { return Answer(CEntered()); });
+    if (bProven && !Known)
+      All.prove(Key);
+    if (!bOutermost)
+      return bProven;
+    const bool bNothingNew = All.nProven == nProven;
+    All.endRound(/*bRefused=*/!bProven && bNothingNew);
+    if (bProven || bNothingNew)
+      return bProven;
+    All.startRound();
+  }
+}
+
+bool CVerification::inPlaceClosureAnswer(CEntered, unsigned Closure) const {
   const CPlace &Made = Solver.place(Closure);
   if (Made.Root != ERoot::Temporary || !Made.Path.empty())
     return false;
@@ -16867,10 +17140,12 @@ CVerification::partStaticPlace(const COperand &Given) const {
 bool CVerification::partReturned(const COperand &Operand) {
   if (partSlotValue(Operand))
     return true;
-  CProofs Seen;
+  // (While one return is judged, nothing changes that an answer depends on.)
+  CQuestions Own;
+  const llvm::SaveAndRestore<CQuestions *> Asked(Questions, &Own);
   if (Operand.Kind == EOperand::Object)
-    return partHandle(Operand, Seen) || partResultObject(Operand.Id, Seen) ||
-           partEachMade(Operand.Id, Seen);
+    return partHandle(Operand) || partResultObject(Operand.Id) ||
+           partEachMade(Operand.Id);
   // A result by value that isn't a pointer: the root parameter itself, as a
   // handle is (what isn't a glvalue or a pointer is judged as a handle).
   const QualType Result = PartFunction->getReturnType();
@@ -16880,13 +17155,13 @@ bool CVerification::partReturned(const COperand &Operand) {
         It != Definitions.end() && It->second.size() == 1) {
       const CInstruction &Load =
           IR.Blocks[It->second[0].first].Instructions[It->second[0].second];
-      if (Load.Op == EOp::Load && partHandle(Load.Target, Seen))
+      if (Load.Op == EOp::Load && partHandle(Load.Target))
         return true;
     }
-  return partProven(Operand, Seen);
+  return partProven(Operand);
 }
 
-bool CVerification::partResultObject(unsigned Place, CProofs &Seen) {
+bool CVerification::partResultObjectAnswer(CEntered, unsigned Place) {
   // The result object itself, or a temporary: written once, by what makes
   // it (a named local can be changed after it is made: not followed).
   const CPlace &Made = Solver.place(Place);
@@ -16895,9 +17170,9 @@ bool CVerification::partResultObject(unsigned Place, CProofs &Seen) {
     return false;
   const auto It = Writes.find(Place);
   if (It == Writes.end() || It->second.empty())
-    return partAggregate(Place, Seen);
+    return partAggregate(Place);
   return llvm::all_of(It->second, [&](const CInstruction *Write) {
-    return partConstructed(*Write, Place, Seen);
+    return partConstructed(*Write, Place);
   });
 }
 
@@ -16948,8 +17223,8 @@ static bool heldMemberwise(QualType Type, bool bCopied,
   return true;
 }
 
-bool CVerification::partConstructed(const CInstruction &Write, unsigned Place,
-                                    CProofs &Seen) {
+bool CVerification::partConstructedAnswer(CEntered, const CInstruction &Write,
+                                          unsigned Place) {
   const auto *Constructor =
       dyn_cast_or_null<CXXConstructorDecl>(Write.Declaration);
   if (Write.Op != EOp::Construct || !Constructor ||
@@ -16973,10 +17248,10 @@ bool CVerification::partConstructed(const CInstruction &Write, unsigned Place,
     if ((Made == Writes.end() || Made->second.empty()) &&
         !heldMemberwise(Solver.placeType(From.Id), /*bCopied=*/true, Context))
       return false;
-    return partResultObject(From.Id, Seen) ||
+    return partResultObject(From.Id) ||
            // A named local, aggregate initialized and never changed after.
            (Solver.place(From.Id).Root == ERoot::Local &&
-            partAggregate(From.Id, Seen));
+            partAggregate(From.Id));
   }
   // What the object keeps by its constructor's declaration, every one a
   // part or view of a declared source.
@@ -16985,7 +17260,7 @@ bool CVerification::partConstructed(const CInstruction &Write, unsigned Place,
        i < Constructor->getNumParams() && i < Write.Operands.size(); ++i) {
     if (!keepsArgument(Constructor, i))
       continue;
-    if (!partContained(Write.Operands[i], Seen))
+    if (!partContained(Write.Operands[i]))
       return false;
     bAny = true;
   }
@@ -17015,7 +17290,7 @@ CVerification::targetsIn(unsigned Place) {
                                 : llvm::ArrayRef<CReachingStore>(It->second);
 }
 
-bool CVerification::partEachMade(unsigned Place, CProofs &Seen) {
+bool CVerification::partEachMadeAnswer(CEntered, unsigned Place) {
   if (!PartReturn || Solver.place(Place).Root != ERoot::ReturnSlot ||
       !Solver.place(Place).Path.empty())
     return false;
@@ -17037,13 +17312,12 @@ bool CVerification::partEachMade(unsigned Place, CProofs &Seen) {
       Reaching.push_back(Each.Made);
   }
   return llvm::all_of(Reaching, [&](const CInstruction *Each) {
-    return Each->Op == EOp::Call
-               ? partCall(*Each, {EOperand::Object, Place}, Seen)
-               : partConstructed(*Each, Place, Seen);
+    return Each->Op == EOp::Call ? partCall(*Each, {EOperand::Object, Place})
+                                 : partConstructed(*Each, Place);
   });
 }
 
-bool CVerification::partAggregate(unsigned Place, CProofs &Seen) {
+bool CVerification::partAggregateAnswer(CEntered, unsigned Place) {
   const CPlace &Made = Solver.place(Place);
   if (!Made.Path.empty())
     return false;
@@ -17121,7 +17395,7 @@ bool CVerification::partAggregate(unsigned Place, CProofs &Seen) {
           if (!bMemberwise && !keepsArgument(Maker, i))
             continue;
           if (!partStaticPlace(Each.Operands[i]).value_or(true) ||
-              !partContained(Each.Operands[i], Seen))
+              !partContained(Each.Operands[i]))
             return false;
           bKept = true;
         }
@@ -17133,8 +17407,7 @@ bool CVerification::partAggregate(unsigned Place, CProofs &Seen) {
       if (!canReferBack(Solver.placeType(Each.Target.Id), Context))
         continue;
       bLedTo |= !partStaticPlace(Each.Operands[0]).value_or(true);
-      switch (partHeld(Each.Operands[0], Solver.placeType(Each.Target.Id),
-                       Seen)) {
+      switch (partHeld(Each.Operands[0], Solver.placeType(Each.Target.Id))) {
       case EPartHeld::Part:
         bAny = true;
         break;
@@ -17183,19 +17456,15 @@ static bool canLeadToItself(QualType Type, const ASTContext &Context) {
   return false;
 }
 
-bool CVerification::partHolding(CProofs &Seen,
-                                llvm::function_ref<bool(CProofs &)> Asked) {
-  if (bReachableMode || bNoStatic)
-    return Asked(Seen);
-  llvm::SaveAndRestore<bool> NoStatic(bNoStatic, true);
-  CProofs Own;
-  return Asked(Own);
+bool CVerification::partHolding(llvm::function_ref<bool()> Asked) {
+  llvm::SaveAndRestore<bool> NoStatic(bNoStatic, bNoStatic || !bReachableMode);
+  return Asked();
 }
 
-bool CVerification::partGiven(QualType Of, QualType Result, CProofs &Seen,
-                              llvm::function_ref<bool(CProofs &)> Asked) {
+bool CVerification::partGiven(QualType Of, QualType Result,
+                              llvm::function_ref<bool()> Asked) {
   if (Of.isNull())
-    return partHolding(Seen, Asked);
+    return partHolding(Asked);
   if (Of->isReferenceType() || Of->isPointerType())
     Of = Of->getPointeeType();
   const bool bItself =
@@ -17206,8 +17475,8 @@ bool CVerification::partGiven(QualType Of, QualType Result, CProofs &Seen,
   // (An owner's entries aren't in it, whatever its members show.)
   if (bItself ||
       (!canReferBack(Of, Context) && !isDeclaredOwnerType(Of, Context)))
-    return Asked(Seen);
-  return partHolding(Seen, Asked);
+    return Asked();
+  return partHolding(Asked);
 }
 
 /// Whether \p Type is one whose arrays can hold an object of any type.
@@ -17419,18 +17688,17 @@ bool CVerification::readsByteBuffer(const CInstruction &Made) {
 }
 
 CVerification::EPartHeld CVerification::partHeld(const COperand &Given,
-                                                 QualType Into,
-                                                 CProofs &Seen) {
+                                                 QualType Into) {
   // (The name of a function or of a member: code, or a place in a class, which
   // says nothing of an object.)
   if (!Into.isNull() &&
       (Into->isMemberPointerType() || Into->isFunctionPointerType() ||
        Into->isFunctionReferenceType()))
     return EPartHeld::Beside;
-  return partContained(Given, Seen) ? EPartHeld::Part : EPartHeld::Other;
+  return partContained(Given) ? EPartHeld::Part : EPartHeld::Other;
 }
 
-bool CVerification::partClosure(unsigned Place, CProofs &Seen) {
+bool CVerification::partClosureAnswer(CEntered, unsigned Place) {
   const CPlace &Made = Solver.place(Place);
   if (Made.Root != ERoot::Temporary || !Made.Path.empty())
     return false;
@@ -17460,8 +17728,7 @@ bool CVerification::partClosure(unsigned Place, CProofs &Seen) {
       bAny |= bStaticToo;
       continue;
     }
-    switch (partHeld(Each.Operands[0], Solver.placeType(Each.Target.Id),
-                     Seen)) {
+    switch (partHeld(Each.Operands[0], Solver.placeType(Each.Target.Id))) {
     case EPartHeld::Part:
       bAny = true;
       break;
@@ -17474,7 +17741,7 @@ bool CVerification::partClosure(unsigned Place, CProofs &Seen) {
   return bClosure && bAny;
 }
 
-bool CVerification::partContained(const COperand &Given, CProofs &Seen) {
+bool CVerification::partContainedAnswer(CEntered, const COperand &Given) {
   if (partByValueSource(Given))
     return true;
   // What has static storage outlives any result.
@@ -17484,7 +17751,7 @@ bool CVerification::partContained(const COperand &Given, CProofs &Seen) {
        Solver.place(Given.Id).Root == ERoot::StaticLiteral))
     return true;
   if (const COperand *Moved = movedArgument(Given))
-    return partContained(*Moved, Seen);
+    return partContained(*Moved);
   if ((Given.Kind == EOperand::Object || Given.Kind == EOperand::Place ||
        Given.Kind == EOperand::Address) &&
       Solver.place(Given.Id).Root == ERoot::Temporary &&
@@ -17496,8 +17763,8 @@ bool CVerification::partContained(const COperand &Given, CProofs &Seen) {
       if (const auto *Copy = dyn_cast_or_null<CXXConstructorDecl>(
               It->second.front()->Declaration);
           Copy && Copy->isCopyOrMoveConstructor())
-        return partContained(It->second.front()->Operands[0], Seen);
-  return partProven(Given, Seen);
+        return partContained(It->second.front()->Operands[0]);
+  return partProven(Given);
 }
 
 bool CVerification::partByValueSource(const COperand &Given) {
@@ -17741,7 +18008,7 @@ static bool castKeepsObject(const CInstruction &Made, ASTContext &Context,
   return false;
 }
 
-bool CVerification::partProven(const COperand &Operand, CProofs &Seen) {
+bool CVerification::partProvenAnswer(CEntered, const COperand &Operand) {
   // (Of DMibReturnsReachable(), a part of a source declared DMibReturnsPart()
   // answers too, as that declaration's verification proves it: each return,
   // and each value merged into one, by one of the declarations.)
@@ -17753,7 +18020,7 @@ bool CVerification::partProven(const COperand &Operand, CProofs &Seen) {
   case EOperand::Place:
   case EOperand::Address:
   case EOperand::Object:
-    return partReachedPlace(Operand.Id, Seen);
+    return partReachedPlace(Operand.Id);
   case EOperand::None:
   case EOperand::Function:
   case EOperand::Number:
@@ -17767,12 +18034,8 @@ bool CVerification::partProven(const COperand &Operand, CProofs &Seen) {
   // taken from the source that no other check reports.)
   if (!bThroughRun && RunResults.contains(Operand.Id)) {
     llvm::SaveAndRestore<bool> Through(bThroughRun, true);
-    CProofs Own;
-    return partProven(Operand, Own);
+    return partProven(Operand);
   }
-  if (const auto Asked = Seen.find(Operand.Id); Asked != Seen.end())
-    return Asked->second;
-  Seen[Operand.Id] = false;
   const auto It = Definitions.find(Operand.Id);
   if (It == Definitions.end())
     return false;
@@ -17783,8 +18046,7 @@ bool CVerification::partProven(const COperand &Operand, CProofs &Seen) {
     bool bProven = false;
     switch (Made.Op) {
     case EOp::Load:
-      bProven = partLoaded(Made.Target, Seen) ||
-                partSlotLoaded(Made, {Block, Index}, Seen);
+      bProven = partLoaded(Made.Target) || partSlotLoaded(Made, {Block, Index});
       break;
     case EOp::Field: {
       const auto *Field = dyn_cast_or_null<FieldDecl>(Made.Declaration);
@@ -17797,14 +18059,14 @@ bool CVerification::partProven(const COperand &Operand, CProofs &Seen) {
         bProven = Field &&
                   (bReachableMode || (!(bNoStatic && Field->isMutable()) &&
                                       !Field->getType()->isReferenceType())) &&
-                  partProven(Made.Target, Seen);
+                  partProven(Made.Target);
       break;
     }
     case EOp::Base:
     case EOp::Element:
     case EOp::Deref:
     case EOp::Addr:
-      bProven = partProven(Made.Target, Seen);
+      bProven = partProven(Made.Target);
       break;
     case EOp::PtrAdd: {
       // A pointer stepped by a number stays in its array; one to a whole
@@ -17813,7 +18075,7 @@ bool CVerification::partProven(const COperand &Operand, CProofs &Seen) {
       bProven =
           !Made.Operands.empty() && !partWhole(Made.Operands[0], WholeSeen) &&
           (Made.bZeroStep || !partNullStepped(Made.Operands[0], NullSeen)) &&
-          partProven(Made.Operands[0], Seen);
+          partProven(Made.Operands[0]);
       break;
     }
     case EOp::Move:
@@ -17827,7 +18089,7 @@ bool CVerification::partProven(const COperand &Operand, CProofs &Seen) {
                 llvm::all_of(Made.Operands, [&](const COperand &Arm) {
                   return (Arm.Kind == EOperand::Register &&
                           !Definitions.contains(Arm.Id)) ||
-                         partProven(Arm, Seen);
+                         partProven(Arm);
                 });
       break;
     case EOp::Pointer:
@@ -17854,12 +18116,12 @@ bool CVerification::partProven(const COperand &Operand, CProofs &Seen) {
       }
       if (castKeepsObject(Made, Context, bReachableMode) ||
           readsByteBuffer(Made))
-        bProven = partProven(
-            Made.Operands.empty() ? Made.Target : Made.Operands[0], Seen);
+        bProven =
+            partProven(Made.Operands.empty() ? Made.Target : Made.Operands[0]);
       break;
     case EOp::Call:
     case EOp::Construct:
-      bProven = partCall(Made, Operand, Seen);
+      bProven = partCall(Made, Operand);
       break;
     case EOp::Store:
     case EOp::Compute:
@@ -17885,21 +18147,19 @@ bool CVerification::partProven(const COperand &Operand, CProofs &Seen) {
     if (!bProven)
       return false;
   }
-  Seen[Operand.Id] = true;
   return true;
 }
 
-bool CVerification::partStrictly(const COperand &Operand) {
+bool CVerification::partStrictlyAnswer(CEntered, const COperand &Operand) {
   const bool bStatic = returnsPartOrStatic(PartFunction);
   if (!bStatic && !returnsPart(PartFunction))
     return false;
   llvm::SaveAndRestore<bool> Reachable(bReachableMode, false);
   llvm::SaveAndRestore<bool> StaticToo(bStaticToo, bStatic);
-  CProofs Strict;
-  return partProven(Operand, Strict);
+  return partProven(Operand);
 }
 
-bool CVerification::partReachedPlace(unsigned Place, CProofs &Seen) {
+bool CVerification::partReachedPlaceAnswer(CEntered, unsigned Place) {
   if (bReachableMode && partStrictly({EOperand::Place, Place}))
     return true;
   if (partPlace(Place))
@@ -17913,7 +18173,7 @@ bool CVerification::partReachedPlace(unsigned Place, CProofs &Seen) {
       if (Made.Path.empty() || Parent < 0)
         return false;
       if (Made.Path.back().Kind == EStep::Deref &&
-          partLoaded({EOperand::Place, static_cast<unsigned>(Parent)}, Seen))
+          partLoaded({EOperand::Place, static_cast<unsigned>(Parent)}))
         return true;
       Place = static_cast<unsigned>(Parent);
       if (partPlace(Place))
@@ -17942,7 +18202,7 @@ bool CVerification::partReachedPlace(unsigned Place, CProofs &Seen) {
     case EStep::Element:
       break;
     case EStep::Deref:
-      return partLoaded({EOperand::Place, static_cast<unsigned>(Parent)}, Seen);
+      return partLoaded({EOperand::Place, static_cast<unsigned>(Parent)});
     case EStep::Any:
       return false;
     }
@@ -17953,7 +18213,7 @@ bool CVerification::partReachedPlace(unsigned Place, CProofs &Seen) {
   return false;
 }
 
-bool CVerification::partLoaded(const COperand &Designated, CProofs &Seen) {
+bool CVerification::partLoadedAnswer(CEntered, const COperand &Designated) {
   storesByPlace();
   // A reference member of the by-value result object of a call declared to
   // give a part (DMibReturnsPart(), object or parameter form): the result is
@@ -17985,20 +18245,20 @@ bool CVerification::partLoaded(const COperand &Designated, CProofs &Seen) {
             const auto *Method = dyn_cast<CXXMethodDecl>(Callee);
             const unsigned Offset =
                 Method && Method->isImplicitObjectMemberFunction() ? 1 : 0;
-            const bool bPart = partHolding(Seen, [&](CProofs &Seen) {
+            const bool bPart = partHolding([&] {
               bool bAny = false, bAll = true;
               if (returnsPartOfObject(Callee)) {
                 bAny = true;
                 bAll = bAll && !Made.Operands.empty() &&
                        (partOwnStorage(Made.Operands[0]) ||
-                        partProven(Made.Operands[0], Seen));
+                        partProven(Made.Operands[0]));
               }
               for (unsigned iParameter = 0; iParameter < Callee->getNumParams();
                    ++iParameter)
                 if (returnsPartOfParameter(Callee, iParameter)) {
                   bAny = true;
                   bAll = bAll && iParameter + Offset < Made.Operands.size() &&
-                         partProven(Made.Operands[iParameter + Offset], Seen);
+                         partProven(Made.Operands[iParameter + Offset]);
                 }
               return bAny && bAll;
             });
@@ -18044,7 +18304,7 @@ bool CVerification::partLoaded(const COperand &Designated, CProofs &Seen) {
       (Designated.Kind == EOperand::Place ||
        Designated.Kind == EOperand::Address) &&
       !Solver.place(Designated.Id).Path.empty() &&
-      partReachedPlace(Designated.Id, Seen))
+      partReachedPlace(Designated.Id))
     return true;
   // (Of DMibReturnsReachable(): of a slot named through a register, a
   // pointee, a member or an element of what is reachable, what it holds
@@ -18052,9 +18312,10 @@ bool CVerification::partLoaded(const COperand &Designated, CProofs &Seen) {
   // holds.)
   if (bReachableMode && Designated.Kind == EOperand::Register)
     if (const CInstruction *Slot = definition(Designated);
-        Slot && (Slot->Op == EOp::Deref || Slot->Op == EOp::Field ||
-                 Slot->Op == EOp::Element || Slot->Op == EOp::Base) &&
-        partProven(Slot->Target, Seen))
+        Slot &&
+        (Slot->Op == EOp::Deref || Slot->Op == EOp::Field ||
+         Slot->Op == EOp::Element || Slot->Op == EOp::Base) &&
+        partProven(Slot->Target))
       return true;
   // A member whose pointee is a part (memberPointeeIsPart: declared
   // DMibOwnedPart) of a part: what it points to is a part, reached on
@@ -18069,9 +18330,8 @@ bool CVerification::partLoaded(const COperand &Designated, CProofs &Seen) {
               dyn_cast_or_null<FieldDecl>(Place.Path.back().Declaration);
           Field && !Field->isMutable() &&
           memberPointeeIsPart(Field, Field->getType(), Context) &&
-          partHolding(Seen, [&](CProofs &Seen) {
-            return partReachedPlace(static_cast<unsigned>(Holder), Seen);
-          }))
+          partHolding(
+              [&] { return partReachedPlace(static_cast<unsigned>(Holder)); }))
         return true;
   } else if (Designated.Kind == EOperand::Register) {
     // (Of a slot named through a register: the member step, or every arm of
@@ -18102,9 +18362,7 @@ bool CVerification::partLoaded(const COperand &Designated, CProofs &Seen) {
                 (!bReachableMode &&
                  (Field->isMutable() ||
                   !memberPointeeIsPart(Field, Field->getType(), Context))) ||
-                !partHolding(Seen, [&](CProofs &Seen) {
-                  return partProven(Made.Target, Seen);
-                }))
+                !partHolding([&] { return partProven(Made.Target); }))
               return false;
           }
           return true;
@@ -18114,7 +18372,7 @@ bool CVerification::partLoaded(const COperand &Designated, CProofs &Seen) {
   }
   // A recognised move or forward designates what its argument designates.
   if (const COperand *Moved = movedArgument(Designated))
-    return partLoaded(*Moved, Seen);
+    return partLoaded(*Moved);
   if ((Designated.Kind == EOperand::Place ||
        Designated.Kind == EOperand::Address) &&
       Solver.place(Designated.Id).Path.empty()) {
@@ -18139,7 +18397,7 @@ bool CVerification::partLoaded(const COperand &Designated, CProofs &Seen) {
         Variable->getType()->isReferenceType() && !isa<ParmVarDecl>(Variable))
       if (const auto It = StoresInto.find(Designated.Id);
           It != StoresInto.end() && It->second.size() == 1)
-        return partProven(It->second.front(), Seen);
+        return partProven(It->second.front());
   }
   // A local proven by all its stores.
   llvm::SmallVector<unsigned, 2> Places;
@@ -18154,8 +18412,7 @@ bool CVerification::partLoaded(const COperand &Designated, CProofs &Seen) {
   if ((Designated.Kind == EOperand::Place ||
        Designated.Kind == EOperand::Address) &&
       Solver.place(Designated.Id).Root == ERoot::Local &&
-      Solver.place(Designated.Id).Path.empty() &&
-      partBecame(Designated.Id, Seen))
+      Solver.place(Designated.Id).Path.empty() && partBecame(Designated.Id))
     return true;
   return false;
 }
@@ -18192,8 +18449,8 @@ CVerification::ownsLinkedMemberOf(const COperand &Object) const {
   return Member && ownsLinkedMember(Member) ? Member : nullptr;
 }
 
-bool CVerification::partOwnsLinked(const COperand &Object, CProofs &Seen) {
-  return ownsLinkedMemberOf(Object) && partProven(Object, Seen);
+bool CVerification::partOwnsLinkedAnswer(CEntered, const COperand &Object) {
+  return ownsLinkedMemberOf(Object) && partProven(Object);
 }
 
 bool CVerification::localOwnsLinkedAccessor(const CInstruction &Made) const {
@@ -18204,7 +18461,15 @@ bool CVerification::localOwnsLinkedAccessor(const CInstruction &Made) const {
          ownsLinkedMemberOf(Made.Operands[0]);
 }
 
-bool CVerification::partBecame(unsigned Place, CProofs &Seen) {
+bool CVerification::storedIntoReachedAnswer(CEntered,
+                                            const CInstruction &Made) {
+  return Made.Target.Kind == EOperand::Place ||
+                 Made.Target.Kind == EOperand::Address
+             ? partReachedPlace(Made.Target.Id)
+             : partProven(Made.Target);
+}
+
+bool CVerification::partBecameAnswer(CEntered, unsigned Place) {
   if (!PartReturn)
     return false;
   // Where the return is.
@@ -18244,26 +18509,17 @@ bool CVerification::partBecame(unsigned Place, CProofs &Seen) {
             !Made.Operands.empty())
           for (unsigned iParameter = 0;
                iParameter < Method->getNumParams() && !bBecomes; ++iParameter)
-            bBecomes = iParameter + 1 < Made.Operands.size() &&
-                       unlinksEntryParameter(Method, iParameter) &&
-                       LoadOf(Made.Operands[iParameter + 1]) &&
-                       partHolding(Seen, [&](CProofs &Seen) {
-                         return partOwnsLinked(Made.Operands[0], Seen);
-                       });
+            bBecomes =
+                iParameter + 1 < Made.Operands.size() &&
+                unlinksEntryParameter(Method, iParameter) &&
+                LoadOf(Made.Operands[iParameter + 1]) &&
+                partHolding([&] { return partOwnsLinked(Made.Operands[0]); });
       } else if (bReachableMode && Made.Op == EOp::Store &&
                  !Made.Operands.empty() &&
                  partDerivedFromLocal(Made.Operands[0], Place)) {
         // Stored into a place reached from a source: what it points to (or
         // into) is reachable from the store on.
-        // (Not of what has static storage, nor by the proofs made with it.)
-        CProofs Reached;
-        const bool bStaticWas = bNoStatic;
-        bNoStatic = true;
-        bBecomes = Made.Target.Kind == EOperand::Place ||
-                           Made.Target.Kind == EOperand::Address
-                       ? partReachedPlace(Made.Target.Id, Reached)
-                       : partProven(Made.Target, Reached);
-        bNoStatic = bStaticWas;
+        bBecomes = storedIntoReached(Made);
       } else if (Made.Op == EOp::Store && !Made.Operands.empty() &&
                  LoadOf(Made.Operands[0])) {
         // Stored into a member whose pointee is a part, of a part.
@@ -18272,18 +18528,16 @@ bool CVerification::partBecame(unsigned Place, CProofs &Seen) {
         if (const CInstruction *Field = definition(Made.Target);
             Field && Field->Op == EOp::Field) {
           Member = dyn_cast_or_null<FieldDecl>(Field->Declaration);
-          bHolder = Member && partHolding(Seen, [&](CProofs &Seen) {
-                      return partProven(Field->Target, Seen);
-                    });
+          bHolder =
+              Member && partHolding([&] { return partProven(Field->Target); });
         } else if (Made.Target.Kind == EOperand::Place) {
           const CPlace &Into = Solver.place(Made.Target.Id);
           const int Holder = Solver.parentOf(Made.Target.Id);
           if (!Into.Path.empty() && Into.Path.back().Kind == EStep::Field &&
               Holder >= 0) {
             Member = dyn_cast_or_null<FieldDecl>(Into.Path.back().Declaration);
-            bHolder = Member && partHolding(Seen, [&](CProofs &Seen) {
-                        return partReachedPlace(static_cast<unsigned>(Holder),
-                                                Seen);
+            bHolder = Member && partHolding([&] {
+                        return partReachedPlace(static_cast<unsigned>(Holder));
                       });
           }
         }
@@ -18399,9 +18653,8 @@ bool CVerification::viewPartAccessor(const FunctionDecl *Function) const {
                            Context);
 }
 
-bool CVerification::partSlotLoaded(const CInstruction &Load,
-                                   std::pair<unsigned, unsigned> At,
-                                   CProofs &Seen) {
+bool CVerification::partSlotLoadedAnswer(CEntered, const CInstruction &Load,
+                                         std::pair<unsigned, unsigned> At) {
   if (!bReachableMode || (Load.Target.Kind != EOperand::Place &&
                           Load.Target.Kind != EOperand::Address))
     return false;
@@ -18440,12 +18693,12 @@ bool CVerification::partSlotLoaded(const CInstruction &Load,
   reachingStores(Load.Target.Id, At, Stores);
   if (llvm::is_contained(Stores, ReachingAll)) {
     for (const COperand &Stored : StoresInto.lookup(Load.Target.Id))
-      if (!partProven(Stored, Seen))
+      if (!partProven(Stored))
         return false;
   }
   for (const CInstruction *Each : Stores)
     if (Each != ReachingEntry && Each != ReachingAll &&
-        !partProven(Each->Operands[0], Seen))
+        !partProven(Each->Operands[0]))
       return false;
   return true;
 }
@@ -18475,9 +18728,9 @@ static bool leadsToType(QualType Pointer, QualType Given,
   return false;
 }
 
-bool CVerification::partThroughSlot(const CInstruction &Call,
-                                    const COperand &Given,
-                                    QualType Parameter) {
+bool CVerification::partThroughSlotAnswer(CEntered, const CInstruction &Call,
+                                          const COperand &Given,
+                                          QualType Parameter) {
   const auto *Callee = dyn_cast_or_null<FunctionDecl>(Call.Declaration);
   if (!bReachableMode || !Callee ||
       (Given.Kind != EOperand::Place && Given.Kind != EOperand::Address) ||
@@ -18506,15 +18759,14 @@ bool CVerification::partThroughSlot(const CInstruction &Call,
     return false;
   // (What a pointer to an object with static storage leads to can end.)
   llvm::SaveAndRestore<bool> NoStatic(bNoStatic, true);
-  CProofs Own;
-  auto Proven = [&](const COperand &Stored) { return partProven(Stored, Own); };
+  auto Proven = [&](const COperand &Stored) { return partProven(Stored); };
   const auto Stored = StoresInto.find(Given.Id);
   return Stored != StoresInto.end() && !Stored->second.empty() &&
          llvm::all_of(Stored->second, Proven) &&
          llvm::all_of(Initializers.lookup(Given.Id), Proven);
 }
 
-bool CVerification::partLocal(unsigned Place) {
+bool CVerification::partLocalAnswer(CEntered, unsigned Place) {
   if (AssumedPartLocals && AssumedPartMode == partMode())
     return Place != InitializedNow && AssumedPartLocals->contains(Place);
   std::optional<llvm::DenseSet<unsigned>> &PartLocals =
@@ -18532,20 +18784,29 @@ bool CVerification::partLocal(unsigned Place) {
     for (const auto &[Each, Stored] : StoresInto)
       if (partCandidate(Each))
         Assumed.insert(Each);
+    CQuestions OfInitializer;
     for (bool bChanged = true; bChanged;) {
       bChanged = false;
       AssumedPartLocals = &Assumed;
+      // (What is proven by an assumption isn't once that is dropped, and
+      // nothing else asks by this one: each set has answers of its own, all
+      // final.)
+      CQuestions Own;
+      const llvm::SaveAndRestore<CQuestions *> Asked(Questions, &Own);
       llvm::SmallVector<unsigned, 4> Dropped;
       for (const unsigned Each : Assumed) {
         bool bProven = true;
         for (const COperand &Stored : StoresInto.lookup(Each)) {
-          CProofs Seen;
-          bProven = bProven && partProven(Stored, Seen);
+          bProven = bProven && partProven(Stored);
         }
+        // (What is asked of its initializer is asked while it holds nothing
+        // yet: answers of their own again.)
+        OfInitializer.forget();
+        const llvm::SaveAndRestore<CQuestions *> Asked(Questions,
+                                                       &OfInitializer);
         InitializedNow = Each;
         for (const COperand &Stored : Initializers.lookup(Each)) {
-          CProofs Seen;
-          bProven = bProven && partProven(Stored, Seen);
+          bProven = bProven && partProven(Stored);
         }
         InitializedNow = ~0u;
         if (!bProven)
@@ -18904,8 +19165,8 @@ bool CVerification::partObject(const COperand &Operand,
   return true;
 }
 
-bool CVerification::partCall(const CInstruction &Made, const COperand &Operand,
-                             CProofs &Seen) {
+bool CVerification::partCallAnswer(CEntered, const CInstruction &Made,
+                                   const COperand &Operand) {
   // The explicit drop (DMibDropsAnnotation, `return fg_Unannotated(
   // s_SafeWrite);`): the function says this path is outside its
   // declaration.
@@ -18914,7 +19175,7 @@ bool CVerification::partCall(const CInstruction &Made, const COperand &Operand,
     return true;
   // A recognised move or forward gives its argument.
   if (const COperand *Moved = movedArgument(Operand))
-    return partProven(*Moved, Seen);
+    return partProven(*Moved);
   const auto *Callee = dyn_cast_or_null<FunctionDecl>(Made.Declaration);
   if (Made.Op != EOp::Call || !Callee ||
       callNotNamed(static_cast<ECall>(Made.Kind)))
@@ -18930,9 +19191,7 @@ bool CVerification::partCall(const CInstruction &Made, const COperand &Operand,
   // declared DMibOwnsLinked that is a part: what it gives belongs to the
   // object, a part of it.
   if (Method && !Made.Operands.empty() && returnsReachableOfObject(Callee) &&
-      partHolding(Seen, [&](CProofs &Seen) {
-        return partOwnsLinked(Made.Operands[0], Seen);
-      }))
+      partHolding([&] { return partOwnsLinked(Made.Operands[0]); }))
     return true;
   // (Of DMibReturnsReachable(): a callee declared to give a part of, or what
   // is reachable from, what it is given, given what is reachable: by
@@ -18942,8 +19201,7 @@ bool CVerification::partCall(const CInstruction &Made, const COperand &Operand,
                          (!bNoStatic && returnsPartOrStatic(Callee)))) {
     bool bAny = false;
     if (resultDesignatesObject(Callee)) {
-      if (!Method || Made.Operands.empty() ||
-          !partProven(Made.Operands[0], Seen))
+      if (!Method || Made.Operands.empty() || !partProven(Made.Operands[0]))
         return false;
       bAny = true;
     }
@@ -18962,7 +19220,7 @@ bool CVerification::partCall(const CInstruction &Made, const COperand &Operand,
           partOwnSlot(Made.Operands[iParameter + Offset], SlotSeen))
         return false;
       if (iParameter + Offset >= Made.Operands.size() ||
-          (!partProven(Made.Operands[iParameter + Offset], Seen) &&
+          (!partProven(Made.Operands[iParameter + Offset]) &&
            !(resultReachableFromParameter(Callee, iParameter) &&
              partThroughSlot(Made, Made.Operands[iParameter + Offset],
                              Callee->getParamDecl(iParameter)->getType()))))
@@ -18982,7 +19240,7 @@ bool CVerification::partCall(const CInstruction &Made, const COperand &Operand,
       !returnsReachable(Callee) && !declaresResultSources(Callee) &&
       (Callee->getReturnType()->isPointerType() ||
        Callee->getReturnType()->isReferenceType()))
-    return partProven(Made.Operands[0], Seen);
+    return partProven(Made.Operands[0]);
   // A callee declared so given parts (§2.9 (3), the one classification): of
   // the PLACE class the part itself, of the VALUE class the root's own
   // handle (never a part of what holds the slot), of both readings both.
@@ -18998,8 +19256,8 @@ bool CVerification::partCall(const CInstruction &Made, const COperand &Operand,
     return false;
   if (bStaticCallee || returnsPart(Callee)) {
     auto Part = [&](const COperand &Given, EPartResult Kind, bool bNamesMember,
-                    bool bThroughPointer, CProofs &Seen) {
-      if (Kind != EPartResult::Value && !partProven(Given, Seen))
+                    bool bThroughPointer) {
+      if (Kind != EPartResult::Value && !partProven(Given))
         return false;
       if (Kind == EPartResult::Place)
         return true;
@@ -19009,7 +19267,7 @@ bool CVerification::partCall(const CInstruction &Made, const COperand &Operand,
       // parameter names.
       if (bThroughPointer && Given.Kind != EOperand::Address)
         return false;
-      return partHandle(Given, Seen);
+      return partHandle(Given);
     };
     bool bAny = false;
     if (bStaticCallee ? returnsPartOrStaticOfObject(Callee)
@@ -19020,18 +19278,14 @@ bool CVerification::partCall(const CInstruction &Made, const COperand &Operand,
       bAny = true;
       // The object's own (or a base's, or a by-value member's) accessor on
       // `this`: a part of it by its declaration alone.
-      if (!partGiven(Method->getFunctionObjectParameterType(), {}, Seen,
-                     [&](CProofs &Seen) {
-                       return partOwnStorage(Made.Operands[0]) ||
-                              Part(Made.Operands[0],
-                                   partResultKind(Callee, std::nullopt),
-                                   Name && !Name->empty(),
-                                   Method->isExplicitObjectMemberFunction() &&
-                                       Method->getParamDecl(0)
-                                           ->getType()
-                                           ->isPointerType(),
-                                   Seen);
-                     }))
+      if (!partGiven(Method->getFunctionObjectParameterType(), {}, [&] {
+            return partOwnStorage(Made.Operands[0]) ||
+                   Part(
+                       Made.Operands[0], partResultKind(Callee, std::nullopt),
+                       Name && !Name->empty(),
+                       Method->isExplicitObjectMemberFunction() &&
+                           Method->getParamDecl(0)->getType()->isPointerType());
+          }))
         return false;
     }
     for (unsigned iParameter = 0; iParameter < Callee->getNumParams();
@@ -19047,13 +19301,13 @@ bool CVerification::partCall(const CInstruction &Made, const COperand &Operand,
           Callee->getReturnType()->isRecordType() &&
           (Given.Kind == EOperand::Object || Given.Kind == EOperand::Place ||
            Given.Kind == EOperand::Address) &&
-          partClosure(Given.Id, Seen))
+          partClosure(Given.Id))
         continue;
       const QualType Type = Callee->getParamDecl(iParameter)->getType();
-      if (!partGiven(Type, Callee->getReturnType(), Seen, [&](CProofs &Seen) {
+      if (!partGiven(Type, Callee->getReturnType(), [&] {
             return Part(Made.Operands[iParameter + Offset],
                         partResultKind(Callee, iParameter), false,
-                        Type->isPointerType(), Seen);
+                        Type->isPointerType());
           }))
         return false;
     }
@@ -19077,7 +19331,7 @@ bool CVerification::partCall(const CInstruction &Made, const COperand &Operand,
   if ((Method->getOverloadedOperator() == OO_Star ||
        Method->getOverloadedOperator() == OO_Arrow) &&
       Method->getNumParams() == 0 && !bPointerObject && isIteratorType(Owner))
-    return partHandle(Made.Operands[0], Seen);
+    return partHandle(Made.Operands[0]);
   // A recognised accessor of a declared owner that is a part (as
   // ownerAccessorGivesElement): by its declared result, not C
   // variadic, not virtual unless final, given nothing that can give an
@@ -19121,26 +19375,24 @@ bool CVerification::partCall(const CInstruction &Made, const COperand &Operand,
     if (canGiveBack(Parameter, Own, Referent))
       return false;
   }
-  return partHolding(Seen, [&](CProofs &Seen) {
-    return partProven(Made.Operands[0], Seen);
-  });
+  return partHolding([&] { return partProven(Made.Operands[0]); });
 }
 
-bool CVerification::partHandle(const COperand &Operand, CProofs &Seen,
-                               const CInstruction *Via) {
+bool CVerification::partHandleAnswer(CEntered, const COperand &Operand,
+                                     const CInstruction *Via) {
   storesByPlace();
   if (Operand.Kind == EOperand::Register) {
     // A call that gives a part; a recognised move of a handle is it.
     if (const COperand *Moved = movedArgument(Operand))
-      return partHandle(*Moved, Seen, Via);
+      return partHandle(*Moved, Via);
     const auto It = Definitions.find(Operand.Id);
     if (It == Definitions.end() || It->second.size() != 1)
       return false;
     const CInstruction &Made =
         IR.Blocks[It->second[0].first].Instructions[It->second[0].second];
     if (Made.Op == EOp::Addr || Made.Op == EOp::Deref)
-      return partHandle(Made.Target, Seen, Via);
-    return Made.Op == EOp::Call && partCall(Made, Operand, Seen);
+      return partHandle(Made.Target, Via);
+    return Made.Op == EOp::Call && partCall(Made, Operand);
   }
   // What reads it to make what is judged (a copy or a move of it) doesn't
   // change it for this.
@@ -19187,7 +19439,7 @@ bool CVerification::partHandle(const COperand &Operand, CProofs &Seen,
       !partUnchanged(Operand.Id, Maker, Via))
     return false;
   if (Maker->Op == EOp::Call)
-    return partCall(*Maker, Operand, Seen);
+    return partCall(*Maker, Operand);
   const auto *Constructor =
       dyn_cast_or_null<CXXConstructorDecl>(Maker->Declaration);
   if (!Constructor || Maker->Operands.size() != 1 ||
@@ -19199,11 +19451,7 @@ bool CVerification::partHandle(const COperand &Operand, CProofs &Seen,
       (isDeclaredOwnerType(Type, Constructor->getASTContext()) ||
        !canReferBack(Type, Constructor->getASTContext())))
     return false;
-  if (!HandleLocals.insert(Operand.Id).second)
-    return false;
-  const bool bHandle = partHandle(Maker->Operands[0], Seen, Maker);
-  HandleLocals.erase(Operand.Id);
-  return bHandle;
+  return partHandle(Maker->Operands[0], Maker);
 }
 
 bool CVerification::partParameterKept(unsigned Place) {
@@ -20755,8 +21003,8 @@ CVerification::EKeptUse CVerification::keptCopy(CKeptState &State,
   return EKeptUse::Gives;
 }
 
-bool CVerification::keptInPlaceGiven(const CInstruction &Made, unsigned k,
-                                     EKept How) const {
+bool CVerification::keptInPlaceGivenAnswer(CEntered, const CInstruction &Made,
+                                           unsigned k, EKept How) const {
   // (To a method, by its declaration.)
   if (runsInPlaceParameter(messageParameter(Made, k)))
     return true;
@@ -22612,8 +22860,9 @@ CVerification::collectionOfOnce(const COperand &Operand) {
   }
 }
 
-bool CVerification::collectionProven(const COperand &Operand, CState &S,
-                                     const CEntryOf &Expected, QualType Own) {
+bool CVerification::collectionProvenAnswer(CEntered, const COperand &Operand,
+                                           CState &S, const CEntryOf &Expected,
+                                           QualType Own) {
   // One on the same path annotated with the same member.
   if (const CCollection Collection = collectionOf(Operand))
     return verifiedEntriesOf(Collection.Declared) == Expected.Of &&
@@ -22701,8 +22950,10 @@ bool CVerification::collectionProven(const COperand &Operand, CState &S,
   return true;
 }
 
-bool CVerification::constructProven(const CInstruction &Construct, CState &S,
-                                    const CEntryOf &Expected, QualType Own) {
+bool CVerification::constructProvenAnswer(CEntered,
+                                          const CInstruction &Construct,
+                                          CState &S, const CEntryOf &Expected,
+                                          QualType Own) {
   const auto *Constructor =
       dyn_cast_or_null<CXXConstructorDecl>(Construct.Declaration);
   // Through `using Base::Base`, the base's constructor.
