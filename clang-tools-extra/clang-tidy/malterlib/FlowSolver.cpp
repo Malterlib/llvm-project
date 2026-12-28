@@ -26,11 +26,15 @@
 #include "llvm/ADT/SetVector.h"
 #include "llvm/ADT/SmallPtrSet.h"
 #include <algorithm>
+#include <array>
 #include <deque>
 #include <functional>
 #include <set>
 
 namespace clang::tidy::malterlib::flow {
+
+/// In CImpl::CutsAt, of a register.
+static constexpr unsigned RegisterBit = 1u << 31;
 
 // Values.
 
@@ -819,12 +823,14 @@ public:
   /// The target cap; with \p bCapped every place is cut, of a value stored
   /// into an OPEN cell the cap cut before. Whether it cut any.
   bool settle(CValue &Value, unsigned Register = 0, bool bCapped = false);
-  void settle(CHeldValue &Value) {
+  bool settle(CHeldValue &Value) {
     if (Value.places() <= Options.TargetCap)
-      return;
+      return false;
     CValue Settled = *Value;
-    if (settle(Settled))
-      Value = std::move(Settled);
+    if (!settle(Settled))
+      return false;
+    Value = std::move(Settled);
+    return true;
   }
   /// Whether a value made from \p From is Stale.
   bool derivedStale(llvm::ArrayRef<const CValue *> From) const;
@@ -870,8 +876,44 @@ public:
   bool refine(CState &S, unsigned Block, bool bTrue);
   bool pointerTest(unsigned Register, bool bTrue, unsigned &Pointer,
                    bool &bNonNull) const;
-  bool joinState(CState &Into, const CState &From,
-                 const llvm::BitVector *Live);
+  bool joinState(CState &Into, const CState &From, const llvm::BitVector *Live,
+                 unsigned KeptAt = ~0u);
+  /// Joins \p From into the state that is kept at the entry of \p Block, and
+  /// takes the block again when that changed it.
+  void reach(unsigned Block, const CState &From);
+  /// Cuts of \p From, about to be joined into the state at \p Block, what was
+  /// cut there before (bCutsStay). Before the join, not in it: that is where a
+  /// solve spends its time, and hardly any has something to cut.
+  void cutWhatStays(CState &From, unsigned Block);
+  /// How often the target cap cut what a cell (or, with RegisterBit, a
+  /// register) holds at the entry of a block, and the most of any.
+  llvm::DenseMap<std::pair<unsigned, unsigned>, unsigned> CutsAt;
+  unsigned nMostCuts = 0;
+  /// Whether what was cut there stays cut: the places that the next pass brings
+  /// are cut too. Only once the solve is again where it was (cameBack): from
+  /// there it would come back without end, as the cap takes the places out and
+  /// the pass brings them again. From then an entry can be cut once more, the
+  /// first time, and else only grows, so the solve ends.
+  bool bCutsStay = false;
+  /// ALL that decides how a solve goes on: the blocks to take, the states kept,
+  /// what OPEN cells hold and what objects keep, and of what is only ever added
+  /// to, how much there is. What a solve fills and doesn't read isn't in it,
+  /// nor what is worked out once from the function or from its own key. A
+  /// relation that a solve reads and fills must be added here: a solve that
+  /// ends would else be taken for one that is where it was.
+  struct CWhere {
+    std::set<unsigned> Queue;
+    std::array<size_t, 8> Added;
+    std::vector<CState> In;
+    llvm::DenseMap<unsigned, CValue> Open, KeptBy;
+  };
+  std::array<size_t, 8> added() const;
+  std::optional<CWhere> Was;
+  unsigned nWhereAsked = 0;
+  /// Whether the solve, with \p Queue to take, is where it was before: each
+  /// step follows from that alone, so it would come here again without end. A
+  /// solve that ends never is.
+  bool cameBack(const std::set<unsigned> &Queue);
   /// Of each cell (CHeldValue::join).
   CHeldValue::CLastJoins LastJoins;
   static void onlyLive(CState &S, const llvm::BitVector &Live);
@@ -3785,8 +3827,39 @@ void CFlowSolver::CImpl::onlyLive(CState &S, const llvm::BitVector &Live) {
   });
 }
 
+void CFlowSolver::CImpl::cutWhatStays(CState &From, unsigned Block) {
+  for (const auto &[Cell, Has] : *In[Block].Cells) {
+    if (!CutsAt.contains({Block, Cell}))
+      continue;
+    const auto It = From.Cells->find(Cell);
+    const CHeldValue Held =
+        It == From.Cells->end() ? initialHeld(Cell) : It->second;
+    if (!Held.places())
+      continue;
+    CValue Cut = *Held;
+    settle(Cut, 0, true);
+    From.Cells.change()[Cell] = std::move(Cut);
+  }
+  for (auto &[Register, Value] : From.Registers)
+    if (CutsAt.contains({Block, Register | RegisterBit}))
+      settle(Value, Register, true);
+}
+
+void CFlowSolver::CImpl::reach(unsigned Block, const CState &From) {
+  bool bChanged;
+  if (bCutsStay) {
+    CState Cut = From;
+    cutWhatStays(Cut, Block);
+    bChanged = joinState(In[Block], Cut, &LiveIn[Block], Block);
+  } else
+    bChanged = joinState(In[Block], From, &LiveIn[Block], Block);
+  if (bChanged)
+    Work->insert(Block);
+}
+
 bool CFlowSolver::CImpl::joinState(CState &Into, const CState &From,
-                                   const llvm::BitVector *Live) {
+                                   const llvm::BitVector *Live,
+                                   unsigned KeptAt) {
   if (!From.bReached)
     return false;
   if (!Into.bReached) {
@@ -3857,9 +3930,12 @@ bool CFlowSolver::CImpl::joinState(CState &Into, const CState &From,
   if (bChanged) {
     if (bPastCap)
       for (auto &[Cell, Value] : Into.Cells.change())
-        settle(Value);
+        if (settle(Value) && KeptAt != ~0u)
+          nMostCuts = std::max(nMostCuts, ++CutsAt[{KeptAt, Cell}]);
     for (auto &[Register, Value] : Into.Registers)
-      settle(Value, Register);
+      if (settle(Value, Register) && KeptAt != ~0u)
+        nMostCuts =
+            std::max(nMostCuts, ++CutsAt[{KeptAt, Register | RegisterBit}]);
   }
   return bChanged;
 }
@@ -4074,8 +4150,7 @@ void CFlowSolver::CImpl::leaveBy(unsigned Way, const CState &S) {
       cellsOf(Place.Id);
   CurrentSite = FirstSite[Way] + 1;
   for (const CEdge &Edge : IR.Blocks[Way].Successors)
-    if (joinState(In[Edge.Block], S, &LiveIn[Edge.Block]))
-      Work->insert(Edge.Block);
+    reach(Edge.Block, S);
 }
 
 void CFlowSolver::CImpl::run(unsigned Block, CState S,
@@ -4171,9 +4246,8 @@ void CFlowSolver::CImpl::run(unsigned Block, CState S,
           Made.Terminator == ETerminator::Branch && iEdge < 2;
       if (!bThrown && !bRefined) {
         if (Kept[Edge.Block]) {
-          if (Work &&
-              joinState(In[Edge.Block], State, &LiveIn[Edge.Block]))
-            Work->insert(Edge.Block);
+          if (Work)
+            reach(Edge.Block, State);
         } else if (iGoesOn == ~size_t(0)) {
           iGoesOn = Chain.size();
           Chain.push_back({Edge.Block, CState()});
@@ -4200,14 +4274,57 @@ void CFlowSolver::CImpl::run(unsigned Block, CState S,
       if (!Kept[Edge.Block]) {
         onlyLive(Out, LiveIn[Edge.Block]);
         Chain.push_back({Edge.Block, std::move(Out)});
-      } else if (Work && joinState(In[Edge.Block], Out, &LiveIn[Edge.Block]))
-        Work->insert(Edge.Block);
+      } else if (Work)
+        reach(Edge.Block, Out);
     }
     if (iGoesOn != ~size_t(0)) {
       onlyLive(State, LiveIn[Chain[iGoesOn].Block]);
       Chain[iGoesOn].State = std::move(State);
     }
   }
+}
+
+std::array<size_t, 8> CFlowSolver::CImpl::added() const {
+  size_t nLoaders = 0;
+  for (const auto &[Cell, Blocks] : OpenLoaders)
+    nLoaders += Blocks.size();
+  // (InitialsPending loses only what InitialsAsked gets. KeptByParts gets
+  // something only with an entry of KeptBy. No answer is known that Functions
+  // or InitialsPending changes: they only make the comparison stricter, so that
+  // it is of all that is added to.)
+  return {Places.size(),     Functions.size(),      nLoaders,
+          CappedOpen.size(), StoredInMemory.size(), InitialsAsked.size(),
+          Left.size(),       InitialsPending.size()};
+}
+
+bool CFlowSolver::CImpl::cameBack(const std::set<unsigned> &Queue) {
+  auto SameEntries = [](const auto &A, const auto &B, auto Same) {
+    return A.size() == B.size() && llvm::all_of(A, [&](const auto &Each) {
+             const auto It = B.find(Each.first);
+             return It != B.end() && Same(Each.second, It->second);
+           });
+  };
+  auto SameValue = [](const CValue &A, const CValue &B) { return A == B; };
+  auto SameHeld = [](const CHeldValue &A, const CHeldValue &B) {
+    return A.sameAs(B) || *A == *B;
+  };
+  auto SameState = [&](const CState &A, const CState &B) {
+    return A.bReached == B.bReached && A.bSuspended == B.bSuspended &&
+           A.Given == B.Given &&
+           (A.Cells.sameAs(B.Cells) ||
+            SameEntries(*A.Cells, *B.Cells, SameHeld)) &&
+           SameEntries(A.Registers, B.Registers, SameValue);
+  };
+  if (Was && Was->Queue == Queue && Was->Added == added() &&
+      llvm::equal(Was->In, In, SameState) &&
+      SameEntries(Was->Open, Open, SameValue) &&
+      SameEntries(Was->KeptBy, KeptBy, SameValue))
+    return true;
+  // (Compared with where it was at the last power of two: however long the
+  // round is that it goes, one of them is on it and as long ago.)
+  if (llvm::isPowerOf2_32(++nWhereAsked))
+    Was = CWhere{Queue, added(), In, Open, KeptBy};
+  return false;
 }
 
 bool CFlowSolver::CImpl::solve() {
@@ -4236,6 +4353,14 @@ bool CFlowSolver::CImpl::solve() {
   std::set<unsigned> Queue{IR.Entry};
   Work = &Queue;
   while (!Queue.empty()) {
+    // (Asked only once one entry was cut often, which every solve without end
+    // comes to: few that end do. How often tells nothing more: in one that ends
+    // it can be as often as pointers are handed on, 137 times in a ring of
+    // 200.)
+    if (nMostCuts > 32 && !bCutsStay && cameBack(Queue)) {
+      bCutsStay = true;
+      Was.reset();
+    }
     const unsigned Block = *Queue.begin();
     Queue.erase(Queue.begin());
     if (!In[Block].bReached)
@@ -4247,6 +4372,7 @@ bool CFlowSolver::CImpl::solve() {
       return false;
   }
   Work = nullptr;
+  Was.reset();
   Stats.Roots = 1;
   Stats.Blocks = nBlocks;
   for (unsigned Block = 0; Block < nBlocks; ++Block) {
