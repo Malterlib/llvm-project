@@ -1558,33 +1558,6 @@ void runOriginFlow(const FunctionDecl *Function, const LambdaExpr *Lambda,
             Resumed.insert(InsideOf(Effect.Operand).Statements.begin(),
                            InsideOf(Effect.Operand).Statements.end());
       }
-      // Nor, of the `co_await` or the `co_yield` it is, or is a part of,
-      // the operands of what that is in that are sequenced after it
-      // (COperandEffect::Sequence), which the CFG can have before it: the
-      // left of an assignment, also a compound one, after its right,
-      // `fg_WorkerThreadLocal().m_nBytes += co_await fg_ReadChunk();`.
-      const Stmt *Await = S;
-      for (int Depth = 0;
-           Await && !isa<CoroutineSuspendExpr>(Await) && Depth < 16; ++Depth) {
-        const auto Parents = Context.getParents(*Await);
-        Await = Parents.empty() ? nullptr : Parents[0].get<Stmt>();
-      }
-      for (const Stmt *Inner = isa_and_nonnull<CoroutineSuspendExpr>(Await)
-                                   ? Await
-                                   : nullptr;
-           Inner;) {
-        const llvm::ArrayRef<CEffectIndex::CUse> Uses = Index.usesOf(Inner);
-        if (Uses.size() != 1 || !isa<Expr>(Uses.front().Parent))
-          break;
-        const Stmt *Outer = Uses.front().Parent;
-        const unsigned Own = Uses.front().Effect->Sequence;
-        for (const COperandEffect &Effect : Index.effectsOf(Outer)->Operands)
-          if (Effect.Operand && Effect.Operand != Inner &&
-              Effect.Sequence > Own && Effect.Use != EUse::Unevaluated)
-            Resumed.insert(InsideOf(Effect.Operand).Statements.begin(),
-                           InsideOf(Effect.Operand).Statements.end());
-        Inner = Outer;
-      }
       for (auto &[Evaluated, Value] : State.Values)
         if (!Resumed.contains(Evaluated))
           for (COrigins &Origins : Value.Levels)

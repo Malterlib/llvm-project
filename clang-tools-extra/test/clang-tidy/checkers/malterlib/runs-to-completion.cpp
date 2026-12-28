@@ -633,6 +633,15 @@ DMibRunsToCompletionEntry TCFuture<int> fg_AssignmentOrder()
 	co_return 0;
 }
 
+// The same of a compound one.
+DMibRunsToCompletionEntry TCFuture<int> fg_CompoundAssignmentOrder()
+{
+	int Values[1] = {};
+	Values[co_await fg_ForwardContext()] += co_await fg_Work(0);
+// CHECK-MESSAGES: :[[@LINE-1]]:42: warning: 'fg_CompoundAssignmentOrder' begins to run to completion, but suspends here before it switches to a concurrent actor on every path; {{.*}}
+	co_return 0;
+}
+
 DMibRunsToCompletionEntry TCFuture<int> fg_JumpsPast(bool _bSkip)
 {
 	if (_bSkip)
@@ -968,6 +977,43 @@ DMibRunsToCompletionEntry TCFuture<int> fg_AssignedEntry()
 	int Result;
 	Result = co_await fg_FirstEntry();
 	co_return Result;
+}
+
+// Also a compound one, built in or a class's; not where the operator is called
+// by its name, which has the object first.
+struct CSum
+{
+	int m_Value = 0;
+	CSum &operator += (int _Value);
+};
+CSum &fg_Sum(int _Value);
+
+DMibRunsToCompletionEntry TCFuture<int> fg_CompoundAssignedEntry()
+{
+	int Result = 0;
+	Result += co_await fg_FirstEntry();
+	co_return Result;
+}
+
+DMibRunsToCompletionEntry TCFuture<int> fg_CompoundAssignedSwitch()
+{
+	int Values[1] = {};
+	Values[co_await fg_Work(0)] |= (co_await fg_ContinueRunningOnActor(fg_ConcurrentActor()), 1);
+	co_return Values[0];
+}
+
+DMibRunsToCompletionEntry TCFuture<int> fg_CompoundAssignedClass()
+{
+	CSum Sum;
+	Sum += co_await fg_FirstEntry();
+	co_return Sum.m_Value;
+}
+
+DMibRunsToCompletionEntry TCFuture<int> fg_CompoundAssignedByName()
+{
+	fg_Sum(co_await fg_Work(0)).operator += (co_await fg_FirstEntry());
+// CHECK-MESSAGES: :[[@LINE-1]]:9: warning: 'fg_CompoundAssignedByName' begins to run to completion, but suspends here before it switches to a concurrent actor on every path; {{.*}}
+	co_return 0;
 }
 
 // Before an entry switches, it runs on the actor of its caller: what it

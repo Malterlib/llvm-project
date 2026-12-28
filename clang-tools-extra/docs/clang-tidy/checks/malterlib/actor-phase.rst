@@ -694,7 +694,16 @@ and implicit no-op conversions are looked through on the way into a proof:
   function whose ``this`` is that path), and the result of a call of a
   function annotated alike (a member function called on that path);
 - a tracked local each of whose reaching values is proven (a local assigned
-  inside a lambda that isn't called where it is written is untracked), and a
+  inside a lambda that isn't called where it is written is untracked; what
+  reaches a read in the same expression is told by the order C++17 gives the
+  operands: the right side of an assignment, also a compound one, before the
+  left, ``Values[fg_Read(p)] += bLocal ? (p = &Local, 1) : 2`` reads what the
+  right side gave; an object, what is called and the left of ``<<``, ``>>``,
+  ``[]``, ``.*``, ``->*`` and a comma before what follows; braces in order; a
+  placement argument before the initializer; operands in no order, the arguments
+  of a call or an atomic builtin, also an explicit object, which clang for Windows
+  runs after them, a placement argument and the size of an array,
+  the captures of a lambda, may each run before the other), and a
   by-copy capture or by-copy init capture of a lambda that isn't ``mutable``, of
   what was proven where the lambda is made; a read of a local captured by
   reference by a lambda that is a part of the body (kept in a local that is only

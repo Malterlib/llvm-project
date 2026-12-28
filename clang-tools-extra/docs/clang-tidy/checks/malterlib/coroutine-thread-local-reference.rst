@@ -129,7 +129,9 @@ a member function called with what suspends, ``fg_Data().f_Add(co_await
 f_Other())``, the pointer of a subscript before its index,
 ``t_Values[co_await f_Index()]``, and an argument before or after another
 that suspends, ``fg_Read(co_await f_Other(), &t_Value)``, which can be
-evaluated before it in either order, also a use in such an argument,
+evaluated before it in either order, one of which is an explicit object,
+``Data.f_Add(co_await f_Other())`` of ``void f_Add(this CData &, int)`` (clang
+for Windows runs what names it after the others), also a use in such an argument,
 ``fg_Add(*pValue, co_await f_Other())``, but not one of what the argument
 itself gives a value first on each way to where it reads it, in an operand
 evaluated before, a condition or the left of a comma, ``fg_Add((pData =
@@ -140,6 +142,7 @@ the captures of a lambda,
 whose order isn't told, also what a default argument gives, each use of it
 apart,
 which is evaluated where it is used; not the left side of an assignment,
+also a compound one, ``t_Values[0] += co_await f_Other()``,
 which is evaluated after its right side, nor a value of a conditional, each
 of which is followed on its own path. A value given to what either of
 several pointers can be, ``*(bFirst ? &pFirst : &pSecond) = ...``, may be

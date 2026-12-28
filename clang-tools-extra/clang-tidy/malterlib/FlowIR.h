@@ -717,6 +717,9 @@ struct CFunctionIR {
   /// made), and whether it holds places.
   std::vector<const Stmt *> RegisterSources{nullptr};
   std::vector<bool> RegisterPlaces{false};
+  /// Of the groups of unsequenced operands (CInstruction::Unsequenced) that
+  /// are what a closure is made with, that closure's expression.
+  llvm::DenseMap<unsigned, const Stmt *> CaptureGroups;
   /// The lambdas that leave, made in it, which are roots of their own.
   std::vector<const LambdaExpr *> Leaving;
   /// The call operators of the closures lowered here as what a function they

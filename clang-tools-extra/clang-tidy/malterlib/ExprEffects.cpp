@@ -1208,6 +1208,23 @@ static const FunctionDecl *resolvedCallee(const CallExpr *E) {
   return functionInitializedFor(E->getCallee());
 }
 
+/// Whether the explicit object parameter \p Parameter, given \p Object, refers
+/// to the object the call names itself. It doesn't where it is made from that
+/// object, a copy, a conversion or a temporary: that is a parameter's
+/// initialization, which has no order with those of the others ([expr.call]).
+static bool bindsNamedObject(const Expr *Object, const ParmVarDecl *Parameter) {
+  if (!Parameter || !Parameter->getType()->isReferenceType())
+    return false;
+  while (const auto *Cast = dyn_cast<ImplicitCastExpr>(Object)) {
+    if (Cast->getCastKind() != CK_NoOp &&
+        Cast->getCastKind() != CK_DerivedToBase &&
+        Cast->getCastKind() != CK_UncheckedDerivedToBase)
+      return false;
+    Object = Cast->getSubExpr();
+  }
+  return Object->isGLValue() && !isa<MaterializeTemporaryExpr>(Object);
+}
+
 /// Each argument of \p E from \p FirstArgument on, given to the parameter of
 /// its callee it initializes; \p Object, when the callee has an explicit
 /// object parameter, is the object it is called on as well. Of a builtin that
@@ -1250,22 +1267,31 @@ void CEffectsBuilder::call(const CallExpr *E, unsigned FirstArgument,
   for (unsigned iArgument = FirstArgument; iArgument < E->getNumArgs();
        ++iArgument) {
     const Expr *Argument = E->getArg(iArgument);
-    const unsigned Sequence =
-        Operator ? operatorSequence(Operator->getOperator(), iArgument)
-                 : 1;
     if (iArgument < Shift)
       continue;
     const unsigned iParameter = iArgument - Shift;
+    const ParmVarDecl *Parameter = Callee && iParameter < Callee->getNumParams()
+                                       ? Callee->getParamDecl(iParameter)
+                                       : nullptr;
+    // An explicit object, `Data` of `Data.f_Add(1)`, is of what is called, so
+    // it is before the arguments where the parameter binds it. But clang runs
+    // it after them for Windows targets, against [expr.call]
+    // (CodeGenFunction::EmitCallArgs, from right to left), so that what it
+    // reads can come after a suspension in one: no order, until clang is
+    // mended.
+    constexpr bool bClangKeepsObjectFirst = false;
+    const unsigned Sequence =
+        Operator ? operatorSequence(Operator->getOperator(), iArgument)
+        : bClangKeepsObjectFirst && iArgument == 0 && E->usesMemberSyntax() &&
+                bindsNamedObject(Argument, Parameter)
+            ? 0
+            : 1;
     // An address taken, `std::addressof(Value)`, like `&Value` without its
     // overloads (isAddressOfCall), not a parameter given it.
     if (isAddressOfCall(E)) {
       add(Argument, EUse::AddressOf, Sequence);
       continue;
     }
-    const ParmVarDecl *Parameter =
-        Callee && iParameter < Callee->getNumParams()
-            ? Callee->getParamDecl(iParameter)
-            : nullptr;
     const CDestination Into{EDestination::Parameter, Parameter, Callee,
                             nullptr, iParameter};
     // An explicit object bound by reference is the object the member function

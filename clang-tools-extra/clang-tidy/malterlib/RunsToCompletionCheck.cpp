@@ -317,18 +317,17 @@ void RunsToCompletionCheck::checkEntry(const FunctionDecl *Function,
           If && (If->getThen() == Node.get<Stmt>() ||
                  If->getElse() == Node.get<Stmt>()))
         break;
-      // What an assignment assigns is evaluated before what it assigns to,
-      // like `Result = co_await fg_Entry()`.
+      // What an assignment assigns, also a compound one, is evaluated before
+      // what it assigns to, like `Result = co_await fg_Entry()`.
       const auto *Child = Node.get<Expr>();
       if (const auto *Assign = Parent.get<BinaryOperator>();
-          Assign && Assign->getOpcode() == BO_Assign &&
-          Assign->getRHS() == Child) {
+          Assign && Assign->isAssignmentOp() && Assign->getRHS() == Child) {
         Node = Parent;
         continue;
       }
       if (const auto *Assign = Parent.get<CXXOperatorCallExpr>();
-          Assign && Assign->getOperator() == OO_Equal &&
-          Assign->getNumArgs() == 2 && Assign->getArg(1) == Child) {
+          Assign && Assign->isAssignmentOp() && Assign->getNumArgs() == 2 &&
+          Assign->getArg(1) == Child) {
         Node = Parent;
         continue;
       }

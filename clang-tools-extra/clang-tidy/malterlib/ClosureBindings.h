@@ -281,10 +281,9 @@ private:
   /// The blocks one can have run before the start of; of each block, the first.
   llvm::BitVector Reached;
   llvm::DenseMap<unsigned, unsigned> First;
-  /// Of the groups of unsequenced operands, those one is in; the compound
-  /// assignments one is on the right side of; the closures one is in.
+  /// Of the groups of unsequenced operands, those one is in; the closures one
+  /// is in.
   llvm::DenseMap<unsigned, llvm::SmallVector<unsigned, 2>> Groups;
-  llvm::DenseSet<const Stmt *> RightOf;
   llvm::DenseSet<const LambdaExpr *> Closures;
 };
 

@@ -639,7 +639,8 @@ private:
   /// object written in one operand of an evaluation whose operands the
   /// language doesn't sequence and read or written in another operand of it
   /// (the lowering's marks, CInstruction::Unsequenced) is taken: the order
-  /// the lowering picked for them is one of several.
+  /// the lowering picked for them is one of several. What ends when one of
+  /// them throws (`unwound`) isn't read by it.
   void unsequenced();
   bool trustedHandle(unsigned Object) const;
   /// Whether \p Function belongs to \p Object's class.
@@ -1459,15 +1460,35 @@ void CCellPass::unsequenced() {
     bool bWrite;
   };
   llvm::DenseMap<unsigned, llvm::SmallVector<CAccess, 4>> Accesses;
+  // The closures made with operands in no order: each makes a member of the
+  // closure, which none of the others can name, so that no order shows in it.
+  llvm::DenseMap<const Stmt *, llvm::SmallVector<unsigned, 1>> Closures;
+  if (!IR.CaptureGroups.empty())
+    for (const CBlock &Block : IR.Blocks)
+      for (const CInstruction &Made : Block.Instructions)
+        if (Made.Op == EOp::MkClosure)
+          llvm::append_range(Closures[Made.Source], mentioned(Made.Target));
+  auto OwnMember = [&](unsigned Object, unsigned Group) {
+    const auto Of = IR.CaptureGroups.find(Group);
+    if (Of == IR.CaptureGroups.end())
+      return false;
+    const auto Closure = Closures.find(Of->second);
+    return Closure != Closures.end() &&
+           llvm::is_contained(Closure->second, Object);
+  };
   for (unsigned Block = 0; Block < IR.Blocks.size(); ++Block)
     for (unsigned Index = 0; Index < IR.Blocks[Block].Instructions.size();
          ++Index) {
       const CInstruction &Made = IR.Blocks[Block].Instructions[Index];
-      if (Made.Unsequenced.empty())
+      if (Made.Unsequenced.empty() || Made.Op == EOp::Unwound)
         continue;
       const bool bWrites = Made.Op == EOp::Store || Made.Op == EOp::Construct;
       llvm::SmallVector<unsigned, 4> Written;
       for (const unsigned Object : mentioned(Made.Target)) {
+        if (llvm::all_of(Made.Unsequenced, [&](const auto &Mark) {
+              return OwnMember(Object, Mark.first);
+            }))
+          continue;
         Accesses[Object].push_back({Block, Index, bWrites});
         Written.push_back(Object);
       }
@@ -1476,28 +1497,31 @@ void CCellPass::unsequenced() {
           if (!llvm::is_contained(Written, Object))
             Accesses[Object].push_back({Block, Index, false});
     }
-  auto Siblings = [&](const CInstruction &A, const CInstruction &B) {
-    for (const auto &[Group, Operand] : A.Unsequenced)
-      for (const auto &[Other, OtherOperand] : B.Unsequenced)
-        if (Group == Other && Operand != OtherOperand)
-          return true;
-    return false;
-  };
-  for (const auto &[Object, Each] : Accesses)
-    for (const CAccess &Write : Each) {
-      if (!Write.bWrite)
-        continue;
-      const CInstruction &Written =
-          IR.Blocks[Write.Block].Instructions[Write.Index];
-      if (llvm::any_of(Each, [&](const CAccess &Other) {
-            return (Other.Block != Write.Block || Other.Index != Write.Index) &&
-                   Siblings(Written,
-                            IR.Blocks[Other.Block].Instructions[Other.Index]);
-          })) {
-        take(Object, "28 unsequenced operands", Write.Block, Write.Index);
-        break;
-      }
-    }
+  for (const auto &Used : Accesses) {
+    const unsigned Object = Used.first;
+    const llvm::ArrayRef<CAccess> Each = Used.second;
+    if (llvm::none_of(Each, [](const CAccess &Of) { return Of.bWrite; }))
+      continue;
+    // Of each group, an operand it is used in, and whether it is in others.
+    llvm::SmallDenseMap<unsigned, std::pair<unsigned, bool>, 4> Operands;
+    for (const CAccess &Of : Each)
+      for (const auto &[Group, Operand] :
+           IR.Blocks[Of.Block].Instructions[Of.Index].Unsequenced)
+        if (const auto [It, bNew] = Operands.try_emplace(Group, Operand, false);
+            !bNew)
+          It->second.second |= It->second.first != Operand;
+    const CAccess *const Open = llvm::find_if(Each, [&](const CAccess &Of) {
+      return Of.bWrite &&
+             llvm::any_of(
+                 IR.Blocks[Of.Block].Instructions[Of.Index].Unsequenced,
+                 [&](const auto &Mark) {
+                   return Operands.lookup(Mark.first).second &&
+                          !OwnMember(Object, Mark.first);
+                 });
+    });
+    if (Open != Each.end())
+      take(Object, "28 unsequenced operands", Open->Block, Open->Index);
+  }
 }
 
 CCellPlan CCellPass::run() {

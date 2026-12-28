@@ -4417,21 +4417,6 @@ static UsePlace usePlace(const Stmt *Use, const CParents &Parents,
     if (const auto *Subscript = dyn_cast<ArraySubscriptExpr>(Parent);
         Subscript && Node == Subscript->getBase())
       continue;
-    // The left side of an assignment, also a compound one, whose right side
-    // suspends, `_Value += co_await fg_Work()`, which is read and written
-    // after it.
-    if (const auto *Assign = dyn_cast<BinaryOperator>(Parent);
-        Assign && Assign->isAssignmentOp() && Node == Assign->getLHS() &&
-        suspendsIn(Assign->getRHS(), Context)) {
-      CalledAfter = true;
-      break;
-    }
-    if (const auto *Assign = dyn_cast<CXXOperatorCallExpr>(Parent);
-        Assign && Assign->isAssignmentOp() && Assign->getNumArgs() == 2 &&
-        Node == Assign->getArg(0) && suspendsIn(Assign->getArg(1), Context)) {
-      CalledAfter = true;
-      break;
-    }
     // The object of a call through a pointer to a member function,
     // `(this->*fRead)(co_await fg_Work())`.
     if (const auto *Pointer = dyn_cast<BinaryOperator>(Parent);

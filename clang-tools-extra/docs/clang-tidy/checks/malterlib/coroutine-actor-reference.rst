@@ -726,8 +726,8 @@ a collection of the own actor declared to lose no entries,
 ``DMibActorEntries()``, or only in the phases the guards in scope before the call
 guard and a callback registered after them can't start, of a type whose entries stay where they are, nor in a
 discarded branch or other code that can't run, like after a ``co_return``), but not
-the left side of an assignment, which is evaluated after its right side,
-``mp_Items[0] = co_await fg_Work()``, which is the second parameter of an
+the left side of an assignment, also a compound one, which is evaluated after
+its right side, ``mp_Items[0] = co_await fg_Work()``, which is the second parameter of an
 assignment operator with an explicit object, ``operator=(this CValue &_Self,
 int const &_Value)``. A swap,
 ``fg_Swap(pEntry, pOther)``, also ``std::ranges::swap``, exchanges what the

@@ -2340,22 +2340,6 @@ static bool changedFrom(const Stmt *Each, const CBodyOrder &Order,
   return !Out.empty();
 }
 
-/// Calls \p fEach with each compound assignment around \p Each, written in the
-/// body itself, and whether it is on its right side.
-static void
-compoundAround(const Stmt *Each, ASTContext &Context,
-               llvm::function_ref<void(const CompoundAssignOperator *, bool)>
-                   fEach) {
-  while (isa_and_nonnull<Expr>(Each)) {
-    const auto Parents = parentsOf(Context, *Each);
-    const Stmt *Parent =
-        Parents.size() == 1 ? Parents[0].get<Stmt>() : nullptr;
-    if (const auto *Assign = dyn_cast_or_null<CompoundAssignOperator>(Parent))
-      fEach(Assign, Assign->getRHS() == Each);
-    Each = Parent;
-  }
-}
-
 CChangedBefore::CChangedBefore(const VarDecl *Variable,
                                const FunctionDecl *Function,
                                llvm::ArrayRef<const Stmt *> Changes,
@@ -2408,13 +2392,6 @@ CChangedBefore::CChangedBefore(const VarDecl *Variable,
               !llvm::is_contained(Operands, Operand))
             Operands.push_back(Operand);
       }
-      // (R199: the lowering still runs a compound assignment's left side first
-      // where a side has a closure or a conditional. This goes when it doesn't.)
-      compoundAround(Place, Context,
-                     [&](const CompoundAssignOperator *Assign, bool bRight) {
-                       if (bRight)
-                         RightOf.insert(Assign);
-                     });
     }
   }
   while (!Work.empty())
@@ -2474,12 +2451,7 @@ bool CChangedBefore::before(const Stmt *Use) const {
                          }))
           return true;
     }
-    bool bRightFirst = false;
-    compoundAround(Each, Context,
-                   [&](const CompoundAssignOperator *Assign, bool bRight) {
-                     bRightFirst |= !bRight && RightOf.contains(Assign);
-                   });
-    return bRightFirst;
+    return false;
   });
 }
 

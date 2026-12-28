@@ -473,6 +473,14 @@ private:
   /// Unsequenced); each group numbered once per context.
   void sequencing(unsigned Ctx, const Stmt *Source, CInstruction &Made);
   llvm::DenseMap<std::pair<unsigned, const Stmt *>, unsigned> Groups;
+  /// Of the expression that \p Use is of, which operand it is, when the
+  /// language leaves its order to another of them open; -1 of one that is
+  /// sequenced against all others.
+  int unsequencedOperand(const CEffectIndex::CUse &Use);
+  /// The expressions asked of, and of each its operands in no order with
+  /// another, with their index in the effect table.
+  llvm::DenseSet<const Stmt *> OrdersTold;
+  llvm::DenseMap<std::pair<const Stmt *, const Stmt *>, unsigned> OpenOperands;
   unsigned emitResult(EOp Op, unsigned Ctx, const Stmt *Source, bool bPlaces,
                       COperand Target, llvm::ArrayRef<COperand> Operands,
                       const Decl *Declaration = nullptr, uint8_t Kind = 0);
@@ -507,11 +515,18 @@ private:
   llvm::ArrayRef<const Stmt *> triesOf(const Stmt *S) const;
   mutable std::deque<llvm::SmallVector<const Stmt *, 2>> TriesAround;
   mutable llvm::DenseMap<const Stmt *, unsigned> TriesAroundOf;
-  /// Of a statement in a context, the next above it, up its uses, that is an operand
-  /// in no order with others, or the last (sequencing). Until something is indexed.
-  llvm::DenseMap<std::pair<unsigned, const Stmt *>,
-                 std::pair<unsigned, const Stmt *>>
-      UsesAbove;
+  /// Of a statement in a context, itself or the next above it, up its uses,
+  /// that is an operand in no order with others: that mark (CInstruction::
+  /// Unsequenced), and the expression it is an operand of, from which it goes
+  /// on; Group 0 where there is none, with the last (sequencing). Until
+  /// something is indexed.
+  struct CAbove {
+    unsigned In = 0;
+    const Stmt *At = nullptr;
+    unsigned Group = 0;
+    unsigned Operand = 0;
+  };
+  llvm::DenseMap<std::pair<unsigned, const Stmt *>, CAbove> Above;
   CRoute routeOf(unsigned Ctx, const Stmt *Source,
                  const Stmt *Past = nullptr) const;
   SourceLocation anchorOf(unsigned Ctx, const Stmt *S) const;
@@ -1065,7 +1080,7 @@ unsigned CLowering::context(EContext Kind, const Stmt *Anchor,
 
 void CLowering::index(unsigned Ctx, const Stmt *Subtree) {
   // (What is above a statement can be told now where it wasn't.)
-  UsesAbove.clear();
+  Above.clear();
   if (!Subtree)
     return;
   const CEffectIndex *Index = nullptr;
@@ -1184,100 +1199,69 @@ static const ValueDecl *constantMemberPointerField(const Expr *Pointer,
                                                                : nullptr;
 }
 
-/// Of \p Parent, an evaluation of operands the language doesn't sequence
-/// (C++17), the operand \p Child is: its index, or -1 when \p Child is
-/// sequenced against the other operands (a callee, an object a member
-/// function is called on, a sequenced operator's operand, braces).
-static int unsequencedOperand(const Stmt *Parent, const Stmt *Child) {
-  auto IndexIn = [&](llvm::ArrayRef<const Expr *> Operands) {
-    for (unsigned i = 0; i < Operands.size(); ++i)
-      if (Operands[i] == Child)
-        return static_cast<int>(i);
+int CLowering::unsequencedOperand(const CEffectIndex::CUse &Use) {
+  if (!isa<Expr, AsmStmt>(Use.Parent) || Use.Effect->Use == EUse::Unevaluated ||
+      Use.Effect->Use == EUse::Callee)
     return -1;
-  };
-  if (const auto *Operator = dyn_cast<CXXOperatorCallExpr>(Parent)) {
-    // Operator notation follows the built-in operator's sequencing.
-    switch (Operator->getOperator()) {
-    case OO_Equal:
-    case OO_PlusEqual:
-    case OO_MinusEqual:
-    case OO_StarEqual:
-    case OO_SlashEqual:
-    case OO_PercentEqual:
-    case OO_CaretEqual:
-    case OO_AmpEqual:
-    case OO_PipeEqual:
-    case OO_LessLessEqual:
-    case OO_GreaterGreaterEqual:
-    case OO_LessLess:
-    case OO_GreaterGreater:
-    case OO_AmpAmp:
-    case OO_PipePipe:
-    case OO_Comma:
-    case OO_ArrowStar:
-      return -1;
-    // The object called or indexed is sequenced before the arguments, which
-    // aren't among themselves, a subscript's either ([expr.sub] of C++23).
-    case OO_Subscript:
-    case OO_Call: {
-      llvm::SmallVector<const Expr *, 4> Arguments;
-      for (unsigned i = 1; i < Operator->getNumArgs(); ++i)
-        Arguments.push_back(Operator->getArg(i));
-      return IndexIn(Arguments);
-    }
-    default:
-      break;
-    }
+  // The effect table alone says the order of every kind of expression
+  // (COperandEffect::Sequence). All of its operands are told at once: each
+  // element of a long list is asked of.
+  if (OrdersTold.insert(Use.Parent).second) {
+    const llvm::ArrayRef<COperandEffect> Operands =
+        effectsOf(Use.Parent, Context).Operands;
+    // (What is called names the object it is called on: one evaluation.)
+    const auto Counts = [](const COperandEffect &Each) {
+      return Each.Operand && Each.Use != EUse::Unevaluated &&
+             Each.Use != EUse::Callee;
+    };
+    // Of each place in the order, an operand there, and whether others are.
+    llvm::SmallDenseMap<unsigned, std::pair<const Stmt *, bool>, 4> Places;
+    // (Of what a condition decides, the values are each on a way of its own.)
+    if (llvm::none_of(Operands, [](const COperandEffect &Each) {
+          return Each.Use == EUse::Condition;
+        }))
+      for (const COperandEffect &Each : Operands)
+        if (Counts(Each)) {
+          const auto [It, bNew] =
+              Places.try_emplace(Each.Sequence, Each.Operand, false);
+          It->second.second |= !bNew && It->second.first != Each.Operand;
+        }
+    for (unsigned i = 0; i < Operands.size(); ++i)
+      if (Counts(Operands[i]) && Places.lookup(Operands[i].Sequence).second)
+        OpenOperands.try_emplace({Use.Parent, Operands[i].Operand}, i);
   }
-  if (const auto *Call = dyn_cast<CallExpr>(Parent))
-    return IndexIn(llvm::ArrayRef<const Expr *>(Call->getArgs(),
-                                                Call->getNumArgs()));
-  if (const auto *Construct = dyn_cast<CXXConstructExpr>(Parent)) {
-    if (Construct->isListInitialization())
-      return -1;
-    return IndexIn(llvm::ArrayRef<const Expr *>(Construct->getArgs(),
-                                                Construct->getNumArgs()));
-  }
-  if (const auto *New = dyn_cast<CXXNewExpr>(Parent)) {
-    llvm::SmallVector<const Expr *, 4> Operands(New->placement_arguments());
-    if (New->hasInitializer())
-      Operands.push_back(New->getInitializer());
-    return IndexIn(Operands);
-  }
-  if (const auto *Binary = dyn_cast<BinaryOperator>(Parent)) {
-    if (Binary->isLogicalOp() || Binary->isCommaOp() ||
-        Binary->isAssignmentOp() || Binary->isShiftOp() ||
-        Binary->isPtrMemOp())
-      return -1;
-    return Child == Binary->getLHS() ? 0 : Child == Binary->getRHS() ? 1 : -1;
-  }
-  return -1;
+  const auto Open = OpenOperands.find({Use.Parent, Use.Effect->Operand});
+  return Open == OpenOperands.end() ? -1 : static_cast<int>(Open->second);
 }
 
 void CLowering::sequencing(unsigned Ctx, const Stmt *Source,
                            CInstruction &Made) {
   // Up the uses from the instruction's statement, through the contexts it is
-  // evaluated in (an inlined lambda's call, a splice's use).
-  // (Those that say nothing are gone past once: each instruction of a chain of calls
-  // would go up all of it.)
+  // evaluated in (an inlined lambda's call, a splice's use), from one that is
+  // of an operand without an order to the next. (Each way between two of them
+  // is gone once: each instruction of a chain of calls would go up all of it.)
   llvm::SmallVector<std::pair<unsigned, const Stmt *>, 8> Path;
-  const auto Reached = [&](unsigned In, const Stmt *At) {
+  const auto Reached = [&](const CAbove &Next) {
     for (const auto &Each : Path)
-      UsesAbove.try_emplace(Each, std::make_pair(In, At));
+      Above.try_emplace(Each, Next);
     Path.clear();
   };
   const Stmt *At = Source;
   for (unsigned In = Ctx; At;) {
-    if (const auto Known = UsesAbove.find({In, At}); Known != UsesAbove.end()) {
-      const auto [AboveIn, Above] = Known->second;
-      Reached(AboveIn, Above);
-      In = AboveIn;
-      At = Above;
+    if (const auto Known = Above.find({In, At}); Known != Above.end()) {
+      const CAbove Next = Known->second;
+      Reached(Next);
+      In = Next.In;
+      At = Next.At;
+      if (Next.Group) {
+        Made.Unsequenced.push_back({Next.Group, Next.Operand});
+        continue;
+      }
     }
     const CEffectIndex::CUse *Use = useOf(In, At);
     if (!Use || !Use->Parent) {
       if (!In || Contexts[In].Kind == EContext::Root) {
-        Reached(In, At);
+        Reached({In, At});
         break;
       }
       Path.push_back({In, At});
@@ -1285,13 +1269,15 @@ void CLowering::sequencing(unsigned Ctx, const Stmt *Source,
       In = Contexts[In].Parent;
       continue;
     }
-    if (const int Operand = unsequencedOperand(Use->Parent, At); Operand >= 0) {
-      Reached(In, At);
+    Path.push_back({In, At});
+    if (const int Operand = unsequencedOperand(*Use); Operand >= 0) {
       const auto [It, bNew] = Groups.try_emplace(
           {In, Use->Parent}, static_cast<unsigned>(Groups.size() + 1));
+      if (bNew && isa<LambdaExpr>(Use->Parent))
+        IR.CaptureGroups[It->second] = Use->Parent;
       Made.Unsequenced.push_back({It->second, static_cast<unsigned>(Operand)});
-    } else
-      Path.push_back({In, At});
+      Reached({In, Use->Parent, It->second, static_cast<unsigned>(Operand)});
+    }
     At = Use->Parent;
   }
 }
@@ -1344,18 +1330,14 @@ void CLowering::jump(unsigned To) {
 std::vector<CFGElement> CLowering::languageOrder(const CFGBlock &Block) const {
   std::vector<CFGElement> Elements(Block.begin(), Block.end());
   CElementsOf At;
-  // The operands the language orders otherwise than the CFG: of a built-in
-  // compound assignment, the right first (N17); of a lambda, its captures
+  // The operands ordered otherwise than by the CFG: of a lambda, its captures
   // in the closure's member order.
   for (unsigned iElement = 0; iElement < Elements.size(); ++iElement) {
     const auto Statement = Elements[iElement].getAs<CFGStmt>();
     if (!Statement)
       continue;
     llvm::SmallVector<const Stmt *, 4> Order;
-    if (const auto *Assign =
-            dyn_cast<CompoundAssignOperator>(Statement->getStmt()))
-      Order = {Assign->getRHS(), Assign->getLHS()};
-    else if (const auto *Lambda = dyn_cast<LambdaExpr>(Statement->getStmt()))
+    if (const auto *Lambda = dyn_cast<LambdaExpr>(Statement->getStmt()))
       for (const Expr *Init : Lambda->capture_inits())
         if (Init)
           Order.push_back(Init);
