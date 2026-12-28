@@ -326,11 +326,54 @@ public:
   /// up to PartDepth steps in, no pointer or reference on the way.
   llvm::DenseMap<unsigned, llvm::SmallVector<unsigned, 1>> KeptByParts;
   static constexpr unsigned PartDepth = 8;
+
+  /// What the solve reads that it fills itself and that isn't in the states:
+  /// what an object keeps (KeptBy with KeptByParts, also that it keeps nothing
+  /// yet), a member of StoredInMemory, and an OPEN cell of a local that is
+  /// given with what it holds (carried). All of it only grows, and no block is
+  /// taken again for it (of an OPEN cell that is loaded they are, OpenLoaders):
+  /// what a block makes of it depends on how often it is taken. So where any of
+  /// it grew after it was read, a solve that takes blocks less often than
+  /// bPlain can give something else.
+  enum class ERead : uint8_t { Kept, StoredInMemory, OpenGiven };
+  llvm::DenseSet<std::pair<unsigned, const void *>> WasRead;
+  bool bGrewAfterRead = false;
+  static std::pair<unsigned, const void *> readKey(ERead Read, unsigned Id,
+                                                   const Decl *Member) {
+    return {Id * 4 + static_cast<unsigned>(Read), Member};
+  }
+  void isRead(ERead Read, unsigned Id, const Decl *Member = nullptr) {
+    if (!bPlain && Work)
+      WasRead.insert(readKey(Read, Id, Member));
+  }
+  void hasGrown(ERead Read, unsigned Id, const Decl *Member = nullptr) {
+    if (!bPlain && Work && !bGrewAfterRead)
+      bGrewAfterRead = WasRead.contains(readKey(Read, Id, Member));
+  }
+  /// Whether each local that has ended stays in the states (endedDropped): the
+  /// second solve of a root whose first can't be relied on (solve).
+  bool bPlain = false;
+  /// Whether an entry was dropped that is there with bPlain.
+  bool bAnyDropped = false;
+
+  /// What the object \p Id keeps, null when nothing: THE way the solve reads
+  /// KeptBy.
+  const CValue *keptIn(unsigned Id) {
+    isRead(ERead::Kept, Id);
+    const auto Found = KeptBy.find(Id);
+    return Found == KeptBy.end() ? nullptr : &Found->second;
+  }
+  /// Adds \p Value to what the object \p Id keeps.
+  void keep(unsigned Id, const CValue &Value) {
+    if (keptOf(Id).join(Value))
+      hasGrown(ERead::Kept, Id);
+  }
   /// The entry of KeptBy of the object \p Id, for something it keeps to be
-  /// added.
+  /// added (keep).
   CValue &keptOf(unsigned Id) {
     const auto [It, bNew] = KeptBy.try_emplace(Id);
     if (bNew) {
+      hasGrown(ERead::Kept, Id);
       // (Up to a root: another one can have a higher number.)
       int At = static_cast<int>(Id);
       for (unsigned nSteps = 0; nSteps < PartDepth; ++nSteps) {
@@ -341,6 +384,7 @@ public:
         if (At < 0)
           break;
         KeptByParts[static_cast<unsigned>(At)].push_back(Id);
+        hasGrown(ERead::Kept, static_cast<unsigned>(At));
       }
     }
     return It->second;
@@ -348,19 +392,22 @@ public:
   /// The members stored into in objects that have no cells: what such an object
   /// holds, KeptBy doesn't tell.
   llvm::DenseSet<const Decl *> StoredInMemory;
+  bool storedInMemory(const FieldDecl *Field) {
+    isRead(ERead::StoredInMemory, 0, Field);
+    return StoredInMemory.contains(Field);
+  }
   /// Of a copy or move the compiler makes from \p From into \p Into: what
   /// the copied object designates (KeptBy of it and what holds it).
   void copyKeptBy(const CValue &Into, const CValue &From) {
-    if (!IR.bLentByDeclaration || KeptBy.empty())
+    if (!IR.bLentByDeclaration)
       return;
     CValue Kept;
     for (const CTarget Target : From.Targets)
       if (Target.kind() == ETarget::Place)
         for (int At = static_cast<int>(Target.id()); At >= 0;
              At = Places[static_cast<unsigned>(At)].Parent)
-          if (const auto Found = KeptBy.find(static_cast<unsigned>(At));
-              Found != KeptBy.end())
-            Kept.join(Found->second);
+          if (const CValue *Found = keptIn(static_cast<unsigned>(At)))
+            Kept.join(*Found);
     // (And what a part of it designates, by the same part of the copy.)
     llvm::SmallVector<std::pair<llvm::SmallVector<CStep, 2>, CValue>, 2> Parts;
     for (const CTarget Target : From.Targets)
@@ -372,7 +419,7 @@ public:
             for (unsigned At = Id; At != Target.id();
                  At = static_cast<unsigned>(Places[At].Parent))
               Steps.push_back(Places[At].Place.Path.back());
-            Parts.push_back({std::move(Steps), KeptBy.find(Id)->second});
+            Parts.push_back({std::move(Steps), *keptIn(Id)});
           }
     for (const auto &[Steps, Designated] : Parts)
       for (const CTarget Target : Into.Targets)
@@ -380,12 +427,12 @@ public:
           unsigned Part = Target.id();
           for (const CStep &Step : llvm::reverse(Steps))
             Part = stepPlace(Part, Step);
-          keptOf(Part).join(Designated);
+          keep(Part, Designated);
         }
     if (!Kept.Targets.empty())
       for (const CTarget Target : Into.Targets)
         if (Target.kind() == ETarget::Place)
-          keptOf(Target.id()).join(Kept);
+          keep(Target.id(), Kept);
   }
   bool bReplaying = false;
   unsigned CurrentSite = 0;
@@ -565,8 +612,9 @@ public:
     bool bFollowed = true;
     auto Gather = [&](unsigned Object, const CXXRecordDecl *Class,
                       auto &&Self) -> void {
-      if (const auto Found = KeptBy.find(Object); Found != KeptBy.end())
-        Held.join(Found->second);
+      const CValue *Kept = keptIn(Object);
+      if (Kept)
+        Held.join(*Kept);
       if (!Class || !Class->hasDefinition())
         return;
       for (const FieldDecl *Field : Class->fields()) {
@@ -584,8 +632,8 @@ public:
           // (What a member in a cell holds, where anything is told of it; of an
           // object without cells, as of a class with a written destructor or
           // copy, what it was declared to keep.)
-          bFollowed &= KeptBy.contains(Object)
-                           ? inCell(Member) || !StoredInMemory.contains(Field)
+          bFollowed &= Kept
+                           ? inCell(Member) || !storedInMemory(Field)
                            : inCell(Member) &&
                                  llvm::any_of(Loaded.Targets, [](CTarget Each) {
                                    return Each.kind() != ETarget::Unknown &&
@@ -647,9 +695,8 @@ public:
         continue;
       for (int At = static_cast<int>(Target.id()); At >= 0;
            At = Places[static_cast<unsigned>(At)].Parent)
-        if (const auto Found = KeptBy.find(static_cast<unsigned>(At));
-            Found != KeptBy.end())
-          Held.join(Found->second);
+        if (const CValue *Found = keptIn(static_cast<unsigned>(At)))
+          Held.join(*Found);
     }
     for (const CTarget Target : carried(S, Argument).Targets)
       if (llvm::none_of(Argument.Targets, [&](const CTarget Each) {
@@ -744,7 +791,8 @@ public:
   static void onlyLive(CState &S, const llvm::BitVector &Live);
 
   void prepare();
-  void solve();
+  /// False when the root is to be solved again with bPlain.
+  bool solve();
   void run(unsigned Block, CState S, std::set<unsigned> *Work);
   /// Of each block, whether its entry state is kept: the entry's, and where
   /// paths meet.
@@ -1603,6 +1651,8 @@ CValue CFlowSolver::CImpl::carried(CState &S, const CValue &Value) {
     const bool bExact = isExactObject(Places[Target.id()].Object);
     for (const unsigned Cell : cellsOf(Places[Target.id()].Root).Cells) {
       const CValue &Held = bExact ? cellValue(S, Cell) : openContents(Cell);
+      if (!bExact)
+        isRead(ERead::OpenGiven, Cell);
       for (const CTarget Each : Held.Targets)
         Out.add(Each);
       Out.bStale |= Held.bStale;
@@ -2023,6 +2073,7 @@ void CFlowSolver::CImpl::storePlace(CState &S, const CValue &Destination,
     }
     if (bReplaying || !Work)
       continue;
+    hasGrown(ERead::OpenGiven, Cell);
     for (const unsigned Block : OpenLoaders.lookup(Cell))
       if (Work->insert(Block).second)
         ++Stats.OpenRequeues;
@@ -2038,7 +2089,8 @@ void CFlowSolver::CImpl::store(CState &S, const CValue &Destination,
       if (IR.bLentByDeclaration && !inCell(Target.id()))
         if (const auto &Path = Places[Target.id()].Place.Path;
             !Path.empty() && Path.back().Kind == EStep::Field)
-          StoredInMemory.insert(Path.back().Declaration);
+          if (StoredInMemory.insert(Path.back().Declaration).second)
+            hasGrown(ERead::StoredInMemory, 0, Path.back().Declaration);
       storePlace(S, Destination, Target.id(), Value, Stored);
     }
     bUnknown |= Target.kind() == ETarget::Unknown;
@@ -2127,8 +2179,10 @@ void CFlowSolver::CImpl::end(CState &S, const CValue &Ended, bool bBegins) {
           cellsOf(Target.id()).Cells.begin(), cellsOf(Target.id()).Cells.end());
       for (const unsigned Cell : Cells)
         if (const auto It = S.Cells.find(Cell);
-            It != S.Cells.end() && It->second == initial(Cell))
+            It != S.Cells.end() && It->second == initial(Cell)) {
           S.Cells.erase(It);
+          bAnyDropped |= !Places[Places[Target.id()].Root].Place.Context;
+        }
     }
 }
 
@@ -2382,7 +2436,7 @@ void CFlowSolver::CImpl::call(CState &S, const FunctionDecl *Callee,
           Kept.join(Type->isReferenceType() ? load(S, Given) : Given);
         for (const CTarget Target : Object->Targets)
           if (Target.kind() == ETarget::Place)
-            keptOf(Target.id()).join(Kept);
+            keep(Target.id(), Kept);
       }
     // A copy or move the compiler makes: what the copied object designates.
     if (Object && copiesDesignations(Callee) && Offset < Arguments.size())
@@ -2403,7 +2457,7 @@ void CFlowSolver::CImpl::call(CState &S, const FunctionDecl *Callee,
         if (resultDesignatesParameter(Callee, i))
           for (const CTarget Target : ResultObject->Targets)
             if (Target.kind() == ETarget::Place)
-              keptOf(Target.id()).join(Arguments[i + First]);
+              keep(Target.id(), Arguments[i + First]);
     // Of a parameter declared DMibResultHoldsCopyOfArgument, what the argument
     // holds.
     if (Form == ECallForm::Call && ResultObject)
@@ -2414,7 +2468,7 @@ void CFlowSolver::CImpl::call(CState &S, const FunctionDecl *Callee,
                                              Callee->getParamDecl(i)->getType());
           for (const CTarget Target : ResultObject->Targets)
             if (Target.kind() == ETarget::Place)
-              keptOf(Target.id()).join(Held);
+              keep(Target.id(), Held);
         }
     // Of the object form, the object it is called on.
     if (Form == ECallForm::Call && ResultObject && First == 1 &&
@@ -2423,7 +2477,7 @@ void CFlowSolver::CImpl::call(CState &S, const FunctionDecl *Callee,
         !Callee->getReturnType()->isPointerType())
       for (const CTarget Target : ResultObject->Targets)
         if (Target.kind() == ETarget::Place)
-          keptOf(Target.id()).join(Arguments[0]);
+          keep(Target.id(), Arguments[0]);
   }
   CValue Result;
   // What a callee's body converts of what it is given: this root's own
@@ -2460,8 +2514,11 @@ void CFlowSolver::CImpl::call(CState &S, const FunctionDecl *Callee,
               GivenBackLocals.insert(Local);
         if (ResultObject)
           for (const CTarget Target : ResultObject->Targets)
-            if (Target.kind() == ETarget::Place)
-              KeptBy[Target.id()].join(Arguments[i]);
+            if (Target.kind() == ETarget::Place) {
+              const auto [It, bNew] = KeptBy.try_emplace(Target.id());
+              if (It->second.join(Arguments[i]) || bNew)
+                hasGrown(ERead::Kept, Target.id());
+            }
       } else if (!Given ||
                  !changeableGivenBack(cast<ObjCMessageExpr>(Instruction.Source)
                                           ->getMethodDecl()
@@ -2686,12 +2743,11 @@ void CFlowSolver::CImpl::call(CState &S, const FunctionDecl *Callee,
               continue;
             for (int At = static_cast<int>(Target.id()); At >= 0;
                  At = Places[static_cast<unsigned>(At)].Parent)
-              if (const auto Found = KeptBy.find(static_cast<unsigned>(At));
-                  Found != KeptBy.end()) {
-                Result.join(Found->second);
+              if (const CValue *Found = keptIn(static_cast<unsigned>(At))) {
+                Result.join(*Found);
                 // (A local it designates is given back by this call, as by
                 // a parameter declared so: lent, judged where it is kept.)
-                for (const CTarget Kept : Found->second.Targets)
+                for (const CTarget Kept : Found->Targets)
                   if (Kept.kind() == ETarget::Place &&
                       Places[Kept.id()].Place.Root == ERoot::Local)
                     if (const Decl *Local =
@@ -3297,7 +3353,7 @@ void CFlowSolver::CImpl::transfer(CState &S, unsigned Block, unsigned Index) {
         if (const CXXRecordDecl *Class =
                 Type.isNull() ? nullptr : Type->getAsCXXRecordDecl();
             Class && Class->isLambda())
-          keptOf(static_cast<unsigned>(Closure)).join(Value);
+          keep(static_cast<unsigned>(Closure), Value);
       }
     break;
   }
@@ -3758,7 +3814,7 @@ void CFlowSolver::CImpl::prepare() {
   });
   for (const unsigned Id : Order)
     finish(Id);
-  bEndedDropped = endedDropped();
+  bEndedDropped = !bPlain && endedDropped();
   // (D1a) What the closure's makers gave its captures, as this solve's
   // values (never of a callee's body, never without the lists).
   const unsigned nBlocks = IR.Blocks.size();
@@ -4015,7 +4071,7 @@ void CFlowSolver::CImpl::run(unsigned Block, CState S,
   }
 }
 
-void CFlowSolver::CImpl::solve() {
+bool CFlowSolver::CImpl::solve() {
   // (The meter of this solve, with the phase rows: every join, addition and
   // place of it and of the rules' verification counted.)
   prepare();
@@ -4023,7 +4079,7 @@ void CFlowSolver::CImpl::solve() {
   In.assign(nBlocks, CState());
   Passes.assign(nBlocks, 0);
   if (IR.Entry >= nBlocks)
-    return;
+    return true;
   // A state is kept at the entry, and at each block more than one edge
   // reaches.
   std::vector<unsigned> nPredecessors(nBlocks, 0);
@@ -4046,6 +4102,10 @@ void CFlowSolver::CImpl::solve() {
     if (!In[Block].bReached)
       continue;
     run(Block, In[Block], &Queue);
+    // (Nor past the target cap: what is cut comes back, up to it, with the next
+    // pass over the same state.)
+    if (bAnyDropped && (bGrewAfterRead || Stats.TargetCapHits))
+      return false;
   }
   Work = nullptr;
   Stats.Roots = 1;
@@ -4087,6 +4147,7 @@ void CFlowSolver::CImpl::solve() {
   llvm::sort(Points, [](const CPointState &Left, const CPointState &Right) {
     return std::tie(Left.Block, Left.Index) < std::tie(Right.Block, Right.Index);
   });
+  return true;
 }
 
 SourceLocation CFlowSolver::CImpl::siteLocation(unsigned Site) const {
@@ -4164,7 +4225,17 @@ CFlowSolver::CFlowSolver(const CFunctionIR &IR, ASTContext &Context,
 
 CFlowSolver::~CFlowSolver() = default;
 
-void CFlowSolver::solve() { Impl->solve(); }
+void CFlowSolver::solve() {
+  if (Impl->solve())
+    return;
+  auto Again = std::make_unique<CImpl>(Impl->IR, Impl->Context, Impl->Contracts,
+                                       Impl->Defaults, Impl->Options);
+  Again->bPlain = true;
+  Again->Visit = std::move(Impl->Visit);
+  Again->LeaveVisit = std::move(Impl->LeaveVisit);
+  Impl = std::move(Again);
+  Impl->solve();
+}
 
 void CFlowSolver::release() {
   std::vector<CState>().swap(Impl->In);
