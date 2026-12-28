@@ -2396,6 +2396,7 @@ CFGBlock *CFGBuilder::Visit(Stmt * S, AddStmtChoice asc,
       return VisitConditionalOperator(cast<BinaryConditionalOperator>(S), asc);
 
     case Stmt::BinaryOperatorClass:
+    case Stmt::CompoundAssignOperatorClass:
       return VisitBinaryOperator(cast<BinaryOperator>(S), asc);
 
     case Stmt::BlockExprClass:
@@ -2828,8 +2829,11 @@ CFGBlock *CFGBuilder::VisitBinaryOperator(BinaryOperator *B,
       autoCreateBlock();
       appendStmt(Block, B);
     }
-    Visit(B->getLHS());
-    return Visit(B->getRHS());
+    // As below, the RHS may add nothing to the CFG after visiting the LHS has
+    // finished 'Block'.
+    CFGBlock *LBlock = Visit(B->getLHS());
+    CFGBlock *RBlock = Visit(B->getRHS());
+    return RBlock ? RBlock : LBlock;
   }
 
   if (asc.alwaysAdd(*this, B)) {
@@ -5183,6 +5187,7 @@ tryAgain:
       return VisitChildrenForTemporaries(E, ExternallyDestructed, Context);
 
     case Stmt::BinaryOperatorClass:
+    case Stmt::CompoundAssignOperatorClass:
       return VisitBinaryOperatorForTemporaries(cast<BinaryOperator>(E),
                                                ExternallyDestructed, Context);
 
