@@ -22,6 +22,7 @@
 #include "clang/AST/ASTLambda.h"
 #include "clang/AST/ParentMapContext.h"
 #include "llvm/ADT/DenseMap.h"
+#include "llvm/ADT/DenseSet.h"
 #include "llvm/ADT/ScopeExit.h"
 #include <deque>
 #include <map>
@@ -6316,7 +6317,8 @@ static CStorageUses usesOf(const Expr *Use, unsigned Level,
   // ends: a destructor whose body can be seen, what the names of `this` do
   // there; one that can't be seen, it is given; one the compiler defines,
   // the destructors of the members on the path; a trivial one nothing. By a
-  // work stack over the members.
+  // work stack over the members, to its end: of each class, with each path into
+  // it, once, as what that gives is the same each time.
   auto DestroyedUses = [&](QualType Type, unsigned At,
                            const CMemberPath *Held) {
     CStorageUses Destroyed;
@@ -6325,12 +6327,16 @@ static CStorageUses usesOf(const Expr *Use, unsigned Level,
       const CMemberPath *Path;
     };
     llvm::SmallVector<CPart, 4> Parts{{Type, Held}};
-    for (int Steps = 0; !Parts.empty() && Steps < 64; ++Steps) {
+    llvm::SmallDenseSet<std::pair<const CXXRecordDecl *, const CMemberPath *>,
+                        8>
+        Seen;
+    while (!Parts.empty()) {
       const CPart Part = Parts.pop_back_val();
       const QualType Of = Context.getBaseElementType(Part.Type);
       const auto *Class = Of->getAsCXXRecordDecl();
-      if (!Class || !Class->hasDefinition() ||
-          Class->hasTrivialDestructor() || !isValueRecordType(Of, Context))
+      if (!Class || !Class->hasDefinition() || Class->hasTrivialDestructor() ||
+          !isValueRecordType(Of, Context) ||
+          !Seen.insert({Class->getCanonicalDecl(), Part.Path}).second)
         continue;
       const CXXDestructorDecl *Destructor = Class->getDestructor();
       if (Destructor && Destructor->isUserProvided()) {
