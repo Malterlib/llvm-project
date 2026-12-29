@@ -397,6 +397,78 @@ TEST(MatchFinder, AddMatcherOverloadsHonorTraversalKind) {
   }
 }
 
+// Each matcher is tried on the nodes that a traversal in its kind visits, in
+// the order the matchers were added, also where those of both kinds are mixed.
+TEST(MatchFinder, TriesEachMatcherInItsTraversalKind) {
+  // The instance of copy isn't spelled in the source. The variable of the loop
+  // is visited twice, once for each traversal kind. The conversion is a node
+  // that IgnoreUnlessSpelledInSource gives another one for.
+  std::unique_ptr<ASTUnit> AST = tooling::buildASTFromCode(R"cpp(
+    template <typename T> T copy(T V) { return V; }
+    int I = copy(1);
+    void loop(int (&Values)[2]) { for (int Value : Values); }
+    void convert(short S) { int Converted = S; }
+  )cpp");
+  ASSERT_TRUE(AST.get());
+
+  struct LogCallback : public MatchFinder::MatchCallback {
+    LogCallback(StringRef Name, std::optional<TraversalKind> TK,
+                std::vector<std::string> &Log)
+        : Name(Name), TK(TK), Log(Log) {}
+    void run(const MatchFinder::MatchResult &Result) override {
+      Log.push_back(
+          (Name + " " +
+           Result.Nodes.getMap().at("node").getNodeKind().asStringRef())
+              .str());
+    }
+    std::optional<TraversalKind> getCheckTraversalKind() const override {
+      return TK;
+    }
+    StringRef Name;
+    std::optional<TraversalKind> TK;
+    std::vector<std::string> &Log;
+  };
+
+  std::vector<std::string> Log;
+  LogCallback Callbacks[] = {
+      {"spelled", TK_IgnoreUnlessSpelledInSource, Log},
+      {"surrounding", std::nullopt, Log},
+      {"as-is", TK_AsIs, Log},
+      {"spelled again", TK_IgnoreUnlessSpelledInSource, Log}};
+  MatchFinder Finder;
+  for (LogCallback &Callback : Callbacks) {
+    Finder.addMatcher(returnStmt().bind("node"), &Callback);
+    Finder.addMatcher(varDecl(hasName("Value")).bind("node"), &Callback);
+    Finder.addMatcher(
+        implicitCastExpr(hasCastKind(CK_IntegralCast)).bind("node"), &Callback);
+  }
+
+  ASTContext &Context = AST->getASTContext();
+  Finder.matchAST(Context);
+  const std::vector<std::string> InAsIs = {
+      // Of the template.
+      "spelled ReturnStmt", "surrounding ReturnStmt", "as-is ReturnStmt",
+      "spelled again ReturnStmt",
+      // Of its instance.
+      "surrounding ReturnStmt", "as-is ReturnStmt",
+      // As the loop is spelled, and as it is.
+      "spelled VarDecl", "spelled again VarDecl", "surrounding VarDecl",
+      "as-is VarDecl",
+      // Only as it is.
+      "surrounding ImplicitCastExpr", "as-is ImplicitCastExpr"};
+  EXPECT_EQ(InAsIs, Log);
+
+  Log.clear();
+  TraversalKindScope Scope(Context, TK_IgnoreUnlessSpelledInSource);
+  Finder.matchAST(Context);
+  const std::vector<std::string> InSpelled = {
+      "spelled ReturnStmt",       "surrounding ReturnStmt", "as-is ReturnStmt",
+      "spelled again ReturnStmt", "as-is ReturnStmt",       "spelled VarDecl",
+      "surrounding VarDecl",      "spelled again VarDecl",  "as-is VarDecl",
+      "as-is ImplicitCastExpr"};
+  EXPECT_EQ(InSpelled, Log);
+}
+
 TEST(IsInlineMatcher, IsInline) {
   EXPECT_TRUE(matches("void g(); inline void f();",
                       functionDecl(isInline(), hasName("f"))));

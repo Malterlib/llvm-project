@@ -1443,6 +1443,22 @@ private:
     }
   }
 
+  /// The top level matchers that can match the nodes of a kind, by index, each
+  /// with its own traversal kind, if it has one.
+  using MatcherFilter =
+      std::vector<std::pair<unsigned short, std::optional<TraversalKind>>>;
+
+  /// Whether a traversal in the traversal kind \p TK visits \p DynNode.
+  bool isVisitedIn(TraversalKind TK, const DynTypedNode &DynNode) {
+    if (TK == TK_AsIs)
+      return !IsMatchingInASTNodeNotAsIs();
+    if (IsMatchingInASTNodeNotSpelledInSource())
+      return false;
+    TraversalKindScope RAII(getASTContext(), TK);
+    return getASTContext().getParentMapContext().traverseIgnored(DynNode) ==
+           DynNode;
+  }
+
   void matchWithFilter(const DynTypedNode &DynNode) {
     auto Kind = DynNode.getNodeKind();
     auto it = MatcherFiltersMap.find(Kind);
@@ -1455,34 +1471,42 @@ private:
     const bool EnableCheckProfiling = Options.CheckProfiling.has_value();
     TimeBucketRegion Timer;
     auto &Matchers = this->Matchers->DeclOrStmt;
-    for (unsigned short I : Filter) {
+    // Whether the node is visited is a question of the traversal kind, not of
+    // the matcher: ask it once for each kind.
+    const TraversalKind Surrounding =
+        getASTContext().getParentMapContext().getTraversalKind();
+    std::optional<bool> VisitedAsIs, VisitedSpelledInSource;
+    for (const auto &[I, OwnTraversalKind] : Filter) {
       auto &MP = Matchers[I];
       if (EnableCheckProfiling)
         Timer.setBucket(&TimeByBucket[MP.second->getID()]);
+
+      const TraversalKind TK = OwnTraversalKind.value_or(Surrounding);
+      std::optional<bool> &Visited =
+          TK == TK_AsIs ? VisitedAsIs : VisitedSpelledInSource;
+      if (!Visited)
+        Visited = isVisitedIn(TK, DynNode);
+      if (!*Visited)
+        continue;
+
       BoundNodesTreeBuilder Builder;
 
-      {
-        TraversalKindScope RAII(getASTContext(), MP.first.getTraversalKind());
-        if (getASTContext().getParentMapContext().traverseIgnored(DynNode) !=
-            DynNode)
-          continue;
-      }
-
       CurMatchRAII RAII(*this, MP.second, DynNode);
-      if (MP.first.matches(DynNode, this, &Builder)) {
+      // The filter has checked the kind of the node.
+      if (MP.first.matchesNoKindCheck(DynNode, this, &Builder)) {
         MatchVisitor Visitor(*this, ActiveASTContext, MP.second);
         Builder.visitMatches(&Visitor);
       }
     }
   }
 
-  const std::vector<unsigned short> &getFilterForKind(ASTNodeKind Kind) {
+  const MatcherFilter &getFilterForKind(ASTNodeKind Kind) {
     auto &Filter = MatcherFiltersMap[Kind];
     auto &Matchers = this->Matchers->DeclOrStmt;
     assert((Matchers.size() < USHRT_MAX) && "Too many matchers.");
     for (unsigned I = 0, E = Matchers.size(); I != E; ++I) {
       if (Matchers[I].first.canMatchNodesOfKind(Kind)) {
-        Filter.push_back(I);
+        Filter.emplace_back(I, Matchers[I].first.getTraversalKind());
       }
     }
     return Filter;
@@ -1808,7 +1832,7 @@ private:
   /// kind (and derived kinds) so it is a waste to try every matcher on every
   /// node.
   /// We precalculate a list of matchers that pass the toplevel restrict check.
-  llvm::DenseMap<ASTNodeKind, std::vector<unsigned short>> MatcherFiltersMap;
+  llvm::DenseMap<ASTNodeKind, MatcherFilter> MatcherFiltersMap;
 
   /// Whether each location the system header test was made for is in a
   /// system header, by its raw encoding.
