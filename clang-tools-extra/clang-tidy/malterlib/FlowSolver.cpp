@@ -381,6 +381,7 @@ public:
   /// What each object keeps by a parameter declared DMibKeepsArgument of a
   /// constructor or member function called on it (CFlowSolver::keptBy).
   llvm::DenseMap<unsigned, CValue> KeptBy;
+  unsigned nKeptVersion = 0;
   /// The objects of KeptBy that are parts of each object, held in it by value:
   /// up to PartDepth steps in, no pointer or reference on the way.
   llvm::DenseMap<unsigned, llvm::SmallVector<unsigned, 1>> KeptByParts;
@@ -424,8 +425,10 @@ public:
   }
   /// Adds \p Value to what the object \p Id keeps.
   void keep(unsigned Id, const CValue &Value) {
-    if (keptOf(Id).join(Value))
+    if (keptOf(Id).join(Value)) {
       hasGrown(ERead::Kept, Id);
+      ++nKeptVersion;
+    }
   }
   /// The entry of KeptBy of the object \p Id, for something it keeps to be
   /// added (keep).
@@ -2667,8 +2670,10 @@ void CFlowSolver::CImpl::call(CState &S, const FunctionDecl *Callee,
           for (const CTarget Target : ResultObject->Targets)
             if (Target.kind() == ETarget::Place) {
               const auto [It, bNew] = KeptBy.try_emplace(Target.id());
-              if (It->second.join(Arguments[i]) || bNew)
+              if (It->second.join(Arguments[i]) || bNew) {
                 hasGrown(ERead::Kept, Target.id());
+                ++nKeptVersion;
+              }
             }
       } else if (!Given ||
                  !changeableGivenBack(cast<ObjCMessageExpr>(Instruction.Source)
@@ -4595,6 +4600,8 @@ const CValue *CFlowSolver::keptBy(unsigned Place) const {
   const auto Found = Impl->KeptBy.find(Place);
   return Found == Impl->KeptBy.end() ? nullptr : &Found->second;
 }
+
+unsigned CFlowSolver::keptVersion() const { return Impl->nKeptVersion; }
 
 const CInstruction *CFlowSolver::siteInstruction(unsigned Site) const {
   if (!Site || Site >= Impl->Sites.size())

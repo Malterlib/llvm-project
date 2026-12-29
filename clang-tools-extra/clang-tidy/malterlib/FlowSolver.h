@@ -376,6 +376,9 @@ public:
   /// the argument itself, or of a parameter whose type names a template
   /// parameter what a copy of its value refers to); null when nothing.
   const CValue *keptBy(unsigned Place) const;
+  /// How often what keptBy tells has changed: what was worked out from it holds
+  /// while this is the same.
+  unsigned keptVersion() const;
   /// The instruction of the site \p Site an `unknown` target names (its id),
   /// or null.
   const CInstruction *siteInstruction(unsigned Site) const;

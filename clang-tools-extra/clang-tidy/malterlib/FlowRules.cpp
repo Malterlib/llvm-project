@@ -3805,6 +3805,56 @@ public:
   /// (keptBy), also through what they hold of that storage (a function
   /// object's closure, its captures).
   CValue heldWithin(const CValue &Of, CState &S);
+  /// What a place leads to through what objects keep (the solver's keptBy),
+  /// that through what it is a part of too. To its end: what a stop left out
+  /// would be a view that nothing tells of, and which one that is would depend
+  /// on the places' numbers, which the solve gives in the order it takes the
+  /// blocks in.
+  struct CKeptReach {
+    /// The places that were gone through, and the ones that are kept, with
+    /// whether changeably.
+    llvm::BitVector Seen, Kept, Mut;
+    /// What is kept that isn't a place.
+    CValue Others;
+    static void set(llvm::BitVector &Bits, unsigned Id) {
+      if (Id >= Bits.size())
+        Bits.resize(std::max(Id + 1, 2 * Bits.size()));
+      Bits.set(Id);
+    }
+    static bool has(const llvm::BitVector &Bits, unsigned Id) {
+      return Id < Bits.size() && Bits.test(Id);
+    }
+    void add(CTarget Target);
+    void join(const CKeptReach &Other);
+    CValue value() const;
+  };
+  enum class EKeptWalk : uint8_t {
+    /// Through anything.
+    Any,
+    /// Not through a closure that leaves: its captures are judged where they
+    /// are
+    /// stored into it (closureLeaves, in the two ways of Judged).
+    Judged,
+    JudgedElsewhere,
+    /// Through objects of the function's own storage alone.
+    OwnStorage,
+  };
+  /// (Of each walk and place, once it is at its end; all of them only while
+  /// what the solver tells is the same, keptVersion.)
+  std::array<llvm::DenseMap<unsigned, std::unique_ptr<CKeptReach>>, 4>
+      KeptReaches;
+  unsigned nKeptReachesVersion = 0;
+  const CKeptReach &keptReach(EKeptWalk Walk, unsigned Place);
+  /// Of the operand that viewsAsTold was asked of last: the places it views,
+  /// the locals that what it gives holds, and the closures in that.
+  struct CViewed {
+    const COperand *Of = nullptr;
+    llvm::SmallVector<unsigned, 4> Places;
+    bool bHeldKnown = false;
+    llvm::DenseSet<const Decl *> HeldLocals;
+    llvm::SmallVector<const CXXRecordDecl *, 2> Closures;
+  };
+  CViewed Viewed;
   /// The places \p Given is, or views, as this body and declarations tell it:
   /// through pointer steps, a local pointer's reaching stores and a call only
   /// where its declaration gives the argument back. Not what the solve can only
@@ -6404,11 +6454,31 @@ static bool addressMadeInteger(const Stmt *Written) {
   return false;
 }
 
+static const Stmt *findLocalScope(const VarDecl *Variable, ASTContext &Context);
+namespace {
+/// Of each variable, its scope (localScope): asked of each local again for each
+/// that it is compared with.
+struct CLocalScopes {
+  llvm::DenseMap<const VarDecl *, const Stmt *> Of;
+};
+} // namespace
 /// The statement the scope of the local \p Variable is: the innermost
 /// block, selection, iteration statement, handler or lambda around its
 /// declaration; null of a parameter (the function's: every local of it is
 /// within) or of what can't be told.
 static const Stmt *localScope(const VarDecl *Variable, ASTContext &Context) {
+  if (!Variable)
+    return nullptr;
+  auto &Known = bodyCache<CLocalScopes>(Context).Of;
+  if (const auto Found = Known.find(Variable); Found != Known.end())
+    return Found->second;
+  const Stmt *Scope = findLocalScope(Variable, Context);
+  Known[Variable] = Scope;
+  return Scope;
+}
+
+static const Stmt *findLocalScope(const VarDecl *Variable,
+                                  ASTContext &Context) {
   if (!Variable || isa<ParmVarDecl>(Variable))
     return nullptr;
   TraversalKindScope AsIs(Context, TK_AsIs);
@@ -9105,31 +9175,15 @@ void CVerification::judgeKept(const CInstruction &Instruction,
   // each place and what holds it), and of a value read out of such an
   // object, what the object designates.
   auto Designated = [&](const CValue &Of) {
-    CValue Out;
-    llvm::SmallVector<unsigned, 8> Work;
-    llvm::DenseSet<unsigned> Seen;
+    const EKeptWalk Walk = Judged == EJudged::Elsewhere
+                               ? EKeptWalk::JudgedElsewhere
+                               : EKeptWalk::Judged;
+    CKeptReach Out;
     for (const CTarget Target : Of.Targets)
-      if (Target.kind() == ETarget::Place)
-        Work.push_back(Target.id());
-    while (!Work.empty() && Seen.size() < 64) {
-      const unsigned Each = Work.pop_back_val();
-      for (int At = static_cast<int>(Each); At >= 0;
-           At = Solver.parentOf(static_cast<unsigned>(At))) {
-        if (!Seen.insert(static_cast<unsigned>(At)).second)
-          break;
-        // (A closure that leaves: its captures are judged where they are
-        // stored into it.)
-        if (closureLeaves(static_cast<unsigned>(At)))
-          continue;
-        if (const CValue *Kept = Solver.keptBy(static_cast<unsigned>(At)))
-          for (const CTarget Target : Kept->Targets) {
-            Out.add(Target);
-            if (Target.kind() == ETarget::Place)
-              Work.push_back(Target.id());
-          }
-      }
-    }
-    return Out;
+      if (Target.kind() == ETarget::Place &&
+          !CKeptReach::has(Out.Seen, Target.id()))
+        Out.join(keptReach(Walk, Target.id()));
+    return Out.value();
   };
   // What an object copied whole carries: what it designates (Designated),
   // and of one of the function's own storage what its members hold (the
@@ -10075,9 +10129,11 @@ void CVerification::judgeKept(const CInstruction &Instruction,
           if (const CXXRecordDecl *Class = Type->getAsCXXRecordDecl();
               Class && Class->isLambda())
             ReportedAtCapture.insert({Class, Local});
-    const bool bDesignated =
-        llvm::any_of(Designations.Targets, [&](const CTarget Each) {
-          return Each.kind() == ETarget::Place && Each.id() == Target.id();
+    // (They are sorted by it.)
+    const bool bDesignated = std::binary_search(
+        Designations.Targets.begin(), Designations.Targets.end(), Target,
+        [](CTarget Left, CTarget Right) {
+          return Left.identity() < Right.identity();
         });
     // (Also those that are written in what is given, or in what a local named
     // there was made with.)
@@ -13127,46 +13183,114 @@ static bool onlyLinks(QualType List, QualType Element,
   return bLinks;
 }
 
-CValue CVerification::heldWithin(const CValue &Of, CState &S) {
-  CValue Out;
-  llvm::SmallVector<unsigned, 8> Work;
-  llvm::DenseSet<unsigned> Seen;
-  auto Add = [&](const CValue &Value) {
-    for (const CTarget Target : Value.Targets)
-      if (Target.kind() == ETarget::Place)
-        Work.push_back(Target.id());
-  };
-  Add(Of);
-  while (!Work.empty() && Seen.size() < 64) {
+void CVerification::CKeptReach::add(CTarget Target) {
+  if (Target.kind() != ETarget::Place) {
+    Others.add(Target);
+    return;
+  }
+  set(Kept, Target.id());
+  if (Target.mut())
+    set(Mut, Target.id());
+}
+
+void CVerification::CKeptReach::join(const CKeptReach &Other) {
+  Seen |= Other.Seen;
+  Kept |= Other.Kept;
+  Mut |= Other.Mut;
+  Others.join(Other.Others);
+}
+
+CValue CVerification::CKeptReach::value() const {
+  CValue Value;
+  Value.Targets.reserve(Kept.count());
+  for (const unsigned Id : Kept.set_bits())
+    Value.Targets.push_back(CTarget::make(ETarget::Place, Id, has(Mut, Id)));
+  Value.join(Others);
+  return Value;
+}
+
+const CVerification::CKeptReach &CVerification::keptReach(EKeptWalk Walk,
+                                                          unsigned Place) {
+  if (nKeptReachesVersion != Solver.keptVersion()) {
+    for (auto &Each : KeptReaches)
+      Each.clear();
+    nKeptReachesVersion = Solver.keptVersion();
+  }
+  auto &Known = KeptReaches[static_cast<size_t>(Walk)];
+  if (const auto Found = Known.find(Place); Found != Known.end())
+    return *Found->second;
+  auto Reach = std::make_unique<CKeptReach>();
+  llvm::SmallVector<unsigned, 16> Work{Place};
+  while (!Work.empty()) {
     const unsigned Each = Work.pop_back_val();
-    if (!Seen.insert(Each).second)
+    if (Walk == EKeptWalk::OwnStorage) {
+      const ERoot Root = Solver.place(Each).Root;
+      if (Root != ERoot::Local && Root != ERoot::Temporary)
+        continue;
+    }
+    for (int At = static_cast<int>(Each);
+         At >= 0 && !CKeptReach::has(Reach->Seen, static_cast<unsigned>(At));
+         At = Solver.parentOf(static_cast<unsigned>(At))) {
+      const auto Id = static_cast<unsigned>(At);
+      // (One that was asked before has all that it leads to.)
+      if (const auto Found = Known.find(Id); Found != Known.end()) {
+        Reach->join(*Found->second);
+        break;
+      }
+      CKeptReach::set(Reach->Seen, Id);
+      if (Walk != EKeptWalk::Any && Walk != EKeptWalk::OwnStorage &&
+          closureLeaves(Id))
+        continue;
+      if (const CValue *Kept = Solver.keptBy(Id))
+        for (const CTarget Target : Kept->Targets) {
+          Reach->add(Target);
+          if (Target.kind() == ETarget::Place &&
+              !CKeptReach::has(Reach->Seen, Target.id()))
+            Work.push_back(Target.id());
+        }
+    }
+  }
+  return *(Known[Place] = std::move(Reach));
+}
+
+CValue CVerification::heldWithin(const CValue &Of, CState &S) {
+  CKeptReach Held;
+  llvm::BitVector Asked;
+  llvm::SmallVector<unsigned, 8> Work;
+  for (const CTarget Target : Of.Targets)
+    if (Target.kind() == ETarget::Place)
+      Work.push_back(Target.id());
+  while (!Work.empty()) {
+    const unsigned Each = Work.pop_back_val();
+    if (CKeptReach::has(Asked, Each))
       continue;
+    CKeptReach::set(Asked, Each);
     const ERoot Root = Solver.place(Each).Root;
     if (Root != ERoot::Local && Root != ERoot::Temporary)
       continue;
-    CValue Object;
-    Object.add(CTarget::make(ETarget::Place, Each, false));
+    // (What it keeps, and that does in turn: all of it at once.)
+    if (!CKeptReach::has(Held.Seen, Each)) {
+      const CKeptReach &Kept = keptReach(EKeptWalk::OwnStorage, Each);
+      llvm::BitVector New = Kept.Kept;
+      New.reset(Held.Kept);
+      Held.join(Kept);
+      for (const unsigned Id : New.set_bits())
+        Work.push_back(Id);
+    }
+    if (!Solver.cellObject(Each))
+      continue;
     // (Not the object itself: a copy of it isn't in it, as in judgeKept. What
     // an accessor of a collection gives is named as the collection.)
-    CValue Held;
+    CValue Object;
+    Object.add(CTarget::make(ETarget::Place, Each, false));
     for (const CTarget Target : Solver.carried(S, Object).Targets)
-      if (Target.kind() != ETarget::Place || Target.id() != Each)
+      if (Target.kind() != ETarget::Place || Target.id() != Each) {
         Held.add(Target);
-    llvm::SmallVector<const CValue *, 2> Kept;
-    for (int At = static_cast<int>(Each); At >= 0;
-         At = Solver.parentOf(static_cast<unsigned>(At)))
-      if (const CValue *Of = Solver.keptBy(static_cast<unsigned>(At)))
-        Kept.push_back(Of);
-    // (Mostly one set, and a large one: joined as it is, not copied first.)
-    const bool bOne = Kept.size() == 1 && Held.Targets.empty();
-    if (!bOne)
-      for (const CValue *Of : Kept)
-        Held.join(*Of);
-    const CValue &All = bOne ? *Kept.front() : Held;
-    Out.join(All);
-    Add(All);
+        if (Target.kind() == ETarget::Place)
+          Work.push_back(Target.id());
+      }
   }
-  return Out;
+  return Held.value();
 }
 
 /// Whether an assignment the compiler makes for \p Class gives what is at \p
@@ -14606,50 +14730,51 @@ CVerification::closuresGiven() {
 bool CVerification::viewsAsTold(
     const COperand &Given, const VarDecl *Local, CState &S,
     llvm::SmallVectorImpl<const CXXRecordDecl *> &Closures, bool &bOnlyHeld) {
-  llvm::SmallVector<unsigned, 4> Places;
-  placesViewed(Given, Places);
-  auto Of = [&](unsigned Place) {
+  // (An instruction is judged once, and of each local that its operand can
+  // lead to this is asked: what that views and holds is the same.)
+  if (Viewed.Of != &Given) {
+    Viewed = CViewed();
+    Viewed.Of = &Given;
+    placesViewed(Given, Viewed.Places);
+  }
+  auto IsOfLocal = [&](unsigned Place) {
     return Solver.place(Place).Root == ERoot::Local &&
            Solver.place(Place).anchorDecl() == Local;
   };
-  bOnlyHeld = llvm::none_of(Places, Of);
+  bOnlyHeld = llvm::none_of(Viewed.Places, IsOfLocal);
   if (!bOnlyHeld)
     return true;
-  // (Or what an object it gives holds: a function object, a closure in it.)
-  CValue Objects;
-  for (const unsigned Each : Places)
-    Objects.add(CTarget::make(ETarget::Place, Each, false));
-  const CValue Held = heldWithin(Objects, S);
-  if (llvm::none_of(Held.Targets, [&](const CTarget Each) {
-        return Each.kind() == ETarget::Place && Of(Each.id());
-      }))
-    return false;
-  // The closures in it, by what was put in it at any time.
-  Objects.join(Held);
-  llvm::SmallVector<unsigned, 16> Work;
-  llvm::DenseSet<unsigned> Seen;
-  for (const CTarget Each : Objects.Targets)
-    if (Each.kind() == ETarget::Place)
-      Work.push_back(Each.id());
-  while (!Work.empty() && Seen.size() < 256)
-    for (int At = static_cast<int>(Work.pop_back_val()); At >= 0;
-         At = Solver.parentOf(static_cast<unsigned>(At))) {
-      if (!Seen.insert(static_cast<unsigned>(At)).second)
-        break;
-      if (const QualType Type = Solver.placeType(static_cast<unsigned>(At));
-          !Type.isNull())
+  if (!Viewed.bHeldKnown) {
+    Viewed.bHeldKnown = true;
+    // (Or what an object it gives holds: a function object, a closure in it.)
+    CValue Objects;
+    for (const unsigned Each : Viewed.Places)
+      Objects.add(CTarget::make(ETarget::Place, Each, false));
+    const CValue Held = heldWithin(Objects, S);
+    for (const CTarget Each : Held.Targets)
+      if (Each.kind() == ETarget::Place &&
+          Solver.place(Each.id()).Root == ERoot::Local)
+        Viewed.HeldLocals.insert(Solver.place(Each.id()).anchorDecl());
+    // The closures in it, by what was put in it at any time.
+    Objects.join(Held);
+    CKeptReach Reach;
+    for (const CTarget Each : Objects.Targets)
+      if (Each.kind() == ETarget::Place &&
+          !CKeptReach::has(Reach.Seen, Each.id()))
+        Reach.join(keptReach(EKeptWalk::Any, Each.id()));
+    for (const unsigned Id : Reach.Seen.set_bits()) {
+      if (const QualType Type = Solver.placeType(Id); !Type.isNull())
         if (const CXXRecordDecl *Class = Type->getAsCXXRecordDecl();
             Class && Class->isLambda())
-          Closures.push_back(Class);
-      const auto &Given = closuresGiven();
-      if (const auto Found = Given.find(static_cast<unsigned>(At));
-          Found != Given.end())
-        Closures.append(Found->second.begin(), Found->second.end());
-      if (const CValue *Kept = Solver.keptBy(static_cast<unsigned>(At)))
-        for (const CTarget Each : Kept->Targets)
-          if (Each.kind() == ETarget::Place)
-            Work.push_back(Each.id());
+          Viewed.Closures.push_back(Class);
+      const auto &ClosuresIn = closuresGiven();
+      if (const auto Found = ClosuresIn.find(Id); Found != ClosuresIn.end())
+        Viewed.Closures.append(Found->second.begin(), Found->second.end());
     }
+  }
+  if (!Viewed.HeldLocals.contains(Local))
+    return false;
+  Closures.append(Viewed.Closures.begin(), Viewed.Closures.end());
   return true;
 }
 
