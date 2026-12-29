@@ -299,34 +299,36 @@ static void printExclusions(const flow::CExclusions &Exclusions,
       << " unaccounted " << nUnaccounted << "\n";
 }
 
-static CEngineRun runEngineOnce(
-    ASTContext &Context, llvm::ArrayRef<llvm::ArrayRef<flow::CRow>> Rules,
-    llvm::StringRef DebugExclusions,
-    llvm::function_ref<bool(const flow::CRowFinding &)> Credited,
-    std::function<bool(const Decl *Owner, const FieldDecl *Member)> RemovesFrom,
-    const CCastAwayConstOptions *CastAwayConst, const CKeepsOptions *Keeps,
-    const flow::CLocalEntriesConfig *LocalEntries,
-    llvm::ArrayRef<const Decl *> FormingDefinitions) {
-  CEngineRun Run;
+namespace {
+/// Which rules a run of the engine has something to verify for in a unit
+/// (declaredRules): nothing in it rests on how the bodies are asked.
+struct CDeclaredRules {
+  /// Of each rule, whether the unit declares something its rows verify (of a
+  /// body rule: defines a function its body is verified of).
+  llvm::SmallVector<bool, 4> Of;
+  /// Those definitions (CFlowEngine::BodyDefinitions).
+  std::vector<const Decl *> BodyDefinitions;
+};
+} // namespace
+
+/// Which of \p Rules the engine runs for in the translation unit.
+static CDeclaredRules
+declaredRules(ASTContext &Context,
+              llvm::ArrayRef<llvm::ArrayRef<flow::CRow>> Rules,
+              llvm::ArrayRef<const Decl *> FormingDefinitions) {
+  CDeclaredRules Found;
   const SourceManager &SM = Context.getSourceManager();
-  if (LocalEntries)
-    astCache<flow::CLocalListsAsked>(Context).Lists = LocalEntries->Lists;
   // The engine runs for a rule only when the translation unit declares
   // something its rows verify (SOLVER.md §9):
   // every finding of a row is about such a declaration, a pointer formation
   // needs such a parameter or member, a refusal is warned only then, and the
-  // capture credits have no consumer outside the engine. The debug mode runs
-  // it on every translation unit, so that the gates exercise it.
-  // The debug mode `engine` prints whether it ran and doesn't force it;
-  // `count` and `list` force it (they are what the gates read).
+  // capture credits have no consumer outside the engine.
   // Per rule (the shortcut is keyed by each rule's own annotations): the
   // rows of each rule whose annotations the translation unit declares, found
   // in one walk that ends when every rule has one. Of the entries rows, any
   // declaration written with the annotation, a template's pattern too:
   // whether it is a misuse is decided on each instantiation, which the
   // traversal doesn't visit.
-  const bool bForced = !DebugExclusions.empty() && DebugExclusions != "engine";
-  const bool bEvery = bForced;
   // Of each rule, the annotations it verifies.
   auto Declares = [&](llvm::ArrayRef<flow::CRow> Rule, const Decl *Declared) {
     for (const flow::CRow &Row : Rule)
@@ -334,7 +336,8 @@ static CEngineRun runEngineOnce(
         return true;
     return false;
   };
-  llvm::SmallVector<bool, 4> DeclaredOf(Rules.size(), false);
+  llvm::SmallVector<bool, 4> &DeclaredOf = Found.Of;
+  DeclaredOf.assign(Rules.size(), false);
   // The axiom of RULES §0 (EAnnotation::KeepsArgument) holds of every
   // function's parameters by reference or pointer to const: declared by the
   // language, in every translation unit (Assignment 91 item 3).
@@ -390,7 +393,7 @@ static CEngineRun runEngineOnce(
   // Those definitions are where the engine then finds the rule's roots
   // (CFlowEngine::BodyDefinitions).
   const llvm::SmallVector<const FunctionDecl *, 0> *Definitions = nullptr;
-  std::vector<const Decl *> BodyDefinitions;
+  std::vector<const Decl *> &BodyDefinitions = Found.BodyDefinitions;
   for (size_t i = 0; i < Rules.size(); ++i) {
     if (!flow::bodyRule(Rules[i]))
       continue;
@@ -436,13 +439,35 @@ static CEngineRun runEngineOnce(
             BodyDefinitions.push_back(Each);
         }
   }
+  return Found;
+}
+
+/// A run of the engine for \p Rules, of which the unit has \p Has; \p Walks:
+/// what the walks of the whole unit find, given on from the first run to the
+/// second (CUnitWalks).
+static CEngineRun runEngineOnce(
+    ASTContext &Context, llvm::ArrayRef<llvm::ArrayRef<flow::CRow>> Rules,
+    llvm::StringRef DebugExclusions,
+    llvm::function_ref<bool(const flow::CRowFinding &)> Credited,
+    std::function<bool(const Decl *Owner, const FieldDecl *Member)> RemovesFrom,
+    const CCastAwayConstOptions *CastAwayConst, const CKeepsOptions *Keeps,
+    const flow::CLocalEntriesConfig *LocalEntries,
+    llvm::ArrayRef<const Decl *> FormingDefinitions, const CDeclaredRules &Has,
+    flow::CUnitWalks &Walks) {
+  CEngineRun Run;
+  const SourceManager &SM = Context.getSourceManager();
+  const llvm::ArrayRef<bool> DeclaredOf = Has.Of;
+  // The debug mode runs the engine on every translation unit, so that the gates
+  // exercise it; `engine` prints whether it ran and doesn't force it, `count`
+  // and `list` force it (they are what the gates read).
+  const bool bForced = !DebugExclusions.empty() && DebugExclusions != "engine";
   std::vector<flow::CRow> Rows;
   llvm::SmallVector<flow::EAnnotation, 4> Declared;
   for (size_t i = 0; i < Rules.size(); ++i) {
     if (DeclaredOf[i])
       Declared.push_back(
           flow::ruleAnnotations(Rules[i].front().Annotation).front());
-    if (!bEvery && !DeclaredOf[i])
+    if (!bForced && !DeclaredOf[i])
       continue;
     Rows.insert(Rows.end(), Rules[i].begin(), Rules[i].end());
   }
@@ -462,7 +487,8 @@ static CEngineRun runEngineOnce(
     NewEngine.Only = [&](const Decl *Owner) {
       return flow::withLoweredClosure(Owner, Context);
     };
-  NewEngine.BodyDefinitions = std::move(BodyDefinitions);
+  NewEngine.BodyDefinitions = Has.BodyDefinitions;
+  NewEngine.Walks = &Walks;
   for (const Decl *Each : FormingDefinitions)
     NewEngine.FormingDefinitions.insert(Each->getCanonicalDecl());
   NewEngine.RemovesFrom = std::move(RemovesFrom);
@@ -1046,9 +1072,13 @@ CEngineRun runFlowEngine(
     const CCastAwayConstOptions *CastAwayConst, const CKeepsOptions *Keeps,
     const flow::CLocalEntriesConfig *LocalEntries,
     llvm::ArrayRef<const Decl *> FormingDefinitions) {
-  CEngineRun Run =
-      runEngineOnce(Context, Rules, DebugExclusions, Credited, RemovesFrom,
-                    CastAwayConst, Keeps, LocalEntries, FormingDefinitions);
+  if (LocalEntries)
+    astCache<flow::CLocalListsAsked>(Context).Lists = LocalEntries->Lists;
+  const CDeclaredRules Has = declaredRules(Context, Rules, FormingDefinitions);
+  flow::CUnitWalks Walks;
+  CEngineRun Run = runEngineOnce(Context, Rules, DebugExclusions, Credited,
+                                 RemovesFrom, CastAwayConst, Keeps,
+                                 LocalEntries, FormingDefinitions, Has, Walks);
   if (!Run.bRan || !flow::withLoweredClosure(nullptr, Context))
     return Run;
   // A closure lowered where it runs keeps its own root: the bodies that have
@@ -1056,7 +1086,7 @@ CEngineRun runFlowEngine(
   const flow::CClosuresAsWritten AsWritten;
   CEngineRun Own =
       runEngineOnce(Context, Rules, "", Credited, RemovesFrom, CastAwayConst,
-                    Keeps, LocalEntries, FormingDefinitions);
+                    Keeps, LocalEntries, FormingDefinitions, Has, Walks);
   const SourceManager &SM = Context.getSourceManager();
   // (One defect, one report: at one place, of one rule.)
   auto Place = [&](const CEngineFinding &Each) {

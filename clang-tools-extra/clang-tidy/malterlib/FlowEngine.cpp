@@ -1322,8 +1322,31 @@ void CFlowEngine::run(std::function<void(const CRowFinding &)> Report,
     return bodyRule(Rule);
   });
   std::vector<CRoot> Whole, InBodies;
-  if (!bWithin || Exclusions)
-    Whole = rootsOf(Context, Exclusions, true, &AnnotatedDecls);
+  // (The second run: the closures lowered where they run are roots only now.
+  // Where the parent map gets the body of one only now, what is written in it can
+  // be told otherwise than in the first walk: the unit is walked again.)
+  if (Walks && Walks->Roots) {
+    bool bReached = false;
+    for (const CRoot &Root : *Walks->Roots)
+      if (Root.Kind == ERootKind::Lambda && Root.Function)
+        bReached |= reachBody(Root.Function, Context);
+    if (bReached)
+      Walks = nullptr;
+  }
+  if (!bWithin || Exclusions) {
+    if (Walks && Walks->Roots) {
+      Whole = std::move(*Walks->Roots);
+      AnnotatedDecls = std::move(Walks->Annotated);
+    } else {
+      std::vector<CRoot> AsWritten;
+      Whole = rootsOf(Context, Exclusions, true, &AnnotatedDecls, {},
+                      Walks ? &AsWritten : nullptr);
+      if (Walks) {
+        Walks->Roots = std::move(AsWritten);
+        Walks->Annotated = AnnotatedDecls;
+      }
+    }
+  }
   if (!BodyDefinitions.empty() && (bWithin || Exclusions))
     InBodies = rootsOf(Context, nullptr, false, nullptr, BodyDefinitions);
   // A closure's root is verified after the roots that make it, which record
@@ -1848,7 +1871,7 @@ void CFlowEngine::run(std::function<void(const CRowFinding &)> Report,
         }
     }
   },
-      Exclusions);
+      Exclusions, Walks);
   Credits.RootAsks = nullptr;
   Credits.EachAnnotated = nullptr;
   Credits.RemovesFrom = nullptr;

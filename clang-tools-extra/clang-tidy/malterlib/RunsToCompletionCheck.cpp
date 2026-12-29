@@ -415,13 +415,51 @@ void RunsToCompletionCheck::checkEntry(const FunctionDecl *Function,
   Report();
 }
 
+/// Whether \p Function is one whose callers this check verifies: it gives a
+/// future (asked first: few functions do), runs to completion and isn't an
+/// entry (isJoinedByCallers).
+static bool callersVerified(const FunctionDecl *Function) {
+  return returnsFuture(Function) && isJoinedByCallers(Function);
+}
+
+/// Whether what \p Result names is anything this check has a rule of, by the
+/// declaration alone: asked before where the match is (its parents, the graph
+/// of the function around it), which costs much more and is asked of few then.
+/// One case for each of the matchers, each a condition the rule has too.
+static bool namesVerified(const MatchFinder::MatchResult &Result) {
+  const BoundNodes &Nodes = Result.Nodes;
+  if (const auto *Call = Nodes.getNodeAs<CallExpr>("call")) {
+    const auto *Callee =
+        dyn_cast<DeclRefExpr>(Call->getCallee()->IgnoreParenImpCasts());
+    const auto *Function =
+        Callee ? dyn_cast<FunctionDecl>(Callee->getDecl()) : nullptr;
+    return Function && callersVerified(Function);
+  }
+  if (const auto *Ref = Nodes.getNodeAs<DeclRefExpr>("ref")) {
+    const auto *Function = cast<FunctionDecl>(Ref->getDecl());
+    return callersVerified(Function) ||
+           (Function->getIdentifier() &&
+            identifierTextOf(Function) == "fg_ContinueRunningOnActor");
+  }
+  if (const auto *Member = Nodes.getNodeAs<MemberExpr>("member"))
+    return callersVerified(cast<FunctionDecl>(Member->getMemberDecl()));
+  if (const auto *Function = Nodes.getNodeAs<FunctionDecl>("function"))
+    return isRunsToCompletionEntry(Function);
+  if (const auto *Method = Nodes.getNodeAs<CXXMethodDecl>("override"))
+    return callersVerified(Method);
+  if (const auto *Await = Nodes.getNodeAs<CoawaitExpr>("await"))
+    return awaitsTransferOwnership(Await);
+  // The switch, which its matcher picks by its name.
+  return true;
+}
+
 void RunsToCompletionCheck::check(const MatchFinder::MatchResult &Result) {
   // Nothing in a translation unit with an error that stops it from compiling
   // (hasUncompilableErrors): no flow is built there, and what the errors leave
   // can't be relied on.
   if (hasUncompilableErrors(*Result.Context))
     return;
-  if (Repeated.repeated(Result))
+  if (!namesVerified(Result) || Repeated.repeated(Result))
     return;
   ASTContext &Context = *Result.Context;
   // What a template is instantiated as, not the template, whose types and

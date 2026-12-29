@@ -655,26 +655,31 @@ SourceLocation CEffectIndex::locationOf(const Stmt *S) const {
 }
 
 void CFlowCache::check(ASTContext &Context) {
-  if (const uint64_t AST = astIdentity(Context); IndexedAST != AST) {
-    IndexedAST = AST;
-    Summaries.reset();
-    Graphs.clear();
-    Indexes.clear();
-    Returns.clear();
-    Names.clear();
-    WrapperFlows.clear();
-    Summaries = std::make_unique<CFlowSummaries>(Context);
+  const uint64_t AST = astIdentity(Context);
+  if (CheckedAST == AST)
+    return;
+  CheckedAST = AST;
+  Summaries.reset();
+  WrapperFlows.clear();
+  if (Bodies->IndexedAST != AST) {
+    Bodies->IndexedAST = AST;
+    Bodies->Graphs.clear();
+    Bodies->Indexes.clear();
+    Bodies->Returns.clear();
+    Bodies->Names.clear();
   }
+  Summaries = std::make_unique<CFlowSummaries>(Context);
 }
 
 void CFlowCache::release() {
-  IndexedAST = 0;
+  CheckedAST = 0;
   Summaries.reset();
-  Graphs = decltype(Graphs)();
-  Indexes = decltype(Indexes)();
-  Returns = decltype(Returns)();
-  Names = decltype(Names)();
   WrapperFlows = decltype(WrapperFlows)();
+  Bodies->IndexedAST = 0;
+  Bodies->Graphs = decltype(Bodies->Graphs)();
+  Bodies->Indexes = decltype(Bodies->Indexes)();
+  Bodies->Returns = decltype(Bodies->Returns)();
+  Bodies->Names = decltype(Bodies->Names)();
 }
 
 CFlowSummaries &CFlowCache::summaries(ASTContext &Context) {
@@ -685,7 +690,8 @@ CFlowSummaries &CFlowCache::summaries(ASTContext &Context) {
 const CFG *CFlowCache::graphOf(const Decl *Owner, const Stmt *Body,
                                ASTContext &Context) {
   check(Context);
-  if (auto Found = Graphs.find(Body); Found == Graphs.end() || !Found->second) {
+  if (auto Found = Bodies->Graphs.find(Body);
+      Found == Bodies->Graphs.end() || !Found->second) {
     auto Made = std::make_unique<CGraph>();
     Made->Graph = buildFlowGraph(Owner, Body, Context);
     if (Made->Graph) {
@@ -694,28 +700,29 @@ const CFG *CFlowCache::graphOf(const Decl *Owner, const Stmt *Body,
         Made->Synthetic[Synthetic] = Original;
     }
     // Added once made: making it can add others, which moves the entries.
-    std::unique_ptr<CGraph> &Slot = Graphs[Body];
+    std::unique_ptr<CGraph> &Slot = Bodies->Graphs[Body];
     if (!Slot)
       Slot = std::move(Made);
   }
-  return Graphs.find(Body)->second->Graph.get();
+  return Bodies->Graphs.find(Body)->second->Graph.get();
 }
 
 const llvm::BitVector &CFlowCache::reachableOf(const Decl *Owner,
                                                const Stmt *Body,
                                                ASTContext &Context) {
   graphOf(Owner, Body, Context);
-  return Graphs.find(Body)->second->Reachable;
+  return Bodies->Graphs.find(Body)->second->Reachable;
 }
 
 const CEffectIndex &CFlowCache::indexOf(const Stmt *Root,
                                         ASTContext &Context) {
   check(Context);
-  if (auto Found = Indexes.find(Root); Found != Indexes.end() && Found->second)
+  if (auto Found = Bodies->Indexes.find(Root);
+      Found != Bodies->Indexes.end() && Found->second)
     return *Found->second;
   // Added once made, like a graph.
   auto Made = std::make_unique<CEffectIndex>(Root, Context);
-  std::unique_ptr<CEffectIndex> &Index = Indexes[Root];
+  std::unique_ptr<CEffectIndex> &Index = Bodies->Indexes[Root];
   if (!Index)
     Index = std::move(Made);
   return *Index;
@@ -726,10 +733,10 @@ CFlowCache::running(const Decl *Owner, const Stmt *Body, ASTContext &Context) {
   const CFG *Graph = graphOf(Owner, Body, Context);
   if (!Graph)
     return nullptr;
-  if (Graphs.find(Body)->second->Running)
-    return Graphs.find(Body)->second->Running.get();
+  if (Bodies->Graphs.find(Body)->second->Running)
+    return Bodies->Graphs.find(Body)->second->Running.get();
   const CEffectIndex &Index = indexOf(Body, Context);
-  CGraph &Of = *Graphs.find(Body)->second;
+  CGraph &Of = *Bodies->Graphs.find(Body)->second;
   Of.Running = std::make_unique<llvm::DenseSet<const Stmt *>>();
   for (const CFGBlock *Block : *Graph) {
     if (!Block || !Of.Reachable.test(Block->getBlockID()))
@@ -794,7 +801,8 @@ void forEachRunning(const Decl *Owner, const Stmt *Body, const Stmt *Root,
 llvm::ArrayRef<const Expr *> CFlowCache::returnsOf(const FunctionDecl *Function,
                                                    ASTContext &Context) {
   check(Context);
-  if (const auto It = Returns.find(Function); It != Returns.end())
+  if (const auto It = Bodies->Returns.find(Function);
+      It != Bodies->Returns.end())
     return *It->second;
   // Made before it is added, its own allocation.
   auto Values = std::make_unique<llvm::SmallVector<const Expr *, 4>>();
@@ -807,7 +815,7 @@ llvm::ArrayRef<const Expr *> CFlowCache::returnsOf(const FunctionDecl *Function,
     });
   }
   std::unique_ptr<llvm::SmallVector<const Expr *, 4>> &Cached =
-      Returns[Function];
+      Bodies->Returns[Function];
   if (!Cached)
     Cached = std::move(Values);
   return *Cached;
@@ -843,7 +851,7 @@ const Stmt *CFlowCache::originalOf(const Decl *Owner, const Stmt *Body,
                                    const Stmt *S, ASTContext &Context) {
   if (!graphOf(Owner, Body, Context))
     return nullptr;
-  return Graphs.find(Body)->second->Synthetic.lookup(S);
+  return Bodies->Graphs.find(Body)->second->Synthetic.lookup(S);
 }
 
 //===----------------------------------------------------------------------===//
@@ -1702,8 +1710,8 @@ llvm::ArrayRef<const DeclRefExpr *>
 CFlowCache::namesIn(const Decl *Owner, const Stmt *Body,
                     const ValueDecl *Named, ASTContext &Context) {
   check(Context);
-  auto Found = Names.find(Body);
-  if (Found == Names.end()) {
+  auto Found = Bodies->Names.find(Body);
+  if (Found == Bodies->Names.end()) {
     // Made before it is added, its own allocation.
     auto Made = std::make_unique<llvm::DenseMap<
         const ValueDecl *, llvm::SmallVector<const DeclRefExpr *, 2>>>();
@@ -1717,7 +1725,7 @@ CFlowCache::namesIn(const Decl *Owner, const Stmt *Body,
           Binding && Binding->getDecomposedDecl())
         (*Made)[Binding->getDecomposedDecl()].push_back(Name);
     });
-    Found = Names.try_emplace(Body, std::move(Made)).first;
+    Found = Bodies->Names.try_emplace(Body, std::move(Made)).first;
   }
   if (const auto It = Found->second->find(Named); It != Found->second->end())
     return It->second;
@@ -1857,7 +1865,7 @@ CFlowPositions *CFlowCache::positionsOf(const Decl *Owner, const Stmt *Body,
   const CFG *Graph = graphOf(Owner, Body, Context);
   if (!Graph)
     return nullptr;
-  CGraph &Of = *Graphs.find(Body)->second;
+  CGraph &Of = *Bodies->Graphs.find(Body)->second;
   if (Of.Positions)
     return Of.Positions.get();
   auto Made = std::make_unique<CFlowPositions>();
@@ -1915,7 +1923,7 @@ const CFlowOrder *CFlowCache::orderOf(const Decl *Owner, const Stmt *Body,
   const CFG *Graph = graphOf(Owner, Body, Context);
   if (!Graph)
     return nullptr;
-  CGraph &Of = *Graphs.find(Body)->second;
+  CGraph &Of = *Bodies->Graphs.find(Body)->second;
   if (Of.Order)
     return Of.Order.get();
   auto Made = std::make_unique<CFlowOrder>();
@@ -12748,10 +12756,15 @@ void CFlowCache::releaseBodies() {
   // A local flow still kept refers to the graph, order and index of its body.
   if (!Summaries->LocalFlows.empty())
     return;
-  Graphs = decltype(Graphs)();
-  Indexes = decltype(Indexes)();
-  Names = decltype(Names)();
   WrapperFlows = decltype(WrapperFlows)();
+  // (Also one of another cache, which lets go of its own next.)
+  if (llvm::any_of(Bodies->Caches, [](const CFlowCache *Each) {
+        return Each->Summaries && !Each->Summaries->LocalFlows.empty();
+      }))
+    return;
+  Bodies->Graphs = decltype(Bodies->Graphs)();
+  Bodies->Indexes = decltype(Bodies->Indexes)();
+  Bodies->Names = decltype(Bodies->Names)();
 }
 
 llvm::SmallVector<CSetParameter, 1>
@@ -12794,7 +12807,14 @@ summarySetParameters(const FunctionDecl *Function) {
   return Sets;
 }
 
-CFlowCache::~CFlowCache() = default;
+std::shared_ptr<CFlowCache::CBodies> CFlowCache::sharedBodies() {
+  static thread_local const auto s_pBodies = std::make_shared<CBodies>();
+  return s_pBodies;
+}
+
+CFlowCache::CFlowCache() { Bodies->Caches.push_back(this); }
+
+CFlowCache::~CFlowCache() { llvm::erase(Bodies->Caches, this); }
 
 CFlowCache &sharedFlowCache() {
   struct CShared : CFlowCache {
@@ -12807,7 +12827,8 @@ CFlowCache &sharedFlowCache() {
     }
   };
   // The cache as a WHOLE, every summary in it, kept per ThreadLocalFunctions
-  // list of the check that runs (listedThreadLocalKey, round 342): no result
+  // list of the check that runs (listedThreadLocalKey, round 342), but for what
+  // a body alone tells (CFlowCache::CBodies), which is one for all: no result
   // worked out under one check's list is seen under another's.
   static thread_local llvm::DenseMap<unsigned, std::unique_ptr<CShared>>
       s_Caches;

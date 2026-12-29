@@ -299,11 +299,27 @@ struct CLoweringStats {
 /// With \p Within, only the roots in those definitions (each traversed with
 /// the lambdas, blocks, local classes and defaults in it), not in the whole
 /// translation unit (the body-verifying rules, SOLVER.md §9f).
+/// With \p AsWritten, it is given what this gives while the bodies are asked as
+/// they are written (CClosuresAsWritten), of the same walk: also the closures
+/// that are lowered where they run, each where it is met. Their bodies aren't
+/// given to the parent map (reachBody).
 std::vector<CRoot> rootsOf(ASTContext &Context,
                            CExclusions *Exclusions = nullptr,
                            bool bWrittenDefaults = false,
                            std::vector<const Decl *> *Annotated = nullptr,
-                           llvm::ArrayRef<const Decl *> Within = {});
+                           llvm::ArrayRef<const Decl *> Within = {},
+                           std::vector<CRoot> *AsWritten = nullptr);
+
+/// Gives clang's parent map what lies within \p Function, a lambda's call
+/// operator whose body it doesn't reach: a closure type that only a template's
+/// type names (a lambda written in an alias template or a default template
+/// argument; what a precompiled header instantiated), which clang instantiates
+/// where nothing in the translation unit's syntax is. Every walk up the syntax,
+/// of the flow engine and of the checks' helpers, then judges it as the same
+/// body anywhere else. From the outermost function around it that is unreached
+/// too, so that what is written in that function has its lambda expressions
+/// above it. Whether there was anything to give.
+bool reachBody(const FunctionDecl *Function, ASTContext &Context);
 
 /// Of the members that never change (SOLVER.md §9j): whether the code of
 /// \p Root (its body, a constructor's initializers and the default member
@@ -638,6 +654,24 @@ struct CRefusal {
 /// What the walk doesn't enter is recorded in \p Exclusions, with why.
 CRefusal refusalOf(const CRoot &Root, ASTContext &Context,
                    CExclusions *Exclusions = nullptr);
+/// What the walks of the whole translation unit find for a run of the engine
+/// with the closures lowered where they run, kept for the run of the same rules
+/// on the same unit after it, with the bodies as they are written
+/// (runFlowEngine): what a walk finds doesn't rest on how the bodies are asked,
+/// but for the closures lowered where they run, which are roots only as they
+/// are written.
+struct CUnitWalks {
+  /// The roots there are as the bodies are written, in the order rootsOf gives
+  /// them then, and the declarations it met that carry an annotation; none when
+  /// the first run didn't look in the whole unit.
+  std::optional<std::vector<CRoot>> Roots;
+  std::vector<const Decl *> Annotated;
+  /// Whether namedReferences has gone through the unit, and the bodies it goes
+  /// into for Roots that it didn't go into for the roots of the first run.
+  bool bNamed = false;
+  std::vector<const FunctionDecl *> NotNamed;
+};
+
 /// A reference the translation unit writes to a function, or to a data
 /// member for a pointer to it (`&C::m`), that is not, where it is written,
 /// the callee of a direct call or the actor binder's target (CONTRACTS.md
@@ -669,9 +703,13 @@ struct CNamedReference {
 /// an unevaluated operand, a type an alias template's specialization stands
 /// for, a default template argument) are entered too: a lambda's body is
 /// code wherever it is written.
+/// \p Walks: of the first run of the engine, given what its second needs (its
+/// Roots are there). Of the second, only the references in the bodies the first
+/// didn't go into (NotNamed): any other the first has given.
 void namedReferences(ASTContext &Context, llvm::ArrayRef<CRoot> Roots,
                      llvm::function_ref<void(const CNamedReference &)> Each,
-                     CExclusions *Exclusions = nullptr);
+                     CExclusions *Exclusions = nullptr,
+                     CUnitWalks *Walks = nullptr);
 /// An annotation of a row (FlowRules.h).
 enum class EAnnotation : uint8_t;
 

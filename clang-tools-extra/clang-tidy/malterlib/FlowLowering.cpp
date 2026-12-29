@@ -10683,14 +10683,44 @@ bool rootNamesFixedPlainly(const CRoot &Root, ASTContext &Context,
   return Plain.bSet || Plain.bHolder || (Plain.bConst && Plain.bCast);
 }
 
+bool reachBody(const FunctionDecl *Function, ASTContext &Context) {
+  TraversalKindScope AsIs(Context, TK_AsIs);
+  auto Unreached = [&](const FunctionDecl *Each) {
+    return Each->getBody() && Context.getParents(*Each->getBody()).empty();
+  };
+  if (!Unreached(Function))
+    return false;
+  const FunctionDecl *Outermost = Function;
+  for (const DeclContext *Around = Function->getParent(); Around;
+       Around = Around->getParent())
+    if (const auto *Enclosing = dyn_cast<FunctionDecl>(Around);
+        Enclosing && Unreached(Enclosing))
+      Outermost = Enclosing;
+  Context.getParentMapContext().addUnreachedDecl(
+      const_cast<FunctionDecl *>(Outermost));
+  // (What is in it can have more parents now, or some for the first time.)
+  astCache<CSharedNodes>(Context).Of.clear();
+  return true;
+}
+
 std::vector<CRoot> rootsOf(ASTContext &Context, CExclusions *Exclusions,
                            bool bWrittenDefaults,
                            std::vector<const Decl *> *Annotated,
-                           llvm::ArrayRef<const Decl *> Within) {
+                           llvm::ArrayRef<const Decl *> Within,
+                           std::vector<CRoot> *AsWritten) {
   struct CFinder : RecursiveASTVisitor<CFinder> {
     ASTContext &Context;
     bool bWrittenDefaults = false;
     std::vector<CRoot> Roots;
+    /// The roots there are as the bodies are written; none when null.
+    std::vector<CRoot> *AsWritten = nullptr;
+    void add(const CRoot &Root) {
+      Roots.push_back(Root);
+      if (AsWritten)
+        AsWritten->push_back(Root);
+    }
+    /// The call operators that are only in AsWritten.
+    llvm::DenseSet<const Decl *> OnlyWritten;
     /// Each declaration met that carries one of this work's annotations
     /// (`malterlib-…`), once, in the order met.
     std::vector<const Decl *> *Annotated = nullptr;
@@ -11006,34 +11036,6 @@ std::vector<CRoot> rootsOf(ASTContext &Context, CExclusions *Exclusions,
       return true;
     }
     llvm::DenseSet<const CXXRecordDecl *> Met;
-    /// Gives clang's parent map what lies within \p Function, a lambda's call
-    /// operator whose body it doesn't reach: a closure type that only a
-    /// template's type names (a lambda written in an alias template or a
-    /// default template argument; what a precompiled header instantiated),
-    /// which clang instantiates where nothing in the translation unit's syntax
-    /// is. Every walk up the syntax, of the flow engine and of the checks'
-    /// helpers, then judges it as the same body anywhere else. From the
-    /// outermost function around it that is unreached too, so that what is
-    /// written in that function has its lambda expressions above it.
-    void reachBody(const FunctionDecl *Function) {
-      TraversalKindScope AsIs(Context, TK_AsIs);
-      auto Unreached = [&](const FunctionDecl *Each) {
-        return Each->getBody() &&
-               Context.getParents(*Each->getBody()).empty();
-      };
-      if (!Unreached(Function))
-        return;
-      const FunctionDecl *Outermost = Function;
-      for (const DeclContext *Around = Function->getParent(); Around;
-           Around = Around->getParent())
-        if (const auto *Enclosing = dyn_cast<FunctionDecl>(Around);
-            Enclosing && Unreached(Enclosing))
-          Outermost = Enclosing;
-      Context.getParentMapContext().addUnreachedDecl(
-          const_cast<FunctionDecl *>(Outermost));
-      // (What is in it can have more parents now, or some for the first time.)
-      astCache<CSharedNodes>(Context).Of.clear();
-    }
     /// Whether the traversal takes only some declarations of the translation
     /// unit (the plugin's scope: those it reports, not a precompiled
     /// header's, which were checked when the header was built).
@@ -11071,20 +11073,27 @@ std::vector<CRoot> rootsOf(ASTContext &Context, CExclusions *Exclusions,
           Method && Method->getParent()->isLambda() &&
           Method->getOverloadedOperator() == OO_Call) {
         Root.Kind = ERootKind::Lambda;
-        reachBody(Function);
+        reachBody(Function, Context);
       }
-      Roots.push_back(Root);
+      add(Root);
       return true;
     }
     bool VisitLambdaExpr(LambdaExpr *Lambda) {
       Met.insert(Lambda->getLambdaClass());
-      if (const std::optional<EExclusion> Reason =
-              notARoot(Lambda->getLambdaClass(), Lambda)) {
+      const std::optional<EExclusion> Reason =
+          notARoot(Lambda->getLambdaClass(), Lambda);
+      if (Reason) {
         exclude(Lambda->getLambdaClass(), *Reason);
         if (Exclusions && *Reason == EExclusion::CalledInPlace)
           Exclusions->InPlace.try_emplace(Lambda->getLambdaClass(), Lambda);
-        return true;
+        if (!AsWritten)
+          return true;
+        // (One lowered where it runs is a root of its own as it is written.)
+        const CClosuresAsWritten Written;
+        if (notARoot(Lambda->getLambdaClass(), Lambda))
+          return true;
       }
+      const bool bOnlyWritten = Reason.has_value();
       // Of a generic lambda, each instantiation of its call operator; the
       // pattern is recorded, as one never instantiated when none was made
       // (nothing can execute it, CONTRACTS.md §2.5.0 after the tenth audit).
@@ -11094,24 +11103,35 @@ std::vector<CRoot> rootsOf(ASTContext &Context, CExclusions *Exclusions,
         for (const FunctionDecl *Specialization :
              snapshotOf(Template->specializations()))
           Operators.push_back(Specialization);
-        exclude(Template->getTemplatedDecl(),
-                Operators.empty() ? EExclusion::NeverInstantiated
-                                  : EExclusion::TemplatedPattern);
+        if (!bOnlyWritten)
+          exclude(Template->getTemplatedDecl(),
+                  Operators.empty() ? EExclusion::NeverInstantiated
+                                    : EExclusion::TemplatedPattern);
       } else
         Operators.push_back(Lambda->getCallOperator());
       for (const FunctionDecl *Operator : Operators) {
-        if (const std::optional<EExclusion> Reason = notARoot(Operator)) {
-          exclude(Operator, *Reason);
+        if (const std::optional<EExclusion> OfOperator = notARoot(Operator)) {
+          if (!bOnlyWritten)
+            exclude(Operator, *OfOperator);
           continue;
         }
-        if (Seen.insert(Operator).second) {
-          CRoot Root;
-          Root.Kind = ERootKind::Lambda;
-          Root.Function = Operator;
-          Root.Lambda = Lambda;
-          reachBody(Operator);
-          Roots.push_back(Root);
+        CRoot Root;
+        Root.Kind = ERootKind::Lambda;
+        Root.Function = Operator;
+        Root.Lambda = Lambda;
+        if (bOnlyWritten) {
+          if (!Seen.contains(Operator) && OnlyWritten.insert(Operator).second)
+            AsWritten->push_back(Root);
+          continue;
         }
+        if (!Seen.insert(Operator).second)
+          continue;
+        reachBody(Operator, Context);
+        // (Of a closure met before as one lowered where it runs: once.)
+        if (OnlyWritten.contains(Operator))
+          Roots.push_back(Root);
+        else
+          add(Root);
       }
       return true;
     }
@@ -11139,7 +11159,7 @@ std::vector<CRoot> rootsOf(ASTContext &Context, CExclusions *Exclusions,
                              !Use->getParam()->hasUnparsedDefaultArg()
                          ? Use->getParam()->getDefaultArg()
                          : Use->getExpr();
-      Roots.push_back(Root);
+      add(Root);
       TraverseStmt(const_cast<Expr *>(Root.Default));
       return true;
     }
@@ -11187,7 +11207,7 @@ std::vector<CRoot> rootsOf(ASTContext &Context, CExclusions *Exclusions,
       Root.Default = Use->getField()->getInClassInitializer()
                          ? Use->getField()->getInClassInitializer()
                          : Use->getExpr();
-      Roots.push_back(Root);
+      add(Root);
       TraverseStmt(const_cast<Expr *>(Root.Default));
       return true;
     }
@@ -11202,7 +11222,7 @@ std::vector<CRoot> rootsOf(ASTContext &Context, CExclusions *Exclusions,
       CRoot Root;
       Root.Kind = ERootKind::Block;
       Root.Block = Block;
-      Roots.push_back(Root);
+      add(Root);
       return true;
     }
     bool VisitObjCMethodDecl(ObjCMethodDecl *Method) {
@@ -11212,7 +11232,7 @@ std::vector<CRoot> rootsOf(ASTContext &Context, CExclusions *Exclusions,
       CRoot Root;
       Root.Kind = ERootKind::ObjCMethod;
       Root.Method = Method;
-      Roots.push_back(Root);
+      add(Root);
       return true;
     }
     bool VisitVarDecl(VarDecl *Variable) {
@@ -11230,7 +11250,7 @@ std::vector<CRoot> rootsOf(ASTContext &Context, CExclusions *Exclusions,
         Root.Kind = ERootKind::DefaultArgument;
         Root.Parameter = Parameter;
         Root.Default = Parameter->getDefaultArg();
-        Roots.push_back(Root);
+        add(Root);
         TraverseStmt(const_cast<Expr *>(Root.Default));
         return true;
       }
@@ -11246,7 +11266,7 @@ std::vector<CRoot> rootsOf(ASTContext &Context, CExclusions *Exclusions,
       CRoot Root;
       Root.Kind = ERootKind::VariableInitializer;
       Root.Variable = Variable;
-      Roots.push_back(Root);
+      add(Root);
       return true;
     }
   };
@@ -11254,6 +11274,7 @@ std::vector<CRoot> rootsOf(ASTContext &Context, CExclusions *Exclusions,
   Finder.bWrittenDefaults = bWrittenDefaults;
   Finder.Exclusions = Exclusions;
   Finder.Annotated = Annotated;
+  Finder.AsWritten = AsWritten;
   const std::vector<Decl *> Scope = Context.getTraversalScope();
   Finder.bScoped =
       Scope.size() != 1 || !isa<TranslationUnitDecl>(Scope.front());
@@ -11269,7 +11290,7 @@ std::vector<CRoot> rootsOf(ASTContext &Context, CExclusions *Exclusions,
         Root.Kind = ERootKind::DefaultInitializer;
         Root.Field = Field;
         Root.Default = Field->getInClassInitializer();
-        Finder.Roots.push_back(Root);
+        Finder.add(Root);
       }
   // The call operator of a closure whose lambda expression no traversal
   // meets: a closure type clang instantiates for a default template

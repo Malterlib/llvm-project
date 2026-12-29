@@ -112,6 +112,9 @@ public:
   /// rule has that one way of finding them (the whole translation unit,
   /// rowsOf) finds and the other (in BodyDefinitions) doesn't, described.
   std::vector<std::string> BodyRootsDiffer;
+  /// What the walks of the whole unit find, kept from the first run of the
+  /// engine for its second (CUnitWalks): filled by the run that finds it empty.
+  CUnitWalks *Walks = nullptr;
   /// The roots that are verified, by what each is of; unset: every one.
   std::function<bool(const Decl *Owner)> Only;
   /// The phase rule's test, set by the check: whether the root of \p Owner

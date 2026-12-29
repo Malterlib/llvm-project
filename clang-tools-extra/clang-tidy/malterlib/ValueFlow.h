@@ -347,8 +347,6 @@ public:
                          ASTContext &Context);
 
 private:
-
-  uint64_t IndexedAST = 0;
   struct CGraph {
     std::unique_ptr<CFG> Graph;
     llvm::BitVector Reachable;
@@ -357,10 +355,30 @@ private:
     std::unique_ptr<CFlowOrder> Order;
     std::unique_ptr<CFlowPositions> Positions;
   };
-  /// Each kept apart: what is given out of one, like the blocks that can be
-  /// reached, stays where it is while others are added.
-  llvm::DenseMap<const Stmt *, std::unique_ptr<CGraph>> Graphs;
-  llvm::DenseMap<const Stmt *, std::unique_ptr<CEffectIndex>> Indexes;
+  /// What is told by a body alone, whatever functions are on the list of the
+  /// check that asks (sharedFlowCache): one for all the caches of a thread.
+  struct CBodies {
+    uint64_t IndexedAST = 0;
+    /// Each kept apart: what is given out of one, like the blocks that can be
+    /// reached, stays where it is while others are added.
+    llvm::DenseMap<const Stmt *, std::unique_ptr<CGraph>> Graphs;
+    llvm::DenseMap<const Stmt *, std::unique_ptr<CEffectIndex>> Indexes;
+    /// Of each function, the values its returns give (returnsOf).
+    llvm::DenseMap<const FunctionDecl *,
+                   std::unique_ptr<llvm::SmallVector<const Expr *, 4>>>
+        Returns;
+    /// Of each body, the names of each declaration in it (namesIn).
+    llvm::DenseMap<
+        const Stmt *,
+        std::unique_ptr<llvm::DenseMap<
+            const ValueDecl *, llvm::SmallVector<const DeclRefExpr *, 2>>>>
+        Names;
+    /// The caches that share it.
+    llvm::SmallVector<const CFlowCache *, 2> Caches;
+  };
+  static std::shared_ptr<CBodies> sharedBodies();
+  std::shared_ptr<CBodies> Bodies = sharedBodies();
+  uint64_t CheckedAST = 0;
 
 public:
   // The values the returns of \p Function that can run give (writtenReturns),
@@ -430,19 +448,10 @@ public:
 private:
   // The summaries of the translation unit, made again for another.
   std::unique_ptr<CFlowSummaries> Summaries;
-  llvm::DenseMap<const FunctionDecl *,
-                 std::unique_ptr<llvm::SmallVector<const Expr *, 4>>>
-      Returns;
   // Of each wrapper and the body it is a local of (wrapperFlow).
   llvm::DenseMap<std::pair<const VarDecl *, const Stmt *>,
                  std::unique_ptr<CWrapperFlow>>
       WrapperFlows;
-  // Of each body, the names of each declaration in it (namesIn).
-  llvm::DenseMap<const Stmt *,
-                 std::unique_ptr<llvm::DenseMap<
-                     const ValueDecl *,
-                     llvm::SmallVector<const DeclRefExpr *, 2>>>>
-      Names;
 
 public:
   // Starts again for another translation unit.
@@ -452,10 +461,13 @@ public:
   // Drops what it keeps of the bodies analyzed so far (releaseFunctionFacts):
   // the local flows, with the facts, parts and targets of their writes
   // (CFlowSummaries::release), then the graphs, effect indexes, names and
-  // wrapper flows of the bodies, which only a kept local flow refers to
-  // beyond a match. The other summaries stay. Each is made again, the same,
-  // where it is asked again.
+  // wrapper flows of the bodies, which only a kept local flow, of any of the
+  // caches, refers to beyond a match. The other summaries stay. Each is made
+  // again, the same, where it is asked again.
   void releaseBodies();
+  CFlowCache();
+  CFlowCache(const CFlowCache &) = delete;
+  CFlowCache &operator=(const CFlowCache &) = delete;
   ~CFlowCache();
 };
 

@@ -1583,17 +1583,32 @@ public:
 
 void namedReferences(ASTContext &Context, llvm::ArrayRef<CRoot> Roots,
                      llvm::function_ref<void(const CNamedReference &)> Each,
-                     CExclusions *Exclusions) {
+                     CExclusions *Exclusions, CUnitWalks *Walks) {
   CNamingVisitor Visitor(Context);
   Visitor.Exclusions = Exclusions;
-  Visitor.TraverseAST(Context);
+  const bool bSecond = Walks && Walks->bNamed;
+  if (!bSecond)
+    Visitor.TraverseAST(Context);
   // A lambda's body is code wherever the lambda is written (CONTRACTS.md
   // §2.5.0 after the ninth audit): of each lambda's call operator the root
   // finder found that the traversal didn't enter, its body.
-  for (const CRoot &Root : Roots)
-    if (Root.Kind == ERootKind::Lambda && Root.Function &&
-        !Visitor.Entered.contains(Root.Function))
-      Visitor.TraverseStmt(const_cast<Stmt *>(Root.Function->getBody()));
+  auto Enter = [&](const FunctionDecl *Operator) {
+    if (!Visitor.Entered.contains(Operator))
+      Visitor.TraverseStmt(const_cast<Stmt *>(Operator->getBody()));
+  };
+  if (bSecond)
+    llvm::for_each(Walks->NotNamed, Enter);
+  else
+    for (const CRoot &Root : Roots)
+      if (Root.Kind == ERootKind::Lambda && Root.Function)
+        Enter(Root.Function);
+  if (Walks && Walks->Roots && !bSecond) {
+    Walks->bNamed = true;
+    for (const CRoot &Root : *Walks->Roots)
+      if (Root.Kind == ERootKind::Lambda && Root.Function &&
+          !Visitor.Entered.contains(Root.Function))
+        Walks->NotNamed.push_back(Root.Function);
+  }
   const SourceManager &SM = Context.getSourceManager();
   auto Wanted = [&](const CNamedReference &Reference) {
     if (!Reference.At || !Reference.Named || Reference.Location.isInvalid())
