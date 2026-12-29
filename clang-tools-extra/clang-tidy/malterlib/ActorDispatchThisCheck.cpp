@@ -272,6 +272,9 @@ static const CXXRecordDecl *pointedActorClass(QualType Type);
 static bool isActorOf(const Expr *Actor, const ValueDecl *Variable,
                       const Stmt *At);
 
+static bool noneReported(const LambdaExpr *Lambda);
+static bool noneReported(llvm::ArrayRef<const LambdaExpr *> Lambdas);
+
 bool ActorDispatchThisCheck::isDispatcherType(QualType Type) const {
   if (llvm::is_contained(OtherActorDispatchers, recordName(Type)))
     return true;
@@ -653,27 +656,32 @@ void ActorDispatchThisCheck::check(const MatchFinder::MatchResult &Result) {
             : nullptr;
     if (!Named || !isDispatchFunction(Named->getDecl()))
       return;
+    llvm::SmallVector<const LambdaExpr *, 2> Lambdas;
+    for (unsigned iArgument = First + 1; iArgument < Call->getNumArgs();
+         ++iArgument)
+      llvm::append_range(Lambdas, dispatchedLambdas(Call->getArg(iArgument)));
+    if (Call->getNumArgs() <= First + 2 && noneReported(Lambdas))
+      return;
     const bool Own = isOwnActor(Actor, *Result.Context);
     if (!Own)
       for (unsigned iArgument = First + 2; iArgument < Call->getNumArgs();
            ++iArgument)
         reportGivenObject(Call->getArg(iArgument), *Result.SourceManager,
                           *Result.Context);
-    for (unsigned iArgument = First + 1; iArgument < Call->getNumArgs();
-         ++iArgument)
-      for (const LambdaExpr *Lambda : dispatchedLambdas(Call->getArg(iArgument))) {
-        if (Own)
-          reportOnOwnActor(Lambda, Actor, *Result.SourceManager);
-        else
-          reportCapturedThis(Lambda, Actor, *Result.SourceManager,
-                             *Result.Context);
-      }
+    for (const LambdaExpr *Lambda : Lambdas)
+      if (Own)
+        reportOnOwnActor(Lambda, Actor, *Result.SourceManager);
+      else
+        reportCapturedThis(Lambda, Actor, *Result.SourceManager,
+                           *Result.Context);
     return;
   }
   if (const CMemberCall Bind = memberCallOf(Result.Nodes.getNodeAs<CallExpr>("bind"))) {
     if (!bindsDispatch(Bind) || Bind->getNumArgs() < 1)
       return;
     for (const LambdaExpr *Lambda : dispatchedLambdas(Bind->getArg(0))) {
+      if (noneReported(Lambda))
+        continue;
       if (isOwnActor(Bind->getImplicitObjectArgument(), *Result.Context))
         reportOnOwnActor(Lambda, Bind->getImplicitObjectArgument(),
                          *Result.SourceManager);
@@ -686,12 +694,16 @@ void ActorDispatchThisCheck::check(const MatchFinder::MatchResult &Result) {
   if (const auto *Functor =
           Result.Nodes.getNodeAs<CXXConstructExpr>("functor")) {
     const Expr *Actor = Functor->getArg(0);
+    const llvm::SmallVector<const LambdaExpr *, 2> Lambdas =
+        dispatchedLambdas(Functor->getArg(1));
+    if (noneReported(Lambdas))
+      return;
     if (isOwnActor(Actor, *Result.Context)) {
-      for (const LambdaExpr *Own : dispatchedLambdas(Functor->getArg(1)))
+      for (const LambdaExpr *Own : Lambdas)
         reportOnOwnActor(Own, Actor, *Result.SourceManager);
       return;
     }
-    for (const LambdaExpr *Lambda : dispatchedLambdas(Functor->getArg(1)))
+    for (const LambdaExpr *Lambda : Lambdas)
       reportCapturedThis(Lambda, Actor, *Result.SourceManager, *Result.Context);
     return;
   }
@@ -720,8 +732,11 @@ void ActorDispatchThisCheck::check(const MatchFinder::MatchResult &Result) {
       // the lambda is given.
       const bool Functor =
           Name == "fg_ActorFunctor" || Name == "fg_ActorFunctorWeak";
+      Lambdas = dispatchedLambdas(Dispatch->getArg(1));
+      if ((Functor || Dispatch->getNumArgs() == 2) && noneReported(Lambdas))
+        return;
       if (isOwnActor(Dispatch->getArg(0), *Result.Context)) {
-        for (const LambdaExpr *Own : dispatchedLambdas(Dispatch->getArg(1)))
+        for (const LambdaExpr *Own : Lambdas)
           reportOnOwnActor(Own, Dispatch->getArg(0), *Result.SourceManager);
         if (Functor)
           return;
@@ -778,7 +793,6 @@ void ActorDispatchThisCheck::check(const MatchFinder::MatchResult &Result) {
         }
         return;
       }
-      Lambdas = dispatchedLambdas(Dispatch->getArg(1));
       Actor = Dispatch->getArg(0);
       iGiven = Functor ? Dispatch->getNumArgs() : 2;
     }
@@ -797,6 +811,8 @@ void ActorDispatchThisCheck::check(const MatchFinder::MatchResult &Result) {
     if (Timer->getNumArgs() < 2)
       return;
     for (const LambdaExpr *Lambda : dispatchedLambdas(Timer->getArg(1))) {
+      if (noneReported(Lambda))
+        continue;
       // On the own actor, given or the current one when it is empty, it can't
       // use the object of another actor it captures.
       if (Timer->getNumArgs() < 3 || isEmptyActor(Timer->getArg(2)) ||
@@ -879,6 +895,8 @@ void ActorDispatchThisCheck::check(const MatchFinder::MatchResult &Result) {
            Call && Call->getNumArgs() == 0 &&
            recordName(Call->getType()).starts_with("CDispatchHelper"))
     Actor = Call->getImplicitObjectArgument();
+  if (noneReported(Lambdas))
+    return;
   const bool Own = isOwnActor(Actor, *Result.Context);
   for (const LambdaExpr *Lambda : Lambdas)
     if (Own)
@@ -1689,6 +1707,57 @@ void ActorDispatchThisCheck::reportOnOwnActor(const LambdaExpr *Lambda,
     reportCapturedActorObjects(Lambda, Actor, SM, /*OnOwnActor=*/true);
 }
 
+/// The variables that point or refer to the object of an actor that what
+/// \p Lambda keeps of the variable \p Capture names points or refers to, or
+/// into; none of what refers to `this`.
+static llvm::SmallVector<const ValueDecl *, 2>
+capturedActorRoots(const LambdaExpr *Lambda, const LambdaCapture &Capture) {
+  llvm::SmallVector<const ValueDecl *, 2> Roots;
+  const ValueDecl *Captured = Capture.getCapturedVar();
+  // A copy that isn't a pointer, like `[Value]` of `int &Value =
+  // _pActor->m_Value`, is a value of its own, but one of a reference to a
+  // pointer, `CApp *const &_pActor`, is the pointer, and a record carries what
+  // each member the body uses was given, `[Copy]` of `CHolder
+  // Copy{&_pActor->m_Value}` (carriedRoots).
+  const auto *Variable = dyn_cast<VarDecl>(Captured);
+  if (Capture.getCaptureKind() == LCK_ByCopy && Variable &&
+      !Variable->getType().getNonReferenceType()->isPointerType()) {
+    for (const CStorageRoot &Root :
+         carriedRoots(Lambda, Capture, Variable->getASTContext()).Roots)
+      if (Root.Variable && pointedActorClass(Root.Variable->getType()) &&
+          !llvm::is_contained(Roots, Root.Variable))
+        Roots.push_back(Root.Variable);
+    return Roots;
+  }
+  // What refers to `this`, which the check of `this` tells.
+  if (Variable && isCapturedAliasOfThis(Variable, /*OwnObject=*/true))
+    return Roots;
+  // Of each value it can be, like either of `bChoose ? _pA : _pB`.
+  if (const ValueDecl *First = actorObjectRootOf(Captured, &Roots))
+    Roots.push_back(First);
+  return Roots;
+}
+
+/// Whether nothing \p Lambda captures can be reported, whichever actor it runs
+/// on, which costs much more to tell (isOwnActor): in no member function of an
+/// actor, whose `this` can be captured (reportCapturedThisOfActor), it captures
+/// nothing of the object of one (reportCapturedActorObjects).
+static bool noneReported(const LambdaExpr *Lambda) {
+  if (Lambda->capture_size() == 0)
+    return true;
+  const CXXRecordDecl *Record = enclosingThisClass(Lambda);
+  return !(Record && isActorClass(Record)) &&
+         llvm::all_of(Lambda->captures(), [&](const LambdaCapture &Capture) {
+           return !Capture.capturesVariable() ||
+                  capturedActorRoots(Lambda, Capture).empty();
+         });
+}
+
+static bool noneReported(llvm::ArrayRef<const LambdaExpr *> Lambdas) {
+  return llvm::all_of(
+      Lambdas, [](const LambdaExpr *Lambda) { return noneReported(Lambda); });
+}
+
 void ActorDispatchThisCheck::reportCapturedActorObjects(const LambdaExpr *Lambda,
                                                         const Expr *Actor,
                                                         const SourceManager &SM,
@@ -1700,30 +1769,8 @@ void ActorDispatchThisCheck::reportCapturedActorObjects(const LambdaExpr *Lambda
     if (!Capture.capturesVariable())
       continue;
     const ValueDecl *Captured = Capture.getCapturedVar();
-    llvm::SmallVector<const ValueDecl *, 2> Roots;
-    // A copy that isn't a pointer, like `[Value]` of `int &Value =
-    // _pActor->m_Value`, is a value of its own, but one of a reference to a
-    // pointer, `CApp *const &_pActor`, is the pointer, and a record carries
-    // what each member the body uses was given, `[Copy]` of `CHolder
-    // Copy{&_pActor->m_Value}` (carriedRoots).
-    if (const auto *Variable = dyn_cast<VarDecl>(Captured);
-        Capture.getCaptureKind() == LCK_ByCopy && Variable &&
-        !Variable->getType().getNonReferenceType()->isPointerType()) {
-      for (const CStorageRoot &Root :
-           carriedRoots(Lambda, Capture, Variable->getASTContext()).Roots)
-        if (Root.Variable && pointedActorClass(Root.Variable->getType()) &&
-            !llvm::is_contained(Roots, Root.Variable))
-          Roots.push_back(Root.Variable);
-      if (Roots.empty())
-        continue;
-    } else {
-      // What refers to `this`, which the check of `this` tells.
-      if (Variable && isCapturedAliasOfThis(Variable, /*OwnObject=*/true))
-        continue;
-      // Of each value it can be, like either of `bChoose ? _pA : _pB`.
-      if (const ValueDecl *First = actorObjectRootOf(Captured, &Roots))
-        Roots.push_back(First);
-    }
+    const llvm::SmallVector<const ValueDecl *, 2> Roots =
+        capturedActorRoots(Lambda, Capture);
     // A parameter given the object of the current actor, `_pThis` of a
     // static function, is of the actor it runs on.
     const auto *Other = llvm::find_if(Roots, [&](const ValueDecl *Root) {
