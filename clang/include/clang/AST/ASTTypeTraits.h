@@ -192,6 +192,7 @@ private:
     const char *Name;
   };
   static const KindInfo AllKindInfo[NKI_NumberOfKinds];
+  struct DerivedKinds;
 
   NodeKindId KindId;
 };

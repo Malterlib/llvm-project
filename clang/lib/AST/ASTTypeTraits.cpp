@@ -24,7 +24,7 @@
 
 using namespace clang;
 
-const ASTNodeKind::KindInfo ASTNodeKind::AllKindInfo[] = {
+constexpr ASTNodeKind::KindInfo ASTNodeKind::AllKindInfo[] = {
     {NKI_None, "<None>"},
     {NKI_None, "TemplateArgument"},
     {NKI_None, "TemplateArgumentLoc"},
@@ -59,6 +59,29 @@ const ASTNodeKind::KindInfo ASTNodeKind::AllKindInfo[] = {
     {NKI_None, "OffsetOfNode"},
 };
 
+/// The kinds that are derived from each kind, the kind itself included: those
+/// from First to Last.
+struct ASTNodeKind::DerivedKinds {
+  unsigned short First[NKI_NumberOfKinds] = {};
+  unsigned short Last[NKI_NumberOfKinds] = {};
+  /// Whether these are all derived from the kind, for every kind.
+  bool Contiguous = true;
+
+  constexpr DerivedKinds() {
+    unsigned Count[NKI_NumberOfKinds] = {};
+    for (unsigned Kind = NKI_None + 1; Kind != NKI_NumberOfKinds; ++Kind)
+      for (unsigned Base = Kind; Base != NKI_None;
+           Base = AllKindInfo[Base].ParentId) {
+        if (Count[Base]++ == 0)
+          First[Base] = Kind;
+        Last[Base] = Kind;
+      }
+    for (unsigned Kind = NKI_None + 1; Kind != NKI_NumberOfKinds; ++Kind)
+      if (Count[Kind] != Last[Kind] - First[Kind] + 1u)
+        Contiguous = false;
+  }
+};
+
 bool ASTNodeKind::isBaseOf(ASTNodeKind Other) const {
   return isBaseOf(KindId, Other.KindId);
 }
@@ -70,10 +93,11 @@ bool ASTNodeKind::isBaseOf(ASTNodeKind Other, unsigned *Distance) const {
 bool ASTNodeKind::isBaseOf(NodeKindId Base, NodeKindId Derived) {
   if (Base == NKI_None || Derived == NKI_None)
     return false;
-  while (Derived != Base && Derived != NKI_None) {
-    Derived = AllKindInfo[Derived].ParentId;
-  }
-  return Derived == Base;
+  static constexpr DerivedKinds Kinds;
+  static_assert(Kinds.Contiguous,
+                "a kind and all kinds derived from it must be next to each "
+                "other in NodeKindId");
+  return Kinds.First[Base] <= Derived && Derived <= Kinds.Last[Base];
 }
 
 bool ASTNodeKind::isBaseOf(NodeKindId Base, NodeKindId Derived,

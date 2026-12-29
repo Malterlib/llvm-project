@@ -64,6 +64,51 @@ TEST(ASTNodeKind, BaseDistances) {
   EXPECT_EQ(2u, Distance);
 }
 
+// isBaseOf compares two kinds without a distance, and goes from the derived
+// kind to its parents with one. Both say the same of every two kinds.
+TEST(ASTNodeKind, BaseWithAndWithoutDistance) {
+  const ASTNodeKind Kinds[] = {
+      ASTNodeKind(),
+      DNT<TemplateArgument>(),
+      DNT<TemplateArgumentLoc>(),
+      DNT<LambdaCapture>(),
+      DNT<TemplateName>(),
+      DNT<NestedNameSpecifier>(),
+      DNT<NestedNameSpecifierLoc>(),
+      DNT<QualType>(),
+      DNT<TypeLoc>(),
+#define TYPELOC(CLASS, PARENT) DNT<CLASS##TypeLoc>(),
+#include "clang/AST/TypeLocNodes.def"
+      DNT<CXXBaseSpecifier>(),
+      DNT<CXXCtorInitializer>(),
+      DNT<Decl>(),
+#define DECL(DERIVED, BASE) DNT<DERIVED##Decl>(),
+#include "clang/AST/DeclNodes.inc"
+      DNT<Stmt>(),
+#define STMT(DERIVED, BASE) DNT<DERIVED>(),
+#include "clang/AST/StmtNodes.inc"
+      DNT<Type>(),
+#define TYPE(DERIVED, BASE) DNT<DERIVED##Type>(),
+#include "clang/AST/TypeNodes.inc"
+      DNT<OMPClause>(),
+#define GEN_CLANG_CLAUSE_CLASS
+#define CLAUSE_CLASS(Enum, Str, Class) DNT<Class>(),
+#include "llvm/Frontend/OpenMP/OMP.inc"
+      DNT<Attr>(),
+#define ATTR(A) DNT<A##Attr>(),
+#include "clang/Basic/AttrList.inc"
+      DNT<ObjCProtocolLoc>(),
+      DNT<ConceptReference>(),
+      DNT<OffsetOfNode>(),
+  };
+  for (ASTNodeKind Base : Kinds)
+    for (ASTNodeKind Derived : Kinds) {
+      unsigned Distance = 0;
+      if (Base.isBaseOf(Derived) != Base.isBaseOf(Derived, &Distance))
+        ADD_FAILURE() << Base.asStringRef() << " and " << Derived.asStringRef();
+    }
+}
+
 TEST(ASTNodeKind, SameBase) {
   EXPECT_TRUE(DNT<Expr>().isBaseOf(DNT<CallExpr>()));
   EXPECT_TRUE(DNT<Expr>().isBaseOf(DNT<BinaryOperator>()));
