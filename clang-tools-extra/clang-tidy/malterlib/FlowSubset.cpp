@@ -393,9 +393,6 @@ ECastClass castClassOf(CastKind Kind, const char **Reason) {
 
 #pragma clang diagnostic pop
 
-namespace {
-
-/// Whether a designator of \p Init (of braces) names an array element.
 bool designatesElement(const Expr *Init) {
   const auto *Designated = dyn_cast_or_null<DesignatedInitExpr>(Init);
   if (!Designated)
@@ -405,6 +402,8 @@ bool designatesElement(const Expr *Init) {
       return true;
   return false;
 }
+
+namespace {
 
 /// One root's statements, walked down (never up): the first construct
 /// outside the supported subset.

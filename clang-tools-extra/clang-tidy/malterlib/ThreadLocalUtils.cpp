@@ -7,6 +7,7 @@
 //===----------------------------------------------------------------------===//
 
 #include "ThreadLocalUtils.h"
+#include "ASTSnapshot.h"
 #include "ActorAnnotations.h"
 #include "CheckedAccess.h"
 #include "CoroutineUtils.h"
@@ -257,6 +258,14 @@ struct CThreadLocalFacts {
         return CThreadLocalData(*Context, *Of).givesDataUncached(Definition);
       },
       false, false};
+  /// Of each function, variable and member, whether the data may be in its code
+  /// or initializer, or in what that leads to (mayHold); while it is decided,
+  /// it isn't, what is asked again when it is.
+  TCSummaries<const Decl *, bool> Holds{
+      [this](const Decl *const &Declared) {
+        return CThreadLocalData(*Context, *Of).mayHoldUncached(Declared);
+      },
+      false, true};
   /// Of each variable, as it is asked of, whether it refers to the data
   /// (isVariable); while it is decided, it doesn't.
   TCSummaries<CVariableKey, bool> Variables{
@@ -278,6 +287,7 @@ CThreadLocalFacts &threadLocalFacts(ASTContext &Context,
   if (Facts.Lists != Lists) {
     Facts.Lists = Lists;
     Facts.Types.clear();
+    Facts.Holds.clear();
     Facts.Gives.clear();
     Facts.Variables.clear();
   }
@@ -1263,6 +1273,292 @@ bool CThreadLocalData::givesDataUncached(const FunctionDecl *Definition) const {
         return Value &&
                (Returned->isReferenceType() ? isData(Value) : pointsTo(Value));
       });
+}
+
+bool CThreadLocalData::noneIn(const FunctionDecl *Definition) const {
+  return !mayHold(Definition);
+}
+
+bool CThreadLocalData::noneIn(const Expr *Init) const {
+  return !mayHoldIn({Init}, nullptr);
+}
+
+bool CThreadLocalData::mayHold(const Decl *Declared) const {
+  return threadLocalFacts(Context, Lists, listsKey()).Holds.get(Declared);
+}
+
+bool CThreadLocalData::mayHoldUncached(const Decl *Declared) const {
+  if (const auto *Variable = dyn_cast<VarDecl>(Declared))
+    return mayHoldIn({Variable->getInit()}, nullptr);
+  if (const auto *Field = dyn_cast<FieldDecl>(Declared))
+    return mayHoldIn({Field->getInClassInitializer()}, nullptr);
+  const auto *Function = cast<FunctionDecl>(Declared);
+  if (returnsThreadLocal(Function) || returnsGivenThreadLocal(Function) ||
+      namedFunction(Function, Functions))
+    return true;
+  const FunctionDecl *Definition = nullptr;
+  if (!Function->hasBody(Definition) || !Definition) {
+    // (A constructor of the compiler's that clang hasn't made: what it gives
+    // the members isn't told. Any other whose body can't be seen gives by its
+    // type.)
+    const auto *Constructor = dyn_cast<CXXConstructorDecl>(Function);
+    return Constructor && !Constructor->isUserProvided() &&
+           !Constructor->isTrivial() && !Constructor->isDeleted();
+  }
+  if (Definition != Function)
+    return mayHold(Definition);
+  llvm::SmallVector<const Stmt *, 32> Code{Definition->getBody()};
+  if (const auto *Constructor = dyn_cast<CXXConstructorDecl>(Definition))
+    for (const CXXCtorInitializer *Each : Constructor->inits())
+      Code.push_back(Each->getInit());
+  return mayHoldIn(std::move(Code), Definition);
+}
+
+// Whether the data may come out of what \p Named, which the code of \p Function
+// names, leads to: the body of a function, whatever it gives back or writes, a
+// variable's initializer, a member's. What isn't known to lead nowhere may.
+bool CThreadLocalData::mayComeFrom(const ValueDecl *Named,
+                                   const FunctionDecl *Function) const {
+  if (isa<FunctionDecl>(Named))
+    return mayHold(Named);
+  if (const auto *Field = dyn_cast<FieldDecl>(Named))
+    return Field->hasInClassInitializer() && Field->getInClassInitializer() &&
+           mayHold(Field);
+  // (What a structured binding binds is gone through where it is named.)
+  if (isa<BindingDecl, EnumConstantDecl>(Named))
+    return false;
+  const auto *Variable = dyn_cast<VarDecl>(Named);
+  if (!Variable)
+    return true;
+  if (Variable->getTLSKind() != VarDecl::TLS_None)
+    return true;
+  if (Variable->hasLocalStorage()) {
+    // One of this code, also of a closure in it; not of a function around it,
+    // whose values are told there.
+    const DeclContext *In = Variable->getParentFunctionOrMethod();
+    for (int Depth = 0; In && In != Function && Depth < 64; ++Depth) {
+      const auto *Operator = dyn_cast<CXXMethodDecl>(In);
+      if (!Operator || !Operator->getParent()->isLambda())
+        return true;
+      In = Operator->getParent()->getParentFunctionOrMethod();
+    }
+    return In != Function;
+  }
+  // (A number refers to nothing.)
+  const QualType Element =
+      Context.getBaseElementType(Variable->getType().getNonReferenceType());
+  if (!Variable->getType()->isReferenceType() &&
+      (Element->isArithmeticType() || Element->isEnumeralType()))
+    return false;
+  const VarDecl *Initialized = nullptr;
+  const Expr *Init = Variable->getAnyInitializer(Initialized);
+  return Init && !Init->isValueDependent() && mayHold(Initialized);
+}
+
+bool CThreadLocalData::mayHoldIn(llvm::SmallVector<const Stmt *, 32> Work,
+                                 const FunctionDecl *Function) const {
+  // Whether \p Type is a thread-local type, or refers or points to one at any
+  // depth.
+  llvm::SmallDenseMap<const void *, bool, 32> Types;
+  auto Typed = [&](QualType Type) {
+    const auto [It, bNew] = Types.try_emplace(Type.getAsOpaquePtr(), false);
+    if (!bNew)
+      return It->second;
+    while (Type->isReferenceType() || Type->isPointerType() ||
+           Type->isArrayType() || Type->isMemberPointerType())
+      Type = Type->isArrayType() ? Context.getBaseElementType(Type)
+                                 : Type->getPointeeType();
+    return It->second = isType(Type);
+  };
+  llvm::DenseSet<const Stmt *> Seen;
+  // The callees of the calls met, whose bodies the call tells (calledBodies).
+  llvm::SmallPtrSet<const Stmt *, 16> Callees;
+  // Whether \p Named is a virtual function, of which any override can run where
+  // it isn't called by its name.
+  auto Uncalled = [](const ValueDecl *Named) {
+    const auto *Method = dyn_cast<CXXMethodDecl>(Named);
+    return Method && Method->isVirtual();
+  };
+  while (!Work.empty()) {
+    const Stmt *Each = Work.pop_back_val();
+    if (!Each || !Seen.insert(Each).second)
+      continue;
+    if (const auto *E = dyn_cast<Expr>(Each)) {
+      // (One of a template, which nothing is told of.)
+      if (E->getType().isNull() || E->isInstantiationDependent() ||
+          Typed(E->getType()))
+        return true;
+    }
+    // THE CLOSED LIST: of each kind all that is code in it, its children and
+    // what is added here, is gone through. In any other the data may be. (Not
+    // the destructors that run: no value comes out of one.)
+    switch (Each->getStmtClass()) {
+    case Stmt::ArrayInitIndexExprClass:
+    case Stmt::ArrayInitLoopExprClass:
+    case Stmt::ArraySubscriptExprClass:
+    case Stmt::AtomicExprClass:
+    case Stmt::AttributedStmtClass:
+    case Stmt::BinaryConditionalOperatorClass:
+    case Stmt::BinaryOperatorClass:
+    case Stmt::BreakStmtClass:
+    case Stmt::CaseStmtClass:
+    case Stmt::CharacterLiteralClass:
+    case Stmt::CompoundAssignOperatorClass:
+    case Stmt::CompoundLiteralExprClass:
+    case Stmt::CompoundStmtClass:
+    case Stmt::ConceptSpecializationExprClass:
+    case Stmt::ConditionalOperatorClass:
+    case Stmt::ConstantExprClass:
+    case Stmt::ContinueStmtClass:
+    case Stmt::CoawaitExprClass:
+    case Stmt::CoreturnStmtClass:
+    case Stmt::CoroutineBodyStmtClass:
+    case Stmt::CoyieldExprClass:
+    case Stmt::CStyleCastExprClass:
+    case Stmt::CXXBindTemporaryExprClass:
+    case Stmt::CXXBoolLiteralExprClass:
+    case Stmt::CXXCatchStmtClass:
+    case Stmt::CXXConstCastExprClass:
+    case Stmt::CXXDeleteExprClass:
+    case Stmt::CXXDynamicCastExprClass:
+    case Stmt::CXXForRangeStmtClass:
+    case Stmt::CXXFunctionalCastExprClass:
+    case Stmt::CXXNoexceptExprClass:
+    case Stmt::CXXNullPtrLiteralExprClass:
+    case Stmt::CXXPseudoDestructorExprClass:
+    case Stmt::CXXReinterpretCastExprClass:
+    case Stmt::CXXRewrittenBinaryOperatorClass:
+    case Stmt::CXXScalarValueInitExprClass:
+    case Stmt::CXXStaticCastExprClass:
+    case Stmt::CXXStdInitializerListExprClass:
+    case Stmt::CXXThisExprClass:
+    case Stmt::CXXThrowExprClass:
+    case Stmt::CXXTryStmtClass:
+    case Stmt::CXXTypeidExprClass:
+    case Stmt::DeclStmtClass:
+    case Stmt::DefaultStmtClass:
+    case Stmt::DoStmtClass:
+    case Stmt::ExprWithCleanupsClass:
+    case Stmt::FloatingLiteralClass:
+    case Stmt::ForStmtClass:
+    case Stmt::GCCAsmStmtClass:
+    case Stmt::GotoStmtClass:
+    case Stmt::IfStmtClass:
+    case Stmt::ImplicitCastExprClass:
+    case Stmt::ImplicitValueInitExprClass:
+    case Stmt::IntegerLiteralClass:
+    case Stmt::LabelStmtClass:
+    case Stmt::MaterializeTemporaryExprClass:
+    case Stmt::NullStmtClass:
+    case Stmt::OffsetOfExprClass:
+    case Stmt::ParenExprClass:
+    case Stmt::PredefinedExprClass:
+    case Stmt::RequiresExprClass:
+    case Stmt::ReturnStmtClass:
+    case Stmt::SizeOfPackExprClass:
+    case Stmt::SourceLocExprClass:
+    case Stmt::StmtExprClass:
+    case Stmt::StringLiteralClass:
+    case Stmt::SubstNonTypeTemplateParmExprClass:
+    case Stmt::SwitchStmtClass:
+    case Stmt::TypeTraitExprClass:
+    case Stmt::UnaryExprOrTypeTraitExprClass:
+    case Stmt::UnaryOperatorClass:
+    case Stmt::WhileStmtClass:
+      break;
+    case Stmt::CXXDefaultArgExprClass:
+      Work.push_back(cast<CXXDefaultArgExpr>(Each)->getExpr());
+      break;
+    case Stmt::CXXDefaultInitExprClass:
+      Work.push_back(cast<CXXDefaultInitExpr>(Each)->getExpr());
+      break;
+    case Stmt::OpaqueValueExprClass:
+      Work.push_back(cast<OpaqueValueExpr>(Each)->getSourceExpr());
+      break;
+    case Stmt::CXXParenListInitExprClass:
+      Work.push_back(cast<CXXParenListInitExpr>(Each)->getArrayFiller());
+      break;
+    case Stmt::InitListExprClass:
+      Work.push_back(cast<InitListExpr>(Each)->getSemanticForm());
+      Work.push_back(cast<InitListExpr>(Each)->getArrayFiller());
+      break;
+    // A closure is in the code, of a generic one also each body it is
+    // instantiated with.
+    case Stmt::LambdaExprClass: {
+      const auto *Lambda = cast<LambdaExpr>(Each);
+      Work.push_back(Lambda->getBody());
+      if (const FunctionTemplateDecl *Generic =
+              Lambda->getDependentCallOperator()) {
+        Work.pop_back();
+        for (const FunctionDecl *Instance :
+             snapshotOf(Generic->specializations()))
+          Work.push_back(Instance->getBody());
+      }
+      break;
+    }
+    case Stmt::DeclRefExprClass: {
+      const auto *Name = cast<DeclRefExpr>(Each);
+      if (Callees.contains(Name))
+        break;
+      const ValueDecl *Named = Name->getDecl();
+      if (Uncalled(Named) || mayComeFrom(Named, Function))
+        return true;
+      // (What a structured binding names, and holds a variable for.)
+      if (const auto *Binding = dyn_cast<BindingDecl>(Named)) {
+        Work.push_back(Binding->getBinding());
+        if (const VarDecl *Holding = Binding->getHoldingVar())
+          Work.push_back(Holding->getInit());
+      }
+      break;
+    }
+    case Stmt::MemberExprClass:
+      if (const ValueDecl *Named = cast<MemberExpr>(Each)->getMemberDecl();
+          !Callees.contains(Each) &&
+          (Uncalled(Named) || mayComeFrom(Named, Function)))
+        return true;
+      break;
+    // Each body the call can run, as the walk of provenance takes them.
+    case Stmt::CallExprClass:
+    case Stmt::CXXMemberCallExprClass:
+    case Stmt::CXXOperatorCallExprClass:
+    case Stmt::UserDefinedLiteralClass: {
+      const auto *Call = cast<CallExpr>(Each);
+      const FunctionDecl *Callee = Call->getDirectCallee();
+      if (!Callee)
+        break;
+      Callees.insert(Call->getCallee()->IgnoreParenImpCasts());
+      if (mayComeFrom(Callee, Function))
+        return true;
+      for (const FunctionDecl *Body : calledBodies(Call, Callee))
+        if (mayComeFrom(Body, Function))
+          return true;
+      break;
+    }
+    case Stmt::CXXConstructExprClass:
+    case Stmt::CXXTemporaryObjectExprClass: {
+      const CXXConstructorDecl *Constructor =
+          cast<CXXConstructExpr>(Each)->getConstructor();
+      if (mayComeFrom(Constructor, Function))
+        return true;
+      break;
+    }
+    case Stmt::CXXInheritedCtorInitExprClass:
+      if (mayComeFrom(cast<CXXInheritedCtorInitExpr>(Each)->getConstructor(),
+                      Function))
+        return true;
+      break;
+    case Stmt::CXXNewExprClass:
+      if (const FunctionDecl *New = cast<CXXNewExpr>(Each)->getOperatorNew();
+          New && mayComeFrom(New, Function))
+        return true;
+      break;
+    default:
+      return true;
+    }
+    for (const Stmt *Child : childrenOnce(Each))
+      Work.push_back(Child);
+  }
+  return false;
 }
 
 bool CThreadLocalData::isStorage(const Expr *Target) const {

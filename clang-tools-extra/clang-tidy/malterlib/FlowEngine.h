@@ -16,6 +16,7 @@
 #define LLVM_CLANG_TOOLS_EXTRA_CLANG_TIDY_MALTERLIB_FLOWENGINE_H
 
 #include "FlowLowering.h"
+#include "FlowQuiet.h"
 #include "FlowRules.h"
 #include "llvm/ADT/DenseMap.h"
 #include <functional>
@@ -140,6 +141,8 @@ public:
 private:
   /// What the lowering of every root is given.
   void prepareLowering();
+  /// The rules of the rows, each by its first annotation (Keys, BodyKeys).
+  void prepareRules();
   /// THE ONE PLACE that decides which rules a root has (SOLVER.md §9f): every
   /// rule whose sinks can be anywhere, and a body rule only where
   /// inCarryingBody holds. Its rows (kept by the engine, so that a solver
@@ -159,6 +162,12 @@ private:
   /// finding of it in a root outside these fails the accounting
   /// (BodyRootsDiffer).
   bool fixedScoped(const CRoot &Root);
+  /// THE EARLY QUESTION, before anything is made of \p Root: whether no rule
+  /// has it (CQuietRoots), of one that no body rule has. In the debug mode such
+  /// a root is lowered and solved all the same, and what it gives fails the
+  /// accounting (BodyRootsDiffer).
+  bool quiet(const CRoot &Root);
+  std::unique_ptr<CQuietRoots> Quiets;
   /// Whether the solve of \p Root, lowered to \p IR, with the rows \p Had,
   /// can give anything (SOLVER.md §9k): a site of one of the rows, as each
   /// row's cell and site say what the verification judges there; a closure

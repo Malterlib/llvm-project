@@ -739,6 +739,20 @@ bool destructorIsNoexcept(const CXXRecordDecl *Class);
 /// the untyped result): it writes nothing through what it is given.
 bool builtinGivesItsArgument(const FunctionDecl *Callee);
 
+/// Whether a designator of \p Init (of braces) names an array element, which
+/// the lowering refuses.
+bool designatesElement(const Expr *Init);
+
+/// The constant initializer of a `constexpr` variable or of one of static
+/// storage with constant initialization, if it has one: the lowering takes its
+/// value and lowers nothing of the initializer.
+const APValue *constantInitializer(const VarDecl *Variable);
+/// The value of the constant variable \p Variable, evaluated on the declaration
+/// that has its initializer: the declaration a name refers to may have none (a
+/// static data member's definition outside its class, an `extern` declaration);
+/// none when no declaration has one that can be evaluated.
+const APValue *constantValueOf(const VarDecl *Variable);
+
 /// What a cast of a kind does (LOWERING.md §9, the cast table).
 enum class ECastClass : uint8_t {
   /// The same place or value, or a step of it (a base, a derived class, a

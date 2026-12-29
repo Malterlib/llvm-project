@@ -356,7 +356,10 @@ private:
     std::unique_ptr<CFlowPositions> Positions;
   };
   /// What is told by a body alone, whatever functions are on the list of the
-  /// check that asks (sharedFlowCache): one for all the caches of a thread.
+  /// check that asks (sharedFlowCache): one for all the caches of a thread. The
+  /// key is the body, but its graph is made for the owner that is given with it
+  /// (a constructor's has the member initializers): each caller must give the
+  /// definition the body is of, of a template the instance.
   struct CBodies {
     uint64_t IndexedAST = 0;
     /// Each kept apart: what is given out of one, like the blocks that can be
@@ -492,6 +495,15 @@ llvm::ArrayRef<const Expr *> writtenReturns(const FunctionDecl *Function,
 // callsOverride tells, also through a pointer to a member function, which
 // dispatches, `(Base.*pGet)()`.
 bool mayRunOverride(const CallExpr *Call, const CXXMethodDecl *Method);
+
+/// The functions a call of \p Callee by \p Call can run: it, or, of a virtual
+/// one, each override the call can be made to that isn't pure
+/// (dispatchedMethods), which \p bOverridable is then told. What a value a call
+/// gives can come out of (CProvenance::calledRoots), and what
+/// CThreadLocalData::noneIn has to look into for it.
+llvm::SmallVector<const FunctionDecl *, 2>
+calledBodies(const CallExpr *Call, const FunctionDecl *Callee,
+             bool *bOverridable = nullptr);
 
 // What the members \p Path of what \p Made makes are made with: of an
 // aggregate, what it is made with; of a constructor whose body can be seen,

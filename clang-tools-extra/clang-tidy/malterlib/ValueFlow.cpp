@@ -656,8 +656,11 @@ SourceLocation CEffectIndex::locationOf(const Stmt *S) const {
 
 void CFlowCache::check(ASTContext &Context) {
   const uint64_t AST = astIdentity(Context);
-  if (CheckedAST == AST)
+  if (CheckedAST == AST) {
+    assert(Bodies->IndexedAST == AST &&
+           "the caches of a thread are of one AST at a time");
     return;
+  }
   CheckedAST = AST;
   Summaries.reset();
   WrapperFlows.clear();
@@ -11084,20 +11087,28 @@ bool CProvenance::bodiesVisible(const CallExpr *Call,
   return true;
 }
 
-CCalledRoots CProvenance::calledRoots(const CallExpr *Call,
-                                      const FunctionDecl *Callee) const {
-  CCalledRoots Called;
-  llvm::SmallVector<const FunctionDecl *, 2> Bodies{Callee};
+llvm::SmallVector<const FunctionDecl *, 2>
+calledBodies(const CallExpr *Call, const FunctionDecl *Callee,
+             bool *bOverridable) {
   if (const auto *Method = dyn_cast_or_null<CXXMethodDecl>(Callee);
       Method && mayRunOverride(Call, Method)) {
-    Called.bOverridable = true;
-    Bodies.clear();
+    if (bOverridable)
+      *bOverridable = true;
+    llvm::SmallVector<const FunctionDecl *, 2> Bodies;
     for (const CXXMethodDecl *Override :
          dispatchedMethods(CMemberCall::of(Call, /*Operators=*/true)))
       if (!Override->isPureVirtual())
         Bodies.push_back(Override);
+    return Bodies;
   }
-  for (const FunctionDecl *Body : Bodies) {
+  return {Callee};
+}
+
+CCalledRoots CProvenance::calledRoots(const CallExpr *Call,
+                                      const FunctionDecl *Callee) const {
+  CCalledRoots Called;
+  for (const FunctionDecl *Body :
+       calledBodies(Call, Callee, &Called.bOverridable)) {
     if (const CReturnedRoots *Of = returnedRoots(Body))
       Called.Bodies.push_back({Body, Of});
     else

@@ -32041,6 +32041,37 @@ bool localRootWritten(ERootKind Kind, const Decl *Owner, const Expr *Default,
 
 static bool localRootWrittenOnce(ERootKind Kind, const Decl *Owner,
                                  const Expr *Default, ASTContext &Context) {
+  const CLocalWritten Written(Kind, Owner, Default, Context);
+  llvm::SmallVector<const Stmt *, 64> Work;
+  if (Written.owner(Work))
+    return true;
+  // (Each once: a variable's initializer is its declaration statement's child
+  // too, doubling at each closure in one.)
+  llvm::DenseSet<const Stmt *> Visited;
+  while (!Work.empty()) {
+    const Stmt *Each = Work.pop_back_val();
+    if (!Each || !Visited.insert(Each).second)
+      continue;
+    if (Written.node(Each, Work))
+      return true;
+    for (const Stmt *Child : childrenOnce(Each))
+      Work.push_back(Child);
+  }
+  return false;
+}
+
+bool CLocalWritten::holder(QualType Type, bool bDerived) const {
+  if (Type.isNull())
+    return false;
+  auto &Written = bodyCache<CLocalHeld>(Context).Written;
+  const auto [It, bNew] =
+      Written.try_emplace({Type.getAsOpaquePtr(), bDerived ? 1u : 0u}, false);
+  if (bNew)
+    It->second = localHolderType(Type, Context, bDerived);
+  return It->second;
+}
+
+bool CLocalWritten::owner(llvm::SmallVectorImpl<const Stmt *> &Work) const {
   // The body of a function that has a word for its own object.
   if ((Kind == ERootKind::Function || Kind == ERootKind::Lambda) &&
       localCanBreakWord(Owner, Context))
@@ -32049,16 +32080,7 @@ static bool localRootWrittenOnce(ERootKind Kind, const Decl *Owner,
   auto Named = [&](const Decl *Declared) {
     return localNamed(Declared, Context);
   };
-  auto &Written = bodyCache<CLocalHeld>(Context).Written;
-  auto Holder = [&](QualType Type, bool bDerived = false) {
-    if (Type.isNull())
-      return false;
-    const auto [It, bNew] =
-        Written.try_emplace({Type.getAsOpaquePtr(), bDerived ? 1u : 0u}, false);
-    if (bNew)
-      It->second = localHolderType(Type, Context, bDerived);
-    return It->second;
-  };
+  auto Holder = [&](QualType Type) { return holder(Type); };
   // A class whose own members (or bases) a constructor, a destructor or an
   // Objective-C method acts on implicitly: one holding a name or a holder.
   auto Holds = [&](const CXXRecordDecl *Class) {
@@ -32071,7 +32093,6 @@ static bool localRootWrittenOnce(ERootKind Kind, const Decl *Owner,
         return true;
     return false;
   };
-  llvm::SmallVector<const Stmt *, 64> Work;
   switch (Kind) {
   case ERootKind::Function:
   case ERootKind::Lambda: {
@@ -32164,6 +32185,17 @@ static bool localRootWrittenOnce(ERootKind Kind, const Decl *Owner,
     break;
   }
   }
+  return false;
+}
+
+bool CLocalWritten::node(const Stmt *Each,
+                         llvm::SmallVectorImpl<const Stmt *> &Work) const {
+  auto Named = [&](const Decl *Declared) {
+    return localNamed(Declared, Context);
+  };
+  auto Holder = [&](QualType Type, bool bDerived = false) {
+    return holder(Type, bDerived);
+  };
   // A callee by its declaration: declared so; a phase function given a
   // holder or a collection; a holder's member function; a parameter of a
   // holder's type (through a pointer for what ends, makes again or writes
@@ -32191,144 +32223,131 @@ static bool localRootWrittenOnce(ERootKind Kind, const Decl *Owner,
         return true;
     return false;
   };
-  // Every expression and declaration the root's code is written with,
-  // implicit ones included (what a default argument or a default member
-  // initializer gives where it is used, the source of an opaque value).
-  llvm::SmallPtrSet<const Stmt *, 16> Sources;
-  // (Each once: a variable's initializer is its declaration statement's child
-  // too, doubling at each closure in one.)
-  llvm::DenseSet<const Stmt *> Visited;
-  while (!Work.empty()) {
-    const Stmt *Each = Work.pop_back_val();
-    if (!Each || !Visited.insert(Each).second)
-      continue;
-    if (const auto *Declared = dyn_cast<DeclStmt>(Each))
-      for (const Decl *One : Declared->decls())
-        if (const auto *Variable = dyn_cast<VarDecl>(One)) {
-          // (Its initializer is a child of the statement: pushed below, once.
-          // Twice doubled the time for each closure held in a local of
-          // another.)
-          if (Named(Variable) || Holder(Variable->getType()) ||
-              (localUnconstReference(Variable) &&
-               localCollectionType(Variable->getType(), Context)))
-            return true;
-        }
-    // (The bodies of a closure lowered where it is called.)
-    if (const auto *Lambda = dyn_cast<LambdaExpr>(Each))
-      for (const CXXMethodDecl *Operator :
-           operatorsCalledInPlace(Lambda, Context))
-        if (Operator->getBody() != Lambda->getBody())
-          Work.push_back(Operator->getBody());
-    if (const auto *E = dyn_cast<Expr>(Each)) {
-      if (Holder(E->getType()))
-        return true;
-      if (const auto *Ref = dyn_cast<DeclRefExpr>(E); Ref && Named(Ref->getDecl()))
-        return true;
-      if (const auto *Member = dyn_cast<MemberExpr>(E);
-          Member && Named(Member->getMemberDecl()))
-        return true;
-      if (const auto *Ivar = dyn_cast<ObjCIvarRefExpr>(E);
-          Ivar && Named(Ivar->getDecl()))
-        return true;
-      // (What an opaque value stands for is reached from each of its uses: a
-      // co_await's has three; each expression once.)
-      if (const auto *Argument = dyn_cast<CXXDefaultArgExpr>(E);
-          Argument && Sources.insert(Argument->getExpr()).second)
-        Work.push_back(Argument->getExpr());
-      if (const auto *Initializer = dyn_cast<CXXDefaultInitExpr>(E);
-          Initializer && Sources.insert(Initializer->getExpr()).second)
-        Work.push_back(Initializer->getExpr());
-      if (const auto *Opaque = dyn_cast<OpaqueValueExpr>(E);
-          Opaque && Opaque->getSourceExpr() &&
-          Sources.insert(Opaque->getSourceExpr()).second)
-        Work.push_back(Opaque->getSourceExpr());
-      if (const auto *New = dyn_cast<CXXNewExpr>(E);
-          New && Holder(New->getAllocatedType(), true))
-        return true;
-      if (const auto *Delete = dyn_cast<CXXDeleteExpr>(E);
-          Delete && Holder(Delete->getDestroyedType(), true))
-        return true;
-      // A cast: of a holder's address (not a read of a value, a decay or an
-      // arithmetic conversion, which convert no address); an explicit one
-      // taking const away from a collection.
-      if (const auto *Cast = dyn_cast<CastExpr>(E);
-          Cast && Cast->getCastKind() != CK_LValueToRValue &&
-          Cast->getCastKind() != CK_FunctionToPointerDecay &&
-          Cast->getCastKind() != CK_ArrayToPointerDecay &&
-          Cast->getCastKind() != CK_IntegralCast &&
-          Cast->getCastKind() != CK_IntegralToBoolean &&
-          Cast->getCastKind() != CK_FloatingCast &&
-          Cast->getCastKind() != CK_BuiltinFnToFnPtr) {
-        if (Holder(Cast->getSubExpr()->getType(), true))
+  // Every expression and declaration the root's code is written with, implicit
+  // ones included (what a default argument or a default member initializer
+  // gives where it is used, the source of an opaque value).
+  if (const auto *Declared = dyn_cast<DeclStmt>(Each))
+    for (const Decl *One : Declared->decls())
+      if (const auto *Variable = dyn_cast<VarDecl>(One)) {
+        // (Its initializer is a child of the statement: pushed below, once.
+        // Twice doubled the time for each closure held in a local of
+        // another.)
+        if (Named(Variable) || Holder(Variable->getType()) ||
+            (localUnconstReference(Variable) &&
+             localCollectionType(Variable->getType(), Context)))
           return true;
-        auto Designated = [](QualType Type) {
-          Type = Type.getNonReferenceType();
-          return Type->isPointerType() ? Type->getPointeeType() : Type;
-        };
-        const QualType From = Designated(Cast->getSubExpr()->getType());
-        const QualType To = Designated(Cast->getType());
-        // (Or an explicit one making a changeable collection of a pointer to
-        // no class.)
-        if (isa<ExplicitCastExpr>(Cast) && Cast->getType()->isPointerType() &&
-            Cast->getSubExpr()->getType()->isPointerType() &&
-            localConstCastAwayWritten(Cast->getSubExpr()) &&
-            !From->getAsCXXRecordDecl() && !To.isConstQualified() &&
-            localCollectionClass(To->getAsCXXRecordDecl(), Context))
-          return true;
-        if (isa<ExplicitCastExpr>(Cast) && From.isConstQualified() &&
-            !To.isConstQualified())
-          for (const QualType Type : {From, To})
-            if (const auto *Class = Type->getAsCXXRecordDecl()) {
-              const auto [Container, Element] = localAnnotatedContainer(Class);
-              if (isListedContainer(Type, Context) ||
-                  (Container == Class && Element != LocalNoElement))
-                return true;
-            }
       }
-      const FunctionDecl *Callee = nullptr;
-      if (const auto *Call = dyn_cast<CallExpr>(E))
-        Callee = Call->getDirectCallee();
-      else if (const auto *Construct = dyn_cast<CXXConstructExpr>(E))
-        Callee = Construct->getConstructor();
-      if (localTakesConstHere(E, Owner, Context))
+  // (The bodies of a closure lowered where it is called.)
+  if (const auto *Lambda = dyn_cast<LambdaExpr>(Each))
+    for (const CXXMethodDecl *Operator :
+         operatorsCalledInPlace(Lambda, Context))
+      if (Operator->getBody() != Lambda->getBody())
+        Work.push_back(Operator->getBody());
+  if (const auto *E = dyn_cast<Expr>(Each)) {
+    if (Holder(E->getType()))
+      return true;
+    if (const auto *Ref = dyn_cast<DeclRefExpr>(E);
+        Ref && Named(Ref->getDecl()))
+      return true;
+    if (const auto *Member = dyn_cast<MemberExpr>(E);
+        Member && Named(Member->getMemberDecl()))
+      return true;
+    if (const auto *Ivar = dyn_cast<ObjCIvarRefExpr>(E);
+        Ivar && Named(Ivar->getDecl()))
+      return true;
+    // (What an opaque value stands for is reached from each of its uses: a
+    // co_await's has three; each expression once.)
+    if (const auto *Argument = dyn_cast<CXXDefaultArgExpr>(E))
+      Work.push_back(Argument->getExpr());
+    if (const auto *Initializer = dyn_cast<CXXDefaultInitExpr>(E))
+      Work.push_back(Initializer->getExpr());
+    if (const auto *Opaque = dyn_cast<OpaqueValueExpr>(E);
+        Opaque && Opaque->getSourceExpr())
+      Work.push_back(Opaque->getSourceExpr());
+    if (const auto *New = dyn_cast<CXXNewExpr>(E);
+        New && Holder(New->getAllocatedType(), true))
+      return true;
+    if (const auto *Delete = dyn_cast<CXXDeleteExpr>(E);
+        Delete && Holder(Delete->getDestroyedType(), true))
+      return true;
+    // A cast: of a holder's address (not a read of a value, a decay or an
+    // arithmetic conversion, which convert no address); an explicit one
+    // taking const away from a collection.
+    if (const auto *Cast = dyn_cast<CastExpr>(E);
+        Cast && Cast->getCastKind() != CK_LValueToRValue &&
+        Cast->getCastKind() != CK_FunctionToPointerDecay &&
+        Cast->getCastKind() != CK_ArrayToPointerDecay &&
+        Cast->getCastKind() != CK_IntegralCast &&
+        Cast->getCastKind() != CK_IntegralToBoolean &&
+        Cast->getCastKind() != CK_FloatingCast &&
+        Cast->getCastKind() != CK_BuiltinFnToFnPtr) {
+      if (Holder(Cast->getSubExpr()->getType(), true))
         return true;
-      if (Callee) {
-        // (By the callee's declaration, once per callee.)
-        const auto [Known, bNew] =
-            bodyCache<CLocalHeld>(Context).Callee.try_emplace(Callee, false);
-        if (bNew)
-          Known->second = calleeJudged(Callee);
-        if (Known->second)
-          return true;
-        const bool bThroughPointer =
-            localBytesFunction(Callee) ||
-            placementOfCallee(Callee) != EPlacement::None;
-        if (bThroughPointer)
-          if (const auto *Call = dyn_cast<CallExpr>(E))
-            for (const Expr *Given : Call->arguments())
-              if (Holder(Given->IgnoreParenImpCasts()->getType(), true))
-                return true;
-        // A virtual function called on an object of a known class: the
-        // overrider the call is made to there.
-        if (const auto *Method = dyn_cast<CXXMethodDecl>(Callee);
-            Method && Method->isVirtual())
-          if (const auto *Call = dyn_cast<CXXMemberCallExpr>(E))
-            if (const Expr *Object = Call->getImplicitObjectArgument()) {
-              QualType Type = Object->getType();
-              if (Type->isPointerType())
-                Type = Type->getPointeeType();
-              if (const auto *Class = Type->getAsCXXRecordDecl();
-                  Class && Class->hasDefinition())
-                if (const CXXMethodDecl *Overrider =
-                        Method->getCorrespondingMethodInClass(
-                            Class->getDefinition()))
-                  if (Named(Overrider))
-                    return true;
-            }
-      }
+      auto Designated = [](QualType Type) {
+        Type = Type.getNonReferenceType();
+        return Type->isPointerType() ? Type->getPointeeType() : Type;
+      };
+      const QualType From = Designated(Cast->getSubExpr()->getType());
+      const QualType To = Designated(Cast->getType());
+      // (Or an explicit one making a changeable collection of a pointer to
+      // no class.)
+      if (isa<ExplicitCastExpr>(Cast) && Cast->getType()->isPointerType() &&
+          Cast->getSubExpr()->getType()->isPointerType() &&
+          localConstCastAwayWritten(Cast->getSubExpr()) &&
+          !From->getAsCXXRecordDecl() && !To.isConstQualified() &&
+          localCollectionClass(To->getAsCXXRecordDecl(), Context))
+        return true;
+      if (isa<ExplicitCastExpr>(Cast) && From.isConstQualified() &&
+          !To.isConstQualified())
+        for (const QualType Type : {From, To})
+          if (const auto *Class = Type->getAsCXXRecordDecl()) {
+            const auto [Container, Element] = localAnnotatedContainer(Class);
+            if (isListedContainer(Type, Context) ||
+                (Container == Class && Element != LocalNoElement))
+              return true;
+          }
     }
-    for (const Stmt *Child : childrenOnce(Each))
-      Work.push_back(Child);
+    const FunctionDecl *Callee = nullptr;
+    if (const auto *Call = dyn_cast<CallExpr>(E))
+      Callee = Call->getDirectCallee();
+    else if (const auto *Construct = dyn_cast<CXXConstructExpr>(E))
+      Callee = Construct->getConstructor();
+    if (localTakesConstHere(E, Owner, Context))
+      return true;
+    if (Callee) {
+      // (By the callee's declaration, once per callee.)
+      const auto [Known, bNew] =
+          bodyCache<CLocalHeld>(Context).Callee.try_emplace(Callee, false);
+      if (bNew)
+        Known->second = calleeJudged(Callee);
+      if (Known->second)
+        return true;
+      const bool bThroughPointer =
+          localBytesFunction(Callee) ||
+          placementOfCallee(Callee) != EPlacement::None;
+      if (bThroughPointer)
+        if (const auto *Call = dyn_cast<CallExpr>(E))
+          for (const Expr *Given : Call->arguments())
+            if (Holder(Given->IgnoreParenImpCasts()->getType(), true))
+              return true;
+      // A virtual function called on an object of a known class: the
+      // overrider the call is made to there.
+      if (const auto *Method = dyn_cast<CXXMethodDecl>(Callee);
+          Method && Method->isVirtual())
+        if (const auto *Call = dyn_cast<CXXMemberCallExpr>(E))
+          if (const Expr *Object = Call->getImplicitObjectArgument()) {
+            QualType Type = Object->getType();
+            if (Type->isPointerType())
+              Type = Type->getPointeeType();
+            if (const auto *Class = Type->getAsCXXRecordDecl();
+                Class && Class->hasDefinition())
+              if (const CXXMethodDecl *Overrider =
+                      Method->getCorrespondingMethodInClass(
+                          Class->getDefinition()))
+                if (Named(Overrider))
+                  return true;
+          }
+    }
   }
   return false;
 }

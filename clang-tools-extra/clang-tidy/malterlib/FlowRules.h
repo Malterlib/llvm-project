@@ -412,6 +412,28 @@ bool localRootJudged(const CFunctionIR &IR, ASTContext &Context,
 /// only (CFlowEngine::rowsOf), and CVerification::localUses asks it first.
 bool localRootWritten(ERootKind Kind, const Decl *Owner, const Expr *Default,
                       ASTContext &Context);
+/// The question of localRootWritten part by part, for a walk of the root's code
+/// that asks other questions too (CQuietRoots).
+class CLocalWritten {
+public:
+  CLocalWritten(ERootKind Kind, const Decl *Owner, const Expr *Default,
+                ASTContext &Context)
+      : Kind(Kind), Owner(Owner), Default(Default), Context(Context) {}
+  /// Whether what the root is of is written so; if not, its code is added to
+  /// \p Work.
+  bool owner(llvm::SmallVectorImpl<const Stmt *> &Work) const;
+  /// Whether \p Each itself is, a statement of that code; if not, what it leads
+  /// to beside its children is added to \p Work.
+  bool node(const Stmt *Each, llvm::SmallVectorImpl<const Stmt *> &Work) const;
+
+private:
+  /// localHolderType, once per type as written.
+  bool holder(QualType Type, bool bDerived = false) const;
+  ERootKind Kind;
+  const Decl *Owner;
+  const Expr *Default;
+  ASTContext &Context;
+};
 /// Whether a call of \p Callee gives back, by its declaration, what operand
 /// \p iOperand of the call (the object first, of a member function with an
 /// implicit object) designates or a part of it: a parameter declared

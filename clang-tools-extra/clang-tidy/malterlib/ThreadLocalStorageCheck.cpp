@@ -3351,7 +3351,8 @@ void ThreadLocalStorageCheck::check(const MatchFinder::MatchResult &Result) {
     if (!Variable->getInit() ||
         Variable->getDeclContext()->isDependentContext() ||
         Variable->getInit()->isValueDependent() ||
-        Variable->getParentFunctionOrMethod())
+        Variable->getParentFunctionOrMethod() ||
+        (DebugEffects.empty() && Data.noneIn(Variable->getInit())))
       return;
     // Not a thread-local variable, of the same thread (isStorage).
     checkInitializer(Variable->getInit(), Variable->getType(),
@@ -3520,7 +3521,8 @@ void ThreadLocalStorageCheck::check(const MatchFinder::MatchResult &Result) {
     std::optional<InstantiationScope> Scope;
     if (Body != Function)
       Scope.emplace(*this, Body);
-    if (!Implementation)
+    // (Of a body with no thread-local data in it no graph is made.)
+    if (!Implementation && (!DebugEffects.empty() || !Data.noneIn(Body)))
       checkRoot(Body->getBody(), Body, Body, Data);
   }
 }

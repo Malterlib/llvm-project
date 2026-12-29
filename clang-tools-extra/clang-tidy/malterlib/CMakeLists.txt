@@ -34,6 +34,7 @@ add_clang_library(clangTidyMalterlibModule STATIC
   FlowEntry.cpp
   FlowIR.cpp
   FlowLowering.cpp
+  FlowQuiet.cpp
   FlowRules.cpp
   FlowSubset.cpp
   FlowCells.cpp

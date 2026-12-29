@@ -383,22 +383,39 @@ static bool keptArgumentScoped(const CRoot &Root, ASTContext &Context) {
   return false;
 }
 
+void CFlowEngine::prepareRules() {
+  if (!Keys.empty())
+    return;
+  for (const CRow &Row : Rows)
+    if (!llvm::is_contained(Keys, ruleAnnotations(Row.Annotation).front())) {
+      Keys.push_back(ruleAnnotations(Row.Annotation).front());
+      llvm::SmallVector<CRow, 16> Rule;
+      for (const CRow &Each : Rows)
+        if (ruleAnnotations(Each.Annotation).front() == Keys.back())
+          Rule.push_back(Each);
+      BodyKeys.push_back(bodyRule(Rule));
+    }
+}
+
+bool CFlowEngine::quiet(const CRoot &Root) {
+  prepareRules();
+  if (!Quiets)
+    Quiets = std::make_unique<CQuietRoots>(Context, Rows, *ConstFacts);
+  if (!Quiets->asked())
+    return false;
+  const Decl *Owner = ownerOf(Root);
+  for (size_t i = 0; i < Keys.size(); ++i)
+    if (BodyKeys[i] &&
+        (inCarryingBody(Owner, Keys[i]) || inFormingDefinition(Owner)))
+      return false;
+  return Quiets->quiet(Root);
+}
+
 llvm::ArrayRef<CRow>
 CFlowEngine::rowsOf(const CRoot &Root,
                     llvm::SmallVectorImpl<EAnnotation> *Warns,
                     llvm::SmallVectorImpl<EAnnotation> *Bodies) {
-  // The rules, each by its first annotation, in the order of the rows, and
-  // whether each is a body rule: once.
-  if (Keys.empty())
-    for (const CRow &Row : Rows)
-      if (!llvm::is_contained(Keys, ruleAnnotations(Row.Annotation).front())) {
-        Keys.push_back(ruleAnnotations(Row.Annotation).front());
-        llvm::SmallVector<CRow, 16> Rule;
-        for (const CRow &Each : Rows)
-          if (ruleAnnotations(Each.Annotation).front() == Keys.back())
-            Rule.push_back(Each);
-        BodyKeys.push_back(bodyRule(Rule));
-      }
+  prepareRules();
   const Decl *Owner = ownerOf(Root);
   unsigned Set = 0;
   for (size_t i = 0; i < Keys.size(); ++i) {
@@ -1324,7 +1341,8 @@ void CFlowEngine::run(std::function<void(const CRowFinding &)> Report,
   std::vector<CRoot> Whole, InBodies;
   // (The second run: the closures lowered where they run are roots only now.
   // Where the parent map gets the body of one only now, what is written in it can
-  // be told otherwise than in the first walk: the unit is walked again.)
+  // be told otherwise than in the first walk: the unit is walked again. No
+  // program is known that gets there.)
   if (Walks && Walks->Roots) {
     bool bReached = false;
     for (const CRoot &Root : *Walks->Roots)
@@ -1602,6 +1620,18 @@ void CFlowEngine::run(std::function<void(const CRowFinding &)> Report,
     const Decl *Owner = ownerOf(Root);
     if (Only && !Only(Owner))
       continue;
+    // THE ONE PLACE where a root is dropped before anything is made of it
+    // (CQuietRoots). The debug mode goes on, and checks that it gives nothing.
+    const bool bQuiet = quiet(Root);
+    if (bQuiet && !Exclusions)
+      continue;
+    auto differs = [&](const std::string &What) {
+      const auto *Named = dyn_cast_or_null<NamedDecl>(Owner);
+      BodyRootsDiffer.push_back(
+          (Owner ? SM.getExpansionLoc(Owner->getLocation()).printToString(SM)
+                 : std::string("?")) +
+          " " + (Named ? Named->getQualifiedNameAsString() : "?") + " " + What);
+    };
     llvm::SmallVector<EAnnotation, 4> RootWarns, Bodies;
     const llvm::ArrayRef<CRow> RootRows = rowsOf(Root, &RootWarns, &Bodies);
     if (RootRows.empty()) {
@@ -1669,6 +1699,10 @@ void CFlowEngine::run(std::function<void(const CRowFinding &)> Report,
         });
       if (!IR) {
         if (Lowering.RefusedAt.size() > nRefused) {
+          if (bQuiet)
+            differs(
+                "(a root that nothing in is a rule's, by the early question, "
+                "is refused)");
           if (Owner)
             Refusals.insert(Owner);
           if (!Warns.empty())
@@ -1693,15 +1727,10 @@ void CFlowEngine::run(std::function<void(const CRowFinding &)> Report,
                                 ? solveNeeded(Root, *IR, Asked)
                                 : *Need.Answer);
       const CBodySolved Solved(*IR);
-      if (Exclusions && Need.Answer && *Need.Answer != bNeeded) {
-        const auto *Named = dyn_cast_or_null<NamedDecl>(Owner);
-        BodyRootsDiffer.push_back(
-            (Owner ? SM.getExpansionLoc(Owner->getLocation()).printToString(SM)
-                   : std::string("?")) +
-            " " + (Named ? Named->getQualifiedNameAsString() : "?") +
-            " (a root whose solve's need, asked during its lowering, differs "
+      if (Exclusions && Need.Answer && *Need.Answer != bNeeded)
+        differs(
+            "(a root whose solve's need, asked during its lowering, differs "
             "from the need of its whole IR)");
-      }
       if (!bNeeded && !Exclusions) {
         // (A root that can give nothing: analysed, by solveNeeded.)
         continue;
@@ -1722,7 +1751,7 @@ void CFlowEngine::run(std::function<void(const CRowFinding &)> Report,
       {
         const unsigned nAsked = Defaults->nAsked;
         std::optional<CCaptureCredits> Before;
-        if (!bNeeded) {
+        if (!bNeeded || bQuiet) {
           Before.emplace();
           Before->Static = Credits.Static;
           Before->Proven = Credits.Proven;
@@ -1767,15 +1796,9 @@ void CFlowEngine::run(std::function<void(const CRowFinding &)> Report,
                       !SameInPlace()
                   ? "a capture credit"
                   : nullptr;
-          if (Gave) {
-            const auto *Named = dyn_cast_or_null<NamedDecl>(Owner);
-            BodyRootsDiffer.push_back(
-                (Owner ? SM.getExpansionLoc(Owner->getLocation())
-                             .printToString(SM)
-                       : std::string("?")) +
-                " " + (Named ? Named->getQualifiedNameAsString() : "?") +
-                " (a root whose solve is skipped gave " + Gave + ")");
-          }
+          if (Gave)
+            differs(std::string("(a root whose solve is skipped gave ") + Gave +
+                    ")");
         }
       }
       if (const CSolverStats &Stats = Solver.stats(); Stats.DefaultsUnsolved) {

@@ -278,6 +278,30 @@ public:
   /// The lists it is told by.
   const CThreadLocalLists &lists() const { return Lists; }
 
+  /// THE EARLY QUESTION: whether no thread-local data can be in the body of \p
+  /// Definition (and the member initializers it runs), or in the initializer \p
+  /// Init of a variable that isn't in a function, so that nothing is stored,
+  /// given or returned there that is. Asked before the graph of the body and
+  /// the walks of provenance, of the code alone.
+  ///
+  /// Provenance follows a value from expression to expression to a root
+  /// (rootAt). An expression that isn't in the code it starts in is in the body
+  /// of a function or the initializer of a variable or a member, which the
+  /// code, or what it leads to in the same way, NAMES. So this doesn't ask
+  /// which of these a value comes out of, which the ways of provenance tell
+  /// (step, projected, calledRoots): it goes into the code of everything that
+  /// is named, each override a call can run (calledBodies, which calledRoots
+  /// asks too), and tells none only where no root is in any of it: no name of a
+  /// `thread_local` variable, nothing of a thread-local type or that refers to
+  /// one, no function that is listed or declared to give the data. In a
+  /// statement of a kind that isn't on its list, or by a name that isn't, the
+  /// data may be.
+  bool noneIn(const FunctionDecl *Definition) const;
+  bool noneIn(const Expr *Init) const;
+
+  /// What mayHold tells of \p Declared, worked out with this.
+  bool mayHoldUncached(const Decl *Declared) const;
+
   /// What givesData tells of \p Definition, worked out with this, whose
   /// settings are those of none (setObjectCopied, setPatternExcluded).
   bool givesDataUncached(const FunctionDecl *Definition) const;
@@ -286,6 +310,13 @@ public:
   bool isVariableUncached(const VarDecl *Variable) const;
 
 private:
+  /// Of noneIn: whether the data may be in \p Declared, a function, a variable
+  /// or a member with an initializer; in the code \p Work of \p Function (null:
+  /// of an initializer outside a function); or in the code of what that names.
+  bool mayHold(const Decl *Declared) const;
+  bool mayHoldIn(llvm::SmallVector<const Stmt *, 32> Work,
+                 const FunctionDecl *Function) const;
+  bool mayComeFrom(const ValueDecl *Named, const FunctionDecl *Function) const;
   const VarDecl *boundLocal(const VarDecl *Reference, bool &ThroughPart) const;
   /// Whether \p Function, whose body can be seen, gives back a reference or
   /// a pointer to thread-local data of its own, as its body tells, whatever

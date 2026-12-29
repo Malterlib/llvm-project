@@ -60,12 +60,8 @@ namespace {
 /// Whether a destructor of \p Class with no exception specification
 /// computed yet is noexcept: no base's or member's destructor can throw.
 bool implicitNoexcept(const CXXRecordDecl *Class);
-/// The constant initializer of a `constexpr` variable or of one of static
-/// storage with constant initialization, if it has one.
-const APValue *constantInitializer(const VarDecl *Variable);
 /// Of a name used without an odr-use because it is a constant, its value.
 const APValue *nonOdrConstant(const Expr *E);
-static const APValue *constantValueOf(const VarDecl *Variable);
 /// What a builtin call is lowered as (LOWERING.md §9's builtin list).
 enum class EBuiltin : uint8_t {
   /// A value computed from its operands (`compute`).
@@ -6259,18 +6255,17 @@ EBuiltin builtinClassOf(unsigned Builtin, const ASTContext &Context) {
   }
 }
 
-/// The value of the constant variable \p Variable, evaluated on the
-/// declaration that has its initializer: the declaration a name refers to may
-/// have none (a static data member's definition outside its class, an
-/// `extern` declaration); none when no declaration has one that can be
-/// evaluated.
-static const APValue *constantValueOf(const VarDecl *Variable) {
+} // namespace
+
+const APValue *constantValueOf(const VarDecl *Variable) {
   const VarDecl *Initialized = nullptr;
   const Expr *Init = Variable ? Variable->getAnyInitializer(Initialized) : nullptr;
   if (!Init || !Initialized || Init->isValueDependent() || Init->containsErrors())
     return nullptr;
   return Initialized->evaluateValue();
 }
+
+namespace {
 
 const APValue *nonOdrConstant(const Expr *E) {
   // A name of a variable or a static member, used without an odr-use
@@ -7361,6 +7356,8 @@ COperand CLowering::constantValue(unsigned Ctx, const Stmt *Source,
   return {EOperand::Unknown};
 }
 
+} // namespace
+
 const APValue *constantInitializer(const VarDecl *Variable) {
   // A `constexpr` variable's constant initializer, and that of every
   // variable of static storage with constant initialization (`constinit`,
@@ -7377,6 +7374,8 @@ const APValue *constantInitializer(const VarDecl *Variable) {
     return Value;
   return Variable->evaluateValue();
 }
+
+namespace {
 COperand CLowering::of(unsigned Ctx, const ExprWithCleanups *S) {
   return valueOf(Ctx, S->getSubExpr());
 }
