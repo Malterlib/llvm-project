@@ -282,60 +282,66 @@ DynTypedMatcher DynTypedMatcher::dynCastTo(const ASTNodeKind Kind) const {
   return Copy;
 }
 
+/// Calls \p Match with the node that a traversal in the traversal kind \p Own
+/// (that of the matcher, or the surrounding one if it has none) gives for
+/// \p DynNode, in that kind. Returns false without calling it if such a
+/// traversal doesn't visit the node.
+template <typename MatchFn>
+static bool matchInTraversalKind(std::optional<TraversalKind> Own,
+                                 const DynTypedNode &DynNode,
+                                 ASTMatchFinder *Finder, MatchFn Match) {
+  ParentMapContext &Context = Finder->getASTContext().getParentMapContext();
+  const TraversalKind Surrounding = Context.getTraversalKind();
+  const TraversalKind TK = Own.value_or(Surrounding);
+
+  if (TK == TK_AsIs ? Finder->IsMatchingInASTNodeNotAsIs()
+                    : Finder->IsMatchingInASTNodeNotSpelledInSource())
+    return false;
+
+  // Most matchers are matched in the surrounding kind.
+  if (TK == Surrounding) {
+    const bool Matched = Match(Context.traverseIgnored(DynNode));
+    assert(Context.getTraversalKind() == Surrounding &&
+           "a matcher must leave the traversal kind as it found it");
+    return Matched;
+  }
+
+  TraversalKindScope RAII(Finder->getASTContext(), TK);
+  return Match(Context.traverseIgnored(DynNode));
+}
+
 bool DynTypedMatcher::matches(const DynTypedNode &DynNode,
                               ASTMatchFinder *Finder,
                               BoundNodesTreeBuilder *Builder) const {
-  TraversalKindScope RAII(Finder->getASTContext(),
-                          Implementation->TraversalKind());
-
-  if (Finder->isTraversalIgnoringImplicitNodes() &&
-      Finder->IsMatchingInASTNodeNotSpelledInSource())
-    return false;
-
-  if (!Finder->isTraversalIgnoringImplicitNodes() &&
-      Finder->IsMatchingInASTNodeNotAsIs())
-    return false;
-
-  auto N =
-      Finder->getASTContext().getParentMapContext().traverseIgnored(DynNode);
-
-  if (RestrictKind.isBaseOf(N.getNodeKind()) &&
-      Implementation->dynMatches(N, Finder, Builder)) {
-    return true;
-  }
-  // Delete all bindings when a matcher does not match.
-  // This prevents unexpected exposure of bound nodes in unmatches
-  // branches of the match tree.
-  Builder->removeBindings([](const BoundNodesMap &) { return true; });
-  return false;
+  return matchInTraversalKind(
+      Implementation->TraversalKind(), DynNode, Finder,
+      [&](const DynTypedNode &N) {
+        if (RestrictKind.isBaseOf(N.getNodeKind()) &&
+            Implementation->dynMatches(N, Finder, Builder))
+          return true;
+        // Delete all bindings when a matcher does not match.
+        // This prevents unexpected exposure of bound nodes in unmatches
+        // branches of the match tree.
+        Builder->removeBindings([](const BoundNodesMap &) { return true; });
+        return false;
+      });
 }
 
 bool DynTypedMatcher::matchesNoKindCheck(const DynTypedNode &DynNode,
                                          ASTMatchFinder *Finder,
                                          BoundNodesTreeBuilder *Builder) const {
-  TraversalKindScope raii(Finder->getASTContext(),
-                          Implementation->TraversalKind());
-
-  if (Finder->isTraversalIgnoringImplicitNodes() &&
-      Finder->IsMatchingInASTNodeNotSpelledInSource())
-    return false;
-
-  if (!Finder->isTraversalIgnoringImplicitNodes() &&
-      Finder->IsMatchingInASTNodeNotAsIs())
-    return false;
-
-  auto N =
-      Finder->getASTContext().getParentMapContext().traverseIgnored(DynNode);
-
-  assert(RestrictKind.isBaseOf(N.getNodeKind()));
-  if (Implementation->dynMatches(N, Finder, Builder)) {
-    return true;
-  }
-  // Delete all bindings when a matcher does not match.
-  // This prevents unexpected exposure of bound nodes in unmatches
-  // branches of the match tree.
-  Builder->removeBindings([](const BoundNodesMap &) { return true; });
-  return false;
+  return matchInTraversalKind(
+      Implementation->TraversalKind(), DynNode, Finder,
+      [&](const DynTypedNode &N) {
+        assert(RestrictKind.isBaseOf(N.getNodeKind()));
+        if (Implementation->dynMatches(N, Finder, Builder))
+          return true;
+        // Delete all bindings when a matcher does not match.
+        // This prevents unexpected exposure of bound nodes in unmatches
+        // branches of the match tree.
+        Builder->removeBindings([](const BoundNodesMap &) { return true; });
+        return false;
+      });
 }
 
 std::optional<DynTypedMatcher> DynTypedMatcher::tryBind(StringRef ID) const {

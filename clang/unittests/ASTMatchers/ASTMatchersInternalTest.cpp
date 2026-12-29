@@ -297,6 +297,71 @@ TEST(DynTypedMatcherTest, ConstructWithTraversalKindOverridesNestedTK) {
               llvm::ValueIs(TK_IgnoreUnlessSpelledInSource));
 }
 
+AST_MATCHER_P(Stmt, recordTraversalKind, std::vector<clang::TraversalKind> *,
+              Kinds) {
+  Kinds->push_back(
+      Finder->getASTContext().getParentMapContext().getTraversalKind());
+  return true;
+}
+
+// A matcher without a traversal kind of its own is matched in the surrounding
+// one, which a nested matcher with its own leaves as it was.
+TEST(DynTypedMatcherTest, MatchesInOwnOrSurroundingTraversalKind) {
+  std::unique_ptr<ASTUnit> AST =
+      tooling::buildASTFromCode("void f(short S) { int I = S; }");
+  ASSERT_TRUE(AST.get());
+  ASTContext &Context = AST->getASTContext();
+
+  std::vector<TraversalKind> Kinds;
+  const auto Record = recordTraversalKind(&Kinds);
+  const auto Matcher = varDecl(hasInitializer(
+      expr(Record, expr().bind("surrounding"),
+           traverse(TK_IgnoreUnlessSpelledInSource,
+                    expr(Record, expr().bind("spelled"),
+                         traverse(TK_AsIs, expr(Record)), expr(Record))),
+           expr(Record))));
+  const auto Kind = [&](StringRef ID) {
+    const auto *Found = selectFirst<Expr>(ID, match(Matcher, Context));
+    return Found ? StringRef(Found->getStmtClassName()) : "";
+  };
+
+  EXPECT_EQ("ImplicitCastExpr", Kind("surrounding"));
+  EXPECT_EQ("DeclRefExpr", Kind("spelled"));
+  Kinds.clear();
+  match(Matcher, Context);
+  const std::vector<TraversalKind> InAsIs = {
+      TK_AsIs, TK_IgnoreUnlessSpelledInSource, TK_AsIs,
+      TK_IgnoreUnlessSpelledInSource, TK_AsIs};
+  EXPECT_EQ(InAsIs, Kinds);
+  EXPECT_EQ(TK_AsIs, Context.getParentMapContext().getTraversalKind());
+
+  TraversalKindScope Scope(Context, TK_IgnoreUnlessSpelledInSource);
+  EXPECT_EQ("DeclRefExpr", Kind("surrounding"));
+  Kinds.clear();
+  match(Matcher, Context);
+  const std::vector<TraversalKind> InSpelled = {
+      TK_IgnoreUnlessSpelledInSource, TK_IgnoreUnlessSpelledInSource, TK_AsIs,
+      TK_IgnoreUnlessSpelledInSource, TK_IgnoreUnlessSpelledInSource};
+  EXPECT_EQ(InSpelled, Kinds);
+  EXPECT_EQ(TK_IgnoreUnlessSpelledInSource,
+            Context.getParentMapContext().getTraversalKind());
+}
+
+#if GTEST_HAS_DEATH_TEST && !defined(NDEBUG)
+AST_MATCHER(Stmt, leavesAnotherTraversalKind) {
+  Finder->getASTContext().getParentMapContext().setTraversalKind(
+      TK_IgnoreUnlessSpelledInSource);
+  return true;
+}
+
+TEST(DynTypedMatcherDeathTest, MatcherLeavesAnotherTraversalKind) {
+  std::unique_ptr<ASTUnit> AST = tooling::buildASTFromCode("void f() {}");
+  ASSERT_TRUE(AST.get());
+  EXPECT_DEATH(match(stmt(leavesAnotherTraversalKind()), AST->getASTContext()),
+               "a matcher must leave the traversal kind as it found it");
+}
+#endif
+
 TEST(MatchFinder, AddMatcherOverloadsHonorTraversalKind) {
   StringRef Code = R"cpp(
     struct B {};

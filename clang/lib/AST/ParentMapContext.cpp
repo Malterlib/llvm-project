@@ -331,6 +331,9 @@ Expr *ParentMapContext::traverseIgnored(Expr *E) const {
 }
 
 DynTypedNode ParentMapContext::traverseIgnored(const DynTypedNode &N) const {
+  // Nothing is ignored; don't find the kind of the same node again.
+  if (Traversal == TK_AsIs)
+    return N;
   if (const auto *E = N.get<Expr>()) {
     return DynTypedNode::create(*traverseIgnored(E));
   }
