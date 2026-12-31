@@ -13,10 +13,13 @@
 #include "CoroutineUtils.h"
 #include "LibraryFunctions.h"
 #include "MalterlibOptions.h"
+#include "NamingUtils.h"
 #include "OncePerTypeVisitor.h"
 #include "StorageModel.h"
+#include "WorkBudget.h"
 #include "clang/AST/ASTContext.h"
 #include "clang/AST/RecursiveASTVisitor.h"
+#include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/SmallPtrSet.h"
 #include "llvm/ADT/StringExtras.h"
 
@@ -812,8 +815,32 @@ bool listedScopeExit(const FunctionDecl *Maker) {
                       });
 }
 
+/// Whether an entry of InPlaceCallees names \p Callee: once per function and
+/// vocabulary, as nearly none is.
+static bool namedInPlaceCallee(const FunctionDecl *Callee) {
+  struct CNamed {
+    const CVocabulary *Vocabulary = nullptr;
+    llvm::DenseMap<const FunctionDecl *, bool> Of;
+  };
+  CNamed &Named = astCache<CNamed>(Callee->getASTContext());
+  if (Named.Vocabulary != &vocabulary()) {
+    Named.Vocabulary = &vocabulary();
+    Named.Of.clear();
+  }
+  if (const auto It = Named.Of.find(Callee); It != Named.Of.end())
+    return It->second;
+  const bool bNamed =
+      llvm::any_of(vocabulary().InPlaceCallees.names(), [&](StringRef Entry) {
+        return isNamedAs(Callee, Entry.split('=').first.trim());
+      });
+  // (Not what is told once the root's work is spent.)
+  if (!workSpent())
+    Named.Of[Callee] = bNamed;
+  return bNamed;
+}
+
 bool listedInPlaceCallee(const FunctionDecl *Callee, unsigned iParameter) {
-  if (!Callee)
+  if (!Callee || !namedInPlaceCallee(Callee))
     return false;
   for (StringRef Entry : vocabulary().InPlaceCallees.names()) {
     const auto [Name, Indexes] = Entry.split('=');

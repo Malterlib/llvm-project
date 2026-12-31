@@ -1410,17 +1410,18 @@ public:
     const TemplateSpecializationType *T = TL.getTypePtr();
     if (T->isDependentType())
       return true;
-    CSpecializationsOf Specializations;
-    Specializations.TraverseType(QualType(T, 0));
     llvm::SmallVector<TemplateArgumentLoc, 4> Written;
-    if (!T->isTypeAlias())
+    CSpecializationsOf Specializations;
+    if (T->isTypeAlias())
+      Specializations.TraverseType(QualType(T, 0));
+    else {
+      // (What the arguments written here name is visited where it is written.)
+      Specializations.found(T->getAsCXXRecordDecl());
       for (unsigned i = 0; i < TL.getNumArgs(); ++i)
         Written.push_back(TL.getArgLoc(i));
-    const CXXRecordDecl *Own = T->getAsCXXRecordDecl();
+    }
     for (const ClassTemplateSpecializationDecl *Class : Specializations.Found)
-      // (What the arguments written here name is visited where it is
-      // written.)
-      if ((Class == Own || T->isTypeAlias()) && unverifiedBody(Class))
+      if (unverifiedBody(Class))
         givenToTemplate(&Class->getTemplateArgs(), Written, nullptr,
                         TL.getTemplateNameLoc());
     return true;

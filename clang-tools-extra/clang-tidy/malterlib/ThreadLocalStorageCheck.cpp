@@ -3467,44 +3467,10 @@ void ThreadLocalStorageCheck::check(const MatchFinder::MatchResult &Result) {
     CheckOverride(Override);
     return;
   }
-  if (const auto *Unit = Result.Nodes.getNodeAs<TranslationUnitDecl>("unit")) {
-    struct CInstantiatedOverrides
-        : RecursiveASTVisitor<CInstantiatedOverrides> {
-      bool shouldVisitTemplateInstantiations() const { return true; }
-      bool VisitCXXMethodDecl(CXXMethodDecl *Method) {
-        if (Method->size_overridden_methods() > 0 &&
-            isTemplateInstantiation(Method->getTemplateSpecializationKind()) &&
-            Seen.insert(Method).second)
-          Found.push_back(Method);
-        return true;
-      }
-      // Also the instantiated call operators of a generic lambda, whose
-      // bodies, with the local classes in them, the traversal of the lambda
-      // doesn't reach.
-      bool VisitLambdaExpr(LambdaExpr *Lambda) {
-        if (FunctionTemplateDecl *Template = Lambda->getDependentCallOperator())
-          for (FunctionDecl *Instance : snapshotOf(Template->specializations()))
-            TraverseDecl(Instance);
-        return true;
-      }
-      // Each type once (round 360): a type made of another twice at each of
-      // many levels, `using FLeft2 = FLeft1 (*)(FLeft1, FLeft1);`, is a tree
-      // exponential in its depth as a tree, linear as the types it is made
-      // of; an instantiation sees it desugared.
-      bool TraverseType(QualType Type, bool TraverseQualifier = true) {
-        if (!Type.isNull() && !SeenTypes.insert(Type.getAsOpaquePtr()).second)
-          return true;
-        return RecursiveASTVisitor<CInstantiatedOverrides>::TraverseType(
-            Type, TraverseQualifier);
-      }
-      llvm::SmallPtrSet<const CXXMethodDecl *, 16> Seen;
-      llvm::SmallPtrSet<const void *, 32> SeenTypes;
-      llvm::SmallVector<const CXXMethodDecl *, 16> Found;
-    } Visitor;
-    Visitor.TraverseDecl(const_cast<TranslationUnitDecl *>(Unit));
+  if (Result.Nodes.getNodeAs<TranslationUnitDecl>("unit")) {
     // Each told as in its instantiation (not of the translation unit, which
     // has none around it).
-    for (const CXXMethodDecl *Override : Visitor.Found) {
+    for (const CXXMethodDecl *Override : Instantiations.overridesOf(Context)) {
       const InstantiationScope Scope(*this, Override);
       CheckOverride(Override);
     }

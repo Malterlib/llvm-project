@@ -19,6 +19,7 @@
 #include "OncePerTypeVisitor.h"
 #include "StackSegments.h"
 #include "ValueFlow.h"
+#include "WorkBudget.h"
 #include "clang/AST/ASTLambda.h"
 #include "clang/AST/ParentMapContext.h"
 #include "llvm/ADT/DenseMap.h"
@@ -32,14 +33,9 @@
 
 namespace clang::tidy::malterlib {
 
-EOwnerKind ownerKindOf(QualType Type, const ASTContext &Context) {
-  if (Type.isNull())
-    return EOwnerKind::None;
-  // By the name of the canonical type: an alias is never looked up.
-  Type = Type.getNonReferenceType().getCanonicalType().getUnqualifiedType();
-  if (!Type->getAsCXXRecordDecl())
-    return EOwnerKind::None;
-  const CVocabulary &Vocabulary = vocabulary();
+/// ownerKindOf, not memoized, of a class by its canonical type.
+static EOwnerKind ownerKindOfOnce(QualType Type, const CVocabulary &Vocabulary,
+                                  const ASTContext &Context) {
   if (matchesTypeName(Type, Vocabulary.SharedOwnerTypes.names(), Context))
     return EOwnerKind::Shared;
   if (matchesTypeName(Type, Vocabulary.WeakOwnerTypes.names(), Context))
@@ -52,6 +48,33 @@ EOwnerKind ownerKindOf(QualType Type, const ASTContext &Context) {
                ? EOwnerKind::SharedBuffer
                : EOwnerKind::Buffer;
   return EOwnerKind::None;
+}
+
+EOwnerKind ownerKindOf(QualType Type, const ASTContext &Context) {
+  if (Type.isNull())
+    return EOwnerKind::None;
+  // By the name of the canonical type: an alias is never looked up.
+  Type = Type.getNonReferenceType().getCanonicalType().getUnqualifiedType();
+  if (!Type->getAsCXXRecordDecl())
+    return EOwnerKind::None;
+  // Once per class and vocabulary (as isListedContainer).
+  struct CKinds {
+    const CVocabulary *Vocabulary = nullptr;
+    llvm::DenseMap<const clang::Type *, EOwnerKind> Of;
+  };
+  CKinds &Kinds = astCache<CKinds>(Context);
+  const CVocabulary &Vocabulary = vocabulary();
+  if (Kinds.Vocabulary != &Vocabulary) {
+    Kinds.Vocabulary = &Vocabulary;
+    Kinds.Of.clear();
+  }
+  if (const auto It = Kinds.Of.find(Type.getTypePtr()); It != Kinds.Of.end())
+    return It->second;
+  const EOwnerKind Kind = ownerKindOfOnce(Type, Vocabulary, Context);
+  // (Not what is told once the root's work is spent.)
+  if (!workSpent())
+    Kinds.Of[Type.getTypePtr()] = Kind;
+  return Kind;
 }
 
 bool copyKeepsOwned(EOwnerKind Kind) {

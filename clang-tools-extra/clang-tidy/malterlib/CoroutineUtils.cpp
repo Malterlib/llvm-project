@@ -5696,6 +5696,57 @@ bool isProtectedFutureType(QualType Return, const ASTContext &Context) {
 
 namespace {
 
+// The overrides in what is instantiated (InstantiationIndex::overridesOf), and
+// the walk to those that InstantiationCollector doesn't reach: what it leaves
+// out of an instance of a generic closure's call operator is left out of the
+// index, not of the overrides. It has its own types gone through: what is in a
+// type that only this walk met is still to be indexed.
+class COverrideCollector : public OncePerTypeVisitor<COverrideCollector> {
+  using CBase = OncePerTypeVisitor<COverrideCollector>;
+
+public:
+  std::vector<const CXXMethodDecl *> Found;
+
+  bool shouldVisitTemplateInstantiations() const { return true; }
+
+  // Goes through Instance once: its declaration (a default argument, the types
+  // of the parameters and of the result) and, with bBody, its body, which else
+  // InstantiationCollector goes through.
+  void traverseInstance(FunctionDecl *Instance, bool bBody) {
+    if (!Instances.insert(Instance).second)
+      return;
+    const llvm::SaveAndRestore<const Stmt *> Body(
+        LeftOut, bBody ? nullptr : Instance->getBody());
+    TraverseDecl(Instance);
+  }
+
+  bool TraverseStmt(Stmt *S, DataRecursionQueue *Queue = nullptr) {
+    return (S && S == LeftOut) || CBase::TraverseStmt(S, Queue);
+  }
+
+  bool VisitCXXMethodDecl(CXXMethodDecl *Method) {
+    if (Method->size_overridden_methods() > 0 &&
+        isTemplateInstantiation(Method->getTemplateSpecializationKind()) &&
+        Seen.insert(Method).second)
+      Found.push_back(Method);
+    return true;
+  }
+
+  // The instances of a generic closure's call operator aren't under it.
+  bool VisitLambdaExpr(LambdaExpr *Lambda) {
+    if (const FunctionTemplateDecl *Template =
+            Lambda->getDependentCallOperator())
+      for (FunctionDecl *Instance : snapshotOf(Template->specializations()))
+        traverseInstance(Instance, /*bBody=*/true);
+    return true;
+  }
+
+private:
+  const Stmt *LeftOut = nullptr;
+  llvm::DenseSet<const FunctionDecl *> Instances;
+  llvm::DenseSet<const CXXMethodDecl *> Seen;
+};
+
 /// Collects the instantiations of the templated functions of a translation
 /// unit, and of the call operators of the lambdas they make.
 class InstantiationCollector
@@ -5720,6 +5771,11 @@ public:
     return true;
   }
 
+  COverrideCollector Overrides;
+  bool VisitCXXMethodDecl(CXXMethodDecl *Method) {
+    return Overrides.VisitCXXMethodDecl(Method);
+  }
+
   // The call operators of lambdas, also the specializations of generic ones,
   // whose bodies aren't traversed otherwise.
   bool VisitLambdaExpr(LambdaExpr *Lambda) {
@@ -5731,7 +5787,12 @@ public:
       for (FunctionDecl *Specialization :
            snapshotOf(Template->specializations())) {
         Lambdas.try_emplace(Specialization->getCanonicalDecl(), Lambda);
-        if (add(Specialization) && Specialization->getBody())
+        const bool bAdded = add(Specialization);
+        // The index is of bodies, and not of one that another file makes: the
+        // overrides are also in the declaration, and in such a body.
+        Overrides.traverseInstance(Specialization,
+                                   /*bBody=*/!Visited.contains(Specialization));
+        if (bAdded && Specialization->getBody())
           TraverseStmt(Specialization->getBody());
       }
     }
@@ -5781,21 +5842,27 @@ InstantiationIndex &sharedInstantiationIndex() {
   return s_Index;
 }
 
+void InstantiationIndex::index(ASTContext &Context) {
+  const uint64_t AST = astIdentity(Context);
+  if (IndexedAST == AST)
+    return;
+  IndexedAST = AST;
+  Instantiations.clear();
+  Merged.clear();
+  InstantiationCollector Collector(Instantiations);
+  // Only what is checked, like the declarations of the headers the plugin
+  // reports in a compile: the instantiations of a template are under it.
+  for (Decl *Scope : Context.getTraversalScope())
+    Collector.TraverseDecl(Scope);
+  Lambdas = std::move(Collector.Lambdas);
+  LambdaInstances = std::move(Collector.LambdaInstances);
+  Overrides = std::move(Collector.Overrides.Found);
+}
+
 llvm::ArrayRef<const FunctionDecl *>
 InstantiationIndex::instantiationsOf(const FunctionDecl *Pattern,
                                      ASTContext &Context) {
-  if (const uint64_t AST = astIdentity(Context); IndexedAST != AST) {
-    IndexedAST = AST;
-    Instantiations.clear();
-    Merged.clear();
-    InstantiationCollector Collector(Instantiations);
-    // Only what is checked, like the declarations of the headers the plugin
-    // reports in a compile: the instantiations of a template are under it.
-    for (Decl *Scope : Context.getTraversalScope())
-      Collector.TraverseDecl(Scope);
-    Lambdas = std::move(Collector.Lambdas);
-    LambdaInstances = std::move(Collector.LambdaInstances);
-  }
+  index(Context);
   // The call operator of a lambda in a template, by where it is written.
   if (isLambdaCallOperator(Pattern) && Pattern->isDependentContext()) {
     auto [It, Inserted] =

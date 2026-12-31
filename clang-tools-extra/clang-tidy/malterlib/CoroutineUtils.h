@@ -409,6 +409,15 @@ public:
   /// \p Operator is.
   const LambdaExpr *lambdaOf(const FunctionDecl *Operator, ASTContext &Context);
 
+  /// The member functions that override another in what clang instantiated,
+  /// each once: also in what instantiationsOf doesn't give, the declaration of
+  /// an instance of a generic closure's call operator, and one that another
+  /// file makes (`extern template`).
+  llvm::ArrayRef<const CXXMethodDecl *> overridesOf(ASTContext &Context) {
+    index(Context);
+    return Overrides;
+  }
+
   /// Forgets the index, at the start of a translation unit, whose context
   /// can be at the address of the one before.
   void invalidate() { IndexedAST = 0; }
@@ -420,9 +429,12 @@ public:
     LambdaInstances = decltype(LambdaInstances)();
     Merged = decltype(Merged)();
     Instantiations = decltype(Instantiations)();
+    Overrides = decltype(Overrides)();
   }
 
 private:
+  /// Goes through the translation unit of \p Context, once.
+  void index(ASTContext &Context);
   /// The identity of the AST it indexes, astIdentity.
   uint64_t IndexedAST = 0;
   llvm::DenseMap<const FunctionDecl *, const LambdaExpr *> Lambdas;
@@ -432,6 +444,7 @@ private:
       Merged;
   llvm::DenseMap<const FunctionDecl *, llvm::SmallVector<const FunctionDecl *, 2>>
       Instantiations;
+  std::vector<const CXXMethodDecl *> Overrides;
 };
 
 /// The index that the checks share, which is made once for a translation

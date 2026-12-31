@@ -554,8 +554,9 @@ std::optional<bool> ConceptualPrefixCheck::isRecordInList(
   };
   // The class of a name a list names exactly, `TCPointer`, is what the name
   // says, whatever it declares.
-  if (Record->getIdentifier() && llvm::any_of(List, [&](StringRef Pattern) {
-        return !Pattern.starts_with("*") && matchesName(NameOf(Record), Pattern);
+  if (Record->getIdentifier() &&
+      llvm::any_of(matchingPatterns(NameOf(Record), List), [&](unsigned Index) {
+        return !List[Index].starts_with("*");
       }))
     return true;
   // What the concept needs, \p Operators and, with \p OrConvertsToBool, a
@@ -596,10 +597,7 @@ std::optional<bool> ConceptualPrefixCheck::isRecordInList(
   // which can be unknown.
   std::optional<bool> Models = true;
   bool ModelsTold = Operators.empty();
-  auto Matches = [&](const NamedDecl *Named,
-                     StringRef Pattern) -> std::optional<bool> {
-    if (!matchesName(Named, Pattern))
-      return false;
+  auto Matches = [&](StringRef Pattern) -> std::optional<bool> {
     if (!Pattern.starts_with("*"))
       return true;
     if (!ModelsTold) {
@@ -621,12 +619,11 @@ std::optional<bool> ConceptualPrefixCheck::isRecordInList(
     const CXXRecordDecl *Current = Worklist.pop_back_val();
     if (!Current || !Visited.insert(Current->getCanonicalDecl()).second)
       continue;
-    const NamedDecl *Named = NameOf(Current);
     // A class without a name, `struct : TCFunction<void()> {} g_fCallback;`,
     // is only one of its bases.
     if (Current->getIdentifier())
-      for (const StringRef Pattern : List) {
-        const std::optional<bool> Match = Matches(Named, Pattern);
+      for (const unsigned Index : matchingPatterns(NameOf(Current), List)) {
+        const std::optional<bool> Match = Matches(List[Index]);
         if (knownTrue(Match))
           return true;
         Unknown |= !Match;
