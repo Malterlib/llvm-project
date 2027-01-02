@@ -1606,3 +1606,323 @@ T tf() {
 
 template long tf<long>();
 }
+
+namespace template_params {
+struct Pair { int a, b; };
+
+struct Tuple {
+  int a, b;
+  template <__SIZE_TYPE__ I>
+  constexpr int get() const { return I == 0 ? a : b; }
+};
+}
+
+template <>
+struct std::tuple_size<template_params::Tuple> {
+  static constexpr __SIZE_TYPE__ value = 2;
+};
+
+template <__SIZE_TYPE__ I>
+struct std::tuple_element<I, template_params::Tuple> { using type = int; };
+
+// The size of most of these statements is known when the template is defined,
+// so they are expanded at that point. The expansions must name the parameters
+// of the enclosing function, and those of any lambda that they contain.
+namespace template_params {
+template <typename T>
+constexpr int by_value(T p) {
+  int sum = 0;
+  template for (auto x : {1, 2}) sum += p + x;
+  return sum;
+}
+static_assert(by_value(5) == 13);
+static_assert(by_value(2.5) == 7);
+
+template <typename T>
+constexpr int by_pointer(T *p) {
+  int sum = 0;
+  template for (auto x : {1, 2}) sum += *p + x;
+  return sum;
+}
+constexpr int five = 5;
+static_assert(by_pointer(&five) == 13);
+
+template <typename T>
+constexpr void modify(T &p) {
+  template for (auto x : {1, 2}) p += x;
+}
+constexpr int call_modify() {
+  int i = 5;
+  modify(i);
+  return i;
+}
+static_assert(call_modify() == 8);
+
+template <typename T>
+struct Foo {
+  T value;
+
+  constexpr int member(const Foo &p) const {
+    int sum = 0;
+    template for (auto x : {1, 2}) sum += value + p.value + x;
+    return sum;
+  }
+
+  template <typename U>
+  constexpr int member_template(T p, U q) const;
+
+  constexpr int explicit_object(this auto p) {
+    int sum = 0;
+    template for (auto x : {1, 2}) sum += p.value + x;
+    return sum;
+  }
+
+  friend constexpr int friend_function(Foo p, T q) {
+    int sum = 0;
+    template for (auto x : {1, 2}) sum += p.value + q + x;
+    return sum;
+  }
+};
+
+template <typename T>
+template <typename U>
+constexpr int Foo<T>::member_template(T p, U q) const {
+  int sum = 0;
+  template for (auto x : {1, 2}) sum += p + q + x;
+  return sum;
+}
+static_assert(Foo<int>{2}.member(Foo<int>{5}) == 17);
+static_assert(Foo<int>{}.member_template(5, 2L) == 17);
+static_assert(Foo<int>{5}.explicit_object() == 13);
+static_assert(friend_function(Foo<int>{2}, 5) == 17);
+
+constexpr int generic_lambda() {
+  return [](auto p) {
+    int sum = 0;
+    template for (auto x : {1, 2}) sum += p + x;
+    return sum;
+  }(5);
+}
+static_assert(generic_lambda() == 13);
+
+template <typename T, typename U>
+constexpr int in_list(T p, U q) {
+  int sum = 0;
+  template for (auto x : {p, q}) sum += x;
+  return sum;
+}
+static_assert(in_list(5, 7L) == 12);
+
+template <typename T>
+constexpr int in_list_by_reference(T p, T q) {
+  template for (auto &x : {p, q}) x *= 2;
+  return p + q;
+}
+static_assert(in_list_by_reference(5, 7) == 24);
+
+template <typename T>
+constexpr int in_init_statement(T p) {
+  int sum = 0;
+  template for (T q = p; auto x : {1, 2}) sum += p + q + x;
+  return sum;
+}
+static_assert(in_init_statement(5) == 23);
+
+template <typename T>
+constexpr int capture_by_copy(T p) {
+  int sum = 0;
+  template for (auto x : {1, 2}) {
+    sum += [p, x] { return p + x; }();
+    sum += [=] { return p + x; }();
+  }
+  return sum;
+}
+static_assert(capture_by_copy(5) == 26);
+
+template <typename T>
+constexpr int capture_by_reference(T p) {
+  template for (auto x : {1, 2}) {
+    [&p, x] { p += x; }();
+    [&] { [&] { p += x; }(); }();
+  }
+  return p;
+}
+static_assert(capture_by_reference(5) == 11);
+
+template <typename T>
+constexpr int init_capture(T p) {
+  int sum = 0;
+  template for (auto x : {1, 2}) sum += [q = p + 1, x] { return q + x; }();
+  return sum;
+}
+static_assert(init_capture(5) == 15);
+
+template <typename T>
+constexpr int capture_in_list(T p) {
+  int sum = 0;
+  template for (auto x : {[p] { return p; }, [&p] { return p + 1; }}) sum += x();
+  return sum;
+}
+static_assert(capture_in_list(5) == 11);
+
+template <typename T>
+constexpr int nested(T p) {
+  int sum = 0;
+  template for (auto x : {1, 2})
+    template for (auto y : {x, p})
+      sum += p + y;
+  return sum;
+}
+static_assert(nested(5) == 33);
+
+constexpr int lambda_param_nested() {
+  int sum = 0;
+  template for (auto x : {1, 2})
+    template for (auto y : {1, 2})
+      sum += [](int v) -> decltype(v) { return v; }(x + y);
+  return sum;
+}
+static_assert(lambda_param_nested() == 12);
+
+template <typename T>
+constexpr int lambda_param_in_template() {
+  int sum = 0;
+  template for (auto x : {1, 2}) sum += [](int v) { return v; }(x);
+  return sum;
+}
+static_assert(lambda_param_in_template<int>() == 3);
+
+// The type of the parameter depends on the enclosing template, but it is still
+// the parameter of the rebuilt lambda that the body has to name.
+template <typename T>
+constexpr int lambda_dependent_param_in_template(T p) {
+  int sum = 0;
+  template for (auto x : {1, 2}) {
+    sum += [](T v) { return v; }(x);
+    sum += [&](T v, int w) -> decltype(v + w) { return v + w + p; }(x, x);
+  }
+  return sum;
+}
+static_assert(lambda_dependent_param_in_template(5) == 19);
+
+template <typename T>
+constexpr int nested_in_lambda(T p) {
+  int sum = 0;
+  template for (auto x : {1, 2}) {
+    sum += [&](int v) {
+      int inner = 0;
+      template for (auto y : {1, 2}) inner += p + v + y;
+      return inner;
+    }(x);
+  }
+  return sum;
+}
+static_assert(nested_in_lambda(5) == 32);
+
+constexpr int nested_in_generic_lambda() {
+  int sum = 0;
+  template for (auto x : {1, 2}) {
+    sum += [](auto v) {
+      int inner = 0;
+      template for (auto y : {1, 2}) inner += v + y;
+      return inner;
+    }(x);
+  }
+  return sum;
+}
+static_assert(nested_in_generic_lambda() == 12);
+
+template <typename R, typename T>
+constexpr int destructuring(T p) {
+  Pair pair{1, 2};
+  Tuple tuple{3, 4};
+  int sum = 0;
+  template for (auto x : pair) sum += p + x;
+  template for (auto x : tuple) sum += p + x;
+  template for (auto x : Pair{1, 2}) sum += p + x;
+  template for (auto x : R{3, 4}) sum += p + x;
+  return sum;
+}
+static_assert(destructuring<Tuple>(5) == 60);
+
+// These have to wait for the instantiation.
+template <typename T, typename ...Ts>
+constexpr int pack_in_list(T p, Ts ...ts) {
+  int sum = 0;
+  template for (auto x : {p, ts...}) sum += p + x;
+  return sum;
+}
+static_assert(pack_in_list(5, 1, 2) == 23);
+
+template <typename T, typename ...Ts>
+constexpr int pack_in_nested_list(T p, Ts ...ts) {
+  int sum = 0;
+  template for (auto x : {1, 2})
+    template for (auto y : {ts...})
+      sum += p + x + y;
+  return sum;
+}
+static_assert(pack_in_nested_list(5, 1, 2) == 32);
+
+template <typename ...Ts>
+constexpr int pack_size(Ts ...ts) {
+  int sum = 0;
+  template for (auto x : {1, 2}) sum += sizeof...(ts) + x;
+  return sum;
+}
+static_assert(pack_size(1, 2, 3) == 9);
+
+template <typename ...Ts>
+constexpr int capture_pack(Ts ...ts) {
+  int sum = 0;
+  template for (auto x : {1, 2}) sum += [ts..., x] { return (ts + ... + x); }();
+  return sum;
+}
+static_assert(capture_pack(1, 2) == 9);
+
+template <typename T>
+constexpr int control_flow(T p) {
+  int sum = 0;
+  template for (auto x : {1, 2, 3, 4}) {
+    if (x == p - 4) continue;
+    if (x == p - 1) break;
+    sum += p + x;
+  }
+  return sum;
+}
+static_assert(control_flow(5) == 15);
+
+template <typename T>
+constexpr int structured_binding(T p) {
+  int sum = 0;
+  template for (auto [a, b] : {Pair{int(p), 2}, Pair{3, 4}}) sum += p + a + b;
+  return sum;
+}
+static_assert(structured_binding(5) == 24);
+
+template <typename T>
+constexpr int constant_expressions(T p) {
+  int sum = 0;
+  template for (constexpr auto x : {1, 2}) {
+    static_assert(x > 0 && sizeof(p) == sizeof(T));
+    constexpr int size = x * sizeof(p);
+    if constexpr (size == sizeof(p)) sum += p;
+    else sum += p + x;
+  }
+  return sum;
+}
+static_assert(constant_expressions(5) == 12);
+
+template <typename T>
+void not_captured(T p) { // expected-note 2 {{'p' declared here}}
+  template for (auto x : {1}) { // expected-note {{in instantiation of expansion statement requested here}}
+    [] { return p; }(); // expected-error 2 {{variable 'p' cannot be implicitly captured in a lambda with no capture-default specified}} \
+                        // expected-note 2 {{lambda expression begins here}} \
+                        // expected-note 2 {{capture 'p' by value}} \
+                        // expected-note 2 {{capture 'p' by reference}} \
+                        // expected-note 2 {{default capture by value}} \
+                        // expected-note 2 {{default capture by reference}} \
+                        // expected-note {{while substituting into a lambda expression here}}
+  }
+}
+}

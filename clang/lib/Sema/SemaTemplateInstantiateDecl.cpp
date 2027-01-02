@@ -6950,6 +6950,35 @@ static bool isDependentContextAtLevel(DeclContext *DC, unsigned Level) {
   return cast<Decl>(DC)->getTemplateDepth() > Level;
 }
 
+/// If \p TemplateArgs is the index that an expansion statement is being
+/// expanded for, return that statement.
+static const CXXExpansionStmtDecl *
+getStmtBeingExpanded(const MultiLevelTemplateArgumentList &TemplateArgs) {
+  if (!TemplateArgs.getNumSubstitutedLevels())
+    return nullptr;
+  return dyn_cast_or_null<CXXExpansionStmtDecl>(
+      TemplateArgs.getAssociatedDecl(TemplateArgs.getNumLevels() - 1).first);
+}
+
+/// Determine whether \p Parm is a parameter of a function, lambda, block or
+/// requires-expression that encloses \p ESD.
+static bool isParmOfEnclosingContext(const ParmVarDecl *Parm,
+                                     const CXXExpansionStmtDecl *ESD) {
+  const DeclContext *DC = Parm->getDeclContext();
+  if (DC->isFileContext() || !DC->Encloses(ESD))
+    return false;
+
+  // The parent of a parameter that is only part of a function type can be any
+  // context, so make sure that this really is a parameter of its parent.
+  if (const auto *FD = dyn_cast<FunctionDecl>(DC))
+    return llvm::is_contained(FD->parameters(), Parm);
+  if (const auto *BD = dyn_cast<BlockDecl>(DC))
+    return llvm::is_contained(BD->parameters(), Parm);
+  if (const auto *MD = dyn_cast<ObjCMethodDecl>(DC))
+    return llvm::is_contained(MD->parameters(), Parm);
+  return isa<RequiresExprBodyDecl>(DC);
+}
+
 NamedDecl *Sema::FindInstantiatedDecl(SourceLocation Loc, NamedDecl *D,
                           const MultiLevelTemplateArgumentList &TemplateArgs,
                           bool FindingInstantiatedContext) {
@@ -6958,6 +6987,30 @@ NamedDecl *Sema::FindInstantiatedDecl(SourceLocation Loc, NamedDecl *D,
   // arguments we're currently substituting.
   bool ParentDependsOnArgs = isDependentContextAtLevel(
       ParentDC, TemplateArgs.getNumRetainedOuterLevels());
+
+  // While an expansion statement is being expanded, its body can name two kinds
+  // of function parameters that need special treatment. Don't look at the
+  // instantiation scope like this in any other substitution: which parameter is
+  // found affects mangled names, because it can have another index.
+  bool IsRebuiltParm = false;
+  if (const auto *Parm = dyn_cast<ParmVarDecl>(D)) {
+    if (const CXXExpansionStmtDecl *ESD = getStmtBeingExpanded(TemplateArgs)) {
+      // The parameters of a function that encloses the statement are not being
+      // substituted. If that function is a template and the size of the
+      // statement is known, it has not even been instantiated yet.
+      if (isParmOfEnclosingContext(Parm, ESD))
+        return D;
+
+      // A lambda in the statement is rebuilt by each expansion, together with
+      // its parameters, even if it does not depend on the index at all. A
+      // parameter that is only part of a function type has the translation unit
+      // as its parent, and must be left alone: its index is in the mangled name.
+      IsRebuiltParm =
+          !ParentDC->isFileContext() && CurrentInstantiationScope &&
+          CurrentInstantiationScope->getInstantiationOfIfExists(Parm);
+    }
+  }
+
   // FIXME: Parameters of pointer to functions (y below) that are themselves
   // parameters (p below) can have their ParentDC set to the translation-unit
   // - thus we can not consistently check if the ParentDC of such a parameter
@@ -6972,9 +7025,10 @@ NamedDecl *Sema::FindInstantiatedDecl(SourceLocation Loc, NamedDecl *D,
   // it gets here, always has a FunctionOrMethod as its ParentDC??
   // For now:
   //  - as long as we have a ParmVarDecl whose parent is non-dependent and
-  //    whose type is not instantiation dependent, do nothing to the decl
+  //    whose type is not instantiation dependent, do nothing to the decl,
+  //    unless it is a rebuilt parameter (see above)
   //  - otherwise find its instantiated decl.
-  if (isa<ParmVarDecl>(D) && !ParentDependsOnArgs &&
+  if (isa<ParmVarDecl>(D) && !ParentDependsOnArgs && !IsRebuiltParm &&
       !cast<ParmVarDecl>(D)->getType()->isInstantiationDependentType())
     return D;
   if (isa<ParmVarDecl>(D) || isa<NonTypeTemplateParmDecl>(D) ||
